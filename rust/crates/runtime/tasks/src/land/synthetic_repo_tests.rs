@@ -215,7 +215,7 @@ async fn a_branch_moved_on_origin_after_the_fetch_still_refuses_the_push() {
   git_ok(&repo, &["commit", "-q", "--amend", "-m", "rewritten"]);
   let error = push_task_branch(&landing_ctx(&repo, "task1"), "task1").await.expect_err("the other push stands");
   let text = format!("{error:#}");
-  assert!(text.contains("cannot lock ref") && text.contains("but expected"), "{text}");
+  assert!(text.contains("NonFastForward"), "{text}");
   assert_eq!(git::git_rev_parse(&origin, "refs/heads/task1").await.expect("origin holds the branch"), other_tip);
 }
 

@@ -213,6 +213,8 @@ impl TryFrom<&str> for LandState {
 pub(crate) struct TaskLanding {
   session_id: String,
   repo: String,
+  /// Whether origin is a GitHub repository. Only a GitHub origin has PRs to close after a landing.
+  origin_on_github: bool,
   worktree: PathBuf,
   repo_path: PathBuf,
   base_branch: String,
@@ -285,17 +287,11 @@ impl TaskLanding {
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no base branch"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
-    let (ok, url, err) =
-      git::git_stdout(Path::new(&repo_path), &["remote", "get-url", "origin"], GIT_READ_TIMEOUT, "git remote get-url")
-        .await;
-    if !ok {
-      anyhow::bail!("git remote get-url origin failed in {repo_path}: {err}");
-    }
-    let repo = git::repo_from_remote_url(&url)
-      .ok_or_else(|| anyhow::anyhow!("origin's URL {url} in {repo_path} names no owner/repo path"))?;
+    let (repo, origin_on_github) = origin_repo_info(Path::new(&repo_path)).await?;
     Ok(Self {
       session_id: task_session_id.to_string(),
       repo,
+      origin_on_github,
       worktree: PathBuf::from(worktree),
       repo_path: PathBuf::from(repo_path),
       base_branch,
@@ -304,6 +300,27 @@ impl TaskLanding {
       queue_program: PathBuf::from("charliebot"),
     })
   }
+}
+
+/// The `owner/repo` path and whether `origin` is on GitHub, read from the configured `remote.origin.url` rather than
+/// `insteadOf`-rewritten `get-url`: a rewrite changes where git connects, while the configured URL names the host the
+/// repository lives on.
+async fn origin_repo_info(repo_path: &Path) -> anyhow::Result<(String, bool)> {
+  let (ok, configured, err) = git::git_stdout(
+    repo_path,
+    &["config", "--get-all", "remote.origin.url"],
+    GIT_READ_TIMEOUT,
+    "git config remote.origin.url",
+  )
+  .await;
+  if !ok {
+    anyhow::bail!("git config remote.origin.url failed in {}: {err}", repo_path.display());
+  }
+  let url =
+    configured.lines().next().ok_or_else(|| anyhow::anyhow!("origin of {} names no URL", repo_path.display()))?;
+  let repo = git::repo_from_remote_url(url)
+    .ok_or_else(|| anyhow::anyhow!("origin's URL {url} in {} names no owner/repo path", repo_path.display()))?;
+  Ok((repo, git::remote_url_is_github(url)))
 }
 
 /// The scanner that the credential check runs: the same file the improve round's writes run
@@ -1928,7 +1945,11 @@ struct OpenPr {
 /// with a comment naming the landed sha. GitHub's own merge mark can overtake a close and refuse
 /// it, so the read-back after the closes is the verdict. A task branch absent from origin has no
 /// open PR, because GitHub closes a PR whose head branch is deleted, so that landing calls no `gh`.
+/// An origin that is not on GitHub has no PR to close, so that landing calls no `gh` either.
 async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
+  if !ctx.origin_on_github {
+    return Ok(());
+  }
   if !origin_has_branch(ctx, &ctx.branch_name).await? {
     return Ok(());
   }

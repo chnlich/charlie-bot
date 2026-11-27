@@ -18,8 +18,9 @@ use crate::review_text;
 /// base already holds, so the ancestry check alone would pass it; the creation point tells the two cases apart.
 ///
 /// When the session's landing record says the landing reached the base, its commit is the landed commit, and it must
-/// reach the base's published ref after a fetch. Otherwise the branch tip must reach that ref. A refusal names the fact
-/// that failed.
+/// reach the base's published ref after a fetch. Otherwise each commit the branch adds past its creation point must
+/// reach that ref, by ancestry or as a patch-equivalent commit (a rebasing merge gives new shas), and the landing
+/// reports the base commit that holds the branch's tip. A refusal names the fact that failed.
 pub(crate) async fn landing_for_work(
   work_run: &RunRecord,
   session_dir: &Path,
@@ -67,16 +68,15 @@ pub(crate) async fn landing_for_work(
       }
       record.sha.clone()
     }
-    None => {
-      let (landed, reason) = git::git_verify_commit_landed(repo, &target, &tip).await;
-      if !landed {
+    None => match git::git_verify_branch_landed(repo, &target, branch_name, &tip, &creation).await {
+      Ok(landed_commit) => landed_commit,
+      Err(reason) => {
         return Ok((
           None,
           format!("{}, and the branch tip {tip} does not verify on {target}: {reason}", record_fact(record.as_ref())),
         ));
       }
-      tip
-    }
+    },
   };
   match land::landed_without_gate_blocker(repo, base_branch, record.as_ref()).await {
     Ok(Some(blocker)) => Ok((None, blocker)),

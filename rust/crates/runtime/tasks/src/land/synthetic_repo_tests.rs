@@ -124,6 +124,7 @@ fn landing_ctx(worktree: &Path, branch: &str) -> TaskLanding {
   TaskLanding {
     session_id: "synthetic-task".to_string(),
     repo: "synthetic/synthetic".to_string(),
+    origin_on_github: true,
     worktree: worktree.to_path_buf(),
     repo_path: worktree.to_path_buf(),
     base_branch: "main".to_string(),

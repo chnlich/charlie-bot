@@ -357,8 +357,10 @@ function renderSessionRowShell(s, {
     <span class="session-lead">${lead}</span>
     <span class="session-row-name flex-1 min-w-0">
       <span class="flex items-center gap-1.5 min-w-0">
-        <span class="truncate flex-1 min-w-0 session-name" title="${escapeHtmlAttr(s.name)}">${escapeHtml(title)}</span>
-        ${nameTag}${titleBadges}
+        <span class="flex items-center gap-1.5 min-w-0 session-title-text">
+          <span class="truncate flex-1 min-w-0 session-name" title="${escapeHtmlAttr(s.name)}">${escapeHtml(title)}</span>
+          ${nameTag}${titleBadges}
+        </span>
         <span class="session-marks">${marks}</span>
       </span>
       ${line}

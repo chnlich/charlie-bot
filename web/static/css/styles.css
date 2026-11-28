@@ -465,11 +465,12 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   flex-shrink: 0; min-width: 30px; height: 20px; align-self: flex-start;
 }
 /* The status marks (activity, unread, bell, plan, registered badges, waiting) sit at the right end of the title line,
-   in render order. The name's 160 px basis keeps it readable: a row whose marks would leave the name less than that
-   wraps them onto a line under the name, and the name then takes the whole title width. A row with few marks keeps
-   them on its line, and a row with none takes no room there. */
+   in render order. The title text (the name with its active tag and title badges) has a 160 px basis, so a row whose
+   marks would leave that text less than 160 px wraps the marks onto a line under it, and the text then takes the whole
+   title width. The title badges and the tag never leave the title text's line. A row with few marks keeps them on
+   its line, and a row with none takes no room there. */
 .session-row .session-row-name > span:first-child { flex-wrap: wrap; row-gap: 0; }
-.session-row .session-row-name > span:first-child > .session-name { flex: 1 1 160px; }
+.session-row .session-row-name > span:first-child > .session-title-text { flex: 1 1 160px; }
 .session-row .session-marks { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .session-row .session-marks:not(:has(> :not(.hidden))) { display: none; }
 .session-row > button { position: absolute; right: 12px; pointer-events: none; }

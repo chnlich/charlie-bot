@@ -274,6 +274,24 @@ test('a row whose marks would leave its name under 160 px wraps the marks under 
       `the name takes ${m.nameWidth} px of the ${m.titleWidth} px title line`);
   });
 
+// A title badge after the name, as the Threads paint adds one. The plain row has no marks, so the badge's line is the
+// name's line alone, at the 211 px title line a 297 px sidebar leaves at a phone width.
+const TITLE_BADGE_MEASURE = `(() => {
+  const row = document.getElementById('session-plain');
+  const name = row.querySelector('.session-name');
+  const badge = document.createElement('span');
+  badge.style.cssText = 'display:inline-block;flex-shrink:0;width:47px;height:16px';
+  name.after(badge);
+  const nameBox = name.getBoundingClientRect();
+  return {nameBottom: nameBox.bottom, badgeTop: badge.getBoundingClientRect().top};
+})()`;
+
+test('a title badge stays on its name line at a phone-width title line', {timeout: 120000}, async () => {
+  const m = await measureList(paintedList(sidebarRows(), 'all'), 297, TITLE_BADGE_MEASURE);
+  assert.ok(m.badgeTop < m.nameBottom - 1,
+    `the badge starts at ${m.badgeTop}, below the name's line that ends at ${m.nameBottom}`);
+});
+
 // A cron row's Last line for each status the sidebar colours. The fire's time is fixed, so each line reads as the
 // review's did: "Last: delivered, Nov 28, 5:00 AM".
 const LAST_STATUSES = ['running', 'success', 'skipped', 'delivered'];

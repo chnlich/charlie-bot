@@ -16,15 +16,12 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::cgroup::{PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir};
 
-use super::deadline::deadline_error_text;
+use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::guard::{CgroupGuardHost, GuardHost};
 
 /// The text that opens a launch refusal: the call entry or the hook refused a command before its shell ran it. A tool
 /// result that carries this text names a command that never ran.
 pub const REFUSAL_MARKER: &str = "charliebot foreground refused: ";
-
-/// The exit status of a command that the deadline ended: the SIGTERM status.
-pub const DEADLINE_EXIT_CODE: i32 = 143;
 
 /// The name prefix of each call's cgroup under the session cgroup. Not `charliebot-sess-`, so the session sweep never
 /// reads a call directory as a session.

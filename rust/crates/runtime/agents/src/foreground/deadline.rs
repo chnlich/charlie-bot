@@ -3,12 +3,13 @@
 
 use charliebot_core::cgroup::SESSION_CGROUP_ENV;
 
-use super::call::DEADLINE_EXIT_CODE;
-
 /// The deadline of one foreground call, in seconds. The guard sends SIGTERM at this point.
 pub const FOREGROUND_DEADLINE_SECS: u64 = 895;
 /// The grace between SIGTERM and `cgroup.kill`, in seconds.
 pub const FOREGROUND_STOP_SECS: u64 = 5;
+
+/// The exit status of a command that the deadline ended: the SIGTERM status.
+pub const DEADLINE_EXIT_CODE: i32 = 143;
 
 // The guard's SIGKILL lands within the 15-minute limit that a foreground command keeps.
 const _: () = assert!(FOREGROUND_DEADLINE_SECS + FOREGROUND_STOP_SECS <= 900);

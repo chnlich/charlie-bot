@@ -7,9 +7,10 @@
   #ext-usage-strip .w-24 { width: 4rem; }  /* shrink bars from w-24 (6rem) to 4rem */
   /* The collapsed summary wraps onto a second line instead of running past the
      phone's edge, where the strip's scroll area leaves the last accounts off
-     screen. Both lines stay clear of the collapse chip through the row's 44px
-     right padding, and the row's 44px min-height holds both lines, so the
-     strip grows no taller. */
+     screen. Both lines stay clear of the collapse chip through the strip's
+     52px right gutter (its padding-right, set on #ext-usage-strip below), which
+     every row ends short of: the summary row sets no padding of its own. Its
+     44px min-height holds both lines, so the strip grows no taller. */
   #ext-usage-strip [data-field="summary"] { flex-wrap: wrap; row-gap: 2px; column-gap: 8px; }
   /* Each account opens with its provider pill, so a separator dot at a line end
      only reads as a stray glyph. */

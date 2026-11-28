@@ -1,7 +1,9 @@
-//! The foreground call entry on a real host: a call cgroup under a real session cgroup, a real guard unit started by
-//! `systemd-run --user`, and the 895 s deadline injected as 15 s. Each test needs `systemd --user` and cgroup v2, so
-//! they are ignored by default; run them on such a host with `cargo test -p charliebot-cli --test foreground_call --
-//! --ignored`.
+//! The foreground call entry on a real host: a call cgroup under a real session cgroup, or under the user's cgroup base
+//! when the launch names none, a real guard unit started by `systemd-run --user`, and the 895 s deadline injected as
+//! 15 s. Each test needs `systemd --user` and cgroup v2, so they are ignored by default. Run them on such a host from a
+//! user scope, as a round runs: `systemd-run --user --scope -- cargo test -p charliebot-cli --test foreground_call --
+//! --ignored`. A process outside the user manager's cgroup tree, such as an ssh session scope under
+//! `user-<uid>.slice`, gets no write to the common ancestor that the entry moves its child through.
 //!
 //! The entry runs under the agent's environment. The session bus is disabled, and the runtime directory holds the user
 //! bus socket but no route to the manager's private socket, so the disabled address reaches the manager nowhere. Only
@@ -10,6 +12,7 @@
 //! its child between cgroups under that tree.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::thread;
@@ -267,27 +270,75 @@ fn a_completed_call_removes_its_cgroup_and_passes_its_status_through() {
   assert!(session.call_dirs().is_empty(), "a finished call leaves no call cgroup");
 }
 
+/// The `PreToolUse` answer for one Bash command: the command the agent's shell runs in its place. The hook is the
+/// `charliebot foreground-cap` entry, run as an agent run runs it, with the Claude event shape.
+fn hook_rewrite(command: &str) -> String {
+  let event = serde_json::json!({
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {"command": command},
+  });
+  let mut hook = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .arg("foreground-cap")
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .expect("the charliebot binary runs");
+  hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+  let output = hook.wait_with_output().unwrap();
+  assert!(output.status.success(), "stderr: {}", stderr(&output));
+  let answer: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the hook answers JSON");
+  answer["hookSpecificOutput"]["updatedInput"]["command"]
+    .as_str()
+    .expect("the answer rewrites the command into a string")
+    .to_string()
+}
+
+/// A round worker's Bash call on a host with no session cgroup, such as the improve host. The launch names no session
+/// cgroup, so `CHARLIEBOT_SESSION_CGROUP` is absent; the agent's shell still runs the command the hook rewrote, and the
+/// command runs.
 #[test]
 #[ignore = "integration"]
-fn a_call_without_the_session_cgroup_variable_never_runs() {
-  let session = TestSession::new("no-variable");
-  let marker = session.scratch.path().join("ran");
+fn a_hook_rewritten_bash_call_runs_when_the_launch_names_no_session_cgroup() {
+  let rewritten = hook_rewrite("echo RAN");
+  let bin_dir = Path::new(env!("CARGO_BIN_EXE_charliebot")).parent().unwrap();
+  let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+  let output = Command::new("sh")
+    .arg("-c")
+    .arg(&rewritten)
+    .env_remove(SESSION_CGROUP_ENV)
+    .env("PATH", path)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(0), "stdout: {} stderr: {}", stdout(&output), stderr(&output));
+  assert_eq!(stdout(&output), "RAN\n");
+}
+
+/// The same launch with a command past its deadline: the guard, not the session cgroup, ends the call at the deadline.
+#[test]
+#[ignore = "integration"]
+fn a_call_without_the_session_cgroup_variable_ends_at_its_deadline() {
+  let started = Instant::now();
   let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args([
       "foreground-call",
       "--cmd-hex",
-      &encode_hex(&format!("touch {}", marker.display())),
+      &encode_hex("echo BEFORE; sleep 25; echo AFTER"),
       "--deadline-secs",
       DEADLINE_SECS,
       "--stop-secs",
       STOP_SECS,
     ])
     .env_remove(SESSION_CGROUP_ENV)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
     .output()
     .unwrap();
-  assert_eq!(output.status.code(), Some(1));
-  assert!(stderr(&output).contains("CHARLIEBOT_SESSION_CGROUP is unset"));
-  assert!(!marker.exists());
+  let elapsed = started.elapsed();
+  assert_eq!(output.status.code(), Some(143), "stderr: {}", stderr(&output));
+  assert_eq!(stdout(&output), "BEFORE\n");
+  assert_eq!(stderr(&output).trim_end(), deadline_text());
+  assert!(elapsed >= Duration::from_secs(14) && elapsed < Duration::from_secs(25), "elapsed {elapsed:?}");
 }
 
 #[test]

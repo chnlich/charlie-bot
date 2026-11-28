@@ -1,7 +1,7 @@
-//! The call entry: runs one agent shell command in a call cgroup under the session cgroup, with a guard unit that ends it
-//! at the deadline.
+//! The call entry: runs one agent shell command in a call cgroup under its parent cgroup, with a guard unit that
+//! ends it at the deadline.
 //!
-//! The entry stays in the session cgroup and moves only its child into the call cgroup, so a `cgroup.kill` at the
+//! The entry stays in its parent cgroup and moves only its child into the call cgroup, so a `cgroup.kill` at the
 //! deadline ends the command and leaves the entry alive to report it. The guard starts before the command, and a
 //! command that cannot be placed under a guard never runs.
 
@@ -19,10 +19,11 @@ use charliebot_core::cgroup::PROCS_FILE_NAME;
 use super::guard::{CgroupGuardHost, GuardHost};
 use super::{CALL_DIR_PREFIX, DEADLINE_EXIT_CODE, GUARD_UNIT_PREFIX, deadline_error_text};
 
-/// One foreground call: the command, its deadline, the guard's executable and the session cgroup that holds the call.
+/// One foreground call: the command, its deadline, the guard's executable and the parent cgroup that holds the call.
 pub struct CallSpec {
-  /// The session cgroup directory, from `CHARLIEBOT_SESSION_CGROUP`.
-  pub session_cgroup: PathBuf,
+  /// The directory the call's cgroup is created in: the session cgroup, or the user's cgroup base when the launch names
+  /// none (see [`call_parent_dir`](super::call_parent_dir)).
+  pub parent: PathBuf,
   /// The shell command, run as `bash -c`.
   pub command: String,
   /// Seconds until the guard sends SIGTERM.
@@ -40,7 +41,7 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
   // exit past the deadline below is the guard's doing.
   let started = Instant::now();
   let id = call_id()?;
-  let call_dir = spec.session_cgroup.join(format!("{CALL_DIR_PREFIX}{id}"));
+  let call_dir = spec.parent.join(format!("{CALL_DIR_PREFIX}{id}"));
   let unit = format!("{GUARD_UNIT_PREFIX}{id}");
   fs::create_dir(&call_dir)
     .map_err(|error| io::Error::other(format!("cannot create call cgroup {}: {error}", call_dir.display())))?;
@@ -78,10 +79,17 @@ fn call_id() -> io::Result<String> {
 /// A command for `program` that reaches the user manager. Agent processes disable the session bus
 /// (`DBUS_SESSION_BUS_ADDRESS=disabled:`) so their tools cannot start arbitrary user units, and `systemd-run --user` and
 /// `systemctl --user` honor that address and fail to connect. The call entry is a trusted client: it starts the guard and
-/// stops it after the command, so both clients drop the address and reach the manager over its private socket.
+/// stops it after the command, so both clients drop the address and reach the manager through its runtime directory.
+/// A launch with no runtime directory, such as a round on the improve host, gets the one systemd gives each user,
+/// `/run/user/<uid>`; without it `systemd-run --user` finds no bus and the command does not run.
 fn user_manager_client(program: &str) -> Command {
   let mut command = Command::new(program);
   command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+  if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|value| value.is_empty()) {
+    // SAFETY: getuid reads the process's real user id and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    command.env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+  }
   command
 }
 
@@ -121,7 +129,12 @@ fn run_in_call(command: &str, call_dir: &Path) -> io::Result<ExitStatus> {
   unsafe {
     child.pre_exec(move || move_self_into(&procs));
   }
-  child.spawn()?.wait()
+  // The pre-exec move is the step that fails when the caller may not write the common ancestor of its cgroup and the
+  // call's; the error names the call cgroup so the refusal says where the command could not go.
+  let mut child = child.spawn().map_err(|error| {
+    io::Error::new(error.kind(), format!("cannot start the command in call cgroup {}: {error}", call_dir.display()))
+  })?;
+  child.wait()
 }
 
 /// Write `0` to the calling process's `cgroup.procs`, which moves the caller into that cgroup.

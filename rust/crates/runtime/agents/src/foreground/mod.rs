@@ -1,9 +1,9 @@
 //! The foreground command cap: every shell command an agent runs ends at the deadline.
 //!
 //! A `PreToolUse` hook rewrites the command into `charliebot foreground-call`, which runs it in a call cgroup under the
-//! session cgroup. A guard transient unit, outside the call cgroup, ends the call at the deadline. The call entry, the
-//! guard and the hook answers live in this module; each backend reaches them through the constants and the hook
-//! subcommand.
+//! session cgroup, or under the user's cgroup base when the launch names no session cgroup. A guard transient unit,
+//! outside the call cgroup, ends the call at the deadline. The call entry, the guard and the hook answers live in this
+//! module; each backend reaches them through the constants and the hook subcommand.
 
 pub mod agy_hooks;
 pub mod call;
@@ -14,9 +14,13 @@ pub mod hook;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::cgroup::{agents_slice_dir, session_cgroup_path};
+use charliebot_core::cgroup::{agents_slice_dir, session_cgroup_path, system_cgroup_base_dir};
 
 pub use charliebot_core::cgroup::SESSION_CGROUP_ENV;
+
+/// The text that opens a launch refusal: the call entry or the hook refused a command before its shell ran it. A tool
+/// result that carries this text names a command that never ran.
+pub const REFUSAL_MARKER: &str = "charliebot foreground refused: ";
 
 /// The deadline of one foreground call, in seconds. The guard sends SIGTERM at this point.
 pub const FOREGROUND_DEADLINE_SECS: u64 = 895;
@@ -46,6 +50,14 @@ pub const DEADLINE_EXIT_CODE: i32 = 143;
 /// their environment variable on this path, and the session cgroup holds it once the spawn creates it.
 pub fn session_cgroup_dir(base_dir: &Path, session_id: &str) -> PathBuf {
   session_cgroup_path(&agents_slice_dir(base_dir), session_id)
+}
+
+/// The directory a call's cgroup is created in. A launch that names a session cgroup places the call under it, so the
+/// session's memory and pids caps hold the call. A launch that names none, such as a round on the improve host, which
+/// runs no server, places it under this user's delegated cgroup base, which systemd delegates to the user on every
+/// host. The guard ends the call at its deadline in either place.
+pub fn call_parent_dir(session_cgroup: Option<PathBuf>) -> PathBuf {
+  session_cgroup.unwrap_or_else(system_cgroup_base_dir)
 }
 
 /// The error text the agent's tool result carries when the deadline ended the command.

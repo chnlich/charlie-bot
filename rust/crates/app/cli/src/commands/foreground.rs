@@ -1,5 +1,5 @@
 //! The foreground command cap's three subcommands: `foreground-cap`, the `PreToolUse` hook that rewrites a shell command;
-//! `foreground-call`, the call entry that runs the rewritten command under the session cgroup; and `foreground-guard`,
+//! `foreground-call`, the call entry that runs the rewritten command under its parent cgroup; and `foreground-guard`,
 //! the guard unit that ends a call at its deadline. The mechanism lives in `charliebot_agents::foreground`.
 
 use std::ffi::OsString;
@@ -10,7 +10,9 @@ use std::process::exit;
 use charliebot_agents::foreground::call::{CallSpec, run_call};
 use charliebot_agents::foreground::guard::{CgroupGuardHost, run_guard};
 use charliebot_agents::foreground::hook::answer;
-use charliebot_agents::foreground::{FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, SESSION_CGROUP_ENV, decode_hex};
+use charliebot_agents::foreground::{
+  FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV, call_parent_dir, decode_hex,
+};
 use clap::Parser;
 
 /// The exit status that tells a `PreToolUse` hook to block the call, with its stderr as the reason.
@@ -71,28 +73,29 @@ pub fn cap_main() {
   }
 }
 
-/// `foreground-call`: run the command under the session cgroup and exit with the status the agent sees.
+/// `foreground-call`: run the command under the call cgroup and exit with the status the agent sees. The call's cgroup
+/// sits under the session cgroup the launch names, or under the user's cgroup base when the launch names none.
 pub fn call_main(args: &[OsString]) {
   let cli = parse::<CallCli>("foreground-call", args);
   let command = match decode_hex(&cli.cmd_hex) {
     Ok(command) => command,
-    Err(error) => fail(&format!("foreground-call: {error}")),
+    Err(error) => refuse(&format!("foreground-call: {error}")),
   };
-  let session_cgroup = match std::env::var_os(SESSION_CGROUP_ENV).filter(|value| !value.is_empty()) {
-    Some(path) => PathBuf::from(path),
-    None => {
-      fail(&format!("foreground-call: {SESSION_CGROUP_ENV} is unset, so the command cannot run under a deadline"))
-    }
-  };
+  let session_cgroup = std::env::var_os(SESSION_CGROUP_ENV).filter(|value| !value.is_empty()).map(PathBuf::from);
   let guard_exe = match std::env::current_exe() {
     Ok(path) => path,
-    Err(error) => fail(&format!("foreground-call: cannot locate the charliebot executable: {error}")),
+    Err(error) => refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}")),
   };
-  let spec =
-    CallSpec { session_cgroup, command, deadline_secs: cli.deadline_secs, stop_secs: cli.stop_secs, guard_exe };
+  let spec = CallSpec {
+    parent: call_parent_dir(session_cgroup),
+    command,
+    deadline_secs: cli.deadline_secs,
+    stop_secs: cli.stop_secs,
+    guard_exe,
+  };
   match run_call(&spec) {
     Ok(code) => exit(code),
-    Err(error) => fail(&format!("foreground-call: {error}")),
+    Err(error) => refuse(&format!("foreground-call: {error}")),
   }
 }
 
@@ -120,7 +123,14 @@ fn fail(message: &str) -> ! {
   exit(1)
 }
 
+/// A call that never ran: its refusal carries [`REFUSAL_MARKER`], so the server reads the run's tool result as a
+/// command that did not run.
+fn refuse(message: &str) -> ! {
+  eprintln!("{REFUSAL_MARKER}{message}");
+  exit(1)
+}
+
 fn block(message: &str) -> ! {
-  eprintln!("{message}");
+  eprintln!("{REFUSAL_MARKER}{message}");
   exit(HOOK_BLOCK_EXIT)
 }

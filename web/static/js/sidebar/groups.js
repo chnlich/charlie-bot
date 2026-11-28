@@ -335,7 +335,8 @@ function sessionRowActiveClass(isActive) {
 // A markup change to the row frame is made here once, not in each renderer.
 // lead is the prebuilt tree marker and child count, in the lead column left of
 // the title. marks is the prebuilt status marks, which sit at the right end of
-// the title line, and line the content after the title line. actions is the
+// the title line or wrap under the name when they would leave it too little room
+// (styles.css), and line the content after the title line. actions is the
 // trailing button column. titleBadges is the prebuilt badge strings that sit on
 // the title line after the name. The anchor's session-row class is the plain-CSS
 // hook styles.css's hover reveal keys on (positioning context for the row's
@@ -356,8 +357,10 @@ function renderSessionRowShell(s, {
     <span class="session-lead">${lead}</span>
     <span class="session-row-name flex-1 min-w-0">
       <span class="flex items-center gap-1.5 min-w-0">
-        <span class="truncate flex-1 min-w-0 session-name" title="${escapeHtmlAttr(s.name)}">${escapeHtml(title)}</span>
-        ${nameTag}${titleBadges}
+        <span class="flex items-center gap-1.5 min-w-0 session-title-text">
+          <span class="truncate flex-1 min-w-0 session-name" title="${escapeHtmlAttr(s.name)}">${escapeHtml(title)}</span>
+          ${nameTag}${titleBadges}
+        </span>
         <span class="session-marks">${marks}</span>
       </span>
       ${line}
@@ -878,7 +881,9 @@ function renderSessionItem(s, filter, options = {}) {
   // with nothing to show. A worker row draws the worker glyph
   // instead, never a chevron. A flat row (the search results) draws neither.
   // The Archived tab paints through this tree, so its rows lead with the same
-  // marker. The status marks sit at the right end of the title line.
+  // marker. The status marks sit at the right end of the title line, or
+  // wrap under the name when they would leave the title text (the name with its tag and title badges)
+  // under its 160 px basis (styles.css).
   // The count beside the chevron uses direct children whose profile is not
   // 'worker'. Worker leaves still nest, and the chevron title still counts
   // every child task. Only the all and threads paints draw the count.

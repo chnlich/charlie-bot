@@ -2,9 +2,9 @@
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
 // set under the page's styles.css and tailwind.css at a sidebar width. Each row's title starts at one x. The tree
 // marker and the child count stay left of the title, in a lead slot whose width every row shares. Each status mark
-// sits on the title line at its right end, on the line's middle, unless the marks would leave the name under its
-// basis: then they wrap under the name, which takes the whole title line. The flat search paint shares that lead slot
-// too, so its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
+// sits on the title line at its right end, on the line's middle, unless the marks would leave the title text under
+// its basis: then they wrap under the name, which takes the whole title line. The flat search paint shares that lead
+// slot too, so its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -275,7 +275,7 @@ test('a row whose marks would leave its name under 160 px wraps the marks under 
   });
 
 // A title badge after the name, as the Threads paint adds one. The plain row has no marks, so the badge's line is the
-// name's line alone, at the 211 px title line a 297 px sidebar leaves at a phone width.
+// name's line alone, at the 189 px title line a 297 px sidebar leaves.
 const TITLE_BADGE_MEASURE = `(() => {
   const row = document.getElementById('session-plain');
   const name = row.querySelector('.session-name');

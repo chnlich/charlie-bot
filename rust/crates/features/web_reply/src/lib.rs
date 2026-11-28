@@ -19,6 +19,7 @@ pub mod status;
 mod turn_contribution;
 
 pub use entry::register;
+pub use reply::visible_reply_chars;
 
 #[cfg(test)]
 mod test_support;

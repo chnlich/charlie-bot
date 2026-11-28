@@ -279,7 +279,7 @@ pub fn refuse_dead_links<'a>(
 }
 
 /// The characters the reader counts in `text`: each inline markdown link counts as its label (`visible_reply_chars`).
-fn visible_reply_chars(text: &str) -> anyhow::Result<usize> {
+pub fn visible_reply_chars(text: &str) -> anyhow::Result<usize> {
   let visible = MARKDOWN_LINK_RE.replace_all(text, "$1");
   Ok(visible.chars().count())
 }

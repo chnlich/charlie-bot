@@ -229,7 +229,7 @@ fn parse_mapped_lines(bytes: &[u8], should_stop: &mut impl FnMut() -> bool) -> O
 }
 
 /// One event as an NDJSON line: its JSON with non-ASCII kept as is, and the newline.
-pub(crate) fn encode_line(value: &Value) -> String {
+pub fn encode_line(value: &Value) -> String {
   let mut line = text_repr::json_dumps(value, &APPEND_JSON);
   line.push('\n');
   line

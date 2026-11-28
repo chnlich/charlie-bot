@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use charliebot_agents::foreground::REFUSAL_MARKER;
-use charliebot_core::event_types::{TOOL_NAME, TOOL_RESULT, TOOL_USE};
+use charliebot_core::event_types::{IS_ERROR, MESSAGE_CONTENT_POINTER, TOOL_NAME, TOOL_RESULT, TOOL_USE, TOOL_USE_ID};
 use charliebot_store::run_records::visit_events_from_end;
 use serde_json::Value;
 
@@ -46,7 +46,7 @@ pub fn ended_without_work(events_path: &Path) -> anyhow::Result<bool> {
 fn collect(event: &Value, shell_ids: &mut HashSet<String>, results: &mut Vec<ToolResult>) {
   match event.get("type").and_then(Value::as_str) {
     Some("assistant" | "user") => {
-      let blocks = event.pointer("/message/content").and_then(Value::as_array).into_iter().flatten();
+      let blocks = event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array).into_iter().flatten();
       for block in blocks {
         match block.get("type").and_then(Value::as_str) {
           Some("tool_use") if block.get("name").and_then(Value::as_str) == Some(SHELL_TOOL) => {
@@ -57,9 +57,9 @@ fn collect(event: &Value, shell_ids: &mut HashSet<String>, results: &mut Vec<Too
           Some("tool_result") => {
             let text = content_text(block.get("content"));
             // A wrapped result carries `is_error`; a refusal is an error result that names the marker.
-            let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+            let is_error = block.get(IS_ERROR).and_then(Value::as_bool) == Some(true);
             results.push(ToolResult {
-              call_id: block.get("tool_use_id").and_then(Value::as_str).map(str::to_string),
+              call_id: block.get(TOOL_USE_ID).and_then(Value::as_str).map(str::to_string),
               tool_name: None,
               refused: is_error && text.contains(REFUSAL_MARKER),
             });

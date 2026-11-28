@@ -284,7 +284,7 @@ impl CronScheduler {
     reason: &str,
   ) -> anyhow::Result<()> {
     self.post_fire_error(session, &format!("scheduled task '{}' did not run: {reason}", task.name), false).await?;
-    self.record_bound_fire(session, task, now).await?;
+    self.record_bound_fire(session, task, now, None).await?;
     self.update_status(&session.id, &task.name, "failed").await
   }
 
@@ -437,7 +437,7 @@ impl CronScheduler {
       return self.admit_prompt_fire(&task, &session, &firing, now).await;
     }
     if let Some(handler) = task.handler.as_deref() {
-      self.record_bound_fire(&session, &task, now).await?;
+      self.record_bound_fire(&session, &task, now, None).await?;
       let handler = self
         .features
         .registry
@@ -473,7 +473,7 @@ impl CronScheduler {
       steps::StepMember::Selected(option) => option,
       steps::StepMember::Exhausted(message) => {
         self.post_fire_error(&session, &message, true).await?;
-        self.record_bound_fire(&session, &task, now).await?;
+        self.record_bound_fire(&session, &task, now, None).await?;
         return Ok(TaskRunResult { session_id: session.id, thread_id: None });
       }
     };
@@ -481,7 +481,7 @@ impl CronScheduler {
     let model = steps::option_model(&option);
     let (leaf, run, first_prompt) =
       self.register_steps_work(&task, &session, &firing, session_backend, &backend, model.as_deref()).await?;
-    self.record_bound_fire(&session, &task, now).await?;
+    self.record_bound_fire(&session, &task, now, None).await?;
     if scheduled {
       let executor = Arc::clone(&executor);
       let leaf_id = leaf.id.clone();
@@ -532,7 +532,7 @@ impl CronScheduler {
           )
           .await?;
         dispatcher.dispatch_pending(&session.id).await?;
-        self.record_bound_fire(session, task, now).await?;
+        self.record_bound_fire(session, task, now, Some("delivered")).await?;
       }
       Err(unreadable) => {
         self
@@ -694,21 +694,23 @@ impl CronScheduler {
     Ok(meta)
   }
 
+  /// Records a fire on the bound session's slot in one update: its time, its cron and, when the path sets one, its
+  /// status. An admitted fire passes `delivered`, so the slot never pairs the fire's time with an earlier status.
+  /// `None` leaves the status to the path's own update.
   async fn record_bound_fire(
     &self,
     session: &SessionMetadata,
     task: &ScheduledTaskConfig,
     now: chrono::DateTime<chrono::Utc>,
+    last_run_status: Option<&str>,
   ) -> anyhow::Result<()> {
     let timezone = task.timezone.parse::<chrono_tz::Tz>()?;
     let now = isoformat_text(&now.with_timezone(&timezone))?;
-    update_task_slot(
-      &self.features,
-      &session.id,
-      &task.name,
-      json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron}),
-    )
-    .await?;
+    let values = match last_run_status {
+      Some(status) => json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron, LAST_RUN_STATUS: status}),
+      None => json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron}),
+    };
+    update_task_slot(&self.features, &session.id, &task.name, values).await?;
     Ok(())
   }
 

@@ -238,6 +238,35 @@ async fn an_unreadable_template_posts_an_error_records_a_skip_and_starts_no_work
 }
 
 #[tokio::test]
+async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_its_own_time() {
+  let checkout = tempfile::tempdir().unwrap();
+  let (_home, features) = feature_context_with_repo_root(checkout.path());
+  install_execution(&features).await;
+  let node = manager(&features, "synthetic-skip-then-deliver-node").await.unwrap();
+  let task = prompt_task(&features, "synthetic-skip-then-deliver", &node.id, Some("/synthetic/repo"));
+  let template = checkout.path().join("prompts/cron/session/round.md");
+
+  // The template is missing, so the first due fire is skipped.
+  tick_minutes_after_start(&features, 2).await;
+  assert!(pending_inputs(&features, &node.id).is_empty());
+  let session = features.store.get_session(&node.id).await.unwrap().unwrap();
+  let skipped = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
+  assert_eq!(skipped[LAST_RUN_STATUS], "skipped");
+
+  // The template is back, so the next due fire admits its input. The slot then reads delivered, at that fire's time.
+  std::fs::create_dir_all(template.parent().unwrap()).unwrap();
+  std::fs::write(&template, "Synthetic round template.\n").unwrap();
+  tick_minutes_after_start(&features, 3).await;
+  assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the delivered fire queues its input");
+  let session = features.store.get_session(&node.id).await.unwrap().unwrap();
+  let delivered = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
+  assert_eq!(delivered[LAST_RUN_STATUS], "delivered", "{delivered}");
+  let fired_at =
+    |slot: &Value| chrono::DateTime::parse_from_rfc3339(slot[LAST_SCHEDULED_RUN].as_str().unwrap()).unwrap();
+  assert!(fired_at(&delivered) > fired_at(&skipped), "{delivered} is not later than {skipped}");
+}
+
+#[tokio::test]
 async fn a_queued_trigger_input_of_the_task_skips_the_due_fire_and_another_tasks_input_does_not() {
   let (_home, features) = feature_context();
   install_execution(&features).await;

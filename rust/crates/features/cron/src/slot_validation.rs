@@ -27,7 +27,7 @@ fn validate_task_entry(task: &str, entry: &Value) -> Option<String> {
     }
   }
   if entry.get(LAST_RUN_STATUS).is_some_and(|value| {
-    !value.is_null() && !matches!(value.as_str(), Some("running" | "success" | "failed" | "skipped"))
+    !value.is_null() && !matches!(value.as_str(), Some("running" | "success" | "failed" | "skipped" | "delivered"))
   }) {
     return Some(format!("{LAST_RUN_STATUS} of task {task:?} must be a LastRunStatus or null"));
   }

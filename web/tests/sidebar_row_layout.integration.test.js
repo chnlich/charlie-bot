@@ -249,7 +249,7 @@ for (const width of SIDEBAR_WIDTHS) {
     });
 }
 
-// The unread row gets five 18 px marks more than its own. With the gaps they take 106 px, more than the 78 px that
+// The unread row gets five 18 px marks more than its own. With the gaps they take 106 px, more than the 52 px that
 // the title line keeps beside a 160 px name at the 320 px sidebar, so the marks must wrap under the name.
 const CROWDED_ROW_MEASURE = `(() => {
   const row = document.getElementById('session-long');

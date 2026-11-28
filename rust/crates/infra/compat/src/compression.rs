@@ -152,6 +152,14 @@ impl ResponseEncoding {
     }
   }
 
+  /// The encoding a request takes when only gzip is negotiated: gzip when the request accepts it, else identity.
+  pub fn for_gzip_request(headers: &HeaderMap) -> ResponseEncoding {
+    match accepted_weight(headers, "gzip") {
+      Some(_) => ResponseEncoding::Gzip,
+      None => ResponseEncoding::Identity,
+    }
+  }
+
   /// The compressed coding when the request accepts compression, or `None` for identity.
   pub fn compressed(self) -> Option<CompressedEncoding> {
     match self {

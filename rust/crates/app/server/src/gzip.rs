@@ -1,6 +1,7 @@
 //! Transport compression.
 //!
-//! A request negotiates `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`]. Both compressed encodings
+//! A request negotiates `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`], and a static asset under
+//! `/static/` negotiates `gzip` or `identity` (`negotiated_encoding`). Both compressed encodings
 //! pass a response through untouched when it already sets `Content-Encoding` or its type is excluded: compressed
 //! responders exclude the media types of [`SKIP_MEDIA_PREFIXES`], the identity responder only `text/event-stream`.
 //! Otherwise the first body message decides: shorter than [`MINIMUM_SIZE`] and complete passes untouched; complete and
@@ -26,6 +27,7 @@ use charliebot_compat::compression::{
 };
 use charliebot_compat::headers::header_text;
 use charliebot_core::headers::ACCEPT_ENCODING;
+use charliebot_registry::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use http_body::{Body as _, Frame};
@@ -57,10 +59,24 @@ fn passes_through(encoding: ResponseEncoding, headers: &HeaderMap) -> bool {
 
 /// The middleware as an axum layer.
 pub async fn layer(request: Request, next: Next) -> Response {
-  let encoding = ResponseEncoding::for_request(request.headers());
+  let encoding = negotiated_encoding(request.uri(), request.headers());
   let uri = request.uri().clone();
   let response = next.run(request).await;
   apply(encoding, &uri, response).await
+}
+
+/// The coding a response to this request takes.
+///
+/// A static asset takes gzip, the form the parent served, even from a client that also takes zstd. On the three static
+/// assets, zstd at levels 8 and 9 is between 1.0% smaller and 0.3% larger than the gzip form, and level 19 is 5.0% to
+/// 6.6% smaller. Level 19 takes tens of milliseconds per asset, and each new version of an asset pays it again. Every
+/// other response takes the zstd form when the client takes it.
+fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
+  if uri.path().starts_with(STATIC_URL_PREFIX) {
+    ResponseEncoding::for_gzip_request(headers)
+  } else {
+    ResponseEncoding::for_request(headers)
+  }
 }
 
 async fn apply(encoding: ResponseEncoding, uri: &Uri, response: Response) -> Response {
@@ -319,6 +335,18 @@ mod tests {
     assert_eq!(weight("br"), (None, None));
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0")), ResponseEncoding::Identity);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0.2")), ResponseEncoding::Gzip);
+  }
+
+  #[test]
+  fn a_static_asset_takes_gzip_and_other_responses_take_the_preferred_coding() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd, gzip"));
+    let asset: Uri = "/static/css/styles.css".parse().unwrap();
+    let api: Uri = "/api/sessions/one/bootstrap".parse().unwrap();
+    assert_eq!(negotiated_encoding(&asset, &headers), ResponseEncoding::Gzip);
+    assert_eq!(negotiated_encoding(&api, &headers), ResponseEncoding::Zstd);
+    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd"));
+    assert_eq!(negotiated_encoding(&asset, &headers), ResponseEncoding::Identity);
   }
 
   async fn run(encoding: ResponseEncoding, content_type: &str, body: Body) -> (HeaderMap, Vec<u8>) {

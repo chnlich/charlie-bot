@@ -38,6 +38,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/runtime/registry/src/inlined_script.rs", // the served form of inline scripts
   "rust/crates/runtime/registry/src/inlined_style.rs", // the served form of inline stylesheets
   "rust/crates/runtime/registry/src/templating.rs", // every page render: render_page, page_response
+  "rust/crates/runtime/registry/src/templating/minified_inline_script.rs", // the chat page's served inline script
 ];
 
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.

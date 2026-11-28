@@ -323,10 +323,8 @@ mod tests {
   use super::*;
   use crate::transport::cursor::read_raw_cursor;
   use std::fs;
-  use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-  };
+  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+  use std::sync::{Arc, Mutex};
 
   fn default_follow<'a>(
     raw_path: &'a Path,

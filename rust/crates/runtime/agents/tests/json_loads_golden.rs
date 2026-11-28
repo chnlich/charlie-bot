@@ -9,7 +9,8 @@ use std::borrow::Cow;
 use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::text_repr;
 use serde::Deserialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/json_loads_golden.json");
 

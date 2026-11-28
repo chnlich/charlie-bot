@@ -14,6 +14,7 @@ pub mod handoff;
 pub mod land;
 pub mod land_queue;
 pub mod landing_worktree;
+mod lost_trigger;
 pub mod master_queue;
 pub mod master_run;
 pub mod master_state;

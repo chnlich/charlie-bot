@@ -83,6 +83,7 @@ impl Registry {
       host_logins: crate::registry::Ledger::new("host login reader"),
       host_probes: crate::registry::Ledger::new("host probe"),
       bound_rounds: crate::registry::Ledger::new("bound round readers"),
+      lost_triggers: crate::registry::Ledger::new("lost trigger owner"),
       bound_next_fire: crate::registry::Ledger::new("bound next fire reader"),
       fork_assertions: crate::registry::Ledger::new("fork assertions"),
       user_dm: crate::registry::Ledger::new("user dm"),

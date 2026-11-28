@@ -28,6 +28,7 @@ use tokio::io::AsyncWrite;
 use tokio::sync::watch;
 
 use crate::draft::DraftPlatformFactory;
+use crate::lost_turn::LostTriggerFn;
 pub use crate::member::{MemberReading, MemberWindow};
 use crate::member_failure::MemberFailure;
 use crate::route_claims::RouteClaims;
@@ -180,6 +181,9 @@ pub struct Registry {
   pub(crate) host_probes: Ledger<HostProbeFn>,
   /// The one set of readers that a bound delegate reads a scheduled task through, which `features/cron` registers.
   pub(crate) bound_rounds: Ledger<BoundRoundReaders>,
+  /// The one owner of the scheduled-trigger inputs that a turn held when it ended on a quota error, which
+  /// `features/cron` registers.
+  pub(crate) lost_triggers: Ledger<LostTriggerFn>,
   /// The one reader of the sessions that hold a next fire through a bound scheduled task, which `features/cron`
   /// registers and `features/web_reply` reads for the pending-wake check.
   pub(crate) bound_next_fire: Ledger<BoundNextFireFn>,
@@ -241,6 +245,7 @@ impl Registry {
       host_logins,
       host_probes,
       bound_rounds,
+      lost_triggers,
       bound_next_fire,
       fork_assertions,
       user_dm,
@@ -304,6 +309,7 @@ impl Registry {
     append_ledger_inventory(&mut inventory, host_logins);
     append_ledger_inventory(&mut inventory, host_probes);
     append_ledger_inventory(&mut inventory, bound_rounds);
+    append_ledger_inventory(&mut inventory, lost_triggers);
     append_ledger_inventory(&mut inventory, bound_next_fire);
     append_ledger_inventory(&mut inventory, fork_assertions);
     append_ledger_inventory(&mut inventory, user_dm);
@@ -1674,6 +1680,18 @@ impl Registry {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("no package registers the bound round readers"))
+  }
+
+  /// The registration of the owner of lost turns' scheduled-trigger inputs.
+  pub fn lost_trigger(&mut self, on_lost: LostTriggerFn) -> Result<(), RegistryError> {
+    let package = self.owner()?;
+    self.lost_triggers.insert_single(package, "lost_trigger", on_lost)
+  }
+
+  /// The registered owner of lost turns' scheduled-trigger inputs, or `None` when no package registers one: then a
+  /// turn that ends on a quota error keeps its trigger inputs as the turn consumed them.
+  pub fn lost_trigger_observer(&self) -> Option<LostTriggerFn> {
+    self.lost_triggers.values().next().copied()
   }
 
   /// The registration of the reader of the sessions that hold a next fire through a bound scheduled task.

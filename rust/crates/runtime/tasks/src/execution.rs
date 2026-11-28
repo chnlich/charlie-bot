@@ -349,12 +349,16 @@ impl TaskExecutionAdapter {
           session_id,
           json!({
             "type": event_types::ASSISTANT_ERROR,
-            "content": message,
+            "content": message.clone(),
             event_types::QUOTA_EXHAUSTED: true,
           }),
         )
         .await?;
       self.features.store.mark_unread(session_id).await?;
+      self
+        .report_lost_trigger(session_id, &run_id, &message)
+        .await
+        .map_err(|error| StoreError::new(format!("{error:#}")))?;
       return Ok(Some(run_id));
     }
     if let Some(key) = scheduled {
@@ -2681,7 +2685,8 @@ impl TaskExecutionAdapter {
   /// Every quota end records its member out. A pool-id session then switches through the one member-switch path
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
   /// When no member is selectable the turn ends with one error that lists every member. A concrete session records the
-  /// member out and ends its turn with the quota error, as every other run does.
+  /// member out and ends its turn with the quota error, as every other run does. Each end that leaves the turn failed
+  /// reports the turn's scheduled-trigger inputs to their owner (`report_lost_trigger`).
   async fn auto_quota_failover(
     &self,
     meta: &SessionMetadata,
@@ -2702,7 +2707,7 @@ impl TaskExecutionAdapter {
       availability.record(&cfg, &self.features.registry, backend, failure.resets_at, reason, &failure.message)?;
     }
     if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
-      return Ok(());
+      return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
     }
     match self.fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new()).await? {
       Failover::Moved => Ok(()),
@@ -2714,13 +2719,13 @@ impl TaskExecutionAdapter {
             &meta.id,
             json!({
               "type": event_types::ASSISTANT_ERROR,
-              "content": message,
+              "content": message.clone(),
               event_types::QUOTA_EXHAUSTED: true,
             }),
           )
           .await?;
         tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
-        Ok(())
+        self.report_lost_trigger(&meta.id, run_id, &message).await
       }
       Failover::NoMember => Ok(()),
     }

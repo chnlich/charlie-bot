@@ -155,7 +155,7 @@ impl ModelPool {
 }
 
 /// The candidate set for a backend id: its configured pool, or the one model it names.
-fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result<ModelPool> {
+pub(crate) fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result<ModelPool> {
   cfg.backends.check_backend_id(id).map_err(anyhow::Error::msg)?;
   if let Some(pool) = cfg.backends.pool(id) {
     return Ok(ModelPool::from_config(pool));

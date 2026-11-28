@@ -17,6 +17,7 @@ mod inlined_markup;
 mod inlined_script;
 mod inlined_style;
 pub mod lifespan;
+pub mod lost_turn;
 mod member;
 pub mod member_failure;
 pub mod midturn_delivery;

@@ -15,11 +15,10 @@
      only reads as a stray glyph. */
   #ext-usage-strip [data-field="summary"] > span.text-slate-400 { display: none; }
 }
-/* Account rows are single-line flex and can exceed a narrow viewport, and body is
-   overflow:hidden. Without a scroll container here the row tail is clipped and
-   unreachable. The nowrap rule keeps each account row on that one line: a hyphenated
-   account name otherwise splits mid-word, leaving its percentage on a second
-   line. The collapsed summary is the exception, wrapped on phones above. */
+/* Account rows keep their text on one line: the nowrap rule stops a hyphenated account name from splitting mid-word,
+   leaving its percentage on a second line. A narrow strip wraps each row at its segment boundaries (below), and a row
+   too wide for even that scrolls sideways here, so body's overflow:hidden never clips it. The collapsed summary is
+   the exception, wrapped on phones above. */
 #ext-usage-strip {
   overflow-x: auto;
   white-space: nowrap;
@@ -27,6 +26,9 @@
      expanded with a single 20px account row, and vertically center that row. */
   min-height: 49px;
   justify-content: center;
+  /* The strip's own right gutter: every row ends 52 px short of the strip's edge, clear of the chip below. */
+  container-type: inline-size;
+  padding-right: 52px;
 }
 /* Quota-strip collapse chip: floats over the strip's top-right corner from a
    position:relative wrapper, so the strip's horizontal scrolling never drags
@@ -61,11 +63,17 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
    poll. The 60s repaint never rebuilds children and stays unaware of it. */
 #ext-usage-strip.collapsed [data-key] { display: none; }
 #ext-usage-strip:not(.collapsed) [data-field="summary"] { display: none; }
-/* Reserve the chip's corner on every row so resting content never sits under
-   it. Horizontally scrolled content may briefly pass beneath the chip, the
-   accepted trade-off for any control that does not scroll with the content. */
-#ext-usage-strip [data-key],
-#ext-usage-strip [data-field="summary"] { padding-right: 44px; }
+/* A strip whose content is wider than 640 px keeps each account on one line. Its three bars give way, down to
+   2 rem each, before any segment moves: the segment groups dissolve into the row, and only the bars take the space. */
+@container (min-width: 641px) {
+  #ext-usage-strip [data-key] > div { display: contents; }
+  #ext-usage-strip [data-key] * { flex-shrink: 0; }
+  #ext-usage-strip [data-key] .w-24 { flex-shrink: 1; min-width: 2rem; }
+}
+/* A narrower strip lets an account continue on a second line at a segment boundary, so "7d: bar 63%" never splits. */
+@container (max-width: 640px) {
+  #ext-usage-strip [data-key] { flex-wrap: wrap; row-gap: 2px; }
+}
 /* The summary row is the collapsed-state expand affordance: whole-row click
    on a 44px touch target. */
 #ext-usage-strip [data-field="summary"] {

@@ -93,9 +93,31 @@ const MEASURE = `(() => {
   };
 })()`;
 
+// Two accounts, the second one's row the longest: its 7 d Fable bar is scoped, so it carries no reset time, and its
+// plan is named. The row needs more width than the review's 1432 px window gives the main column.
+const CROWDED_USAGE = {
+  providers: {
+    'claude:main': USAGE.providers['claude:main'],
+    'claude:team-b': {
+      provider: 'claude',
+      provider_label: 'Claude',
+      account: 'team-b',
+      plan_type: 'max',
+      windows: [
+        {window_minutes: 300, utilization: 68.0, resets_at: iso(2 * HOUR)},
+        {window_minutes: 10080, utilization: 63.0, resets_at: iso(3 * DAY)},
+        {window_minutes: 10080, utilization: 100.0, resets_at: iso(3 * DAY), scope_label: 'Fable'},
+      ],
+      fetched_at: iso(-60 * 1000),
+    },
+  },
+};
+// The readings CROWDED_USAGE shows: five percentages across its two accounts.
+const CROWDED_READINGS = 5;
+
 // Opens the session page at one viewport, in the bound or the unbound mode, once its modules have loaded, and hands the
-// page to `use`.
-async function withSessionPage({width, height, usage, bound}, use) {
+// page to `use`. `mainWidth` sets the main column's width, as a sidebar beside it does. Unset, it fills the page.
+async function withSessionPage({width, height, usage, bound, mainWidth = null}, use) {
   const {server, served, base} = await startFixtureServer({usage, bound});
   try {
     const page = await openPage(chrome.cdp, `${base}/`, {width, height});
@@ -103,6 +125,9 @@ async function withSessionPage({width, height, usage, bound}, use) {
       await until(() => served.cronModule > 0 && served.extUsage > 0, 'the cron and usage module fetches');
       // The modules run after their fetches land; the wait lets their first runs finish before the measurement.
       await new Promise((resolve) => setTimeout(resolve, 300));
+      if (mainWidth !== null) {
+        await page.evaluate(`document.querySelector('main').style.flex = '0 0 ${mainWidth}px'`);
+      }
       return await use(page);
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
@@ -150,6 +175,28 @@ const DIALOG_SECTION = `(() => {
     goalCodeBlocks: [...goal.querySelectorAll('.code-block')].map(shape),
     headingText: heading ? heading.textContent : null,
     literalHeading: section.textContent.includes('# Weekly'),
+  };
+})()`;
+
+// The usage strip's rows against the strip itself: its sideways overflow, the rows' text under the collapse chip, text
+// past the strip's right edge, the bars' widths and the readings that paint.
+const STRIP_FIT = `(() => {
+  const strip = document.getElementById('ext-usage-strip');
+  const stripBox = strip.getBoundingClientRect();
+  const chip = document.getElementById('ext-usage-toggle').getBoundingClientRect();
+  const leaves = [...strip.querySelectorAll('[data-key] *')]
+    .filter((el) => el.children.length === 0 && el.getBoundingClientRect().width > 0);
+  const underChip = leaves.filter((el) => {
+    const b = el.getBoundingClientRect();
+    return b.right > chip.left && b.left < chip.right && b.bottom > chip.top && b.top < chip.bottom;
+  });
+  return {
+    scrollWidth: strip.scrollWidth,
+    clientWidth: strip.clientWidth,
+    underChip: underChip.map((el) => el.textContent.trim()),
+    pastEdge: leaves.filter((el) => el.getBoundingClientRect().right > stripBox.right + 0.5).length,
+    bars: [...strip.querySelectorAll('[data-key] .w-24')].map((bar) => bar.getBoundingClientRect().width),
+    readings: leaves.filter((el) => /^\\d+%$/.test(el.textContent.trim())).length,
   };
 })()`;
 
@@ -248,4 +295,35 @@ for (const {width, height} of VIEWPORTS) {
     assert.equal(m.headingText, 'Weekly attention review', 'the prompt heading renders as an element');
     assert.equal(m.literalHeading, false, 'no literal heading marker paints');
   });
+}
+
+// The usage panel expanded with two accounts. `mainWidth` is the column beside the sidebar: the review's 1432 px window
+// gives the main column 833 px, where the rows need 858 px; the wider windows leave the bars at their 96 px.
+const STRIP_WINDOWS = [
+  {name: 'a 1536 px window', width: 1536, height: 900, mainWidth: 1210, bars: 'full'},
+  {name: 'a 1400 px window', width: 1400, height: 1000, mainWidth: 1074, bars: 'full'},
+  {name: 'a 1432 px window', width: 1432, height: 755, mainWidth: 833, bars: 'shrunk'},
+  {name: 'a 390 px phone', width: 390, height: 844, mainWidth: null, bars: 'phone'},
+];
+for (const {name, width, height, mainWidth, bars} of STRIP_WINDOWS) {
+  test(`the expanded usage panel fits ${name} with no sideways scroll and no reading under the chip`,
+    {timeout: 120000}, async () => {
+      const m = await withSessionPage({width, height, usage: CROWDED_USAGE, bound: false, mainWidth}, async (page) => {
+        await page.evaluate("document.getElementById('ext-usage-toggle').click()");
+        return page.evaluate(STRIP_FIT);
+      });
+      assert.ok(m.scrollWidth <= m.clientWidth + 1,
+        `the strip scrolls sideways: ${m.scrollWidth} px of content in ${m.clientWidth} px`);
+      assert.deepEqual(m.underChip, [], 'a reading sits under the collapse chip');
+      assert.equal(m.pastEdge, 0, 'a reading runs past the strip edge');
+      assert.equal(m.readings, CROWDED_READINGS, 'every reading paints');
+      if (bars === 'full') {
+        assert.deepEqual([...new Set(m.bars)], [96], `the bars keep their 96 px width: ${m.bars}`);
+      }
+      if (bars === 'shrunk') {
+        // The account that needs the room gives up width on its bars; an account that fits keeps its 96 px.
+        assert.ok(m.bars.some((w) => w < 96), `the crowded account's bars shrink to fit: ${m.bars}`);
+        assert.ok(m.bars.every((w) => w >= 31), `no bar shrinks below 2 rem: ${m.bars}`);
+      }
+    });
 }

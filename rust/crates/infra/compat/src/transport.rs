@@ -53,7 +53,15 @@ impl fmt::Display for ClientError {
   }
 }
 
-impl std::error::Error for ClientError {}
+impl std::error::Error for ClientError {
+  // A reqwest failure reports its own causes, so a caller that prints the chain sees them after this error's text.
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      ClientError::Reqwest(error) => error.source(),
+      ClientError::Tls(_) | ClientError::Proxy(_) => None,
+    }
+  }
+}
 
 impl From<reqwest::Error> for ClientError {
   fn from(error: reqwest::Error) -> Self {

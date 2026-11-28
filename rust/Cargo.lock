@@ -825,6 +825,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-agents",
+ "charliebot-compat",
  "charliebot-core",
  "charliebot-registry",
  "charliebot-store",

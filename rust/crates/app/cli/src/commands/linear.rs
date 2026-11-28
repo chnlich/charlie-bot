@@ -8,7 +8,7 @@ use std::time::Duration;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::{self, CliExit};
-use charliebot_cli_common::http;
+use charliebot_compat::http_client::{self, Policy};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config;
 use charliebot_core::credentials;
@@ -95,18 +95,16 @@ fn execute_graphql_with_window(
   let request_value = validate_request_body(body)?;
   let api_key = read_api_key(home)?;
   let comment_guard = PendingCommentGuard::acquire(&request_value, home, dedup_window)?;
-  http::ensure_crypto_provider();
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| response_failure(None, "request failed", Some(&error), &api_key))?;
   let (response_bytes, response_value) = runtime.block_on(async {
-    let client = reqwest::Client::builder()
-      .timeout(Duration::from_secs(30))
-      .build()
+    let client = http_client::client_with(Policy::Reqwest { follow_redirects: true })
       .map_err(|error| response_failure(None, "request failed", Some(&error), &api_key))?;
     let response = client
       .post(endpoint)
+      .timeout(Duration::from_secs(30))
       .header(reqwest::header::CONTENT_TYPE, APPLICATION_JSON)
       .header(reqwest::header::AUTHORIZATION, api_key.as_str())
       .body(body.to_vec())

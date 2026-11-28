@@ -33,6 +33,7 @@ use charliebot_agents::backend_pool::{self, RouterAnswer};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::source_chain;
 use charliebot_cli_common::json_out;
+use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config;
 use charliebot_core::credentials;
 use charliebot_core::home;
@@ -526,16 +527,13 @@ fn post(
   limits: &Limits,
   sleep: &mut dyn FnMut(Duration),
 ) -> Result<JevReply, String> {
-  charliebot_cli_common::http::ensure_crypto_provider();
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| format!("{url}: request failed: {error}"))?;
   runtime.block_on(async {
     // Redirects are not followed: an unexpected one surfaces as its status.
-    let client = reqwest::Client::builder()
-      .redirect(reqwest::redirect::Policy::none())
-      .build()
+    let client = http_client::client_with(Policy::Reqwest { follow_redirects: false })
       .map_err(|error| format!("{url}: request failed: {}", source_chain(&error)))?;
     match one_attempt(&client, url, body, api_key, limits.request_timeout).await {
       Attempt::Answered(payload) => Ok(JevReply { payload, retried_timeout: false }),

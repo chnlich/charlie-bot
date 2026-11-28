@@ -56,9 +56,12 @@ jobs:
       - name: Start the user systemd manager
         if: steps.selection.outputs.rust_filter != ''
         run: |
-          sudo systemctl start "user@$(id -u).service"
-          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-          test -w "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service"
+          user_id=$(id -u)
+          user_runtime_dir="/run/user/$user_id"
+          sudo systemctl start "user@$user_id.service"
+          echo "XDG_RUNTIME_DIR=$user_runtime_dir" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="$user_runtime_dir"
+          test -w "/sys/fs/cgroup/user.slice/user-$user_id.slice/user@$user_id.service"
           env -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --quiet --wait --collect true
 
       - name: Install restic
@@ -93,7 +96,10 @@ jobs:
         env:
           RUST_INTEGRATION_FILTER: ${{ steps.selection.outputs.rust_filter }}
           CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
-        run: systemd-run --user --scope --quiet --collect -- node ../dev/integration-selection/run-rust.mjs
+        run: |
+          env -u DBUS_SESSION_BUS_ADDRESS \
+            systemd-run --user --scope --quiet --collect -- \
+            node ../dev/integration-selection/run-rust.mjs
 
       - name: Check for leaked script-test processes
         if: always()

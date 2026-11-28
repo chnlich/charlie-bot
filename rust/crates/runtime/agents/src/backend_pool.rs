@@ -383,11 +383,6 @@ fn api_error_status(line: &str) -> Option<&str> {
   status.split(|character: char| !character.is_alphanumeric()).next()
 }
 
-/// Return whether a Claude Code `result` event's text marks a spent quota. The caller has checked `is_error`.
-pub fn is_spent_quota_result(event: &Value) -> bool {
-  event.get("result").map(text_repr::value_str).is_some_and(|text| is_spent_quota_error(&text))
-}
-
 /// Return whether a Claude Code `result` event reports a temporary backend failure. A present status decides alone:
 /// 429 and 5xx fail over, and any other integer or non-integer status does not, without reading the text. A null or
 /// absent status falls back to the text of the result.
@@ -880,9 +875,6 @@ mod tests {
     assert!(is_spent_quota_error(aigw_402));
     assert!(!is_spent_quota_error("500 Internal Server Error: quota exhausted"));
     assert!(!is_spent_quota_error("Error code: 400 - invalid request"));
-    let result = json!({"type": "result", "is_error": true, "api_error_status": 402, "result": aigw_402});
-    assert!(is_spent_quota_result(&result));
-    assert!(!is_spent_quota_result(&json!({"type": "result", "is_error": true, "result": null})));
   }
 
   #[test]

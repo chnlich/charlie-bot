@@ -246,15 +246,28 @@ pub fn zstd_fast_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_FAST_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
-/// The zstd level of a dynamic API body whose version can change between requests.
+/// The zstd level of a dynamic API body whose version a memo keeps: the session listing and the status answer.
 ///
-/// On multi-megabyte session listings, bootstrap payloads, and event tails, level 9 runs faster than gzip level 8/9
-/// while keeping compressed bytes smaller than gzip; level 19 would stall each cache miss for over a second.
+/// On multi-megabyte session listings, level 9 runs faster than gzip level 8/9 while keeping compressed bytes smaller
+/// than gzip; level 19 would stall each cache miss for over a second.
 pub const ZSTD_DYNAMIC_LEVEL: i32 = ZSTD_HEAD_LEVEL;
 
 /// The level-9 zstd form of a dynamic API body.
 pub fn zstd_dynamic_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_DYNAMIC_LEVEL).expect("compressing into a Vec cannot fail")
+}
+
+/// The zstd level of a bootstrap payload, a concurrency history body or an events tail that a request builds.
+///
+/// Level 6 is the lowest level whose form is smaller than the gzip form of all three bodies the parent served. The
+/// events tail binds: levels 1 to 5 leave a 21,570-byte tail larger than its level-4 gzip form, and level 6 is 29 bytes
+/// under it. Level 6 also has the lowest CPU among the levels that pass all three. The table of bytes and CPU per
+/// level is in the commit that sets this value.
+pub const ZSTD_REQUEST_LEVEL: i32 = 6;
+
+/// The [`ZSTD_REQUEST_LEVEL`] zstd form of a body a request builds.
+pub fn zstd_request_body(data: &[u8]) -> Vec<u8> {
+  zstd::encode_all(data, ZSTD_REQUEST_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
 /// The zstd level of a body a memo serves on every repeat request.

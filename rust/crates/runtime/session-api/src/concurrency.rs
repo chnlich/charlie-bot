@@ -20,7 +20,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, gzip_level_four, zstd_dynamic_body,
+  CachedEncoding, CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, gzip_level_four, zstd_request_body,
 };
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
@@ -733,7 +733,7 @@ fn history_answer(
   let compressed = encoding.compressed().filter(|_| entry.body.len() >= MINIMUM_DEFLATE_BYTES).map(|coding| {
     let bytes = CachedEncoding::get_or_replace(&mut entry.compressed, coding, |coding| match coding {
       CompressedEncoding::Gzip => gzip_level_four(&entry.body),
-      CompressedEncoding::Zstd => zstd_dynamic_body(&entry.body),
+      CompressedEncoding::Zstd => zstd_request_body(&entry.body),
     });
     CachedEncoding { encoding: coding, bytes }
   });
@@ -1099,6 +1099,11 @@ mod tests {
     assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
     let zstd_compressed = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
     assert_eq!(zstd::decode_all(&zstd_compressed[..]).unwrap(), plain.as_ref());
+    assert_eq!(
+      zstd_compressed.as_ref(),
+      zstd_request_body(&plain),
+      "the history answer is served at the request level"
+    );
   }
 
   /// The route's own stamp text is the store's, fraction and all: the chart's time axis reads these bytes.

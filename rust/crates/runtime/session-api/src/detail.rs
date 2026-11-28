@@ -16,7 +16,7 @@ use charliebot_agents::model_pool::MISSING_BACKEND_OPTION;
 use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, gzip_level_one, zstd_dynamic_body,
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, gzip_level_one, zstd_request_body,
 };
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
@@ -492,7 +492,7 @@ fn bootstrap_body(
     Some(coding) => {
       let bytes = CachedEncoding::get_or_replace(&mut cached_compressed, coding, |coding| match coding {
         CompressedEncoding::Gzip => gzip_level_one(&plain),
-        CompressedEncoding::Zstd => zstd_dynamic_body(&plain),
+        CompressedEncoding::Zstd => zstd_request_body(&plain),
       });
       if held {
         entry.as_mut().expect("the memo holds the body it built").compressed = cached_compressed;
@@ -1023,7 +1023,7 @@ async fn events_jsonl(
           // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
           // level 4 finds them (see `gzip_level_four`).
           CompressedEncoding::Gzip => gzip_level_four(&body),
-          CompressedEncoding::Zstd => zstd_dynamic_body(&body),
+          CompressedEncoding::Zstd => zstd_request_body(&body),
         };
         CachedEncoding { encoding: coding, bytes: Bytes::from(encoded) }
       });
@@ -1689,7 +1689,8 @@ backends:
     let zstd_response = session_bootstrap(State(Arc::clone(&features)), AxumPath(meta.id.clone()), zstd_request).await;
     assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
     let zstd_bytes = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
-    assert_eq!(zstd_bytes.as_ref(), zstd_dynamic_body(&plain));
+    assert_eq!(zstd_bytes.as_ref(), zstd_request_body(&plain), "the bootstrap answer is served at the request level");
+    assert_eq!(zstd::decode_all(&zstd_bytes[..]).unwrap(), plain);
 
     features
       .store
@@ -2944,7 +2945,9 @@ backends:
     assert_eq!(window_resp.headers()[header::CONTENT_ENCODING], "zstd");
     assert_eq!(window_resp.headers()[header::VARY], "Accept-Encoding");
     let window_bytes = axum::body::to_bytes(window_resp.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(zstd::decode_all(&window_bytes[..]).unwrap(), b"{\"type\":\"assistant\",\"content\":\"world\"}\n");
+    let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
+    assert_eq!(zstd::decode_all(&window_bytes[..]).unwrap(), window);
+    assert_eq!(window_bytes.as_ref(), zstd_request_body(window), "the events tail is served at the request level");
 
     let full_req = Request::builder()
       .uri("/events.jsonl")

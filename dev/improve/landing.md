@@ -614,13 +614,15 @@ That directory is `~/improve/<direction>/evidence/<Round start>/`.
 
 The round keeps four facts in that directory: `inflight-files.txt`, the in-flight list the round read; `round-events.ndjson`, the round's event log as it stands at the round's end; `kit-revision`, the round's kit revision, which names its skills; and `repository`, the round's GitHub repository (`HOST/OWNER/REPO`), which names the repository that the merge's `gh` calls act on.
 A merge outside a round checks its claims against the in-flight list and its round skill reads against the event log and kit revision.
+A pr-create outside a round checks its claims against the same in-flight list.
 The round host is the improve host that ran the round.
 A merge outside a round checks its round skill reads against the skills tree of the evidence's kit revision, read from the round host's runner checkout (`~/improve/runner/charlie-bot`, whose git content holds each kit revision the runner built); a revision whose tree the checkout lacks stops the merge and names it, and no other revision's skills stand in for it.
 A merge outside a round runs on the round host and reads the evidence directory there.
-The one way to merge outside a round is the kit entry point `dev/improve/merge-outside-round.sh`, run on the round host.
-It runs the merge in the round's environment: `CHARLIEBOT_HOME` is the round profile home, and the live revision's charliebot and kit do the merge.
+Outside a round, every github-post.sh verb other than pr-merge goes through the kit entry point `dev/improve/github-post-outside-round.sh <verb> ...`, and every merge goes through `dev/improve/merge-outside-round.sh`. Both run on the round host and share one setup, `dev/improve/outside-round.sh`.
+The entry points run the call in the round's environment: `CHARLIEBOT_HOME` is the round profile home, which holds the one leak patterns file, and the live revision's charliebot, gh and kit do the call.
 The live revision is the one that the runner's `bin/charliebot` link names, the revision of the latest launch.
-Before any call to GitHub, the entry point checks each item the merge needs, and a missing item stops it with a named refusal.
+Before any call to GitHub, the entry point checks each item the call needs, including the round profile home and its leak patterns file, and a missing item stops it with a named refusal.
+A pr-create outside a round names the evidence directory with `--evidence-dir`; pr-comment, pr-close, pr-edit and push need none.
 
 - The merge names that directory with `--evidence-dir`. A merge outside a round needs it.
 - A pull request whose body names a screenshot file also passes `--review-record <that directory>/review-events.ndjson`.

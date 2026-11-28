@@ -1,5 +1,6 @@
 //! The leak gate the improve round and the repository's git hooks run:
-//! `dev/improve/github-post.sh`, `dev/improve/merge-outside-round.sh`, `dev/check-skills-host-leak.sh`,
+//! `dev/improve/github-post.sh`, the outside-round entries (`dev/improve/outside-round.sh`,
+//! `dev/improve/github-post-outside-round.sh`, `dev/improve/merge-outside-round.sh`), `dev/check-skills-host-leak.sh`,
 //! `dev/leak-patterns.sh` and `dev/git-hooks/`.
 
 use std::collections::BTreeSet;
@@ -2963,6 +2964,20 @@ fn merge_outside_round() -> PathBuf {
 /// The live revision of the round host in the entry point tests: the revision that its latest launch linked.
 const LIVE_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
+/// The runner's bin directory under `home`: the live link `bin/charliebot` names `LIVE_REVISION`, and that revision's
+/// directory holds its charliebot, which answers `screenshots sizes` with exit 0.
+fn live_revision_bin(home: &Path) -> PathBuf {
+  let bin = home.join("improve/runner/bin");
+  std::fs::create_dir_all(&bin).unwrap();
+  let live_cli = format!("charliebot-{LIVE_REVISION}");
+  harness::write_executable(&bin.join(&live_cli), "#!/usr/bin/env bash\nexit 0\n");
+  std::os::unix::fs::symlink(&live_cli, bin.join("charliebot")).unwrap();
+  let live_dir = bin.join(LIVE_REVISION);
+  std::fs::create_dir_all(&live_dir).unwrap();
+  std::os::unix::fs::symlink(format!("../{live_cli}"), live_dir.join("charliebot")).unwrap();
+  bin
+}
+
 /// A round host for the entry point: the round profile home with its leak patterns file, the runner's live link and
 /// tool directory for `LIVE_REVISION` (no directory for the round's kit revision), the runner's checkout holding the
 /// round's kit revision, and the evidence directory of that round. The live kit's github-post.sh is a stub that writes
@@ -2988,14 +3003,8 @@ impl RoundHost {
     std::fs::create_dir_all(&round_home).unwrap();
     let patterns = format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n");
     std::fs::write(round_home.join("skills_leak_patterns.local.txt"), patterns).unwrap();
-    let bin = home.join("improve/runner/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let live_cli = format!("charliebot-{LIVE_REVISION}");
-    harness::write_executable(&bin.join(&live_cli), "#!/usr/bin/env bash\nexit 0\n");
-    std::os::unix::fs::symlink(&live_cli, bin.join("charliebot")).unwrap();
+    let bin = live_revision_bin(&home);
     let live_dir = bin.join(LIVE_REVISION);
-    std::fs::create_dir_all(&live_dir).unwrap();
-    std::os::unix::fs::symlink(format!("../{live_cli}"), live_dir.join("charliebot")).unwrap();
     let calls = home.join("calls.txt");
     assert!(!calls.display().to_string().contains('\''), "the calls path carries no quote");
     let kit_script =
@@ -3145,6 +3154,194 @@ fn a_merge_outside_a_round_refuses_to_run_inside_a_round() {
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("IMPROVE_LAUNCH_DIR"), "{}", run.describe());
   assert!(host.calls().is_empty(), "nothing may merge:\n{}", run.describe());
+}
+
+/// The entry point that runs a github-post.sh verb outside a round, in this repository.
+fn post_outside_round() -> PathBuf {
+  harness::repo_root().join("dev/improve/github-post-outside-round.sh")
+}
+
+/// A round host for the entry point that posts outside a round: the round profile home with its leak patterns file, and
+/// the runner's live revision whose kit is this checkout, so the real github-post.sh and leak scripts run. That
+/// revision's tool directory holds a gh stub that logs each call to `gh_log`. The environment names no ~/.charliebot.
+struct PostHost {
+  sandbox: Sandbox,
+  env: Env,
+  gh_log: PathBuf,
+  evidence: PathBuf,
+}
+
+impl PostHost {
+  fn new() -> PostHost {
+    let sandbox = Sandbox::new();
+    let home = sandbox.root().to_path_buf();
+    let mut env = sandbox.env();
+    env.insert("HOME".to_string(), home.display().to_string());
+    env.remove("IMPROVE_LAUNCH_DIR");
+    let round_home = home.join("improve/home");
+    std::fs::create_dir_all(&round_home).unwrap();
+    let patterns = format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n");
+    std::fs::write(round_home.join("skills_leak_patterns.local.txt"), patterns).unwrap();
+    let bin = live_revision_bin(&home);
+    let live_dir = bin.join(LIVE_REVISION);
+    std::os::unix::fs::symlink(harness::repo_root(), live_dir.join("kit")).unwrap();
+    let gh_log = home.join("gh-calls.log");
+    let gh_stub = format!("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\n", gh_log.display());
+    harness::write_executable(&live_dir.join("gh"), gh_stub);
+    let evidence = home.join("evidence");
+    std::fs::create_dir_all(&evidence).unwrap();
+    std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
+    env.insert("CLAUDE_CONFIG_DIR".to_string(), sandbox.dir("claude-config-unset").display().to_string());
+    env.insert("CODEX_HOME".to_string(), sandbox.dir("codex-home-unset").display().to_string());
+    env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
+    env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
+    for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+      env.insert(name.to_string(), "Example".to_string());
+    }
+    for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+      env.insert(name.to_string(), "123+example@users.noreply.github.com".to_string());
+    }
+    PostHost { sandbox, env: without_credential_env(env), gh_log, evidence }
+  }
+
+  /// Runs the entry point with `args` from `cwd`.
+  fn post(&self, cwd: &Path, args: &[&str]) -> Run {
+    let mut command = harness::command("bash", &self.env);
+    command.arg(post_outside_round()).args(args);
+    run_in(&mut command, cwd)
+  }
+
+  /// pr-create of the topic branch that `push_repo` makes, from `clone`, with `body` and the evidence directory.
+  fn create(&self, clone: &Path, body: &Path) -> Run {
+    let body = body.to_str().unwrap();
+    let evidence = self.evidence.to_str().unwrap();
+    let args = ["pr-create", "--title", "clean topic", "--body-file", body];
+    let rest = ["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence];
+    self.post(clone, &[&args[..], &rest[..]].concat())
+  }
+
+  /// The gh calls the entry point's stub received, one per line.
+  fn gh_calls(&self) -> Vec<String> {
+    gh_log_lines(&self.gh_log)
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_comment_reads_the_round_home_pattern_file_and_sends_a_clean_body() {
+  let host = PostHost::new();
+  assert!(!host.sandbox.root().join(".charliebot").exists(), "the test home names no ~/.charliebot");
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let calls = host.gh_calls();
+  assert_eq!(calls.len(), 1, "{calls:?}");
+  assert!(calls[0].starts_with("pr comment 123"), "{}", calls[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_comment_refuses_a_term_of_the_round_home_pattern_file() {
+  let host = PostHost::new();
+  let leaky = body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
+  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", leaky.to_str().unwrap(), "123"]);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("host-leak check hit in body"), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_reads_the_round_home_pattern_file_and_sends_a_clean_body() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.create(&clone, &clean);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let calls = host.gh_calls();
+  assert_eq!(calls.len(), 1, "{calls:?}");
+  assert!(calls[0].starts_with("pr create"), "{}", calls[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_refuses_a_term_of_the_round_home_pattern_file() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  let leaky = body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
+  let run = host.create(&clone, &leaky);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_refuses_a_claim_in_its_evidence_directory() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  // The topic also edits seed.txt, which origin/main has, and the evidence directory's in-flight list claims it.
+  std::fs::write(clone.join("seed.txt"), "seed, edited\n").unwrap();
+  git(&host.env, &clone, &["commit", "-q", "-am", "edit the seed"]);
+  write_claims_into(&host.evidence, &[("seed.txt", OTHER_CLAIMANT)]);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.create(&clone, &clean);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.lines().any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)), "{}", run.stderr);
+  assert!(host.gh_calls().is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_needs_the_evidence_directory() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let args = ["pr-create", "--title", "clean topic", "--body-file", clean.to_str().unwrap()];
+  let run = host.post(&clone, &[&args[..], &["--base", "main", "--head", HEAD_BRANCH]].concat());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("--evidence-dir"), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_post_refuses_a_round_home_without_its_leak_patterns_file_by_name() {
+  let host = PostHost::new();
+  let patterns = host.sandbox.root().join("improve/home/skills_leak_patterns.local.txt");
+  std::fs::remove_file(&patterns).unwrap();
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(&patterns.display().to_string()), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_post_refuses_a_missing_round_home_by_name() {
+  let host = PostHost::new();
+  let round_home = host.sandbox.root().join("improve/home");
+  std::fs::remove_dir_all(&round_home).unwrap();
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(&round_home.display().to_string()), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_post_refuses_to_run_inside_a_round() {
+  let host = PostHost::new();
+  let mut env = host.env.clone();
+  env.insert("IMPROVE_LAUNCH_DIR".to_string(), host.evidence.display().to_string());
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let mut command = harness::command("bash", &env);
+  command.arg(post_outside_round()).args(["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  let run = run_in(&mut command, host.sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("IMPROVE_LAUNCH_DIR"), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "nothing was sent");
 }
 
 #[test]

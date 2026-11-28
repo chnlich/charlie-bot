@@ -35,8 +35,9 @@
 # pr-merge also refuses a merge whose round event log or review record reads a skill file outside the round's skills
 # directory; dev/improve/skill-reads.sh names each such path. Inside a round (IMPROVE_LAUNCH_DIR is set) the round's
 # facts are the live launch directory and IMPROVE_SKILLS_DIR. A merge outside a round takes them from the evidence
-# directory that --evidence-dir names, where the round kept its copies (see merge_facts). The one way to run it outside
-# a round is dev/improve/merge-outside-round.sh, which checks the round host's items before this script runs.
+# directory that --evidence-dir names, where the round kept its copies (see round_facts and merge_facts). Outside a
+# round the entry points are dev/improve/github-post-outside-round.sh (every verb but pr-merge) and
+# dev/improve/merge-outside-round.sh (pr-merge); each checks the round host's items before this script runs.
 # After the merge, pr-merge reads the pull request back from GitHub and prints its number, reviewed head, merge commit
 # and state; a readback that does not show the merge at the reviewed head exits 4.
 #
@@ -236,28 +237,46 @@ check_verdict_head() {
   fi
 }
 
-# merge_facts: set facts_dir and skills_dir, the round facts that pr-merge's claim check and skill check read. Inside a
-# round they are the live launch directory and IMPROVE_SKILLS_DIR. Outside a round they are the copies that the round
-# kept in the evidence directory that --evidence-dir names: the in-flight list, the event log and the kit revision. The
-# kit revision names the skills tree that the round host's runner checkout holds (kit-skills.sh). Each missing fact, or
-# a missing skills tree, stops the merge and names it. This runs before any call to GitHub, so nothing is sent.
+# round_facts <verb>: set facts_dir, the directory of the in-flight list and the live sessions record that a call's
+# claim check reads. Inside a round it is the live launch directory. Outside one it is the evidence directory that
+# --evidence-dir names, which holds the round's copy of the in-flight list (landing.md, Merging). A missing item
+# stops the call and names it. This runs before any call to GitHub, so nothing is sent.
+round_facts() {
+  local verb=$1
+  if [[ -n ${IMPROVE_LAUNCH_DIR-} ]]; then
+    facts_dir=$IMPROVE_LAUNCH_DIR
+    return 0
+  fi
+  [[ -n $evidence_dir ]] || {
+    printf 'Refused %s outside a round: --evidence-dir must name the round evidence directory; nothing was sent.\n' \
+      "$verb" >&2
+    exit 2
+  }
+  [[ -r "$evidence_dir/inflight-files.txt" ]] || {
+    printf 'Refused %s outside a round: the evidence directory lacks %s; nothing was sent.\n' \
+      "$verb" "$evidence_dir/inflight-files.txt" >&2
+    exit 2
+  }
+  facts_dir=$evidence_dir
+}
+
+# merge_facts: set skills_dir, the skills tree that pr-merge's skill check reads, and facts_dir through round_facts.
+# Inside a round the skills are IMPROVE_SKILLS_DIR. Outside a round the event log and the kit revision come from the
+# evidence directory too, and the kit revision names the skills tree that the round host's runner checkout holds
+# (kit-skills.sh). Each missing fact, or a missing skills tree, stops the merge and names it. This runs before any call
+# to GitHub.
 merge_facts() {
   local fact revision
+  round_facts pr-merge
   if [[ -n ${IMPROVE_LAUNCH_DIR-} ]]; then
     [[ -n ${IMPROVE_SKILLS_DIR-} ]] || {
       printf 'Refused pr-merge: IMPROVE_LAUNCH_DIR and IMPROVE_SKILLS_DIR name the round; nothing was merged.\n' >&2
       exit 2
     }
-    facts_dir=$IMPROVE_LAUNCH_DIR
     skills_dir=$IMPROVE_SKILLS_DIR
     return 0
   fi
-  [[ -n $evidence_dir ]] || {
-    printf 'Refused pr-merge outside a round: --evidence-dir must name the round evidence directory; ' >&2
-    printf 'nothing was merged.\n' >&2
-    exit 2
-  }
-  for fact in inflight-files.txt round-events.ndjson kit-revision repository; do
+  for fact in round-events.ndjson kit-revision repository; do
     [[ -r "$evidence_dir/$fact" ]] || {
       printf 'Refused pr-merge outside a round: the evidence directory lacks %s; nothing was merged.\n' \
         "$evidence_dir/$fact" >&2
@@ -275,7 +294,6 @@ merge_facts() {
       "$revision" >&2
     exit 2
   }
-  facts_dir=$evidence_dir
 }
 
 [[ $# -ge 1 ]] || { usage; exit 2; }
@@ -373,18 +391,14 @@ case "$subcommand" in
       printf 'Cannot read the changed paths of %s for the claim check; nothing was sent.\n' "$pr_head" >&2
       exit 2
     }
-    [[ -n ${IMPROVE_LAUNCH_DIR:-} ]] || {
-      printf 'Cannot check the claims of the pull request: IMPROVE_LAUNCH_DIR is unset; nothing was sent or merged.\n' \
-        >&2
-      exit 2
-    }
-    check_inflight_claims "$tmp_dir/changed" "$pr_head" "$pr_head" "$IMPROVE_LAUNCH_DIR/inflight-files.txt" || {
+    round_facts pr-create
+    check_inflight_claims "$tmp_dir/changed" "$pr_head" "$pr_head" "$facts_dir/inflight-files.txt" || {
       printf 'PR changes a path that a live claim holds and does not merge clean with; nothing was sent.\n' >&2
       exit 2
     }
     moved_references_check "$tmp_dir" "$pr_head" "$body_file" || exit 2
     web_evidence_check "$evidence_dir" "$body_file" "$tmp_dir/changed" "$tmp_dir" || exit 2
-    live_sessions_check "$body_file" "$IMPROVE_LAUNCH_DIR/live-sessions.tsv" "$tmp_dir/changed" || {
+    live_sessions_check "$body_file" "$facts_dir/live-sessions.tsv" "$tmp_dir/changed" || {
       printf 'nothing was sent.\n' >&2
       exit 2
     }

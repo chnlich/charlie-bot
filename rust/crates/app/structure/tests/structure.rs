@@ -859,6 +859,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::spawner_prompt::WORKER_PROMPT_PATH`.",
   },
   OwnerRow {
+    name: "plan_template.html",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE`, or `PLAN_TEMPLATE_PATH` for the path under \
+           `prompts/`.",
+  },
+  OwnerRow {
     name: "master_cc_resuming",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT`.",

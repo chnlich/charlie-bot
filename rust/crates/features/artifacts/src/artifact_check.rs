@@ -10,6 +10,7 @@ use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_html::{EventKind, folds_at_open, parse_with, unescape};
+use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 use fancy_regex::Regex;
 use serde::Serialize;
@@ -139,7 +140,7 @@ const KATEX_AUTO_RENDER_HINT: &str = "auto-render.min.js";
 /// `artifact_shared.GENRE_TEMPLATES`: the genre template whose `<style>` block a genre's pages carry.
 pub(crate) fn genre_template(genre: Genre) -> &'static str {
   match genre {
-    Genre::Plan | Genre::Understanding | Genre::Waiting => "plan_template.html",
+    Genre::Plan | Genre::Understanding | Genre::Waiting => PLAN_TEMPLATE_FILE,
     Genre::Sitrep => "sitrep_template.html",
     Genre::Debug => "debug_template.html",
     Genre::Explain => "explain_template.html",

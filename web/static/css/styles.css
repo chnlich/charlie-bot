@@ -447,14 +447,18 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; margin-left: au
    from the row's padding edge right-to-left in reverse DOM order.
    nth-last-of-type keeps non-button trailing spans out of the count. */
 .session-row { position: relative; }
-/* The row's lead marks (chevron, child count, activity, unread, bell and waiting marks) share a column at most 44px
-   wide. Marks that fit that width stay on one line; further marks wrap onto lines below it. The column keeps the
-   name and meta lines wide. A lead with no shown mark takes no column. */
+/* The lead holds the tree marker and the child count, on the title line, in a slot every row of a level shares: a row
+   with no child task keeps the 30 px the chevron takes, so the titles of a level start at one x. A lead with no shown
+   mark takes no column. */
 .session-row > .session-lead {
-  display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 4px;
-  flex-shrink: 0; max-width: 44px;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
+  flex-shrink: 0; min-width: 30px; height: 20px; align-self: flex-start;
 }
 .session-row > .session-lead:not(:has(> :not(.hidden))) { display: none; }
+/* The status marks (activity, unread, bell, plan, registered badges, waiting) sit at the right end of the title line,
+   in render order, on that one line. A row with none takes no room there. */
+.session-row .session-marks { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.session-row .session-marks:not(:has(> :not(.hidden))) { display: none; }
 .session-row > button { position: absolute; right: 12px; pointer-events: none; }
 /* The name follows the row's leading marks, and the row's action buttons come last. */
 .session-row > .session-row-name { order: 1; }

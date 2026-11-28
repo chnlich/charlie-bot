@@ -333,27 +333,32 @@ function sessionRowActiveClass(isActive) {
 // The one session-row frame: the anchor open tag, the name span, and the
 // closing tag.
 // A markup change to the row frame is made here once, not in each renderer.
-// indicators and line are prebuilt strings — the status column and the content
-// after the title line — and actions the trailing button column. titleBadges
-// is the prebuilt badge strings that sit on the title line after the name. The
-// anchor's session-row class is the plain-CSS hook styles.css's hover reveal
-// keys on (positioning context for the row's out-of-flow action buttons).
+// lead is the prebuilt tree marker and child count, in the lead column left of
+// the title. marks is the prebuilt status marks, which sit at the right end of
+// the title line, and line the content after the title line. actions is the
+// trailing button column. titleBadges is the prebuilt badge strings that sit on
+// the title line after the name. The anchor's session-row class is the plain-CSS
+// hook styles.css's hover reveal keys on (positioning context for the row's
+// out-of-flow action buttons).
 // The name span's title is the full name on every row. A title the row rule
 // shortened (sessionRowTitle) reads whole on hover, and the rename field, the
 // switch notice and the archive confirmation read the name from the same
 // attribute. updateSidebarSessionName keeps it current on rename.
-function renderSessionRowShell(s, {filter, title, activeClass, options, indicators, nameTag, titleBadges, line, actions}) {
+function renderSessionRowShell(s, {
+  filter, title, activeClass, options, lead, marks, nameTag, titleBadges, line, actions,
+}) {
   const extraClass = options.extraClass ? ' ' + options.extraClass : '';
   const extraAttrs = options.extraAttrs ? ' ' + options.extraAttrs : '';
   return `<a href="/?session=${s.id}&filter=${filter}"
      class="session-row group flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${activeClass}${extraClass}" ondblclick="sidebarControl('startRename', event, '${s.id}')"
      onclick="event.preventDefault(); sidebarControl('switchSession', '${s.id}')"
      id="session-${s.id}"${extraAttrs}>
-    <span class="session-lead">${indicators}</span>
+    <span class="session-lead">${lead}</span>
     <span class="session-row-name flex-1 min-w-0">
       <span class="flex items-center gap-1.5 min-w-0">
         <span class="truncate flex-1 min-w-0 session-name" title="${escapeHtmlAttr(s.name)}">${escapeHtml(title)}</span>
         ${nameTag}${titleBadges}
+        <span class="session-marks">${marks}</span>
       </span>
       ${line}
     </span>
@@ -857,7 +862,7 @@ function renderSessionItem(s, filter, options = {}) {
       ${renderArchiveButton(s)}
       ${renderSettingsButton(s)}`;
   }
-  const indicators = [
+  const marks = [
       ...(isArchivedRow ? [] : [
         renderSessionIndicators(s),
         renderPendingTriggerIndicator(s),
@@ -873,7 +878,7 @@ function renderSessionItem(s, filter, options = {}) {
   // with nothing to show. A worker row draws the worker glyph
   // instead, never a chevron. A flat row (the search results) draws neither.
   // The Archived tab paints through this tree, so its rows lead with the same
-  // marker. The indicators follow the lead marker.
+  // marker. The status marks sit at the right end of the title line.
   // The count beside the chevron uses direct children whose profile is not
   // 'worker'. Worker leaves still nest, and the chevron title still counts
   // every child task. Only the all and threads paints draw the count.
@@ -888,7 +893,6 @@ function renderSessionItem(s, filter, options = {}) {
               ? (options.treeChildCount > 0 ? renderTreeChevron(s.id, options.treeChildCount) : renderTreeLeadSlot())
               : ''),
       showChildCount ? renderTreeChildCount(s.id, options.treeNonWorkerChildCount) : '',
-      indicators,
   ].join('\n    ');
   // The first registered row line that answers replaces the time line.
   const line = sessionRowLines.reduce((found, render) => found ?? render(s), null)
@@ -901,7 +905,8 @@ function renderSessionItem(s, filter, options = {}) {
     title: sessionRowTitle(s, filter, options.groupHeader),
     activeClass: activeClass + (isContextRow ? ' opacity-60' : ''),
     options,
-    indicators: lead,
+    lead,
+    marks,
     titleBadges: isArchivedRow ? '' : sessionRowTitleBadges.map((render) => render(s)).join(''),
     line,
     nameTag: isContextRow

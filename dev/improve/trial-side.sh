@@ -19,6 +19,12 @@
 # that trial.sh serves. A lock timeout has no binary hash because the trial command never starts. A command without
 # --serve runs as a side with no record.
 #
+# Before a serve side takes the lock, its <server binary> must be built from a tree that the side's commit matches in
+# every file the server embeds at build time. The binary's source commit is in <binary>.source-commit, which
+# dev/improve/side-build.sh writes; the embedded files are read from the two commits by dev/improve/embedded-files.mjs.
+# A side that fails this check exits 2 with the refusal on stderr, names the embedded files and the remedy, and writes
+# no record and starts no trial. side-binary.sh holds the check.
+#
 # IMPROVE_TRIAL_USE_LOCK chooses whether the side holds the host's bench lock around its command. 1, the default,
 # holds the lock: the side waits at most IMPROVE_TRIAL_LOCK_WAIT_SECONDS (default 900, the round's 15 minutes) for
 # it. When the wait runs out, the command does not run: the side prints its stop reason on stderr and exits with
@@ -52,6 +58,7 @@ set -uo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../poor-network/lock.sh"
 source "$SCRIPT_DIR/side-record.sh"
+source "$SCRIPT_DIR/side-binary.sh"
 # The variables let the lock test shorten the wait and switch the lock; a round leaves them unset.
 readonly IMPROVE_TRIAL_LOCK_WAIT_SECONDS=${IMPROVE_TRIAL_LOCK_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_USE_LOCK=${IMPROVE_TRIAL_USE_LOCK-1}
@@ -139,6 +146,11 @@ side_parse_serve() {
 side_parse_serve "$@"
 if [[ -n $SIDE_COMMIT && -z ${CHARLIEBOT_RELEASE_RUN_DIR:-} ]]; then
   printf 'improve trial side: a serve trial needs CHARLIEBOT_RELEASE_RUN_DIR for its side record\n' >&2
+  exit 2
+fi
+# The server binary's source must match the side's commit in every file the binary embeds (side-binary.sh). The check
+# runs before the lock and the record, so a refused side takes no screenshot.
+if [[ -n $SIDE_COMMIT ]] && ! side_binary_check "$SIDE_COMMIT" "$SIDE_BINARY"; then
   exit 2
 fi
 # The side's command under its launcher, which every job runs in place of the bare command.

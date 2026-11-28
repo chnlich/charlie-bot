@@ -1,0 +1,309 @@
+//! The serve side's server-binary check of dev/improve/trial-side.sh, the record that dev/improve/side-build.sh writes
+//! beside a binary, and the embedded set that dev/improve/embedded-files.mjs derives. Each case runs the kit's scripts
+//! for real, in a synthetic checkout whose commits change the files the server embeds. A stub cargo writes the binaries,
+//! and a stub trial records that it ran, so a refused side shows that no trial started. No case takes the bench lock or
+//! starts a server.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+
+const DIRECTION: &str = "ux";
+/// A web file that the minified inline-script table embeds: names.rs lists it.
+const EMBEDDED_WEB: &str = "web/static/js/sidebar/groups.js";
+/// A web file that no name lists, which the server reads from its tree at run time.
+const PLAIN_WEB: &str = "web/static/css/site.css";
+/// A file that production Rust code includes with include_str!.
+const EMBEDDED_RUST: &str = "dev/improve/member_kinds.txt";
+const KIT_FILES: [&str; 7] = [
+  "trial-side.sh",
+  "side-record.sh",
+  "side-binary.sh",
+  "side-build.sh",
+  "embedded-files.mjs",
+  "rust-production-scan.mjs",
+  "round-cargo.sh",
+];
+const IDENTITY: [(&str, &str); 4] = [
+  ("GIT_AUTHOR_NAME", "test"),
+  ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+  ("GIT_COMMITTER_NAME", "test"),
+  ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+];
+const NAMES: &str = "pub const COMPRESSED: &[&str] = &[\n  \"js/sidebar/groups.js\",\n];\n\n\
+  pub const PASS_THROUGH: &[&str] = &[\n];\n";
+const ROUNDS: &str = "const MEMBER_KINDS_TEXT: &str = include_str!(\"../../../../../dev/improve/member_kinds.txt\");\n";
+/// A stand-in for cargo: it writes the two release binaries, each naming the commit that it was built from.
+const CARGO: &str = "printf '%s\\n' \"$*\" >>\"$CARGO_LOG\"\n\
+  rev=$(git rev-parse HEAD)\n\
+  mkdir -p \"$CARGO_TARGET_DIR/release\"\n\
+  printf 'server built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/charliebot-server\"\n\
+  printf 'cli built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/charliebot\"\n";
+/// A stand-in trial: it records that it started, and exits 0.
+const TRIAL: &str = "printf 'ran\\n' >>\"$TRIAL_LOG\"\n";
+
+/// A synthetic checkout and its round clone. The commits are `base` (origin/main), `embedded` (changes the embedded web
+/// file), `plain` (changes only a plain web file) and `rust` (changes the file that a Rust include embeds). The clone is
+/// $HOME/improve/ux/charlie-bot, the path that dev/improve/side-build.sh builds in.
+struct Checkout {
+  sandbox: Sandbox,
+  repo: PathBuf,
+  home: PathBuf,
+  clone: PathBuf,
+  evidence: PathBuf,
+  cargo_log: PathBuf,
+  trial_log: PathBuf,
+  base: String,
+  embedded: String,
+  plain: String,
+  rust: String,
+}
+
+fn git_env() -> Env {
+  IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect()
+}
+
+/// Runs git in `cwd` and returns its trimmed stdout. Every call's status must be 0.
+fn git(sandbox: &Sandbox, cwd: &Path, args: &[&str]) -> String {
+  let mut env = sandbox.env();
+  env.extend(git_env());
+  env.insert("HOME".to_string(), sandbox.root().display().to_string());
+  env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
+  env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
+  let mut command = harness::command("git", &env);
+  command.arg("-C").arg(cwd).args(args);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "git {args:?} in {}: {}", cwd.display(), run.describe());
+  run.stdout.trim().to_string()
+}
+
+fn write(root: &Path, relative: &str, text: &str) {
+  let path = root.join(relative);
+  fs::create_dir_all(path.parent().expect("a file has a directory")).expect("the file's directory");
+  fs::write(&path, text).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+}
+
+/// Commits every change of the repository and returns the new commit.
+fn commit(sandbox: &Sandbox, repo: &Path, message: &str) -> String {
+  git(sandbox, repo, &["add", "-A"]);
+  git(sandbox, repo, &["commit", "-q", "-m", message]);
+  git(sandbox, repo, &["rev-parse", "HEAD"])
+}
+
+fn checkout() -> Checkout {
+  let sandbox = Sandbox::new();
+  let repo = sandbox.dir("repo");
+  let kit = sandbox.dir("repo/dev/improve");
+  for name in KIT_FILES {
+    harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &kit.join(name));
+  }
+  let lock = sandbox.dir("repo/dev/poor-network");
+  harness::copy_file(&harness::repo_root().join("dev/poor-network/lock.sh"), &lock.join("lock.sh"));
+  write(&repo, "rust/crates/runtime/inline-js/src/names.rs", NAMES);
+  write(&repo, "rust/crates/features/cron/src/rounds.rs", ROUNDS);
+  write(&repo, EMBEDDED_RUST, "member\n");
+  write(&repo, EMBEDDED_WEB, "const groups = 1;\n");
+  write(&repo, PLAIN_WEB, "body {}\n");
+  git(&sandbox, &repo, &["init", "-q", "-b", "main"]);
+  let base = commit(&sandbox, &repo, "base");
+
+  git(&sandbox, &repo, &["checkout", "-q", "-b", "embedded", &base]);
+  write(&repo, EMBEDDED_WEB, "const groups = 2;\n");
+  let embedded = commit(&sandbox, &repo, "embedded web change");
+
+  git(&sandbox, &repo, &["checkout", "-q", "-b", "plain", &base]);
+  write(&repo, PLAIN_WEB, "body { color: red; }\n");
+  let plain = commit(&sandbox, &repo, "plain web change");
+
+  git(&sandbox, &repo, &["checkout", "-q", "-b", "rust", &base]);
+  write(&repo, EMBEDDED_RUST, "member two\n");
+  let rust = commit(&sandbox, &repo, "rust include change");
+
+  let home = sandbox.dir("home");
+  let clone = home.join("improve").join(DIRECTION).join("charlie-bot");
+  fs::create_dir_all(clone.parent().expect("the clone's parent")).expect("the round directory");
+  git(&sandbox, sandbox.root(), &["clone", "-q", &repo.display().to_string(), &clone.display().to_string()]);
+  sandbox.stub("cargo", CARGO);
+  sandbox.stub("trial", TRIAL);
+  Checkout {
+    evidence: sandbox.dir("evidence"),
+    cargo_log: sandbox.root().join("cargo.log"),
+    trial_log: sandbox.root().join("trial.log"),
+    repo,
+    home,
+    clone,
+    base,
+    embedded,
+    plain,
+    rust,
+    sandbox,
+  }
+}
+
+impl Checkout {
+  fn env(&self) -> Env {
+    let mut env = self.sandbox.env();
+    env.insert("HOME".to_string(), self.home.display().to_string());
+    env.insert("IMPROVE_DIRECTION".to_string(), DIRECTION.to_string());
+    env.insert("IMPROVE_TRIAL_USE_LOCK".to_string(), "0".to_string());
+    env.insert("CHARLIEBOT_RELEASE_RUN_DIR".to_string(), self.evidence.display().to_string());
+    env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.root().join("bench.lock").display().to_string());
+    env.insert("CARGO_LOG".to_string(), self.cargo_log.display().to_string());
+    env.insert("TRIAL_LOG".to_string(), self.trial_log.display().to_string());
+    env
+  }
+
+  /// A kit script of the synthetic checkout. The clone runs the kit's copy, as a round runs the kit of its commit.
+  fn kit(&self, name: &str) -> PathBuf {
+    self.repo.join("dev/improve").join(name)
+  }
+
+  /// Checks the clone out at `commit`, detached.
+  fn at(&self, commit: &str) {
+    git(&self.sandbox, &self.clone, &["checkout", "-q", "--detach", commit]);
+  }
+
+  /// Runs dev/improve/side-build.sh for `commit` into `dir`, from the clone.
+  fn build(&self, commit: &str, dir: &Path) -> Run {
+    let mut command = harness::command("bash", &self.env());
+    command.current_dir(&self.clone).arg(self.kit("side-build.sh")).args(["build", commit]).arg(dir);
+    harness::run(&mut command)
+  }
+
+  /// Runs dev/improve/trial-side.sh for a serve side of `commit` with the server binary at `binary`, from the clone.
+  fn side(&self, commit: &str, binary: &Path) -> Run {
+    let mut command = harness::command("bash", &self.env());
+    command
+      .current_dir(&self.clone)
+      .arg(self.kit("trial-side.sh"))
+      .arg(self.sandbox.bin().join("trial"))
+      .args(["--serve", commit])
+      .arg(binary)
+      .args(["--", "driver"]);
+    harness::run(&mut command)
+  }
+
+  fn trial_ran(&self) -> bool {
+    self.trial_log.exists()
+  }
+
+  fn evidence_is_empty(&self) -> bool {
+    fs::read_dir(&self.evidence).expect("the evidence directory").next().is_none()
+  }
+}
+
+/// The binary that `side-build.sh build <commit>` writes into `dir`, with its record beside it.
+fn built(world: &Checkout, commit: &str, name: &str) -> PathBuf {
+  let dir = world.sandbox.root().join(name);
+  let run = world.build(commit, &dir);
+  assert_eq!(run.code, 0, "side-build at {commit}: {}", run.describe());
+  dir.join("charliebot-server")
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_binary_built_from_origin_main_refuses_a_side_whose_diff_touches_an_embedded_web_file() {
+  let world = checkout();
+  world.at(&world.base);
+  let binary = built(&world, &world.base, "bin-base");
+  world.at(&world.embedded);
+  let run = world.side(&world.embedded, &binary);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(EMBEDDED_WEB), "the refusal names the embedded file: {}", run.describe());
+  assert!(run.stderr.contains("side-build.sh build"), "the refusal names the remedy: {}", run.describe());
+  assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
+  assert!(world.evidence_is_empty(), "a refused side wrote a record: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_same_embedded_change_proceeds_with_a_binary_built_from_the_branch() {
+  let world = checkout();
+  world.at(&world.embedded);
+  let binary = built(&world, &world.embedded, "bin-embedded");
+  let run = world.side(&world.embedded, &binary);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.trial_ran(), "the side did not start its trial: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_web_change_outside_the_embedded_set_serves_from_the_origin_main_binary() {
+  let world = checkout();
+  world.at(&world.base);
+  let binary = built(&world, &world.base, "bin-base");
+  world.at(&world.plain);
+  let run = world.side(&world.plain, &binary);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.trial_ran(), "the side did not start its trial: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_rust_include_change_refuses_the_origin_main_binary_and_names_the_included_file() {
+  let world = checkout();
+  world.at(&world.base);
+  let binary = built(&world, &world.base, "bin-base");
+  world.at(&world.rust);
+  let run = world.side(&world.rust, &binary);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(EMBEDDED_RUST), "the refusal names the included file: {}", run.describe());
+  assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_binary_without_a_source_record_is_refused_by_name() {
+  let world = checkout();
+  world.at(&world.base);
+  let recorded = built(&world, &world.base, "bin-base");
+  let unrecorded = world.sandbox.dir("bin-unrecorded").join("charliebot-server");
+  fs::copy(&recorded, &unrecorded).expect("the binary copy");
+  world.at(&world.embedded);
+  let run = world.side(&world.embedded, &unrecorded);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("is missing"), "the refusal names the missing record: {}", run.describe());
+  assert!(run.stderr.contains(".source-commit"), "the refusal names the record file: {}", run.describe());
+  assert!(!world.trial_ran(), "a refused side started its trial: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn side_build_refuses_a_clone_at_another_commit_or_with_tracked_changes_before_cargo_runs() {
+  let world = checkout();
+  world.at(&world.base);
+  let other = world.sandbox.root().join("bin-other");
+  let run = world.build(&world.embedded, &other);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("is at"), "the refusal names the clone's commit: {}", run.describe());
+  assert!(!world.cargo_log.exists(), "cargo ran for a clone at another commit");
+
+  world.at(&world.embedded);
+  write(&world.clone, EMBEDDED_WEB, "const groups = 3;\n");
+  let run = world.build(&world.embedded, &other);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("tracked changes"), "the refusal names the changes: {}", run.describe());
+  assert!(!world.cargo_log.exists(), "cargo ran for a clone with tracked changes");
+  assert!(!other.exists(), "a refused build wrote its directory");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_embedded_set_of_the_checkout_names_the_web_files_and_the_rust_includes() {
+  let repo = harness::repo_root();
+  let mut command = harness::command("node", &std::env::vars().collect());
+  command.arg(repo.join("dev/improve/embedded-files.mjs")).arg(&repo).arg("HEAD");
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let set: Vec<&str> = run.stdout.lines().collect();
+  for expected in [
+    "dev/improve/member_kinds.txt",
+    "dev/leak-patterns.sh",
+    "prompts/failure_triage_judge.md",
+    "web/static/js/sidebar/groups.js",
+  ] {
+    assert!(set.contains(&expected), "the embedded set lacks {expected}: {}", run.describe());
+  }
+  assert!(set.iter().all(|file| !file.starts_with("web/tests/")), "a test file is embedded: {}", run.describe());
+}

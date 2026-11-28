@@ -245,6 +245,7 @@ let stopCount = 0;
 function startStopSide(home, dir, extraEnv = {}) {
   const binary = path.join(dir, 'server');
   fs.writeFileSync(binary, 'server binary');
+  fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
   const stub = path.join(dir, 'trial.sh');
   fs.writeFileSync(stub, TRIAL_STUB, { mode: 0o755 });
   stopCount += 1;
@@ -435,6 +436,7 @@ function trialPaths(tmpdir, commit) {
 function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
   const binary = path.join(dir, 'server');
   fs.writeFileSync(binary, 'server binary');
+  fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
   const stub = path.join(dir, 'tree-trial.sh');
   fs.writeFileSync(stub, TREE_STUB, { mode: 0o755 });
   const tmpdir = path.join(dir, 'tmp');

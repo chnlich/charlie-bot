@@ -108,6 +108,11 @@ function writeFile(name, content) {
   return file;
 }
 
+// The source record of a server binary, beside it: the commit its build ran from, as side-build.sh writes it.
+function recordSource(binary, commit) {
+  fs.writeFileSync(`${binary}.source-commit`, `${commit}\n`);
+}
+
 function newRound(prefix) {
   return fs.mkdtempSync(path.join(ROOT, `${prefix}-`));
 }
@@ -225,7 +230,12 @@ async function holdLock() {
   };
 }
 
-const binaryOf = (name, content) => writeFile(name, content);
+// A serve binary with the source record that side-build.sh writes beside it, naming the commit the sides serve.
+function binaryOf(name, content) {
+  const file = writeFile(name, content);
+  recordSource(file, COMMIT);
+  return file;
+}
 
 test('two serve trial sides write two records, each with its own output location', () => {
   const run = newRound('two');
@@ -390,6 +400,7 @@ test('a lock-off ux side writes its side record beside its bench-lock record', (
 test('a lock-off side records a failed binary hash as its exit status', () => {
   const run = newRound('lockless-missing-binary');
   const binary = path.join(run, 'missing-server');
+  recordSource(binary, COMMIT);
   const side = spawnSync(
     'bash',
     [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'missing', '0'],

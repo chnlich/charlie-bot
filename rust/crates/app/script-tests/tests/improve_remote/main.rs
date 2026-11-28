@@ -5,6 +5,7 @@
 //!
 //! The tests that assert a bound on time measure it: the approval preflight must finish inside five seconds.
 
+mod side_binary;
 mod world;
 
 use std::fs;

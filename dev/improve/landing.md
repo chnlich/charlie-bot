@@ -119,10 +119,23 @@ Each side is one serve trial, run through `dev/improve/trial-side.sh`. Its argum
 `--serve --seed-home <the shared mock home> <commit> <server binary> -- <driver command>`, as `scripts/release/trial.sh`
 reads them.
 
-The before and after servers use the same release profile on the same host. For a web-only change, one release binary
-built from `origin/main` serves both the `origin/main` tree and the branch tree, so the change under test is the only
-difference between the sides. For a change that affects server code, the before server represents `origin/main` and the
-after server represents the branch. The intended change is the only source difference between the sides.
+The before and after servers use the same release profile on the same host. One release binary built from `origin/main`
+serves both sides only for a web-page change whose diff touches no file that the server binary embeds at build time: the
+binary then serves the `origin/main` tree and the branch tree alike, so the change under test is the only difference
+between the sides. Any other change runs the after side on a binary built from the branch, and the before side runs
+`origin/main`. The intended change is the only source difference between the sides.
+
+The embedded set is read from the source by `dev/improve/embedded-files.mjs`, from the commits' own objects. It holds
+the web files that `rust/crates/runtime/inline-js/src/names.rs` lists, each resolved as `build.rs` of
+`charliebot-inline-js` resolves it, and the files that production Rust code includes with `include_str!`,
+`include_bytes!` or `include!` (`dev/improve/rust-production-scan.mjs` leaves the test code out). A web file that the
+page reads at run time is not in the set, so the side serves it from its own tree.
+
+Each serve binary records the commit it was built from in `<binary>.source-commit`. Build it with
+`$IMPROVE_KIT_DIR/dev/improve/side-build.sh build <commit> <dir>`, from the round clone checked out at that commit with
+no tracked changes. `dev/improve/trial-side.sh` refuses a serve side whose binary was built from another commit when the
+diff between the two touches a file in the set, before the side takes any screenshot. The refusal names the files and
+the remedy, and it also refuses a binary with no record.
 
 The trial exports `CHARLIEBOT_SERVE_URL`, `CHARLIEBOT_SERVE_AUTH_HEADER` and `CHARLIEBOT_SERVE_PID` to the driver. The
 driver makes every request and process read through that trial's server.

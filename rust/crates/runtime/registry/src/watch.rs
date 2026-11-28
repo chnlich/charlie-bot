@@ -55,6 +55,8 @@ impl TreeWatch {
   /// A watch on each of `trees` and every directory below it, and on the nearest existing directory above it.
   pub(crate) fn new(trees: &[PathBuf]) -> TreeWatch {
     let watch = TreeWatch { revision: AtomicU64::new(1), state: Mutex::new(WatchState::default()) };
+    // SAFETY: inotify_init1 takes flags and no pointer, so it reads no memory of ours. Its negative result is
+    // checked below before the descriptor is used.
     let descriptor = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if descriptor < 0 {
       tracing::warn!(error = %io::Error::last_os_error(), "tree_watch_unavailable");
@@ -62,6 +64,8 @@ impl TreeWatch {
     }
     {
       let mut state = watch.state.lock().expect("the tree watch mutex is not poisoned");
+      // SAFETY: `descriptor` is the non-negative descriptor that inotify_init1 returned above, and no other owner
+      // holds it, so the OwnedFd takes sole ownership and closes the descriptor when the state drops it.
       state.descriptor = Some(unsafe { OwnedFd::from_raw_fd(descriptor) });
       state.trees = trees.to_vec();
       watch.register(&mut state);
@@ -79,6 +83,8 @@ impl TreeWatch {
     let mut buffer = [0u8; READ_BYTES];
     let mut moved = false;
     loop {
+      // SAFETY: `descriptor` is the open inotify descriptor that the locked `state` owns, so no other thread closes it
+      // during the read. `buffer` is a live array of `buffer.len()` bytes for the read to fill.
       let count = unsafe { libc::read(descriptor, buffer.as_mut_ptr().cast(), buffer.len()) };
       if count <= 0 {
         break;
@@ -168,6 +174,8 @@ impl TreeWatch {
       self.blind(state);
       return;
     };
+    // SAFETY: `descriptor` is the open inotify descriptor that the caller's locked `state` owns, so it stays open for
+    // the call. `path` is the NUL-terminated CString built above, which lives until the call returns.
     let watch = unsafe { libc::inotify_add_watch(descriptor, path.as_ptr(), EVENTS) };
     if watch < 0 {
       let error = io::Error::last_os_error();

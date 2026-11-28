@@ -1,0 +1,194 @@
+//! Tests of the retry of a scheduled fire whose bound turn ended on a quota error (`trigger_retry`).
+
+use std::sync::Arc;
+
+use charliebot_agents::backend_availability::BackendAvailability;
+use charliebot_core::event_types;
+use charliebot_registry::context::FeatureContext;
+use charliebot_registry::lost_turn::LostTurn;
+use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::{
+  LAST_RUN_STATUS, SessionMetadata, TASK_SCHEDULE_SLOTS, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
+};
+use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
+use charliebot_tasks::execution::TaskExecutionAdapter;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use serde_json::{Map, Value, json};
+
+use crate::scheduler::CronScheduler;
+use crate::test_support::{auto_manager, feature_context_with_auto, install_execution, write_prompted_task};
+use crate::trigger_retry;
+
+const TASK: &str = "trigger-retry";
+
+/// The trigger inputs of `session_id` that are queued and not yet claimed.
+fn pending_inputs(features: &FeatureContext, session_id: &str) -> Vec<CompactValue> {
+  charliebot_tasks::dispatch::dispatcher(features).unwrap().pending_inputs(session_id).unwrap()
+}
+
+/// The persisted events of `session_id` whose type is `event_type`.
+fn events_of_type(features: &FeatureContext, session_id: &str, event_type: &str) -> Vec<CompactValue> {
+  features
+    .store
+    .load_all_facts(session_id)
+    .unwrap()
+    .into_iter()
+    .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_type))
+    .collect()
+}
+
+/// The scheduled-trigger inputs of `session_id` that a retry admitted.
+fn retry_inputs(features: &FeatureContext, session_id: &str) -> Vec<CompactValue> {
+  events_of_type(features, session_id, event_types::SCHEDULED_TRIGGER)
+    .into_iter()
+    .filter(|event| event.get("id").and_then(CompactValue::as_str).is_some_and(|id| id.ends_with(":retry")))
+    .collect()
+}
+
+/// One value of the task's schedule slot on `meta`.
+fn task_slot(meta: &SessionMetadata, key: &str) -> Option<Value> {
+  meta.extra.get(TASK_SCHEDULE_SLOTS)?.get(TASK)?.get(key).cloned()
+}
+
+/// A manager bound to the one-member pool `auto` on `member-a`, with a prompted task bound to it that never falls due
+/// in these tests (yearly), so only the tests' own fires and retries run.
+async fn bound_task(features: &Arc<FeatureContext>) -> SessionMetadata {
+  let node = auto_manager(features, "trigger-retry-node", "member-a").await.unwrap();
+  let home = features.config.get().unwrap().charliebot_home.clone();
+  write_prompted_task(
+    &home,
+    TASK,
+    &json!({
+      "cron": "0 0 1 2 *", "mode": "worker", "enabled": true,
+      "timezone": "UTC", "session_id": node.id,
+    }),
+  );
+  node
+}
+
+fn utc_whole_second(moment: DateTime<Utc>) -> DateTime<Utc> {
+  Utc.timestamp_opt(moment.timestamp(), 0).unwrap()
+}
+
+#[tokio::test]
+async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_the_second_failure() {
+  let (_home, features) = feature_context_with_auto(&["member-a"]);
+  install_execution(&features).await;
+  // The fire's turn runs through the task execution adapter, so an exhausted pool ends the turn as it does in a server.
+  let adapter: Arc<dyn DispatchExecutor> = features.startup.require::<TaskExecutionAdapter>().unwrap();
+  features.startup.require::<Dispatcher>().unwrap().set_executor(Some(adapter));
+  let reset = utc_whole_second(Utc::now() + Duration::hours(2));
+  let reset_utc = UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
+  let cfg = features.config.get().unwrap();
+  features
+    .startup
+    .require::<BackendAvailability>()
+    .unwrap()
+    .record(
+      &cfg,
+      &features.registry,
+      "member-a",
+      Some(reset_utc),
+      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+      "Claude account pool has no available account",
+    )
+    .unwrap();
+  let node = bound_task(&features).await;
+  let scheduler = CronScheduler::new(Arc::clone(&features));
+
+  // The fire's turn finds no selectable member and ends with the pool's error. Its trigger input is consumed.
+  scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
+  let original = events_of_type(&features, &node.id, event_types::SCHEDULED_TRIGGER);
+  assert_eq!(original.len(), 1, "one trigger input: {original:?}");
+  assert!(pending_inputs(&features, &node.id).is_empty(), "the failed turn claimed the trigger input");
+  let pending = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().expect("the lost fire has a retry");
+  assert_eq!(pending.resume_at, reset_utc, "the retry resumes at the reset the pool names");
+  assert!(retry_inputs(&features, &node.id).is_empty(), "nothing is re-admitted before the reset");
+
+  // Before the reset no retry is admitted; at the reset the same input is admitted once. The pool is still out in real
+  // time, so the retry's turn fails as well and the fire is recorded as failed.
+  scheduler.tick_at(reset - Duration::minutes(1)).await.unwrap();
+  assert!(retry_inputs(&features, &node.id).is_empty(), "no retry before the reset");
+  scheduler.tick_at(reset).await.unwrap();
+  let retries = retry_inputs(&features, &node.id);
+  assert_eq!(retries.len(), 1, "the retry is admitted once: {retries:?}");
+  assert_eq!(
+    retries[0].get("content").and_then(CompactValue::as_str),
+    original[0].get("content").and_then(CompactValue::as_str),
+    "the retry carries the fire's input"
+  );
+  assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
+  let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+  assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("failed")));
+  let errors = events_of_type(&features, &node.id, event_types::ASSISTANT_ERROR);
+  assert!(
+    errors.iter().any(|error| error
+      .get("content")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|text| text.contains("its retry failed as well"))),
+    "the second failure is recorded with its reason: {errors:?}"
+  );
+
+  // A failed retry is never retried again.
+  scheduler.tick_at(reset + Duration::minutes(1)).await.unwrap();
+  assert_eq!(retry_inputs(&features, &node.id).len(), 1, "no third run");
+  assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried() {
+  let (_home, features) = feature_context_with_auto(&["member-a"]);
+  // No executor: the fire's trigger input stays queued, as it does while the turn that claims it has not started.
+  install_execution(&features).await;
+  let node = bound_task(&features).await;
+  let scheduler = CronScheduler::new(Arc::clone(&features));
+  scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
+  let trigger = pending_inputs(&features, &node.id).into_iter().next().expect("the fire's input is queued");
+
+  // The turn starts the fire's bound round, then ends on the quota error.
+  let round = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: format!("cron:{TASK}:2026-11-28T00:00:00+00:00:leaf"),
+        task_parent_id: Some(node.id.clone()),
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec {
+          goal: format!("{TASK} steps"),
+          repo_path: None,
+          base_branch: None,
+          task_type: None,
+          keep_worktree: false,
+          cold_read: None,
+          approver: TaskApprover::User,
+          improve_host: None,
+        }),
+        name: Some(format!("{TASK} round")),
+        backend: None,
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  let lost = LostTurn {
+    session_id: node.id.clone(),
+    run_id: "failed-turn".to_string(),
+    triggers: vec![trigger],
+    resets_at: Some(UtcDateTime::now()),
+    reason: "pool 'auto' has no selectable member".to_string(),
+  };
+  trigger_retry::on_lost_turn(&features, lost).await.unwrap();
+
+  assert!(trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().is_none(), "no retry is recorded");
+  assert!(retry_inputs(&features, &node.id).is_empty(), "no retry is admitted");
+  let skips = events_of_type(&features, &node.id, event_types::SCHEDULED_RUN_SKIPPED);
+  assert_eq!(skips.len(), 1, "the skip reason is recorded: {skips:?}");
+  let reason = skips[0].get("reason").and_then(CompactValue::as_str).unwrap();
+  assert!(reason.contains("already started after the fire") && reason.contains(&round.id), "{reason}");
+  let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+  assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("skipped")));
+}

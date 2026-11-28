@@ -21,6 +21,9 @@ use crate::firing::{input_prefix, round_request_id, round_request_task};
 use crate::steps::StepMember;
 use crate::{host_gate, loader, steps};
 
+/// The skip reason of a fire whose bound session is archived.
+pub(crate) const ARCHIVED_BINDING_SKIP: &str = "binding unavailable: archived";
+
 /// The reader set that `runtime.tasks` reads scheduled tasks through, registered once by this crate.
 pub(crate) fn bound_round_readers() -> BoundRoundReaders {
   BoundRoundReaders { binding: binding_reader, round: round_reader, round_in_flight: round_in_flight_reader }
@@ -233,7 +236,7 @@ fn leaf_has_live_run(
 }
 
 /// The task a worker session was created for, read from its creation fact. `None` for a session no round created.
-fn round_task_of(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<String>> {
+pub(crate) fn round_task_of(features: &FeatureContext, session_id: &str) -> anyhow::Result<Option<String>> {
   let events = features.store.load_all_facts(session_id)?;
   let created =
     events.iter().find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED));

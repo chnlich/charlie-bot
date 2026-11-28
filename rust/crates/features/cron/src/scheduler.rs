@@ -26,12 +26,11 @@ use tokio::task::JoinHandle;
 use crate::config::ScheduledTaskConfig;
 use crate::firing::{firing_ref, round_request_id};
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
-use crate::{host_gate, loader, rounds, session_input, steps};
+use crate::task_slots::update_task_slot;
+use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
 
 const TICK_SECONDS: u64 = 60;
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
-/// The skip reason of a fire whose bound session is archived.
-const ARCHIVED_BINDING_SKIP: &str = "binding unavailable: archived";
 
 /// The shared scheduler runtime installed after recovery finishes. It keeps no per-round state: whether a round is in
 /// flight is read from the persisted runs (`round_in_flight`).
@@ -84,6 +83,9 @@ impl CronScheduler {
     for task in &tasks {
       if !task.enabled || task.session_id.is_none() {
         continue;
+      }
+      if let Err(error) = trigger_retry::admit_due(&self.features, task, now).await {
+        tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
       }
       if let Err(error) = self.maybe_run(task, &cfg, now).await {
         tracing::error!(task = %task.name, error = %error, "scheduler_task_error");
@@ -348,12 +350,15 @@ impl CronScheduler {
     session: &SessionMetadata,
   ) -> anyhow::Result<Option<String>> {
     if self.features.store.task_state(&session.id)? != "open" {
-      return Ok(Some(ARCHIVED_BINDING_SKIP.to_string()));
+      return Ok(Some(rounds::ARCHIVED_BINDING_SKIP.to_string()));
     }
     if task.is_prompt()
       && let Some(input) = rounds::trigger_input_in_flight(&self.features, task, &session.id)?
     {
       return Ok(Some(format!("previous round still running ({input})")));
+    }
+    if let Some(retry) = trigger_retry::pending_retry(&self.features, &task.name, &session.id)? {
+      return Ok(Some(format!("previous round still running (retry {})", retry.input_id)));
     }
     if let Some(round) = rounds::round_in_flight(&self.features, task, &session.id, cfg)? {
       return Ok(Some(format!("previous round still running ({round})")));
@@ -718,7 +723,7 @@ impl CronScheduler {
     update_task_slot(&self.features, session_id, task_name, json!({LAST_RUN_STATUS: status})).await
   }
 
-  async fn run_now(&self, name: &str) -> Result<TaskRunResult, RunError> {
+  pub(crate) async fn run_now(&self, name: &str) -> Result<TaskRunResult, RunError> {
     let cfg = self.features.config.get().map_err(|error| RunError::Failed(error.to_string()))?;
     let snapshot = loader::load_snapshot(&self.features, &cfg).map_err(|error| RunError::Failed(error.to_string()))?;
     let task =
@@ -813,19 +818,6 @@ impl Service for SchedulerService {
 /// A string key of one task's entry in the session's schedule slots.
 fn task_slot_string(session: &SessionMetadata, task_name: &str, key: &str) -> Option<String> {
   session.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-/// Merge `values` into one task's entry of the session's schedule slots. The other tasks bound to the session keep
-/// their entries.
-async fn update_task_slot(
-  features: &FeatureContext,
-  session_id: &str,
-  task_name: &str,
-  values: Value,
-) -> anyhow::Result<()> {
-  let values = values.as_object().cloned().ok_or_else(|| anyhow::anyhow!("task slot updates must be an object"))?;
-  features.store.update_slot_entry_fields(session_id, "cron", TASK_SCHEDULE_SLOTS, task_name, values).await?;
-  Ok(())
 }
 
 async fn wait_for_steps_boundary(mut boundary: tokio::sync::watch::Receiver<crate::boundary::BoundaryNotice>) {

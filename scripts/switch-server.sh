@@ -984,7 +984,7 @@ delegation_read_first_command() {
 # not pass.
 delegation_first_command_passed() {
   [ "$FIRST_RESULT" = command-ok ] && [ -n "$FIRST_CWD" ] && [ "$FIRST_CWD" != "$REPO_ROOT" ] \
-    && git -C "$REPO_ROOT" worktree list --porcelain | grep -Fxq "worktree $FIRST_CWD"
+    && git -C "$REPO_ROOT" worktree list --porcelain | grep -Fx "worktree $FIRST_CWD" > /dev/null
 }
 
 # delegation_no_pass WHEN: the first command did not pass, and the run is at WHEN (the wait ended, or the run ended). A

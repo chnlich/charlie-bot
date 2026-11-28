@@ -3,7 +3,9 @@
 //! the page and the bootstrap read this one module. The page reads the rule's `thread` entry for the same thread rows
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
-use charliebot_core::event_types::{AGENT_MESSAGE, NUDGE_OF, THREAD_PLATFORM_KEYS, USER, WEB_REPLY, WEB_REPLY_NOTICE};
+use charliebot_core::event_types::{
+  AGENT_MESSAGE, NUDGE_OF, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
+};
 use serde_json::{Value, json};
 
 use crate::{Store, StoreResult, run_logs};
@@ -11,8 +13,6 @@ use crate::{Store, StoreResult, run_logs};
 /// The reply layer's roles: the user's messages, the agent's web replies and the notices that answer them. The web
 /// reply dialog reads these alone.
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
-/// The role of a reply a chat thread received. Its `platform` names the platform and its `content` is the reply.
-pub const THREAD_REPLY_ROLE: &str = "thread_reply";
 /// The role of the draft card, which the page shows from the pending draft and no event carries.
 pub const DRAFT_ROLE: &str = "draft";
 /// The roles the page's For-you layer shows: the reply layer, the thread replies and the draft card.

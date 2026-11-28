@@ -854,6 +854,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::prompts::SNAPSHOT_FILENAME`.",
   },
   OwnerRow {
+    name: "prompts",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::PROMPTS_DIR_NAME`, or `charliebot_tasks::prompts::prompt_doc_path` for a path \
+           under it.",
+  },
+  OwnerRow {
     name: "prompts/worker.md",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::spawner_prompt::WORKER_PROMPT_PATH`.",

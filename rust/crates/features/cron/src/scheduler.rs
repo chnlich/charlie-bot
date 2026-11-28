@@ -200,7 +200,11 @@ impl CronScheduler {
   /// roots that the sites are reported under.
   fn literal_sites(&self, cfg: &CharlieBotConfig, prompts: &[PathBuf]) -> anyhow::Result<(Vec<Hit>, Roots)> {
     let repo = self.features.startup.require::<RepoRoot>()?;
-    let mut paths = charliebot_backend_check::default_paths(None, &cfg.charliebot_home);
+    let mut paths = charliebot_backend_check::default_paths(
+      None,
+      &cfg.charliebot_home,
+      &["improve", charliebot_tasks::prompts::PROMPTS_DIR_NAME, "scripts", "skills"],
+    );
     paths.extend_from_slice(prompts);
     let roots = gate::roots(Some(repo.path()), &cfg.charliebot_home)?;
     let vocab = Vocabulary::of_config(&self.features.registry, cfg)?;

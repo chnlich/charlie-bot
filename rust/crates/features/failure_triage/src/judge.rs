@@ -30,11 +30,6 @@ pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a backend that outlived [`JUDGE_TIMEOUT`] stays at the back of the judge's rotation.
 pub const JUDGE_COOLDOWN: time::Duration = time::Duration::minutes(5);
 
-/// The judge contract, read from the repository's prompt file.
-pub fn system_prompt() -> &'static str {
-  include_str!("../../../../../prompts/failure_triage_judge.md")
-}
-
 /// One verdict class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -166,14 +161,15 @@ fn headings(candidates: &[LessonCandidate]) -> String {
   format!("[{}]", listed.join(", "))
 }
 
-/// The judge's dependencies: the config and pool that rotate, the registry that builds each backend, and the
-/// environment its child inherits.
+/// The judge's dependencies: the config and pool that rotate, the registry that builds each backend, the environment
+/// its child inherits, and the judge contract that each call sends as its system prompt.
 pub struct JudgeBackends<'a> {
   pub cfg: &'a CharlieBotConfig,
   pub registry: Arc<Registry>,
   pub base_env: &'a Env,
   pub pool: Arc<BackendPool>,
   pub timeout: Duration,
+  pub system_prompt: &'a str,
 }
 
 impl<'a> JudgeBackends<'a> {
@@ -183,8 +179,9 @@ impl<'a> JudgeBackends<'a> {
     registry: Arc<Registry>,
     base_env: &'a Env,
     pool: Arc<BackendPool>,
+    system_prompt: &'a str,
   ) -> JudgeBackends<'a> {
-    JudgeBackends { cfg, registry, base_env, pool, timeout: JUDGE_TIMEOUT }
+    JudgeBackends { cfg, registry, base_env, pool, timeout: JUDGE_TIMEOUT, system_prompt }
   }
 }
 
@@ -195,7 +192,7 @@ impl<'a> JudgeBackends<'a> {
 /// The members come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
 /// the judge keeps neither.
 pub async fn judge_signature(backends: &JudgeBackends<'_>, input: &JudgeInput) -> Result<Judgement, JudgeError> {
-  let system = system_prompt();
+  let system = backends.system_prompt;
   let prompt = user_prompt(input);
   let target = backends.cfg.backends.calls.get(CallClass::Triage);
   let mut last_error = None;
@@ -550,6 +547,7 @@ mod tests {
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
+      system_prompt: "judge contract",
     };
     // Another shared caller takes the first slot, so the judge must try beta before alpha. No "synthetic" type is
     // registered, so each build fails and the last error names the last member tried. That member is alpha under the
@@ -573,6 +571,7 @@ mod tests {
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
+      system_prompt: "judge contract",
     };
 
     let judgement = judge_signature(&backends, &judge_input()).await.unwrap();
@@ -594,6 +593,7 @@ mod tests {
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
+      system_prompt: "judge contract",
     };
 
     record_member_failure(
@@ -635,6 +635,7 @@ mod tests {
       base_env: &env,
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
+      system_prompt: "judge contract",
     };
     let mut tried = Vec::new();
     let mut offered = Vec::new();

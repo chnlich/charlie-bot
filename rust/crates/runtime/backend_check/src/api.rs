@@ -10,13 +10,10 @@ use crate::rules::Class;
 use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
 
-/// The profile-home directories a default scan reads: the machinery that a profile's runs read and execute.
-pub const PROFILE_SCAN_DIRS: [&str; 4] = ["improve", "prompts", "scripts", "skills"];
-
-/// The paths a scan reads when none is named: the repository, when there is one, and each directory of
-/// [`PROFILE_SCAN_DIRS`] that the profile home under `home` holds.
-pub fn default_paths(repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
-  let profile = PROFILE_SCAN_DIRS.iter().map(|dir| home.join(dir)).filter(|dir| dir.is_dir());
+/// The paths a scan reads when none is named: the repository, when there is one, and each of `profile_dirs` that the
+/// profile home under `home` holds. The caller names the profile-home directories that hold a profile's machinery.
+pub fn default_paths(repo: Option<&Path>, home: &Path, profile_dirs: &[&str]) -> Vec<PathBuf> {
+  let profile = profile_dirs.iter().map(|dir| home.join(dir)).filter(|dir| dir.is_dir());
   repo.map(Path::to_path_buf).into_iter().chain(profile).collect()
 }
 
@@ -116,7 +113,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("skills")).unwrap();
     fs::create_dir(home.path().join("improve")).unwrap();
-    let paths = default_paths(Some(repo.path()), home.path());
+    let paths = default_paths(Some(repo.path()), home.path(), &["improve", "prompts", "skills"]);
     assert_eq!(paths, vec![repo.path().to_path_buf(), home.path().join("improve"), home.path().join("skills")]);
   }
 

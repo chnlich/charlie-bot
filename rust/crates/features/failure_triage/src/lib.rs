@@ -22,7 +22,7 @@ pub use collect::{
 pub use entry::register;
 pub use judge::{
   BackendJudge, JUDGE_COOLDOWN, JUDGE_TIMEOUT, JudgeBackends, JudgeError, JudgeInput, JudgeRunner, Judgement,
-  NativeOneShotError, Verdict, evaluate_response, judge_signature, native_one_shot_text, system_prompt, user_prompt,
+  NativeOneShotError, Verdict, evaluate_response, judge_signature, native_one_shot_text, user_prompt,
 };
 pub use lessons::{CANDIDATE_LIMIT, LESSONS_FILE_NAME, LessonCandidate, LessonIndex};
 pub use scan::{JUDGE_CONCURRENCY, NO_CAUSE_FIX_SCOPE, RowVerdict, ScanRow, preflight, scan};

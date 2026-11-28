@@ -60,6 +60,7 @@ use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{CompactValue, CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::master_queue;
 use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
+use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::{TextReadError, read_text};
 use charliebot_tasks::turn_hooks::received_receipts;
 use charliebot_triggers::triggers::{TriggerCreateError, TriggerManager};
@@ -369,7 +370,7 @@ impl From<anyhow::Error> for ThreadReplyError {
 /// Read one prompts doc fresh from disk, with universal newlines and both-sided whitespace trimmed.
 /// A missing or unreadable doc fails with its name, its path and the likely cause.
 pub fn load_prompt_doc(repo: &RepoRoot, name: &str, likely_cause: &str) -> anyhow::Result<String> {
-  let path = repo.path().join("prompts").join(name);
+  let path = repo.path().join(PROMPTS_DIR_NAME).join(name);
   let text = read_text(&path)
     .map_err(|error| error.into_error(&path))
     .with_context(|| format!("{name} prompt not found at {} — {likely_cause}", path.display()))?;
@@ -383,7 +384,7 @@ fn load_scope_doc(
   charliebot_home: &Path,
   platform: &ThreadPlatform,
 ) -> anyhow::Result<(String, String)> {
-  let host_path = charliebot_home.join("prompts").join(platform.scope_doc);
+  let host_path = charliebot_home.join(PROMPTS_DIR_NAME).join(platform.scope_doc);
   match read_text(&host_path) {
     Ok(text) => Ok((str_methods::strip(&text).to_string(), host_path.display().to_string())),
     // Only an absent host file falls back to the repo default. The same absence `host_supplement` treats as no file.
@@ -393,7 +394,7 @@ fn load_scope_doc(
         platform.scope_doc,
         &format!("the repo checkout most likely predates the {} addition commit", platform.scope_doc),
       )?;
-      Ok((doc, format!("prompts/{}", platform.scope_doc)))
+      Ok((doc, prompt_doc_path(platform.scope_doc)))
     }
     Err(TextReadError::Io(error)) => {
       let what = format!("host scope doc is unreadable: {}", host_path.display());
@@ -436,7 +437,7 @@ pub fn thread_reply_contract(
 /// The contract as one full rule segment. Its sources name the scope doc file actually read and the two repo docs the
 /// text joins, so the prompt-source audit reaches each file (`thread_reply_segment`).
 pub fn thread_reply_segment(contract: ThreadReplyContract) -> RuleSegment {
-  let sources = [contract.scope_source, format!("prompts/{REDLINE_DOC}"), format!("prompts/{REPLY_FORMAT_DOC}")]
+  let sources = [contract.scope_source, prompt_doc_path(REDLINE_DOC), prompt_doc_path(REPLY_FORMAT_DOC)]
     .into_iter()
     .map(|source_ref| PromptSource { scope: SCOPE_BASE.to_string(), source_ref, source_session_id: None })
     .collect();

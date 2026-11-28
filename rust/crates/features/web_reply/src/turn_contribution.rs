@@ -18,6 +18,7 @@ use charliebot_registry::turn::{
   CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution, TurnInput,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::read_text;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -38,10 +39,10 @@ impl TurnContribution for WebReplyTurnContribution {
     if kind != RunKind::ManagerTurn.as_str() || !reply::is_manager_session(meta) {
       return Ok(Vec::new());
     }
-    let text = rules_text(&repo.path().join("prompts").join(reply::RULES_FILE))?;
+    let text = rules_text(&repo.path().join(PROMPTS_DIR_NAME).join(reply::RULES_FILE))?;
     let source = PromptSource {
       scope: SCOPE_BASE.to_string(),
-      source_ref: format!("prompts/{}", reply::RULES_FILE),
+      source_ref: prompt_doc_path(reply::RULES_FILE),
       source_session_id: None,
     };
     Ok(vec![RuleSegment { text, sources: vec![source], delivery: DELIVERY_FULL.to_string() }])

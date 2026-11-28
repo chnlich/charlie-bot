@@ -121,7 +121,11 @@ fn check_command(args: CheckArgs) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let (repo, paths) = if args.paths.is_empty() {
     let repo = working_tree()?;
-    let paths = charliebot_backend_check::default_paths(repo.as_deref(), &home);
+    let paths = charliebot_backend_check::default_paths(
+      repo.as_deref(),
+      &home,
+      &["improve", charliebot_tasks::prompts::PROMPTS_DIR_NAME, "scripts", "skills"],
+    );
     if paths.is_empty() {
       return Err(CliExit::usage("no repository and no profile machinery to scan; name the paths to scan"));
     }

@@ -6,6 +6,7 @@ use std::process::Command;
 
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_registry::pages::package_directory;
+use charliebot_tasks::prompts::prompt_doc_path;
 use clap::Args;
 
 use crate::artifact_check::Genre;
@@ -74,7 +75,7 @@ fn wrap_fragment(
   repo_root: &Path,
   node_command: &[OsString],
 ) -> Result<PathBuf, String> {
-  let template_rel = format!("prompts/{}", crate::artifact_check::genre_template(genre));
+  let template_rel = prompt_doc_path(crate::artifact_check::genre_template(genre));
   let template_path = repo_root.join(&template_rel);
   let template =
     std::fs::read_to_string(&template_path).map_err(|error| format!("could not read {template_rel}: {error}"))?;

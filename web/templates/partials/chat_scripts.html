@@ -1,6 +1,13 @@
 <!-- The chat page's script tail: the engine renders and strips it once per template version. -->
-  {# The icon meanings the page's scripts draw with cbIcon(), from their sources. A script that draws another meaning adds its key here: cbIcon throws on a key the table lacks. #}
-  <script>{{ icon_script(['add', 'archive', 'attachment', 'clone', 'close', 'delegated', 'delete', 'disclosure', 'disclosure-open', 'done', 'dot', 'explain', 'failed', 'leads-to', 'loading', 'notification', 'offline-panel', 'open', 'plan', 'rate-down', 'rate-up', 'retry', 'ring', 'scheduled', 'settings', 'star', 'starred', 'subtasks-running', 'unarchive', 'voice', 'waiting', 'waiting-on-you', 'warning', 'worker']) }}{% include 'js/icons.js' %}</script>
+  {# The icon meanings the page's scripts draw with cbIcon(), from their sources: web/static/js and each
+     web/features/*/static. A script that draws another meaning adds its key here: cbIcon throws on a key the table
+     lacks. #}
+  <script>{{ icon_script([
+    'add', 'archive', 'attachment', 'clone', 'close', 'comment', 'delegated', 'delete', 'disclosure',
+    'disclosure-open', 'done', 'dot', 'expand-down', 'expand-up', 'explain', 'failed', 'leads-to', 'loading',
+    'notification', 'offline-panel', 'open', 'plan', 'rate-down', 'rate-up', 'resize', 'retry', 'ring', 'scheduled',
+    'settings', 'star', 'starred', 'subtasks-running', 'unarchive', 'voice', 'waiting', 'waiting-on-you', 'warning',
+    'worker']) }}{% include 'js/icons.js' %}</script>
   <script>{% include 'js/platform.js' %}</script>
   <script>{% include 'js/math-scanner.js' %}</script>
   <script>{% include 'js/markdown-renderer.js' %}</script>

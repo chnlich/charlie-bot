@@ -75,13 +75,20 @@ fn call_id() -> io::Result<String> {
   Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// A command for `program` that reaches the user manager. Agent processes disable the session bus
+/// (`DBUS_SESSION_BUS_ADDRESS=disabled:`) so their tools cannot start arbitrary user units, and `systemd-run --user` and
+/// `systemctl --user` honor that address and fail to connect. The call entry is a trusted client: it starts the guard and
+/// stops it after the command, so both clients drop the address and reach the manager over its private socket.
+fn user_manager_client(program: &str) -> Command {
+  let mut command = Command::new(program);
+  command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+  command
+}
+
 /// Start the guard unit that ends the call at its deadline. A unit that does not start is an error, so the command does
 /// not run.
 fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
-  let output = Command::new("systemd-run")
-    // Agent processes disable the session bus so their tools cannot start arbitrary user units. This trusted client
-    // must reach the user manager to start the deadline guard.
-    .env_remove("DBUS_SESSION_BUS_ADDRESS")
+  let output = user_manager_client("systemd-run")
     .args(["--user", "--quiet", "--collect"])
     .arg(format!("--unit={unit}"))
     .arg("--")
@@ -138,7 +145,7 @@ fn finish_idle(unit: &str, call_dir: &Path) -> io::Result<()> {
   if CgroupGuardHost::new(call_dir).populated()? {
     return Ok(());
   }
-  let output = Command::new("systemctl").args(["--user", "stop", unit]).output()?;
+  let output = user_manager_client("systemctl").args(["--user", "stop", unit]).output()?;
   if !output.status.success() {
     return Err(io::Error::other(format!(
       "cannot stop the foreground guard unit {unit}: {}",

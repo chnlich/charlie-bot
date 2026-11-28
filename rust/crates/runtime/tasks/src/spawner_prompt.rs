@@ -27,6 +27,8 @@ pub const WORKER_PROMPT_PATH: &str = "prompts/worker.md";
 /// The canonical plan template under the checkout's `prompts/`: the template the verify contract names, and the
 /// template a plan page carries flattened into its own `<style>` block.
 pub const PLAN_TEMPLATE_PATH: &str = "prompts/plan_template.html";
+/// The file name of the canonical plan template: `PLAN_TEMPLATE_PATH` is `prompts/` followed by this name.
+pub const PLAN_TEMPLATE_FILE: &str = "plan_template.html";
 
 /// The extraction name a failed worker-template read reports: it names the commit a stale checkout predates. The
 /// prompt-body reads of `WORKER_PROMPT_PATH` pass it, so their failure text names one extraction.

@@ -1545,6 +1545,7 @@ fn a_refused_write_boundary_exits_7_and_starts_no_scope() {
   env.insert("FAKE_SANDBOX_REFUSE".to_string(), "1".to_string());
   let run = world.run(&env);
   assert_refused_before_start(&world, &run, "the write boundary does not start");
+  assert_round_cgroup_removed(&world);
 }
 
 #[test]
@@ -1590,6 +1591,21 @@ fn assert_refused_before_start(world: &World, run: &harness::Run, needle: &str) 
   assert!(!world.scope_started(), "the refused round started a scope:\n{}", world.systemctl_calls());
   assert!(!world.claude_ran(), "the refused round started claude");
   assert!(!world.codex_ran(), "the refused round started codex");
+}
+
+/// The round cgroup that the round's boundary named: every start named the same charliebot-round directory under the
+/// user's cgroup base, one start found it present, and the round has removed it. Returns its path.
+fn assert_round_cgroup_removed(world: &World) -> String {
+  let starts = world.boundary_cgroups();
+  let (cgroup, _) = starts.first().expect("the round never started the boundary");
+  assert!(starts.iter().all(|(path, _)| path == cgroup), "the round named more than one cgroup: {starts:?}");
+  assert!(starts.iter().any(|(_, state)| state == "present"), "the boundary never found its round cgroup: {starts:?}");
+  assert!(
+    Path::new(cgroup).file_name().is_some_and(|name| name.to_string_lossy().starts_with("charliebot-round-")),
+    "the round named no charliebot-round directory: {cgroup}"
+  );
+  assert!(!Path::new(cgroup).exists(), "the round cgroup survived the round: {cgroup}");
+  cgroup.clone()
 }
 
 const FOCUSED_REVIEW_KEY: &str = "focused-review-key";
@@ -2716,6 +2732,7 @@ fn a_termed_wrapper_ends_its_scope_and_leaves_no_process() {
   );
   assert!(text.contains(&pid.to_string()), "the termed wrapper did not name process {pid}:\n{text}");
   assert!(process_ended(pid), "process {pid} outlived the termed wrapper's scope");
+  assert_round_cgroup_removed(&world);
 }
 
 #[test]
@@ -2732,6 +2749,70 @@ fn an_absent_scope_starts_without_a_reset() {
   );
   assert!(!calls.contains("reset-failed"), "the runner reset a scope it never found failed:\n{calls}");
   assert!(!stderr(&run).contains("cleared the failed scope"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_round_names_one_cgroup_for_its_boundary_and_its_member_and_removes_it_when_the_round_ends() {
+  let world = World::new();
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  let cgroup = assert_round_cgroup_removed(&world);
+  let member_cgroup = world.claude_environment().get("CHARLIEBOT_SESSION_CGROUP").cloned();
+  assert_eq!(member_cgroup.as_deref(), Some(cgroup.as_str()), "the member does not run in the round cgroup");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left() {
+  // The round's scope and its guard units are real systemd units, so this test has a direction of its own.
+  let direction = "roundcgroup";
+  let world = World::new_with_direction(direction);
+  world.use_real_round_tools();
+  let call_output = world.sandbox.root().join("guarded-call.txt");
+  let mut env = world.env();
+  // The command leaves a background job running after the call ends, so the round's end has a call cgroup to remove.
+  env.insert(
+    "FAKE_CLAUDE_GUARDED_COMMAND".to_string(),
+    "cat /proc/self/cgroup; sleep 600 & echo leftover=$!".to_string(),
+  );
+  env.insert("FAKE_CLAUDE_GUARDED_OUTPUT".to_string(), call_output.display().to_string());
+  let run = world.run(&env);
+  for tmpdir in [format!("/tmp/improve-{direction}"), format!("/tmp/improve-{direction}-tmp")] {
+    if Path::new(&tmpdir).exists() {
+      fs::remove_dir_all(&tmpdir).expect("the round's own TMPDIR");
+    }
+  }
+
+  let output = fs::read_to_string(&call_output).unwrap_or_default();
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    output.lines().any(|line| line == "status=0"),
+    "the guarded call did not succeed:\n{output}\n{}",
+    run.describe()
+  );
+  let call = output.lines().find_map(|line| line.strip_prefix("0::")).expect("the call's cgroup line");
+  let (parent, name) = call.rsplit_once('/').expect("the call's cgroup under a parent");
+  assert!(name.starts_with("call-"), "the command did not run in a call cgroup: {call}");
+  // The real boundary writes no stand-in record, so the round cgroup is the call's parent, which the member's
+  // environment must name too.
+  let cgroup = format!("/sys/fs/cgroup{parent}");
+  let member_cgroup = world.claude_environment().get("CHARLIEBOT_SESSION_CGROUP").cloned();
+  assert_eq!(member_cgroup.as_deref(), Some(cgroup.as_str()), "the call's parent is not the member's round cgroup");
+  assert!(!Path::new(&cgroup).exists(), "the round cgroup survived the round: {cgroup}");
+  let leftover: u32 = output
+    .lines()
+    .find_map(|line| line.strip_prefix("leftover="))
+    .expect("the background job's pid")
+    .parse()
+    .expect("a pid");
+  assert!(process_ended(leftover), "the background job outlived the round: pid {leftover}");
+  assert!(
+    stderr(&run).contains(&leftover.to_string()),
+    "the round named no process it left in its cgroup:\n{}",
+    run.describe()
+  );
 }
 
 #[test]

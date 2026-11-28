@@ -71,6 +71,17 @@
 # the runner ended without one; `--round-output` prints the output after an offset; `--round-release` removes the record
 # once the launcher has read it. A record that no launcher released is removed a day after its status. The launcher sends
 # this file on standard input to each `--round-*` call, so the calls need no copy of the runner on the host.
+#
+# The round's cgroup, where its guarded shell commands run (round-cgroup.sh). Before the write boundary starts, the
+# wrapper makes charliebot-round-<launch id> under this user's delegated cgroup base, user@<uid>.service, and exports
+# its path as CHARLIEBOT_SESSION_CGROUP; every boundary start names it with --round-cgroup. The boundary adds that
+# directory and nothing wider to its writes; each guarded command makes its call cgroup inside it. A move into a call
+# cgroup needs write access to cgroup.procs of the common ancestor of the caller's cgroup and the call cgroup. The
+# round's scope, improve-<direction>.scope, sits under user@<uid>.service/app.slice, so that ancestor is
+# user@<uid>.service, whose cgroup.procs systemd delegates to the user. A process of an ssh session sits outside that
+# subtree and cannot make the move. The wrapper removes the directory on every exit it traps, after its scope ends: it
+# ends the processes under it, stops the guard units of its calls and removes the call cgroups. SIGKILL runs no trap,
+# so it leaves the directory; the guard units still end each call at its deadline.
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve runner:'
@@ -1060,7 +1071,8 @@ run_in_scope() {
   # The agent's stream goes to the event log as well as to the runner's stdout: pr-merge reads the round's tool calls
   # from it. The log exists even when the agent writes nothing.
   : >>"$ROUND_EVENTS"
-  "$RUNNER_ROOT/bin/improve-sandbox" "$direction" -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
+  "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
+    -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
   record_memory_peak
   # A review that outlives its agent never reaches the pull request, so the round fails by name. Other leftovers keep
   # the handling of a stale scope at the start (above).
@@ -1138,7 +1150,7 @@ check_round_dependencies() {
 # exec.
 check_boundary_starts() {
   local output
-  output=$("$RUNNER_ROOT/bin/improve-sandbox" "$direction" -- true 2>&1) \
+  output=$("$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" -- true 2>&1) \
     || fail 7 "the write boundary does not start, so the round does not start: ${output:-improve-sandbox printed no diagnostic}"
 }
 
@@ -1181,7 +1193,8 @@ check_browser_starts() {  # <browser>
   local browser=$1 scratch output status=0 error
   scratch=$(mktemp -d -- "$ROUND_TMPDIR/browser-check.XXXXXXXX") \
     || fail 1 "cannot make the browser check's directory under $ROUND_TMPDIR"
-  output=$(timeout 60 "$RUNNER_ROOT/bin/improve-sandbox" "$direction" -- "$browser" --headless=new --no-sandbox \
+  output=$(timeout 60 "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
+    -- "$browser" --headless=new --no-sandbox \
     --disable-gpu --no-first-run --user-data-dir="$scratch/profile" --dump-dom about:blank 2>"$scratch/stderr") \
     || status=$?
   error=$(tail -n 4 -- "$scratch/stderr" | tr '\n' ' ')
@@ -1236,6 +1249,7 @@ SCOPE_PID=
 cleanup_launch_dir() {
   local exit_status=$?
   end_round_scope
+  round_cgroup_remove
   if [[ -n $SCOPE_PID ]]; then
     kill "$SCOPE_PID" 2>/dev/null || true
     wait "$SCOPE_PID" 2>/dev/null || true
@@ -1252,6 +1266,8 @@ cleanup_launch_dir() {
   finish_round_record "$exit_status"
   return 0
 }
+[[ -r $LAUNCH_DIR/round-cgroup.sh ]] || fail 1 "the round cgroup module is missing: $LAUNCH_DIR/round-cgroup.sh"
+source "$LAUNCH_DIR/round-cgroup.sh"
 open_round_record
 trap cleanup_launch_dir EXIT
 # A signal this wrapper can handle ends the round the way the round's own end does: the scope ends, so the member
@@ -1311,6 +1327,7 @@ export IMPROVE_KIT_DIR="$RUNNER_ROOT/bin/$commit/kit"
 export IMPROVE_SKILLS_DIR="$RUNNER_ROOT/bin/$commit/skills"
 ensure_member_cli "$kind" "$member_version"
 ensure_member_cli "$review_kind" "$review_version"
+round_cgroup_create "$launch_id"
 check_boundary_starts
 ROUND_BROWSER=$(resolve_round_browser)
 check_browser_starts "$ROUND_BROWSER"

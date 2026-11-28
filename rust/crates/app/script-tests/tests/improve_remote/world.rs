@@ -207,6 +207,13 @@ if [[ -n ${FAKE_CLAUDE_LEFTOVER_CGROUP:-} ]]; then
   printf '%s\n' "$!" >"$FAKE_CLAUDE_LEFTOVER_PID"
   printf '%s\n' "$!" >>"$FAKE_CLAUDE_LEFTOVER_CGROUP/cgroup.procs"
 fi
+# A guarded shell command of the round: the call entry runs it as the round's hook rewrites a Bash call, from the round's
+# scope as the agent's own commands do. Its output and status go to the file that the test names.
+if [[ -n ${FAKE_CLAUDE_GUARDED_COMMAND:-} ]]; then
+  hex=$(printf '%s' "$FAKE_CLAUDE_GUARDED_COMMAND" | od -An -v -tx1 | tr -d ' \n')
+  charliebot foreground-call --cmd-hex "$hex" >"$FAKE_CLAUDE_GUARDED_OUTPUT" 2>&1
+  printf 'status=%s\n' "$?" >>"$FAKE_CLAUDE_GUARDED_OUTPUT"
+fi
 printf '%s\n' "$@" >"$FAKE_CLAUDE_ARGV"
 # The record keeps every key out of the evidence: a real claude holds its environment in memory only, so the record
 # carries each key's digest in its place, and `unset` for a key that the environment does not hold.
@@ -607,13 +614,25 @@ exit 0
 "#;
 
 /// Fake improve-sandbox: no boundary. It runs the command after `--`, as the real program does. With
-/// `FAKE_SANDBOX_REFUSE=1` it refuses to start, as a kernel without Landlock does.
+/// `FAKE_SANDBOX_REFUSE=1` it refuses to start, as a kernel without Landlock does. Each start appends the round cgroup it
+/// was given to `FAKE_SANDBOX_CGROUP`, with `present` or `missing` for whether that directory exists at the start.
 const SANDBOX: &str = r#"# Fake improve-sandbox: no boundary. It runs the command after `--`, as the real program does.
+cgroup=
+previous=
+for argument in "$@"; do
+  [[ $previous == --round-cgroup ]] && cgroup=$argument
+  previous=$argument
+done
+state=missing
+[[ -d $cgroup ]] && state=present
+printf '%s %s\n' "${cgroup:-unset}" "$state" >>"$FAKE_SANDBOX_CGROUP"
 if [[ ${FAKE_SANDBOX_REFUSE:-0} == 1 ]]; then
   printf 'improve-sandbox: Landlock is not enforced by this kernel\n' >&2
   exit 1
 fi
 shift
+[[ ${1-} == --round-cgroup ]] || exit 1
+shift 2
 [[ ${1-} == -- ]] || exit 1
 shift
 exec "$@"
@@ -631,7 +650,7 @@ mkdir -p "$CARGO_TARGET_DIR/release"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$CARGO_TARGET_DIR/release/charliebot"
 cp -- "$FAKE_MOCK_HOME_FIXTURE" "$CARGO_TARGET_DIR/release/mock-home"
 # The built improve-sandbox runs the command after `--`, as the real program does.
-printf '#!/usr/bin/env bash\nshift\n[[ ${1-} == -- ]] || exit 1\nshift\nexec "$@"\n' \
+printf '#!/usr/bin/env bash\nshift\n[[ ${1-} == --round-cgroup ]] || exit 1\nshift 2\n[[ ${1-} == -- ]] || exit 1\nshift\nexec "$@"\n' \
   >"$CARGO_TARGET_DIR/release/improve-sandbox"
 chmod 755 "$CARGO_TARGET_DIR/release/charliebot" "$CARGO_TARGET_DIR/release/mock-home" \
   "$CARGO_TARGET_DIR/release/improve-sandbox"
@@ -796,6 +815,8 @@ pub struct World {
   pub curl_log: PathBuf,
   /// Where each fake member CLI records its own path when it runs, so a test sees which copy a round ran.
   pub cli_runs: PathBuf,
+  /// Where the fake improve-sandbox records the round cgroup of each start, and whether that directory exists then.
+  pub sandbox_cgroup: PathBuf,
   /// The in-memory `$CLAUDE_CONFIG_DIR` of the launcher. It must not reach the round.
   pub local_config_dir: &'static str,
 }
@@ -818,6 +839,7 @@ impl World {
       "clone-check.sh",
       "codex-skill-roots.sh",
       "target-cache.sh",
+      "round-cgroup.sh",
       "member_kinds.txt",
       "gh-shim.sh",
       "github-post.sh",
@@ -962,6 +984,7 @@ impl World {
       codex_auth: sandbox.root().join("codex-auth.json"),
       codex_auth_mode: sandbox.root().join("codex-auth-mode.txt"),
       claude_login_dir: sandbox.dir("login/claude"),
+      sandbox_cgroup: sandbox.root().join("sandbox-cgroup.txt"),
       systemctl_log: sandbox.root().join("systemctl.log"),
       systemd_run_log: sandbox.root().join("systemd-run.log"),
       scope_stopped: sandbox.root().join("scope-stopped"),
@@ -1204,6 +1227,7 @@ impl World {
     env.insert("FAKE_REVIEW_CWD".to_string(), self.review_cwd.display().to_string());
     env.insert("FAKE_REVIEW_ENV".to_string(), self.review_env.display().to_string());
     env.insert("FAKE_SYSTEMCTL_LOG".to_string(), self.systemctl_log.display().to_string());
+    env.insert("FAKE_SANDBOX_CGROUP".to_string(), self.sandbox_cgroup.display().to_string());
     env.insert("FAKE_SYSTEMD_RUN_LOG".to_string(), self.systemd_run_log.display().to_string());
     env.insert("FAKE_SCOPE_STOPPED".to_string(), self.scope_stopped.display().to_string());
     env.insert("FAKE_MOCK_HOME_LOG".to_string(), self.mock_home_log.display().to_string());
@@ -1289,6 +1313,35 @@ impl World {
 
   pub fn run(&self, env: &Env) -> harness::Run {
     harness::run(&mut self.launcher_command(env))
+  }
+
+  /// The round cgroup that each start of the boundary named, with `present` or `missing` for whether that directory
+  /// existed when the boundary started. A round starts the boundary for its check and for its browser check too.
+  pub fn boundary_cgroups(&self) -> Vec<(String, String)> {
+    lines_or_empty(&self.sandbox_cgroup)
+      .iter()
+      .filter_map(|line| line.split_once(' '))
+      .map(|(path, state)| (path.to_string(), state.to_string()))
+      .collect()
+  }
+
+  /// Run the round with this build's tools in place of the stand-ins: the sandbox and the charliebot of this commit, and
+  /// the systemd client tools that the round's scope and its guard units need. The fake ssh forwards only the FAKE_
+  /// variables, and the systemd clients need the user's runtime directory, so the shims set it.
+  pub fn use_real_round_tools(&self) {
+    let runner_bin = self.remote_home.join("improve/runner/bin");
+    for tool in ["improve-sandbox", "charliebot"] {
+      let link = runner_bin.join(format!("{tool}-{}", self.commit));
+      fs::remove_file(&link).expect("the stand-in round tool");
+      std::os::unix::fs::symlink(harness::built_binary(tool), &link).expect("the built round tool");
+    }
+    let local_bin = self.remote_home.join(".local/bin");
+    for tool in ["systemd-run", "systemctl"] {
+      harness::write_executable(
+        &local_bin.join(tool),
+        format!("#!/usr/bin/env bash\nexport XDG_RUNTIME_DIR=/run/user/$(id -u)\nexec /usr/bin/{tool} \"$@\"\n"),
+      );
+    }
   }
 
   /// Whether the fake claude ran at all.
@@ -1415,6 +1468,7 @@ impl World {
     harness::copy_file(&self.repo.join("dev/improve/clone-check.sh"), &launch.join("clone-check.sh"));
     harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
     harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
     harness::copy_file(&self.resolve_answer, &launch.join("review/option.json"));
     harness::copy_file(&self.probe_answer, &launch.join("probe/option.json"));
     // The launcher names the revision of the kit and of the skills the runner fetches, which is the commit its charliebot

@@ -33,6 +33,14 @@ fn scratch_home_with_clone(direction: &str) -> tempfile::TempDir {
   home
 }
 
+/// The round cgroup under `home`: a directory the program can name with `--round-cgroup`. The runner makes the real one
+/// under the user's delegated cgroup base.
+fn round_cgroup_under(home: &Path) -> PathBuf {
+  let cgroup = home.join("round-cgroup");
+  fs::create_dir_all(&cgroup).expect("the round cgroup");
+  cgroup
+}
+
 #[ignore = "integration"]
 #[test]
 fn a_write_inside_the_allow_list_succeeds_and_one_outside_fails_with_a_permission_error() {
@@ -53,7 +61,10 @@ fn a_write_inside_the_allow_list_succeeds_and_one_outside_fails_with_a_permissio
     .env_clear()
     .env("HOME", home.path())
     .env("PATH", "/usr/bin:/bin")
-    .args([direction.as_str(), "--", "sh", "-c", script.as_str()])
+    .arg(direction.as_str())
+    .arg("--round-cgroup")
+    .arg(round_cgroup_under(home.path()))
+    .args(["--", "sh", "-c", script.as_str()])
     .output()
     .expect("the sandbox starts");
   remove_tmp_directories(&direction);
@@ -102,7 +113,10 @@ fn a_signal_to_a_process_outside_the_round_fails_with_eperm_and_one_to_the_round
     .env_clear()
     .env("HOME", home.path())
     .env("PATH", "/usr/bin:/bin")
-    .args([direction.as_str(), "--", "sh", "-c", script.as_str()])
+    .arg(direction.as_str())
+    .arg("--round-cgroup")
+    .arg(round_cgroup_under(home.path()))
+    .args(["--", "sh", "-c", script.as_str()])
     .output()
     .expect("the sandbox starts");
   remove_tmp_directories(&direction);
@@ -144,7 +158,10 @@ fn a_write_under_the_golden_scratch_directory_succeeds_and_a_neighbouring_path_f
     .env_clear()
     .env("HOME", home.path())
     .env("PATH", "/usr/bin:/bin")
-    .args([direction.as_str(), "--", "sh", "-c", script.as_str()])
+    .arg(direction.as_str())
+    .arg("--round-cgroup")
+    .arg(round_cgroup_under(home.path()))
+    .args(["--", "sh", "-c", script.as_str()])
     .output()
     .expect("the sandbox starts");
   remove_tmp_directories(&direction);
@@ -180,7 +197,10 @@ fn a_direction_without_a_clone_is_refused_before_any_command_and_creates_no_clon
     .env_clear()
     .env("HOME", home.path())
     .env("PATH", "/usr/bin:/bin")
-    .args([direction.as_str(), "--", "sh", "-c", script.as_str()])
+    .arg(direction.as_str())
+    .arg("--round-cgroup")
+    .arg(round_cgroup_under(home.path()))
+    .args(["--", "sh", "-c", script.as_str()])
     .output()
     .expect("the sandbox starts");
 
@@ -189,4 +209,77 @@ fn a_direction_without_a_clone_is_refused_before_any_command_and_creates_no_clon
   assert!(stderr.contains(&clone.display().to_string()), "the refusal named no clone path: stderr: {stderr}");
   assert!(!marker.exists(), "the command ran although the clone is missing: stderr: {stderr}");
   assert!(!clone.exists(), "the sandbox created the clone path: stderr: {stderr}");
+}
+
+/// The round cgroup is writable, and the directory above it is not: the boundary adds that one directory and nothing
+/// wider. A guarded call makes its call cgroup inside the round cgroup, so a directory and a file under it succeed.
+#[ignore = "integration"]
+#[test]
+fn the_round_cgroup_is_writable_and_the_directory_above_it_is_not() {
+  // A direction of this test only, so the `/tmp` directories that the program creates are this test's own.
+  let direction = format!("roundcgroup{}", std::process::id());
+  let home = scratch_home_with_clone(&direction);
+  let cgroup = round_cgroup_under(home.path());
+  let call = cgroup.join("call-1");
+  let above = home.path().join("above-round-cgroup.txt");
+  let script = format!(
+    "mkdir \"{call}\" && printf inside >\"{call}/cgroup.procs\"; printf outside >\"{above}\"",
+    call = call.display(),
+    above = above.display(),
+  );
+
+  let output = Command::new(env!("CARGO_BIN_EXE_improve-sandbox"))
+    .env_clear()
+    .env("HOME", home.path())
+    .env("PATH", "/usr/bin:/bin")
+    .arg(direction.as_str())
+    .arg("--round-cgroup")
+    .arg(&cgroup)
+    .args(["--", "sh", "-c", script.as_str()])
+    .output()
+    .expect("the sandbox starts");
+  remove_tmp_directories(&direction);
+
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  let context = format!("{}; stderr: {stderr}", kernel_summary());
+  assert_eq!(
+    fs::read_to_string(call.join("cgroup.procs")).ok().as_deref(),
+    Some("inside"),
+    "the write under the round cgroup failed: {context}"
+  );
+  assert!(!above.exists(), "the write above the round cgroup succeeded: {context}");
+  assert!(stderr.contains("Permission denied"), "the refused write named no permission error: {context}");
+  assert!(!output.status.success(), "the command succeeded although its write above the cgroup failed: {context}");
+}
+
+/// A call without `--round-cgroup` is refused before it creates any directory or runs its command. The refusal names the
+/// flag, so a round never runs unguarded. The refusal starts no boundary, so this test runs on every kernel.
+#[ignore = "integration"]
+#[test]
+fn a_round_without_its_cgroup_is_refused_before_any_directory_or_command() {
+  // A direction of this test only, so the `/tmp` directories that the program would create are this test's own.
+  let direction = format!("nocgroup{}", std::process::id());
+  let home = scratch_home_with_clone(&direction);
+  let marker = home.path().join("command-ran");
+  let script = format!("touch \"{}\"", marker.display());
+
+  let output = Command::new(env!("CARGO_BIN_EXE_improve-sandbox"))
+    .env_clear()
+    .env("HOME", home.path())
+    .env("PATH", "/usr/bin:/bin")
+    .args([direction.as_str(), "--", "sh", "-c", script.as_str()])
+    .output()
+    .expect("the sandbox starts");
+
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert!(!output.status.success(), "the sandbox accepted a round without its cgroup: stderr: {stderr}");
+  assert!(stderr.contains("--round-cgroup"), "the refusal named no flag: stderr: {stderr}");
+  assert!(!marker.exists(), "the command ran although the round has no cgroup: stderr: {stderr}");
+  assert!(
+    !home.path().join("improve").join(&direction).join("evidence").exists(),
+    "the sandbox created the round's evidence directory before refusing: stderr: {stderr}"
+  );
+  for dir in charliebot_improve_sandbox::tmp_directories(&direction) {
+    assert!(!dir.exists(), "the sandbox created {} before refusing: stderr: {stderr}", dir.display());
+  }
 }

@@ -1,6 +1,6 @@
 //! The sandbox that runs one improve round's command under a Landlock boundary that limits writes and signals.
 //!
-//! Usage: `improve-sandbox <direction> -- <command> [args...]`
+//! Usage: `improve-sandbox <direction> --round-cgroup <directory> -- <command> [args...]`
 //!
 //! The write rules limit writes only: every read stays open. `direction_paths` lists the directories that accept a
 //! write. Every other path is denied. The live CharlieBot home, the runtime clone and the host worker's trees
@@ -11,14 +11,16 @@
 //! fails with EPERM. Every process the round starts inherits the domain, so the round still stops what it started.
 //!
 //! The program creates each missing directory that the boundary owns, because the rules bind to objects that exist when
-//! it starts. The round's clone is the one path it never creates: the round's protocol makes the clone and checks its
+//! it starts. Two paths it never creates. The round's clone: the round's protocol makes the clone and checks its
 //! identity before the round, so a direction without a clone stops the program before it creates a directory or runs a
-//! command. It stops with an error when the kernel cannot enforce Landlock ABI 6, since an unguarded round could write
-//! anywhere on the host or signal any process of the host. On success it replaces itself with the command, so the
-//! command's exit code is the program's exit code.
+//! command. The round's cgroup, which `--round-cgroup` names: the runner makes it before the boundary starts, and the
+//! program refuses a call without it, so the guarded commands of the round always have their cgroup. The boundary allows
+//! writes in that one directory and in nothing above it. It stops with an error when the kernel cannot enforce Landlock
+//! ABI 6, since an unguarded round could write anywhere on the host or signal any process of the host. On success it
+//! replaces itself with the command, so the command's exit code is the program's exit code.
 
 use std::collections::BTreeSet;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io;
 use std::iter;
@@ -30,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use charliebot_improve_sandbox::direction_paths;
+use charliebot_improve_sandbox::{direction_paths, round_cgroup};
 
 /// The Landlock system call numbers. The kernel assigns the same numbers on every Linux architecture.
 const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
@@ -52,7 +54,7 @@ const WRITE_ACCESS: u64 = 0x7FF2;
 /// The rights that a rule on a regular file can carry. A directory-only right has no meaning there.
 const FILE_ACCESS: u64 = ACCESS_FS_WRITE_FILE | ACCESS_FS_TRUNCATE;
 
-const USAGE: &str = "usage: improve-sandbox <direction> -- <command> [args...]";
+const USAGE: &str = "usage: improve-sandbox <direction> --round-cgroup <directory> -- <command> [args...]";
 
 /// The device paths that tools write to. A missing one stops the program: a rule on a path that does not exist
 /// would turn every later write to it into a denial.
@@ -98,19 +100,20 @@ fn is_direction(name: &str) -> bool {
   matches!(chars.next(), Some('a'..='z')) && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// The direction and the command after `--`. The command must name a program.
-fn parse_argv(args: &[OsString]) -> Result<(&str, &[OsString])> {
-  let [direction, separator, command @ ..] = args else {
+/// The direction, the round cgroup and the command after `--`. The command must name a program. Every call names its round
+/// cgroup, so a call without one is refused before the boundary starts.
+fn parse_argv(args: &[OsString]) -> Result<(&str, &OsStr, &[OsString])> {
+  let [direction, flag, cgroup, separator, command @ ..] = args else {
     bail!(USAGE);
   };
-  if separator.as_bytes() != b"--" || command.is_empty() {
+  if flag.as_bytes() != b"--round-cgroup" || separator.as_bytes() != b"--" || command.is_empty() {
     bail!(USAGE);
   }
   let direction = direction.to_str().context(USAGE)?;
   if !is_direction(direction) {
     bail!("not an improve direction: {direction:?}");
   }
-  Ok((direction, command))
+  Ok((direction, cgroup.as_os_str(), command))
 }
 
 /// The round's clone must already be a directory. The round's protocol makes it and checks its identity before the
@@ -209,14 +212,15 @@ fn restrict(write_allowed: &BTreeSet<PathBuf>) -> Result<i64> {
 
 fn main() -> Result<()> {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-  let (direction, command) = parse_argv(&args)?;
+  let (direction, cgroup, command) = parse_argv(&args)?;
   let home = std::env::home_dir().context("the home directory is unknown")?;
   let paths = direction_paths(&home, direction);
   require_clone(&paths.clone)?;
+  let round_cgroup = round_cgroup(cgroup)?;
   create_writable_directories(&paths.owned)?;
 
   let mut write_allowed = BTreeSet::new();
-  let writable = iter::once(&paths.clone).chain(&paths.owned).map(PathBuf::as_path);
+  let writable = iter::once(&paths.clone).chain(&paths.owned).chain(iter::once(&round_cgroup)).map(PathBuf::as_path);
   for path in writable.chain(DEVICE_PATHS.iter().map(Path::new)) {
     write_allowed.insert(fs::canonicalize(path).with_context(|| format!("cannot resolve {}", path.display()))?);
   }

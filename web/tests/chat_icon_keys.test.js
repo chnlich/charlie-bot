@@ -33,17 +33,17 @@ function scriptFiles(directory) {
   });
 }
 
-// Each key a source names literally, with its file and line: the quoted keys in a cbIcon call's first argument, the
-// value of each iconKey field and each CB_ICON_TABLE property read.
+// Each key a source names literally, with its file and line: the quoted keys (single or double quotes) in a cbIcon
+// call's first argument, the value of each iconKey field and each CB_ICON_TABLE property read.
 function literalKeys(file, text) {
   const found = [];
   const add = (index, key) => found.push({ file, line: text.slice(0, index).split('\n').length, key });
   for (const call of text.matchAll(/\bcbIcon\(/g)) {
     const start = call.index + call[0].length;
     const argument = /^[^,)]*/.exec(text.slice(start))[0];
-    for (const key of argument.matchAll(/'([a-z][a-z-]*)'/g)) add(start, key[1]);
+    for (const key of argument.matchAll(/['"]([a-z][a-z-]*)['"]/g)) add(start, key[1]);
   }
-  for (const field of text.matchAll(/\biconKey:\s*'([a-z][a-z-]*)'/g)) add(field.index, field[1]);
+  for (const field of text.matchAll(/\biconKey:\s*['"]([a-z][a-z-]*)['"]/g)) add(field.index, field[1]);
   for (const read of text.matchAll(/CB_ICON_TABLE\.([a-z]+)\b/g)) add(read.index, read[1]);
   return found;
 }

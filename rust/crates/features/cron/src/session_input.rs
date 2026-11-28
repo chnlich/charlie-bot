@@ -3,12 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
+use charliebot_tasks::prompts::prompt_doc_path;
+
 use crate::config::{ScheduledTaskConfig, TaskMode};
 
-/// The template of a prompt task with a repo, relative to the checkout.
-const ROUND_TEMPLATE: &str = "prompts/cron/session/round.md";
-/// The template of a prompt task without a repo, relative to the checkout.
-const REPO_LESS_TEMPLATE: &str = "prompts/cron/session/repo_less.md";
+/// The template of a prompt task with a repo, relative to the prompt docs directory.
+const ROUND_TEMPLATE: &str = "cron/session/round.md";
+/// The template of a prompt task without a repo, relative to the prompt docs directory.
+const REPO_LESS_TEMPLATE: &str = "cron/session/repo_less.md";
 
 /// A category template that the server cannot read at fire time.
 #[derive(Debug)]
@@ -35,7 +37,7 @@ pub(crate) fn trigger_text(repo_root: &Path, task: &ScheduledTaskConfig) -> Resu
     return Ok(task.prompt.clone().unwrap_or_default());
   }
   let template = if task.repo.is_some() { ROUND_TEMPLATE } else { REPO_LESS_TEMPLATE };
-  let path = repo_root.join(template);
+  let path = repo_root.join(prompt_doc_path(template));
   let body = std::fs::read_to_string(&path).map_err(|error| TemplateUnreadable { path, error })?;
   Ok(format!("task: {}\n{body}", task.name))
 }

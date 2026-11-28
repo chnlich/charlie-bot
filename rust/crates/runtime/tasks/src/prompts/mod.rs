@@ -48,6 +48,15 @@ pub const SNAPSHOT_FILENAME: &str = "prompt_snapshot.json";
 pub const LAUNCH_TEXT_FILENAME: &str = "launch_prompt.md";
 /// The handoff note file a manager run directory holds for a turn-start pool switch (`HANDOFF_NOTE_FILENAME`).
 pub const HANDOFF_NOTE_FILENAME: &str = "handoff_note.md";
+/// The directory of prompt docs, in the checkout and in the profile home (`PROMPTS_DIR_NAME`).
+pub const PROMPTS_DIR_NAME: &str = "prompts";
+/// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
+pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
+
+/// The path of the prompt doc `file` relative to the checkout (`prompt_doc_path`).
+pub fn prompt_doc_path(file: &str) -> String {
+  format!("{PROMPTS_DIR_NAME}/{file}")
+}
 
 /// The run kinds that take the manager contract (`MANAGER_KINDS`).
 pub const MANAGER_KINDS: [&str; 1] = [RunKind::ManagerTurn.as_str()];

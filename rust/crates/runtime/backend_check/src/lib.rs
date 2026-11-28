@@ -16,7 +16,7 @@ pub mod rust_scan;
 pub mod text_scan;
 pub mod vocabulary;
 
-pub use api::{PROFILE_SCAN_DIRS, default_paths, scan};
+pub use api::{default_paths, scan};
 pub use exemptions::{Exemption, RootKind};
 pub use rules::Class;
 pub use types::{Hit, Roots};

@@ -10,6 +10,7 @@ use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_html::{EventKind, folds_at_open, parse_with, unescape};
+use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 use fancy_regex::Regex;
@@ -632,7 +633,7 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
       format!("page carries {} <style> blocks, expected exactly one", page_styles.len()),
     )]);
   }
-  let template_rel = format!("prompts/{}", genre_template(context.genre));
+  let template_rel = prompt_doc_path(genre_template(context.genre));
   let template_path = context.repo_root.join(&template_rel);
   let template = fs::read_to_string(&template_path).with_context(|| format!("could not read {template_rel}"))?;
   let template_nodes = parse_dom(&template)?;

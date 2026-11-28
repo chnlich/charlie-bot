@@ -12,6 +12,7 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_failure_triage::{BackendJudge, JudgeBackends, ScanOptions, log_dir_from_environment, preflight, scan};
+use charliebot_tasks::prompts::FAILURE_TRIAGE_JUDGE;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -78,6 +79,7 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     Arc::clone(&host.registry),
     &host.base_env.values,
     Arc::clone(&host.pool),
+    FAILURE_TRIAGE_JUDGE,
   ));
   let rows = runtime.block_on(scan(&options, &judge)).map_err(|error| CliExit::error(format!("{error:#}")))?;
   for row in rows {

@@ -74,8 +74,8 @@
 # Exit codes: 0 sent, 1 leak hit (nothing sent), 2 setup refusal (nothing sent),
 # 3 credential hit (nothing sent; the round stops), 4 merge sent but its readback does not confirm it,
 # 75 nothing merged: the foreground wait for the landing queue's turn reached its bound and the entry was removed, so
-# the pull request stays open with its clean verdict. Inside a round the next adoption round names it; outside one the
-# caller retries (landing.md, Merging).
+# the pull request stays open with its clean verdict. An adoption round retries an in-round merge; the caller reruns an
+# out-of-round merge (landing.md, Merging).
 set -euo pipefail
 
 usage() {
@@ -94,7 +94,20 @@ source "$repo_root/dev/improve/claim-check.sh"
 source "$repo_root/dev/improve/kit-skills.sh"
 
 tmp_dir=$(mktemp -d)
-trap 'rm -rf "$tmp_dir"' EXIT
+# The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
+# releases pr-merge's landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge).
+holds_queue_refs=0
+on_exit() {
+  rm -rf "$tmp_dir"
+  if [[ $holds_queue_refs -eq 1 ]]; then
+    charliebot land queue release --pr "$pr_number" --owner "$owner" || {
+      printf 'PR %s: releasing the landing queue entry or turn failed; its heartbeat expires in 180 s.\n' \
+        "$pr_selector" >&2
+    }
+    holds_queue_refs=0
+  fi
+}
+trap on_exit EXIT
 
 # The local pattern file must hold a pattern before any text leaves: missing, unreadable or empty outside
 # comments is a refusal, not a silent pass, so nothing goes out with its host rules silently dropped.
@@ -680,19 +693,9 @@ case "$subcommand" in
       else
         owner="outside-round-$pr_number-$(date -u +%Y%m%dT%H%M%SZ)-$$"
       fi
-      # The exit trap releases the entry and the turn on every exit, a signal that cuts the wait included: a cut call
-      # must leave no stale entry behind it, waiting out the 180 s heartbeat expiry in the queue's order.
+      # The exit trap (on_exit) releases the entry and the turn on every exit, a signal that cuts the wait included: a
+      # cut call must leave no stale entry behind it, waiting out the 180 s heartbeat expiry in the queue's order.
       holds_queue_refs=1
-      release_turn() {
-        if [[ $holds_queue_refs -eq 1 ]]; then
-          charliebot land queue release --pr "$pr_number" --owner "$owner" || {
-            printf 'PR %s: releasing the landing queue entry or turn failed; its heartbeat expires in 180 s.\n' \
-              "$pr_selector" >&2
-          }
-          holds_queue_refs=0
-        fi
-      }
-      trap release_turn EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
       set +e

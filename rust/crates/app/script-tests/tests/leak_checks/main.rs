@@ -1567,6 +1567,10 @@ case "$1 $2" in
     ;;
 esac
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
+if [[ "$1 $2" == 'pr merge' && -n "${GH_MERGE_REFUSED-}" ]]; then
+  printf '%s\n' 'the merge was refused' >&2
+  exit 1
+fi
 if [[ "$1 $2" == 'pr merge' ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --body-file ]]; then cp "$2" "$GH_MERGE_BODY"; fi
@@ -1685,6 +1689,8 @@ struct MergeWorld {
   pr_draft: PathBuf,
   readback: PathBuf,
   round_events: PathBuf,
+  /// The `TMPDIR` of every run: pr-merge's temp directory is made here, so each exit path must leave this empty.
+  scratch: PathBuf,
 }
 
 impl MergeWorld {
@@ -1751,6 +1757,8 @@ impl MergeWorld {
     env.insert("IMPROVE_SKILLS_DIR".to_string(), ROUND_SKILLS.to_string());
     let readback = sandbox.root().join("readback.json");
     env.insert("GH_READBACK".to_string(), readback.display().to_string());
+    let scratch = sandbox.dir("scratch-tmp");
+    env.insert("TMPDIR".to_string(), scratch.display().to_string());
     let world = MergeWorld {
       sandbox,
       env,
@@ -1763,6 +1771,7 @@ impl MergeWorld {
       pr_draft,
       readback,
       round_events,
+      scratch,
     };
     world.set_comments(&[verdict_comment(&world.head, CLEAN_REVIEW)]);
     world.set_readback("MERGED", &world.head);
@@ -1793,10 +1802,31 @@ impl MergeWorld {
 
   /// `pr-merge` outside a round: `--evidence-dir` names this world's evidence directory, and `args` follow it.
   fn merge_from_evidence(&self, args: &[&str]) -> Run {
+    self.merge_from_evidence_with_env(args, &[])
+  }
+
+  /// `pr-merge` outside a round with `extra` environment: `--evidence-dir` names this world's evidence directory.
+  fn merge_from_evidence_with_env(&self, args: &[&str], extra: &[(&str, &str)]) -> Run {
     let evidence = self.evidence.display().to_string();
     let mut all = vec!["--evidence-dir", evidence.as_str()];
     all.extend_from_slice(args);
-    self.merge(&all)
+    self.merge_with_env(&all, extra)
+  }
+
+  /// The names left under the scratch `TMPDIR`, sorted.
+  fn scratch_entries(&self) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&self.scratch)
+      .expect("the scratch TMPDIR exists")
+      .map(|entry| entry.expect("a readable scratch entry").file_name().to_string_lossy().into_owned())
+      .collect();
+    names.sort();
+    names
+  }
+
+  /// Asserts that pr-merge removed its temp directory, which holds the credential values. `context` names the exit.
+  fn assert_temp_dirs_removed(&self, context: &str) {
+    let left = self.scratch_entries();
+    assert!(left.is_empty(), "pr-merge left {left:?} in its TMPDIR; {context}");
   }
 
   /// Writes the pull request as GitHub reads it after the merge: its state, its head and its merge commit.
@@ -2017,6 +2047,33 @@ fn wait_for_named_entry(world: &MergeWorld, name: &str, limit: Duration) -> (Str
     assert!(start.elapsed() < limit, "the entry {name} did not come back within {limit:?}");
     std::thread::sleep(Duration::from_millis(20));
   }
+}
+
+/// Starts the pr-merge `command` in its own process group, waits for its entry to appear, then sends SIGTERM to the
+/// group, as a cut tool call does, so the waiting shell and its `acquire` child both receive it. Returns the entry's
+/// name and the shell's exit status.
+fn terminate_waiting_merge(world: &MergeWorld, mut command: Command) -> (String, std::process::ExitStatus) {
+  use std::os::unix::process::CommandExt;
+  command.process_group(0);
+  let mut child = command.spawn().expect("pr-merge runs");
+  let (name, _) = wait_for_entry(world, Duration::from_secs(20));
+  // The process group the shell leads, read from /proc, since the signal must reach the waiting shell and the
+  // `acquire` child it runs, as a cut tool call reaches them.
+  let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("the shell runs");
+  let group: u32 = stat
+    .rsplit(") ")
+    .next()
+    .expect("the stat holds the state fields")
+    .split_whitespace()
+    .nth(2)
+    .expect("pgrp")
+    .parse()
+    .expect("pgrp is a number");
+  // SAFETY: the signal goes to the process group the signalled shell leads, the group a cut tool call signals.
+  let sent = unsafe { libc::kill(-(group as libc::pid_t), libc::SIGTERM) };
+  assert_eq!(sent, 0, "the signal reaches the process group {} of pid {}", group, child.id());
+  let status = child.wait().expect("the signalled pr-merge exits");
+  (name, status)
 }
 
 #[test]
@@ -2712,27 +2769,7 @@ fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
   world.hold_turn("another writer");
   // A cut tool call delivers its signal to the whole process group, the waiting merge included. The exit trap must
   // remove the entry, so no stale entry waits out the 180 s heartbeat expiry in the queue's order.
-  let mut command = world.merge_command(&["5046"], &FAST_QUEUE);
-  use std::os::unix::process::CommandExt;
-  command.process_group(0);
-  let mut child = command.spawn().expect("pr-merge runs");
-  let (name, _) = wait_for_entry(&world, Duration::from_secs(20));
-  // The process group the shell leads, read from /proc, since the signal must reach the waiting shell and the
-  // `acquire` child it runs, as a cut tool call reaches them.
-  let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("the shell runs");
-  let group: u32 = stat
-    .rsplit(") ")
-    .next()
-    .expect("the stat holds the state fields")
-    .split_whitespace()
-    .nth(2)
-    .expect("pgrp")
-    .parse()
-    .expect("pgrp is a number");
-  // SAFETY: the signal goes to the process group the signalled shell leads, the group a cut tool call signals.
-  let sent = unsafe { libc::kill(-(group as libc::pid_t), libc::SIGTERM) };
-  assert_eq!(sent, 0, "the signal reaches the process group {} of pid {}", group, child.id());
-  let status = child.wait().expect("the signalled pr-merge exits");
+  let (name, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
   let start = Instant::now();
   while !world.entry_refs().is_empty() {
@@ -2741,6 +2778,117 @@ fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
   }
   assert!(world.merge_calls().is_empty(), "nothing may merge: {:?}", world.merge_calls());
   assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+}
+
+// Each exit path of pr-merge must remove its temp directory, which holds the credential values. The four paths below
+// run once in a round and once outside one.
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_on_success() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+
+  let run = world.merge_with_env(&["5046"], &FAST_QUEUE);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let mut extra = FAST_QUEUE.to_vec();
+  extra.push(("GH_MERGE_REFUSED", "1"));
+
+  let run = world.merge_with_env(&["5046"], &extra);
+
+  assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
+  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+
+  let run = world.merge_with_env(&["5046"], &bounded);
+
+  assert_eq!(run.code, 75, "{}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+
+  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
+
+  assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  world.assert_temp_dirs_removed("a TERM signal");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_on_success() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &FAST_QUEUE);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let mut extra = FAST_QUEUE.to_vec();
+  extra.push(("GH_MERGE_REFUSED", "1"));
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &extra);
+
+  assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
+  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &bounded);
+
+  assert_eq!(run.code, 75, "{}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_signalled_outside_round_pr_merge_removes_its_temp_directory() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let evidence = world.evidence.display().to_string();
+  let args = ["--evidence-dir", evidence.as_str(), "5046"];
+
+  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&args, &FAST_QUEUE));
+
+  assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  world.assert_temp_dirs_removed("a TERM signal");
 }
 
 #[test]

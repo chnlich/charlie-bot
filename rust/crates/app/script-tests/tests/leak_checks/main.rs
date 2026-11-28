@@ -1567,6 +1567,10 @@ case "$1 $2" in
     ;;
 esac
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
+if [[ "$1 $2" == 'pr merge' && -n "${GH_MERGE_REFUSED-}" ]]; then
+  printf '%s\n' 'the merge was refused' >&2
+  exit 1
+fi
 if [[ "$1 $2" == 'pr merge' ]]; then
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --body-file ]]; then cp "$2" "$GH_MERGE_BODY"; fi
@@ -1602,9 +1606,43 @@ fn verdict_comment(sha: &str, review: &str) -> String {
 /// The skills directory that the round's runner exports as `IMPROVE_SKILLS_DIR`.
 const ROUND_SKILLS: &str = "/synthetic/improve/runner/bin/0123456789abcdef/skills";
 
-/// The kit revision that a round keeps in its evidence directory. A merge outside the round takes its skills directory
-/// from this revision under the merge host's home, `$HOME/improve/runner/bin/<revision>/skills`.
-const KIT_REVISION: &str = "77a7047c30d3702bf0db26f34846c07031eadabb";
+/// A kit revision that the runner's checkout does not hold: a refusal names it.
+const ABSENT_REVISION: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+/// Makes the runner's checkout under the sandbox's home, `$HOME/improve/runner/charlie-bot`: a repository with one commit
+/// per entry of `rules`, each commit's `skills/` tree holding that entry's text. Returns each commit's full sha, in
+/// order. A merge outside a round reads a kit revision's skills from these commits.
+fn runner_checkout(sandbox: &Sandbox, env: &Env, rules: &[&str]) -> Vec<String> {
+  let checkout = sandbox.root().join("improve/runner/charlie-bot");
+  std::fs::create_dir_all(&checkout).unwrap();
+  git_in(env, &checkout, &["init", "-q", "-b", "main"]);
+  let rule = checkout.join("skills/writing-style/genres/code.md");
+  std::fs::create_dir_all(rule.parent().unwrap()).unwrap();
+  rules
+    .iter()
+    .enumerate()
+    .map(|(index, text)| {
+      std::fs::write(&rule, text).unwrap();
+      git_in(env, &checkout, &["add", "skills"]);
+      let message = format!("kit revision {index}");
+      git_in(
+        env,
+        &checkout,
+        &[
+          "-c",
+          "user.name=Example",
+          "-c",
+          "user.email=123+example@users.noreply.github.com",
+          "commit",
+          "-q",
+          "-m",
+          &message,
+        ],
+      );
+      git_in(env, &checkout, &["rev-parse", "HEAD"])
+    })
+    .collect()
+}
 
 /// One `Read` call of `path`, as a round's or a review's event log holds it.
 fn read_call(path: &str) -> String {
@@ -1651,6 +1689,8 @@ struct MergeWorld {
   pr_draft: PathBuf,
   readback: PathBuf,
   round_events: PathBuf,
+  /// The `TMPDIR` of every run: pr-merge's temp directory is made here, so each exit path must leave this empty.
+  scratch: PathBuf,
 }
 
 impl MergeWorld {
@@ -1717,6 +1757,8 @@ impl MergeWorld {
     env.insert("IMPROVE_SKILLS_DIR".to_string(), ROUND_SKILLS.to_string());
     let readback = sandbox.root().join("readback.json");
     env.insert("GH_READBACK".to_string(), readback.display().to_string());
+    let scratch = sandbox.dir("scratch-tmp");
+    env.insert("TMPDIR".to_string(), scratch.display().to_string());
     let world = MergeWorld {
       sandbox,
       env,
@@ -1729,6 +1771,7 @@ impl MergeWorld {
       pr_draft,
       readback,
       round_events,
+      scratch,
     };
     world.set_comments(&[verdict_comment(&world.head, CLEAN_REVIEW)]);
     world.set_readback("MERGED", &world.head);
@@ -1736,30 +1779,54 @@ impl MergeWorld {
   }
 
   /// A pull request merged outside a round: the environment names no round, and the round's facts sit in the evidence
-  /// directory, as the runner keeps them at the round's end. This host holds the skills of the round's kit revision.
+  /// directory, as the runner keeps them at the round's end. The round's kit revision is a commit of the runner's
+  /// checkout, which holds its skills tree.
   fn outside_round(changed: &str, pr_body: &str) -> MergeWorld {
     let mut world = MergeWorld::new(changed, pr_body);
     world.env.remove("IMPROVE_LAUNCH_DIR");
     world.env.remove("IMPROVE_SKILLS_DIR");
     std::fs::write(world.evidence.join("inflight-files.txt"), "").unwrap();
-    std::fs::write(world.evidence.join("kit-revision"), format!("{KIT_REVISION}\n")).unwrap();
+    let revision = runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
+    std::fs::write(world.evidence.join("kit-revision"), format!("{revision}\n")).unwrap();
     world.round_events = world.evidence.join("round-events.ndjson");
     std::fs::write(&world.round_events, "").unwrap();
-    std::fs::create_dir_all(world.skills_dir()).unwrap();
     world
   }
 
-  /// The skills directory this host holds for the round's kit revision: `$HOME/improve/runner/bin/<revision>/skills`.
+  /// The skills directory that the evidence's kit revision names, as a round at that revision names it:
+  /// `$HOME/improve/runner/bin/<revision>/skills`. The host need not keep that directory.
   fn skills_dir(&self) -> PathBuf {
-    self.sandbox.root().join("improve/runner/bin").join(KIT_REVISION).join("skills")
+    let revision = std::fs::read_to_string(self.evidence.join("kit-revision")).unwrap();
+    self.sandbox.root().join("improve/runner/bin").join(revision.trim()).join("skills")
   }
 
   /// `pr-merge` outside a round: `--evidence-dir` names this world's evidence directory, and `args` follow it.
   fn merge_from_evidence(&self, args: &[&str]) -> Run {
+    self.merge_from_evidence_with_env(args, &[])
+  }
+
+  /// `pr-merge` outside a round with `extra` environment: `--evidence-dir` names this world's evidence directory.
+  fn merge_from_evidence_with_env(&self, args: &[&str], extra: &[(&str, &str)]) -> Run {
     let evidence = self.evidence.display().to_string();
     let mut all = vec!["--evidence-dir", evidence.as_str()];
     all.extend_from_slice(args);
-    self.merge(&all)
+    self.merge_with_env(&all, extra)
+  }
+
+  /// The names left under the scratch `TMPDIR`, sorted.
+  fn scratch_entries(&self) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&self.scratch)
+      .expect("the scratch TMPDIR exists")
+      .map(|entry| entry.expect("a readable scratch entry").file_name().to_string_lossy().into_owned())
+      .collect();
+    names.sort();
+    names
+  }
+
+  /// Asserts that pr-merge removed its temp directory, which holds the credential values. `context` names the exit.
+  fn assert_temp_dirs_removed(&self, context: &str) {
+    let left = self.scratch_entries();
+    assert!(left.is_empty(), "pr-merge left {left:?} in its TMPDIR; {context}");
   }
 
   /// Writes the pull request as GitHub reads it after the merge: its state, its head and its merge commit.
@@ -1771,6 +1838,11 @@ impl MergeWorld {
       "mergeCommit": { "oid": MERGE_SHA },
     });
     std::fs::write(&self.readback, readback.to_string()).unwrap();
+  }
+
+  /// The merge is pinned to the head that passed the verdict and evidence checks.
+  fn expected_merge_call(&self) -> String {
+    format!("pr merge --squash 5046 --match-head-commit {}", self.head)
   }
 
   /// Replaces the pull request's comments, oldest first.
@@ -1977,6 +2049,33 @@ fn wait_for_named_entry(world: &MergeWorld, name: &str, limit: Duration) -> (Str
   }
 }
 
+/// Starts the pr-merge `command` in its own process group, waits for its entry to appear, then sends SIGTERM to the
+/// group, as a cut tool call does, so the waiting shell and its `acquire` child both receive it. Returns the entry's
+/// name and the shell's exit status.
+fn terminate_waiting_merge(world: &MergeWorld, mut command: Command) -> (String, std::process::ExitStatus) {
+  use std::os::unix::process::CommandExt;
+  command.process_group(0);
+  let mut child = command.spawn().expect("pr-merge runs");
+  let (name, _) = wait_for_entry(world, Duration::from_secs(20));
+  // The process group the shell leads, read from /proc, since the signal must reach the waiting shell and the
+  // `acquire` child it runs, as a cut tool call reaches them.
+  let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("the shell runs");
+  let group: u32 = stat
+    .rsplit(") ")
+    .next()
+    .expect("the stat holds the state fields")
+    .split_whitespace()
+    .nth(2)
+    .expect("pgrp")
+    .parse()
+    .expect("pgrp is a number");
+  // SAFETY: the signal goes to the process group the signalled shell leads, the group a cut tool call signals.
+  let sent = unsafe { libc::kill(-(group as libc::pid_t), libc::SIGTERM) };
+  assert_eq!(sent, 0, "the signal reaches the process group {} of pid {}", group, child.id());
+  let status = child.wait().expect("the signalled pr-merge exits");
+  (name, status)
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_pr_merge_refuses_a_web_page_change_whose_evidence_lacks_a_window_size() {
@@ -2146,7 +2245,7 @@ fn a_pr_merge_of_a_non_web_change_needs_no_evidence_directory() {
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]
@@ -2169,6 +2268,7 @@ fn a_pr_merge_carries_the_view_line_into_the_squash_message() {
   let calls = world.merge_calls();
   assert_eq!(calls.len(), 1, "{}", run.describe());
   assert!(calls[0].starts_with("pr merge --squash 5046"), "{}", calls[0]);
+  assert!(calls[0].contains(&format!("--match-head-commit {}", world.head)), "{}", calls[0]);
   assert!(calls[0].contains("--subject Improve the status panel"), "{}", calls[0]);
   let message = std::fs::read_to_string(&world.merge_body).expect("the squash message was written");
   // The View line moves out of the body copy to the message's end, so the switch's trailer read captures the view once.
@@ -2374,7 +2474,7 @@ fn a_pr_merge_passes_a_clean_verdict_on_the_head() {
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]
@@ -2388,7 +2488,7 @@ fn a_pr_merge_reads_the_newest_verdict_after_a_fix_and_its_rerun() {
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]
@@ -2435,7 +2535,7 @@ fn a_pr_merge_passes_a_round_and_review_that_read_only_their_skills_dir_and_cite
   let run = world.merge(&["--review-record", review.to_str().unwrap(), "5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]
@@ -2460,7 +2560,7 @@ fn a_pr_merge_outside_a_round_passes_a_clean_change_on_its_evidence_directory_al
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]
@@ -2513,15 +2613,31 @@ fn a_pr_merge_outside_a_round_stops_naming_each_fact_its_evidence_directory_lack
 
 #[test]
 #[ignore = "integration"]
-fn a_pr_merge_outside_a_round_names_the_skills_directory_this_host_lacks() {
+fn a_pr_merge_outside_a_round_names_the_kit_revision_whose_skills_the_runner_checkout_lacks() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
-  let skills = world.skills_dir();
-  std::fs::remove_dir_all(&skills).unwrap();
+  std::fs::write(world.evidence.join("kit-revision"), format!("{ABSENT_REVISION}\n")).unwrap();
 
   let run = world.merge_from_evidence(&["5046"]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains(&skills.display().to_string()), "{}", run.describe());
+  assert!(run.stderr.contains(ABSENT_REVISION), "{}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_merge_outside_a_round_refuses_a_skill_read_of_another_kit_revision_in_the_checkout() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // A later kit revision in the same checkout: the evidence still names the first one.
+  let later = runner_checkout(&world.sandbox, &world.env, &["a later kit rule\n"]).remove(0);
+  let other = world.sandbox.root().join("improve/runner/bin").join(&later).join("skills/writing-style/genres/code.md");
+  world.round(&[read_call(&other.display().to_string())]);
+
+  let run = world.merge_from_evidence(&["5046"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  let skills = world.skills_dir().display().to_string();
+  assert!(run.stderr.contains(&format!("skill read outside {skills}: {}", other.display())), "{}", run.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
@@ -2586,7 +2702,7 @@ fn an_in_round_pr_merge_waits_with_heartbeats_for_the_turn_and_merges_when_it_fr
   world.delete_ref("refs/land-turn/main");
   let run = run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
   assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
 }
 
@@ -2609,32 +2725,51 @@ fn an_in_round_pr_merge_that_reaches_its_bound_removes_its_entry_and_exits_75() 
 
 #[test]
 #[ignore = "integration"]
+fn an_outside_round_pr_merge_takes_the_turn_merges_and_releases_it() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+
+  let run = world.merge_from_evidence(&["5046"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
+  assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_the_turn_frees() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let evidence = world.evidence.display().to_string();
+  let args = ["--evidence-dir", evidence.as_str(), "5046"];
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+
+  let waited = run(&mut world.merge_command(&args, &bounded));
+
+  assert_eq!(waited.code, 75, "{}", waited.describe());
+  assert!(waited.stderr.contains("did not come within"), "{}", waited.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", waited.describe());
+  assert!(world.entry_refs().is_empty(), "the bound removed the entry: {:?}", world.entry_refs());
+  assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+
+  // The caller retries later; the turn is free now, so the retry merges once.
+  world.delete_ref("refs/land-turn/main");
+  let retried = run(&mut world.merge_command(&args, &FAST_QUEUE));
+
+  assert_eq!(retried.code, 0, "{}", retried.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", retried.describe());
+  assert!(world.queue_refs().is_empty(), "the retry releases the turn and its entry: {:?}", world.queue_refs());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
   world.hold_turn("another writer");
   // A cut tool call delivers its signal to the whole process group, the waiting merge included. The exit trap must
   // remove the entry, so no stale entry waits out the 180 s heartbeat expiry in the queue's order.
-  let mut command = world.merge_command(&["5046"], &FAST_QUEUE);
-  use std::os::unix::process::CommandExt;
-  command.process_group(0);
-  let mut child = command.spawn().expect("pr-merge runs");
-  let (name, _) = wait_for_entry(&world, Duration::from_secs(20));
-  // The process group the shell leads, read from /proc, since the signal must reach the waiting shell and the
-  // `acquire` child it runs, as a cut tool call reaches them.
-  let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("the shell runs");
-  let group: u32 = stat
-    .rsplit(") ")
-    .next()
-    .expect("the stat holds the state fields")
-    .split_whitespace()
-    .nth(2)
-    .expect("pgrp")
-    .parse()
-    .expect("pgrp is a number");
-  // SAFETY: the signal goes to the process group the signalled shell leads, the group a cut tool call signals.
-  let sent = unsafe { libc::kill(-(group as libc::pid_t), libc::SIGTERM) };
-  assert_eq!(sent, 0, "the signal reaches the process group {} of pid {}", group, child.id());
-  let status = child.wait().expect("the signalled pr-merge exits");
+  let (name, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
   let start = Instant::now();
   while !world.entry_refs().is_empty() {
@@ -2643,6 +2778,117 @@ fn a_signalled_in_round_pr_merge_removes_its_entry_on_exit() {
   }
   assert!(world.merge_calls().is_empty(), "nothing may merge: {:?}", world.merge_calls());
   assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
+}
+
+// Each exit path of pr-merge must remove its temp directory, which holds the credential values. The four paths below
+// run once in a round and once outside one.
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_on_success() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+
+  let run = world.merge_with_env(&["5046"], &FAST_QUEUE);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let mut extra = FAST_QUEUE.to_vec();
+  extra.push(("GH_MERGE_REFUSED", "1"));
+
+  let run = world.merge_with_env(&["5046"], &extra);
+
+  assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
+  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_in_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+
+  let run = world.merge_with_env(&["5046"], &bounded);
+
+  assert_eq!(run.code, 75, "{}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+
+  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
+
+  assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  world.assert_temp_dirs_removed("a TERM signal");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_on_success() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &FAST_QUEUE);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let mut extra = FAST_QUEUE.to_vec();
+  extra.push(("GH_MERGE_REFUSED", "1"));
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &extra);
+
+  assert_eq!(run.code, 1, "gh's refusal status is the script's: {}", run.describe());
+  assert_eq!(world.merge_calls().len(), 1, "the refused merge was sent once: {}", run.describe());
+  assert!(world.queue_refs().is_empty(), "the refusal releases the turn and its entry: {:?}", world.queue_refs());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let mut bounded = FAST_QUEUE.to_vec();
+  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+
+  let run = world.merge_from_evidence_with_env(&["5046"], &bounded);
+
+  assert_eq!(run.code, 75, "{}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+  world.assert_temp_dirs_removed(&run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_signalled_outside_round_pr_merge_removes_its_temp_directory() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  world.hold_turn("another writer");
+  let evidence = world.evidence.display().to_string();
+  let args = ["--evidence-dir", evidence.as_str(), "5046"];
+
+  let (_, status) = terminate_waiting_merge(&world, world.merge_command(&args, &FAST_QUEUE));
+
+  assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  world.assert_temp_dirs_removed("a TERM signal");
 }
 
 #[test]
@@ -2660,7 +2906,7 @@ fn an_in_round_pr_merge_reenters_at_an_existing_entrys_original_key() {
   world.delete_ref("refs/land-turn/main");
   let run = run.recv_timeout(Duration::from_secs(30)).expect("the merge finishes once the turn frees");
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
   assert!(world.queue_refs().is_empty(), "the merge releases the turn and its entry: {:?}", world.queue_refs());
 }
 
@@ -2683,7 +2929,7 @@ fn an_in_round_pr_merge_reenters_at_its_original_key_after_its_entry_disappears(
     "the re-entry is stated in the output: {}",
     run.describe()
   );
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 /// The entry point that merges outside a round, in this repository.
@@ -2695,9 +2941,9 @@ fn merge_outside_round() -> PathBuf {
 const LIVE_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A round host for the entry point: the round profile home with its leak patterns file, the runner's live link and
-/// tool directory for `LIVE_REVISION`, the skills directory of `KIT_REVISION`, and the evidence directory of a round
-/// that ran `KIT_REVISION`. The live kit's github-post.sh is a stub that writes its profile home, its PATH and its
-/// arguments to `calls`, one per line.
+/// tool directory for `LIVE_REVISION` (no directory for the round's kit revision), the runner's checkout holding the
+/// round's kit revision, and the evidence directory of that round. The live kit's github-post.sh is a stub that writes
+/// its profile home, its PATH and its arguments to `calls`, one per line.
 struct RoundHost {
   sandbox: Sandbox,
   env: Env,
@@ -2705,6 +2951,7 @@ struct RoundHost {
   evidence: PathBuf,
   record: PathBuf,
   calls: PathBuf,
+  kit_revision: String,
 }
 
 impl RoundHost {
@@ -2733,15 +2980,15 @@ impl RoundHost {
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
-    std::fs::create_dir_all(bin.join(KIT_REVISION).join("skills")).unwrap();
+    let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
     let evidence = home.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
     std::fs::write(evidence.join("round-events.ndjson"), "").unwrap();
-    std::fs::write(evidence.join("kit-revision"), format!("{KIT_REVISION}\n")).unwrap();
+    std::fs::write(evidence.join("kit-revision"), format!("{kit_revision}\n")).unwrap();
     let record = evidence.join("review-events.ndjson");
     std::fs::write(&record, "").unwrap();
-    RoundHost { sandbox, env, bin, evidence, record, calls }
+    RoundHost { sandbox, env, bin, evidence, record, calls, kit_revision }
   }
 
   /// The entry point merging pull request 5046 with this host's evidence directory and review record.
@@ -2775,6 +3022,9 @@ fn assert_refused(host: &RoundHost, run: &Run, item: &Path) {
 #[ignore = "integration"]
 fn a_merge_outside_a_round_runs_the_live_kit_in_the_round_environment_when_every_item_is_present() {
   let host = RoundHost::new();
+  // The round ran an older kit revision than the live one, and this host keeps no directory for it: the skills come
+  // from the runner checkout's git content.
+  assert!(!host.bin.join(&host.kit_revision).exists(), "the evidence revision has no directory on this host");
   let run = host.merge();
   assert_eq!(run.code, 0, "{}", run.describe());
   let calls = host.calls();
@@ -2836,12 +3086,15 @@ fn a_merge_outside_a_round_refuses_a_round_host_without_its_live_kit_script() {
 
 #[test]
 #[ignore = "integration"]
-fn a_merge_outside_a_round_refuses_a_round_host_without_the_skills_of_the_evidence_kit_revision() {
+fn a_merge_outside_a_round_refuses_an_evidence_revision_whose_skills_the_runner_checkout_lacks() {
   let host = RoundHost::new();
-  let skills = host.bin.join(KIT_REVISION).join("skills");
-  std::fs::remove_dir_all(&skills).unwrap();
+  // The checkout holds the round host's own kit revision, so a refusal here proves that no other revision's skills
+  // stand in for the missing one.
+  std::fs::write(host.evidence.join("kit-revision"), format!("{ABSENT_REVISION}\n")).unwrap();
   let run = host.merge();
-  assert_refused(&host, &run, &skills);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(ABSENT_REVISION), "{}", run.describe());
+  assert!(host.calls().is_empty(), "nothing may merge:\n{}", run.describe());
 }
 
 #[test]
@@ -3869,7 +4122,7 @@ fn a_non_web_pr_naming_a_session_the_launch_record_lacks_merges_at_pr_merge() {
   let run = world.merge(&["5046"]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(world.merge_calls(), ["pr merge --squash 5046"], "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]

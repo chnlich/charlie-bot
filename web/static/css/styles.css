@@ -360,7 +360,9 @@ main > header a[title="View JSONL events"]:hover {
    inside a box. A badge that holds a label keeps slate-600, because a label is not a control. No row,
    strip or label is added: the badge keeps its 30 px box and the switch its 24 px one. */
 #backend-badge:has(select) { border-color: #64748b; }
-#backend-badge select { border-color: transparent; }
+/* The switch takes the badge's own slate-700 fill, so the select's slate-800 fill (session-view.js) does not draw a
+   second box inside the badge. The fill stays opaque, so the option list keeps a dark background. */
+#backend-badge select { border-color: transparent; background-color: #334155; }
 /* A badge with no backend to name does not render. A no-copy open never writes one (session-view.js), so the
    header shows no empty pill where a stored session shows its backend. */
 #backend-badge:empty { display: none; }

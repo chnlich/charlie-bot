@@ -200,6 +200,20 @@ const STRIP_FIT = `(() => {
   };
 })()`;
 
+// The header's backend switch as session-view.js paints it: a select with its own class string inside the badge. The
+// badge and the select's fills and the select's edge, read back.
+const BACKEND_SWITCH = `(() => {
+  const badge = document.getElementById('backend-badge');
+  badge.innerHTML = '<select data-backend-switch class="bg-slate-800 border border-slate-600 rounded text-slate-200 '
+    + 'text-xs px-1.5 py-0.5"><option>Opus 5</option><option>Fable 5</option></select>';
+  const select = badge.querySelector('select[data-backend-switch]');
+  return {
+    badgeFill: getComputedStyle(badge).backgroundColor,
+    selectFill: getComputedStyle(select).backgroundColor,
+    selectEdge: getComputedStyle(select).borderTopColor,
+  };
+})()`;
+
 function assertComposerInView(m) {
   assert.equal(m.composerHidden, false, 'the composer is not hidden');
   assert.ok(m.composerTop >= 0 && m.composerBottom <= m.viewportHeight,
@@ -327,3 +341,11 @@ for (const {name, width, height, mainWidth, bars} of STRIP_WINDOWS) {
       }
     });
 }
+
+test('the header backend switch draws one box: its select takes the badge\'s fill and no edge', {timeout: 120000},
+  async () => {
+    const m = await withSessionPage({width: 1432, height: 755, usage: USAGE, bound: false},
+      (page) => page.evaluate(BACKEND_SWITCH));
+    assert.equal(m.selectFill, m.badgeFill, 'the select paints its own fill inside the badge\'s fill');
+    assert.equal(m.selectEdge, 'rgba(0, 0, 0, 0)', 'the select draws no edge inside the badge\'s edge');
+  });

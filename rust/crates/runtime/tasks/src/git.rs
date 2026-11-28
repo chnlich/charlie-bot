@@ -418,14 +418,6 @@ pub async fn git_rev_list_count_checked(repo_path: &Path, range: &str) -> anyhow
   output.parse().map_err(|error| anyhow::anyhow!("git rev-list --count {range} printed {output:?}: {error}"))
 }
 
-/// The committer time of *rev* in Unix seconds. A rev that does not resolve is an error, never a zero.
-pub async fn git_committer_time(repo_path: &Path, rev: &str) -> anyhow::Result<i64> {
-  let (ok, output, err) =
-    git_stdout(repo_path, &["log", "-1", "--format=%ct", rev], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git log").await;
-  anyhow::ensure!(ok, "git log -1 {rev} failed in {}: {err}", repo_path.display());
-  output.parse().map_err(|error| anyhow::anyhow!("git log -1 {rev} printed {output:?}: {error}"))
-}
-
 /// The commit *branch* was created at: the oldest entry of its reflog. `git worktree add -b` and `git branch`
 /// both write that entry as `branch: Created from <start point>`. A branch with no reflog entry is an error.
 pub async fn git_branch_creation_point(repo_path: &Path, branch: &str) -> anyhow::Result<String> {

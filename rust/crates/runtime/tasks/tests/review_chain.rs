@@ -1988,18 +1988,6 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
   Ok(())
 }
 
-/// Run `git` in *cwd* with its committer date fixed, so a test orders its commits without the wall clock.
-fn git_committed_on(cwd: &Path, args: &[&str], committer_date: &str) -> anyhow::Result<String> {
-  let output = Command::new("git").arg("-C").arg(cwd).args(args).env("GIT_COMMITTER_DATE", committer_date).output()?;
-  anyhow::ensure!(
-    output.status.success(),
-    "git {args:?} failed in {}: {}",
-    cwd.display(),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  Ok(String::from_utf8(output.stdout)?.trim().to_string())
-}
-
 /// Write the session's landing record for *sha* as landed on the repository's base, as `charliebot land` writes it.
 fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
   let record = LandingRecord {
@@ -2141,50 +2129,6 @@ async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> a
   );
   assert!(head.contains("ancestry check failed"), "{head}");
   assert!(worktree.exists(), "an unproven landing keeps the worktree for recovery");
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_commit_made_after_the_recorded_landing_is_not_delivered_by_it() -> anyhow::Result<()> {
-  let repo = SyntheticRepo::create()?;
-  publish_ci_gate(&repo)?;
-  let stack = Stack::start("exit 0").await?;
-  stack.dispatch.set_executor(None);
-  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
-  let worker = stack
-    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
-    .await?;
-  let branch = "task/review-stale-record";
-  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
-  repo.add_worktree(&worktree, branch)?;
-  git_committed_on(
-    &worktree,
-    &["commit", "-q", "--allow-empty", "-m", "synthetic landed commit"],
-    "2026-11-01T00:00:00Z",
-  )?;
-  repo.publish_worktree(&worktree)?;
-  let landed = git(&worktree, &["rev-parse", "HEAD"])?;
-  write_landed_record(&stack, &worker.id, &repo, &landed)?;
-  // A later commit on the same branch, which no landing carried, and no later landing replaced the record.
-  git_committed_on(
-    &worktree,
-    &["commit", "-q", "--allow-empty", "-m", "synthetic later commit"],
-    "2026-11-02T00:00:00Z",
-  )?;
-  let later = git(&worktree, &["rev-parse", "HEAD"])?;
-  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
-  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
-
-  stack.node_pass(&worker.id).await?;
-  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
-  assert_eq!(report["outcome"], "blocked");
-  let summary = report["summary"].as_str().context("blocked report has a summary")?;
-  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
-  assert!(
-    head.contains(&format!("the branch tip {later} was committed after it, so the landing does not carry the tip")),
-    "{head}"
-  );
   Ok(())
 }
 

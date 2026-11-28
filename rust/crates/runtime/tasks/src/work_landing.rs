@@ -65,20 +65,6 @@ pub(crate) async fn landing_for_work(
           format!("the landing record names {} as landed, but it does not verify on {target}: {reason}", record.sha),
         ));
       }
-      // A tip committed after the landed commit is work the landing does not carry, even when the record names a
-      // commit that reached the base. A tip equal to the landed commit has no later commit to judge.
-      if record.sha != tip
-        && git::git_committer_time(repo, &tip).await? > git::git_committer_time(repo, &record.sha).await?
-      {
-        return Ok((
-          None,
-          format!(
-            "the landing record names {} as landed, but the branch tip {tip} was committed after it, so the landing \
-             does not carry the tip",
-            record.sha
-          ),
-        ));
-      }
       record.sha.clone()
     }
     None => {

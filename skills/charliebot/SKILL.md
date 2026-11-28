@@ -54,7 +54,7 @@ A landing also refuses before any push when a file its branch changes holds a ha
 names each `file:line` and the matched value. The call takes its backend from `backends.calls.<class>` through
 `charliebot backend resolve`.
 
-When the CI gate applies, delivery blocks a base-branch commit without a `landing.json` record in state `landed`. A record in state `landed` delivers by the commit it names, once that commit is on the base, so a rebased or squashed landing delivers; a commit made after that landing is not delivered by it.
+When the CI gate applies, delivery blocks a base-branch commit without a `landing.json` record in state `landed`. A record in state `landed` delivers by the commit it names, once that commit is on the base, so a rebased or squashed landing delivers.
 
 Keep the runtime checkout (the clone the server runs from) at its current commit. The live server and its agents then use the files of the live release.
 The live server and its agents read these files from the checkout:

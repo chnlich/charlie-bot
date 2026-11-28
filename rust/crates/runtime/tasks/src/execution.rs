@@ -55,6 +55,7 @@ use crate::handoff::{self, HandoffSource};
 use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
+use crate::no_work;
 use crate::prompts::{self, PromptSnapshot, TaskPromptError};
 use crate::review;
 use crate::review_text;
@@ -1606,12 +1607,26 @@ impl TaskExecutionAdapter {
   }
 
   async fn worker_outcome(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<String> {
+    if !self.result_succeeded(run_dir, option).await? {
+      return Ok(RunOutcomeKind::Failed.as_str().to_string());
+    }
+    // A run that could run no command did no work, whatever its result says; see `no_work`.
+    let events_path = run_dir.join(run_records::RUN_EVENTS_NAME);
+    let ended_without_work = tokio::task::spawn_blocking(move || no_work::ended_without_work(&events_path))
+      .await
+      .context("joining run no-work reader")??;
+    let outcome = if ended_without_work { RunOutcomeKind::Failed } else { RunOutcomeKind::Success };
+    Ok(outcome.as_str().to_string())
+  }
+
+  /// Whether the run's result event reports success: the raw log's result, else the events log's.
+  async fn result_succeeded(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<bool> {
     let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
     if raw_path.is_file() {
       let translate = self.fresh_translate(option, Some(run_dir));
       let (_, result, _) = charliebot_agents::transport::recovery::scan_result_exit(&raw_path, translate)?;
       if result.as_ref().is_some_and(result_success) {
-        return Ok(RunOutcomeKind::Success.as_str().to_string());
+        return Ok(true);
       }
     }
     let events_path = run_dir.join(run_records::RUN_EVENTS_NAME);
@@ -1621,10 +1636,10 @@ impl TaskExecutionAdapter {
         .await
         .context("joining run result reader")??
       {
-        return Ok(RunOutcomeKind::Success.as_str().to_string());
+        return Ok(true);
       }
     }
-    Ok(RunOutcomeKind::Failed.as_str().to_string())
+    Ok(false)
   }
 
   async fn native_session_id(&self, raw_path: &Path, option: &BackendOption) -> anyhow::Result<Option<String>> {

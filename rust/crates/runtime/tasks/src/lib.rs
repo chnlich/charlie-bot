@@ -19,6 +19,7 @@ pub mod master_run;
 pub mod master_state;
 pub mod master_trigger;
 pub mod midturn_delivery;
+mod no_work;
 pub mod prompts;
 pub mod recovery;
 pub mod review;

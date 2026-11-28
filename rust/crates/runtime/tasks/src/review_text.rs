@@ -47,7 +47,15 @@ const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 120-col (only fl
 
 const COMMIT_STEP: &str = "10. Before the rebase, confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place.";
 
-const LAND_STEP: &str = "11. `charliebot land` takes a gated PR's title and body from the branch's single commit. A branch of several commits lands with an explicit `--title` and `--body` or `--body-file`, both written by `~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete the delivery; `waiting` ends the run, and the wake the command registered carries the landing result; on `ci-failed`, fix only the failures this diff causes and run the command again; report every other state as blocked and leave the base branch untouched. A run that a trigger wake resumes runs this command before anything else.";
+const LAND_STEP: &str = "11. This step is the review's delivery, not a skill. On a base other than the repository's default \
+branch, `charliebot land` opens no PR and moves only that base. So a spec line that rules out opening or merging a PR \
+does not stop this step. When a spec item forbids the landing itself, end the run blocked and name that item. Never \
+push the base branch with `git` by hand. `charliebot land` takes a gated PR's title and body from the branch's single \
+commit. A branch of several commits lands with an explicit `--title` and `--body` or `--body-file`, both written by \
+`~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
+the delivery; `waiting` ends the run, and the wake the command registered carries the landing result; on `ci-failed`, \
+fix only the failures this diff causes and run the command again; report every other state as blocked and leave the \
+base branch untouched. A run that a trigger wake resumes runs this command before anything else.";
 
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 pub fn review_rules_text() -> String {
@@ -157,5 +165,15 @@ mod tests {
   fn rendered_review_prompt_never_stashes() {
     let rendered = review_numbered_steps("task-1", "/wt", "origin/main") + &review_rules_text();
     assert!(!rendered.to_lowercase().contains("stash"));
+  }
+
+  #[test]
+  fn landing_step_covers_a_non_default_base_and_a_forbidden_landing() {
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main");
+    let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
+    assert!(step.contains("default branch"), "the step names the default branch: {step}");
+    assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");
+    assert!(step.contains("blocked"), "the step sends a forbidden landing to a blocked report: {step}");
+    assert!(step.contains("by hand"), "the step forbids a hand push of the base: {step}");
   }
 }

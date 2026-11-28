@@ -16,8 +16,10 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use clap::{Arg, Command};
 
-const ABOUT: &str = "Land an implement task: rebase, push the task branch, keep one draft PR, move the base \
-     branch only after CI passed on the head sha, and leave no PR of the task branch open";
+const ABOUT: &str = "Land an implement task: rebase, then move the base branch. Where the CI gate applies (the default \
+     branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and move the base \
+     only after CI passed on the head sha. Elsewhere, open no PR and push no task branch: the base moves and the \
+     landing records landed-no-ci. Either way, leave no PR of the task branch open";
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {

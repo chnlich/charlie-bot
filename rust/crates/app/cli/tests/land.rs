@@ -778,3 +778,19 @@ fn the_help_names_every_window_size() {
     assert!(help.contains(&label), "the help names {label}: {help}");
   }
 }
+
+#[test]
+#[ignore = "integration"]
+fn the_help_says_which_base_the_ci_gate_covers() {
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args(["land", "--help"])
+    .output()
+    .expect("charliebot land --help runs");
+
+  assert_eq!(output.status.code(), Some(0));
+  // clap wraps the summary at the terminal width, so the phrases are matched on one line.
+  let help = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+  assert!(help.contains("the default branch"), "the help names the gated base: {help}");
+  assert!(help.contains("open no PR"), "the help says an ungated base opens no PR: {help}");
+  assert!(help.contains("landed-no-ci"), "the help names the ungated record state: {help}");
+}

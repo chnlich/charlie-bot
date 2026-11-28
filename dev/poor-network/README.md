@@ -34,7 +34,7 @@ dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE
 | `--open-conditions LIST` | Open cells: any of `link,held,reset,flaps,offline,release,release-offline,replied-offline`; default all. |
 | `--open-cpu-rate RATE` | Run every side's open cells at `RATE` instead of a derived rate (see CPU rate below). |
 | `--assets-dir DIR` | Where the CDN copies are kept (default `DIR/assets`). |
-| `--lock-wait SECONDS` | How long each take of the bench lock waits (default 7200, from `BENCH_LOCK_WAIT_SECONDS` in `lock.sh`). No improve caller passes it: `dev/improve/trial-side.sh` takes the lock itself, waiting `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900). |
+| `--lock-wait SECONDS` | How long each take of the bench lock waits (default 7200, from `BENCH_LOCK_WAIT_SECONDS` in `lock.sh`). No improve caller passes it: `dev/improve/trial-side.sh` takes the lock itself, waiting `IMPROVE_TRIAL_LOCK_WAIT_SECONDS` (default 900). The server-binary check that it runs before the lock is in the paragraph that begins "The bench's lock file" below. |
 | `--seed-home DIR` | The view home that the run copies as its seed (default: the shared home under `~/improve/mock-home`). A run with a pinned home names it here; each side still checks the copy's content hash. |
 | `--detach` | Start a transient systemd user unit and return; the log is `DIR/pn-<id>.log`. |
 | `--seed-only` | Size the sessions on each side the run names, write each side's sizes to its JSON, and stop: no scenario, no store update, no report. |
@@ -66,12 +66,17 @@ The remote-wake bench takes the same
 lock for its container's whole run, because each start and stop of that container adds or removes a veth interface,
 which Chrome reports as a network change and drops the page in transfer. Each improve trial side that keeps the lock
 (`dev/improve/trial-side.sh`: every improve-perf side and each improve-ux side that reports a timing) takes it from its
-trial's start to its stop, waiting at most 15 minutes; when the wait runs out, the side runs nothing and exits 75.
-`IMPROVE_TRIAL_USE_LOCK=0` skips the lock only for improve-ux sides that report screenshots and clicks. A side with the
-switch at 0 runs beside the bench and records the lock's holder in its evidence instead. One lock hold covers one side
-attempt: a caller that retries a timed-out side runs the command again, which takes the lock again at the back of the
-queue. The side JSON is the bench's final artifact. If the bench is still running 120 s later, the runner ends its
-trial tree to release the lock and reprints the summary from that JSON.
+trial's start to its stop, waiting at most 15 minutes; when the wait runs out, the side runs nothing and exits 75. A
+serve side's server binary needs `<binary>.source-commit` beside it, a single line holding the full sha of the commit
+the binary was built from: `dev/improve/side-build.sh` writes it, and a binary built from a known commit can carry the
+same line written by hand. `dev/improve/trial-side.sh` exits 2 before taking the lock when that record is missing or
+malformed, or when a file the server embeds at build time differs between that commit and the side's commit (the check
+is in `dev/improve/side-binary.sh`, and `dev/improve/embedded-files.mjs` reads the embedded set); the full rule is in
+`dev/improve/landing.md`. `IMPROVE_TRIAL_USE_LOCK=0` skips the lock only for improve-ux sides that report screenshots
+and clicks. A side with the switch at 0 runs beside the bench and records the lock's holder in its evidence instead.
+One lock hold covers one side attempt: a caller that retries a timed-out side runs the command again, which takes the
+lock again at the back of the queue. The side JSON is the bench's final artifact. If the bench is still running 120 s
+later, the runner ends its trial tree to release the lock and reprints the summary from that JSON.
 
 ## Stored reference (`--side both` without `--before-rev`)
 

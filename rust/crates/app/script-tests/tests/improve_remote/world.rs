@@ -1325,10 +1325,18 @@ impl World {
       .collect()
   }
 
+  /// The round's evidence directory, whose contents the boundary owns.
+  pub fn evidence_dir(&self) -> PathBuf {
+    self.remote_home.join("improve").join(self.direction).join("evidence")
+  }
+
   /// Run the round with this build's tools in place of the stand-ins: the sandbox and the charliebot of this commit, and
   /// the systemd client tools that the round's scope and its guard units need. The fake ssh forwards only the FAKE_
-  /// variables, and the systemd clients need the user's runtime directory, so the shims set it.
-  pub fn use_real_round_tools(&self) {
+  /// variables, and the systemd clients need the user's runtime directory, so the shims set it. The real boundary
+  /// allows only the round's own paths and the device paths, so the two recordings that the fake member writes at the
+  /// fixture root move under the round's evidence directory, which the boundary owns: a fixture under `/tmp`, as on the
+  /// CI runner, sits outside the device paths, while a fixture under `/dev/shm` sat inside them.
+  pub fn use_real_round_tools(&mut self) {
     let runner_bin = self.remote_home.join("improve/runner/bin");
     for tool in ["improve-sandbox", "charliebot"] {
       let link = runner_bin.join(format!("{tool}-{}", self.commit));
@@ -1342,6 +1350,9 @@ impl World {
         format!("#!/usr/bin/env bash\nexport XDG_RUNTIME_DIR=/run/user/$(id -u)\nexec /usr/bin/{tool} \"$@\"\n"),
       );
     }
+    let evidence = self.evidence_dir();
+    self.cli_runs = evidence.join("cli-runs.log");
+    self.mock_home_log = evidence.join("mock-home.log");
   }
 
   /// Whether the fake claude ran at all.

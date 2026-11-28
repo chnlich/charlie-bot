@@ -2768,9 +2768,9 @@ fn a_round_names_one_cgroup_for_its_boundary_and_its_member_and_removes_it_when_
 fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left() {
   // The round's scope and its guard units are real systemd units, so this test has a direction of its own.
   let direction = "roundcgroup";
-  let world = World::new_with_direction(direction);
+  let mut world = World::new_with_direction(direction);
   world.use_real_round_tools();
-  let call_output = world.sandbox.root().join("guarded-call.txt");
+  let call_output = world.evidence_dir().join("guarded-call.txt");
   let mut env = world.env();
   // The command leaves a background job running after the call ends, so the round's end has a call cgroup to remove.
   env.insert(

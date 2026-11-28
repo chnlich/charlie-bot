@@ -929,6 +929,10 @@ function mdDiv(text) {
 // stays quieter than the message body. A card that keeps its own tone passes an override
 // that clears the same floor.
 const BUBBLE_TIME_CLASS = "text-slate-300";
+// A system line's pill and a web reply notice's: a rounded rectangle that wraps its text. The radius is a fixed 1rem,
+// not a full round, so a long notice keeps every line clear of the box's corners.
+const SYSTEM_PILL_CLASS = "bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-2xl max-w-[85%] "
+  + "whitespace-normal break-words text-center";
 
 // Message roles a package renders. A registered role takes the whole message and returns its HTML. The core roles
 // below keep their own branches. A package registers its renderer when its script loads.
@@ -1037,7 +1041,7 @@ function renderMessage(msg, sessionId) {
     const handlerMark = Object.hasOwn(HANDLER_MARK_ICONS, msg.kind) ? cbIcon(HANDLER_MARK_ICONS[msg.kind], 12) + " " : "";
     const pillClass = msg.role === "cold_read_check"
       ? "bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-full max-w-[85%] overflow-hidden truncate"
-      : "bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-2xl max-w-[85%] whitespace-normal break-words text-center";
+      : SYSTEM_PILL_CLASS;
     return openMessageWrapper("flex justify-center", msg) + "<div class=\"" + pillClass + "\"" + titleAttr + ">"
       + handlerMark + escapeHtml(msg.content) + "</div></div>";
   }
@@ -1165,7 +1169,7 @@ function renderMessage(msg, sessionId) {
       + mdDiv(msg.content) + webReplyTimeRow() + "</div></div>";
   }
   if (msg.role === "web_reply_notice") {
-    return openMessageWrapper("flex justify-center", msg) + "<div class=\"bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-full max-w-[85%] overflow-hidden\">"
+    return openMessageWrapper("flex justify-center", msg) + "<div class=\"" + SYSTEM_PILL_CLASS + "\">"
       + escapeHtml(msg.content) + "</div></div>";
   }
   // A `web_reply_check` line records the audit of one reply's text. The reply and its findings carry what the reader

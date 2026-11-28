@@ -41,6 +41,19 @@ test('a web reply notice renders centered, with its text escaped as plain text',
   assert.ok(html.includes('&lt;b&gt;no reply&lt;/b&gt;'));
 });
 
+// A notice's text can run to thousands of characters, and the pill must hold all of it. The pill takes the rounded
+// rectangle a system line takes, so the notice and the system line share one shape.
+test('a long web reply notice draws the rounded rectangle a system line draws', () => {
+  const context = loadChatRendering();
+  const longText = 'Session status check. ' + 'A list line of the open items. '.repeat(150);
+  const pillClass = (html) => html.match(/<div class="(bg-slate-700\/50[^"]*)"/)[1];
+  const notice = context.renderMessage(
+      {role: 'web_reply_notice', id: 'n2', content: longText, timestamp: null}, 'sess-1');
+  const system = context.renderMessage(
+      {role: 'system', id: 's2', content: longText, timestamp: null}, 'sess-1');
+  assert.equal(pillClass(notice), pillClass(system), 'a long notice takes the system line\'s pill class');
+});
+
 test('a web reply check draws nothing and does not reach the unknown-role error', () => {
   const context = loadChatRendering();
   const html = context.renderMessage(

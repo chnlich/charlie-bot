@@ -95,11 +95,11 @@
       </div>
 
       <!-- New session -->
-      <div class="p-3 border-b border-slate-700">
+      <div class="new-session-row p-3 border-b border-slate-700">
         <div class="flex gap-2">
-          <button id="new-session-btn" onclick="createSession()" class="flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium transition-colors">
+          <button id="new-session-btn" onclick="createSession()" title="New Session" class="flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium transition-colors">
             {{ icon('add', 16, 'flex-shrink-0') }}
-            <span class="truncate">New Session</span>
+            <span class="truncate">New<span class="new-session-word"> Session</span></span>
           </button>
           {% if picker_entries %}
           <select id="new-session-backend"
@@ -174,11 +174,10 @@
               id="header-session-name"></h2>
         </div>
         <span id="header-session-platform" class="hidden flex-shrink-0"></span>
+        <span id="backend-badge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 whitespace-nowrap" title="Session backend"></span>
         <!-- The controls group: one flex item, so it takes a line of its own when the name and the controls cannot share
              one (styles.css). -->
         <div class="header-controls flex items-center">
-          <!-- Backend badge -->
-          <span id="backend-badge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300 border border-slate-600 whitespace-nowrap" title="Session backend"></span>
           <!-- Context usage indicator — starts hidden; the first /usage render fills it -->
           <div id="usage-indicator" class="flex items-center gap-2 ml-3 mr-2 hidden">
             <div class="flex items-center gap-1.5" title="Context window usage">
@@ -255,7 +254,7 @@
         </style>
         <button id="scroll-to-bottom"
                 onclick="scrollToBottom()"
-                class="hidden absolute right-6 bottom-24 z-10 p-2 rounded-full bg-slate-700 border border-slate-600 text-slate-300 hover:bg-slate-600 hover:text-white shadow-lg transition-all"
+                class="hidden absolute right-6 z-10 p-2 rounded-full bg-slate-700 border border-slate-600 text-slate-300 hover:bg-slate-600 hover:text-white shadow-lg transition-all"
                 title="Scroll to bottom">
           {{ icon('scroll-bottom', 20, 'block') }}
         </button>

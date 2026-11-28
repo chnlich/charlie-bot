@@ -28,7 +28,7 @@ before(async () => {
   chrome = await launchChrome(profileDir);
 });
 after(() => {
-  stopChrome(chrome);
+  if (chrome) stopChrome(chrome);
   fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
@@ -369,3 +369,130 @@ test('the header backend switch draws one box: its select takes the badge\'s fil
     assert.equal(m.selectFill, m.badgeFill, 'the select paints its own fill inside the badge\'s fill');
     assert.equal(m.selectEdge, 'rgba(0, 0, 0, 0)', 'the select draws no edge inside the badge\'s edge');
   });
+
+const HEADER_PICKER_WINDOWS = [
+  {width: 1432, height: 755, mainWidth: 833},
+  {width: 1536, height: 900, mainWidth: 1210},
+  {width: 1400, height: 1000, mainWidth: 1074},
+];
+const HEADER_PICKER_LABEL = 'Human communication → CC · Opus · claude-opus-5-5';
+const HEADER_TITLE = '1652: CharlieBot Session Manager Role';
+
+async function measureHeaderPicker({width, height, mainWidth, title}) {
+  return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth}, (page) => {
+    const script = '(() => {'
+      + 'const title = ' + JSON.stringify(title) + ';'
+      + 'const label = ' + JSON.stringify(HEADER_PICKER_LABEL) + ';'
+      + 'const header = document.querySelector("main > header");'
+      + 'const name = document.getElementById("header-session-name");'
+      + 'const badge = document.getElementById("backend-badge");'
+      + 'const controls = document.querySelector("main > header > .header-controls");'
+      + 'name.textContent = title;'
+      // The fixture omits package tabs and the running badge; the live controls line measures 622.7 px.
+      + 'controls.style.flex = "0 0 622.7px";'
+      + 'const select = document.createElement("select");'
+      + 'select.className = "bg-slate-800 border border-slate-600 rounded text-slate-200 text-xs px-1.5 py-0.5";'
+      + 'const option = document.createElement("option");'
+      + 'option.textContent = label;'
+      + 'select.append(option);'
+      + 'badge.append(select);'
+      + 'const rect = (el) => { const r = el.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,'
+      + 'bottom:r.bottom,width:r.width,height:r.height}; };'
+      + 'const selectRect = rect(select);'
+      + 'const style = getComputedStyle(select);'
+      + 'const canvas = document.createElement("canvas").getContext("2d");'
+      + 'canvas.font = style.font;'
+      + 'return {title:name.textContent,titleOverflow:name.scrollWidth > name.clientWidth,header:rect(header),'
+      + 'headerPaddingRight:parseFloat(getComputedStyle(header).paddingRight),name:rect(name),badge:rect(badge),'
+      + 'controls:rect(controls),select:selectRect,labelWidth:canvas.measureText(label).width,'
+      + 'textRoom:selectRect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
+      + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18};'
+      + '})()';
+    return page.evaluate(script);
+  });
+}
+
+for (const viewport of HEADER_PICKER_WINDOWS) {
+  test('the header backend picker fits at the title line\'s right end at ' + viewport.width + ' px',
+    {timeout: 120000}, async () => {
+      const m = await measureHeaderPicker({...viewport, title: HEADER_TITLE});
+      const nameCenter = (m.name.top + m.name.bottom) / 2;
+      const badgeCenter = (m.badge.top + m.badge.bottom) / 2;
+      assert.equal(m.title, HEADER_TITLE);
+      assert.equal(m.titleOverflow, false, 'the session title stays whole');
+      assert.ok(Math.abs(nameCenter - badgeCenter) <= 1,
+        'the picker center is ' + badgeCenter + ' px and the title center is ' + nameCenter + ' px');
+      assert.ok(Math.abs(m.badge.right - (m.header.right - m.headerPaddingRight)) <= 1,
+        'the picker ends at ' + m.badge.right + ' px, short of the header\'s right content edge');
+      assert.ok(m.labelWidth <= m.textRoom,
+        'the ' + m.labelWidth + ' px label needs more than the picker\'s ' + m.textRoom + ' px text room');
+      assert.ok(m.controls.top > m.badge.top, 'the other controls stay on their second line');
+      assert.ok(Math.abs(m.header.height - 81) <= 1, 'the header is ' + m.header.height + ' px tall');
+    });
+}
+
+test('a long header title keeps the picker at the controls line with its current width', {timeout: 120000}, async () => {
+  const m = await measureHeaderPicker({width: 1432, height: 755, mainWidth: 833, title: 'A'.repeat(99)});
+  const badgeCenter = (m.badge.top + m.badge.bottom) / 2;
+  const controlsCenter = (m.controls.top + m.controls.bottom) / 2;
+  assert.equal(m.titleOverflow, true, 'the 99-character title fills the first line');
+  assert.ok(Math.abs(badgeCenter - controlsCenter) <= 1,
+    'the picker center is ' + badgeCenter + ' px and the controls center is ' + controlsCenter + ' px');
+  assert.ok(Math.abs(m.badge.right - m.controls.left) <= 1,
+    'the picker ends at ' + m.badge.right + ' px and the controls line starts at ' + m.controls.left + ' px');
+  assert.ok(Math.abs(m.badge.width - 178.3) <= 1,
+    'the picker is ' + m.badge.width + ' px wide, outside its current 178.3 px width');
+  assert.ok(Math.abs(m.header.height - 81) <= 1, 'the header is ' + m.header.height + ' px tall');
+});
+
+const SCROLL_BUTTON_WINDOWS = [
+  {name: '1536x900', width: 1536, height: 900, mainWidth: 1210},
+  {name: '1400x1000', width: 1400, height: 1000, mainWidth: 1074},
+  {name: '1432x755', width: 1432, height: 755, mainWidth: 833},
+  {name: '390x844', width: 390, height: 844, mainWidth: null},
+];
+
+async function measureScrollButton({width, height, mainWidth, showTray}) {
+  return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth}, (page) => {
+    const script = '(() => {'
+      + 'const messages = document.getElementById("messages");'
+      + 'const content = document.createElement("div");'
+      + 'content.style.height = "1200px";'
+      + 'messages.append(content);'
+      + 'messages.scrollTop = 400;'
+      + 'const button = document.getElementById("scroll-to-bottom");'
+      + 'button.classList.remove("hidden");'
+      + 'const tray = document.getElementById("pending-triggers-tray");'
+      + 'const trayContent = document.createElement("div");'
+      + 'trayContent.style.height = "50px";'
+      + 'trayContent.textContent = "Next trigger · task complete · ›";'
+      + 'tray.replaceChildren(trayContent);'
+      + (showTray ? 'tray.classList.remove("hidden");' : 'tray.classList.add("hidden");')
+      + 'const rect = (el) => { const r = el.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,'
+      + 'bottom:r.bottom}; };'
+      + 'const b = rect(button);'
+      + 'const t = rect(tray);'
+      + 'const m = rect(messages);'
+      + 'const tab = rect(document.getElementById("tab-chat"));'
+      + 'const overlap = Math.max(0, Math.min(b.right,t.right)-Math.max(b.left,t.left))'
+      + ' * Math.max(0, Math.min(b.bottom,t.bottom)-Math.max(b.top,t.top));'
+      + 'return {scrolled:messages.scrollTop > 0,button:b,tray:t,messages:m,'
+      + 'legacyBottom:tab.bottom - 96,overlap};'
+      + '})()';
+    return page.evaluate(script);
+  });
+}
+
+for (const viewport of SCROLL_BUTTON_WINDOWS) {
+  test('the scroll button clears the pending-trigger tray at ' + viewport.name
+    + ' and keeps its no-tray position', {timeout: 120000}, async () => {
+    const withTray = await measureScrollButton({...viewport, showTray: true});
+    assert.equal(withTray.scrolled, true, 'the message list is scrolled away from the bottom');
+    assert.equal(withTray.overlap, 0, 'the button overlaps the tray by ' + withTray.overlap + ' px²');
+
+    const withoutTray = await measureScrollButton({...viewport, showTray: false});
+    assert.equal(withoutTray.scrolled, true, 'the message list stays scrolled without the tray');
+    const difference = Math.abs(withoutTray.button.bottom - withoutTray.legacyBottom);
+    assert.ok(difference <= 1, 'the no-tray button bottom moved ' + difference + ' px from its current position');
+  });
+}

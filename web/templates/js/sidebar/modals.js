@@ -17,9 +17,9 @@
 // The filter strip's four pills end 294 px from the sidebar's left edge. With
 // the strip's 12 px right padding, the sidebar needs 306 px for them. Below
 // that width the Archive pill paints over the chat column, so a drag and a
-// restored width both stop at 310 px. The New Session button keeps its whole
-// label at every width in this range: it holds its own width and the backend
-// selector beside it takes what is left.
+// restored width both stop at 310 px. The New Session row shortens its button
+// label to "New" when the row is at most 21rem wide; the button title keeps
+// the full action name, and wider rows show "New Session".
 const MIN_SIDEBAR_WIDTH = 310;
 const MAX_SIDEBAR_WIDTH = 600;
 

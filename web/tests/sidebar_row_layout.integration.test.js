@@ -21,6 +21,7 @@ const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixt
 const WEB_DIR = path.join(__dirname, '..');
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
 const TAILWIND = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'tailwind.css'), 'utf8');
+const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
 
 // The sidebar widths the page takes: the default 320 px, and the 593 px width of the 1432 px window in the review.
 const SIDEBAR_WIDTHS = [320, 593];
@@ -66,6 +67,71 @@ function listPage(listHtml, width) {
 </body></html>`;
 }
 
+function newSessionRowMarkup() {
+  const start = INDEX_HTML.indexOf('<!-- New session -->');
+  const end = INDEX_HTML.indexOf('<!-- Sidebar view pills', start);
+  if (start < 0 || end < 0) throw new Error('index.html has no complete New Session row');
+  return INDEX_HTML.slice(start, end)
+    .replace(/\{\{\s*icon\('add',\s*16,\s*'flex-shrink-0'\)\s*\}\}/,
+      '<span class="flex-shrink-0" style="width:16px;height:16px"></span>')
+    .replace(/\{% if picker_entries %\}/, '')
+    .replace(/\{% for entry in picker_entries %\}[\s\S]*?\{% endfor %\}/,
+      '<option value="human-communication">Human communication</option>')
+    .replace(/\{% endif %\}/, '');
+}
+
+function newSessionRowPage(sidebarWidth, mobile) {
+  const mobileClass = mobile ? ' open' : '';
+  return '<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8">'
+    + '<style>' + STYLES + '</style><style>' + TAILWIND + '</style></head>'
+    + '<body class="bg-slate-900 text-slate-100">'
+    + '<aside id="sidebar" class="flex-shrink-0 bg-slate-850 border-r border-slate-700 flex flex-col'
+    + mobileClass + '" style="width:' + sidebarWidth + 'px">' + newSessionRowMarkup() + '</aside>'
+    + '</body></html>';
+}
+
+async function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
+  const html = newSessionRowPage(sidebarWidth, mobile);
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+    res.end(html);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const page = await openPage(chrome.cdp, 'http://127.0.0.1:' + server.address().port + '/',
+      {width: viewportWidth, height: 900});
+    try {
+      await until(async () => (await page.evaluate('document.readyState')) === 'complete', 'the New Session row');
+      const script = '(() => {'
+        + 'const button = document.getElementById("new-session-btn");'
+        + 'const labelSpan = button.querySelector("span.truncate");'
+        + 'const sessionWord = labelSpan.querySelector(".new-session-word");'
+        + 'const select = document.getElementById("new-session-backend");'
+        + 'const row = button.parentElement.parentElement;'
+        + 'const style = getComputedStyle(select);'
+        + 'const box = select.getBoundingClientRect();'
+        + 'const canvas = document.createElement("canvas").getContext("2d");'
+        + 'canvas.font = style.font;'
+        + 'const label = select.options[select.selectedIndex].text;'
+        + 'const labelWidth = canvas.measureText(label).width;'
+        + 'const textRoom = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)'
+        + ' - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth) - 18;'
+        + 'const buttonText = labelSpan.textContent.replace(/\\s+/g," ").trim();'
+        + 'const visibleButtonText = sessionWord && getComputedStyle(sessionWord).display === "none"'
+        + ' ? labelSpan.childNodes[0].textContent.trim() : buttonText;'
+        + 'return {buttonText:visibleButtonText,buttonTitle:button.title,'
+        + 'selectLabel:label,labelWidth,textRoom,containerType:getComputedStyle(row).containerType,'
+        + 'buttonWidth:button.getBoundingClientRect().width,selectWidth:box.width};'
+        + '})()';
+      return await page.evaluate(script);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+    }
+  } finally {
+    server.close();
+  }
+}
+
 // Each visible row: its title's left edge and line, the lead's marker and count boxes, and each status mark's box.
 // A mark is any shown lead or mark-line child that is not the tree marker, the count or the inert slot.
 const MEASURE_ROWS = `(() => {
@@ -102,7 +168,7 @@ before(async () => {
   chrome = await launchChrome(profileDir);
 });
 after(() => {
-  stopChrome(chrome);
+  if (chrome) stopChrome(chrome);
   fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
@@ -221,6 +287,25 @@ const MEASURE_LAST_LINES = `(() => [...document.querySelectorAll('#session-list 
 // measured at 1400x1000 (before-measurements.json in the review's evidence). The row's box is 70 px narrower than the
 // sidebar in this harness. At both widths the delivered line is 196 px of text, so a truncated line is cut.
 const LAST_LINE_SIDEBAR_WIDTHS = [250, 260];
+
+const NEW_SESSION_ROW_CASES = [
+  {name: '1536 px default sidebar', viewportWidth: 1536, sidebarWidth: 320, mobile: false},
+  {name: '1400 px default sidebar', viewportWidth: 1400, sidebarWidth: 320, mobile: false},
+  {name: '390 px phone drawer', viewportWidth: 390, sidebarWidth: 320, mobile: true},
+  {name: '593 px sidebar', viewportWidth: 1432, sidebarWidth: 593, mobile: false},
+];
+
+for (const rowCase of NEW_SESSION_ROW_CASES) {
+  test('the New Session row keeps both labels readable in the ' + rowCase.name, {timeout: 120000}, async () => {
+    const m = await measureNewSessionRow(rowCase);
+    assert.equal(m.buttonTitle, 'New Session');
+    assert.equal(m.selectLabel, 'Human communication');
+    assert.equal(m.containerType, 'inline-size', 'the row provides its width to the container query');
+    assert.ok(m.labelWidth <= m.textRoom,
+      'the ' + m.labelWidth + ' px backend label needs more than the select\'s ' + m.textRoom + ' px text room');
+    assert.equal(m.buttonText, rowCase.sidebarWidth === 320 ? 'New' : 'New Session');
+  });
+}
 
 for (const width of LAST_LINE_SIDEBAR_WIDTHS) {
   test(`every cron row's Last line shows its whole text at a ${width} px sidebar`, {timeout: 120000}, async () => {

@@ -70,6 +70,9 @@
    layout keeps the width it already had. */
 #messages .max-w-\[75\%\] { max-width: min(75%, 37rem); }
 #messages .max-w-\[90\%\] { max-width: min(90%, 37rem); }
+/* Keep the floating scroll control relative to the message list, which ends above the trigger tray and composer. */
+#messages { anchor-name: --chat-messages; }
+#scroll-to-bottom { bottom: calc(anchor(--chat-messages bottom) + 1.25rem); }
 /* Keep chat bubbles clear of the scroll-to-bottom control at the lower right. */
 #messages .max-w-\[75\%\] { margin-right: 3.25rem; }
 @media (max-width: 768px) {
@@ -236,14 +239,12 @@
   background: #3b82f6;
 }
 body.resizing { cursor: col-resize; user-select: none; }
-/* The New Session button keeps its whole label, and the new-session backend selector takes the row's leftover
-   width. The button reads "New Ses..." when the selector holds a fixed share of the row, because a pool label of
-   the live length (a group, tool, model and id) fills any share the row can give it and still cuts, while the
-   button's label — the row's one action — does not fit in what is left. The template's inline max-width: 110px
-   caps the selector before this sheet loads, so the rule that lifts it is important. The selector is a native
-   control that cuts a label longer than its box; the button is text this row draws itself, so the row gives the
-   selector every pixel the button does not need. A config with no pickable backend draws no selector, and the
-   button then takes the row's whole width as it did. */
+/* The selector takes the row's width after the button. The row's container width controls the visible button label,
+   including in the phone drawer where viewport width does not describe the sidebar's available space. */
+.new-session-row { container-type: inline-size; }
+@container (max-width: 21rem) {
+  #new-session-btn:not(:only-child) .new-session-word { display: none; }
+}
 #new-session-btn { flex: 0 0 auto; }
 #new-session-btn:only-child { flex: 1 1 auto; }
 #new-session-backend { max-width: none !important; flex: 1 1 0; min-width: 0; }
@@ -366,21 +367,25 @@ main > header a[title="View JSONL events"]:hover {
 /* A badge with no backend to name does not render. A no-copy open never writes one (session-view.js), so the
    header shows no empty pill where a stored session shows its backend. */
 #backend-badge:empty { display: none; }
-/* The header's first line holds the session name and its platform badge, the name taking the line's width. The
-   controls group (index.html) is one flex item beside them: it takes a line of its own only when the name and the
-   group cannot share one, and then sits at that line's right end. So a long name keeps its whole text, the badge
-   stays at the name line's far right, and the controls keep their order. The name's share stops 4rem short of the
-   row, which leaves the badge its place. */
+/* The session name, backend badge and controls group are separate header items. The badge reserves on the title line
+   the room left by the controls on their own line; the title block's auto margin places the badge at the title line's
+   right edge when it fits, while a longer title leaves it beside the controls. */
 main > header { flex-wrap: wrap; }
-main > header > .header-controls { flex: 0 1 auto; min-width: 0; margin-left: auto; }
-/* A pool session's backend badge can carry a 64-character label ("Human communication → CC · aigw Gemini Flash · …").
-   On a desktop header the badge takes its whole label while the group fits its line, and it gives way at the group's
-   narrowest width: it ellipsizes there, and its title holds the full label. */
+main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
+/* The 40rem basis reserves the controls line's width before the picker joins a title line. Its grow factor lets the
+   picker reach max-content when the title leaves room; beside the controls, it grows into only their leftover width. */
 @media (min-width: 769px) {
-  main > header > .flex-1.min-w-0 { flex: 1 1 auto; min-width: 8rem; max-width: calc(100% - 4rem); margin-right: 0.5rem; }
+  main > header { justify-content: flex-end; }
+  main > header > .flex-1.min-w-0 {
+    flex: 1 1 auto; min-width: 8rem; max-width: calc(100% - 3.5rem);
+    margin-right: auto; padding-right: 0.5rem;
+  }
   /* The active tab's fill would otherwise touch the concurrency badge's outline. The gap matches the events link's. */
   #tab-buttons { margin-right: 0.5rem; }
-  #backend-badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #backend-badge {
+    flex: 1000 1 calc(100% - 40rem); max-width: max-content;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  }
   #backend-badge select { width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #usage-indicator, #compact-btn, #events-link, #tab-buttons, main > header .cb-slot { flex-shrink: 0; }
 }

@@ -64,6 +64,12 @@ jobs:
           test -w "/sys/fs/cgroup/user.slice/user-$user_id.slice/user@$user_id.service"
           env -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --quiet --wait --collect true
 
+      - name: Install and start the agent cgroup slice
+        if: steps.selection.outputs.rust_filter != ''
+        run: |
+          scripts/install-slice-units.sh "$GITHUB_WORKSPACE" "$(git rev-parse HEAD)"
+          scripts/systemd-user.sh systemctl enable --now charliebot-agents.slice
+
       - name: Install restic
         if: steps.selection.outputs.rust_filter != ''
         env:

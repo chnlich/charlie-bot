@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runFilterset } from './run-filter.mjs';
 import {
   parseIntegrationPaths,
   renderSelectionSummary,
@@ -176,4 +177,26 @@ test('the committed mapping selects the switch-helper test when backends or swit
   );
   assert.equal(helperSelection.all, false);
   assert.ok(helperSelection.rustFilter.includes('package(charliebot-switch-helper)'));
+});
+
+test('the committed mapping selects the foreground-call test when the guard changes', () => {
+  const parsed = mapping(
+    readFileSync(COMMITTED_MAPPING, 'utf8'),
+    [
+      { path: 'rust/crates/runtime/agents', name: 'charliebot-agents' },
+      { path: 'rust/crates/app/cli', name: 'charliebot-cli' },
+    ],
+    [],
+  );
+  const selection = selectIntegrationTests(['rust/crates/runtime/agents/src/foreground/call.rs'], parsed);
+
+  assert.equal(selection.all, false);
+  assert.ok(selection.rustFilter.includes('binary_id(charliebot-cli::foreground_call)'), selection.rustFilter);
+});
+
+test('the Rust run keeps the selected tests and drops only the subprocess entries', () => {
+  assert.equal(
+    runFilterset('binary_id(charliebot-cli::foreground_call)'),
+    '(binary_id(charliebot-cli::foreground_call)) and not test(/_subprocess_entry$/)',
+  );
 });

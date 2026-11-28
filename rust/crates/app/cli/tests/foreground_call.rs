@@ -2,6 +2,12 @@
 //! `systemd-run --user`, and the 895 s deadline injected as 15 s. Each test needs `systemd --user` and cgroup v2, so
 //! they are ignored by default; run them on such a host with `cargo test -p charliebot-cli --test foreground_call --
 //! --ignored`.
+//!
+//! The entry runs under the agent's environment. The session bus is disabled, and the runtime directory holds the user
+//! bus socket but no route to the manager's private socket, so the disabled address reaches the manager nowhere. Only
+//! the default bus address reaches it, which is the route the entry takes for its guard. The test process runs in the
+//! user manager's cgroup tree, as the server does (`systemd-run --user --scope` puts it there), because the entry moves
+//! its child between cgroups under that tree.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,8 +25,19 @@ const STOP_SECS: &str = "5";
 /// A session cgroup for one test, created under the host's agents slice and removed on drop.
 struct TestSession {
   dir: PathBuf,
+  /// The runtime directory the entry runs with, as an agent's `XDG_RUNTIME_DIR`.
+  runtime: PathBuf,
   /// Scratch files the test writes. A cgroup directory holds no regular files.
   scratch: tempfile::TempDir,
+}
+
+/// The runtime directory of an agent under `scratch`: a link to this uid's user bus socket, and no other socket.
+fn agent_runtime_dir(scratch: &Path) -> PathBuf {
+  let runtime = scratch.join("runtime");
+  fs::create_dir(&runtime).unwrap();
+  let bus = PathBuf::from(format!("/run/user/{}/bus", nix::unistd::getuid()));
+  std::os::unix::fs::symlink(bus, runtime.join("bus")).unwrap();
+  runtime
 }
 
 impl TestSession {
@@ -38,7 +55,9 @@ impl TestSession {
       enable_io_weight: false,
     };
     let dir = ensure_session_cgroup(&config, &session_id).expect("the agents slice holds a test session cgroup");
-    Self { dir, scratch: tempfile::tempdir().unwrap() }
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = agent_runtime_dir(scratch.path());
+    Self { dir, runtime, scratch }
   }
 
   /// The call directories the entry created and has not removed yet.
@@ -91,6 +110,7 @@ fn run_call(session: &TestSession, command: &str) -> Output {
     ])
     .env(SESSION_CGROUP_ENV, &session.dir)
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &session.runtime)
     .output()
     .expect("the charliebot binary runs")
 }
@@ -163,6 +183,7 @@ fn the_deadline_holds_after_the_starting_process_is_killed() {
     ])
     .env(SESSION_CGROUP_ENV, &session.dir)
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &session.runtime)
     .spawn()
     .expect("the charliebot binary starts");
   let started = Instant::now();

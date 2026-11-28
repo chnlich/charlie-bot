@@ -3,14 +3,15 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
+import { runFilterset } from './run-filter.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const workspaceRoot = path.join(repositoryRoot, 'rust');
 const selection = process.env.RUST_INTEGRATION_FILTER;
 if (selection === undefined || selection === '') throw new Error('RUST_INTEGRATION_FILTER is required');
 
-// The foreground-call suite needs the operator host's delegated systemd user slice and writable cgroup v2 tree.
-const filter = `(${selection}) and not test(/_subprocess_entry$/) and not binary_id(=charliebot-cli::foreground_call)`;
+// The foreground-call suite runs a guard unit under the user systemd manager; the workflow starts that manager first.
+const filter = runFilterset(selection);
 
 function runCargo(args, env = process.env) {
   const child = spawn('cargo', args, { cwd: workspaceRoot, env });

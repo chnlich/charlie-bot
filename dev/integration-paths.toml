@@ -24,6 +24,16 @@ rust = "binary_id(charliebot-structure::structure)"
 paths = ["rust/crates/app/cli/**"]
 rust = "binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::remote_run)"
 
+# The foreground-call tests run the call entry and a guard unit under the user systemd manager. A change to the guard,
+# its call entry or its CLI command selects them.
+[[entry]]
+paths = [
+  "rust/crates/runtime/agents/src/foreground/**",
+  "rust/crates/app/cli/src/commands/foreground.rs",
+  "rust/crates/app/cli/tests/foreground_call.rs",
+]
+rust = "binary_id(charliebot-cli::foreground_call)"
+
 [[entry]]
 paths = ["rust/crates/app/server/**"]
 rust = "binary_id(charliebot-script-tests::release)"

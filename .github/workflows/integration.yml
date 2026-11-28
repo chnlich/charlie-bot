@@ -47,7 +47,19 @@ jobs:
         if: steps.selection.outputs.rust_filter != ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq ripgrep tmux
+          sudo apt-get install -y --no-install-recommends jq ripgrep tmux dbus-user-session
+
+      # The foreground-call tests run a guard unit under the user systemd manager, which the runner does not start, and
+      # they move their processes within that manager's cgroup tree. The Rust run below therefore starts in a scope of
+      # that tree. The preflight runs the guard's own systemd-run with the session bus address removed; a failure names
+      # the missing mechanism.
+      - name: Start the user systemd manager
+        if: steps.selection.outputs.rust_filter != ''
+        run: |
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          test -w "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service"
+          env -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --quiet --wait --collect true
 
       - name: Install restic
         if: steps.selection.outputs.rust_filter != ''
@@ -81,7 +93,7 @@ jobs:
         env:
           RUST_INTEGRATION_FILTER: ${{ steps.selection.outputs.rust_filter }}
           CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
-        run: node ../dev/integration-selection/run-rust.mjs
+        run: systemd-run --user --scope --quiet --collect -- node ../dev/integration-selection/run-rust.mjs
 
       - name: Check for leaked script-test processes
         if: always()

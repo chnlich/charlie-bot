@@ -39,6 +39,7 @@ pub mod turn_hooks;
 pub mod upload;
 pub mod verify_trailer;
 pub mod web_screenshots;
+mod work_landing;
 pub mod worker;
 
 pub use entry::register;

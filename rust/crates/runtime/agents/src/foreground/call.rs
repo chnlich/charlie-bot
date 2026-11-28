@@ -47,7 +47,7 @@ pub fn call_parent_dir(session_cgroup: Option<PathBuf>) -> PathBuf {
 /// One foreground call: the command, its deadline, the guard's executable and the parent cgroup that holds the call.
 pub struct CallSpec {
   /// The directory the call's cgroup is created in: the session cgroup, or the user's cgroup base when the launch names
-  /// none (see [`call_parent_dir`](super::call_parent_dir)).
+  /// none (see [`call_parent_dir`]).
   pub parent: PathBuf,
   /// The shell command, run as `bash -c`.
   pub command: String,

@@ -85,6 +85,10 @@ fn serve_once(response: String) -> (String, JoinHandle<String>) {
 
 #[tokio::test]
 async fn the_reqwest_policy_follows_a_redirect_only_when_asked() {
+  // The reqwest policy reads the proxy variables, and the loopback servers are reached only without a proxy.
+  for name in ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+    assert!(std::env::var_os(name).is_none(), "{name} is set: this test connects to loopback without a proxy");
+  }
   let (target, target_thread) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string());
   let redirect = format!("HTTP/1.1 302 Found\r\nLocation: {target}/target\r\nContent-Length: 0\r\n\r\n");
 

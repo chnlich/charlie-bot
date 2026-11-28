@@ -16,13 +16,14 @@ static SHARED: Mutex<Option<reqwest::Client>> = Mutex::new(None);
 /// roots they verify certificates against, and whether they follow redirects.
 pub enum Policy<'a> {
   /// The shared client: the HTTPS proxy that `Settings` names, with its `NO_PROXY` list, and the roots of
-  /// `SSL_CERT_FILE` or else the platform's store. The build fails when neither holds a certificate. A 3xx response
-  /// is returned as it arrived: redirects are never followed.
+  /// `SSL_CERT_FILE` or else the platform's store. A bundle with an unparsable certificate, or with none, fails the
+  /// build. A 3xx response is returned as it arrived: redirects are never followed.
   Shared(&'a Settings),
   /// reqwest's own defaults. The client reads `ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (and their
-  /// lowercase forms) from the environment. It verifies certificates with the platform's verifier, which ignores
-  /// `SSL_CERT_FILE`; on Linux that verifier loads the system store at build and fails the build when the store holds
-  /// no root certificate. A redirect is followed up to reqwest's limit when `follow_redirects` is set, and returned as
+  /// lowercase forms) from the environment. It verifies certificates with the platform's verifier. On Linux that
+  /// verifier takes its roots from `rustls-native-certs`: the bundle that `SSL_CERT_FILE` or `SSL_CERT_DIR` names when
+  /// either is set, else the system store. It skips unparsable certificates, and the build fails with reqwest's message
+  /// when no root loads. A redirect is followed up to reqwest's limit when `follow_redirects` is set, and returned as
   /// the response otherwise.
   Reqwest { follow_redirects: bool },
 }

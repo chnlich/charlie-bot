@@ -1,7 +1,6 @@
-//! The `mock-home` program's generator, run for real. One seed gives byte-identical output, the event-log sizes of a
-//! mid-size run follow the production shape, and every finished turn ends with a separator. Each test writes its own
-//! output into a sandbox it owns. The served checks of the same generator run in the release tests, against a trial
-//! server.
+//! The `mock-home` program's generator, run for real. One seed gives byte-identical output, and the non-reply event-log
+//! sizes of a mid-size run follow the production shape. Every finished turn ends with a separator.
+//! Each test writes its own output into a sandbox it owns. Release tests serve the generator against a trial server.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -68,14 +67,26 @@ fn test_generate_one_seed_gives_byte_identical_output_twice() {
 
 #[test]
 #[ignore = "integration"]
-fn test_generate_mid_size_event_logs_follow_the_production_shape() {
+fn test_generate_mid_size_non_reply_event_logs_follow_the_production_shape() {
   let sandbox = Sandbox::new();
   let output = sandbox.dir("mid-size");
   generate(&sandbox, &output, "100", "5");
 
   let mut sizes: Vec<f64> = session_dirs(&output)
     .into_iter()
-    .map(|session| fs::metadata(session.join("data/chat_events.jsonl")).expect("an event log").len() as f64)
+    .map(|session| {
+      let path = session.join("data/chat_events.jsonl");
+      let log = fs::read_to_string(&path).expect("an event log");
+      // v10 adds replies; keep this check on the prior log content.
+      log
+        .split_inclusive('\n')
+        .filter(|line| {
+          let event: serde_json::Value = serde_json::from_str(line).expect("one JSON event per line");
+          event["type"] != "web_reply"
+        })
+        .map(str::len)
+        .sum::<usize>() as f64
+    })
     .collect();
   sizes.sort_by(f64::total_cmp);
   assert_eq!(sizes.len(), 100);

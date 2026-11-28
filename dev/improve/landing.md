@@ -175,8 +175,9 @@ pull request, and names the held bench lock in its stop reason. The round report
 topic again.
 
 Two waits in the kit end with exit 75, and no caller reads one for the other: this bench-lock wait leaves no side
-record and no pull request, and `pr-merge`'s landing-queue wait merges nothing and leaves its pull request open for the
-next adoption round.
+record and no pull request, and `pr-merge`'s landing-queue wait merges nothing and leaves its pull request open with its
+clean verdict. An adoption round retries an in-round merge (Step 2 runs Step 7 again); the caller reruns an out-of-round
+merge.
 
 ### Input profile, clicks and writes
 
@@ -615,7 +616,8 @@ On success, pr-merge prints the PR number, the reviewed head, the merge commit a
 
 Every merge holds the landing queue's turn, so merges reach the base branch in the order their checks passed.
 Inside and outside a round the merge waits in the foreground for the turn, at most 780 seconds, below the round's 900-second foreground tool-call limit.
-Exit 75 means that bound was reached: the entry was removed, nothing was merged, and the pull request stays open with its clean verdict. The next adoption round names it inside a round; outside a round the caller keeps the pull request open and retries the merge later.
+Exit 75 means that bound was reached: the entry was removed, nothing was merged, and the pull request stays open with its clean verdict. An adoption round retries an in-round merge; the caller reruns an out-of-round merge.
+Every merge also pins GitHub's merge to the head that the verdict reviewed (`--match-head-commit`), inside a round and outside one alike, so a push during the turn wait cannot merge unreviewed code. When the head moved, GitHub refuses the merge: pr-merge exits 1 with nothing merged, and the pull request stays open at the new head, which needs its own review before a merge.
 
 When the newest verdict comment has no `Round start:` line, or that directory is missing, or the body names a screenshot file and the record is missing, the merge needs a new review.
 A merge outside a round also needs a new review when that directory lacks one of the three facts; the entry point names the missing file and sends nothing.

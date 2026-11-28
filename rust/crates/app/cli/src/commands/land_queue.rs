@@ -2,10 +2,10 @@
 //!
 //! `list` prints the queue in its order. `run --sha` is the command a landing's wake runs once CI is awaited, and
 //! `run --pr-merge` the one a queued merge runs; both finish the landing or the merge before they exit. `pr-merge` is
-//! the gate that `github-post.sh pr-merge` calls outside a round: it exits 0 when the caller holds the turn or its
-//! merge ran, and 75 (`queued`) when the merge waits behind the landing queue and a wake runs it. `acquire` and
-//! `release` are the server-free verbs a round's merge calls: `acquire` waits for the turn with a heartbeat and a
-//! bound, and `release` removes the turn and the entry after the merge.
+//! the gate that queues a merge behind the landing queue: it exits 0 when the caller holds the turn or its merge ran,
+//! and 75 (`queued`) when the merge waits and a wake runs it. No kit script calls it. `acquire` and `release` are the
+//! server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn with a heartbeat
+//! and a bound, and `release` removes the turn and the entry after the merge.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -256,22 +256,21 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn acquire(args: &[OsString]) -> Result<(), CliExit> {
-  let command = Command::new("acquire")
-    .arg(Arg::new("pr").long("pr").value_name("PR").required(true).help("The PR whose merge waits for the turn"))
-    .arg(
-      Arg::new("owner")
-        .long("owner")
-        .value_name("ID")
-        .required(true)
-        .help("The round's launch id: the entry carries it as it is, and re-entry finds it"),
-    )
-    .arg(
-      Arg::new("bound")
-        .long("bound")
-        .value_name("SECONDS")
-        .value_parser(clap::value_parser!(u64))
-        .help("The longest wait; at the bound the entry is removed and the verb exits 75 (default 780)"),
-    );
+  let command =
+    Command::new("acquire")
+      .arg(Arg::new("pr").long("pr").value_name("PR").required(true).help("The PR whose merge waits for the turn"))
+      .arg(
+        Arg::new("owner").long("owner").value_name("ID").required(true).help(
+          "The merge's owner: a round's launch id, or an outside-round call's id; re-entry finds the entry by it",
+        ),
+      )
+      .arg(
+        Arg::new("bound")
+          .long("bound")
+          .value_name("SECONDS")
+          .value_parser(clap::value_parser!(u64))
+          .help("The longest wait; at the bound the entry is removed and the verb exits 75 (default 780)"),
+      );
   let matches = parse("acquire", "Wait for the landing queue's turn, keeping this owner's entry alive", args, command)?;
   let pr = pr_arg(&matches)?;
   let owner = matches.get_one::<String>("owner").expect("clap requires --owner").clone();
@@ -325,7 +324,7 @@ fn release(args: &[OsString]) -> Result<(), CliExit> {
         .long("owner")
         .value_name("ID")
         .required(true)
-        .help("The round's launch id that the entry and the turn carry, as it is"),
+        .help("The merge's owner, as acquire named it: the entry and the turn carry it as it is"),
     );
   let matches = parse("release", "Remove this owner's entry and the turn after the merge", args, command)?;
   let pr = pr_arg(&matches)?;

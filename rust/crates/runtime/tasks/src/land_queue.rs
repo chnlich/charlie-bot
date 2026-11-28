@@ -7,10 +7,11 @@
 //! - `refs/land-turn/main` names the holder of the turn;
 //! - `refs/land-queue/<ci_passed_ms, 13 digits>-<pr>-<owner>` is one waiting landing.
 //!
-//! The owner is a session's `owner_token`, or a round's launch id as it is. No ref name and no heartbeat message
-//! carries a session id. The pre-push hook refuses a session id in a commit message outside a View line, but it checks
-//! a ref name only against the host patterns, so every queue-test origin installs the real scanner as a pre-receive
-//! hook and checks each ref name and newly received commit message.
+//! The owner is a session's `owner_token`, or a merge's owner id as it is: a round's launch id, or a fresh id for each
+//! merge outside a round. No ref name and no heartbeat message carries a session id. The pre-push hook refuses a
+//! session id in a commit message outside a View line, but it checks a ref name only against the host patterns, so
+//! every queue-test origin installs the real scanner as a pre-receive hook and checks each ref name and newly received
+//! commit message.
 //!
 //! Each ref points at a heartbeat commit: an empty commit whose parent is the commit to land, whose subject names the
 //! holder, and whose committer time is the last heartbeat. A ref whose heartbeat is older than `DEAD_AFTER_SECS` is
@@ -47,9 +48,9 @@ pub const WAKE_PREFIX: &str = "land queue ";
 const PR_WAKE_PREFIX: &str = "land queue pr ";
 /// The longest wait a queued command registers, in seconds: the trigger cap.
 pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
-/// The bound of a round's foreground wait for the turn, in seconds. A round's tool call ends at 900 s
-/// (`BASH_MAX_TIMEOUT_MS` in the round environment), which leaves room to merge and release after the wait; a test
-/// asserts the margin.
+/// The bound of a merge's foreground wait for the turn, inside a round or outside one, in seconds. A round's tool call
+/// ends at 900 s (`BASH_MAX_TIMEOUT_MS` in the round environment), which leaves room to merge and release after the
+/// wait; a test asserts the margin.
 pub const ROUND_WAIT_BOUND_SECS: i64 = 780;
 /// A round's tool call limit, in seconds. The round's `BASH_MAX_TIMEOUT_MS` ends a foreground call here.
 pub const ROUND_TOOL_CALL_SECS: i64 = 900;
@@ -115,7 +116,7 @@ pub fn owner_token(session_id: &str) -> anyhow::Result<String> {
 }
 
 /// One waiting entry's name: its CI pass time in milliseconds, the PR, and its owner key, which is a session's token
-/// or a round's launch id as it is. The derived order is the queue order: earliest CI pass first, then the lower PR
+/// or a merge's owner id as it is. The derived order is the queue order: earliest CI pass first, then the lower PR
 /// number, then the owner key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EntryName {
@@ -935,10 +936,11 @@ pub enum Acquired {
   BoundReached,
 }
 
-/// The foreground wait of a round's pull request merge: enters or resumes the entry of `owner` for `pr` at the head's
-/// CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn or `BoundReached` when `bound` runs out
-/// and it has removed the entry. `owner` is the round's launch id, which the entry carries as it is. No server is
-/// involved, so this runs on a host without one.
+/// The foreground wait of a pull request merge, inside a round or outside one: enters or resumes the entry of `owner`
+/// for `pr` at the head's CI pass time, keeps its heartbeat, and returns `Held` once it holds the turn or
+/// `BoundReached` when `bound` runs out and it has removed the entry. `owner` is the merge's owner id (a round's launch
+/// id, or an outside-round call's own id), which the entry carries as it is. No server is involved, so this runs on a
+/// host without one.
 pub async fn acquire(
   site: &Site,
   owner: &str,

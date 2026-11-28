@@ -12,8 +12,13 @@
 # decompressed blobs and docs — and the pre-push hook of the clone (dev/git-hooks/pre-push) applies the same
 # checks inside git push, so a clone without the hooks path is still covered.
 #
+# Every gh call names its repository. A call that takes --repo gets the round's repository (github-repo.sh) unless the
+# call names one, and gh api names it in the endpoint path, so no call reads the repository from the working directory.
+# The repository is the round's repository fact: the launch directory's in a round, the evidence copy in a merge outside
+# one.
+#
 # Calls that carry no round-written text stay bare gh: gh api -X PUT
-# "repos/{owner}/{repo}/pulls/<PR>/update-branch", gh run rerun, and the read-only calls.
+# "repos/<owner>/<repo>/pulls/<PR>/update-branch", gh run rerun, and the read-only calls.
 # The gh shim checks their arguments. gh 2.45 has no gh pr update-branch command,
 # so branch updates use the REST endpoint. A merge goes through pr-merge, which
 # refuses a draft pull request, a diff that a live claim conflicts with (dev/improve/claim-check.sh), a web page change
@@ -92,6 +97,7 @@ source "$repo_root/dev/improve/moved-references.sh"
 source "$repo_root/dev/improve/live-sessions.sh"
 source "$repo_root/dev/improve/claim-check.sh"
 source "$repo_root/dev/improve/kit-skills.sh"
+source "$repo_root/dev/improve/github-repo.sh"
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
@@ -212,11 +218,12 @@ check_verdict_head() {
         ;;
     esac
   done
-  # gh pr view reads the pull request that gh pr comment names, and the current branch's when the call names none.
+  # gh pr view reads the pull request that gh pr comment names, in the repository the comment names.
+  [[ -n "$repo" ]] || repo=$repository
   target="PR ${selector:-(current branch)}"
   view_args=(pr view)
   [[ -z "$selector" ]] || view_args+=("$selector")
-  [[ -z "$repo" ]] || view_args+=(--repo "$repo")
+  view_args+=(--repo "$repo")
   pr_head=$(gh "${view_args[@]}" --json headRefOid --jq .headRefOid) || {
     printf 'Cannot read the head of %s; nothing was sent.\n' "$target" >&2
     exit 2
@@ -250,7 +257,7 @@ merge_facts() {
     printf 'nothing was merged.\n' >&2
     exit 2
   }
-  for fact in inflight-files.txt round-events.ndjson kit-revision; do
+  for fact in inflight-files.txt round-events.ndjson kit-revision repository; do
     [[ -r "$evidence_dir/$fact" ]] || {
       printf 'Refused pr-merge outside a round: the evidence directory lacks %s; nothing was merged.\n' \
         "$evidence_dir/$fact" >&2
@@ -276,6 +283,11 @@ subcommand=$1
 shift
 orig_args=("$@")
 title='' body_file='' comment_file='' verdict_head='' verdict_requested=0 evidence_dir=''
+# explicit_repo: the --repo a call names, which gh receives unchanged; repository: the round's, resolved on first use.
+explicit_repo='' repository=''
+# facts_dir: the directory of the round's facts, which holds the repository fact. merge_facts names the evidence
+# directory of a merge outside a round.
+facts_dir=${IMPROVE_LAUNCH_DIR-}
 
 # Text reaches gh only through the checked fields. An inline text argument would
 # go to gh unchecked, so it is refused before any call; its value is not echoed.
@@ -284,6 +296,16 @@ while [[ $# -gt 0 ]]; do
     --title|-t) title=$2; shift 2 ;;
     --body-file|-F) body_file=$2; shift 2 ;;
     --comment-file) comment_file=$2; shift 2 ;;
+    --repo|-R)
+      [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused %s without a repo value.\n' "$1" >&2; exit 2; }
+      explicit_repo=$2
+      shift 2
+      ;;
+    --repo=*)
+      explicit_repo=${1#--repo=}
+      [[ -n "$explicit_repo" ]] || { printf 'Refused --repo without a repo value.\n' >&2; exit 2; }
+      shift
+      ;;
     --verdict-head)
       [[ $# -ge 2 ]] || { printf 'Refused --verdict-head without a head value; nothing was sent.\n' >&2; exit 2; }
       verdict_requested=1
@@ -367,10 +389,15 @@ case "$subcommand" in
       exit 2
     }
     without_evidence_dir
+    if [[ -z $explicit_repo ]]; then
+      repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
+      gh_args+=(--repo "$repository")
+    fi
     gh pr create "${gh_args[@]}"
     ;;
   pr-comment)
     [[ -n "$body_file" ]] || { usage; exit 2; }
+    [[ -n $explicit_repo ]] || repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
     require_readable "$body_file" body
     # A verdict comment opens with the full head sha its review read: pr-merge reads that first line back.
     if [[ $verdict_requested -eq 1 ]]; then
@@ -393,10 +420,12 @@ case "$subcommand" in
         *) gh_args+=("$arg") ;;
       esac
     done
+    [[ -n $explicit_repo ]] || gh_args+=(--repo "$repository")
     gh pr comment "${gh_args[@]}" --body-file "$body_file"
     ;;
   pr-close)
     [[ -n "$comment_file" ]] || { usage; exit 2; }
+    [[ -n $explicit_repo ]] || repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
     require_readable "$comment_file" comment
     check_text body "$comment_file"
     gh_args=()
@@ -412,6 +441,7 @@ case "$subcommand" in
       fi
       gh_args+=("$arg")
     done
+    [[ -n $explicit_repo ]] || gh_args+=(--repo "$repository")
     gh pr close "${gh_args[@]}" --comment "$(cat "$comment_file")"
     ;;
   pr-edit)
@@ -449,9 +479,10 @@ case "$subcommand" in
     [[ -z "$body_file" ]] || { require_readable "$body_file" body; check_text body "$body_file"; }
     # gh pr view resolves the PR from the same selector and --repo that gh pr edit took. Its URL carries the
     # owner, repo and number for the REST call. Without a selector, gh picks the PR of the current branch.
+    [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
     view_args=(pr view)
     [[ -z "$pr_selector" ]] || view_args+=("$pr_selector")
-    [[ -z "$pr_repo" ]] || view_args+=(--repo "$pr_repo")
+    view_args+=(--repo "$pr_repo")
     pr_url=$(gh "${view_args[@]}" --json url --jq .url)
     [[ "$pr_url" =~ ^https://[^/]+/([^/]+)/([^/]+)/pull/([0-9]+)$ ]] || {
       printf 'Cannot read the owner, repo and number from the PR URL gh printed: %s\n' "$pr_url" >&2
@@ -521,8 +552,8 @@ case "$subcommand" in
     done
     [[ -n "$pr_selector" ]] || { usage; exit 2; }
     merge_facts
-    repo_args=()
-    [[ -z "$pr_repo" ]] || repo_args=(--repo "$pr_repo")
+    [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
+    repo_args=(--repo "$pr_repo")
     # A draft waits for its measurements, so this check stays ahead of every read and merge of the pull request.
     draft_state=$(gh pr view "$pr_selector" "${repo_args[@]}" --json isDraft --jq .isDraft) || {
       printf 'Cannot read the draft state of PR %s; nothing was merged.\n' "$pr_selector" >&2

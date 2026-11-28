@@ -41,6 +41,9 @@
 # the clones' refs/remotes/origin/main stay with their owners. Otherwise the
 # script only reads: it writes no branch, worktree or pull request.
 set -euo pipefail
+# The GitHub origin parser, shared with the round's posting script (github-repo.sh beside this file in the kit and in
+# the launch payload).
+source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
 
 # The window, in days, in which a worktree that no task record names keeps its claim through a changed path.
 readonly NO_RECORD_CLAIM_DAYS=7
@@ -518,34 +521,6 @@ worktree_has_live_claimant() {
       exit 1
       ;;
   esac
-}
-
-# Parse a Git remote URL into the hostname, owner and repository that the GitHub CLI accepts.
-parse_github_origin() {
-  local origin=$1 authority path
-  case $origin in
-    https://*/* | http://*/* | ssh://*/* | git://*/*)
-      authority=${origin#*://}
-      [[ $authority == */* ]] || return 1
-      gh_hostname=${authority%%/*}
-      gh_hostname=${gh_hostname##*@}
-      path=${authority#*/}
-      ;;
-    *@*:*)
-      gh_hostname=${origin%%:*}
-      gh_hostname=${gh_hostname##*@}
-      path=${origin#*:}
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-
-  path=${path%.git}
-  [[ $gh_hostname =~ ^[A-Za-z0-9.-]+$ ]] || return 1
-  [[ $path =~ ^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || return 1
-  gh_repository_path="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-  gh_repository="$gh_hostname/$gh_repository_path"
 }
 
 list_open_pull_requests() {

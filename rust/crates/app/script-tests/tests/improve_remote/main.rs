@@ -388,7 +388,7 @@ fn the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names() {
   let stamp = world.claude_environment().get("IMPROVE_ROUND_START").cloned().expect("the round's start stamp");
   let remote = world.remote_home.join("improve").join(DIRECTION).join("evidence").join(&stamp);
   for evidence in [remote, world.local_evidence().join(&stamp)] {
-    for fact in ["inflight-files.txt", "round-events.ndjson"] {
+    for fact in ["inflight-files.txt", "round-events.ndjson", "repository"] {
       assert!(evidence.join(fact).is_file(), "{} lacks {fact}:\n{}", evidence.display(), run.describe());
     }
     let revision = fs::read_to_string(evidence.join("kit-revision")).expect("the round's kit revision");
@@ -3645,6 +3645,8 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     fs::write(launch.join("env"), "").expect("the launch environment");
     fs::write(launch.join("paths"), "").expect("the launch paths");
     fs::write(launch.join("origin"), format!("{origin_text}\n")).expect("the launch origin");
+    fs::write(launch.join("repository"), format!("{}\n", world::GITHUB_REPOSITORY)).expect("the launch repository");
+    harness::copy_file(&harness::repo_root().join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
     fs::write(launch.join("skills_leak_patterns.local.txt"), "fictionalmarker\n").expect("the leak patterns");
     fs::create_dir_all(format!("/tmp/improve-{direction}-tmp")).expect("the round's TMPDIR");
     let records = world.sandbox.dir(&format!("records-{direction}"));

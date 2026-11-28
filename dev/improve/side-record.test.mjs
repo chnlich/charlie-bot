@@ -91,10 +91,12 @@ function gitAt(cwd, args) {
   assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
 }
 
-// The round's launch directory with an empty in-flight list, and the scratch checkout whose branch b the pr-create
-// cases name: the posting script's claim check reads the list and diffs the head against origin/main.
+// The round's launch directory with an empty in-flight list and the round's repository, and the scratch checkout whose
+// branch b the pr-create cases name: the posting script's claim check reads the list and diffs the head against
+// origin/main, and every gh call names the repository.
 fs.mkdirSync(LAUNCH);
 fs.writeFileSync(path.join(LAUNCH, 'inflight-files.txt'), '');
+fs.writeFileSync(path.join(LAUNCH, 'repository'), 'github.com/fixture-owner/fixture-repo\n');
 gitAt(ROOT, ['init', '-q', '-b', 'main', WORK]);
 fs.writeFileSync(path.join(WORK, 'seed.txt'), 'seed\n');
 gitAt(WORK, ['add', 'seed.txt']);

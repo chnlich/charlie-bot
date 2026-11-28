@@ -32,9 +32,11 @@ into the squash commit message. Each `View:` line follows the View contract of t
 `prompts/task_base.md`.
 Calls that carry no round-written text stay bare `gh` calls through `gh-shim.sh`, which checks their arguments. This includes:
 
-- `gh api -X PUT "repos/{owner}/{repo}/pulls/<PR>/update-branch"`;
-- `gh run rerun`;
+- `gh api --hostname "${IMPROVE_REPOSITORY%%/*}" -X PUT "repos/${IMPROVE_REPOSITORY#*/}/pulls/<PR>/update-branch"`;
+- `gh run rerun <run-id> --repo "$IMPROVE_REPOSITORY" --failed`;
 - the read-only calls.
+
+Every `gh` call of the round names the round's repository, `$IMPROVE_REPOSITORY` (`HOST/OWNER/REPO`), which the runner exports from the launch's `repository` fact: `gh` takes it with `--repo`, and `gh api` takes its host and its `OWNER/REPO` from it. No call reads the repository from its working directory.
 
 ## The round's state sources
 
@@ -369,7 +371,7 @@ Then enter the clone, fetch `origin`, and start every branch from `origin/main`:
 
 List the open pull requests whose head branch starts with `improve/<direction>/` and that are ready for review (category rule):
 
-    gh pr list --state open --limit 50 --json number,headRefName,createdAt,isDraft --jq \
+    gh pr list --repo "$IMPROVE_REPOSITORY" --state open --limit 50 --json number,headRefName,createdAt,isDraft --jq \
       '.[] | select(.headRefName | startswith("improve/<direction>/")) | select(.isDraft | not)'
 
 When more than one is open, take the oldest.
@@ -428,7 +430,7 @@ The pull request body carries no such claim.
 
 List the closed pull requests of this direction and read each `improve-abandoned:` comment:
 
-    gh pr list --state closed --limit 500 --json headRefName,comments --jq \
+    gh pr list --repo "$IMPROVE_REPOSITORY" --state closed --limit 500 --json headRefName,comments --jq \
       '.[] | select(.headRefName | startswith("improve/<direction>/"))
        | select(any(.comments[].body; startswith("improve-abandoned:"))) | .headRefName'
 
@@ -610,7 +612,7 @@ The merge names the evidence directory of the round whose newest verdict names t
 That round is this round, or, for an adopted pull request or a merge after the round ends, the round that the newest verdict comment's `Round start:` line names.
 That directory is `~/improve/<direction>/evidence/<Round start>/`.
 
-The round keeps three facts in that directory: `inflight-files.txt`, the in-flight list the round read; `round-events.ndjson`, the round's event log as it stands at the round's end; and `kit-revision`, the round's kit revision, which names its skills.
+The round keeps four facts in that directory: `inflight-files.txt`, the in-flight list the round read; `round-events.ndjson`, the round's event log as it stands at the round's end; `kit-revision`, the round's kit revision, which names its skills; and `repository`, the round's GitHub repository (`HOST/OWNER/REPO`), which names the repository that the merge's `gh` calls act on.
 A merge outside a round checks its claims against the in-flight list and its round skill reads against the event log and kit revision.
 The round host is the improve host that ran the round.
 A merge outside a round checks its round skill reads against the skills tree of the evidence's kit revision, read from the round host's runner checkout (`~/improve/runner/charlie-bot`, whose git content holds each kit revision the runner built); a revision whose tree the checkout lacks stops the merge and names it, and no other revision's skills stand in for it.
@@ -633,7 +635,7 @@ Exit 75 means that bound was reached: the entry was removed, nothing was merged,
 Every merge also pins GitHub's merge to the head that the verdict reviewed (`--match-head-commit`), inside a round and outside one alike, so a push during the turn wait cannot merge unreviewed code. When the head moved, GitHub refuses the merge: pr-merge exits 1 with nothing merged, and the pull request stays open at the new head, which needs its own review before a merge.
 
 When the newest verdict comment has no `Round start:` line, or that directory is missing, or the body names a screenshot file and the record is missing, the merge needs a new review.
-A merge outside a round also needs a new review when that directory lacks one of the three facts; the entry point names the missing file and sends nothing.
+A merge outside a round also needs a new review when that directory lacks one of the four facts; the entry point names the missing file and sends nothing.
 The round reviews the head again (Step 6) before the merge, and the merge then names this round's directory.
 When a merge outside a round needs that new review, it leaves the pull request open, and Step 2 of the next round adopts it.
 
@@ -641,7 +643,7 @@ The merge checks the verdict on its head, a web page change's screenshots, and t
 screenshots that the body names. Its squash message comes from the pull request's title and body, which the posting
 script checks before it sends them.
 
-Read a red check with `gh run view --log-failed <run-id>`.
+Read a red check with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --log-failed`.
 The failure class selects the fix steps below.
 
 A failure inside this diff earns at most two fixes on the same branch.
@@ -654,11 +656,11 @@ Name the topic in the comment, because Step 3 reads it to skip the topic on the 
 A failure outside this diff takes these steps.
 Each step either clears the failure or names the main run that blocks the merge.
 
-1. Update the branch from `main` with `gh api -X PUT "repos/{owner}/{repo}/pulls/<PR>/update-branch"`, and watch the new
+1. Update the branch from `main` with `gh api --hostname "${IMPROVE_REPOSITORY%%/*}" -X PUT "repos/${IMPROVE_REPOSITORY#*/}/pulls/<PR>/update-branch"`, and watch the new
    checks. `gh 2.45` has no `pr update-branch` command, so use the REST endpoint. It merges `main` into the pull request
    branch and keeps its existing commits in the review scope.
 2. When the endpoint reports that no update is needed, rerun the failed jobs with
-   `gh run rerun <run-id> --failed`, and watch again.
+   `gh run rerun <run-id> --repo "$IMPROVE_REPOSITORY" --failed`, and watch again.
 3. When the checks pass, the head goes through Step 6 when it has no clean verdict, and to the merge above when it has one.
 4. When the check is red again, read main's CI state.
 5. When the main run failed, run Step 8.
@@ -671,12 +673,12 @@ Each step either clears the failure or names the main run that blocks the merge.
 
 Main's CI state is the newest CI run on `main`:
 
-    gh run list --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,headSha
+    gh run list --repo "$IMPROVE_REPOSITORY" --branch main --workflow ci.yml --limit 1 --json databaseId,status,conclusion,headSha
 
 `--workflow` takes the workflow's file name: `ci.yml` resolves, and the display name `CI` does not.
 
 When that run is in progress, wait for it by re-checking in calls of 60 seconds or less.
-Each call reads the run once with `gh run view <run-id> --json status,conclusion`.
+Each call reads the run once with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --json status,conclusion`.
 The round's guard refuses `gh run watch` and `gh pr checks --watch`: a watch waits past the round's 60-second limit, and each of its polls spends the host's shared REST quota.
 
 When that run failed, repair `main` before this round continues.
@@ -689,7 +691,7 @@ The merge deletes it, because the repository sets `delete_branch_on_merge`, and 
 Before building a fix, read the branch and the open pull requests:
 
     git ls-remote origin refs/heads/main-repair/current
-    gh pr list --state open --json headRefName --jq '.[].headRefName' | grep '^main-repair/'
+    gh pr list --repo "$IMPROVE_REPOSITORY" --state open --json headRefName --jq '.[].headRefName' | grep '^main-repair/'
 
 When the branch exists with an open pull request, another direction holds the repair.
 A second repair would race the first for the same branch, so this round waits: write an `improve-waiting: main repair held by another direction` comment file, post it on this round's pull request through the posting script, and end the round.
@@ -707,8 +709,8 @@ A "pull request already exists" refusal means that another direction opened it f
 When the branch is absent, this round repairs `main` with the steps below.
 These steps return `main` to green and resume the step that needed it.
 
-1. Read the failure with `gh run view --log-failed <run-id>`.
-2. When `gh run view <run-id> --json attempt` reads 1, rerun the failed jobs once with `gh run rerun <run-id> --failed`.
+1. Read the failure with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --log-failed`.
+2. When `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --json attempt` reads 1, rerun the failed jobs once with `gh run rerun <run-id> --repo "$IMPROVE_REPOSITORY" --failed`.
    Watch the run after the rerun.
    A green rerun returns to the sending step with main green.
 3. When the failure names its fix, create `main-repair/current` from the failing main sha, apply the fix, commit it, and push it without force:

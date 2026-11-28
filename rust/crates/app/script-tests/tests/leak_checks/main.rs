@@ -2,12 +2,14 @@
 //! `dev/improve/github-post.sh`, `dev/improve/merge-outside-round.sh`, `dev/check-skills-host-leak.sh`,
 //! `dev/leak-patterns.sh` and `dev/git-hooks/`.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use regex::Regex;
 
 const HOME_PATH_TEXT: &str = "the notes live under /home/someone/notes";
 const TAILNET_TEXT: &str = "measured on example.ts.net";
@@ -16,6 +18,8 @@ const PATTERN_FILE_COMMENT: &str = "# local leak patterns";
 const CLEAN_BODY: &str = "## Evidence\nbefore 259 ms, after 130 ms (n=50).\n";
 const PR_URL: &str = "https://github.com/chnlich/charlie-bot/pull/5046";
 const PATCH_PREFIX: &str = "api -X PATCH repos/chnlich/charlie-bot/pulls/5046";
+/// The round's `repository` fact, in the `HOST/OWNER/REPO` form that `gh --repo` takes. Every gh call of a round names it.
+const ROUND_REPOSITORY: &str = "github.com/chnlich/charlie-bot";
 
 fn github_post() -> PathBuf {
   harness::repo_root().join("dev/improve/github-post.sh")
@@ -77,6 +81,7 @@ printf '%s\n' "$*" >> "$GH_CALL_LOG"
   // check of pr-create and pr-merge reads it.
   let launch = sandbox.dir("round-launch");
   std::fs::write(launch.join("inflight-files.txt"), "").unwrap();
+  std::fs::write(launch.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
   write_live_sessions(&launch, &["abc", LIVE_SESSION]);
   env.insert("IMPROVE_LAUNCH_DIR".to_string(), launch.display().to_string());
   // The round's direction selects pr-create's code-style rule check. A test that runs inside a round must not inherit
@@ -255,6 +260,23 @@ fn a_pr_comment_sends_a_clean_body() {
   assert_eq!(lines.len(), 1, "{lines:?}");
   assert!(lines[0].contains("pr comment"), "{}", lines[0]);
   assert!(lines[0].contains("123"), "{}", lines[0]);
+  assert!(lines[0].contains(&format!("--repo {ROUND_REPOSITORY}")), "{}", lines[0]);
+}
+
+/// Outside a round no origin fact names the repository, so a comment that names no `--repo` refuses before gh runs.
+/// Without the refusal, gh would read the repository of the working directory.
+#[test]
+#[ignore = "integration"]
+fn a_pr_comment_outside_a_round_refuses_before_gh_when_it_names_no_repository() {
+  let sandbox = Sandbox::new();
+  let (mut env, gh_log, _home) = post(&sandbox);
+  env.remove("IMPROVE_LAUNCH_DIR");
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  let mut command = harness::command("bash", &env);
+  command.arg(github_post()).args(["pr-comment", "--body-file"]).arg(&body).arg("123");
+  let run = run_in(&mut command, sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent:\n{}", run.describe());
 }
 
 #[test]
@@ -1786,6 +1808,7 @@ impl MergeWorld {
     world.env.remove("IMPROVE_LAUNCH_DIR");
     world.env.remove("IMPROVE_SKILLS_DIR");
     std::fs::write(world.evidence.join("inflight-files.txt"), "").unwrap();
+    std::fs::write(world.evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     let revision = runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
     std::fs::write(world.evidence.join("kit-revision"), format!("{revision}\n")).unwrap();
     world.round_events = world.evidence.join("round-events.ndjson");
@@ -1842,7 +1865,7 @@ impl MergeWorld {
 
   /// The merge is pinned to the head that passed the verdict and evidence checks.
   fn expected_merge_call(&self) -> String {
-    format!("pr merge --squash 5046 --match-head-commit {}", self.head)
+    format!("pr merge --squash 5046 --match-head-commit {} --repo {ROUND_REPOSITORY}", self.head)
   }
 
   /// Replaces the pull request's comments, oldest first.
@@ -2985,6 +3008,7 @@ impl RoundHost {
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
     std::fs::write(evidence.join("round-events.ndjson"), "").unwrap();
+    std::fs::write(evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     std::fs::write(evidence.join("kit-revision"), format!("{kit_revision}\n")).unwrap();
     let record = evidence.join("review-events.ndjson");
     std::fs::write(&record, "").unwrap();
@@ -3100,7 +3124,7 @@ fn a_merge_outside_a_round_refuses_an_evidence_revision_whose_skills_the_runner_
 #[test]
 #[ignore = "integration"]
 fn a_merge_outside_a_round_refuses_an_evidence_directory_that_lacks_a_round_fact() {
-  for fact in ["inflight-files.txt", "round-events.ndjson", "kit-revision"] {
+  for fact in ["inflight-files.txt", "round-events.ndjson", "kit-revision", "repository"] {
     let host = RoundHost::new();
     let missing = host.evidence.join(fact);
     std::fs::remove_file(&missing).unwrap();
@@ -3523,7 +3547,15 @@ fn a_gh_shim_passes_a_clean_call_to_the_real_gh() {
   command.args(["pr", "view", "5", "--json", "url"]);
   let passed = run_in(&mut command, sandbox.root());
   assert_eq!(passed.code, 0, "{}", passed.describe());
-  assert_eq!(gh_log_lines(&sandbox.root().join("gh-calls.log")), vec!["pr view 5 --json url".to_string()]);
+  // A call that names its repository passes the same argument checks, and the real gh receives the flag.
+  let mut named = harness::command(&shim, &env);
+  named.args(["run", "list", "--repo", ROUND_REPOSITORY, "--branch", "main"]);
+  let named_passed = run_in(&mut named, sandbox.root());
+  assert_eq!(named_passed.code, 0, "{}", named_passed.describe());
+  assert_eq!(
+    gh_log_lines(&sandbox.root().join("gh-calls.log")),
+    vec!["pr view 5 --json url".to_string(), format!("run list --repo {ROUND_REPOSITORY} --branch main")]
+  );
 }
 
 // -- the scanner's option handling and list modes --
@@ -4137,4 +4169,143 @@ fn a_pr_merge_outside_a_round_refuses_a_session_its_evidence_copy_lacks() {
   assert!(run.stderr.contains(ABSENT_SESSION), "the refusal names the session: {}", run.describe());
   assert!(run.stderr.contains(RECORD_READ_AT), "the refusal names the record's read time: {}", run.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+}
+
+// -- the kit's gh calls name their repository --
+
+/// A pull request merged from a directory that is no clone: its draft read names the round's repository, so gh receives
+/// the same first call as from the clone. The draft refusal ends both runs before any read of the clone's git state.
+#[test]
+#[ignore = "integration"]
+fn a_pr_merge_from_a_directory_outside_any_clone_names_the_round_repository_in_its_first_gh_call() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  std::fs::write(&world.pr_draft, "true\n").unwrap();
+  // The scratch directory sits beside the sandbox, which is a clone; git may not look above its parent.
+  let elsewhere = Sandbox::new();
+  let outside_log = elsewhere.root().join("gh-calls-outside.log");
+  let mut env = world.env.clone();
+  env.insert("GH_CALL_LOG".to_string(), outside_log.display().to_string());
+  env.insert(
+    "GIT_CEILING_DIRECTORIES".to_string(),
+    elsewhere.root().parent().expect("the scratch directory has a parent").display().to_string(),
+  );
+  let mut outside = harness::command("bash", &env);
+  outside.arg(github_post()).args(["pr-merge", "--evidence-dir"]).arg(&world.evidence).arg("5046");
+  let outside_run = run_in(&mut outside, elsewhere.root());
+  let mut inside = harness::command("bash", &world.env);
+  inside.arg(github_post()).args(["pr-merge", "--evidence-dir"]).arg(&world.evidence).arg("5046");
+  let inside_run = run_in(&mut inside, world.sandbox.root());
+
+  assert_eq!(outside_run.code, 2, "{}", outside_run.describe());
+  assert_eq!(inside_run.code, 2, "{}", inside_run.describe());
+  let expected = format!("pr view 5046 --repo {ROUND_REPOSITORY} --json isDraft --jq .isDraft");
+  assert_eq!(gh_log_lines(&outside_log), [expected.as_str()], "{}", outside_run.describe());
+  assert_eq!(gh_log_lines(&world.gh_log), [expected.as_str()], "{}", inside_run.describe());
+}
+
+/// The gh calls of one shell script that name no repository, each as its logical line (a backslash joins the next line,
+/// and a comment line is dropped). A call names its repository when its text carries `--repo` or `-R`, or an endpoint
+/// path `repos/...`. A `{owner}` or `{repo}` placeholder is left for gh to fill from the working directory, so it names
+/// none. The text of a call also takes the array definitions it expands (`"${args[@]}"`), so a call built from an array
+/// passes when the script adds the flag to that array.
+fn gh_calls_naming_no_repository(script: &str) -> Vec<String> {
+  gh_calls(script).into_iter().filter(|call| !call.names_repository).map(|call| call.line).collect()
+}
+
+/// A gh call of a shell script: its logical line, and whether its text names the repository.
+struct GhCall {
+  line: String,
+  names_repository: bool,
+}
+
+fn gh_calls(script: &str) -> Vec<GhCall> {
+  let lines = shell_logical_lines(script);
+  let call = Regex::new(r#"(?:^|[\s;|&(`$"'])gh\s+(?:(?:pr|run|api|repo|issue|release|workflow)\b|"\$\{)"#).unwrap();
+  let array = Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}").unwrap();
+  let short_flag = Regex::new(r"(?:^|\s)-R(?:\s|$)").unwrap();
+  let mut calls = Vec::new();
+  for line in &lines {
+    let Some(found) = call.find(line) else { continue };
+    let mut text = line[found.start()..].to_string();
+    let mut pending = array_names(&array, &text);
+    let mut expanded = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+      if !expanded.insert(name.clone()) {
+        continue;
+      }
+      let definition = Regex::new(&format!(r"\b{name}\+?=\(")).unwrap();
+      for other in lines.iter().filter(|other| definition.is_match(other)) {
+        text.push(' ');
+        text.push_str(other);
+        pending.extend(array_names(&array, other));
+      }
+    }
+    let placeholder = text.contains("{owner}") || text.contains("{repo}");
+    let named = text.contains("--repo") || short_flag.is_match(&text) || text.contains("repos/");
+    calls.push(GhCall { line: line.trim().to_string(), names_repository: named && !placeholder });
+  }
+  calls
+}
+
+/// The logical lines of a shell script: comment lines are dropped, and a line that ends in a backslash joins the next.
+fn shell_logical_lines(script: &str) -> Vec<String> {
+  let mut lines = Vec::new();
+  let mut pending = String::new();
+  for raw in script.lines() {
+    if raw.trim_start().starts_with('#') {
+      continue;
+    }
+    match raw.trim_end().strip_suffix('\\') {
+      Some(head) => {
+        pending.push_str(head);
+        pending.push(' ');
+      }
+      None => {
+        pending.push_str(raw);
+        lines.push(std::mem::take(&mut pending));
+      }
+    }
+  }
+  if !pending.is_empty() {
+    lines.push(pending);
+  }
+  lines
+}
+
+fn array_names(array: &Regex, text: &str) -> Vec<String> {
+  array.captures_iter(text).map(|capture| capture[1].to_string()).collect()
+}
+
+/// Every gh call in a kit script names its repository. The detector's own cases come first, so a detector that finds
+/// nothing fails the test too.
+#[test]
+fn every_gh_call_in_the_improve_kit_names_its_repository() {
+  assert_eq!(gh_calls_naming_no_repository("gh pr view \"$n\" --json title\n"), ["gh pr view \"$n\" --json title"]);
+  assert_eq!(gh_calls_naming_no_repository("gh api -X PUT \"repos/{owner}/{repo}/pulls/1/update-branch\"\n").len(), 1);
+  assert!(gh_calls_naming_no_repository("# gh pr view 5 --json title\n").is_empty());
+  assert!(
+    gh_calls_naming_no_repository(
+      "view_args=(pr view)\nview_args+=(--repo \"$r\")\nx=$(gh \"${view_args[@]}\" --json url)\n"
+    )
+    .is_empty()
+  );
+  assert!(gh_calls_naming_no_repository("x=$(gh pr list \\\n  --repo \"$r\" --json number)\n").is_empty());
+
+  let kit = harness::repo_root().join("dev/improve");
+  let mut seen = 0;
+  let mut unnamed = Vec::new();
+  for entry in std::fs::read_dir(&kit).expect("the improve kit directory") {
+    let path = entry.expect("a kit entry").path();
+    if path.extension().is_some_and(|ext| ext == "sh") {
+      let script = std::fs::read_to_string(&path).expect("a kit script");
+      for call in gh_calls(&script) {
+        seen += 1;
+        if !call.names_repository {
+          unnamed.push(format!("{}: {}", path.display(), call.line));
+        }
+      }
+    }
+  }
+  assert!(seen > 0, "the detector found no gh call in the kit, so the check proves nothing");
+  assert!(unnamed.is_empty(), "gh calls that name no repository:\n{}", unnamed.join("\n"));
 }

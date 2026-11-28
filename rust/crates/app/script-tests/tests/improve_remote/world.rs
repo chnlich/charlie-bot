@@ -836,6 +836,7 @@ impl World {
       "remote-runner.sh",
       "round-cargo.sh",
       "inflight-files.sh",
+      "github-repo.sh",
       "clone-check.sh",
       "codex-skill-roots.sh",
       "target-cache.sh",
@@ -1477,6 +1478,8 @@ impl World {
     fs::create_dir_all(launch.join("probe")).expect("the launch's probe directory");
     harness::copy_file(&self.repo.join("dev/improve/member_kinds.txt"), &launch.join("member_kinds.txt"));
     harness::copy_file(&self.repo.join("dev/improve/clone-check.sh"), &launch.join("clone-check.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
+    fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n")).expect("the launch's repository");
     harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
     harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));

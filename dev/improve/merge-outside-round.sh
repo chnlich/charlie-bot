@@ -69,7 +69,7 @@ live_binary="$live_dir/charliebot"
 live_script="$live_dir/kit/dev/improve/github-post.sh"
 [[ -x $live_script ]] || refuse "the live revision $live has no kit script: $live_script"
 
-for fact in inflight-files.txt round-events.ndjson kit-revision; do
+for fact in inflight-files.txt round-events.ndjson kit-revision repository; do
   [[ -r $evidence_dir/$fact ]] || refuse "the evidence directory lacks $evidence_dir/$fact"
 done
 evidence_revision=$(<"$evidence_dir/kit-revision")

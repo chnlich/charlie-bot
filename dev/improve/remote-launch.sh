@@ -33,7 +33,8 @@
 #   - the skills revision: HEAD of this checkout, whose skills/ tree the runner archives as the round's skills;
 #   - the worker session's metadata.json, for task_parent_id;
 #   - the cron task file of that parent session, for prompt_file;
-#   - the origin URL of this launcher's checkout, which the runner clones from.
+#   - the origin URL of this launcher's checkout, which the runner clones from;
+#   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL.
 # It writes only ~/improve/<direction>/evidence/.
 #
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file; 3 an ssh step to the improve host
@@ -133,6 +134,7 @@ fail_ssh_call() {
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_DIR=$script_dir
 source "$SCRIPT_DIR/live-sessions.sh"
+source "$SCRIPT_DIR/github-repo.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -586,6 +588,8 @@ cp -- "$member_kinds_file" "$payload/member_kinds.txt"
 cp -- "$SCRIPT_DIR/inflight-files.sh" "$payload/inflight-files.sh"
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
+# The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.
+cp -- "$SCRIPT_DIR/github-repo.sh" "$payload/github-repo.sh"
 # The runner sources a codex round's skill roots from this copy: its codex home lists only the round's skills.
 cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 # The runner sources the round's target cache trim from this copy, in the round's scope before its agent starts.
@@ -597,6 +601,12 @@ cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
 runtime_origin=$(git -C "$SCRIPT_DIR/../.." remote get-url origin 2>/dev/null) || runtime_origin=
 [[ -n $runtime_origin ]] || fail 1 'cannot read the origin of this launcher checkout'
 printf '%s\n' "$runtime_origin" >"$payload/origin"
+# The round's GitHub repository, which every gh call of the round names. It is parsed from the configured origin URL,
+# because get-url expands an insteadOf mirror to a path that names no GitHub repository.
+configured_origin=$(git -C "$SCRIPT_DIR/../.." config --get remote.origin.url 2>/dev/null) || configured_origin=
+parse_github_origin "$configured_origin" \
+  || fail 1 'cannot parse the configured origin of this launcher checkout as a GitHub repository'
+printf '%s\n' "$gh_repository" >"$payload/repository"
 
 # The in-flight list comes from this host: the worktrees of other lines exist only here.
 inflight_stderr="$failure_dir/inflight-files.stderr"

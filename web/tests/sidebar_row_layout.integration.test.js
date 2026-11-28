@@ -2,7 +2,8 @@
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
 // set under the page's styles.css and tailwind.css at a sidebar width. Each row's title starts at one x. The tree
 // marker and the child count stay left of the title, in a lead slot whose width every row shares. Each status mark
-// sits on the title line at its right end, on the line's middle.
+// sits on the title line at its right end, on the line's middle. A cron row's Last line wraps inside its box and shows
+// its whole text.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -14,6 +15,7 @@ const path = require('node:path');
 const {after, before, test} = require('node:test');
 
 const {buildSidebarIndicatorContext, makeSessionMeta, paintListReply} = require('./session_context_stub');
+const {loadGroupsWithCron} = require('./sidebar_groups_context_stub');
 const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -95,13 +97,18 @@ after(() => {
   fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
-// The list the sidebar paints for `rows`, measured at one sidebar width.
-async function measureRows(width) {
-  const {context, nav} = buildSidebarIndicatorContext(sidebarRows().map((row) => row.id));
-  paintListReply(context, sidebarRows(), 'all');
+// The list groups.js paints for `rows` under `filter`, as markup.
+function paintedList(rows, filter) {
+  const {context, nav} = buildSidebarIndicatorContext(rows.map((row) => row.id));
+  paintListReply(context, rows, filter);
+  return nav.innerHTML;
+}
+
+// `listHtml` in the page's sidebar column at one sidebar width. `measure` runs in that page and its result returns.
+async function measureList(listHtml, width, measure) {
   const server = http.createServer((req, res) => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
-    res.end(listPage(nav.innerHTML, width));
+    res.end(listPage(listHtml, width));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -109,13 +116,18 @@ async function measureRows(width) {
       {width: width + 40, height: 900});
     try {
       await until(async () => (await page.evaluate("document.readyState")) === 'complete', 'the sidebar page');
-      return await page.evaluate(MEASURE_ROWS);
+      return await page.evaluate(measure);
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
     }
   } finally {
     server.close();
   }
+}
+
+// The list the sidebar paints for `rows` under `filter`, measured at one sidebar width.
+function measureRows(width, rows = sidebarRows(), filter = 'all') {
+  return measureList(paintedList(rows, filter), width, MEASURE_ROWS);
 }
 
 for (const width of SIDEBAR_WIDTHS) {
@@ -152,4 +164,58 @@ for (const width of SIDEBAR_WIDTHS) {
         }
       }
     });
+}
+
+// A cron row's Last line for each status the sidebar colours. The fire's time is fixed, so each line reads as the
+// review's did: "Last: delivered, Nov 28, 5:00 AM".
+const LAST_STATUSES = ['running', 'success', 'skipped', 'delivered'];
+const LAST_FIRE_TEXT = 'Nov 28, 5:00 AM';
+
+function cronRowHtml(lastRunStatus) {
+  const context = loadGroupsWithCron();
+  context.formatBubbleTime = () => LAST_FIRE_TEXT;
+  const scheduleTask = `backup-${lastRunStatus}`;
+  return context.Sidebar.renderSessionItem({
+    id: `cron-${lastRunStatus}`,
+    name: 'backup and restore',
+    updated_at: UPDATED,
+    backend: 'claude-opus-5',
+    schedule_task: scheduleTask,
+    schedule_cron: '0 13,15,17,19 * * *',
+    schedule_timezone: 'UTC',
+    schedule_enabled: true,
+    schedule_next_run: '2026-11-29T13:00:00Z',
+    task_schedule_slots: {[scheduleTask]: {last_run_status: lastRunStatus, last_scheduled_run: '2026-11-28T13:00:00Z'}},
+  }, 'all');
+}
+
+// Each Last line: its text, and whether its box holds all of it. A truncated line overflows its box sideways; a
+// wrapped one grows down inside it.
+const MEASURE_LAST_LINES = `(() => [...document.querySelectorAll('#session-list .session-row span')]
+  .filter((el) => el.textContent.startsWith('Last:'))
+  .map((el) => ({
+    text: el.textContent,
+    clientWidth: el.clientWidth,
+    scrollWidth: el.scrollWidth,
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  })))()`;
+
+// The sidebar widths at which the Last line's box is the 180 px the review measured at 1536x900 and the 190 px it
+// measured at 1400x1000 (before-measurements.json in the review's evidence). The row's box is 70 px narrower than the
+// sidebar in this harness. At both widths the delivered line is 196 px of text, so a truncated line is cut.
+const LAST_LINE_SIDEBAR_WIDTHS = [250, 260];
+
+for (const width of LAST_LINE_SIDEBAR_WIDTHS) {
+  test(`every cron row's Last line shows its whole text at a ${width} px sidebar`, {timeout: 120000}, async () => {
+    const lines = await measureList(LAST_STATUSES.map(cronRowHtml).join(''), width, MEASURE_LAST_LINES);
+    assert.equal(lines.length, LAST_STATUSES.length, 'each cron row paints its Last line');
+    for (const line of lines) {
+      assert.ok(line.text.endsWith(LAST_FIRE_TEXT), `${line.text}: the fire's time is cut`);
+      assert.ok(line.scrollWidth <= line.clientWidth,
+        `${line.text}: ${line.scrollWidth} px of text in a ${line.clientWidth} px box`);
+      assert.ok(line.scrollHeight <= line.clientHeight,
+        `${line.text}: ${line.scrollHeight} px of text in a ${line.clientHeight} px box`);
+    }
+  });
 }

@@ -122,9 +122,9 @@ test('a delivered fire shows its Last line in the neutral class, not the success
       'speedup-h2-wake': {last_run_status: 'delivered', last_scheduled_run: '2026-07-29T17:12:00Z'},
     },
   });
-  const last = /class="block truncate text-xs ([^"]*)"[^>]*>Last: delivered/.exec(html);
+  const last = /class="block ([^"]*)"[^>]*>Last: delivered/.exec(html);
   assert.ok(last, 'the Last line names the delivered status');
-  assert.equal(last[1], 'text-slate-300');
+  assert.match(last[1], /\btext-slate-300\b/);
 });
 
 test('a pool-bound task that has not run shows the pool label alone', () => {

@@ -503,11 +503,11 @@ function renderSessionScheduleLine(s) {
         : slot.last_run_status === LAST_RUN_STATUS.SKIPPED ? 'text-slate-400'
           : slot.last_run_status === LAST_RUN_STATUS.DELIVERED ? 'text-slate-300'
             : (s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400');
-    // The Last line truncates with an ellipsis like the cron line above it,
-    // and stays one line tall on the touch drawer too. Its full text sits in
-    // the title attribute.
+    // The Last line wraps at its words rather than truncating, so its status
+    // and fire time read whole at every sidebar width; the row grows by a line
+    // where the text needs one. Its full text also sits in the title attribute.
     const lastText = `Last: ${slot.last_run_status}${slot.last_scheduled_run ? ', ' + formatBubbleTime(slot.last_scheduled_run) : ''}${slot.last_run_status === LAST_RUN_STATUS.FAILED && s.schedule_allow_failure ? ' (review needed)' : ''}`;
-    html += `<span class="block truncate text-xs ${lastClass}" title="${escapeHtmlAttr(lastText)}">${escapeHtml(lastText)}</span>`;
+    html += `<span class="block text-xs ${lastClass}" title="${escapeHtmlAttr(lastText)}">${escapeHtml(lastText)}</span>`;
   }
   return html;
 }

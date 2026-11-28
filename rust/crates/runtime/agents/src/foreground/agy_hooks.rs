@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use serde_json::{Map, Value, json};
 
-use super::{AGY_HOOK_KEY, HOOK_COMMAND};
+use super::HOOK_COMMAND;
 
+/// The name of the global agy hook entry that runs `HOOK_COMMAND`.
+pub const AGY_HOOK_KEY: &str = "charliebot-foreground-cap";
 /// The agy tool whose `CommandLine` the cap rewrites.
 const AGY_SHELL_TOOL_MATCHER: &str = "^run_command$";
 /// The timeout of the hook command, in seconds, as the other agy hooks carry it.

@@ -14,15 +14,40 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use charliebot_core::cgroup::PROCS_FILE_NAME;
+use charliebot_core::cgroup::{PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir};
 
+use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::guard::{CgroupGuardHost, GuardHost};
-use super::{CALL_DIR_PREFIX, DEADLINE_EXIT_CODE, GUARD_UNIT_PREFIX, deadline_error_text};
+
+/// The text that opens a launch refusal: the call entry or the hook refused a command before its shell ran it. A tool
+/// result that carries this text names a command that never ran.
+pub const REFUSAL_MARKER: &str = "charliebot foreground refused: ";
+
+/// The name prefix of each call's cgroup under the session cgroup. Not `charliebot-sess-`, so the session sweep never
+/// reads a call directory as a session.
+const CALL_DIR_PREFIX: &str = "call-";
+
+/// The name prefix of each call's guard unit.
+const GUARD_UNIT_PREFIX: &str = "charliebot-fg-";
+
+/// The session cgroup of the session `session_id` under the delegated cgroup base `base_dir`. The agent runs place
+/// their environment variable on this path, and the session cgroup holds it once the spawn creates it.
+pub fn session_cgroup_dir(base_dir: &Path, session_id: &str) -> PathBuf {
+  session_cgroup_path(&agents_slice_dir(base_dir), session_id)
+}
+
+/// The directory a call's cgroup is created in. A launch that names a session cgroup places the call under it, so the
+/// session's memory and pids caps hold the call. A launch that names none, such as a round on the improve host, which
+/// runs no server, places it under this user's delegated cgroup base, which systemd delegates to the user on every
+/// host. The guard ends the call at its deadline in either place.
+pub fn call_parent_dir(session_cgroup: Option<PathBuf>) -> PathBuf {
+  session_cgroup.unwrap_or_else(system_cgroup_base_dir)
+}
 
 /// One foreground call: the command, its deadline, the guard's executable and the parent cgroup that holds the call.
 pub struct CallSpec {
   /// The directory the call's cgroup is created in: the session cgroup, or the user's cgroup base when the launch names
-  /// none (see [`call_parent_dir`](super::call_parent_dir)).
+  /// none (see [`call_parent_dir`]).
   pub parent: PathBuf,
   /// The shell command, run as `bash -c`.
   pub command: String,

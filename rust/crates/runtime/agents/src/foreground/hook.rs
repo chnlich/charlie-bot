@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 
-use super::{HOOK_COMMAND, call_command};
+use super::call_command;
+
+/// The `PreToolUse` hook command that rewrites a shell command into the call entry.
+pub const HOOK_COMMAND: &str = "charliebot foreground-cap";
 
 /// The agy tool that runs a shell command.
 const AGY_RUN_COMMAND: &str = "run_command";

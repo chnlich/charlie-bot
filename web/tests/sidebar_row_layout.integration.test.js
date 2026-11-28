@@ -2,8 +2,8 @@
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
 // set under the page's styles.css and tailwind.css at a sidebar width. Each row's title starts at one x. The tree
 // marker and the child count stay left of the title, in a lead slot whose width every row shares. Each status mark
-// sits on the title line at its right end, on the line's middle. A cron row's Last line wraps inside its box and shows
-// its whole text.
+// sits on the title line at its right end, on the line's middle. The flat search paint shares that lead slot too, so
+// its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -42,6 +42,15 @@ function sidebarRows() {
     session('child-b', {task_parent_id: 'parent', name: 'Child task b'}),
     session('plain', {name: 'Plain session'}),
     session('long', {name: 'A session name too long for a sidebar this narrow to hold in full', has_unread: true}),
+  ];
+}
+
+// The flat search paint's results: a worker leaf leads with its icon, and the other rows lead with nothing.
+function searchRows() {
+  return [
+    session('worker-leaf', {name: 'Worker leaf task', profile: 'worker'}),
+    session('plain', {name: 'Plain session'}),
+    session('unread', {name: 'Unread session', has_unread: true}),
   ];
 }
 
@@ -136,6 +145,13 @@ for (const width of SIDEBAR_WIDTHS) {
     assert.equal(rows.length, 3, 'the three root rows paint; the children sit collapsed under the parent');
     const xs = new Set(rows.map((row) => Math.round(row.titleX)));
     assert.equal(xs.size, 1, `title x differs by row: ${rows.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
+  });
+
+  test(`every search result's title starts at one x at a ${width} px sidebar`, {timeout: 120000}, async () => {
+    const rows = await measureRows(width, searchRows(), 'search');
+    assert.equal(rows.length, searchRows().length, 'every search result paints');
+    const xs = new Set(rows.map((row) => Math.round(row.titleX)));
+    assert.equal(xs.size, 1, `search title x differs by row: ${rows.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
   });
 
   test(`the tree marker and count stay left of every title at a ${width} px sidebar`, {timeout: 120000}, async () => {

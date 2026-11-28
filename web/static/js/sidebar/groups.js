@@ -335,7 +335,8 @@ function sessionRowActiveClass(isActive) {
 // A markup change to the row frame is made here once, not in each renderer.
 // lead is the prebuilt tree marker and child count, in the lead column left of
 // the title. marks is the prebuilt status marks, which sit at the right end of
-// the title line, and line the content after the title line. actions is the
+// the title line or wrap under the name when they would leave it too little room
+// (styles.css), and line the content after the title line. actions is the
 // trailing button column. titleBadges is the prebuilt badge strings that sit on
 // the title line after the name. The anchor's session-row class is the plain-CSS
 // hook styles.css's hover reveal keys on (positioning context for the row's

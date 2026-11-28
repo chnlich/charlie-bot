@@ -878,7 +878,8 @@ function renderSessionItem(s, filter, options = {}) {
   // with nothing to show. A worker row draws the worker glyph
   // instead, never a chevron. A flat row (the search results) draws neither.
   // The Archived tab paints through this tree, so its rows lead with the same
-  // marker. The status marks sit at the right end of the title line.
+  // marker. The status marks sit at the right end of the title line, or
+  // wrap under the name when they would leave it less than its basis (styles.css).
   // The count beside the chevron uses direct children whose profile is not
   // 'worker'. Worker leaves still nest, and the chevron title still counts
   // every child task. Only the all and threads paints draw the count.

@@ -2,8 +2,9 @@
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
 // set under the page's styles.css and tailwind.css at a sidebar width. Each row's title starts at one x. The tree
 // marker and the child count stay left of the title, in a lead slot whose width every row shares. Each status mark
-// sits on the title line at its right end, on the line's middle. The flat search paint shares that lead slot too, so
-// its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
+// sits on the title line at its right end, on the line's middle, unless the marks would leave the name under its
+// basis: then they wrap under the name, which takes the whole title line. The flat search paint shares that lead slot
+// too, so its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -247,6 +248,31 @@ for (const width of SIDEBAR_WIDTHS) {
       }
     });
 }
+
+// The unread row gets five 18 px marks more than its own. With the gaps they take 106 px, more than the 78 px that
+// the title line keeps beside a 160 px name at the 320 px sidebar, so the marks must wrap under the name.
+const CROWDED_ROW_MEASURE = `(() => {
+  const row = document.getElementById('session-long');
+  const marks = row.querySelector('.session-marks');
+  for (let i = 0; i < 5; i++) {
+    const mark = document.createElement('span');
+    mark.style.cssText = 'display:inline-block;flex-shrink:0;width:18px;height:18px';
+    marks.appendChild(mark);
+  }
+  const name = row.querySelector('.session-name').getBoundingClientRect();
+  const titleLine = row.querySelector('.session-row-name > span:first-child').getBoundingClientRect();
+  const markBox = marks.getBoundingClientRect();
+  return {nameWidth: name.width, titleWidth: titleLine.width, nameBottom: name.bottom, marksTop: markBox.top};
+})()`;
+
+test('a row whose marks would leave its name under 160 px wraps the marks under the name', {timeout: 120000},
+  async () => {
+    const m = await measureList(paintedList(sidebarRows(), 'all'), 320, CROWDED_ROW_MEASURE);
+    assert.ok(m.marksTop >= m.nameBottom - 1,
+      `the marks stay on the name's line: they start at ${m.marksTop}, the name ends at ${m.nameBottom}`);
+    assert.ok(Math.abs(m.nameWidth - m.titleWidth) <= 1,
+      `the name takes ${m.nameWidth} px of the ${m.titleWidth} px title line`);
+  });
 
 // A cron row's Last line for each status the sidebar colours. The fire's time is fixed, so each line reads as the
 // review's did: "Last: delivered, Nov 28, 5:00 AM".

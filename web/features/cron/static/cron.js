@@ -452,12 +452,13 @@ function renderScheduledBadge(s) {
 }
 
 // The `last_run_status` values the scheduler stores for a schedule's last firing; the cron crate's
-// field validation accepts exactly these four.
+// field validation accepts exactly these five. DELIVERED marks a firing that admitted its input into the bound session.
 const LAST_RUN_STATUS = {
   RUNNING: 'running',
   SUCCESS: 'success',
   FAILED: 'failed',
   SKIPPED: 'skipped',
+  DELIVERED: 'delivered',
 };
 
 // The backend text a bound node's schedule lines name: a pool-bound task shows the pool label with the
@@ -499,7 +500,9 @@ function renderSessionScheduleLine(s) {
   if (slot.last_run_status) {
     const lastClass = slot.last_run_status === LAST_RUN_STATUS.SUCCESS ? 'text-green-400'
       : slot.last_run_status === LAST_RUN_STATUS.RUNNING ? 'text-yellow-400'
-        : slot.last_run_status === LAST_RUN_STATUS.SKIPPED ? 'text-slate-400' : (s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400');
+        : slot.last_run_status === LAST_RUN_STATUS.SKIPPED ? 'text-slate-400'
+          : slot.last_run_status === LAST_RUN_STATUS.DELIVERED ? 'text-slate-300'
+            : (s.schedule_allow_failure ? 'text-amber-400' : 'text-red-400');
     // The Last line truncates with an ellipsis like the cron line above it,
     // and stays one line tall on the touch drawer too. Its full text sits in
     // the title attribute.

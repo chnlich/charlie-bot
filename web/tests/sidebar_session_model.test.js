@@ -116,6 +116,17 @@ test('a pool-bound task row shows the pool, its recorded member and its model', 
   assert.ok(html.includes('Last: success'), 'the Last line stays');
 });
 
+test('a delivered fire shows its Last line in the neutral class, not the success, running or failure class', () => {
+  const html = boundPoolRow({
+    task_schedule_slots: {
+      'speedup-h2-wake': {last_run_status: 'delivered', last_scheduled_run: '2026-07-29T17:12:00Z'},
+    },
+  });
+  const last = /class="block truncate text-xs ([^"]*)"[^>]*>Last: delivered/.exec(html);
+  assert.ok(last, 'the Last line names the delivered status');
+  assert.equal(last[1], 'text-slate-300');
+});
+
 test('a pool-bound task that has not run shows the pool label alone', () => {
   const html = boundPoolRow({pool_member: undefined, native_model: undefined, task_schedule_slots: undefined});
   const model = modelSpan(html);

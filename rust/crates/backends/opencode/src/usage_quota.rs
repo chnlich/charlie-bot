@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
@@ -51,13 +52,11 @@ impl OpenCodeQuotaAccount {
     let access = task::spawn_blocking(move || read_access_token(&db))
       .await
       .context("the OpenCode credential read task failed")??;
-    charliebot_compat::http_client::ensure_crypto_provider();
-    let client = reqwest::Client::builder()
-      .timeout(Duration::from_secs(30))
-      .build()
+    let client = http_client::client_with(Policy::Reqwest { follow_redirects: true })
       .context("building the OpenCode Go usage HTTP client")?;
     let response = client
       .get(USAGE_URL)
+      .timeout(Duration::from_secs(30))
       .bearer_auth(access)
       .send()
       .await

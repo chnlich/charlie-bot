@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use charliebot_compat::http_client::{self, Policy};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::REDACTED;
 use charliebot_core::headers::{AUTHORIZATION, CONTENT_TYPE, bearer_value};
@@ -142,19 +143,15 @@ pub struct HttpClient {
 impl HttpClient {
   /// The transport for one high-level command operation.
   pub fn new() -> Result<HttpClient, CliExit> {
-    crate::http::ensure_crypto_provider();
     let runtime = tokio::runtime::Builder::new_current_thread()
       .enable_all()
       .build()
       .map_err(|error| transport_failure(&error.to_string(), &[]))?;
     let client = runtime
       .block_on(async {
-        reqwest::Client::builder()
-          // curl without `-L` does not follow a redirect, and the command replaced curl in the skills.
-          // An unexpected redirect then surfaces as its status instead of silently changing the target.
-          .redirect(reqwest::redirect::Policy::none())
-          .timeout(TIMEOUT)
-          .build()
+        // curl without `-L` does not follow a redirect, and the command replaced curl in the skills.
+        // An unexpected redirect then surfaces as its status instead of silently changing the target.
+        http_client::client_with(Policy::Reqwest { follow_redirects: false })
       })
       .map_err(|error| transport_failure(&error.to_string(), &[]))?;
     Ok(HttpClient { client, runtime })
@@ -163,7 +160,7 @@ impl HttpClient {
   /// One request sent through the operation's client and runtime.
   pub fn send(&self, request: &Request, redactions: &[&str]) -> Result<Response, CliExit> {
     self.runtime.block_on(async {
-      let mut pending = self.client.request(request.method.clone(), &request.url);
+      let mut pending = self.client.request(request.method.clone(), &request.url).timeout(TIMEOUT);
       for (name, value) in &request.headers {
         pending = pending.header(name.as_str(), value.as_str());
       }

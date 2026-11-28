@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
+use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::backend::{MemberReading, MemberReadingFn};
@@ -78,10 +79,7 @@ impl DevinQuotaAccount {
     let credentials_text = std::fs::read_to_string(&self.credentials_path).context("reading Devin CLI credentials")?;
     let credentials: DevinCredentials =
       toml::from_str(&credentials_text).map_err(|_| anyhow!("parsing Devin CLI credentials failed"))?;
-    charliebot_core::tls::ensure_crypto_provider();
-    let client = reqwest::Client::builder()
-      .timeout(Duration::from_secs(30))
-      .build()
+    let client = http_client::client_with(Policy::Reqwest { follow_redirects: true })
       .context("building the Devin usage HTTP client")?;
     let request = json!({
       "metadata": {
@@ -96,6 +94,7 @@ impl DevinQuotaAccount {
     // `.json` sets `Content-Type: application/json` when the request carries none.
     let response = client
       .post(format!("{}{}", credentials.api_server_url.trim_end_matches('/'), STATUS_URL_PATH))
+      .timeout(Duration::from_secs(30))
       .header("Connect-Protocol-Version", "1")
       .json(&request)
       .send()

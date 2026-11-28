@@ -1309,7 +1309,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "task_state": "success",
     "worktree": "created",
     "task_error": "",
-    "first_command": "none",
+    "first_command": "ok",
     "adds_config_key": "",
     "reaches_ready": true,
     "refuses_config_key": "",

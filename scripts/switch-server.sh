@@ -96,14 +96,14 @@
 # start after the turn. It reads run states and message roles only, so the model's text cannot fail a healthy server.
 #
 # The delegation check runs after the probe turn. The probe proves that the server answers. The check proves that the
-# server creates a worktree on a repository, which the probe does not exercise. The check opens a session of its own,
-# then delegates one script-run task on the runtime clone, with base branch main and the probe backend. It waits up to
-# CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for a pass. The run's event log gives the first tool result: the check passes as
-# soon as that result is a Bash command that
-# did not error and ran in a worktree of the runtime clone, without waiting for the run to end. It also passes when the
-# run ends success and the worktree the record names exists. A run that ends failed fails the check. When the wait ends
-# first, a backend whose event log holds no init cwd or no tool result fails it, and the log names the backend. Pass or
-# fail, it stops the run, removes the worktree and its branch, and archives its session.
+# server creates a worktree on a repository and that the worker's shell runs there and returns output, which the probe
+# does not exercise. The check opens a session of its own, then delegates one script-run task on the runtime clone, with
+# base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for a pass. The run's event
+# log gives the first tool result. While the run is going, the check passes as soon as that result is a Bash command
+# that did not error, printed output and ran in a worktree of the runtime clone. Once the run has ended, it passes only
+# when the run ends success, that command passed and the worktree the record names exists. A run that ends failed fails
+# the check. When the wait ends first, a backend whose event log holds no init cwd or no tool result fails it, and the
+# log names the backend. Pass or fail, it stops the run, removes the worktree and its branch, and archives its session.
 #
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
@@ -873,8 +873,9 @@ probe_turn() {
 }
 
 # The goal of the check's task. The worker reads it, so each sentence states one instruction or the purpose of one.
-DELEGATION_TASK='Run `git rev-parse --short HEAD` once in your worktree. This reads the checked-out commit and '\
-'changes no file. Do not change or commit any file. The check needs the worktree as the server created it.'
+DELEGATION_TASK='Run `git rev-parse --short HEAD` once in your worktree and reply with its output. This reads the '\
+'checked-out commit and changes no file. Do not change or commit any file. The check needs the worktree as the server '\
+'created it.'
 
 # delegation_fail STEP MESSAGE: logs the step of the check that failed, with the server's words. The caller returns 1
 # after it.
@@ -967,8 +968,8 @@ model_side_error() {
 }
 
 # delegation_read_first_command: reads the check's run first command from its event log into FIRST_CWD (the init cwd),
-# FIRST_RESULT (command-ok, command-failed, not-command, or empty while the log holds no tool result) and RUN_BACKEND.
-# A log or record that cannot be read fails the check.
+# FIRST_RESULT (command-ok, command-no-output, command-failed, not-command, or empty while the log holds no tool result)
+# and RUN_BACKEND. A log or record that cannot be read fails the check.
 delegation_read_first_command() {
   local fields
   fields="$(helper run-first-command "$HOME_DIR" "$DELEG_CHILD" "$DELEG_RUN")" || {
@@ -978,23 +979,23 @@ delegation_read_first_command() {
   IFS=$'\x1f' read -r FIRST_CWD FIRST_RESULT RUN_BACKEND <<<"$fields"
 }
 
-# delegation_first_command_passed: the first tool result is a Bash command that did not error, and it ran in a worktree
-# of the runtime clone. The clone's own directory is not a worktree the server made, so it does not pass.
+# delegation_first_command_passed: the first tool result is a Bash command that did not error and printed output, and
+# it ran in a worktree of the runtime clone. The clone's own directory is not a worktree the server made, so it does
+# not pass.
 delegation_first_command_passed() {
   [ "$FIRST_RESULT" = command-ok ] && [ -n "$FIRST_CWD" ] && [ "$FIRST_CWD" != "$REPO_ROOT" ] \
     && git -C "$REPO_ROOT" worktree list --porcelain | grep -Fxq "worktree $FIRST_CWD"
 }
 
-# delegation_timeout: the wait ended before the first command passed and before the run ended. A log that holds no init
-# cwd or no tool result is named with its backend, since the check can read no first command from it. Otherwise the
-# log names the first tool result and its cwd.
-delegation_timeout() {
+# delegation_no_pass WHEN: the first command did not pass, and the run is at WHEN (the wait ended, or the run ended). A
+# log that holds no init cwd or no tool result is named with its backend, since the check can read no first command from
+# it. Otherwise the log names the first tool result and its cwd.
+delegation_no_pass() {
   if [ -z "$FIRST_CWD" ] || [ -z "$FIRST_RESULT" ]; then
-    delegation_fail run "run $CHECK_RUN did not end within ${DELEGATION_WAIT_S}s; backend $RUN_BACKEND's event log "\
-"holds no init cwd or no tool result, so no first command was read"
+    delegation_fail run "run $CHECK_RUN $1; backend $RUN_BACKEND's event log holds no init cwd or no tool result, "\
+"so no first command was read"
   else
-    delegation_fail run "run $CHECK_RUN did not end within ${DELEGATION_WAIT_S}s; its first tool result was "\
-"$FIRST_RESULT in $FIRST_CWD"
+    delegation_fail run "run $CHECK_RUN $1; its first tool result was $FIRST_RESULT in $FIRST_CWD"
   fi
 }
 
@@ -1034,13 +1035,13 @@ delegation_run() {
   while :; do
     check_read_run || return 1
     delegation_read_first_command || return 1
+    run_ended "$CHECK_STATE" && break
     if delegation_first_command_passed; then
       check_log "first command succeeded in $FIRST_CWD"
       return 0
     fi
-    run_ended "$CHECK_STATE" && break
     if [ "$(check_clock)" -ge "$end" ]; then
-      delegation_timeout
+      delegation_no_pass "did not end within ${DELEGATION_WAIT_S}s"
       return 1
     fi
     check_sleep "$end"
@@ -1060,6 +1061,10 @@ delegation_run() {
     delegation_fail run "run $CHECK_RUN ended $CHECK_STATE; the server's error: ${error:-none recorded}"
     return 1
   fi
+  delegation_first_command_passed || {
+    delegation_no_pass "ended success"
+    return 1
+  }
   [ "$repo" = "$REPO_ROOT" ] || {
     delegation_fail record "run $CHECK_RUN names the repository $repo, want $REPO_ROOT"
     return 1

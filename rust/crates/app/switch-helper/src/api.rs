@@ -241,8 +241,9 @@ pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 /// The cwd of the log's first init event, and the kind of its first tool result. The kinds are `command-ok` for a
-/// Bash command that did not error, `command-failed` for a Bash command that errored, and `not-command` for any other
-/// tool. A tool result is either a user message's `tool_result` block or a top-level `tool_result` event. The block
+/// Bash command that did not error and printed output, `command-no-output` for a Bash command that did not error and
+/// printed nothing, `command-failed` for a Bash command that errored, and `not-command` for any other tool. A tool
+/// result is either a user message's `tool_result` block or a top-level `tool_result` event. The block
 /// names its tool by the `tool_use_id` of an earlier assistant `tool_use` block, and the event names its tool in
 /// `tool_name`. Each part is empty while the log holds no such event.
 fn first_command(events: &[Value]) -> (String, String) {
@@ -270,13 +271,13 @@ fn first_command(events: &[Value]) -> (String, String) {
           if block.get("type").and_then(Value::as_str) == Some(event_types::TOOL_RESULT) {
             let id = block.get(event_types::TOOL_USE_ID).and_then(Value::as_str);
             let name = id.and_then(|id| tool_names.get(id)).map_or("", String::as_str);
-            record_first_result(&mut kind, name, is_error(block));
+            record_first_result(&mut kind, name, is_error(block), has_output(block));
           }
         }
       }
       Some(event_types::TOOL_RESULT) => {
         let name = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or_default();
-        record_first_result(&mut kind, name, is_error(event));
+        record_first_result(&mut kind, name, is_error(event), has_output(event));
       }
       _ => {}
     }
@@ -285,11 +286,12 @@ fn first_command(events: &[Value]) -> (String, String) {
 }
 
 /// The kind of the first tool result it is given. Later results change nothing.
-fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bool) {
+fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bool, has_output: bool) {
   if kind.is_none() {
-    *kind = Some(match (tool, is_error) {
-      ("Bash", false) => "command-ok",
-      ("Bash", true) => "command-failed",
+    *kind = Some(match (tool, is_error, has_output) {
+      ("Bash", false, true) => "command-ok",
+      ("Bash", false, false) => "command-no-output",
+      ("Bash", true, _) => "command-failed",
       _ => "not-command",
     });
   }
@@ -298,6 +300,19 @@ fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bo
 /// Whether a tool result reports an error. An absent `is_error` is no error, as the aggregator reads it.
 fn is_error(result: &Value) -> bool {
   result.get(event_types::IS_ERROR).is_some_and(text_repr::is_truthy)
+}
+
+/// Whether a tool result carries output: its content, or a text of its content list, is not blank. A result with no
+/// content carries none.
+fn has_output(result: &Value) -> bool {
+  let is_text = |block: &Value| {
+    block.as_str().or_else(|| block.get("text").and_then(Value::as_str)).is_some_and(|text| !text.trim().is_empty())
+  };
+  match result.get("content") {
+    Some(Value::Array(blocks)) => blocks.iter().any(is_text),
+    Some(content) => is_text(content),
+    None => false,
+  }
 }
 
 /// The content blocks of an event's message, and empty when the message holds no list.
@@ -422,6 +437,16 @@ mod tests {
     assert_eq!(kind(&[init, failed_bash, bash_ok]), "command-failed");
     // A top-level result carries no is_error when the backend does not report one, which reads as no error.
     assert_eq!(kind(&[init, bash_ok, read_result]), "command-ok");
+    // A command that printed nothing, as a blank string, an empty content list or no content, does not pass.
+    let blank = r#"{"type":"tool_result","tool_name":"Bash","content":" \n"}"#;
+    let empty_list = r#"{"type":"tool_result","tool_name":"Bash","content":[]}"#;
+    let no_content = r#"{"type":"tool_result","tool_name":"Bash"}"#;
+    let text_block = r#"{"type":"tool_result","tool_name":"Bash","content":[{"type":"text","text":"abc"}]}"#;
+    assert_eq!(kind(&[init, blank]), "command-no-output");
+    assert_eq!(kind(&[init, empty_list]), "command-no-output");
+    assert_eq!(kind(&[init, no_content]), "command-no-output");
+    // A content list passes on its text block.
+    assert_eq!(kind(&[init, text_block]), "command-ok");
     assert_eq!(first_command(&events_of(&[])), (String::new(), String::new()));
     assert_eq!(first_command(&events_of(&[init])), ("/wt".to_string(), String::new()));
   }

@@ -48,7 +48,11 @@ fn release_calls(world: &World, sha: &str) -> Vec<String> {
 fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   let world = World::new();
 
-  let (run, calls) = world.delegation_check(&[("task_state", json!("success")), ("worktree", json!("created"))]);
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+  ]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("delegation: passed: run task-run ended success; worktree "), "{}", run.describe());
@@ -58,6 +62,100 @@ fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   assert_eq!(calls.iter().filter(|call| **call == DELEGATE).count(), 1, "{calls:?}");
   // A run that ended needs no stop.
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_run_succeeds_after_its_first_command_failed() {
+  // Every shell call of a run can error while the run itself ends success. The check passes on a command that ran, so
+  // a run that ends success needs its first command to have passed too.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("failed")),
+  ]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(
+      "delegation: step run failed: run task-run ended success; its first tool result was command-failed in "
+    ),
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_run_succeeds_and_its_command_prints_nothing() {
+  // A command that runs and prints nothing does not show that the shell returns output, so the check does not pass.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok-no-output")),
+  ]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(
+      "delegation: step run failed: run task-run ended success; its first tool result was command-no-output in "
+    ),
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_running_task_first_command_prints_nothing() {
+  // The run is still going, so the check waits for a command that passes. One that printed nothing never passes.
+  let mut world = World::new();
+  let run =
+    switch_to_new_release(&mut world, &[("task_state", json!("running")), ("first_command", json!("ok-no-output"))]);
+
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(
+    world.report(&run).contains(
+      "delegation: step run failed: run task-run did not end within 2s; its first tool result was command-no-output in "
+    ),
+    "{}",
+    world.report(&run)
+  );
+  world.assert_untouched();
+  assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_the_run_succeeds_without_a_tool_call() {
+  // A run that ends success without calling a tool shows nothing about the shell, so the check does not pass on it.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("none")),
+  ]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(
+      "delegation: step run failed: run task-run ended success; backend fake-backend's event log holds no init cwd or no \
+       tool result"
+    ),
+    "{}",
+    run.describe()
+  );
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
 }
@@ -103,6 +201,7 @@ fn test_delegation_times_out_then_stops_the_run_and_removes_its_worktree() {
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("running")),
     ("worktree", json!("created")),
+    ("first_command", json!("none")),
     ("cancel", json!("settles")),
   ]);
 

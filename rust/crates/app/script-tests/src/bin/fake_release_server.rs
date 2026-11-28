@@ -75,8 +75,8 @@ struct Behavior {
   worktree: String,
   task_error: String,
   /// The first tool result written to the delegated run's event log.
-  /// Its value is `none`, `ok` (a Bash command that did not error), `failed` (a Bash command that errored) or
-  /// `not-command` (another tool).
+  /// Its value is `none`, `ok` (a Bash command that did not error and printed output), `ok-no-output` (a Bash command
+  /// that did not error and printed nothing), `failed` (a Bash command that errored) or `not-command` (another tool).
   first_command: String,
   /// A top-level key appended to config.yaml when the server starts, as an edit another session makes during a switch.
   /// Empty appends nothing.
@@ -548,18 +548,24 @@ fn append_config_key(home: &Path, key: &str) -> io::Result<()> {
 /// The event lines of the stand-in's first tool result, in the shape a claude-code run writes them: the assistant's
 /// tool call, then the user's tool result that names it. `none` writes no result.
 fn first_command_lines(kind: &str) -> io::Result<Vec<u8>> {
-  let (tool, is_error) = match kind {
+  let (tool, is_error, output) = match kind {
     "none" => return Ok(Vec::new()),
-    "ok" => ("Bash", false),
-    "failed" => ("Bash", true),
-    "not-command" => (READ_TOOL, false),
+    "ok" => ("Bash", false, "abc1234"),
+    "ok-no-output" => ("Bash", false, ""),
+    "failed" => ("Bash", true, "abc1234"),
+    "not-command" => (READ_TOOL, false, "abc1234"),
     other => return Err(io::Error::other(format!("no first command kind {other:?}"))),
   };
   let call = json!({"type": "assistant", "message": {"content": [
     {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}},
   ]}});
   let result = json!({"type": "user", "message": {"content": [
-    {"type": "tool_result", (event_types::TOOL_USE_ID): "toolu_1", "content": "abc1234", (event_types::IS_ERROR): is_error},
+    {
+      "type": "tool_result",
+      (event_types::TOOL_USE_ID): "toolu_1",
+      "content": output,
+      (event_types::IS_ERROR): is_error,
+    },
   ]}});
   let mut lines = event_line(&call);
   lines.extend(event_line(&result));

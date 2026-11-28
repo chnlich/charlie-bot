@@ -200,6 +200,15 @@ const STRIP_FIT = `(() => {
   };
 })()`;
 
+// The composer's message box against the send button beside it: the offset of each edge.
+const COMPOSER_EDGES = `(() => {
+  const input = document.getElementById('msg-input').getBoundingClientRect();
+  const send = document.getElementById('send-btn').getBoundingClientRect();
+  const more = document.querySelector('.overflow-toggle').getBoundingClientRect();
+  return {top: input.top - send.top, bottom: input.bottom - send.bottom,
+    heights: {input: input.height, send: send.height, more: more.height}};
+})()`;
+
 // The header's backend switch as session-view.js paints it: a select with its own class string inside the badge. The
 // badge and the select's fills and the select's edge, read back.
 const BACKEND_SWITCH = `(() => {
@@ -339,6 +348,17 @@ for (const {name, width, height, mainWidth, bars} of STRIP_WINDOWS) {
         assert.ok(m.bars.some((w) => w < 96), `the crowded account's bars shrink to fit: ${m.bars}`);
         assert.ok(m.bars.every((w) => w >= 31), `no bar shrinks below 2 rem: ${m.bars}`);
       }
+    });
+}
+
+for (const {width, height} of VIEWPORTS) {
+  test(`the composer's message box and send button share their top and bottom edges at ${width} px`,
+    {timeout: 120000}, async () => {
+      const m = await withSessionPage({width, height, usage: USAGE, bound: false},
+        (page) => page.evaluate(COMPOSER_EDGES));
+      assert.ok(Math.abs(m.top) <= 1 && Math.abs(m.bottom) <= 1,
+        `the message box's top is ${m.top} px and its bottom ${m.bottom} px from the send button's; `
+        + `heights ${JSON.stringify(m.heights)}`);
     });
 }
 

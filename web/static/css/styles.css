@@ -415,6 +415,9 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; margin-left: au
   main > header a[title="View JSONL events"] { order: 100; align-self: center; }
   #usage-indicator { display: none !important; }
   .input-buttons button { min-width: 44px; min-height: 44px; }
+  /* The message box takes the same 44px as the buttons beside it, so its top and bottom edges sit on the send button's
+     edges; at 42px alone it sat 2px below the send button's top. */
+  #msg-input { min-height: 44px; }
   /* The drawer has no hover, so a tap on a row's truncated model label shows it whole: the label wraps instead of
      clipping, and a second tap collapses it. The selector beats Tailwind's `.truncate` utility, which the page loads
      after this file. */

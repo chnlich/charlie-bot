@@ -279,10 +279,11 @@
           <input type="file" id="file-input" multiple class="hidden" onchange="handleFiles(this)">
           <div class="flex gap-2 items-end input-row">
             <div class="flex-1 relative">
+              <!-- The message box is a block, so its own height sets the row's, not the text baseline's. -->
               <textarea id="msg-input"
                         rows="1"
                         placeholder="Send a message..."
-                        class="w-full bg-slate-800 border border-slate-600 rounded-xl px-4 py-2.5 text-sm resize-none focus:outline-none focus:border-blue-500 placeholder-slate-500"
+                        class="block w-full bg-slate-800 border border-slate-600 rounded-xl px-4 py-2.5 text-sm resize-none focus:outline-none focus:border-blue-500 placeholder-slate-500"
                         onkeydown="handleInputKey(event)"
                         oninput="autoResize(this); saveDraft()"></textarea>
             </div>

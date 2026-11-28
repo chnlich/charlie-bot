@@ -94,8 +94,11 @@ function section(text, startMarker, endMarker) {
 function renderJinja(markup) {
   return markup
     .replace(/\{#[\s\S]*?#\}/g, '')
-    .replace(/\{\{\s*icon\('[^']*',\s*(\d+)[^}]*\}\}/g,
-      (_, size) => `<span style="display:inline-block;width:${size}px;height:${size}px"></span>`)
+    .replace(/\{\{\s*icon\('[^']*',\s*(\d+)([^}]*)\}\}/g, (_, size, rest) => {
+      // An icon with the `block` class is a block, as on the page; any other is inline, on the baseline.
+      const display = /'block[ ']/.test(rest) ? 'block' : 'inline-block';
+      return `<span style="display:${display};width:${size}px;height:${size}px"></span>`;
+    })
     .replace(/\{\{[\s\S]*?\}\}/g, '')
     .replace(/\{%[\s\S]*?%\}/g, '');
 }

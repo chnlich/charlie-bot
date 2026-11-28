@@ -52,13 +52,13 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::Language;
-use crate::Shape;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
+use crate::replies;
 use crate::rng::Rng;
 use crate::session::{self, EventLog};
 use crate::text::{self, SyntheticText};
+use crate::{DATA_VERSION, Language, Shape};
 
 /// The directory beside the sessions that holds the worktrees the run records name. Its dot keeps it out of the seed
 /// copy, which takes only visible directories.
@@ -1086,6 +1086,9 @@ pub(crate) fn write_home(
     let log = write_task_log(&log_path, &plan, index, *size, &mut rng, &text, &final_text)?;
     let (archive_offset, live_bytes) =
       if session.archived { archive_prefix(&session_dir, log.bytes)? } else { (0, log.bytes) };
+    let archive = session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));
+    let replies =
+      replies::add_to_node(&log_path, archive.as_deref(), session.profile, &id, language, archive_offset, live_bytes)?;
     let metadata = NodeMetadata {
       session: SessionMetadata {
         id: id.clone(),
@@ -1103,7 +1106,7 @@ pub(crate) fn write_home(
       },
       task_parent_id: session.parent.map(|parent| plan.sessions[parent].id.clone()),
       task: session.has_task.then(|| task_spec(session.profile, session.task_type, &mut rng, language)),
-      archive_offset,
+      archive_offset: replies.archive_events,
     };
     session::write_json(&layout::metadata_path(&session_dir), &metadata, b"  ")?;
     for (run, inputs) in session.runs.iter().zip(log.run_inputs) {
@@ -1124,14 +1127,15 @@ pub(crate) fn write_home(
     }
     set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
-    manifest_sessions.push(ManifestSession { id, event_log_bytes: live_bytes, last_message });
-    total += log.bytes;
+    manifest_sessions.push(ManifestSession { id, event_log_bytes: replies.live_bytes, last_message });
+    total += log.bytes + replies.added_bytes;
   }
   write_imported_chat(staging, shape)?;
   let cron_tasks = cron::write_fixture(staging, &cron_bound_sessions(&plan)?)?;
   write_marker_seed(staging, &plan)?;
   write_live_runs(staging, &plan)?;
   let manifest = Manifest {
+    data_version: Some(DATA_VERSION.to_string()),
     seed,
     session_count: sessions,
     event_log_bytes: total,

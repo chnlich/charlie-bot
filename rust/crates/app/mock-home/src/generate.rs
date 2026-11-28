@@ -1,7 +1,8 @@
 //! Writes a synthetic session home: the sessions, their event logs, and the manifest that describes them.
 //!
-//! The default shape writes each session's event log at its planned size (`crate::session`). The task-tree shape
-//! (`crate::task_tree`) writes sessions of the same sizes as the task nodes of a production startup.
+//! The default shape writes each session's event log at its planned size (`crate::session`), with the web replies of
+//! `crate::replies` added. The task-tree shape (`crate::task_tree`) writes sessions of the same sizes as the task nodes of
+//! a production startup.
 
 use std::fs;
 use std::path::Path;
@@ -12,10 +13,9 @@ use charliebot_store::{layout, metadata, run_records};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
-use crate::Language;
-use crate::Shape;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
+use crate::replies;
 use crate::rng::Rng;
 use crate::session::{
   EventLog, SESSION_START_SPREAD_SECONDS, event_stamp, final_event, first_session_time, planned_home, session_id,
@@ -23,6 +23,7 @@ use crate::session::{
 };
 use crate::task_tree;
 use crate::text::{self, SyntheticText};
+use crate::{DATA_VERSION, Language, Shape};
 
 /// Writes a home of `shape` with `sessions` sessions for `seed` into `output`, which must be absent or empty. Every
 /// seeded sentence, title and label reads in `language`.
@@ -248,11 +249,11 @@ fn cron_bound_sessions(listed: &[SessionMetadata]) -> Result<[String; BOUND_SESS
   Ok(std::array::from_fn(|index| listed[(start + index) % listed.len()].id.clone()))
 }
 
-/// Writes the sessions and the manifest into `home`, and returns the total event-log bytes. The view and search shapes
-/// add a task spec to each session; the other shapes write the same bytes. The default shape gives the newest rows a
-/// `web_status` goal and binds its cron fixture to four manager sessions; the view and search shapes keep their bytes,
-/// because the bench reads them. The search shape adds its match sets after the view's sessions, which the manifest does
-/// not list: the bench counts the active sessions, and these are archived.
+/// Writes the sessions and the manifest into `home`, and returns the total event-log bytes, replies included. The view and
+/// search shapes add a task spec to each session; the other shapes write the same bytes. Every shape adds each manager
+/// session's web replies (`crate::replies`). The default shape gives the newest rows a `web_status` goal and binds its cron
+/// fixture to four manager sessions. The search shape adds its match sets after the view's sessions, which the manifest
+/// does not list: the bench counts the active sessions, and these are archived.
 fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<u64> {
   let view = matches!(shape, Shape::View | Shape::Search);
   let (mut rng, text, sizes) = planned_home(sessions, seed, language);
@@ -268,7 +269,9 @@ fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: L
     let started_at = first_session_time() + TimeDelta::seconds(offset as i64);
     let final_text = format!("Checkpoint {id}: {}", text::phrase(&mut rng, language));
     let log_path = layout::chat_events_path(&session_dir);
-    let (log_bytes, event_count) = write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
+    let (planned_bytes, event_count) = write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
+    let replies =
+      replies::add_to_node(&log_path, None, metadata::TaskProfile::Manager, &id, language, 0, planned_bytes)?;
     let metadata = SessionMetadata {
       id: id.clone(),
       name: text::title(&mut rng, language),
@@ -284,8 +287,8 @@ fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: L
       web_status: None,
     };
     listed.push(metadata);
-    manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message: Some(final_text) });
-    total += log_bytes;
+    manifest_sessions.push(ManifestSession { id, event_log_bytes: replies.live_bytes, last_message: Some(final_text) });
+    total += replies.live_bytes;
   }
   if shape == Shape::Default {
     give_newest_web_status(&mut listed, &mut rng);
@@ -299,6 +302,7 @@ fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: L
     write_search_matches(home, &mut rng, language)?;
   }
   let manifest = Manifest {
+    data_version: Some(DATA_VERSION.to_string()),
     seed,
     session_count: sessions,
     event_log_bytes: total,

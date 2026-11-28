@@ -22,7 +22,7 @@ pub enum Shape {
   /// loader) with a long display name and a backend whose label is long (`task_tree::ServeFixture`).
   ServeTaskTree,
   /// Sessions of the default size curve, each with a synthetic task spec sized so that its session row matches a live
-  /// view's rows. The default shape writes no task spec, so its bytes do not change.
+  /// view's rows. The default shape writes no task spec.
   View,
   /// The view shape, plus the match sets of the sidebar search view: archived sessions whose names carry each query the
   /// view searches for, so each answer's body matches a live home's answer (`SEARCH_MATCH_SETS` in `generate.rs`).

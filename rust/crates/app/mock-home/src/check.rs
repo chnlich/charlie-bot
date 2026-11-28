@@ -246,6 +246,7 @@ mod tests {
   fn manifest() -> Manifest {
     let session = |id: &str| ManifestSession { id: id.to_string(), event_log_bytes: 1, last_message: None };
     Manifest {
+      data_version: None,
       seed: 1,
       session_count: 2,
       event_log_bytes: 2,

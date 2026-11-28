@@ -34,12 +34,15 @@ pub struct SessionMetadata {
   pub web_status: Option<Value>,
 }
 
-/// The home's `manifest.json`: the seed, count, shape and language that produced it, each session's log size and newest
-/// message in the order `generate` wrote the sessions, and the scheduled tasks of `.cron.d`. A default home's manifest
-/// has no `shape` or `language` key, so its bytes stay those of the data version. The views write no tasks, so they have
-/// no `cron_tasks` key.
+/// The home's `manifest.json`: the data version, seed, count, shape and language that produced it, each session's log size
+/// and newest message in the order `generate` wrote the sessions, and the scheduled tasks of `.cron.d`. A home of version
+/// 9 or older has no `data_version` key. A default home's manifest has no `shape` or `language` key. The views write no
+/// tasks, so they have no `cron_tasks` key.
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
+  /// The data version that wrote the home. A home of version 9 or older has none.
+  #[serde(default)]
+  pub data_version: Option<String>,
   pub seed: u64,
   pub session_count: usize,
   pub event_log_bytes: u64,

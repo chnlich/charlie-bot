@@ -2,12 +2,13 @@
 //! words.
 
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
-/// to the bytes that `generate` writes. Version 9 is the task-tree shape, which the improve rounds generate: its boot
-/// marker lets a start skip every session that holds no open task, run or worktree. Its serve shape also writes the
-/// fixture row that a ux round captures: one sidebar row that carries six row indicators (the child count, the unread
-/// dot, the pending-trigger bell, both waiting boxes and the loader) with a long display name and a backend whose label
-/// is long (`task_tree::ServeFixture`).
-pub const DATA_VERSION: &str = "9";
+/// to the bytes that `generate` writes. Version 10 adds each manager session's web replies to its event log (`replies`)
+/// and writes the version as the manifest's `data_version`. Version 9 is the task-tree shape, which the improve rounds
+/// generate: its boot marker lets a start skip every session that holds no open task, run or worktree. Its serve shape
+/// also writes the fixture row that a ux round captures: one sidebar row that carries six row indicators (the child
+/// count, the unread dot, the pending-trigger bell, both waiting boxes and the loader) with a long display name and a
+/// backend whose label is long (`task_tree::ServeFixture`).
+pub const DATA_VERSION: &str = "10";
 /// The session count of the production home, and the default of `generate`: the live store's session directories when
 /// it was measured (14,451 at 18:04Z on 2026-11-19).
 pub const PRODUCTION_SESSIONS: usize = 14_451;

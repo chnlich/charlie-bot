@@ -9,7 +9,7 @@
 //!
 //! The task-tree shape (`task_tree`) adds the production startup's task tree to the same sessions, and `reset` returns
 //! such a home to its generated state after a server start. `recovery_check` holds the startup lab recovery check's
-//! sessions and digests.
+//! sessions and digests. `replies` adds each manager session's web replies to its event log, in the live server's form.
 
 pub mod check;
 mod constants;
@@ -18,6 +18,7 @@ pub mod generate;
 mod manifest;
 mod options;
 pub mod recovery_check;
+mod replies;
 mod rng;
 mod session;
 pub mod task_tree;

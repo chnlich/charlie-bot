@@ -28,7 +28,7 @@ use tokio::io::AsyncWrite;
 use tokio::sync::watch;
 
 use crate::draft::DraftPlatformFactory;
-use crate::lost_turn::LostTriggerFn;
+use crate::lost_turn::LostTurn;
 pub use crate::member::{MemberReading, MemberWindow};
 use crate::member_failure::MemberFailure;
 use crate::route_claims::RouteClaims;
@@ -181,8 +181,7 @@ pub struct Registry {
   pub(crate) host_probes: Ledger<HostProbeFn>,
   /// The one set of readers that a bound delegate reads a scheduled task through, which `features/cron` registers.
   pub(crate) bound_rounds: Ledger<BoundRoundReaders>,
-  /// The one owner of the scheduled-trigger inputs that a turn held when it ended on a quota error, which
-  /// `features/cron` registers.
+  /// The one owner of a turn's lost scheduled-trigger inputs, which `features/cron` registers.
   pub(crate) lost_triggers: Ledger<LostTriggerFn>,
   /// The one reader of the sessions that hold a next fire through a bound scheduled task, which `features/cron`
   /// registers and `features/web_reply` reads for the pending-wake check.
@@ -652,6 +651,9 @@ pub struct BoundRoundReaders {
   pub round: ScheduledRoundFn,
   pub round_in_flight: ScheduledRoundInFlightFn,
 }
+
+/// The owner's reaction to a turn that ended on a quota error with scheduled-trigger inputs, `features/cron`'s.
+pub type LostTriggerFn = for<'a> fn(&'a FeatureContext, LostTurn) -> BoxFuture<'a, anyhow::Result<()>>;
 
 /// The runner of one page's fork assertions, each failure as `(assertion name, detail)`. `None` means the page's file
 /// name carries no genre prefix, so no assertion set applies to it.
@@ -1688,8 +1690,7 @@ impl Registry {
     self.lost_triggers.insert_single(package, "lost_trigger", on_lost)
   }
 
-  /// The registered owner of lost turns' scheduled-trigger inputs, or `None` when no package registers one: then a
-  /// turn that ends on a quota error keeps its trigger inputs as the turn consumed them.
+  /// The registered owner of lost turns' trigger inputs, or `None` when no package registers one.
   pub fn lost_trigger_observer(&self) -> Option<LostTriggerFn> {
     self.lost_triggers.values().next().copied()
   }

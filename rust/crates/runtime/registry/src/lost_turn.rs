@@ -1,12 +1,10 @@
 //! The hand-off of a manager turn that ended on a quota error while it held scheduled-trigger inputs.
 //!
-//! `runtime.tasks` reports the turn; the owner of those inputs (`features/cron`) decides whether they run again.
+//! `runtime.tasks` reports the turn; the owner of those inputs (`features/cron`) decides whether they run again. The
+//! owner's function type lives in `registry`, next to the other reader types.
 
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::UtcDateTime;
-use futures_util::future::BoxFuture;
-
-use crate::context::FeatureContext;
 
 /// A manager turn that ended on a quota error with scheduled-trigger inputs among the inputs it claimed.
 pub struct LostTurn {
@@ -20,6 +18,3 @@ pub struct LostTurn {
   /// The failure's text, as the session shows it.
   pub reason: String,
 }
-
-/// The owner's reaction to a lost turn. The one owner registers it: `features/cron`.
-pub type LostTriggerFn = for<'a> fn(&'a FeatureContext, LostTurn) -> BoxFuture<'a, anyhow::Result<()>>;

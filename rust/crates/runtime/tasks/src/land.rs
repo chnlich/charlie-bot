@@ -1040,7 +1040,7 @@ async fn land_in(
 }
 
 /// Whether a landing state means the head is on the base branch.
-fn is_landed(state: &str) -> bool {
+pub(crate) fn is_landed(state: &str) -> bool {
   state == STATE_LANDED || state == STATE_LANDED_NO_CI
 }
 
@@ -1753,20 +1753,20 @@ enum GateApplicability {
   NotApplicable,
 }
 
-/// The delivery-side gate check (execution.rs): when the gate applies, a work commit that reached the
-/// base branch without a `landing.json` in state `landed` blocks the delivery, so a hand push that
+/// The delivery-side gate check (work_landing.rs): when the gate applies, a work commit that reached the
+/// base branch without a landing record in state `landed` blocks the delivery, so a hand push that
 /// bypasses the gate cannot be reported as landed. The caller has already shown that the work adds
-/// the commit, so a branch that adds nothing never reaches this check.
+/// the commit, so a branch that adds nothing never reaches this check. The caller reads the record once.
 pub async fn landed_without_gate_blocker(
   repo_path: &Path,
   base_branch: &str,
-  session_dir: &Path,
+  record: Option<&LandingRecord>,
 ) -> anyhow::Result<Option<String>> {
   let published = review_text::review_published_branch(base_branch);
   if !matches!(gate_applicability(repo_path, published).await?, GateApplicability::Applies) {
     return Ok(None);
   }
-  match read_landing_record(session_dir)? {
+  match record {
     Some(record) if record.state == STATE_LANDED => Ok(None),
     Some(record) => {
       Ok(Some(format!("landed without the CI gate: the task's landing record holds state {}", record.state)))

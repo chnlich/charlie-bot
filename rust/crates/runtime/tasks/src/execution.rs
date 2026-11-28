@@ -2120,7 +2120,7 @@ impl TaskExecutionAdapter {
     result_refs.push(format!("review:{}", run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
       let (landing, reason) =
-        crate::work_landing::landing_for_work(&work_run, &self.features.store.session_dir(session_id)).await;
+        crate::work_landing::landing_for_work(&work_run, &self.features.store.session_dir(session_id)).await?;
       let Some((branch, commit, repo_path)) = landing else {
         // A review that stopped before its push states its verdict in its closing words; the report quotes them.
         let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);

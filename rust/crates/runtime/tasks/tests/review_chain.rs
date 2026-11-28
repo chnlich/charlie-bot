@@ -1988,6 +1988,206 @@ async fn a_work_commit_on_main_with_a_landed_record_closes_the_reviewed_task() -
   Ok(())
 }
 
+/// Run `git` in *cwd* with its committer date fixed, so a test orders its commits without the wall clock.
+fn git_committed_on(cwd: &Path, args: &[&str], committer_date: &str) -> anyhow::Result<String> {
+  let output = Command::new("git").arg("-C").arg(cwd).args(args).env("GIT_COMMITTER_DATE", committer_date).output()?;
+  anyhow::ensure!(
+    output.status.success(),
+    "git {args:?} failed in {}: {}",
+    cwd.display(),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+/// Write the session's landing record for *sha* as landed on the repository's base, as `charliebot land` writes it.
+fn write_landed_record(stack: &Stack, session_id: &str, repo: &SyntheticRepo, sha: &str) -> anyhow::Result<()> {
+  let record = LandingRecord {
+    state: STATE_LANDED.to_string(),
+    repo: repo.repo.to_string_lossy().into_owned(),
+    base: "main".to_string(),
+    sha: sha.to_string(),
+    pr_url: None,
+    checks: Vec::new(),
+    head_pushed_at: None,
+    ci_passed_at: None,
+    pushed_at: None,
+    rebase_retries: 0,
+    queue_ref: None,
+  };
+  fs::write(stack.store().session_dir(session_id).join(LANDING_FILE_NAME), serde_json::to_string(&record)?)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_rebased_landing_delivers_the_landed_commit_not_the_reviewed_head() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let branch = "task/review-rebased";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  fs::write(worktree.join("work.txt"), "work\n")?;
+  git(&worktree, &["add", "work.txt"])?;
+  git(&worktree, &["commit", "-q", "-m", "synthetic reviewed work"])?;
+  let reviewed = git(&worktree, &["rev-parse", "HEAD"])?;
+  // Main moves on, and the work lands on it as a rebased commit: the reviewed head never reaches main.
+  git(&repo.repo, &["commit", "-q", "--allow-empty", "-m", "synthetic main advances"])?;
+  git(&repo.repo, &["cherry-pick", &reviewed])?;
+  git(&repo.repo, &["push", "-q", "origin", "HEAD:main"])?;
+  let commit = git(&repo.repo, &["rev-parse", "HEAD"])?;
+  assert_ne!(commit, reviewed);
+  write_landed_record(&stack, &worker.id, &repo, &commit)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+
+  stack.node_pass(&worker.id).await?;
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  wait_for_worktree_removed(&worktree).await?;
+  let close = stack
+    .run_events(&worker.id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .context("review delivery closes the task")?;
+  assert!(
+    close["result_refs"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|value| value.as_str() == Some(format!("landed:origin/main@{commit}").as_str()))
+  );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let branch = "task/review-squashed";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  for file in ["first.txt", "second.txt"] {
+    fs::write(worktree.join(file), "work\n")?;
+    git(&worktree, &["add", file])?;
+    git(&worktree, &["commit", "-q", "-m", &format!("synthetic {file}")])?;
+  }
+  // The base squashes the branch's two commits into one commit of its own: the branch tip never reaches main.
+  git(&repo.repo, &["merge", "-q", "--squash", branch])?;
+  git(&repo.repo, &["commit", "-q", "-m", "synthetic squashed work"])?;
+  git(&repo.repo, &["push", "-q", "origin", "HEAD:main"])?;
+  let commit = git(&repo.repo, &["rev-parse", "HEAD"])?;
+  assert_ne!(commit, git(&worktree, &["rev-parse", "HEAD"])?);
+  write_landed_record(&stack, &worker.id, &repo, &commit)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+
+  stack.node_pass(&worker.id).await?;
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  wait_for_worktree_removed(&worktree).await?;
+  let close = stack
+    .run_events(&worker.id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .context("review delivery closes the task")?;
+  assert!(
+    close["result_refs"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|value| value.as_str() == Some(format!("landed:origin/main@{commit}").as_str()))
+  );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_record_naming_a_commit_missing_from_main_still_refuses() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  let branch = "task/review-record-missing";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic unpublished commit"])?;
+  let unpublished = git(&worktree, &["rev-parse", "HEAD"])?;
+  // The record says the commit reached main, but main never received it.
+  write_landed_record(&stack, &worker.id, &repo, &unpublished)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+
+  stack.node_pass(&worker.id).await?;
+  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("blocked report has a summary")?;
+  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.starts_with(&format!(
+      "review run review-run ended without landing work run run-work on main: the landing record names {unpublished} \
+       as landed, but it does not verify on origin/main: "
+    )),
+    "{head}"
+  );
+  assert!(head.contains("ancestry check failed"), "{head}");
+  assert!(worktree.exists(), "an unproven landing keeps the worktree for recovery");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_commit_made_after_the_recorded_landing_is_not_delivered_by_it() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  let branch = "task/review-stale-record";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(&worker.id);
+  repo.add_worktree(&worktree, branch)?;
+  git_committed_on(
+    &worktree,
+    &["commit", "-q", "--allow-empty", "-m", "synthetic landed commit"],
+    "2026-11-01T00:00:00Z",
+  )?;
+  repo.publish_worktree(&worktree)?;
+  let landed = git(&worktree, &["rev-parse", "HEAD"])?;
+  write_landed_record(&stack, &worker.id, &repo, &landed)?;
+  // A later commit on the same branch, which no landing carried, and no later landing replaced the record.
+  git_committed_on(
+    &worktree,
+    &["commit", "-q", "--allow-empty", "-m", "synthetic later commit"],
+    "2026-11-02T00:00:00Z",
+  )?;
+  let later = git(&worktree, &["rev-parse", "HEAD"])?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  write_events(&events_file(&stack, &worker.id, "review-run"), &[json!({"type":"result","result":"review ok"})])?;
+
+  stack.node_pass(&worker.id).await?;
+  let report = child_reports(&stack, &manager.id)?.into_iter().next().context("landing failure reports to parent")?;
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("blocked report has a summary")?;
+  let (head, _) = summary.split_once("\n\nReview verdict:\n").context("blocked report quotes the verdict")?;
+  assert!(
+    head.contains(&format!("the branch tip {later} was committed after it, so the landing does not carry the tip")),
+    "{head}"
+  );
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn review_without_closing_words_reports_its_verdict_unknown() -> anyhow::Result<()> {

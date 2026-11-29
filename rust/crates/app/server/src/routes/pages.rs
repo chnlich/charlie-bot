@@ -709,7 +709,7 @@ fn worker_script(state: &Arc<AppState>, request: &Parts) -> Result<Response, Fai
   let worker_config = json!({"version": version, "enabled": cfg.server.enable_offline_shell});
   let context = json!({"worker_config_json": worker_config.to_string()});
   let body = templating
-    .render_page_template(&state.features, "offline-shell-worker.js", &context, request)
+    .render_page_template(&state.features, charliebot_inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME, &context, request)
     .map_err(|error| failure(error.kind(), error))?;
   let mut response = Response::new(Body::from((*body).clone()));
   response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));

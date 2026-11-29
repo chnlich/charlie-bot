@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 
 pub use names::{COMPRESSED, PASS_THROUGH};
 
+/// The pass-through table entry that the server renders by name.
+pub const OFFLINE_SHELL_WORKER_TEMPLATE_NAME: &str = PASS_THROUGH[5];
+
 /// One name's row. `minified` is the minified text, or `None` for a pass-through name.
 pub struct Row {
   pub name: &'static str,

@@ -11,9 +11,10 @@
 //! does not advance the event clock, so every other line keeps its bytes. A session's replies come from their own seeded
 //! stream, so the generator's other draws do not change.
 //!
-//! Each manager session gets at least one reply. A turn after the session's first turn gets one with even odds. The first
-//! reply is at the longest length the web reply allows, and the second carries markdown links and a list, so each session
-//! that has two replies shows both forms.
+//! Each manager session gets at least one reply. A turn after the session's first turn gets one with even odds. The
+//! first reply is the longest whole-sentence reply within the 500-character budget, and the second carries markdown
+//! links and a list, so each session that has two replies shows both forms. The generator writes no over-budget reply:
+//! a live reply over the budget posts whole, and its readback sets `over_budget`.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -48,7 +49,7 @@ enum Form {
   Medium,
   /// An intro, two links and a plain item in a list, and a closing sentence.
   Linked,
-  /// Sentences up to `REPLY_BUDGET_CHARS` visible characters.
+  /// Whole sentences within `REPLY_BUDGET_CHARS` visible characters.
   Longest,
 }
 
@@ -122,18 +123,22 @@ pub(crate) fn web_reply_row(content: String, timestamp: &str, id: String) -> Res
   }))
 }
 
-/// A reply of sentences that fills `REPLY_BUDGET_CHARS` visible characters. An English sentence follows the last with a
-/// space, and the text is cut at the budget.
+/// A reply of whole sentences within `REPLY_BUDGET_CHARS` visible characters. A sentence is added while it still fits,
+/// and the reply ends at the last one that does. An English sentence follows the last with a space. A sentence that does
+/// not fit is still drawn and then dropped, so the stream advances past each sentence the reply reads.
 fn longest(rng: &mut Rng, language: Language) -> String {
   let mut content = String::new();
   while content.chars().count() < REPLY_BUDGET_CHARS {
     let sentence = text::phrase(rng, language);
-    if !content.is_empty() && sentence.is_ascii() {
-      content.push(' ');
+    let separator = if !content.is_empty() && sentence.is_ascii() { " " } else { "" };
+    let fitted = content.chars().count() + separator.chars().count() + sentence.chars().count();
+    if fitted > REPLY_BUDGET_CHARS {
+      break;
     }
+    content.push_str(separator);
     content.push_str(sentence);
   }
-  content.chars().take(REPLY_BUDGET_CHARS).collect()
+  content
 }
 
 /// A reply with an intro, two markdown links and a plain item in a list, and a closing sentence.
@@ -295,6 +300,17 @@ mod tests {
     (rows[0].clone(), rows[1].clone())
   }
 
+  /// Whether `content` ends at a sentence end: an English full stop or a Chinese full stop.
+  fn ends_at_sentence_end(content: &str) -> bool {
+    content.ends_with('.') || content.ends_with('。')
+  }
+
+  /// The length of the longest sentence the generator draws, over a seeded run long enough to draw every sentence.
+  fn longest_sentence_chars() -> usize {
+    let mut rng = Rng::new(1);
+    (0..2_000).map(|_| text::phrase(&mut rng, Language::Mixed).chars().count()).max().unwrap()
+  }
+
   /// A log of about `bytes` bytes of turns, written by the generator's turn writer.
   fn turn_log(path: &Path, bytes: i64) {
     let mut rng = Rng::new(7);
@@ -342,12 +358,20 @@ mod tests {
   }
 
   #[test]
-  fn the_first_reply_is_the_longest_the_web_reply_allows() {
-    let (row, _) = first_two("session-a");
-    let content = row["content"].as_str().unwrap();
-    assert_eq!(content.chars().count(), REPLY_BUDGET_CHARS);
-    assert_eq!(row[WEB_REPLY]["chars"], REPLY_BUDGET_CHARS);
-    assert!(!is_over_budget(REPLY_BUDGET_CHARS), "the longest reply is within the budget");
+  fn the_first_reply_is_the_longest_whole_sentence_reply_within_the_budget() {
+    let longest_sentence = longest_sentence_chars();
+    for index in 0..20 {
+      let (row, _) = first_two(&format!("longest-{index}"));
+      let content = row["content"].as_str().unwrap();
+      let chars = content.chars().count();
+      assert!(ends_at_sentence_end(content), "the reply ends mid-sentence: {content}");
+      assert_eq!(row[WEB_REPLY]["chars"], chars);
+      assert!(!is_over_budget(chars), "{chars} characters");
+      assert!(
+        REPLY_BUDGET_CHARS - chars <= longest_sentence,
+        "{chars} characters leave room for another sentence: {content}"
+      );
+    }
   }
 
   #[test]
@@ -360,12 +384,14 @@ mod tests {
   }
 
   #[test]
-  fn every_reply_stays_within_the_budget_and_some_turns_get_none() {
+  fn every_reply_ends_at_a_sentence_within_the_budget_and_some_turns_get_none() {
     let replies = replies_of("session-b", 300);
     assert!(replies.len() > 100 && replies.len() < 250, "about half the turns reply: {}", replies.len());
     for row in &replies {
+      let content = row["content"].as_str().unwrap();
       let chars = row[WEB_REPLY]["chars"].as_u64().unwrap() as usize;
       assert!(!is_over_budget(chars), "{chars} characters");
+      assert!(ends_at_sentence_end(content), "the reply ends mid-sentence: {content}");
     }
   }
 
@@ -450,8 +476,11 @@ mod tests {
       .collect();
     assert_eq!(replies.len(), 1, "the session's filler message gets its reply");
     let reply = replies[0];
-    assert_eq!(reply[WEB_REPLY]["chars"], REPLY_BUDGET_CHARS);
-    assert_eq!(reply["content"].as_str().unwrap().chars().count(), REPLY_BUDGET_CHARS);
+    let content = reply["content"].as_str().unwrap();
+    let chars = content.chars().count();
+    assert!(ends_at_sentence_end(content), "the reply ends mid-sentence: {content}");
+    assert_eq!(reply[WEB_REPLY]["chars"], chars);
+    assert!(REPLY_BUDGET_CHARS - chars <= longest_sentence_chars(), "{chars} characters leave room for a sentence");
     assert_eq!(rows.last().unwrap()["type"], USER, "the checkpoint stays the newest line");
   }
 
@@ -469,7 +498,8 @@ mod tests {
     let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let written: Vec<&Value> = rows.iter().filter(|row| row["type"] == WEB_REPLY).collect();
     assert!(written.len() >= 2, "the session holds several replies");
-    assert!(written.iter().any(|row| row[WEB_REPLY]["chars"] == REPLY_BUDGET_CHARS), "one reply is the longest");
+    let first_chars = written[0][WEB_REPLY]["chars"].as_u64().unwrap() as usize;
+    assert!(REPLY_BUDGET_CHARS - first_chars <= longest_sentence_chars(), "the first reply is the longest");
     for row in &written {
       assert_eq!(row[WEB_REPLY]["chars"], visible_reply_chars(row["content"].as_str().unwrap()).unwrap());
     }

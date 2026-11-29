@@ -803,7 +803,8 @@ impl Store {
     }
     let runs = self.list_run_records_sync(session_id)?;
     let mut latest: Option<(UtcDateTime, usize, String)> = None;
-    for (position, run) in runs.iter().enumerate() {
+    let numbered_runs = runs.iter().enumerate();
+    for (position, run) in numbered_runs {
       let Some(fact_at) = fact_times.get(&run.id) else { continue };
       let key = (run.ended_at.unwrap_or(*fact_at), position, run.id.clone());
       if latest.as_ref().is_none_or(|current| key.0 > current.0 || (key.0 == current.0 && key.1 > current.1)) {

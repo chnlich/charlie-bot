@@ -1737,7 +1737,8 @@ mod tests {
 
   fn spawn_ws_script(messages: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
     use futures_util::SinkExt as _;
-    use tokio_tungstenite::{accept_async, tungstenite::Message as ServerMessage};
+    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::tungstenite::Message as ServerMessage;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

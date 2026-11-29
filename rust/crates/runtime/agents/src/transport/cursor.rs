@@ -47,6 +47,7 @@ impl RawCursorWriter {
       return Ok(());
     };
     let fd = file.into_raw_fd();
+    // SAFETY: `fd` came from `into_raw_fd` above, which hands this call sole ownership, so it is closed once here.
     if unsafe { libc::close(fd) } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) }
   }
 }

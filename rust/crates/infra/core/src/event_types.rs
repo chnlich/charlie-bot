@@ -101,6 +101,9 @@ pub const DISCORD_ACK: &str = "discord_ack";
 pub const FEISHU_ACK: &str = "feishu_ack";
 pub const WEB_STATUS: &str = "web_status";
 pub const WEB_STATUS_SUBTREE: &str = "web_status_subtree";
+/// The key on a `web_status` event that lists the status fields the write changed. The web reply package writes the
+/// list, and the turn text and the audit read it.
+pub const WEB_STATUS_CHANGED: &str = "web_status_changed";
 /// A confirmation through `charliebot web status confirm` that the stored status needs no change this turn. The
 /// event records that the turn ran a status command; the For-you view hides it.
 pub const WEB_STATUS_CONFIRMED: &str = "web_status_confirmed";

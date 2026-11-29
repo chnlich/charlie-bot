@@ -5,7 +5,9 @@
 //! each input the running run's record names, and `turn_hooks::read_log` builds `status-reread`'s `TurnInput` through
 //! it. [`turn_text`] renders the same turn as one line per event with its time, applying the shared cut and bound.
 
-use charliebot_core::event_types::{MASTER_DONE, TASK_CLOSE_REQUESTED, WEB_REPLY, WEB_STATUS, WEB_STATUS_CONFIRMED};
+use charliebot_core::event_types::{
+  MASTER_DONE, TASK_CLOSE_REQUESTED, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
+};
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_registry::FeatureContext;
 use charliebot_store::SharedChatEvent;
@@ -171,7 +173,7 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
       )),
       WEB_STATUS => {
         let payload = text_repr::json_dumps(&event[WEB_STATUS], &PYTHON_JSON);
-        let changed = text_repr::json_dumps(&event["web_status_changed"], &PYTHON_JSON);
+        let changed = text_repr::json_dumps(&event[WEB_STATUS_CHANGED], &PYTHON_JSON);
         entries.push(Entry::new(Kind::Core, format!("{at}web_status "), format!("{payload} changed {changed}")));
       }
       WEB_STATUS_CONFIRMED | TASK_CLOSE_REQUESTED => {

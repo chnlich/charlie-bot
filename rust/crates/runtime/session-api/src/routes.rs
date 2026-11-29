@@ -1638,6 +1638,9 @@ mod tests {
 
   #[test]
   fn the_status_form_compresses_with_the_memo_unlocked() {
+    // session_status writes the global status memo, and every test that calls it holds the sidebar gate through its
+    // fixture. This probe holds the gate too, so no such test holds the memo while the probe reads its lock.
+    let _gate = crate::test_support::hold_sidebar_gate();
     let memo = status_memo();
     let plain = Bytes::from_static(b"{\"sessions\":[]}");
     let form = StatusBody::new(plain.clone()).bytes(true, |bytes| {

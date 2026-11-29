@@ -8,6 +8,8 @@ use crate::test_support;
 
 #[test]
 fn the_history_form_compresses_with_the_memo_unlocked_and_keeps_it() {
+  // The fixture holds the sidebar gate, and every test that reaches HISTORY_MEMO holds it too, so no other test of this
+  // binary holds the memo while this one runs.
   let (_home, features) = test_support::feature_context();
   let now = UtcDateTime::now();
   let first = history_answer_with(&features.store, "7d", now, ResponseEncoding::Gzip, |_, body| {

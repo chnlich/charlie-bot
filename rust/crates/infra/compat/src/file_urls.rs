@@ -416,7 +416,7 @@ fn retired_path(
 static MOUNT_QUOTE: AsciiSet = quote_set(b"/:@");
 
 /// The file-server URL path that names an absolute host path, quoted with the mount's safe set.
-fn mount_url(path: &Path) -> String {
+pub fn mount_url(path: &Path) -> String {
   let bytes = path.as_os_str().as_bytes();
   let relative = &bytes[bytes.iter().take_while(|byte| **byte == b'/').count()..];
   format!("{FILE_SERVER_MOUNT}/{}", percent_encode(relative, &MOUNT_QUOTE))

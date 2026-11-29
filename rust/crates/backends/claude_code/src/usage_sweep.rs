@@ -22,7 +22,7 @@ use regex::Regex;
 use walkdir::WalkDir;
 
 use super::claude_config::{ACCOUNTS_SECTION_KEY, AccountsConfig};
-use super::login_dirs::ClaudeHost;
+use super::login_dirs::{ClaudeHost, PROJECTS_DIR_NAME};
 
 const UNIT: &str = "dirs";
 
@@ -50,7 +50,7 @@ pub fn claude_projects_roots(host: &ClaudeHost, cfg: &CharlieBotConfig) -> Vec<P
   for account in &cfg.section::<AccountsConfig>(ACCOUNTS_SECTION_KEY).claude {
     homes.insert(host.expand(&account.config_dir));
   }
-  homes.into_iter().map(|home| home.join("projects")).collect()
+  homes.into_iter().map(|home| home.join(PROJECTS_DIR_NAME)).collect()
 }
 
 /// The CharlieBot session id a transcript directory name encodes, or `None`. The tail after the last `-sessions-`

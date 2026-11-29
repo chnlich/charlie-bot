@@ -1162,7 +1162,7 @@ fn to_utc_datetime(value: OffsetDateTime) -> UtcDateTime {
 /// The transcripts a config directory holds for `session_id`: `projects/<slug>/<session_id>.jsonl`. The config root is
 /// a literal path, and the session id joins the pattern unescaped, so its glob characters take effect.
 pub fn transcript_matches(config_dir: &Path, session_id: &str) -> anyhow::Result<Vec<PathBuf>> {
-  let root = expand_account_path(&config_dir.to_string_lossy())?.join("projects");
+  let root = expand_account_path(&config_dir.to_string_lossy())?.join(login_dirs::PROJECTS_DIR_NAME);
   let pattern = format!("{}/*/{session_id}.jsonl", glob::Pattern::escape(&root.to_string_lossy()));
   let mut matches = Vec::new();
   for entry in glob::glob(&pattern).with_context(|| format!("reading transcript projects {}", root.display()))? {
@@ -1339,11 +1339,11 @@ pub fn move_transcript(session_id: &str, src_dir: &Path, dst_dir: &Path) -> anyh
   let Some(src) = transcript_path(src_dir, session_id)? else {
     return Err(anyhow!(
       "no transcript {session_id}.jsonl under {}",
-      expand_account_path(&src_dir.to_string_lossy())?.join("projects").display()
+      expand_account_path(&src_dir.to_string_lossy())?.join(login_dirs::PROJECTS_DIR_NAME).display()
     ));
   };
   let dst = expand_account_path(&dst_dir.to_string_lossy())?
-    .join("projects")
+    .join(login_dirs::PROJECTS_DIR_NAME)
     .join(src.parent().expect("transcript has a project directory").file_name().expect("project directory has a name"))
     .join(src.file_name().expect("transcript has a filename"));
   fs::create_dir_all(dst.parent().expect("transcript has parent"))?;

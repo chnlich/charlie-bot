@@ -124,6 +124,7 @@
   function installStyles() {
     const style = document.createElement('style');
     style.textContent = `
+    ` +
       /* A diff line's only control is the line comment button in its number cell, and a touch
          screen reveals it by a tap. The 24 px pointer floor sets the button's box, and the number
          cell takes the line's height so that box fills one row. The buttons of two neighbouring
@@ -133,6 +134,7 @@
          7.5em to 8.85em with 1.7em of left padding. The code's left padding follows it in both.
          Diff2html gives each side of a side-by-side view its own table, so these widths reach every
          diff table and both sides stay level line by line. */
+      `
       .d2h-diff-table .d2h-code-line,
       .d2h-diff-table .d2h-code-side-line { line-height: 21px; }
       .d2h-diff-table .d2h-code-side-line { padding-left: 5.9em; padding-right: 4.5em;
@@ -150,8 +152,10 @@
         background: #2563eb; color: white; font: bold 14px/24px system-ui, sans-serif;
         cursor: pointer; opacity: 0; transition: opacity .1s;
       }
+    ` +
       /* The box fills its cell's height and the cell clips its overflow, so the focus ring draws
          inside the box: white on the blue fill reads 4.83:1. */
+      `
       .${PREFIX}-add:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
       .${PREFIX}-line:hover .${PREFIX}-add, .${PREFIX}-add:focus { opacity: 1; }
       .${PREFIX}-marked > td { box-shadow: inset 3px 0 #2563eb; }
@@ -163,10 +167,12 @@
         display: flex; flex-direction: column; gap: 8px; padding: 10px;
         border-top: 1px solid #93c5fd; border-bottom: 1px solid #93c5fd;
       }
+    ` +
       /* A field's border is the only mark of its box. slate-300 draws 1.48:1 on the tray's
          white panel and 1.42:1 on the editor row's #f8fafc. Both fall under the 3:1 floor
          WCAG 1.4.11 sets for a UI component boundary. slate-500 draws 4.76:1, the tone the
          diff form's fields keep. The focus rule below paints blue over it. */
+      `
       .${PREFIX}-editor textarea, .${PREFIX}-tray textarea {
         box-sizing: border-box; width: 100%; resize: vertical; border: 1px solid #64748b;
         border-radius: 6px; padding: 7px 8px; color: #0f172a; background: white;
@@ -176,20 +182,26 @@
       .${PREFIX}-editor textarea:focus, .${PREFIX}-tray textarea:focus {
         border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, .15);
       }
+    ` +
       /* In the side-by-side format a phone's half pane is 157 px wide. The suggestion toggle and the
          two buttons cannot share one row there: without the wrap the row overflows past the screen's
          left edge and the table clips the toggle. */
+      `
       .${PREFIX}-editor-footer, .${PREFIX}-tray-actions {
         display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap;
       }
+    ` +
       /* The suggestion toggle's label is its target. Its 13 px box and 12 px text draw 18 px tall on
          their own, under the 24 px pointer floor the editor's other controls keep. */
+      `
       .${PREFIX}-suggestion { display: flex; align-items: center; gap: 5px; margin-right: auto; font-size: 12px; min-height: 24px; }
+    ` +
       /* A secondary button fills white, so its border is the only mark of its box. slate-300 draws
          1.42:1 on the editor row and 1.48:1 on the tray's white panel. Both fall under the 3:1
          floor WCAG 1.4.11 sets for a UI component boundary. slate-500 draws 4.55:1 and 4.76:1,
          the tone the fields in both surfaces keep. The primary and send rules below paint blue
          over it. */
+      `
       .${PREFIX}-editor button, .${PREFIX}-tray button {
         border: 1px solid #64748b; border-radius: 6px; padding: 5px 9px;
         background: white; color: #334155; font: 12px system-ui, sans-serif; cursor: pointer;
@@ -198,9 +210,11 @@
         border-color: #2563eb; background: #2563eb; color: white;
       }
       .${PREFIX}-tray button:disabled { cursor: not-allowed; opacity: .55; }
+    ` +
       /* The tray stays within half the viewport. keepEditorAboveTray scrolls an open editor up to the tray's top
          edge, so the band above the tray must hold the editor, about 150 px with its footer. A 680 px tray on an
          844 px phone leaves about 100 px below the top bar, and the editor's footer then stays under the tray. */
+      `
       .${PREFIX}-tray {
         position: fixed; right: ${TRAY_BOTTOM}px; bottom: ${TRAY_BOTTOM}px; z-index: 20;
         width: min(360px, calc(100vw - 28px)); max-height: min(680px, 50vh);
@@ -209,11 +223,15 @@
         background: white; color: #0f172a; box-shadow: 0 18px 50px rgba(15, 23, 42, .22);
         font: 12px/1.4 system-ui, sans-serif;
       }
+    ` +
       /* The header names the target session, which the select below also names. A long name
          stays on this one clamped line: wrapped, it takes more height than the tray has and
          pushes the list and actions past the tray's overflow clip. */
+      `
+    ` +
       /* The header's overflow clip gives it no minimum height, so under the tray's half-viewport cap the flex column
          would shrink it below its line. flex: none keeps the line; the list, which scrolls, takes the shrink. */
+      `
       .${PREFIX}-tray-header {
         flex: none; font-weight: 650; color: #334155;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -240,8 +258,10 @@
         color: #0f172a; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
       }
       .${PREFIX}-item-controls { display: flex; flex-direction: column; gap: 4px; }
+    ` +
       /* The tray's per-comment Edit and Remove controls take the 24 px pointer floor. At 10 px text
          and 3 px padding they draw 19 px tall on their own, under the floor WCAG 2.5.8 sets. */
+      `
       .${PREFIX}-item-controls button { padding: 3px 6px; font-size: 10px; min-height: 24px; }
       .${PREFIX}-edit { min-height: 58px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important; }
       .${PREFIX}-reason { display: none; padding: 6px 7px; border-radius: 6px; background: #fef2f2; color: #b91c1c; }

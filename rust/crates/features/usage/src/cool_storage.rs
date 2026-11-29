@@ -30,8 +30,8 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{
   CURSOR_NAME, DATA_DIR_NAME, LEGACY_STDERR_LOG_NAME, MASTER_RUNS_DIR_NAME, OBSERVATION_EVENTS_REF,
-  OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RAW_LOG_NAME, RUN_METADATA_NAME, RUNS_DIR_NAME, STDERR_LOG_NAME,
-  STDOUT_LOG_NAME, THREADS_DIR_NAME,
+  OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RAW_LOG_NAME, RUN_METADATA_NAME, STDERR_LOG_NAME, STDOUT_LOG_NAME,
+  THREADS_DIR_NAME,
 };
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -246,7 +246,7 @@ fn managed_transport_dirs(session_dir: &Path) -> Vec<PathBuf> {
 /// The transport files that a v2 run record of this session references. Migrated runs
 /// point at their original evidence, which must stay readable, so the sweep keeps it.
 fn run_referenced_transport(session_dir: &Path) -> anyhow::Result<HashSet<PathBuf>> {
-  let runs_dir = session_dir.join(DATA_DIR_NAME).join(RUNS_DIR_NAME);
+  let runs_dir = layout::runs_dir(session_dir);
   let mut referenced = HashSet::new();
   if !is_real_dir(&runs_dir) {
     return Ok(referenced);

@@ -1,6 +1,7 @@
 //! The layout of one session directory, `sessions/<id>/`: the paths the store builds inside it.
 //!
 //! Each function takes the session directory, so a caller holding only the sessions root joins the session id first.
+//! The one exception is `session_dir_of_run`, which takes a run directory and returns the session directory above it.
 //! This module owns the directory names. `run_records` re-exports the ones it uses. The metadata file name is owned by
 //! `charliebot_core::metadata_slot`.
 
@@ -31,6 +32,14 @@ pub fn data_dir(session_dir: &Path) -> PathBuf {
 /// The directory that holds each run of the session.
 pub fn runs_dir(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(RUNS_DIR_NAME)
+}
+
+/// The session directory that holds `run_dir`, which has the shape `<session>/data/runs/<run>`. `None` when the
+/// path has another shape.
+pub fn session_dir_of_run(run_dir: &Path) -> Option<&Path> {
+  let runs = run_dir.parent().filter(|path| path.file_name().is_some_and(|name| name == RUNS_DIR_NAME))?;
+  let data = runs.parent().filter(|path| path.file_name().is_some_and(|name| name == DATA_DIR_NAME))?;
+  data.parent()
 }
 
 /// The directory of the session's legacy master runs.

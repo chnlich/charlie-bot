@@ -199,11 +199,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli = ReadBudgetCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let home = home::charliebot_home_dir()
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
-  let run_dir = config::sessions_dir_in(&home)
-    .join(&cli.session)
-    .join(layout::DATA_DIR_NAME)
-    .join(layout::RUNS_DIR_NAME)
-    .join(&cli.run);
+  let run_dir = layout::runs_dir(&config::sessions_dir_in(&home).join(&cli.session)).join(&cli.run);
   let mut output = std::io::stdout().lock();
   run(&mut std::io::stdin().lock(), &run_dir, cli.agent_tool, cli.can_delegate, &mut output)
 }
@@ -440,7 +436,7 @@ fn over_budget_notice(total: usize, agent_tool: bool, can_delegate: bool) -> Str
 
 /// The session directory of a run directory: `sessions/<sid>/data/runs/<run>`.
 fn session_dir_of(run_dir: &Path) -> &Path {
-  run_dir.ancestors().nth(3).expect("a run directory lies under its session's data directory")
+  layout::session_dir_of_run(run_dir).expect("a run directory lies under its session's data directory")
 }
 
 /// The session's own rule files: existing markdown files named in backticks by its `CLAUDE.md` or by

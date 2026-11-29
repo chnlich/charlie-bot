@@ -6,14 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_store::layout;
 use serde_json::{Map, Value, json};
 
 use super::hook::pre_tool_use_entry;
 
 /// The Devin tool that runs a shell command.
 const DEVIN_EXEC_MATCHER: &str = "exec";
-const RUNS_DIR_NAME: &str = "runs";
-const DATA_DIR_NAME: &str = "data";
 
 /// The user's Devin config file: `$XDG_CONFIG_HOME/devin/config.json`, or `~/.config/devin/config.json` when that is unset.
 pub fn user_devin_config_path() -> io::Result<PathBuf> {
@@ -31,17 +30,8 @@ pub fn user_devin_config_path() -> io::Result<PathBuf> {
 
 /// The Devin config path in the CharlieBot session directory that owns `run_dir`.
 pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
-  let runs_dir = run_dir
-    .parent()
-    .filter(|path| path.file_name().is_some_and(|name| name == RUNS_DIR_NAME))
+  let session_dir = layout::session_dir_of_run(run_dir)
     .ok_or_else(|| io::Error::other(format!("Devin run directory {} is not under data/runs", run_dir.display())))?;
-  let data_dir = runs_dir
-    .parent()
-    .filter(|path| path.file_name().is_some_and(|name| name == DATA_DIR_NAME))
-    .ok_or_else(|| io::Error::other(format!("Devin run directory {} is not under data/runs", run_dir.display())))?;
-  let session_dir = data_dir
-    .parent()
-    .ok_or_else(|| io::Error::other(format!("Devin run directory {} has no session directory", run_dir.display())))?;
   Ok(session_dir.join("devin_config.json"))
 }
 

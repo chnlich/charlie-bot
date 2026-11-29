@@ -277,11 +277,8 @@ pub fn zstd_fast_body(data: &[u8]) -> Vec<u8> {
 }
 
 /// The zstd level of a dynamic API body a memo keeps: the session listings (whole and compact) and the search and tree
-/// answers. The status answer takes gzip, and the events tail takes gzip level four.
-///
-/// On multi-megabyte session listings, level 9 runs faster than gzip level 8/9 while keeping compressed bytes smaller
-/// than gzip. Level 19 is not used for these bodies: the transport memo's level-19 form of a complete body (see
-/// [`ZSTD_MEMOIZED_LEVEL`]) costs over two seconds per miss on the 14,451-row status body the status answer measures.
+/// answers. Each of them sets its own `Content-Encoding`, so the transport memo passes it through rather than
+/// compressing it again. The status answer takes gzip, and the events tail takes gzip level four.
 pub const ZSTD_DYNAMIC_LEVEL: i32 = 9;
 
 /// The level-9 zstd form of a dynamic API body.
@@ -300,19 +297,33 @@ pub fn zstd_request_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_REQUEST_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
-/// The zstd level of a body a memo serves on every repeat request.
+/// The zstd level of a page body a memo serves on every repeat request.
 ///
 /// The memo keeps the output, so the one-time compression buys the smaller bytes for every repeat request. Level 19
 /// trades a slower one-time compression for a smaller body. On the 7,160-session mock home the chat page body falls
 /// from 99,974 bytes (the memoized gzip form) to 86,817 (13.2%). That costs about 120 ms of a version's first
-/// request. The transport memo (`gzip.rs`) applies this level to every complete body with an ETag up to its cap,
-/// JSON API bodies included, and the templating page memo applies it to page bodies. The dynamic listings and
-/// answers take [`ZSTD_DYNAMIC_LEVEL`] instead.
+/// request. The transport memo (`gzip.rs`) applies this level to each complete body with an ETag up to its cap that
+/// is not a JSON API body, the templating page memo applies it to page bodies, and [`PageTail`] applies it to a page's
+/// static tail. JSON API bodies take [`JSON_API_MEMO_LEVEL`], and the dynamic listings and answers take
+/// [`ZSTD_DYNAMIC_LEVEL`].
 pub const ZSTD_MEMOIZED_LEVEL: i32 = 19;
 
 /// The level-19 zstd form of a body a memo serves on every repeat request.
 pub fn zstd_memoized_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_MEMOIZED_LEVEL).expect("compressing into a Vec cannot fail")
+}
+
+/// The zstd level of a JSON API body the transport memo keeps: a `GET` answer under `/api/` with a JSON content type,
+/// whose ETag names the session data it answers.
+///
+/// The memo compresses such a body on the request that misses it, so the level sets that request's cost. On host3 a
+/// 256 KiB body takes a median 1.07 ms at this level, 11.62 ms at level 12 and 73.37 ms at level 19, and this is the
+/// highest level whose median is at most 2.0 ms.
+pub const JSON_API_MEMO_LEVEL: i32 = 9;
+
+/// The [`JSON_API_MEMO_LEVEL`] zstd form of a JSON API body a memo serves on every repeat request.
+pub fn zstd_json_api_memo_body(data: &[u8]) -> Vec<u8> {
+  zstd::encode_all(data, JSON_API_MEMO_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
 /// The zstd level of a page head, the part of a body that changes with the request.

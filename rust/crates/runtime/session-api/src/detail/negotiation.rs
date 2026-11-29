@@ -1,4 +1,5 @@
-//! The compressed forms the session detail's events windows keep for the clients that negotiate them.
+//! The compressed forms of the session detail's events file for the clients that negotiate them: the whole file's kept
+//! form, and the window responses that carry a window's form.
 
 use std::fs;
 use std::num::NonZeroUsize;

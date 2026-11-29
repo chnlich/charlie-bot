@@ -10,8 +10,9 @@
 //!
 //! A complete body that carries an ETag has one version named by that ETag, so the memo keeps its compressed bytes and
 //! serves them to every repeat request. A body the memo can hold compresses once per version and encoding
-//! (`gzip_memoized_body` or `zstd_memoized_body`); a body too long for the memo's cap, and a response compressed per
-//! request, keep the fast level (`gzip_level_one` or `zstd_fast_body`).
+//! (`gzip_memoized_body`, `zstd_memoized_body`, or `zstd_json_api_memo_body` for a JSON API body). A body longer than
+//! the memo's input bound, and a response compressed per request, keep the fast level (`gzip_level_one` or
+//! `zstd_fast_body`).
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
 //! (`coded_entity_tag`). A request that names that tag gets `304` here, since the entity-tag layer inside this one
@@ -27,9 +28,10 @@ use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::compression::{
   CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag, gzip_level_one,
-  gzip_memoized_body, zstd_fast_body, zstd_memoized_body,
+  gzip_memoized_body, zstd_fast_body, zstd_json_api_memo_body, zstd_memoized_body,
 };
 use charliebot_compat::headers::header_text;
+use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
@@ -251,9 +253,10 @@ static BODY_MEMO: LazyLock<Mutex<BodyMemo<BodyKey>>> =
 /// The compressed body the transport sends for one complete response: the bytes memoized for this request's
 /// resource, ETag and encoding, or a fresh compression that the memo keeps for the next request.
 ///
-/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body` or `zstd_memoized_body`),
-/// and every repeat request reads the smaller bytes. A longer body, which the memo's cap would reject, keeps the fast
-/// compression it pays once per response; a response with no ETag to key on takes the same per-response form.
+/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`, `zstd_memoized_body`, or
+/// `zstd_json_api_memo_body`), and every repeat request reads the smaller bytes. A body longer than the memo's input
+/// bound compresses at the fast level, and the memo keeps that form only when it fits the memo's cap. A response with
+/// no ETag to key on compresses at the fast level and is not kept.
 fn compressed_body(uri: &Uri, parts: &http::response::Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {
   compressed_body_with_input_limit(uri, parts, body, encoding, MEMO_MAX_INPUT_BYTES)
 }
@@ -276,6 +279,7 @@ fn compressed_body_with_input_limit(
   let compressed = Bytes::from(match (encoding, memoized) {
     (CompressedEncoding::Gzip, true) => gzip_memoized_body(body),
     (CompressedEncoding::Gzip, false) => gzip_level_one(body),
+    (CompressedEncoding::Zstd, true) if is_json_api(uri, parts) => zstd_json_api_memo_body(body),
     (CompressedEncoding::Zstd, true) => zstd_memoized_body(body),
     (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
   });
@@ -297,6 +301,12 @@ fn body_key(uri: &Uri, parts: &http::response::Parts, encoding: CompressedEncodi
   }
   let etag = parts.headers.get(header::ETAG)?.to_str().ok()?;
   Some(BodyKey { uri: uri.clone(), etag: etag.to_string(), encoding })
+}
+
+/// Whether a response is a JSON API body: a body under `/api/` with a JSON content type. The ETag layer tags these by
+/// the session data they answer (`etag.rs`), and the memo compresses them at `JSON_API_MEMO_LEVEL`.
+fn is_json_api(uri: &Uri, parts: &http::response::Parts) -> bool {
+  uri.path().starts_with("/api/") && header_text(&parts.headers, &header::CONTENT_TYPE).starts_with(APPLICATION_JSON)
 }
 
 /// `first` and the rest of `body` compressed as one stream, each message emitting what it produced.
@@ -498,6 +508,39 @@ mod tests {
     // The gzip header's XFL byte records 4 for a fastest-level deflate and 2 for the memo's maximum-compression form.
     assert_eq!(compressed[8], 4);
     assert_eq!(inflated(&compressed), body);
+  }
+
+  #[test]
+  fn a_json_api_body_memo_takes_level_nine_and_a_page_body_takes_level_nineteen() {
+    // The memo's zstd form follows the body's kind: a JSON API body keeps the level-9 form and a page body keeps the
+    // level-19 form. The assertion that the two forms differ keeps the test from passing on a body where they agree.
+    let body: Vec<u8> = (0..200)
+      .map(|index| format!("{{\"id\":{index},\"goal\":\"{}\"}}\n", index * 7919 % 10007))
+      .collect::<String>()
+      .into_bytes();
+    let level_nine = zstd_json_api_memo_body(&body);
+    let level_nineteen = zstd_memoized_body(&body);
+    assert_ne!(level_nine, level_nineteen, "the two levels' forms differ on this body");
+
+    let api_uri: Uri = "/api/sessions/level-nine/tree".parse().unwrap();
+    let api = Response::builder()
+      .header(header::ETAG, "\"api-v1\"")
+      .header(header::CONTENT_TYPE, "application/json")
+      .body(Body::empty())
+      .unwrap();
+    let (api_parts, _) = api.into_parts();
+    let api_form = compressed_body(&api_uri, &api_parts, &body, CompressedEncoding::Zstd);
+    assert_eq!(api_form.as_ref(), level_nine.as_slice(), "a JSON API body takes level 9");
+
+    let page_uri: Uri = "/level-nineteen".parse().unwrap();
+    let page = Response::builder()
+      .header(header::ETAG, "\"page-v1\"")
+      .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+      .body(Body::empty())
+      .unwrap();
+    let (page_parts, _) = page.into_parts();
+    let page_form = compressed_body(&page_uri, &page_parts, &body, CompressedEncoding::Zstd);
+    assert_eq!(page_form.as_ref(), level_nineteen.as_slice(), "a page body takes level 19");
   }
 
   /// Drive one response whose body arrives in several messages and whose length it declares.

@@ -34,7 +34,7 @@ use walkdir::WalkDir;
 
 use super::claude_accounts::ClaudeAccountState;
 use super::claude_config::{ACCOUNTS_SECTION_KEY, AccountsConfig};
-use super::login_dirs::ClaudeHost;
+use super::login_dirs::{ClaudeHost, PROJECTS_DIR_NAME};
 use super::usage_quota::{QuotaAccounts, QuotaHttp};
 use super::usage_sweep;
 
@@ -73,7 +73,7 @@ impl UsageSourceImpl for ClaudeLogs {
   fn logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
     let mut logs = Vec::new();
     for (label, login_dir) in labeled_login_dirs(&self.login_dirs(cfg)) {
-      for path in walk_jsonl(&login_dir.join("projects"))? {
+      for path in walk_jsonl(&login_dir.join(PROJECTS_DIR_NAME))? {
         logs.push((path, label.clone()));
       }
     }
@@ -107,7 +107,7 @@ fn account_label(dir: &Path) -> String {
 /// in the position of the first.
 fn labeled_login_dirs(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
   let mut labeled: Vec<(String, PathBuf)> = Vec::new();
-  for dir in dirs.iter().filter(|dir| dir.join("projects").is_dir()) {
+  for dir in dirs.iter().filter(|dir| dir.join(PROJECTS_DIR_NAME).is_dir()) {
     let label = account_label(dir);
     match labeled.iter_mut().find(|(known, _)| *known == label) {
       Some((_, path)) => *path = dir.clone(),

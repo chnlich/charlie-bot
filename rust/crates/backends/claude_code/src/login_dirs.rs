@@ -9,6 +9,8 @@ use charliebot_core::paths;
 
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 pub const CREDENTIALS_FILE: &str = ".credentials.json";
+/// The subdirectory of a Claude login directory that holds the transcripts, as `projects/<project>/<session>.jsonl`.
+pub const PROJECTS_DIR_NAME: &str = "projects";
 
 /// Return the default Claude login directory.
 pub fn default_claude_dir() -> anyhow::Result<PathBuf> {

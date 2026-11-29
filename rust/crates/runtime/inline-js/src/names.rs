@@ -1,8 +1,9 @@
 //! The `.js` names the page loader serves, split by how the table holds them.
 //!
 //! The compressed names carry their minified text, which the build makes. The pass-through names carry their source
-//! hash, and the loader serves their source with its comments removed. The crate's test checks that these two lists
-//! hold exactly the names the page templates include.
+//! hash, and the loader serves their source with its comments removed. The chat page's two vendor scripts already ship
+//! minified, so their pass-through form is their source. The crate's test checks that these two lists hold exactly
+//! the names the page templates include.
 
 /// The names the page templates include, served minified. The table holds each one's minified text.
 pub const COMPRESSED: &[&str] = &[
@@ -63,7 +64,7 @@ pub const COMPRESSED: &[&str] = &[
 
 /// The names the page templates include or the server renders. The table holds each one's source hash, and the loader
 /// serves the source with its comments removed. The diff page inlines two of them, `js/comment_post.js` and
-/// `open-in-code-server.js`.
+/// `open-in-code-server.js`, and the chat page inlines two more, the vendor scripts listed here.
 pub const PASS_THROUGH: &[&str] = &[
   "js/comment_post.js",
   "js/concurrency-badge.js",

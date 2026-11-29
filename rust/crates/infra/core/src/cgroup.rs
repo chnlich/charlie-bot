@@ -118,6 +118,7 @@ impl Drop for TestBaseDirGuard {
 
 /// This user's delegated systemd service directory, which holds the session slices.
 pub fn system_cgroup_base_dir() -> PathBuf {
+  // SAFETY: `getuid` takes no arguments, reads no memory and cannot fail, so no precondition can be violated.
   let uid = unsafe { libc::getuid() };
   PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"))
 }

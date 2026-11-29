@@ -347,8 +347,13 @@ async fn wait_for_server_exit_reason(path: &Path) -> anyhow::Result<Option<Strin
 }
 
 fn terminate_by_signal() -> anyhow::Result<()> {
+  // SAFETY: libc::sigaction is a C struct whose all-zero bytes are a valid value, so the zeroed value is initialized.
+  // Its handler is set on the next line, and sigemptyset fills sa_mask before sigaction reads it.
   let mut action = unsafe { std::mem::zeroed::<libc::sigaction>() };
   action.sa_sigaction = libc::SIG_DFL;
+  // SAFETY: `action` is an initialized local that lives through these calls, so the pointers that sigemptyset and
+  // sigaction take are valid. POSIX allows a null old-action pointer, which asks for no previous disposition. getpid
+  // and kill take no pointer and read no memory of ours.
   unsafe {
     libc::sigemptyset(&mut action.sa_mask);
     if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) == -1 {

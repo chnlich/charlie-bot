@@ -981,7 +981,9 @@ delegation_read_first_command() {
 
 # delegation_first_command_passed: the first tool result is a Bash command that did not error and printed output, and
 # it ran in a worktree of the runtime clone. The clone's own directory is not a worktree the server made, so it does
-# not pass.
+# not pass. The grep reads the whole listing and does not quit at its first match: under pipefail (line 141), a grep
+# that quits early kills git with SIGPIPE on a listing longer than a pipe buffer (71 KB for 450 worktrees), and the
+# check then fails on a worktree that is listed.
 delegation_first_command_passed() {
   [ "$FIRST_RESULT" = command-ok ] && [ -n "$FIRST_CWD" ] && [ "$FIRST_CWD" != "$REPO_ROOT" ] \
     && git -C "$REPO_ROOT" worktree list --porcelain | grep -Fx "worktree $FIRST_CWD" > /dev/null

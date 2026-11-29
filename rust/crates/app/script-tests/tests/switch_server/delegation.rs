@@ -15,6 +15,9 @@ use super::world::{World, fake_charliebot, replace_charliebot, write_behavior};
 const DELEGATE: &str = "POST /api/internal/delegate";
 const DELEGATION_CANCEL: &str = "POST /api/sessions/delegation-child/runs/task-run/cancel";
 const DELEGATION_ARCHIVE: &str = "POST /api/sessions/delegation-session/archive";
+/// Stand-in worktree entries after the clone's listing: about 250 KB, more than a 64 KiB pipe buffer and the bytes one
+/// grep read takes, so a grep that quits at its first match leaves the listing's writer with more to write.
+const LONG_LISTING_ENTRIES: usize = 2000;
 
 /// The switch to the new release: the old release started on a pane, the new release's stand-in `behavior`,
 /// and the switch run to the new release. The delegation wait is two seconds, so a check that never passes
@@ -62,6 +65,50 @@ fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   assert_eq!(calls.iter().filter(|call| **call == DELEGATE).count(), 1, "{calls:?}");
   // A run that ended needs no stop.
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_passes_when_its_worktree_is_early_in_a_listing_past_a_pipe_buffer() {
+  // The run ended success with a command-ok first result in its worker worktree. That worktree is the clone's second
+  // listed entry, followed by a tail longer than a pipe buffer, so the check's grep finds its match early in the
+  // listing and the process that writes the listing still has output left when grep quits.
+  let world = World::new();
+
+  let (run, _calls) = world.delegation_check_with_listing(
+    &[("task_state", json!("success")), ("worktree", json!("created")), ("first_command", json!("ok"))],
+    LONG_LISTING_ENTRIES,
+    true,
+  );
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("delegation: passed: run task-run ended success; worktree "), "{}", run.describe());
+  assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_fails_when_its_worktree_is_not_listed_in_a_listing_past_a_pipe_buffer() {
+  // The same long listing without the clone's own entries: the first command's worktree is not in the listing, so a
+  // command that ran in it does not pass the check.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check_with_listing(
+    &[("task_state", json!("success")), ("worktree", json!("created")), ("first_command", json!("ok"))],
+    LONG_LISTING_ENTRIES,
+    false,
+  );
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run
+      .stdout
+      .contains("delegation: step run failed: run task-run ended success; its first tool result was command-ok in "),
+    "{}",
+    run.describe()
+  );
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
 }

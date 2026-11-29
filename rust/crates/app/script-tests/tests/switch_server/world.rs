@@ -603,11 +603,37 @@ switch_forward
   /// a real worktree of it. Returns the check's result and the requests the server served past the version probe.
   /// The delegation wait and the probe cancel wait are one second.
   pub fn delegation_check(&self, behavior: &[(&str, Value)]) -> (Run, Vec<String>) {
+    let env = self.check_env();
+    self.delegation_check_in(behavior, env)
+  }
+
+  /// The delegation check as `delegation_check` runs it, except that the check's `git worktree list --porcelain` answers
+  /// the clone's own listing (when `keep_clone_listing`) followed by `tail_entries` stand-in worktrees. The check reads
+  /// that listing to find the worktree of its first command, so a long tail stands for a clone with hundreds of
+  /// worktrees. Every other git call runs the real git.
+  pub fn delegation_check_with_listing(
+    &self,
+    behavior: &[(&str, Value)],
+    tail_entries: usize,
+    keep_clone_listing: bool,
+  ) -> (Run, Vec<String>) {
+    let shims = self.root().join("listing-bin");
+    fs::create_dir_all(&shims).expect("the listing directory");
+    let tail = self.root().join("listing-tail");
+    fs::write(&tail, stand_in_entries(&self.root().join("stand-ins"), tail_entries)).expect("the stand-in listing");
+    write_executable(&shims.join("git"), listing_git(&real_git(), &tail, keep_clone_listing));
+    let mut env = self.check_env();
+    let path = env.get("PATH").cloned().expect("PATH is set");
+    env.insert("PATH".to_string(), format!("{}:{path}", shims.display()));
+    self.delegation_check_in(behavior, env)
+  }
+
+  /// The check on the runtime clone with `env`, against a stand-in server that answers with `behavior`.
+  fn delegation_check_in(&self, behavior: &[(&str, Value)], mut env: Env) -> (Run, Vec<String>) {
     // The check runs on a runtime clone, whose HEAD is attached to its branch. The world's clone is left detached at
     // the old release's commit, so the check puts it on main first.
     self.git(&self.clone, &["checkout", "-q", "main"]);
     let server = self.start_fake_server(behavior);
-    let mut env = self.check_env();
     env.insert("CHARLIEBOT_SWITCH_DELEGATION_WAIT_S".to_string(), "1".to_string());
     env.insert("CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S".to_string(), "1".to_string());
     let snippet = r#"source "$1" rust "$2" && REPO_ROOT="$3" && delegation_check"#;
@@ -1386,6 +1412,40 @@ fn git_env(sandbox: &Sandbox) -> Env {
     env.insert(name.to_string(), value.to_string());
   }
   env
+}
+
+/// The HEAD every stand-in worktree entry names. The check reads only the path of each entry.
+const STAND_IN_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// `count` porcelain entries for worktrees under `dir`, each as `git worktree list --porcelain` prints a registered
+/// worktree: its path, its HEAD and its branch, then a blank line. Each entry is about 125 bytes.
+fn stand_in_entries(dir: &Path, count: usize) -> String {
+  (0..count)
+    .map(|index| {
+      format!("worktree {}/{index:05}\nHEAD {STAND_IN_HEAD}\nbranch refs/heads/stand-in-{index:05}\n\n", dir.display())
+    })
+    .collect()
+}
+
+/// The git the check runs for its worktree listing, in place of the real one: the clone's own listing (when
+/// `keep_clone_listing`), then the entries in `tail`. Its status is that of `cat`, so a grep that quits early kills the
+/// writer with SIGPIPE, as it killed git on the recorded switches. Every other call runs the real git.
+fn listing_git(real: &Path, tail: &Path, keep_clone_listing: bool) -> String {
+  let clone_listing =
+    if keep_clone_listing { format!("'{}' \"$@\" || exit $?\n  ", real.display()) } else { String::new() };
+  format!(
+    "#!/bin/sh\n\
+     if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = list ] && [ \"$5\" = --porcelain ]; then\n  \
+     {clone_listing}cat '{}'\n  exit $?\nfi\nexec '{}' \"$@\"\n",
+    tail.display(),
+    real.display()
+  )
+}
+
+/// The git this host runs, found on the PATH the tests inherit.
+fn real_git() -> PathBuf {
+  let path = std::env::var_os("PATH").expect("PATH is set");
+  std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).expect("git on PATH")
 }
 
 /// One file of the repository copied into the test's tree, keeping its mode.

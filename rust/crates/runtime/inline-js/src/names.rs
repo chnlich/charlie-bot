@@ -70,6 +70,3 @@ pub const PASS_THROUGH: &[&str] = &[
   "open-in-code-server.js",
   "partials/json-highlight.js",
 ];
-
-/// The pass-through table entry that the server renders by name.
-pub const OFFLINE_SHELL_WORKER_TEMPLATE_NAME: &str = PASS_THROUGH[5];

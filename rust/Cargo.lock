@@ -400,7 +400,6 @@ dependencies = [
  "cgfs",
  "charliebot-agents",
  "charliebot-anthropic-compatible",
- "charliebot-antigravity",
  "charliebot-charlie-code",
  "charliebot-claude-code",
  "charliebot-codex",

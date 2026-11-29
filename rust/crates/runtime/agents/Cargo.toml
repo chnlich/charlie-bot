@@ -34,7 +34,6 @@ which.workspace = true
 [dev-dependencies]
 charliebot-agents = { path = ".", features = ["test-support"] }
 charliebot-anthropic-compatible.workspace = true
-charliebot-antigravity.workspace = true
 charliebot-charlie-code.workspace = true
 charliebot-claude-code.workspace = true
 charliebot-codex.workspace = true

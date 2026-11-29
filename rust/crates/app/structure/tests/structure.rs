@@ -1607,6 +1607,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_cron::seed::SCHEDULED_TASKS_KEY`; the repo's `configs/cron.default.yaml` names its task list \
            there.",
   },
+  OwnerRow {
+    name: "cron_steps",
+    owner: "features/cron",
+    hint: "Use `charliebot_cron::SEQUENCE_KIND`, the `sequence_ref.kind` of a cron task's step run.",
+  },
   OwnerRow { name: "systemd-run", owner: "infra/core", hint: "Use `charliebot_core::systemd::RUN_BINARY`." },
   OwnerRow {
     name: "projects",

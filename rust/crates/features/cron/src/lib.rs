@@ -23,6 +23,7 @@ mod sequence_controller;
 mod session_input;
 mod slot_validation;
 mod steps;
+pub use steps::SEQUENCE_KIND;
 mod task_slots;
 #[cfg(test)]
 mod test_support;

@@ -14,7 +14,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body};
+use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body, json_bytes_response};
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
 use charliebot_registry::FeatureContext;
@@ -33,10 +33,8 @@ use crate::sidebar::SidebarFields;
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
-mod json_response;
 
 use compressed::{search_response, tree_response};
-use json_response::json_bytes_response;
 
 static ACTIVE_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsListMemos::default);
 static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);

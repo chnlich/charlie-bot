@@ -16,13 +16,14 @@ use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
-use charliebot_compat::compression::{CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four};
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response,
+};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
@@ -205,9 +206,7 @@ async fn session_bootstrap(
   let encoding = ResponseEncoding::for_request(request.headers());
   let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
   match result {
-    Ok(Ok((body, coding, untrimmed))) => {
-      bootstrap_response(body, coding.map(CompressedEncoding::content_encoding), untrimmed)
-    }
+    Ok(Ok((body, coding, untrimmed))) => bootstrap_response(body, coding, untrimmed),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -832,22 +831,9 @@ fn events_file_not_found() -> Response {
   responses::json(StatusCode::NOT_FOUND, &json!({"detail": "Events file not found"}))
 }
 
-fn json_bytes_response(body: Bytes, encoding: Option<&'static str>) -> Response {
-  let mut builder = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(encoding) = encoding {
-    builder = builder
-      .header(header::CONTENT_ENCODING, HeaderValue::from_static(encoding))
-      .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
-  builder.body(Body::from(body)).expect("a session JSON response builds")
-}
-
 /// The bootstrap route's answer: the payload body, plus the header that names the wire bytes the
 /// untrimmed payload takes, the size a realistic switch target's content is measured against.
-fn bootstrap_response(body: Bytes, encoding: Option<&'static str>, untrimmed_wire_bytes: usize) -> Response {
+fn bootstrap_response(body: Bytes, encoding: Option<CompressedEncoding>, untrimmed_wire_bytes: usize) -> Response {
   let mut response = json_bytes_response(body, encoding);
   response.headers_mut().insert(
     BOOTSTRAP_UNTRIMMED_BYTES_HEADER,

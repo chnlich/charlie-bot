@@ -4,18 +4,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use axum::body::{Body, Bytes};
-use axum::http::{Request, StatusCode, header};
+use axum::http::Request;
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_agents::pool_display::{session_metadata_shown, show_display_member};
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, is_same_body, zstd_dynamic_body,
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, is_same_body, json_bytes_response,
+  zstd_dynamic_body,
 };
-use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::event_types::POOL;
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::Registry;
 use charliebot_registry::thread_origin::platform_of;
 use charliebot_store::metadata::{
@@ -27,7 +26,6 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
-use http::HeaderValue;
 use serde_json::{Map, Value, json};
 
 pub use crate::sidebar::DerivedSidebarMap;
@@ -1608,21 +1606,9 @@ fn insert_waiting_field(object: &mut Map<String, Value>, row: &RowInputs) {
   object.insert(HAS_WAITING_ITEMS.to_string(), waiting);
 }
 
-fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
-  let mut response = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(coding) = encoding {
-    response = response
-      .header(header::CONTENT_ENCODING, HeaderValue::from_static(coding.content_encoding()))
-      .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
-  response.body(Body::from(body)).expect("a JSON response builds")
-}
-
 #[cfg(test)]
 mod tests {
+  use axum::http::{StatusCode, header};
   use super::*;
   use charliebot_store::metadata::{RoundRating, RoundRatings, SessionMetadata, TaskProfile};
   use serde_json::json;

@@ -9,11 +9,9 @@ use axum::http::Request;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, zstd_dynamic_body,
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
 };
 use lru::LruCache;
-
-use crate::routes::json_response::json_bytes_response;
 
 type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
 

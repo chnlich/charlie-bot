@@ -15,14 +15,18 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use axum::body::Body;
+use axum::response::Response;
 use bytes::Bytes;
+use charliebot_core::headers::ACCEPT_ENCODING;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
-use http::{HeaderMap, header};
+use http::{HeaderMap, StatusCode, header};
 
 use crate::mimetypes_table::{
-  APPLICATION_GZIP, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT, APPLICATION_X_7Z_COMPRESSED,
-  APPLICATION_ZIP, FONT_WOFF, IMAGE_GIF, IMAGE_HEIC, IMAGE_JPEG, IMAGE_PNG, IMAGE_VND_MICROSOFT_ICON, IMAGE_WEBP,
+  APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
+  APPLICATION_X_7Z_COMPRESSED, APPLICATION_ZIP, FONT_WOFF, IMAGE_GIF, IMAGE_HEIC, IMAGE_JPEG, IMAGE_PNG,
+  IMAGE_VND_MICROSOFT_ICON, IMAGE_WEBP,
 };
 
 static LEVEL_ONE_BYTES_DEFLATED: AtomicU64 = AtomicU64::new(0);
@@ -126,6 +130,19 @@ impl CompressedEncoding {
       Self::Zstd => "zstd",
     }
   }
+}
+
+/// The JSON response of a body: its `Content-Type` and `Content-Length`, with the coding's `Content-Encoding` and
+/// `Vary: Accept-Encoding` when `encoding` names the coding the body is compressed to. A plain body carries neither.
+pub fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
+  let mut builder = Response::builder()
+    .status(StatusCode::OK)
+    .header(header::CONTENT_TYPE, APPLICATION_JSON)
+    .header(header::CONTENT_LENGTH, body.len());
+  if let Some(coding) = encoding {
+    builder = builder.header(header::CONTENT_ENCODING, coding.content_encoding()).header(header::VARY, ACCEPT_ENCODING);
+  }
+  builder.body(Body::from(body)).expect("a JSON response builds")
 }
 
 /// A response extension that marks a response whose handler negotiated its own content coding. The transport passes such

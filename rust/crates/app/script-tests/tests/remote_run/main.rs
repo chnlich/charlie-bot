@@ -387,6 +387,7 @@ fn hold_tree_activity_lock(tree: &Path) -> fs::File {
     .truncate(false)
     .open(lock_dir.join(format!("{name}.lock")))
     .expect("open tree activity lock");
+  // SAFETY: `lock` is open in this function, so its descriptor is valid; `flock` reads no memory.
   assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "lock tree activity");
   lock
 }
@@ -638,6 +639,7 @@ fn a_held_tree_activity_lock_keeps_an_old_tree() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(run.stdout.trim(), "kept-locked", "{}", run.describe());
   assert!(tree.exists(), "the tree with a held activity lock was removed: {}", run.describe());
+  // SAFETY: `lock` is the file that `hold_tree_activity_lock` returned, still open here; `flock` reads no memory.
   assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0, "unlock tree activity");
 }
 

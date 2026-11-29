@@ -1571,10 +1571,15 @@ mod tests {
 
   impl Drop for ClaudeConfigDirGuard {
     fn drop(&mut self) {
-      // SAFETY: the guard still holds CLAUDE_CONFIG_DIR_LOCK here.
       match &self.previous {
-        Some(value) => unsafe { std::env::set_var(login_dirs::CLAUDE_CONFIG_DIR_ENV, value) },
-        None => unsafe { std::env::remove_var(login_dirs::CLAUDE_CONFIG_DIR_ENV) },
+        Some(value) => {
+          // SAFETY: the guard still holds CLAUDE_CONFIG_DIR_LOCK here.
+          unsafe { std::env::set_var(login_dirs::CLAUDE_CONFIG_DIR_ENV, value) }
+        }
+        None => {
+          // SAFETY: the guard still holds CLAUDE_CONFIG_DIR_LOCK here.
+          unsafe { std::env::remove_var(login_dirs::CLAUDE_CONFIG_DIR_ENV) }
+        }
       }
     }
   }

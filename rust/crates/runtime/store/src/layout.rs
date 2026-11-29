@@ -33,6 +33,14 @@ pub fn runs_dir(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(RUNS_DIR_NAME)
 }
 
+/// The session directory that holds `run_dir`, which has the shape `<session>/data/runs/<run>`. `None` when the
+/// path has another shape.
+pub fn session_dir_of_run(run_dir: &Path) -> Option<&Path> {
+  let runs = run_dir.parent().filter(|path| path.file_name().is_some_and(|name| name == RUNS_DIR_NAME))?;
+  let data = runs.parent().filter(|path| path.file_name().is_some_and(|name| name == DATA_DIR_NAME))?;
+  data.parent()
+}
+
 /// The directory of the session's legacy master runs.
 pub fn master_runs_dir(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(MASTER_RUNS_DIR_NAME)

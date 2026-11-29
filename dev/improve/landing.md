@@ -25,7 +25,7 @@ A leak-rule hit is the only hit the round rewrites: the round removes the matche
 The script sends nothing on a hit, so the posted text is always text that passed.
 A credential hit stops the round. The kind that the check names is the round's stop reason, and the round writes no rewrite of the text.
 Inside a round, a merge goes through the posting script's `pr-merge`, which refuses a merge whose head lacks a clean verdict,
-refuses a diff whose claim on a listed path conflicts with the round's change, as Step 3's merge test states,
+refuses a diff whose claim on a listed path the round's change newly conflicts with, as Step 3's merge test states,
 refuses a web page change whose evidence directory fails the screenshot check, whose pull request body names no
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
 into the squash commit message. Each `View:` line follows the View contract of the Web UI Screenshots rule in
@@ -406,15 +406,17 @@ A clone or record that cannot be read stops the list with an error naming the co
 The runner's own checkout names nothing at all.
 Both computations fetch `origin/main` before they compare a branch against it, because a stale ref would make merged work look live.
 The fetch goes into a ref the reading side owns, `refs/improve/inflight/<direction>` in each clone and `refs/improve/inflight/<branch prefix>` in this host's main checkout, and never into `refs/remotes/origin/main` or `FETCH_HEAD`: the directions start in a burst, so concurrent launches, rounds and operators fetch those shared refs themselves.
-The claim rule, stated once here: a claim in the list refuses a diff only when the claimant's change conflicts with the round's change on that path.
-The test is a three-way merge of the round's head and the claimant branch's tip on origin (`git merge-tree --write-tree`), and it is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.
+The claim rule, stated once here: a claim in the list refuses a diff only when the round's change newly conflicts with the claimant's work on that path, so a claimant that already conflicts with origin/main does not block a round that leaves that conflict as it is.
+The test merges the claimant branch's tip on origin twice with `git merge-tree --write-tree`, once with the round's head and once with origin/main, and compares the two merges. It is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.
 `pr-create`, `pr-merge` and this Step run that same function, so they agree.
+A claim refuses when the round's merge conflicts on the path and origin/main's merge does not. The refusal names the claimed path, the claimant branch and that the merge conflicts.
+A claim that both merges conflict on refuses when the round's merge has a conflict region whose text origin/main's merge does not have: a new region, or a wider or changed one. The refusal names the same three things.
 A clean merge passes, and the check names it on stderr as `claim passed`.
-A conflict refuses, and the refusal names the claimed path, the claimant branch and that the merge conflicts.
+A claim that passes while origin/main's merge also conflicts on its path is named stale against origin/main in its `claim passed` line, with its claimant and path: its owner needs to rebase the claimant branch onto main.
 Three other cases refuse, each named in the refusal, and none passes on an unknown result.
 A generated lock file listed in `CLAIM_PATH_LEVEL_FILES` (`rust/Cargo.lock` and the other lock files there) refuses on its path alone, whatever the merge says.
 Work that origin does not carry (`local-only`) refuses, because no merge on origin can test it: uncommitted work, and a branch's commits when origin's copy of the branch is not at the commit this checkout holds.
-A claim whose merge cannot be computed refuses with its cause, when its branch is not on origin or git fails.
+A claim whose merge with the round or with origin/main cannot be computed refuses with its cause, when its branch is not on origin, origin/main is unreadable or git fails.
 The check covers the final diff, not only the topic's planned files.
 Pick a topic, then run `dev/improve/claim-check.sh <branch> "$IMPROVE_LAUNCH_DIR/inflight-files.txt"` on its committed head before `pr-create`: it names each refused claim, and the round keeps the conflicting paths out of its diff rather than sending past a refusal.
 Each refusal names the claimed path and its claimant, and nothing is sent or merged.
@@ -454,7 +456,7 @@ as `<path>:<line>`.
 `pr-create` refuses a diff that leaves a deleted or renamed path named outside recorded data, or a recorded line that
 the body does not name, and it names each such line (`dev/improve/moved-references.sh`). That check spells each path in
 full, so a bare file name or a renamed symbol is the round's to find.
-A reference in a file whose claim conflicts with the round's change blocks the pull request, as Step 3 states.
+A reference in a file whose claim the round's change newly conflicts with blocks the pull request, as Step 3 states.
 
 When the topic touches `rust/`, run the checks from the `rust/` directory of the clone, on the remote host where
   the round already runs.

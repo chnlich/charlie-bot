@@ -21,7 +21,7 @@
 # "repos/<owner>/<repo>/pulls/<PR>/update-branch", gh run rerun, and the read-only calls.
 # The gh shim checks their arguments. gh 2.45 has no gh pr update-branch command,
 # so branch updates use the REST endpoint. A merge goes through pr-merge, which
-# refuses a draft pull request, a diff that a live claim conflicts with (dev/improve/claim-check.sh), a web page change
+# refuses a draft pull request, a diff a live claim newly conflicts with (dev/improve/claim-check.sh), a web page change
 # whose evidence directory fails the screenshot check, whose body lacks a full-URL View line, or whose View value
 # does not start with `/`, and carries the View lines into the squash commit message. A web page change whose View line
 # names a session that the round's live sessions record does not list is refused too (dev/improve/live-sessions.sh).
@@ -59,8 +59,8 @@
 # cited lines of the pinned Google style guide in the kit's dev/improve/google-styleguide/, and a body with no rule
 # line (dev/improve/code-style-rules.sh). Other directions' pr-create takes no such check.
 #
-# pr-create and pr-merge also refuse a diff that a claim in the round's in-flight list, inflight-files.txt, conflicts
-# with: the launch directory's inside a round, the evidence directory's outside one. The test is one function,
+# pr-create and pr-merge also refuse a diff that a claim in the round's in-flight list, inflight-files.txt, newly
+# conflicts with: the launch directory's inside a round, the evidence directory's outside one. The test is one function,
 # check_inflight_claims in dev/improve/claim-check.sh, which the Step 3 check runs too. A claim that the list marks
 # absent-on-origin-main does not refuse. The pull request's own head branch claims nothing for itself. A refusal names
 # each claimed path with its claimant and the cause, and sends nothing; each claim that passes is named on stderr.

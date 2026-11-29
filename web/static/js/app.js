@@ -4,6 +4,21 @@
 // Boot order: the session's messages paint before the sidebar rows. The embedded first screen paints at once. A boot
 // without one takes the open path (session-view.js openSession), which fetches the first screen before anything else
 // paints and connects the socket itself. The read posts after the open's catch-up (last-state.js), never here.
+
+// Sets the new-session picker to the backend that ACTIVE_BACKEND_ID names. The select takes a value only when it lists
+// that id: writing an unlisted id leaves no chosen option, so the box draws empty and a create sends an empty backend.
+// A session whose backend the config no longer lists keeps the picker on its first entry.
+// Each open path calls this after its open has rendered, so the value read is the open session's backend. A page that
+// boots without the embedded first screen (a repeat visit, served from the offline shell's stored copy) takes the open
+// path.
+function setNewSessionPickerToActiveBackend() {
+  const newSessionBackend = document.getElementById('new-session-backend');
+  if (!newSessionBackend) return;
+  const activeOption = Array.from(newSessionBackend.options)
+    .find((option) => option.value === globalThis.ACTIVE_BACKEND_ID);
+  if (activeOption) newSessionBackend.value = activeOption.value;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initAuth();
   initSidebarResize();
@@ -12,7 +27,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (SESSION_ID && !SESSION_BOOTSTRAP) {
     initPage();
-    openSession(SESSION_ID, null).then(() => restoreSidebarFromUrl());
+    openSession(SESSION_ID, null).then(() => {
+      setNewSessionPickerToActiveBackend();
+      restoreSidebarFromUrl();
+    });
     return;
   }
 
@@ -21,22 +39,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const shellSessionId = SESSION_ID === null ? new URLSearchParams(location.search).get('session') : null;
   if (shellSessionId) {
     initPage();
-    openSession(shellSessionId, null);
+    openSession(shellSessionId, null).then(setNewSessionPickerToActiveBackend);
     restoreSidebarFromUrl();
     return;
   }
 
-  // The new-session picker starts on the open session's backend, the value the page carries in
-  // ACTIVE_BACKEND_ID; the server leaves the choice to this write. A session can carry a backend the config
-  // no longer lists. Writing an id the select does not hold leaves it with no chosen option, so the box draws
-  // empty and a create sends an empty backend. The picker takes the id only when the select lists it; an
-  // unlisted backend leaves the select on its first entry.
-  const newSessionBackend = document.getElementById('new-session-backend');
-  if (newSessionBackend) {
-    const startBackend = Array.from(newSessionBackend.options)
-      .find((option) => option.value === globalThis.ACTIVE_BACKEND_ID);
-    if (startBackend) newSessionBackend.value = startBackend.value;
-  }
+  setNewSessionPickerToActiveBackend();
 
   // Initial chat render uses the server-embedded minimal bootstrap so refresh
   // and SPA switches share the same renderer without a duplicate /view fetch.

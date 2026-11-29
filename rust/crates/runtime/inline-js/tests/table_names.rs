@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use charliebot_inline_js::{COMPRESSED, PASS_THROUGH, ROWS};
+use charliebot_inline_js::{COMPRESSED, OFFLINE_SHELL_WORKER_TEMPLATE_NAME, PASS_THROUGH, ROWS};
 
 /// The `.js` template the server renders by name, which no template includes.
 const RENDERED_BY_SERVER: &[&str] = &["offline-shell-worker.js"];
@@ -30,6 +30,8 @@ fn included_names(dir: &Path, found: &mut BTreeSet<String>) {
 
 #[test]
 fn the_table_holds_each_loader_served_name_and_no_other() {
+  assert_eq!(OFFLINE_SHELL_WORKER_TEMPLATE_NAME, RENDERED_BY_SERVER[0]);
+
   let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../web");
   let mut served = BTreeSet::new();
   for tree in ["templates", "features", "backends"] {

@@ -59,9 +59,6 @@ pub const COMPRESSED: &[&str] = &[
   "voice/voice-events.js",
 ];
 
-/// The page template name for the offline shell's worker script.
-pub const OFFLINE_SHELL_WORKER_TEMPLATE_NAME: &str = "offline-shell-worker.js";
-
 /// The names other pages serve. The table holds their source hash; the loader serves them comment-stripped.
 pub const PASS_THROUGH: &[&str] = &[
   "diff_comments.js",
@@ -69,7 +66,10 @@ pub const PASS_THROUGH: &[&str] = &[
   "js/comment_post.js",
   "js/concurrency-badge.js",
   "js/offline-shell-worker.js",
-  OFFLINE_SHELL_WORKER_TEMPLATE_NAME,
+  "offline-shell-worker.js",
   "open-in-code-server.js",
   "partials/json-highlight.js",
 ];
+
+/// The pass-through table entry that the server renders by name.
+pub const OFFLINE_SHELL_WORKER_TEMPLATE_NAME: &str = PASS_THROUGH[5];

@@ -6,10 +6,16 @@
 //! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
 //! level that reproduces the body.
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
+use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
+use charliebot_registry::FeatureContext;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
 use http_body_util::BodyExt;
@@ -17,7 +23,10 @@ use serde_json::Map;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
+use crate::app;
+use crate::buildinfo::BuildInfo;
 use crate::packages::composed_app;
+use crate::state::{AppState, StaticMount};
 
 type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
 
@@ -52,7 +61,22 @@ impl Wire {
 struct Fixture {
   app: App,
   session: String,
+  /// A plain text file under the home, read through the file server's absolute-path mount.
+  notes: PathBuf,
   _home: tempfile::TempDir,
+}
+
+/// The composed app's router over `features`, with the `/static` mount the server's startup gives the web app's static
+/// tree (`main.rs`). `composed_app` builds with no static mounts, so a `/static` path would answer 404 there.
+fn app_with_static_mount(features: Arc<FeatureContext>) -> App {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let state = Arc::new(AppState {
+    features,
+    build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
+    static_mounts: StaticMount::app_mounts(&repo_root, &[]),
+    mime_types: MimeTypes::builtin(),
+  });
+  app::build(state)
 }
 
 async fn fixture() -> Fixture {
@@ -64,7 +88,8 @@ async fn fixture() -> Fixture {
     "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
   )
   .expect("the config file");
-  let (app, features) = composed_app(home.path());
+  let (_, features) = composed_app(home.path());
+  let app = app_with_static_mount(Arc::clone(&features));
   let mut ids = Vec::new();
   for index in 0..SESSIONS {
     let meta = features
@@ -94,7 +119,15 @@ async fn fixture() -> Fixture {
     .map(|index| format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60)))
     .collect();
   std::fs::write(&events, lines).expect("the events file");
-  Fixture { app, session, _home: home }
+  let notes = home.path().join("notes.txt");
+  let text: String = (0..EVENT_LINES)
+    .map(|index| {
+      let hash = (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+      format!("note {index} {hash:016x} {}\n", "n".repeat(24))
+    })
+    .collect();
+  std::fs::write(&notes, text).expect("the notes file");
+  Fixture { app, session, notes, _home: home }
 }
 
 /// One answer through the app: its status, its `Content-Encoding`, its body, and the failure a 500 carries.
@@ -193,6 +226,8 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
     ("events full file", format!("/api/sessions/{session}/events.jsonl"), Wire::Zstd(3), Wire::Zstd(3)),
     ("events tail", format!("/api/sessions/{session}/events.jsonl?tail=200"), Wire::Identity, Wire::Gzip),
     ("status answer", "/api/sessions/status?filter=all".to_string(), Wire::Identity, Wire::Gzip),
+    ("static asset", "/static/css/styles.css".to_string(), Wire::Identity, Wire::Gzip),
+    ("plain file", format!("{FILE_SERVER_MOUNT}{}", fixture.notes.display()), Wire::Zstd(9), Wire::Zstd(9)),
   ];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));

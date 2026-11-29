@@ -37,7 +37,7 @@ test('an open after a close or a session-less view reloads the list', () => {
 
   context.connectWS();
   FakeWebSocket.instances[0].emitOpen();
-  assert.deepEqual(reloads, [], "a page load's first socket reloads nothing");
+  assert.deepEqual(reloads, [], 'a page load\'s first socket reloads nothing');
 
   FakeWebSocket.instances[0].emitClose({code: 1006});
   timers[0]();

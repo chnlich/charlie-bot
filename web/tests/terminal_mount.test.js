@@ -242,7 +242,7 @@ test('makePtySenders emits the shared pty_input / pty_resize shapes', () => {
   ]);
 });
 
-test("makeTerminalFitBridge fits and sends through the surface's live refs", () => {
+test('makeTerminalFitBridge fits and sends through the surface\'s live refs', () => {
   const {context} = loadHelpers();
   const sent = [];
   let term = {cols: 120, rows: 30};

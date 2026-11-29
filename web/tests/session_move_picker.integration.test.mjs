@@ -383,7 +383,7 @@ async function checkViewport(page, base, viewport, state) {
   // as on a phone.
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: viewport.mobile, maxTouchPoints: 5});
   await page.send('Page.navigate', {url: `${base}/picker`});
-  await until(page, "document.readyState === 'complete' && typeof openSessionMovePicker === 'function'", 'the page');
+  await until(page, 'document.readyState === \'complete\' && typeof openSessionMovePicker === \'function\'', 'the page');
 
   await page.evaluate(`openSessionMovePicker(${JSON.stringify(MOVED_ID)})`);
   const open = await page.evaluate('pickerProbe.measure()');

@@ -503,9 +503,9 @@ test('an empty comparison states its outcome in the note and draws no totals', a
 });
 
 test('an unresolved ref reads in the form\'s words and keeps git\'s line as the title', async () => {
-  const baseDetail = "fatal: ambiguous argument 'no-such-base^{commit}': unknown revision or path not in the "
-    + "working tree. Use '--' to separate paths from revisions, like this: 'git <command> [<revision>...] -- "
-    + "[<file>...]'";
+  const baseDetail = 'fatal: ambiguous argument \'no-such-base^{commit}\': unknown revision or path not in the '
+    + 'working tree. Use \'--\' to separate paths from revisions, like this: \'git <command> [<revision>...] -- '
+    + '[<file>...]\'';
   const base = loadDiffPage({
     search: '?repo=/work/alpha&base=no-such-base&head=feature',
     repos: [{label: 'alpha', path: '/work/alpha'}],
@@ -514,10 +514,10 @@ test('an unresolved ref reads in the form\'s words and keeps git\'s line as the 
   await settle();
   const baseError = base.elements.get('error');
   assert.equal(baseError.classList.contains('hidden'), false);
-  assert.equal(baseError.textContent, "Base 'no-such-base' is not a commit in this repository.");
+  assert.equal(baseError.textContent, 'Base \'no-such-base\' is not a commit in this repository.');
   assert.equal(baseError.title, baseDetail);
 
-  const headDetail = "fatal: ambiguous argument 'no-such-head^{commit}': unknown revision or path not in the "
+  const headDetail = 'fatal: ambiguous argument \'no-such-head^{commit}\': unknown revision or path not in the '
     + 'working tree.';
   const head = loadDiffPage({
     search: '?repo=/work/alpha&base=main&head=no-such-head',
@@ -526,7 +526,7 @@ test('an unresolved ref reads in the form\'s words and keeps git\'s line as the 
   });
   await settle();
   const headError = head.elements.get('error');
-  assert.equal(headError.textContent, "Head 'no-such-head' is not a commit in this repository.");
+  assert.equal(headError.textContent, 'Head \'no-such-head\' is not a commit in this repository.');
   assert.equal(headError.title, headDetail);
 });
 

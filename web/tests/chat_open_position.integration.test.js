@@ -213,7 +213,7 @@ test('an idle open of a fitting reply keeps the reply top when the view shrinks'
       `the reply top held its place across the shrink (${beforeTop} -> ${afterTop})`);
   assert.ok(afterTop >= 0, 'the reply top stayed on the first screen');
   assert.equal(rig.engine.pinnedIntent, false, 'the shrink did not pin');
-  assert.equal(rig.engine.followNextTurn, true, "the open's deferred follow survived the shrink");
+  assert.equal(rig.engine.followNextTurn, true, 'the open\'s deferred follow survived the shrink');
 });
 
 test('a fitting reply opened at the bottom follows an append that lands after a shrink', () => {

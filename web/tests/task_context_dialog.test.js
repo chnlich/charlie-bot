@@ -176,7 +176,7 @@ test('a refused preview keeps the task record and names the server detail', asyn
 // message, which names backends.options, backends.pools and every configured id. The
 // dialog's reader needs the fact instead.
 const UNCONFIGURED_BACKEND_DETAIL =
-  "backend 'mock-backend' is not a backends.options or backends.pools id; valid ids: ['pool']";
+  'backend \'mock-backend\' is not a backends.options or backends.pools id; valid ids: [\'pool\']';
 
 test('a refused preview for a backend the page config lacks names the backend alone', async () => {
   const h = buildHarness({

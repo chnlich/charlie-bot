@@ -446,9 +446,9 @@ test('run_end separator HTML is unchanged; ordinary shapes drop only the label',
 });
 
 test('For you shows an error row with every line of its text', () => {
-  const text = "Error: Agent error: Usage: charlie-code [OPTIONS]\n"
-      + "Try 'charlie-code --help' for help.\n\n"
-      + "Error: Invalid value: --image: '/tmp/example.jpg' is 5000000 bytes";
+  const text = 'Error: Agent error: Usage: charlie-code [OPTIONS]\n'
+      + 'Try \'charlie-code --help\' for help.\n\n'
+      + 'Error: Invalid value: --image: \'/tmp/example.jpg\' is 5000000 bytes';
   const rig = forYouRig([eMsg('user', 'u1', 'attach the photo'), eMsg('system', 'e2', text)]);
   const row = rig.root.children.find((el) => el.dataset.messageRole === 'system');
   assert.ok(row, 'the error row is shown');

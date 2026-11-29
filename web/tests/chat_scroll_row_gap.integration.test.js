@@ -39,7 +39,7 @@ function rowAtDepth(root, debug, depth) {
   return el;
 }
 
-test("a 'scroll' reprojection across the window top keeps the reference row's viewport offset", () => {
+test('a \'scroll\' reprojection across the window top keeps the reference row\'s viewport offset', () => {
   enableRowGapEmulation();
   const state = mountEngine(ePage('gap_', 40), {clientHeight: 300, clampScrollTop: true});
   settle(state.timers);

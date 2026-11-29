@@ -152,7 +152,7 @@ test('the Workspace view shows the global failure badge the cron loader resolves
   const html = elements['session-list'].innerHTML;
   assert.ok(html.includes('2 scheduled tasks failed to load'), html);
   // Clicking opens the error view on the first broken task by name order.
-  assert.ok(html.includes("openCronErrorView('a-broken')"), html);
+  assert.ok(html.includes('openCronErrorView(\'a-broken\')'), html);
   // Even with zero sessions the badge pages the maintainer.
   assert.ok(html.indexOf('2 scheduled tasks failed to load') < html.indexOf('No sessions yet'), html);
 });

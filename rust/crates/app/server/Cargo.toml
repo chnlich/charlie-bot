@@ -29,7 +29,6 @@ charliebot-packages.workspace = true
 charliebot-registry.workspace = true
 charliebot-store.workspace = true
 charliebot-session-api.workspace = true
-flate2.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
@@ -56,6 +55,8 @@ charliebot-shell-harness.workspace = true
 # The thread-rule test assembles a turn through the prompt builder; no server module outside `#[cfg(test)]` names a
 # task type, so this crate's own code does not use the tasks runtime.
 charliebot-tasks.workspace = true
+# The gzip tests decode the server's gzip answers; no server module outside `#[cfg(test)]` names flate2.
+flate2.workspace = true
 tempfile.workspace = true
 # The page-encoding test decodes the zstd form the page memo serves.
 zstd.workspace = true

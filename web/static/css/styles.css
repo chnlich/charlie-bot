@@ -409,6 +409,8 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   #sidebar.open { display: flex; }
   #resize-handle { display: none; }
   .sidebar-overlay.active { display: block; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 99; }
+  /* The page toast sits above the open phone drawer (z-index 100), so a result raised in it stays readable. */
+  #backend-toast { z-index: 110; }
   .hamburger-btn { display: inline-flex !important; }
   /* Header on phones: the menu and the platform badge take the first row, where the demo's brand sits; the session
      name, which wraps so its whole text shows, takes the second. The backend badge and Compact share the third row:

@@ -1,15 +1,17 @@
 // ---------------------------------------------------------------------------
 // The sidebar list operations' server-answer handling (session-actions.js). A
-// failed archive (POST /api/sessions/{id}/archive) or unarchive
-// (POST /api/sessions/{id}/unarchive) surfaces the server's detail to the user
+// failed archive (POST /api/sessions/{id}/archive), unarchive
+// (POST /api/sessions/{id}/unarchive) or permanent delete
+// (DELETE /api/sessions/{id}/permanent) surfaces the server's detail to the user
 // through the page toast. The detail takes three shapes: the 409 blockers
-// shape (message + blocker list), a plain string detail, and the status line
-// when the refusal carries no body. An archive sends its POST only from the
-// confirmation dialog's Archive answer; a successful archive removes the row.
-// A successful unarchive drops the ids the restore names (a task node's
-// response lists the whole restored chain) or just the clicked row, and stays
-// quiet. A legacy session's response is the session metadata. The permanent
-// delete shares the confirmation dialog: it deletes only from its own confirm.
+// shape (message + blocker list, a blocker the message already names is not
+// repeated), a plain string detail, and the status line when the refusal
+// carries no body. An archive sends its POST only from the confirmation
+// dialog's Archive answer; a successful archive removes the row. A successful
+// unarchive drops the ids the restore names (a task node's response lists the
+// whole restored chain) or just the clicked row, and stays quiet. A legacy
+// session's response is the session metadata. The permanent delete shares the
+// confirmation dialog: it deletes only from its own confirm.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -332,6 +334,29 @@ test('the delete confirmation deletes only from its Delete answer', async () => 
   const deletes = context.fetchCalls.filter((call) => call.opts && call.opts.method === 'DELETE');
   assert.deepEqual(deletes.map((call) => call.url), ['/api/sessions/leaf-1/permanent']);
   assert.equal(context.document.getElementById('confirm-overlay'), null);
+});
+
+test('a refused permanent delete shows the server detail in the toast, naming each blocker once', async () => {
+  const toasts = [];
+  const context = buildContext({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        detail: {
+          message: 'has preserved conversation/evidence: user, web_reply',
+          blockers: ['has preserved conversation/evidence: user, web_reply'],
+        },
+      }),
+    }),
+    showToastImpl: (msg, isError) => toasts.push([msg, isError]),
+  });
+
+  context.confirmDeletePermanently('leaf-1');
+  answerDialog(context, 'confirm-ok-btn');
+  await settle();
+
+  assert.deepEqual(toasts, [['has preserved conversation/evidence: user, web_reply', true]]);
 });
 
 // ---------------------------------------------------------------------------

@@ -82,7 +82,7 @@ async function sendArchive(id) {
       headers: JSON_HEADERS,
       body: JSON.stringify({request_id: crypto.randomUUID()}),
     });
-    if (!res.ok) throw new Error(await archiveRefusalDetail(res));
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Archive failed'));
     await removeSessionRowInline(id);
   } catch (err) {
     console.error('Archive failed:', err);
@@ -90,11 +90,11 @@ async function sendArchive(id) {
   }
 }
 
-// The server's refusal sentence for the row's user. A 409 archive refusal
-// carries its blockers (the nodes holding an unfinished run) beside the
-// message. Any other refusal body keeps whatever detail it carries.
-async function archiveRefusalDetail(res) {
-  let detail = `Archive failed: ${res.status}`;
+// The server's refusal sentence for the row's user, for archive, unarchive and permanent delete. A 409 refusal carries
+// its blockers beside the message (the archive's: the nodes holding an unfinished run). A blocker the message already
+// names is not repeated. A refusal with no body keeps the status line under the action's label.
+async function refusalDetail(res, failedLabel) {
+  let detail = `${failedLabel}: ${res.status}`;
   try {
     const body = await res.json();
     const d = body && body.detail;
@@ -102,7 +102,8 @@ async function archiveRefusalDetail(res) {
       detail = d;
     } else if (d && typeof d === 'object') {
       detail = d.message || detail;
-      if (Array.isArray(d.blockers) && d.blockers.length) detail += '\n' + d.blockers.join('\n');
+      const unnamed = Array.isArray(d.blockers) ? d.blockers.filter((blocker) => !detail.includes(blocker)) : [];
+      if (unnamed.length) detail += '\n' + unnamed.join('\n');
     }
   } catch (err) {
     // A bodyless refusal keeps the status line.
@@ -112,7 +113,7 @@ async function archiveRefusalDetail(res) {
 
 async function deleteSessionPermanently(sessionId) {
   const res = await fetch(`/api/sessions/${sessionId}/permanent`, { method: 'DELETE' });
-  if (!res.ok) throw new Error(`Permanent delete failed: ${res.status}`);
+  if (!res.ok) throw new Error(await refusalDetail(res, 'Permanent delete failed'));
   if (currentFilter === 'archived') archivedForgetSession(sessionId);
   await removeSessionRowInline(sessionId);
 }
@@ -120,7 +121,7 @@ async function deleteSessionPermanently(sessionId) {
 async function unarchiveSession(id) {
   try {
     const res = await fetch(`/api/sessions/${id}/unarchive`, { method: 'POST' });
-    if (!res.ok) throw new Error(await archiveRefusalDetail(res));
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Unarchive failed'));
     // A task node's restore answers with the restored ids: the target plus
     // its archived ancestor chain, so the archived list drops them all. A
     // legacy session's restore answers with the session metadata. Its row is
@@ -214,6 +215,7 @@ function confirmDeletePermanently(sessionId) {
         await deleteSessionPermanently(sessionId);
       } catch (err) {
         console.error('Permanent delete failed:', err);
+        showToast(err.message, true);
       }
     },
   });

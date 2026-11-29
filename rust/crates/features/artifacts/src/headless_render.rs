@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::CRASHPAD_HANDLER_EXE;
-use charliebot_core::proc_identity::{parse_stat_fields, read_stat_text};
+use charliebot_core::proc_identity::{CMDLINE_FIELD, parse_stat_fields, process_dir, read_cmdline, read_stat_text};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
@@ -800,9 +800,9 @@ fn exe_name_needed(argv: &[String]) -> bool {
 }
 
 fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
-  let argv_raw = match fs::read(format!("/proc/{pid}/cmdline")) {
+  let argv_raw = match read_cmdline(&process_dir(pid)) {
     Ok(argv) => argv,
-    Err(error) => return field_read_failure(pid, "cmdline", error),
+    Err(error) => return field_read_failure(pid, CMDLINE_FIELD, error),
   };
   if argv_raw.is_empty() {
     return Ok(ProcessRead::Gone);

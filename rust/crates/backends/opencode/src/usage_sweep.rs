@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use charliebot_core::proc_identity;
 use charliebot_registry::usage::{FreelistResult, SourceSweep, SweepScope};
 use memchr::memmem;
 use rusqlite::Connection;
@@ -103,7 +104,7 @@ fn count_writers(proc_root: &Path) -> anyhow::Result<usize> {
     if pid.parse::<u32>() == Ok(own_pid) {
       continue;
     }
-    let cmdline = match fs::read(entry.path().join("cmdline")) {
+    let cmdline = match proc_identity::read_cmdline(&entry.path()) {
       Ok(cmdline) => cmdline,
       Err(error) => {
         // The process vanished, or its cmdline is not readable by this process, so it is no writer this sweep can see.

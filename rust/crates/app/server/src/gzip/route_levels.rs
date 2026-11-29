@@ -6,11 +6,12 @@
 //! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
 //! level that reproduces the body.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
@@ -244,4 +245,132 @@ async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
   let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
+}
+
+/// One answer's status, headers and body through the app, for a request that names `accept` as its `Accept-Encoding`
+/// and `if_none_match` as its `If-None-Match`, when each is given.
+async fn answer_with_headers(
+  app: &App,
+  path: &str,
+  accept: Option<&str>,
+  if_none_match: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+  let mut request = Request::builder().uri(path).header(header::AUTHORIZATION, format!("Bearer {ACCESS_KEY}"));
+  if let Some(accept) = accept {
+    request = request.header(header::ACCEPT_ENCODING, accept);
+  }
+  if let Some(tag) = if_none_match {
+    request = request.header(header::IF_NONE_MATCH, tag);
+  }
+  let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+  let response = response.expect("the route answers");
+  let status = response.status();
+  let headers = response.headers().clone();
+  let body = response.into_body().collect().await.expect("the body reads").to_bytes().to_vec();
+  (status, headers, body)
+}
+
+/// The ETag a `coding` form of the answer named `identity_tag` takes: the identity tag with the coding's name before
+/// its closing quote (RFC 9110 section 8.8.3).
+fn coded_tag_of(identity_tag: &str, coding: &str) -> String {
+  let unquoted = identity_tag.strip_suffix('"').expect("an identity tag ends with its closing quote");
+  format!("{unquoted}-{coding}\"")
+}
+
+fn tag_text(headers: &HeaderMap, class: &str) -> String {
+  headers
+    .get(header::ETAG)
+    .unwrap_or_else(|| panic!("{class} names its answer's version with an ETag"))
+    .to_str()
+    .expect("an ETag is visible ASCII")
+    .to_string()
+}
+
+/// Asks the route for its identity answer and its gzip answer. The gzip answer names the identity answer's tag with
+/// the gzip coding, and its decoded body is the identity body. A body that moves between two requests (a status token,
+/// a row a background task just wrote) gives the two answers different bodies, so the pair is asked again until both
+/// hold one body.
+async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &str) {
+  const ATTEMPTS: usize = 10;
+  for _ in 0..ATTEMPTS {
+    let (status, identity_headers, identity) = answer_with_headers(app, path, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{class} answers its identity body");
+    let identity_tag = tag_text(&identity_headers, class);
+
+    let (status, headers, body) = answer_with_headers(app, path, Some("gzip"), None).await;
+    assert_eq!(status, StatusCode::OK, "{class} answers its gzip form");
+    assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{class} names its coding");
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut decoded).expect("the gzip form inflates");
+    if decoded != identity {
+      continue;
+    }
+    assert_eq!(
+      tag_text(&headers, class),
+      coded_tag_of(&identity_tag, "gzip"),
+      "{class}: the gzip form names the identity tag {identity_tag} with the coding's name"
+    );
+    return;
+  }
+  panic!("{class}: the identity and gzip answers held different bodies in {ATTEMPTS} attempts");
+}
+
+#[tokio::test]
+async fn the_search_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  assert_gzip_answer_names_identity_tag(&fixture.app, "search", "/api/sessions/search?q=needle").await;
+}
+
+#[tokio::test]
+async fn the_compact_listing_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  assert_gzip_answer_names_identity_tag(&fixture.app, "compact listing", "/api/sessions/?compact=1").await;
+}
+
+#[tokio::test]
+async fn the_bootstrap_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/bootstrap", fixture.session);
+  assert_gzip_answer_names_identity_tag(&fixture.app, "bootstrap", &path).await;
+}
+
+#[tokio::test]
+async fn the_full_events_file_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/events.jsonl", fixture.session);
+  assert_gzip_answer_names_identity_tag(&fixture.app, "full events file", &path).await;
+}
+
+/// A request that names a coded tag gets `304` with no body, and the identity tag does not name the gzip form.
+#[tokio::test]
+async fn a_request_naming_the_gzip_tag_gets_304_with_no_body() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/events.jsonl", fixture.session);
+  let (_, identity_headers, _) = answer_with_headers(&fixture.app, &path, None, None).await;
+  let identity_tag = tag_text(&identity_headers, "full events file");
+  let (_, gzip_headers, _) = answer_with_headers(&fixture.app, &path, Some("gzip"), None).await;
+  let coded_tag = tag_text(&gzip_headers, "full events file");
+
+  let (status, headers, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&coded_tag)).await;
+  assert_eq!(status, StatusCode::NOT_MODIFIED, "the coded tag answers 304");
+  assert!(body.is_empty(), "a 304 carries no body");
+  assert_eq!(tag_text(&headers, "full events file"), coded_tag);
+
+  let (status, _, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&identity_tag)).await;
+  assert_eq!(status, StatusCode::OK, "the identity tag does not name the gzip form");
+  assert!(!body.is_empty());
+}
+
+/// The other JSON answers that set their own coding name the identity answer's tag with it too: the status answer, the
+/// session tree and the whole sidebar listing.
+#[tokio::test]
+async fn the_status_tree_and_whole_listing_gzip_answers_name_the_identity_tag() {
+  let fixture = fixture().await;
+  for (class, path) in [
+    ("status answer", "/api/sessions/status?filter=all"),
+    ("session tree", "/api/sessions/tree"),
+    ("whole listing", "/api/sessions/"),
+  ] {
+    assert_gzip_answer_names_identity_tag(&fixture.app, class, path).await;
+  }
 }

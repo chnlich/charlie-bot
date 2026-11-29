@@ -134,7 +134,8 @@ impl Store {
       let progress = events.iter().filter(|event| run_logs::is_thinking_tokens_event(*event)).count();
       rendered += lines - progress;
       read += lines;
-      for message in self.events_to_messages_at(&events, start)?.into_iter().rev() {
+      let newest_messages = self.events_to_messages_at(&events, start)?.into_iter().rev();
+      for message in newest_messages {
         if !is_for_you_row(&message) {
           continue;
         }

@@ -1307,7 +1307,8 @@ pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
 /// Return the newest tool row opened by these run events, with its preview and source timestamp.
 pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
   let mut unnamed = UnnamedPass::new("run_last_tool");
-  for event in events.iter().rev() {
+  let newest_first = events.iter().rev();
+  for event in newest_first {
     let call = match ChatEventType::of(event.field("type").and_then(EventFields::as_str_field)) {
       ChatEventType::Assistant => run_assistant_tool_uses(*event)
         .into_iter()
@@ -1434,7 +1435,8 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
 
 /// Return the newest non-empty assistant text and its source timestamp.
 pub fn run_last_assistant_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>> {
-  for event in events.iter().rev() {
+  let newest_first = events.iter().rev();
+  for event in newest_first {
     if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::ASSISTANT) {
       continue;
     }
@@ -1458,7 +1460,8 @@ pub fn run_last_assistant_text<E: EventFields>(events: &[&E]) -> StoreResult<Opt
 /// Return the newest non-empty result or assistant text and its source timestamp.
 pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>> {
   let mut unnamed = UnnamedPass::new("run_last_text");
-  for event in events.iter().rev() {
+  let newest_first = events.iter().rev();
+  for event in newest_first {
     match ChatEventType::of(event.field("type").and_then(EventFields::as_str_field)) {
       ChatEventType::Result => {
         if let Some(text) =
@@ -1576,7 +1579,8 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
 /// Return the selected error text, its first line, its event position and timestamp.
 pub fn run_cause<E: EventFields>(events: &[&E]) -> Option<(String, String, usize, String)> {
   for key in ["message", "content"] {
-    for (index, event) in events.iter().enumerate().rev() {
+    let newest_indexed = events.iter().enumerate().rev();
+    for (index, event) in newest_indexed {
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::ERROR) {
         continue;
       }

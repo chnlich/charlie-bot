@@ -747,7 +747,8 @@ impl SessionMetadata {
   pub fn to_response_value(&self, slots: &[MetadataSlot]) -> Value {
     let mut value = serde_json::to_value(self).expect("session metadata serializes to JSON");
     let object = value.as_object_mut().expect("session metadata serializes to an object");
-    for slot in slots.iter().filter(|slot| slot.on == MetadataFile::Session) {
+    let session_slots = slots.iter().filter(|slot| slot.on == MetadataFile::Session);
+    for slot in session_slots {
       for field in &slot.fields {
         object.entry(field.name.to_string()).or_insert_with(|| field.default.clone());
       }
@@ -972,12 +973,14 @@ fn finish_metadata(
   let mut placed_slots = std::collections::HashSet::new();
   for (name, value) in fields {
     output.insert(name.to_string(), value);
-    for (index, slot) in slots.iter().enumerate().filter(|(_, slot)| slot.on == on && slot.after == Some(name)) {
+    let slots_after_name = slots.iter().enumerate().filter(|(_, slot)| slot.on == on && slot.after == Some(name));
+    for (index, slot) in slots_after_name {
       place_slot(&mut output, extras, slot);
       placed_slots.insert(index);
     }
   }
-  for (index, slot) in slots.iter().enumerate().filter(|(_, slot)| slot.on == on) {
+  let slots_on = slots.iter().enumerate().filter(|(_, slot)| slot.on == on);
+  for (index, slot) in slots_on {
     if slot.after.is_none() || !placed_slots.contains(&index) {
       place_slot(&mut output, extras, slot);
       placed_slots.insert(index);

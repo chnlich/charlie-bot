@@ -356,7 +356,8 @@ impl<'a> NodeReads<'a> {
 
   /// Take identities already read for this pass, so the page reads no history twice.
   fn seed_identities(&mut self, ids: Vec<String>, identities: Vec<Option<FileIdentity>>) {
-    for (session_id, identity) in ids.into_iter().zip(identities) {
+    let id_identity_pairs = ids.into_iter().zip(identities);
+    for (session_id, identity) in id_identity_pairs {
       self.identities.entry(session_id).or_insert(identity);
     }
   }
@@ -2178,7 +2179,8 @@ impl Store {
     })?;
     let mut facts = RunFacts::default();
     let mut unnamed = UnnamedPass::new("run_facts_at");
-    for event in newest_first.iter().rev() {
+    let oldest_first = newest_first.iter().rev();
+    for event in oldest_first {
       unnamed
         .note_type(event.get("type").and_then(CompactValue::as_str), event.get("id").and_then(CompactValue::as_str));
       facts.observe(event);
@@ -2938,7 +2940,8 @@ fn archived_with(
       None => break false,
     }
   };
-  for node_id in chain.into_iter().rev() {
+  let root_first = chain.into_iter().rev();
+  for node_id in root_first {
     if !inherited {
       inherited = task_state(node_id)? != "open";
     }
@@ -2967,7 +2970,8 @@ fn fold_task_facts_from(
 ) -> StoreResult<bool> {
   let mut run_facts = run_facts;
   let mut unnamed = UnnamedPass::new("fold_task_facts_from");
-  for (index, event) in events.iter().enumerate() {
+  let indexed_events = events.iter().enumerate();
+  for (index, event) in indexed_events {
     if index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
       return Ok(false);
     }
@@ -3190,7 +3194,8 @@ fn fold_task_facts_from(
           facts.imported_pending_ids.insert(input_id.to_string());
         }
         facts.input_candidates.clear();
-        for (prior_index, prior) in facts.events_by_id.values().enumerate() {
+        let prior_events = facts.events_by_id.values().enumerate();
+        for (prior_index, prior) in prior_events {
           if prior_index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
             return Ok(false);
           }
@@ -3340,7 +3345,8 @@ fn fold_node_facts_from(
   }
   // A malformed task fold still has complete Run facts, since the Run-facts memo is independent.
   // Valid histories collect both sets during the task fold above.
-  for (index, event) in events.iter().enumerate() {
+  let indexed_events = events.iter().enumerate();
+  for (index, event) in indexed_events {
     if index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
       return Ok(false);
     }
@@ -3408,7 +3414,8 @@ fn observe_run_facts(
   should_stop: &mut impl FnMut() -> bool,
 ) -> StoreResult<bool> {
   let mut unnamed = UnnamedPass::new("observe_run_facts");
-  for (index, event) in events.iter().enumerate() {
+  let indexed_events = events.iter().enumerate();
+  for (index, event) in indexed_events {
     if index % TASK_FACTS_STOP_CHECK_INTERVAL == 0 && should_stop() {
       return Ok(false);
     }

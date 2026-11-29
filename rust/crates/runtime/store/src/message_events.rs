@@ -102,7 +102,8 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
   let mut deferred_by_end: HashMap<usize, Vec<(usize, &'a E)>> = HashMap::new();
   for (start, end) in complete_intervals {
     let mut deferred = Vec::new();
-    for (index, event) in events.iter().copied().enumerate().take(end).skip(start + 1) {
+    let window_events = events.iter().copied().enumerate().take(end).skip(start + 1);
+    for (index, event) in window_events {
       if event.field("type").and_then(EventFields::as_str_field) != Some(event_types::USER) {
         continue;
       }
@@ -123,7 +124,8 @@ pub fn stable_history_projection<'a, E: EventFields>(events: &[&'a E]) -> StoreR
     }
   }
   let mut projected = Vec::new();
-  for (index, event) in events.iter().copied().enumerate() {
+  let indexed_events = events.iter().copied().enumerate();
+  for (index, event) in indexed_events {
     if !deferred_indices.contains(&index) {
       projected.push((index, event));
     }
@@ -144,7 +146,8 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
   let mut interval_start = None;
   let mut closed = 0;
   let mut unnamed = UnnamedPass::new("interval_scan");
-  for (index, event) in events.into_iter().enumerate() {
+  let indexed_events = events.into_iter().enumerate();
+  for (index, event) in indexed_events {
     let type_value = event.field("type");
     let has_session_id = event.field("session_id").is_some_and(event_types::is_truthy);
     let no_type = type_value.is_none_or(E::is_null);

@@ -66,7 +66,8 @@ impl WriteFaults {
   pub(crate) fn decide(&self, write: &Write<'_>) -> Option<i32> {
     let mut faults = lock(&self.faults, "write fault list");
     let mut failed = None;
-    for fault in faults.iter_mut().filter(|fault| fault.target.matches(write)) {
+    let matching = faults.iter_mut().filter(|fault| fault.target.matches(write));
+    for fault in matching {
       if fault.remaining > 0 {
         fault.remaining -= 1;
         fault.hits.push(Hit::Failed);

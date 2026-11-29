@@ -206,7 +206,9 @@ impl Store {
     if let Some(value) = visit_file_facts_from_end(&live_path, live_end, types, &mut visit)? {
       return Ok(Some(value));
     }
-    for archive in self.archive_paths(session_id)?.iter().rev() {
+    let archives = self.archive_paths(session_id)?;
+    let newest_first = archives.iter().rev();
+    for archive in newest_first {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1111,7 +1113,8 @@ impl Store {
     let mut archived_raw = Vec::new();
     let mut kept_raw = Vec::new();
     let mut split_reached = false;
-    for (index, line) in normalized.split_terminator('\n').enumerate() {
+    let numbered_lines = normalized.split_terminator('\n').enumerate();
+    for (index, line) in numbered_lines {
       if split_reached {
         kept_raw.push(line);
         continue;
@@ -1307,7 +1310,8 @@ fn count_lines_in_ranges(file: &fs::File, len: u64, ranges: usize, path: &Path) 
   let mut checkpoints = vec![(0, 0)];
   for scan in counts {
     let scan = scan.map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-    for (k, byte) in scan.checkpoints.iter().enumerate() {
+    let numbered_checkpoints = scan.checkpoints.iter().enumerate();
+    for (k, byte) in numbered_checkpoints {
       checkpoints.push((total + k * LINE_INDEX_STRIDE + 1, *byte));
     }
     total += scan.count;

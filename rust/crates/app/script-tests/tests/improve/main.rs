@@ -1,4 +1,5 @@
-//! The `mock-home` program's generator, run for real. One seed gives byte-identical output, and the non-reply event-log
+//! The `mock-home` program's generator, run for real. One seed into one path gives byte-identical output, and the
+//! non-reply event-log
 //! sizes of a mid-size run follow the production shape. Every finished turn ends with a separator.
 //! Each test writes its own output into a sandbox it owns. Release tests serve the generator against a trial server.
 
@@ -52,13 +53,17 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[ignore = "integration"]
 fn test_generate_one_seed_gives_byte_identical_output_twice() {
   let sandbox = Sandbox::new();
-  let first = sandbox.dir("first");
-  let second = sandbox.dir("second");
-  generate(&sandbox, &first, "2", "11");
-  generate(&sandbox, &second, "2", "11");
+  let home = sandbox.dir("home");
+  generate(&sandbox, &home, "2", "11");
+  let first_files = files(&home);
 
-  let first_files = files(&first);
-  let second_files = files(&second);
+  // A card link names the home's absolute path (the live `/absolute_filepath/` form), so the bytes depend on the
+  // output path by design. The second run goes to the same path, so the guarantee is "one seed, one path".
+  fs::remove_dir_all(&home).expect("removing the first home");
+  fs::create_dir_all(&home).expect("recreating the home");
+  generate(&sandbox, &home, "2", "11");
+
+  let second_files = files(&home);
   assert_eq!(first_files.keys().collect::<Vec<_>>(), second_files.keys().collect::<Vec<_>>());
   for (path, bytes) in &first_files {
     assert_eq!(second_files.get(path), Some(bytes), "{} differs between two runs of one seed", path.display());

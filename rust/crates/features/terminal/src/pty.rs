@@ -265,7 +265,7 @@ impl PtyAttachment {
           libc::write(libc::STDERR_FILENO, exec_error_bytes.as_ptr().cast(), exec_error_bytes.len());
           libc::_exit(1);
         }
-      },
+      }
       ForkptyResult::Parent { child, master } => {
         attachment.pid = Some(child);
         attachment.fd = master.into_raw_fd();

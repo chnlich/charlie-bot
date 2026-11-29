@@ -13,7 +13,7 @@ use charliebot_compat::compression::{
 };
 use lru::LruCache;
 
-use super::json_response::json_bytes_response;
+use crate::routes::json_response::json_bytes_response;
 
 type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
 

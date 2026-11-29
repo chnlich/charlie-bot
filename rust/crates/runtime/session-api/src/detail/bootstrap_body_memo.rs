@@ -11,7 +11,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 
-use super::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+use crate::detail::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
 
 /// One body-memo entry: the payload key, the JSON body, its kept compressed form when built, and the wire bytes the
 /// untrimmed payload takes.

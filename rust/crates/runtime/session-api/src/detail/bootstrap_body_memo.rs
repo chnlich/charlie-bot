@@ -1,0 +1,96 @@
+//! The bootstrap route's body memo: one session's JSON body, its kept compressed form per coding, and the wire size of
+//! the untrimmed payload. The payload is built under the memo's lock; the compression runs with the lock released.
+
+use std::sync::{Arc, LazyLock, Mutex};
+
+use bytes::Bytes;
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_one, is_same_body, zstd_request_body,
+};
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::{Store, StoreResult};
+
+use super::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+
+/// One body-memo entry: the payload key, the JSON body, its kept compressed form when built, and the wire bytes the
+/// untrimmed payload takes.
+struct BodyMemoEntry {
+  key: PageBootstrapKey,
+  body: Bytes,
+  compressed: Option<CachedEncoding>,
+  untrimmed: usize,
+}
+
+/// The bootstrap route's JSON body one request built last, with its kept compressed form when a request asked for one
+/// and the wire bytes the untrimmed payload takes.
+///
+/// The body carries the session's message tail: the largest session's is about a hundred megabytes, and building and
+/// serializing it takes about two hundred milliseconds. A repeat request whose payload inputs still hold their value
+/// serves the bytes already built. The key is the page bootstrap's, so a page and this route memoize the same payload
+/// under the same inputs. One entry holds one session, as the page's memo does.
+#[derive(Default)]
+pub(super) struct BootstrapBodyMemo {
+  entry: Mutex<Option<BodyMemoEntry>>,
+}
+
+pub(super) static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
+
+/// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
+/// `memo` when every payload input still holds its value.
+pub(super) fn bootstrap_body(
+  memo: &BootstrapBodyMemo,
+  store: &Store,
+  cfg: &Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+  encoding: ResponseEncoding,
+) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize)> {
+  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
+  let matches_cached = match (&inputs, entry.as_ref()) {
+    (Some(inputs), Some(cached)) => cached.key.matches(inputs),
+    _ => false,
+  };
+  let (plain, untrimmed, held) = if matches_cached {
+    let cached = entry.as_ref().expect("matched entry exists");
+    (cached.body.clone(), cached.untrimmed, true)
+  } else {
+    let payload = build_bootstrap_payload(store, cfg, meta)?;
+    let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
+    let untrimmed = payload.untrimmed_wire_bytes;
+    let held = inputs.is_some();
+    if let Some(inputs) = &inputs {
+      *entry = Some(BodyMemoEntry {
+        key: PageBootstrapKey::from_inputs(inputs),
+        body: body.clone(),
+        compressed: None,
+        untrimmed,
+      });
+    }
+    (body, untrimmed, held)
+  };
+  let Some(coding) = encoding.compressed() else {
+    return Ok((plain, None, untrimmed));
+  };
+  if let Some(bytes) = entry
+    .as_ref()
+    .filter(|cached| is_same_body(&cached.body, &plain))
+    .and_then(|cached| CachedEncoding::held(&cached.compressed, coding))
+  {
+    return Ok((bytes, Some(coding), untrimmed));
+  }
+  // The compression runs with the memo's lock released. The form is kept only if the memo still holds this body.
+  drop(entry);
+  let compressed = Bytes::from(match coding {
+    CompressedEncoding::Gzip => gzip_level_one(&plain),
+    CompressedEncoding::Zstd => zstd_request_body(&plain),
+  });
+  if held {
+    let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
+    if let Some(cached) = entry.as_mut().filter(|cached| is_same_body(&cached.body, &plain)) {
+      let bytes = CachedEncoding::keep(&mut cached.compressed, coding, compressed);
+      return Ok((bytes, Some(coding), untrimmed));
+    }
+  }
+  Ok((compressed, Some(coding), untrimmed))
+}

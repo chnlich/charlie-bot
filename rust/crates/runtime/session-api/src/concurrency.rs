@@ -729,15 +729,27 @@ fn history_answer(
     let tag = format!("\"{range}-{}-{build:x}\"", HISTORY_PROCESS.as_str());
     *memo = Some(HistoryMemo { range, records, to, tag, body, compressed: None });
   }
-  let entry = memo.as_mut().expect("the memo holds the entry this request built or found");
-  let compressed = encoding.compressed().filter(|_| entry.body.len() >= MINIMUM_DEFLATE_BYTES).map(|coding| {
-    let bytes = CachedEncoding::get_or_replace(&mut entry.compressed, coding, |coding| match coding {
-      CompressedEncoding::Gzip => gzip_level_four(&entry.body),
-      CompressedEncoding::Zstd => zstd_request_body(&entry.body),
-    });
-    CachedEncoding { encoding: coding, bytes }
+  let entry = memo.as_ref().expect("the memo holds the entry this request built or found");
+  let body = entry.body.clone();
+  let tag = entry.tag.clone();
+  let Some(coding) = encoding.compressed().filter(|_| body.len() >= MINIMUM_DEFLATE_BYTES) else {
+    return Ok(HistoryAnswer { body, compressed: None, tag });
+  };
+  if let Some(bytes) = CachedEncoding::held(&entry.compressed, coding) {
+    return Ok(HistoryAnswer { body, compressed: Some(CachedEncoding { encoding: coding, bytes }), tag });
+  }
+  // The compression runs with the memo's lock released; the form is kept only if the memo still holds this build.
+  drop(memo);
+  let bytes = Bytes::from(match coding {
+    CompressedEncoding::Gzip => gzip_level_four(&body),
+    CompressedEncoding::Zstd => zstd_request_body(&body),
   });
-  Ok(HistoryAnswer { body: entry.body.clone(), compressed, tag: entry.tag.clone() })
+  let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
+  let bytes = match memo.as_mut().filter(|entry| entry.tag == tag) {
+    Some(entry) => CachedEncoding::keep(&mut entry.compressed, coding, bytes),
+    None => bytes,
+  };
+  Ok(HistoryAnswer { body, compressed: Some(CachedEncoding { encoding: coding, bytes }), tag })
 }
 
 #[cfg(test)]
@@ -1085,6 +1097,8 @@ mod tests {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+    let gzip_tag = response.headers()[header::ETAG].to_str().unwrap().to_string();
+    assert!(gzip_tag.ends_with("-gzip\""), "the gzip form names its own tag: {gzip_tag}");
     let compressed = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
     assert!(compressed.len() < plain.len(), "the gzip form is smaller than the plain body");
     let mut decoded = Vec::new();
@@ -1097,6 +1111,8 @@ mod tests {
       Request::builder().uri(HISTORY_PATH).header(header::ACCEPT_ENCODING, "gzip, zstd").body(Body::empty()).unwrap();
     let zstd_response = history(State(Arc::clone(&features)), zstd_request).await;
     assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
+    let zstd_tag = zstd_response.headers()[header::ETAG].to_str().unwrap().to_string();
+    assert!(zstd_tag.ends_with("-zstd\"") && zstd_tag != gzip_tag, "the zstd form names its own tag: {zstd_tag}");
     let zstd_compressed = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
     assert_eq!(zstd::decode_all(&zstd_compressed[..]).unwrap(), plain.as_ref());
     assert_eq!(

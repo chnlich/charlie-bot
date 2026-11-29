@@ -20,7 +20,6 @@ use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, header};
 
-use crate::headers::header_text;
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT, APPLICATION_X_7Z_COMPRESSED,
   APPLICATION_ZIP, FONT_WOFF, IMAGE_GIF, IMAGE_HEIC, IMAGE_JPEG, IMAGE_PNG, IMAGE_VND_MICROSOFT_ICON, IMAGE_WEBP,
@@ -66,23 +65,29 @@ pub const SKIP_MEDIA_PREFIXES: &[&str] = &[
 ///
 /// A coding named without a weight has full weight and `q=0` forbids it, so `gzip;q=0` is not acceptable. The wildcard
 /// is not consulted: a request that names no coding of its own takes the identity body, as it did before this
-/// negotiation existed. The first `Accept-Encoding` value is the one read, as [`header_text`] returns it.
+/// negotiation existed. Every `Accept-Encoding` field line is read as one list (RFC 9110 section 5.3), and the last form
+/// that names the coding sets its weight.
+///
+/// A malformed weight refuses its coding, and a line that is not visible ASCII names no coding. Identity is always a
+/// valid response, so an unreadable request takes it rather than an error.
 pub fn accepted_weight(headers: &HeaderMap, coding: &str) -> Option<f32> {
-  let accept = header_text(headers, &header::ACCEPT_ENCODING);
   let mut weight = None;
-  for form in accept.split(',') {
-    let mut parameters = form.split(';');
-    let name = parameters.next().unwrap_or_default().trim();
-    if !name.eq_ignore_ascii_case(coding) {
-      continue;
-    }
-    let mut value = 1.0f32;
-    for parameter in parameters {
-      if let Some(weight) = parameter.trim().strip_prefix("q=") {
-        value = weight.trim().parse().unwrap_or(0.0);
+  for line in headers.get_all(header::ACCEPT_ENCODING) {
+    for form in line.to_str().unwrap_or_default().split(',') {
+      let mut parameters = form.split(';');
+      let name = parameters.next().unwrap_or_default().trim();
+      if !name.eq_ignore_ascii_case(coding) {
+        continue;
       }
+      let mut value = 1.0f32;
+      for parameter in parameters {
+        if let Some(weight) = parameter.trim().strip_prefix("q=") {
+          // A weight that does not parse is 0, so `gzip;q=x` refuses gzip.
+          value = weight.trim().parse().unwrap_or(0.0);
+        }
+      }
+      weight = Some(value);
     }
-    weight = Some(value);
   }
   weight.filter(|value| *value > 0.0)
 }
@@ -104,6 +109,24 @@ impl CompressedEncoding {
   }
 }
 
+/// A response extension that marks a response whose handler negotiated its own content coding. The transport passes such
+/// a response through untouched, so a client the handler sent identity still gets identity.
+#[derive(Clone, Copy, Debug)]
+pub struct HandlerNegotiated;
+
+/// The entity tag a response takes when `coding` changes its representation: the tag with the coding's name before its
+/// closing quote, as in `"<hex>-zstd"`. Each coding of one body has its own tag (RFC 9110 section 8.8.3).
+pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
+  let unquoted = tag.strip_suffix('"').expect("a server-set entity tag ends with its closing quote");
+  format!("{unquoted}-{}\"", coding.content_encoding())
+}
+
+/// Whether `a` and `b` are one body: the same bytes at the same address. A memo that compressed a body holds a clone of
+/// it, so an equal address names that body alone while the clone lives.
+pub fn is_same_body(a: &Bytes, b: &Bytes) -> bool {
+  a.len() == b.len() && a.as_ptr() == b.as_ptr()
+}
+
 /// One cached compressed form of a body, tagged by its coding so switching codings replaces the buffer rather than
 /// retaining multiple compressed copies per version.
 #[derive(Clone)]
@@ -113,18 +136,17 @@ pub struct CachedEncoding {
 }
 
 impl CachedEncoding {
-  /// Returns the cached bytes when they carry `encoding`, or builds and stores them via `encode`.
-  pub fn get_or_replace(
-    slot: &mut Option<Self>,
-    encoding: CompressedEncoding,
-    encode: impl FnOnce(CompressedEncoding) -> Vec<u8>,
-  ) -> Bytes {
-    if let Some(cached) = slot.as_ref()
-      && cached.encoding == encoding
-    {
-      return cached.bytes.clone();
+  /// The kept form of `slot` in `encoding`, when the slot holds that coding.
+  pub fn held(slot: &Option<Self>, encoding: CompressedEncoding) -> Option<Bytes> {
+    slot.as_ref().filter(|cached| cached.encoding == encoding).map(|cached| cached.bytes.clone())
+  }
+
+  /// Keeps `bytes`, the `encoding` form of a body, in `slot` and returns the bytes to serve. A slot that already holds
+  /// that coding keeps its own bytes, so the first form stored wins; a slot that holds another coding takes this one.
+  pub fn keep(slot: &mut Option<Self>, encoding: CompressedEncoding, bytes: Bytes) -> Bytes {
+    if let Some(held) = Self::held(slot, encoding) {
+      return held;
     }
-    let bytes = Bytes::from(encode(encoding));
     *slot = Some(Self { encoding, bytes: bytes.clone() });
     bytes
   }
@@ -254,11 +276,13 @@ pub fn zstd_fast_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_FAST_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
-/// The zstd level of a dynamic API body whose version a memo keeps: the session listing and the status answer.
+/// The zstd level of a dynamic API body a memo keeps: the session listings (whole and compact) and the search and tree
+/// answers. The status answer takes gzip, and the events tail takes gzip level four.
 ///
 /// On multi-megabyte session listings, level 9 runs faster than gzip level 8/9 while keeping compressed bytes smaller
-/// than gzip; level 19 would stall each cache miss for over a second.
-pub const ZSTD_DYNAMIC_LEVEL: i32 = ZSTD_HEAD_LEVEL;
+/// than gzip. Level 19 is not used for these bodies: the transport memo's level-19 form of a complete body (see
+/// [`ZSTD_MEMOIZED_LEVEL`]) costs over two seconds per miss on the 14,451-row status body the status answer measures.
+pub const ZSTD_DYNAMIC_LEVEL: i32 = 9;
 
 /// The level-9 zstd form of a dynamic API body.
 pub fn zstd_dynamic_body(data: &[u8]) -> Vec<u8> {
@@ -281,7 +305,9 @@ pub fn zstd_request_body(data: &[u8]) -> Vec<u8> {
 /// The memo keeps the output, so the one-time compression buys the smaller bytes for every repeat request. Level 19
 /// trades a slower one-time compression for a smaller body. On the 7,160-session mock home the chat page body falls
 /// from 99,974 bytes (the memoized gzip form) to 86,817 (13.2%). That costs about 120 ms of a version's first
-/// request.
+/// request. The transport memo (`gzip.rs`) applies this level to every complete body with an ETag up to its cap,
+/// JSON API bodies included, and the templating page memo applies it to page bodies. The dynamic listings and
+/// answers take [`ZSTD_DYNAMIC_LEVEL`] instead.
 pub const ZSTD_MEMOIZED_LEVEL: i32 = 19;
 
 /// The level-19 zstd form of a body a memo serves on every repeat request.
@@ -430,6 +456,8 @@ pub fn level_one_bytes_deflated() -> u64 {
 mod tests {
   use std::io::Read;
 
+  use http::HeaderValue;
+
   use super::*;
 
   #[test]
@@ -449,6 +477,24 @@ mod tests {
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0, zstd")), ResponseEncoding::Zstd);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0")), ResponseEncoding::Identity);
     assert_eq!(ResponseEncoding::for_request(&headers("zstd;q=0, gzip;q=0.2")), ResponseEncoding::Gzip);
+  }
+
+  #[test]
+  fn a_malformed_weight_refuses_its_coding_and_every_field_line_is_read() {
+    let headers = |value: &'static str| {
+      let mut headers = HeaderMap::new();
+      headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+      headers
+    };
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x")), ResponseEncoding::Identity);
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x, zstd")), ResponseEncoding::Zstd);
+    let mut lines = HeaderMap::new();
+    lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+    lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    assert_eq!(ResponseEncoding::for_request(&lines), ResponseEncoding::Gzip);
+    let mut not_ascii = HeaderMap::new();
+    not_ascii.append(header::ACCEPT_ENCODING, HeaderValue::from_bytes(b"gzip\xff").unwrap());
+    assert_eq!(ResponseEncoding::for_request(&not_ascii), ResponseEncoding::Identity);
   }
 
   #[test]
@@ -475,15 +521,23 @@ mod tests {
   }
 
   #[test]
-  fn cached_encoding_replaces_the_kept_buffer_when_the_coding_switches() {
+  fn a_kept_form_serves_its_coding_and_a_switch_replaces_the_slot() {
     let mut slot = None;
-    let gz = CachedEncoding::get_or_replace(&mut slot, CompressedEncoding::Gzip, |_| b"gz".to_vec());
+    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none());
+    let gz = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"gz"));
     assert_eq!(gz.as_ref(), b"gz");
-    let gz_again = CachedEncoding::get_or_replace(&mut slot, CompressedEncoding::Gzip, |_| panic!("cache hit"));
-    assert_eq!(gz_again, gz);
-    let zstd = CachedEncoding::get_or_replace(&mut slot, CompressedEncoding::Zstd, |_| b"zst".to_vec());
+    let gz_again = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"other"));
+    assert_eq!(gz_again, gz, "the first form stored for a coding wins");
+    let zstd = CachedEncoding::keep(&mut slot, CompressedEncoding::Zstd, Bytes::from_static(b"zst"));
     assert_eq!(zstd.as_ref(), b"zst");
     assert_eq!(slot.as_ref().unwrap().encoding, CompressedEncoding::Zstd);
+    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none(), "a switch replaces the kept form");
+  }
+
+  #[test]
+  fn an_etag_names_each_coding_of_one_body() {
+    assert_eq!(coded_entity_tag("\"abc\"", CompressedEncoding::Gzip), "\"abc-gzip\"");
+    assert_eq!(coded_entity_tag("\"abc\"", CompressedEncoding::Zstd), "\"abc-zstd\"");
   }
 
   #[test]

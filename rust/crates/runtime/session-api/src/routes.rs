@@ -12,9 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, accepted_weight, gzip_memoized_body, zstd_dynamic_body,
-};
+use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, accepted_weight, gzip_memoized_body};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
@@ -35,21 +33,17 @@ use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::SidebarFields;
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
+mod compressed;
+
+use compressed::{SEARCH_COMPRESSED_MEMO, TREE_COMPRESSED_MEMO, compressed_response};
+
 static ACTIVE_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsListMemos::default);
 static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
 static MOVE_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
 const STATUS_BODY_MEMO_LIMIT: usize = 4;
 
 type StatusBodyCache = Mutex<LruCache<StatusKey, Arc<StatusBody>>>;
-type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
-
-fn compressed_body_memo(limit: usize) -> CompressedBodyCache {
-  Mutex::new(LruCache::new(NonZeroUsize::new(limit).expect("the compressed memo limit is nonzero")))
-}
-
 static STATUS_BODY_MEMO: OnceLock<StatusBodyCache> = OnceLock::new();
-static SEARCH_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(2));
-static TREE_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(4));
 
 /// The body length below which the transport middleware leaves a response uncompressed (`GZipMiddleware`).
 const TRANSPORT_GZIP_MINIMUM_SIZE: usize = 1000;
@@ -234,11 +228,16 @@ impl StatusBody {
 
   /// The bytes a request that accepts gzip sends, or plain bytes otherwise.
   fn bytes(&self, wants_gzip: bool) -> Bytes {
-    if wants_gzip {
-      self.gzip.get_or_init(|| Bytes::from(gzip_memoized_body(&self.plain))).clone()
-    } else {
-      self.plain.clone()
+    if !wants_gzip {
+      return self.plain.clone();
     }
+    if let Some(gzip) = self.gzip.get() {
+      return gzip.clone();
+    }
+    // The compression runs before the once-cell is set, so a concurrent first request does not wait on it. The cell
+    // keeps the form that was set first.
+    let gzip = Bytes::from(gzip_memoized_body(&self.plain));
+    self.gzip.get_or_init(|| gzip).clone()
   }
 }
 
@@ -259,9 +258,14 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 }
 
 /// The response for one status body, gzip-compressed when the request accepts gzip.
+///
+/// The status answer takes gzip alone, so it carries [`HandlerNegotiated`]: a client that takes only zstd gets the
+/// identity body the parent served, not the zstd form the transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
   let wants_gzip = accepted_weight(request.headers(), "gzip").is_some();
-  json_bytes_response(body.bytes(wants_gzip), wants_gzip.then_some(CompressedEncoding::Gzip))
+  let mut response = json_bytes_response(body.bytes(wants_gzip), wants_gzip.then_some(CompressedEncoding::Gzip));
+  response.extensions_mut().insert(HandlerNegotiated);
+  response
 }
 
 /// The route patterns `routes` mounts, the merged writes, fork and detail routers included. The trailing-slash redirect
@@ -1017,31 +1021,6 @@ fn parse_session_ids(ids: &str) -> Vec<String> {
   api::parse_session_ids(ids)
 }
 
-/// One compressed response from a per-route body memo, keeping the latest coding requested per body version.
-fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &'static CompressedBodyCache) -> Response {
-  let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
-    return json_bytes_response(Bytes::from(body), None);
-  };
-  let compressed = {
-    let mut cache = memo.lock().expect("compressed body memo mutex is not poisoned");
-    if let Some(cached) = cache.get(&body).filter(|cached| cached.encoding == coding) {
-      cached.bytes.clone()
-    } else {
-      let encoded = Bytes::from(compress_dynamic(&body, coding));
-      cache.put(body, CachedEncoding { encoding: coding, bytes: encoded.clone() });
-      encoded
-    }
-  };
-  json_bytes_response(compressed, Some(coding))
-}
-
-fn compress_dynamic(plain: &[u8], coding: CompressedEncoding) -> Vec<u8> {
-  match coding {
-    CompressedEncoding::Gzip => gzip_memoized_body(plain),
-    CompressedEncoding::Zstd => zstd_dynamic_body(plain),
-  }
-}
-
 fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
   let mut builder = Response::builder()
     .status(StatusCode::OK)
@@ -1063,12 +1042,27 @@ mod tests {
   use axum::http::StatusCode;
   use base64::Engine;
   use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+  use charliebot_compat::compression::zstd_dynamic_body;
   use charliebot_registry::route_claims::RouteClaims;
   use charliebot_registry::{Registry, store_hooks};
   use charliebot_store::Store;
   use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 
   use super::*;
+
+  #[test]
+  fn the_status_answer_takes_gzip_alone_and_the_identity_body_is_handler_negotiated() {
+    // A client that takes only zstd gets the identity body the parent served. The marker keeps the transport from
+    // compressing it with zstd, which it would do to an identity response of this size.
+    let body = StatusBody::new(Bytes::from(vec![b' '; 2048]));
+    let zstd_only = Request::builder().header(header::ACCEPT_ENCODING, "zstd").body(Body::empty()).unwrap();
+    let identity = status_response(&zstd_only, &body);
+    assert!(identity.headers().get(header::CONTENT_ENCODING).is_none());
+    assert!(identity.extensions().get::<HandlerNegotiated>().is_some());
+    let gzip = Request::builder().header(header::ACCEPT_ENCODING, "gzip, zstd").body(Body::empty()).unwrap();
+    let gzipped = status_response(&gzip, &body);
+    assert_eq!(gzipped.headers()[header::CONTENT_ENCODING], "gzip");
+  }
 
   #[test]
   fn route_claims_follow_the_mounted_patterns_and_refuse_an_unrouted_sub_path() {

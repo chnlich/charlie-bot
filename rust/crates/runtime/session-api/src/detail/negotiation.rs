@@ -11,7 +11,9 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{CachedEncoding, CompressedEncoding, gzip_level_one, zstd_fast_body};
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, HandlerNegotiated, gzip_level_one, zstd_fast_body,
+};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
 use charliebot_store::{StoreResult, path_error};
@@ -36,13 +38,14 @@ pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: Compres
   let mtime_ns = timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64;
   let size = metadata.size();
   let key = (path.to_path_buf(), mtime_ns, size);
-  if let Some(cached) = EVENTS_FILE_COMPRESSED_MEMO
+  if let Some(bytes) = EVENTS_FILE_COMPRESSED_MEMO
     .lock()
     .expect("events-file compressed memo mutex is not poisoned")
     .get(&key)
     .filter(|cached| cached.encoding == coding)
+    .map(|cached| cached.bytes.clone())
   {
-    return Ok(cached.bytes.clone());
+    return Ok(bytes);
   }
   let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
   let compressed = Bytes::from(match coding {
@@ -50,12 +53,18 @@ pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: Compres
     CompressedEncoding::Zstd => zstd_fast_body(&bytes),
   });
   let mut memo = EVENTS_FILE_COMPRESSED_MEMO.lock().expect("events-file compressed memo mutex is not poisoned");
+  if let Some(kept) = memo.get(&key).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone()) {
+    return Ok(kept);
+  }
   memo.put(key, CachedEncoding { encoding: coding, bytes: compressed.clone() });
   Ok(compressed)
 }
 
 /// One window of the events file: its bytes, the byte offset where the window starts, and its compressed form when
 /// the request negotiated gzip or zstd.
+///
+/// The window negotiates its own coding (gzip alone), so it carries [`HandlerNegotiated`] and the transport passes it
+/// through: a client that takes only zstd gets the identity window the parent served.
 pub(super) fn events_window_response(body: Bytes, compressed: Option<CachedEncoding>, start: u64) -> Response {
   let (served, encoding) = match compressed {
     Some(compressed) => (compressed.bytes, Some(compressed.encoding.content_encoding())),
@@ -66,7 +75,8 @@ pub(super) fn events_window_response(body: Bytes, compressed: Option<CachedEncod
     .header(header::CONTENT_TYPE, "application/x-ndjson")
     .header(header::CONTENT_LENGTH, served.len())
     .header("x-window-start", start)
-    .header(header::VARY, ACCEPT_ENCODING);
+    .header(header::VARY, ACCEPT_ENCODING)
+    .extension(HandlerNegotiated);
   if let Some(encoding) = encoding {
     builder = builder.header(header::CONTENT_ENCODING, encoding);
   }

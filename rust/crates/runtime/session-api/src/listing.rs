@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_agents::pool_display::{session_metadata_shown, show_display_member};
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, zstd_dynamic_body,
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, is_same_body, zstd_dynamic_body,
 };
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::event_types::POOL;
@@ -1286,95 +1286,27 @@ pub fn sessions_list_response(
   let Some(coding) = encoding.compressed() else {
     return json_bytes_response(whole.body.clone(), None);
   };
-  let compressed = CachedEncoding::get_or_replace(&mut whole.compressed, coding, |coding| match coding {
-    CompressedEncoding::Gzip => gzip_memoized_body(&whole.body),
-    CompressedEncoding::Zstd => zstd_dynamic_body(&whole.body),
+  if let Some(compressed) = CachedEncoding::held(&whole.compressed, coding) {
+    return json_bytes_response(compressed, Some(coding));
+  }
+  // The compression runs with the state lock released; the form is kept only if the state still holds this body.
+  let body = whole.body.clone();
+  drop(state);
+  let compressed = Bytes::from(match coding {
+    CompressedEncoding::Gzip => gzip_memoized_body(&body),
+    CompressedEncoding::Zstd => zstd_dynamic_body(&body),
   });
+  let mut state = memos.state.lock().expect("sessions list memo mutex is not poisoned");
+  let compressed = match state.whole_body.as_mut().filter(|whole| is_same_body(&whole.body, &body)) {
+    Some(whole) => CachedEncoding::keep(&mut whole.compressed, coding, compressed),
+    None => compressed,
+  };
   json_bytes_response(compressed, Some(coding))
 }
 
-/// A sidebar listing's column text and its kept compressed form.
-///
-/// The Workspace filter refetches the listing on every session or task-tree change, and the page already carries the
-/// same rows in the column form [`active_page_json_text`] writes. The compact response serves that text in place of a
-/// row array. The row texts it joins are the page's own fields, so the sidebar decodes it with the same
-/// `expandSessionColumns` the page's inline listing takes. Its compression memo reuses the previous body while the text
-/// keeps its allocation, and the row memo re-renders only the rows a corpus change moved.
-///
-/// One memo serves one form. The session-move picker reads four fields of the same corpus, so it asks for that form
-/// through a memo of its own and leaves the Workspace's columns untouched. The first-screen form keeps a memo of its
-/// own too. The sidebar asks for it on every filter switch, and a request pair that alternated the two forms would
-/// re-render the full listing each time.
-#[derive(Default)]
-pub struct CompactListingMemo {
-  rows: PageRowsMemo,
-  body: Mutex<Option<CompactListingBody>>,
-  screen_rows: PageRowsMemo,
-  screen_body: Mutex<Option<CompactListingBody>>,
-}
+mod compact;
 
-struct CompactListingBody {
-  text: Arc<String>,
-  compressed: Option<CachedEncoding>,
-}
-
-/// The row schema and projection one compact listing serves.
-#[derive(Clone, Copy)]
-pub enum ListingForm {
-  /// The Workspace's column form, which the sidebar decodes into the rows the full listing sends.
-  Sidebar,
-  /// The session-move picker's four columns.
-  Move,
-}
-
-impl ListingForm {
-  fn schema(self) -> RowSchema {
-    match self {
-      Self::Sidebar => RowSchema::Listing,
-      Self::Move => RowSchema::Move,
-    }
-  }
-}
-
-impl CompactListingMemo {
-  /// The compact listing for this corpus, compressed when the request negotiates gzip or zstd.
-  ///
-  /// `screen` answers the rows the sidebar paints before the reader expands a group, with each group's whole row
-  /// count under `$screen`. The reader who expands one asks for the full form. `active` names the session the page
-  /// shows, whose root the first screen keeps visible whatever its rank in the list.
-  pub fn response(
-    &self,
-    request: &Request<Body>,
-    store: &Store,
-    page: &PageRows,
-    form: ListingForm,
-    screen: bool,
-    active: Option<&str>,
-  ) -> Response {
-    let (scope, rows_memo, body_memo) = if screen {
-      (PageRowsScope::FirstScreen { active }, &self.screen_rows, &self.screen_body)
-    } else {
-      (PageRowsScope::EveryRow, &self.rows, &self.body)
-    };
-    let text = match page_json_text(store, page, None, scope, rows_memo, LISTING_PROJECTION, form.schema()) {
-      Ok(text) => text,
-      Err(error) => return charliebot_compat::responses::internal_error("RuntimeError", error.to_string()),
-    };
-    let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
-      return json_bytes_response(Bytes::copy_from_slice(text.as_bytes()), None);
-    };
-    let mut body = body_memo.lock().expect("the compact listing memo mutex is not poisoned");
-    if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, &text)) {
-      *body = Some(CompactListingBody { text: Arc::clone(&text), compressed: None });
-    }
-    let cached = body.as_mut().expect("compact listing body was just populated");
-    let compressed = CachedEncoding::get_or_replace(&mut cached.compressed, coding, |coding| match coding {
-      CompressedEncoding::Gzip => gzip_memoized_body(text.as_bytes()),
-      CompressedEncoding::Zstd => zstd_dynamic_body(text.as_bytes()),
-    });
-    json_bytes_response(compressed, Some(coding))
-  }
-}
+pub use compact::{CompactListingMemo, ListingForm};
 
 /// The ids a row-refresh request names, or `None` for a full-list request.
 pub fn row_refresh_ids(request: &Request<Body>) -> Option<Vec<String>> {

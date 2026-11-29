@@ -109,8 +109,8 @@ pub struct Templating {
   render_memo: Mutex<Vec<RenderMemo>>,
   /// The stable globals one config and credentials version produced.
   globals_memo: Mutex<Option<StableGlobalsMemo>>,
-  /// The compressed forms of the last eight page bodies compressed, the oldest first.
-  page_gzips: Mutex<Vec<PageCompressed>>,
+  /// The compressed forms of the page bodies last compressed, one per body and coding, the oldest first.
+  page_forms: Mutex<Vec<PageCompressed>>,
   /// The icon data the current static-tree revision supplied to Rust and template callers.
   icons: Mutex<Option<IconSnapshot>>,
   /// The served form of each static page tail, kept while the watch revision holds it.
@@ -220,7 +220,7 @@ impl Templating {
       render_cache: Mutex::new(None),
       render_memo: Mutex::new(Vec::new()),
       globals_memo: Mutex::new(None),
-      page_gzips: Mutex::new(Vec::new()),
+      page_forms: Mutex::new(Vec::new()),
       icons: Mutex::new(None),
       static_tails: Mutex::new(Vec::new()),
       watch: TreeWatch::new(&trees),
@@ -358,7 +358,7 @@ impl Templating {
     // and an unchanged body costs a `304` instead of a transfer.
     let mut response = match coding {
       Some(coding) => {
-        compressed_html(coding.content_encoding(), page_compressed(&self.page_gzips, name, html.as_bytes(), coding))
+        compressed_html(coding.content_encoding(), page_compressed(&self.page_forms, name, html.as_bytes(), coding))
       }
       None => responses::html(html),
     };
@@ -1421,7 +1421,7 @@ mod tests {
     let second = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
     let second_body = axum::body::to_bytes(second.into_body(), usize::MAX).await.unwrap();
     assert_eq!(second_body, first_body);
-    assert_eq!(templating.page_gzips.lock().unwrap().len(), 1, "the repeat served the body it kept");
+    assert_eq!(templating.page_forms.lock().unwrap().len(), 1, "the repeat served the body it kept");
 
     let zstd = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
     assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
@@ -1432,7 +1432,7 @@ mod tests {
     let zstd_repeat = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
     let zstd_repeat_body = axum::body::to_bytes(zstd_repeat.into_body(), usize::MAX).await.unwrap();
     assert_eq!(zstd_repeat_body, zstd_body);
-    assert_eq!(templating.page_gzips.lock().unwrap().len(), 1, "zstd replaces the slot for the same body");
+    assert_eq!(templating.page_forms.lock().unwrap().len(), 2, "zstd keeps its own form beside the gzip one");
 
     let plain = templating.render_page(&features, "bulk.html", &json!({}), &parts(None)).unwrap();
     assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());

@@ -16,7 +16,7 @@ use charliebot_agents::model_pool::MISSING_BACKEND_OPTION;
 use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, gzip_level_one, zstd_request_body,
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, gzip_level_one,
 };
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
@@ -41,7 +41,10 @@ use crate::api;
 use crate::route_support::{Query, blocking_store};
 use crate::{listing, worker_transcript};
 
+mod bootstrap_body_memo;
 mod negotiation;
+
+use bootstrap_body_memo::{BOOTSTRAP_BODY_MEMO, bootstrap_body};
 
 const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
 /// The bootstrap field of the For-you rows before the first screen, oldest first. Every session carries it; a worker
@@ -428,77 +431,6 @@ impl PageBootstrapKey {
       && self.backend == inputs.backend
       && Arc::ptr_eq(&self.config, inputs.config)
       && self.events == inputs.events
-  }
-}
-
-/// One body-memo entry: the payload key, the JSON body, its kept compressed form when built, and the wire bytes the
-/// untrimmed payload takes.
-struct BodyMemoEntry {
-  key: PageBootstrapKey,
-  body: Bytes,
-  compressed: Option<CachedEncoding>,
-  untrimmed: usize,
-}
-
-/// The bootstrap route's JSON body one request built last, with its kept compressed form when a request asked for one
-/// and the wire bytes the untrimmed payload takes.
-///
-/// The body carries the session's message tail: the largest session's is about a hundred megabytes, and building and
-/// serializing it takes about two hundred milliseconds. A repeat request whose payload inputs still hold their value
-/// serves the bytes already built. The key is the page bootstrap's, so a page and this route memoize the same payload
-/// under the same inputs. One entry holds one session, as the page's memo does.
-#[derive(Default)]
-struct BootstrapBodyMemo {
-  entry: Mutex<Option<BodyMemoEntry>>,
-}
-
-static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
-
-/// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
-/// `memo` when every payload input still holds its value.
-fn bootstrap_body(
-  memo: &BootstrapBodyMemo,
-  store: &Store,
-  cfg: &Arc<CharlieBotConfig>,
-  meta: &SessionMetadata,
-  encoding: ResponseEncoding,
-) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize)> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
-  let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
-  let matches_cached = match (&inputs, entry.as_ref()) {
-    (Some(inputs), Some(cached)) => cached.key.matches(inputs),
-    _ => false,
-  };
-  let (plain, mut cached_compressed, untrimmed, held) = if matches_cached {
-    let cached = entry.as_ref().expect("matched entry exists");
-    (cached.body.clone(), cached.compressed.clone(), cached.untrimmed, true)
-  } else {
-    let payload = build_bootstrap_payload(store, cfg, meta)?;
-    let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
-    let untrimmed = payload.untrimmed_wire_bytes;
-    let held = inputs.is_some();
-    if let Some(inputs) = &inputs {
-      *entry = Some(BodyMemoEntry {
-        key: PageBootstrapKey::from_inputs(inputs),
-        body: body.clone(),
-        compressed: None,
-        untrimmed,
-      });
-    }
-    (body, None, untrimmed, held)
-  };
-  match encoding.compressed() {
-    None => Ok((plain, None, untrimmed)),
-    Some(coding) => {
-      let bytes = CachedEncoding::get_or_replace(&mut cached_compressed, coding, |coding| match coding {
-        CompressedEncoding::Gzip => gzip_level_one(&plain),
-        CompressedEncoding::Zstd => zstd_request_body(&plain),
-      });
-      if held {
-        entry.as_mut().expect("the memo holds the body it built").compressed = cached_compressed;
-      }
-      Ok((bytes, Some(coding), untrimmed))
-    }
   }
 }
 
@@ -1360,6 +1292,8 @@ mod tests {
   use charliebot_store::for_you::{self, FOR_YOU_MAX_JSON_BYTES, FOR_YOU_MAX_ROWS};
   use charliebot_store::run_records::RunKind;
   use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskCaller};
+
+  use charliebot_compat::compression::zstd_request_body;
 
   use super::*;
   use crate::test_support::{answer, create_node, feature_context, feature_context_with_auto};

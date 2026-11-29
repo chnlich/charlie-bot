@@ -21,6 +21,7 @@ use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::model_pool;
+use charliebot_agents::test_final_stdout;
 use charliebot_claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_claude_code::claude_config;
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
@@ -3842,8 +3843,7 @@ async fn launch_devin_error_worker(
   for (index, call) in calls.iter().enumerate() {
     stage_devin_response(&fake_bin, index + 1, call.stderr, call.exit_code, call.succeeded)?;
   }
-  // SAFETY: this test binary races on nothing else that reads the variable.
-  unsafe { std::env::set_var("CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR", fake_program_bin()) };
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
     *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") })
   });
@@ -4018,7 +4018,7 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
   stage_devin_response(&fake_bin, 1, DEVIN_DAILY_RESET, 1, false)?;
-  unsafe { std::env::set_var("CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR", fake_program_bin()) };
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST.with(|cell| {
     *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.path().join("fake-home") });
   });

@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
+use charliebot_agents::test_final_stdout;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections,
@@ -395,8 +396,7 @@ async fn run_fake_devin_manager_turn(
   session_id: &str,
   native_session_id: Option<&str>,
 ) -> anyhow::Result<(Option<String>, Arc<FeatureContext>, Vec<charliebot_store::ChatEvent>)> {
-  // SAFETY: the tests that run this function race on nothing else that reads the variable.
-  unsafe { std::env::set_var("CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR", fake_program_bin()) };
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   let option = devin_option();
   let registry = registry_with_devin(fake_bin, home);
   let (cfg, features) = config_with_features(home, Some(option.clone()), registry.clone(), true)?;

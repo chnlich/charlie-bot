@@ -23,6 +23,8 @@ pub mod runner;
 pub mod runs;
 pub mod ssh_guard;
 pub mod temporary_unavailable;
+#[cfg(feature = "test-support")]
+pub mod test_final_stdout;
 pub mod transport;
 
 pub use backend_types::build_backend;

@@ -103,15 +103,15 @@ impl RunRequest {
   }
 }
 
-/// The final-stdout supervisor a process-spawning test names through `CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR`: a
-/// test binary is no supervisor, so the test points at a helper that implements the supervisor entry point. Release
-/// builds keep `None`, which resolves to the server executable at spawn time.
-#[cfg(debug_assertions)]
+/// The final-stdout supervisor a process-spawning test names through `test_final_stdout`: a test binary is no
+/// supervisor, so the test points at a helper that implements the supervisor entry point. Builds without the
+/// `test-support` feature keep `None`, which resolves to the server executable at spawn time.
+#[cfg(feature = "test-support")]
 fn test_final_stdout_supervisor() -> Option<PathBuf> {
-  std::env::var_os("CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR").map(PathBuf::from)
+  crate::test_final_stdout::final_stdout_supervisor()
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(feature = "test-support"))]
 fn test_final_stdout_supervisor() -> Option<PathBuf> {
   None
 }

@@ -306,7 +306,8 @@ pub async fn checked_reply_findings(
 ) -> Result<Option<Vec<String>>, WebReplyError> {
   let events = load_events(features, session_id).await?;
   let reply_index = run_id.map(|run_id| run_reply_index(events.iter().map(SharedChatEvent::as_ref), run_id));
-  for event in events.iter().rev() {
+  let newest_first = events.iter().rev();
+  for event in newest_first {
     let matches = match (run_id, reply_index) {
       (Some(run_id), Some(reply_index)) => {
         event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)

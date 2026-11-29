@@ -198,7 +198,8 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   let now = fields.get("now").map(|value| nullable_text(value, "now", &mut problems));
   let waiting = fields.get("waiting").map(|value| waiting_items(value, &mut problems));
   let remaining = fields.get("remaining").map(|value| remaining_items(value, &mut problems));
-  for key in fields.keys().filter(|key| !ITEMS.contains(&key.as_str())) {
+  let extra_keys = fields.keys().filter(|key| !ITEMS.contains(&key.as_str()));
+  for key in extra_keys {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
   }
   if !problems.is_empty() {
@@ -294,7 +295,8 @@ fn assign_since(
 ) -> Result<Vec<WaitingItem>, WebReplyError> {
   let mut available: Vec<Option<&WaitingItem>> = stored_items.iter().map(Some).collect();
   let mut assigned: Vec<Option<WaitingItem>> = vec![None; new_items.len()];
-  for (index, item) in new_items.iter().enumerate() {
+  let numbered_new_items = new_items.iter().enumerate();
+  for (index, item) in numbered_new_items {
     let Some(match_slot) = available.iter().position(|stored| stored.is_some_and(|stored| stored.text == item.text))
     else {
       continue;
@@ -304,12 +306,14 @@ fn assign_since(
   }
   let mut new_groups: HashMap<String, Vec<usize>> = HashMap::new();
   let mut stored_groups: HashMap<String, Vec<usize>> = HashMap::new();
-  for (index, item) in new_items.iter().enumerate() {
+  let numbered_items_to_group = new_items.iter().enumerate();
+  for (index, item) in numbered_items_to_group {
     if assigned[index].is_none() {
       new_groups.entry(links.target(item)?).or_default().push(index);
     }
   }
-  for (slot, stored) in available.iter().enumerate() {
+  let numbered_available = available.iter().enumerate();
+  for (slot, stored) in numbered_available {
     if let Some(stored) = stored {
       stored_groups.entry(links.target(stored)?).or_default().push(slot);
     }
@@ -317,7 +321,8 @@ fn assign_since(
   for indices in new_groups.values() {
     let target = links.target(&new_items[indices[0]])?;
     let paired = stored_groups.get(&target).map(Vec::as_slice).unwrap_or_default();
-    for (position, index) in indices.iter().enumerate() {
+    let numbered_indices = indices.iter().enumerate();
+    for (position, index) in numbered_indices {
       assigned[*index] = Some(match paired.get(position).and_then(|slot| available[*slot]) {
         Some(stored) => {
           WaitingItem { since: stored.since, since_exact: stored.since_exact, ..new_items[*index].clone() }
@@ -366,7 +371,8 @@ fn status_payload_with_clicked(status: &WebStatus, clicked: &[(String, usize)]) 
   let mut payload = status_payload(status);
   let version = payload["waiting_version"].as_str().expect("a status payload has its waiting version").to_string();
   let waiting = payload["waiting"].as_array_mut().expect("a status payload has a waiting list");
-  for (index, item) in waiting.iter_mut().enumerate() {
+  let numbered_waiting = waiting.iter_mut().enumerate();
+  for (index, item) in numbered_waiting {
     item["answered"] = json!(item_answered(&version, index + 1, clicked));
   }
   payload
@@ -755,8 +761,9 @@ fn waiting_item(item: &Value, loc: &str, problems: &mut Vec<Problem>) -> Option<
       None
     }
   };
-  for key in fields.keys().filter(|key| !matches!(key.as_str(), "text" | "context" | "link" | "since" | "since_exact"))
-  {
+  let extra_keys =
+    fields.keys().filter(|key| !matches!(key.as_str(), "text" | "context" | "link" | "since" | "since_exact"));
+  for key in extra_keys {
     problems.push(Problem { loc: nested_loc(loc, key), msg: EXTRA_FORBIDDEN });
   }
   text.map(|text| WaitingItem { text, context, link, since, since_exact })
@@ -771,7 +778,8 @@ fn nested_loc(prefix: &str, field: &str) -> String {
 /// remaining milestone. A structured Waiting link is checked by the page-link owner.
 fn scanned_texts(patch: &StatusPatch) -> Vec<&str> {
   let mut texts: Vec<&str> = patch.goal.iter().chain(patch.now.iter()).flatten().map(String::as_str).collect();
-  for item in patch.waiting.iter().flatten() {
+  let waiting_items = patch.waiting.iter().flatten();
+  for item in waiting_items {
     texts.push(item.text.as_str());
     texts.extend([item.context.as_deref()].into_iter().flatten());
   }
@@ -840,7 +848,8 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
     && !items.is_empty()
   {
     let read_digests = read_item_digests(features, session_id, cold_read::ASK).await?;
-    for (index, item) in items.iter().enumerate() {
+    let numbered_items = items.iter().enumerate();
+    for (index, item) in numbered_items {
       let digest = match item_sha256(item) {
         Ok(digest) => digest,
         Err(_) if page_refusals.iter().any(|(refused_index, _)| *refused_index == index) => continue,

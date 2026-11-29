@@ -566,7 +566,8 @@ fn remaining_lines(remaining: &Value) -> Result<Vec<String>, CliExit> {
     return Ok(vec!["Remaining: Nothing".to_string()]);
   }
   let mut lines = vec!["Remaining:".to_string()];
-  for (index, item) in items.iter().enumerate() {
+  let numbered_items = items.iter().enumerate();
+  for (index, item) in numbered_items {
     lines.push(format!("  {}. {}", index + 1, text_repr::value_str(item)));
   }
   Ok(lines)

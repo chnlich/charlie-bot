@@ -143,7 +143,8 @@ async fn subtree_holds_wake(
   let mut cursor: Option<String> = None;
   loop {
     let page = subtree_page(features, parent_id, cursor.take()).await?;
-    for row in page.items.into_iter().filter(|row| row.task_state == OPEN) {
+    let open_rows = page.items.into_iter().filter(|row| row.task_state == OPEN);
+    for row in open_rows {
       if row.work_state == RUNNING {
         return Ok(true);
       }

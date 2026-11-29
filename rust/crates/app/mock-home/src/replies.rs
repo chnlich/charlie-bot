@@ -35,7 +35,7 @@ use crate::text;
 /// The chance that a turn after a session's first turn gets a reply.
 const LATER_TURN_REPLY_ODDS: f64 = 0.5;
 /// The labels of a reply's markdown links. Each link's URL names the reserved example domain.
-const LINK_LABELS: [&str; 6] =
+pub(crate) const LINK_LABELS: [&str; 6] =
   ["build log", "review thread", "queue entry", "design note", "test report", "rollout plan"];
 
 /// The form of a reply's text.
@@ -89,15 +89,8 @@ impl ReplyStream {
       Form::Linked => linked(&mut self.rng, self.language),
       Form::Longest => longest(&mut self.rng, self.language),
     };
-    let chars = visible_reply_chars(&content)?;
     let id = session_id(&mut self.rng);
-    Ok(json!({
-      "type": WEB_REPLY,
-      "content": content,
-      WEB_REPLY: {"chars": chars},
-      "id": id,
-      "timestamp": timestamp,
-    }))
+    web_reply_row(content, timestamp, id)
   }
 
   /// The form of a reply after the first two: mostly short or medium, with some linked and longest replies.
@@ -113,6 +106,19 @@ impl ReplyStream {
       Form::Longest
     }
   }
+}
+
+/// The `web_reply` row that `charliebot web reply` appends for `content`: its text, its visible character count, and
+/// the `id` and `timestamp` that the store stamps on each appended event.
+pub(crate) fn web_reply_row(content: String, timestamp: &str, id: String) -> Result<Value> {
+  let chars = visible_reply_chars(&content)?;
+  Ok(json!({
+    "type": WEB_REPLY,
+    "content": content,
+    WEB_REPLY: {"chars": chars},
+    "id": id,
+    "timestamp": timestamp,
+  }))
 }
 
 /// A reply of sentences that fills `REPLY_BUDGET_CHARS` visible characters. An English sentence follows the last with a
@@ -143,7 +149,7 @@ fn linked(rng: &mut Rng, language: Language) -> String {
 }
 
 /// The 64-bit FNV-1a hash of `bytes`: the seed of a session's reply stream.
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
   bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
@@ -260,6 +266,7 @@ mod tests {
   use std::path::{Path, PathBuf};
   use std::sync::Arc;
 
+  use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
   use charliebot_core::config::sessions_dir_in;
   use charliebot_core::event_types::{MASTER_DONE, USER};
   use charliebot_core::reply::is_over_budget;
@@ -437,7 +444,11 @@ mod tests {
     let manifest = Manifest::read(&sessions).unwrap();
     let log = fs::read_to_string(layout::chat_events_path(&sessions.join(&manifest.sessions[0].id))).unwrap();
     let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    let replies: Vec<&Value> = rows.iter().filter(|row| row["type"] == WEB_REPLY).collect();
+    // A card message is a web reply too, so the reply count leaves out the rows that link an artifact page.
+    let replies: Vec<&Value> = rows
+      .iter()
+      .filter(|row| row["type"] == WEB_REPLY && !row["content"].as_str().unwrap().contains(FILE_SERVER_MOUNT))
+      .collect();
     assert_eq!(replies.len(), 1, "the session's filler message gets its reply");
     let reply = replies[0];
     assert_eq!(reply[WEB_REPLY]["chars"], REPLY_BUDGET_CHARS);

@@ -52,6 +52,7 @@ use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::artifact_cards::{self, CardNode};
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::replies;
@@ -1089,6 +1090,16 @@ pub(crate) fn write_home(
     let archive = session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));
     let replies =
       replies::add_to_node(&log_path, archive.as_deref(), session.profile, &id, language, archive_offset, live_bytes)?;
+    let card_bytes = artifact_cards::add_to_node(&CardNode {
+      id: &id,
+      profile: session.profile,
+      index,
+      language,
+      log: &log_path,
+      staged: &session_dir,
+      linked: &home.join(&id),
+    })?;
+    let log_bytes = replies.live_bytes + card_bytes;
     let metadata = NodeMetadata {
       session: SessionMetadata {
         id: id.clone(),
@@ -1127,8 +1138,8 @@ pub(crate) fn write_home(
     }
     set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
-    manifest_sessions.push(ManifestSession { id, event_log_bytes: replies.live_bytes, last_message });
-    total += log.bytes + replies.added_bytes;
+    manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
+    total += log.bytes + replies.added_bytes + card_bytes;
   }
   write_imported_chat(staging, shape)?;
   let cron_tasks = cron::write_fixture(staging, &cron_bound_sessions(&plan)?)?;

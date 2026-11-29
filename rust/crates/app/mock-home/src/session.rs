@@ -87,6 +87,15 @@ pub(crate) fn final_event(final_text: &str, timestamp: &str) -> Value {
   json!({"type": event_types::USER, "content": final_text, "timestamp": timestamp})
 }
 
+/// The assistant event of one text answer, in the form the live writer appends: one text block.
+pub(crate) fn assistant_text_event(body: &str, timestamp: &str) -> Value {
+  json!({
+    "type": event_types::ASSISTANT,
+    "message": {"content": [{"type": "text", "text": body}]},
+    "timestamp": timestamp,
+  })
+}
+
 /// One random event. Above `LONG_EVENT_BUDGET` bytes left, its content is longer.
 fn next_event(rng: &mut Rng, text: &SyntheticText, timestamp: &str, budget: u64) -> Value {
   let kind = rng.unit();
@@ -97,12 +106,7 @@ fn next_event(rng: &mut Rng, text: &SyntheticText, timestamp: &str, budget: u64)
   if kind < 0.52 {
     let count = if budget > LONG_EVENT_BUDGET { rng.range(4, 40) } else { rng.range(1, 4) };
     let blocks: Vec<&str> = (0..count).map(|_| text.block(rng)).collect();
-    let body = blocks.join("\n\n");
-    return json!({
-      "type": event_types::ASSISTANT,
-      "message": {"content": [{"type": "text", "text": body}]},
-      "timestamp": timestamp
-    });
+    return assistant_text_event(&blocks.join("\n\n"), timestamp);
   }
   if kind < 0.8 {
     let (tool_name, tool_input) = text::tool_call(rng);

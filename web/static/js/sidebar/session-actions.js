@@ -359,9 +359,9 @@ async function setSessionGroup(sessionId, group) {
   }
 }
 
-// The group menu calls these without awaiting them, so a failure is caught here and shown in a toast above the composer:
-// the default toast position covers the composer's input. An uncaught rejection would leave the page unchanged with no
-// message.
+// The group menu calls these without awaiting them, so a failure is caught here and shown in a toast above the
+// composer: the default toast position covers the composer's input. An uncaught rejection would leave the page
+// unchanged with no message.
 async function renameGroup(oldName) {
   const newName = prompt(`Rename group "${oldName}" to:`, oldName);
   if (!newName || newName.trim() === '' || newName.trim() === oldName) return;

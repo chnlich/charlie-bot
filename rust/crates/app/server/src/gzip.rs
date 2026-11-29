@@ -806,4 +806,63 @@ mod tests {
       }
     }
   }
+
+  #[tokio::test]
+  async fn the_status_answer_takes_gzip_alone_through_the_transport() {
+    // The status answer negotiates gzip by the static assets' rule. A zstd-only client gets the identity body, and the
+    // transport passes the answer through, so the coding is the handler's alone. `gzip;q=0` and `x-gzip` get identity.
+    let home = tempfile::tempdir().expect("a temporary home");
+    std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
+      .expect("the credentials file");
+    let (app, features) = crate::packages::composed_app(home.path());
+    features
+      .store
+      .create_task(
+        CreateTask {
+          request_id: "synthetic-status".to_string(),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some("Synthetic status session".to_string()),
+          backend: Some("synthetic".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::System,
+        Map::new(),
+      )
+      .await
+      .expect("a synthetic session");
+    let cases: [(Option<&str>, Option<&str>); 6] = [
+      (None, None),
+      (Some("gzip"), Some("gzip")),
+      (Some("zstd"), None),
+      (Some("zstd, gzip"), Some("gzip")),
+      (Some("gzip;q=0"), None),
+      (Some("x-gzip"), None),
+    ];
+    for (accept, wire) in cases {
+      let mut request = Request::builder()
+        .uri("/api/sessions/status?filter=all")
+        .header(header::AUTHORIZATION, "Bearer synthetic-access-key");
+      if let Some(accept) = accept {
+        request = request.header(header::ACCEPT_ENCODING, accept);
+      }
+      let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+      let response = response.expect("the status answers");
+      assert_eq!(response.status(), StatusCode::OK, "Accept-Encoding {accept:?}");
+      let coding = response.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap().to_string());
+      assert_eq!(coding.as_deref(), wire, "the wire coding for Accept-Encoding {accept:?}");
+      let bytes = response.into_body().collect().await.expect("the status body").to_bytes();
+      let plain = match wire {
+        None => bytes.to_vec(),
+        Some(_) => {
+          let mut inflated = Vec::new();
+          flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the status inflates");
+          inflated
+        }
+      };
+      serde_json::from_slice::<serde_json::Value>(&plain).expect("the status body is JSON");
+    }
+  }
 }

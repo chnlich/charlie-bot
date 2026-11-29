@@ -14,7 +14,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, accepted_weight, gzip_memoized_body};
+use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body};
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
 use charliebot_registry::FeatureContext;
@@ -260,11 +260,12 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 
 /// The response for one status body, gzip-compressed when the request accepts gzip.
 ///
-/// The status answer takes gzip alone, so it carries [`HandlerNegotiated`]: a client that takes only zstd gets the
-/// identity body the parent served, not the zstd form the transport would otherwise give it.
+/// The status answer takes gzip alone, by the static assets' rule ([`ResponseEncoding::for_gzip_request`]), so it carries
+/// [`HandlerNegotiated`]: a client that takes only zstd gets the identity body the parent served, not the zstd form the
+/// transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
-  let wants_gzip = accepted_weight(request.headers(), "gzip").is_some();
-  let mut response = json_bytes_response(body.bytes(wants_gzip), wants_gzip.then_some(CompressedEncoding::Gzip));
+  let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
+  let mut response = json_bytes_response(body.bytes(coding.is_some()), coding);
   response.extensions_mut().insert(HandlerNegotiated);
   response
 }

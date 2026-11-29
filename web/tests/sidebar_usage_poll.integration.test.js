@@ -47,7 +47,7 @@ function buildContext(overrides = {}) {
         ok: true, headers: NO_STORED_COPY,
         async json() {
           return {
-            session: {id: 'session-a', thinking_since: '2026-03-31T20:42:52Z'},
+            session: {id: 'session-a', thinking_since: '2026-03-31T20:42:52Z', round_ratings: {'legacy:11474': 'thumbs_up'}},
             usage: usagePayload({context_tokens: 49179}),
             active_backend: context.ACTIVE_BACKEND_ID,
           };
@@ -142,6 +142,27 @@ test('pollActiveSessionView refreshes usage from the lazy usage endpoint', async
   assert.deepEqual(fetchCalls, ['/api/sessions/session-a/usage']);
   assert.deepEqual(renderedUsage, usagePayload({context_tokens: 49179}));
   assert.equal(context.THINKING_SINCE, '2026-03-31T20:42:52Z');
+});
+
+test('pollActiveSessionView replaces the round ratings a stored first screen drew and repaints the buttons', async () => {
+  const {context} = buildContext();
+  let appliedRatings = null;
+  let repaints = 0;
+
+  context.masterThinking = true;
+  context.renderUsageFromData = () => {};
+  context.ensureActiveSessionViewPolling = () => {};
+  context.setActiveRoundRatings = (roundRatings) => {
+    appliedRatings = roundRatings;
+  };
+  context.Chat.repaintRoundButtons = () => {
+    repaints += 1;
+  };
+
+  await context.pollActiveSessionView();
+
+  assert.deepEqual(appliedRatings, {'legacy:11474': 'thumbs_up'});
+  assert.equal(repaints, 1);
 });
 
 // ---------------------------------------------------------------------------

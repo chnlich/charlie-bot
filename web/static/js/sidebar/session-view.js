@@ -393,6 +393,10 @@ async function pollActiveSessionView(opts) {
     setSwitchableBackends(data.switchable_backends);
     updateActiveBackendBadges();
     globalThis.renderUsageFromData(data.usage);
+    // The session record holds the round ratings the server has now. A stored first screen can show older ones; each
+    // poll of the open session replaces them and repaints the round buttons already drawn.
+    setActiveRoundRatings(data.session.round_ratings || {});
+    Chat.repaintRoundButtons(document);
 
     if (!THINKING_SINCE && masterThinking) {
       globalThis.stopThinking();

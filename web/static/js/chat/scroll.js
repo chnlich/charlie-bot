@@ -57,7 +57,6 @@ function restoreBottomPin(container, wasAtBottom, forceScroll) {
 
 // Hide the button when user scrolls back to bottom
 document.addEventListener('DOMContentLoaded', () => {
-  Chat.initializeRoundRatings();
   const container = document.getElementById('messages');
   if (container) {
     container.addEventListener('scroll', () => {

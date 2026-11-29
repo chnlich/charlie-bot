@@ -11,7 +11,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 
-use super::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+use super::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
 
 /// One body-memo entry: the payload key, the JSON body, its kept compressed form when built, and the wire bytes the
 /// untrimmed payload takes.
@@ -30,15 +30,26 @@ struct BodyMemoEntry {
 /// serves the bytes already built. The key is the page bootstrap's, so a page and this route memoize the same payload
 /// under the same inputs. One entry holds one session, as the page's memo does.
 #[derive(Default)]
-pub(super) struct BootstrapBodyMemo {
+struct BootstrapBodyMemo {
   entry: Mutex<Option<BodyMemoEntry>>,
 }
 
-pub(super) static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
+static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
+
+/// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
+/// this module's memo. See [`bootstrap_body`].
+pub(super) fn cached_bootstrap_body(
+  store: &Store,
+  cfg: &Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+  encoding: ResponseEncoding,
+) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize)> {
+  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, cfg, meta, encoding)
+}
 
 /// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
 /// `memo` when every payload input still holds its value.
-pub(super) fn bootstrap_body(
+fn bootstrap_body(
   memo: &BootstrapBodyMemo,
   store: &Store,
   cfg: &Arc<CharlieBotConfig>,

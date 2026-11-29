@@ -8,15 +8,15 @@ use lru::LruCache;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Request, StatusCode, header};
+#[cfg(test)]
+use axum::http::header;
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, accepted_weight, gzip_memoized_body};
-use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::metadata::{
@@ -24,7 +24,6 @@ use charliebot_store::metadata::{
   SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::sidebar_state;
-use http::header::HeaderValue;
 use serde_json::{Map, Value, json};
 
 use crate::api;
@@ -34,8 +33,10 @@ use crate::sidebar::SidebarFields;
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
+mod json_response;
 
-use compressed::{SEARCH_COMPRESSED_MEMO, TREE_COMPRESSED_MEMO, compressed_response};
+use compressed::{search_response, tree_response};
+use json_response::json_bytes_response;
 
 static ACTIVE_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsListMemos::default);
 static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
@@ -893,7 +894,7 @@ fn tree_page_response(request: &Request<Body>, body: Vec<u8>) -> Response {
   if body.len() < TRANSPORT_GZIP_MINIMUM_SIZE {
     return responses::fast_json_rendered(StatusCode::OK, body);
   }
-  compressed_response(request, body, &TREE_COMPRESSED_MEMO)
+  tree_response(request, body)
 }
 
 async fn session_search(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
@@ -915,7 +916,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
     if let Err(error) = sidebar::count_memoized_read(&features.store, &features.registry, &rows) {
       return store_error(error);
     }
-    return compressed_response(&request, (*body).clone(), &SEARCH_COMPRESSED_MEMO);
+    return search_response(&request, (*body).clone());
   }
   let (answer, derived, sequence_fields) = match blocking_store(move || {
     let answer = search::search_sessions(&store, &q)?;
@@ -939,7 +940,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   if let Some(source) = &answer.source
     && let Some(body) = source.body(generation)
   {
-    return compressed_response(&request, (*body).clone(), &SEARCH_COMPRESSED_MEMO);
+    return search_response(&request, (*body).clone());
   }
   let body = match listing::search_columns_text(&features.store, &answer.rows, &derived, &sequence_fields) {
     Ok(text) => text.into_bytes(),
@@ -948,7 +949,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   if let Some(source) = &answer.source {
     source.remember_body(generation, Arc::new(body.clone()));
   }
-  compressed_response(&request, body, &SEARCH_COMPRESSED_MEMO)
+  search_response(&request, body)
 }
 
 fn apply_derived_fields(
@@ -1019,19 +1020,6 @@ fn fresh_sessions(
 
 fn parse_session_ids(ids: &str) -> Vec<String> {
   api::parse_session_ids(ids)
-}
-
-fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
-  let mut builder = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(coding) = encoding {
-    builder = builder
-      .header(header::CONTENT_ENCODING, HeaderValue::from_static(coding.content_encoding()))
-      .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
-  builder.body(Body::from(body)).expect("a JSON response builds")
 }
 
 #[cfg(test)]

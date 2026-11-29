@@ -13,23 +13,29 @@ use charliebot_compat::compression::{
 };
 use lru::LruCache;
 
-use super::json_bytes_response;
+use super::json_response::json_bytes_response;
 
-pub(super) type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
+type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
 
 fn compressed_body_memo(limit: usize) -> CompressedBodyCache {
   Mutex::new(LruCache::new(NonZeroUsize::new(limit).expect("the compressed memo limit is nonzero")))
 }
 
-pub(super) static SEARCH_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(2));
-pub(super) static TREE_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(4));
+static SEARCH_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(2));
+static TREE_COMPRESSED_MEMO: LazyLock<CompressedBodyCache> = LazyLock::new(|| compressed_body_memo(4));
+
+/// The search answer's compressed response, from the search body memo.
+pub(super) fn search_response(request: &Request<Body>, body: Vec<u8>) -> Response {
+  compressed_response(request, body, &SEARCH_COMPRESSED_MEMO)
+}
+
+/// The tree answer's compressed response, from the tree body memo.
+pub(super) fn tree_response(request: &Request<Body>, body: Vec<u8>) -> Response {
+  compressed_response(request, body, &TREE_COMPRESSED_MEMO)
+}
 
 /// One compressed response from a per-route body memo, keeping the latest coding requested per body version.
-pub(super) fn compressed_response(
-  request: &Request<Body>,
-  body: Vec<u8>,
-  memo: &'static CompressedBodyCache,
-) -> Response {
+fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &'static CompressedBodyCache) -> Response {
   let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
     return json_bytes_response(Bytes::from(body), None);
   };

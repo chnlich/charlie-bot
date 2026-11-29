@@ -10,14 +10,23 @@ target.
 The bench runs on the build host through the remote runner, because it builds the server and starts a trial:
 
 ```sh
-dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir "$OUT"
-dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --before-rev "$REV" --out-dir "$OUT"
+dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir "$OUT" --build-dir "$BUILD"
+dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --before-rev "$REV" \
+  --out-dir "$OUT" --build-dir "$BUILD"
 dev/remote-run/run.sh dev/poor-network/run.sh --side both --before-clone "$CLONE" --change-patch "$PATCH" \
-  --scenarios auto --out-dir "$OUT"
+  --scenarios auto --out-dir "$OUT" --build-dir "$BUILD"
 ```
+
+Each side builds its server in its own cargo target directory, `<build dir>/poor-network-<side>`, never under
+`--out-dir`, so a run directory holds no build tree. Inside an improve round (`IMPROVE_DIRECTION` set) `--build-dir`
+may be omitted: the build then uses the round's pinned target cache, which the round's trim and free-space floor bound.
+Any other run must name `--build-dir`; without it the run exits 2 before it builds anything. Each run directory's
+`server-<side>.txt` records the commit its binary was built from, the binary's path and its sha256, so the report still
+shows which binary ran.
 
 | Option | Meaning |
 |---|---|
+| `--build-dir DIR` | Where each side's cargo target directory goes, `DIR/poor-network-<side>`; outside `--out-dir`. Required outside an improve round; inside one it defaults to the round's target cache. |
 | `--side after` | Measure this tree. |
 | `--side before` | Measure `--before-rev` (default `origin/main`) of the clone at `--before-clone`. |
 | `--side both` | Measure the before side, then the after side. Without `--before-rev` the before side is the stored reference R (see "Stored reference"). If the before side is the reference commit (`CALIBRATION_REFERENCE`) and its calibration does not reproduce, stop with exit 3 and do not run the after side. |

@@ -2,11 +2,12 @@
 # The poor-network bench's entry command. It runs on the build host inside a synced tree, through
 # dev/remote-run/run.sh, and drives the scenarios of README.md against a trial server on the mock home.
 #
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --before-rev <rev> --before-clone <clone>
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --before-clone <clone> \
-#     --change-patch <file>
-#   dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir <dir> --before-run <stored run dir> \
-#     --before-bench-rev <rev> --open-cpu-rate <rate>
+#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
+#     --before-rev <rev> --before-clone <clone>
+#   dev/remote-run/run.sh dev/poor-network/run.sh --side both --out-dir <dir> --build-dir <dir> \
+#     --before-clone <clone> --change-patch <file>
+#   dev/remote-run/run.sh dev/poor-network/run.sh --side after --out-dir <dir> --build-dir <dir> \
+#     --before-run <stored run dir> --before-bench-rev <rev> --open-cpu-rate <rate>
 #
 # --side before  measures --before-rev (default origin/main, a commit of --before-clone, which holds it);
 # --side after   measures this tree;
@@ -39,6 +40,10 @@
 #                  ~/improve/mock-home/<version>-view-<sessions>). A run with a pinned home names it here, so a
 #                  rebuild of the shared home cannot change the run's seed; each side still checks the copy's
 #                  content hash, which the run records in seed.sha256.
+# --build-dir DIR  the directory that holds each side's cargo target directory, DIR/poor-network-<side>. It lies outside
+#                  --out-dir, so the run directory holds no build tree. Inside an improve round the default is the
+#                  round's pinned target cache; any other run must name DIR, and without it the run exits 2 before
+#                  it starts.
 #
 # The bench holds the host's bench lock one step at a time (bench.mjs, step-gate.mjs): it takes the lock for a
 # preparation stage, a probe or a measurement, gives it up after a step when another process is queued for it, and
@@ -71,6 +76,7 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly BENCH_DIR="$SCRIPT_DIR"
 source "$SCRIPT_DIR/lock.sh"
+source "$SCRIPT_DIR/build-side.sh"
 # How long a side's written JSON may sit beside a bench that does not exit, before the runner ends the trial tree.
 readonly SIDE_EXIT_GRACE_SECONDS=120
 # The trial's server ports. trial.sh's default range (18650-18669) is the improve perf trials' on the benchmark host, and two trials
@@ -99,6 +105,7 @@ scenario_repetitions=
 lock_wait=$BENCH_LOCK_WAIT_SECONDS
 open_rate_args=()
 seed_home=
+build_dir=
 
 usage() {
   # The header block runs from line 2 to the `set -euo pipefail` that ends it, so an added line never drops text.
@@ -134,6 +141,7 @@ while (($#)); do
     --assets-dir) assets_dir=${2:?--assets-dir needs a value}; shift 2 ;;
     --lock-wait) lock_wait=${2:?--lock-wait needs a value}; shift 2 ;;
     --seed-home) seed_home=${2:?--seed-home needs a value}; shift 2 ;;
+    --build-dir) build_dir=${2:?--build-dir needs a value}; shift 2 ;;
     --detach) detach=1; shift ;;
     --seed-only) seed_only=1; shift ;;
     --scenario-repetitions) scenario_repetitions=${2:?--scenario-repetitions needs a value}; shift 2 ;;
@@ -182,6 +190,8 @@ tree=$(git -C "$BENCH_DIR" rev-parse --show-toplevel) || die 2 "$BENCH_DIR is no
 bench_trial_script="$tree/scripts/release/trial.sh"
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
+# Resolved before the cd below, so a relative --build-dir names the caller's directory.
+build_root=$(build_side_root "$build_dir" "$out_dir") || exit $?
 cd "$out_dir"
 run_id=$(date -u +%Y%m%dT%H%M%SZ)
 
@@ -196,9 +206,10 @@ if ((detach)); then
     mkdir -p "$TMPDIR"
     detached_env+=(--setenv="TMPDIR=$TMPDIR")
   fi
+  # The build root is resolved here, where a round's IMPROVE_DIRECTION is set: the detached unit does not inherit it.
   forwarded=(--side "$side" --out-dir "$out_dir" --repetitions "$repetitions"
     --scenarios "$scenarios" --open-conditions "$open_conditions" --lock-wait "$lock_wait"
-    ${open_rate_args+"${open_rate_args[@]}"})
+    --build-dir "$build_root" ${open_rate_args+"${open_rate_args[@]}"})
   [[ -n $before_rev ]] && forwarded+=(--before-rev "$before_rev")
   [[ -n $before_clone ]] && forwarded+=(--before-clone "$before_clone")
   [[ -n $before_run ]] && forwarded+=(--before-run "$before_run")
@@ -504,16 +515,6 @@ cat >"$probe_answer" <<'JSON'
 {"option": {"id": "bench-endpoint", "model": "bench/stub", "api_base": "http://127.0.0.1:9/v1"}}
 JSON
 
-# Builds the server of a tree at a commit: $1 the source directory, $2 its target directory name under out_dir.
-build_server() {
-  local source_dir=$1 target=$2
-  (cd "$source_dir/rust" && CARGO_TARGET_DIR="$out_dir/$target" \
-    cargo build --release --locked -p charliebot-server -p charliebot-cli)
-  [[ -x $out_dir/$target/release/charliebot-server ]] \
-    || die 1 "the build of $source_dir did not produce charliebot-server"
-  printf '%s\n' "$out_dir/$target/release/charliebot-server"
-}
-
 # Runs one side as the command of a serve trial. $1 side, $2 trial script, $3 commit, $4 server binary, $5 the rows
 # the side measures (its scenarios and open conditions, as the bench reads them).
 run_side() {
@@ -621,7 +622,7 @@ measure_before() {
   git -C "$before_clone" archive "$before_commit" | tar -x -C "$before_src"
   echo "poor-network: before commit $before_commit from $before_clone"
   name_trial_commit "$before_commit" "$before_clone"
-  before_bin=$(build_server "$before_src" target-before)
+  before_bin=$(build_side_server "$before_src" before "$before_commit" "$build_root" "$run_dir")
   (cd "$before_src" && run_side before "$bench_trial_script" "$before_commit" "$before_bin" \
     "$side_scenarios" "$side_conditions") \
     || die "$?" "the before side failed; see $run_dir/before.json"
@@ -680,7 +681,7 @@ fi
 if [[ $mode == stored ]]; then
   prepare_after_src "$before_rev_resolved"
 fi
-after_bin=$(build_server "$after_src" target-after)
+after_bin=$(build_side_server "$after_src" after "$after_commit" "$build_root" "$run_dir")
 
 
 # Shares the open CPU rate that the before side derived: the after side runs its open cells at that rate, so the two

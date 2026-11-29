@@ -212,7 +212,7 @@ fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::R
 /// template, and the host supplement.
 fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
   let repo = env.checkout.path();
-  let base = sections_text(repo, "task_base.md", &COMMON_SECTIONS)?;
+  let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &COMMON_SECTIONS)?;
   let shared =
     read_source_file(&repo.join("prompts/master.md"), "shared manager rules")?.replace("{{session_id}}", &meta.id);
   let workflows = read_source_file(&repo.join("prompts/manager_workflows.md"), "manager workflow rules")?
@@ -220,7 +220,7 @@ fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow:
   let contract = sections_text(repo, "task_manager.md", &["manager_role", "manager_boundaries"])?
     .replace("{{agent_message_limit}}", &MAX_AGENT_MESSAGE_WEIGHTED_CHARS.to_string());
   let mut segments = vec![
-    segment(base, vec![base_source("prompts/task_base.md")]),
+    segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),
     segment(shared, vec![base_source("prompts/master.md")]),
     segment(workflows, vec![base_source("prompts/manager_workflows.md")]),
     segment(contract, vec![base_source("prompts/task_manager.md")]),
@@ -239,8 +239,8 @@ fn worker_kind_rule_segments(
   task: Option<&TaskSpec>,
 ) -> anyhow::Result<Vec<RuleSegment>> {
   let repo = env.checkout.path();
-  let base = sections_text(repo, "task_base.md", &WORKER_BASE_SECTIONS)?;
-  let mut segments = vec![segment(base, vec![base_source("prompts/task_base.md")])];
+  let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &WORKER_BASE_SECTIONS)?;
+  let mut segments = vec![segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)])];
   if kind == RunKind::Review.as_str() {
     segments.push(segment(
       review_text::review_rules_text(),

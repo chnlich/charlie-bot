@@ -30,6 +30,11 @@ pub const PLAN_TEMPLATE_PATH: &str = "prompts/plan_template.html";
 /// The file name of the canonical plan template: `PLAN_TEMPLATE_PATH` is `prompts/` followed by this name.
 pub const PLAN_TEMPLATE_FILE: &str = "plan_template.html";
 
+/// The base prompt under the checkout's `prompts/`: the shared sections that every managed contract starts from.
+pub const TASK_BASE_PROMPT_PATH: &str = "prompts/task_base.md";
+/// The file name of the base prompt: `TASK_BASE_PROMPT_PATH` is `prompts/` followed by this name.
+pub const TASK_BASE_PROMPT_FILE: &str = "task_base.md";
+
 /// The extraction name a failed worker-template read reports: it names the commit a stale checkout predates. The
 /// prompt-body reads of `WORKER_PROMPT_PATH` pass it, so their failure text names one extraction.
 pub const WORKER_PROMPT_EXTRACTION: &str = "worker-prompt";
@@ -299,12 +304,12 @@ fn marker_id(line: &str) -> &str {
 /// files define is a template error, never a silent override (`load_worker_prompt_sections`).
 pub fn load_worker_prompt_sections(repo: &Path) -> anyhow::Result<HashMap<String, String>> {
   let worker = load_marker_sections(&repo.join(WORKER_PROMPT_PATH), &[], WORKER_PROMPT_EXTRACTION)?;
-  let base = load_marker_sections(&repo.join("prompts/task_base.md"), &[], "task-base-prompt")?;
+  let base = load_marker_sections(&repo.join(TASK_BASE_PROMPT_PATH), &[], "task-base-prompt")?;
   let mut duplicate: Vec<&String> = base.keys().filter(|id| worker.contains_key(*id)).collect();
   if !duplicate.is_empty() {
     duplicate.sort();
     let names: Vec<&str> = duplicate.iter().map(|id| id.as_str()).collect();
-    bail!("prompts/task_base.md and prompts/worker.md both define section(s): {}", names.join(", "));
+    bail!("{} and {} both define section(s): {}", TASK_BASE_PROMPT_PATH, WORKER_PROMPT_PATH, names.join(", "));
   }
   let merged: HashMap<String, String> = base.into_iter().chain(worker).collect();
   let missing: Vec<&str> = required_worker_sections().into_iter().filter(|id| !merged.contains_key(*id)).collect();

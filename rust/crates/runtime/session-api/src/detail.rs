@@ -2960,4 +2960,28 @@ backends:
     let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
     assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
   }
+
+  #[tokio::test]
+  async fn events_jsonl_serves_the_window_uncompressed_when_gzip_is_not_accepted() {
+    let (_home, features) = feature_context();
+    let meta = crate::test_support::create_node(&features.store, "events-identity", None, TaskProfile::Manager).await;
+    let path = features.store.chat_events_path(&meta.id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = "{\"type\":\"user\",\"content\":\"hello\"}\n{\"type\":\"assistant\",\"content\":\"world\"}\n";
+    fs::write(&path, raw).unwrap();
+    let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
+
+    for accept in [Some("zstd"), None] {
+      let mut builder = Request::builder().uri("/events.jsonl?tail=1");
+      if let Some(accept) = accept {
+        builder = builder.header(header::ACCEPT_ENCODING, accept);
+      }
+      let req = builder.body(Body::empty()).unwrap();
+      let resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), req).await;
+      assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "the parent serves identity without gzip");
+      assert_eq!(resp.headers()[header::VARY], "Accept-Encoding");
+      let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+      assert_eq!(bytes.as_ref(), window);
+    }
+  }
 }

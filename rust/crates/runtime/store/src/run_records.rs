@@ -70,6 +70,12 @@ pub const STARTED_AT_FIELD: &str = "started_at";
 /// The run metadata file's field naming the run's end time, null until the run ends. A reader of the file, such as
 /// the switch helper's live-run scan, takes the name from here.
 pub const ENDED_AT_FIELD: &str = "ended_at";
+/// The run metadata file's field naming the run that a retry run re-runs. The switch helper's successor scan and the
+/// mock home's seeded runs take the name from here.
+pub const RETRY_OF_RUN_ID_FIELD: &str = "retry_of_run_id";
+/// The run metadata file's field naming the work run that a review run reviews. The mock home's seeded runs take the
+/// name from here.
+pub const REVIEW_OF_RUN_ID_FIELD: &str = "review_of_run_id";
 
 // The `record_observation` field names. The task side sends them, and this crate validates and applies them, so the
 // writer and the validator match these names instead of spelling them.

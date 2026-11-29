@@ -957,10 +957,12 @@ fn file_signature_unlogged(path: &Path) -> io::Result<FileSignature> {
 /// the session's own path components instead of the home's whole path.
 fn file_signature_at(dir: &File, relative: &CString) -> io::Result<FileSignature> {
   let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+  // SAFETY: `dir` is an open descriptor and `relative` a live C string, and `stat` has room for one `libc::stat`.
   let status = unsafe { libc::fstatat(dir.as_raw_fd(), relative.as_ptr(), stat.as_mut_ptr(), 0) };
   if status != 0 {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: the early return above leaves only a successful `fstatat`, which has filled `stat`.
   let stat = unsafe { stat.assume_init() };
   Ok(FileSignature {
     mtime_ns: timefmt::file_time_ns(stat.st_mtime, stat.st_mtime_nsec),

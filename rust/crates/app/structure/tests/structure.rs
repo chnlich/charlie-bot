@@ -1601,6 +1601,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_cron::seed::SCHEDULED_TASKS_KEY`; the repo's `configs/cron.default.yaml` names its task list \
            there.",
   },
+  OwnerRow { name: "systemd-run", owner: "infra/core", hint: "Use `charliebot_core::systemd::RUN_BINARY`." },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

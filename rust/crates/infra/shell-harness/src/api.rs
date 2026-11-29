@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use charliebot_core::systemd::RUN_BINARY;
 use wait_timeout::ChildExt;
 
 use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
@@ -117,7 +118,7 @@ impl Sandbox {
       .replace("{cpu_weight}", setting("CPUWeight"))
       .replace("{io_weight}", setting("IOWeight"));
     self.stub("systemctl", &systemctl);
-    self.stub("systemd-run", SYSTEMD_RUN);
+    self.stub(RUN_BINARY, SYSTEMD_RUN);
   }
 
   /// The scopes the systemd-run stub started, oldest first.

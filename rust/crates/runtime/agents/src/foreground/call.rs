@@ -15,6 +15,7 @@ use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use charliebot_core::cgroup::{PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir};
+use charliebot_core::systemd::RUN_BINARY;
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::guard::{CgroupGuardHost, GuardHost};
@@ -121,7 +122,7 @@ fn user_manager_client(program: &str) -> Command {
 /// Start the guard unit that ends the call at its deadline. A unit that does not start is an error, so the command does
 /// not run.
 fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
-  let output = user_manager_client("systemd-run")
+  let output = user_manager_client(RUN_BINARY)
     .args(["--user", "--quiet", "--collect"])
     .arg(format!("--unit={unit}"))
     .arg("--")

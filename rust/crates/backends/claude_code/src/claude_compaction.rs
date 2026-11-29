@@ -9,8 +9,8 @@ use std::time::Duration as StdDuration;
 use anyhow::Context;
 use charliebot_core::config::{BackendOption, CallClass, CharlieBotConfig};
 use charliebot_core::event_types::{
-  COMPACT_BOUNDARY, COMPACT_POST_TOKENS, COMPACT_PRE_TOKENS, EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR, MODEL_USAGE,
-  NOTEBOOK_EDIT_TOOL, READ_TOOL, SKILL_TOOL, WRITE_TOOL,
+  COMPACT_BOUNDARY, COMPACT_POST_TOKENS, COMPACT_PRE_TOKENS, COST_STATE, EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR,
+  MODEL_USAGE, NOTEBOOK_EDIT_TOOL, READ_TOOL, SKILL_TOOL, WRITE_TOOL,
 };
 use charliebot_core::model_id;
 use charliebot_core::subagent::AGENT_TOOL;
@@ -35,13 +35,18 @@ use super::{
 pub const CACHE_TTL: StdDuration = StdDuration::from_secs(60 * 60);
 pub const CLAUDE_COMPACTION_TIMEOUT: StdDuration = StdDuration::from_secs(900);
 const COMPACT_PROMPT: &[u8] = b"/compact\n";
-const COST_STATE_MARKER: &str = "\"cost-state\"";
 const USAGE_COUNTERS: [&str; 4] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"];
 
 /// The quoted `COMPACT_BOUNDARY` word that selects a transcript line carrying a compaction boundary, so
 /// `read_transcript_rows` parses only those lines.
 fn boundary_marker() -> String {
   format!("\"{COMPACT_BOUNDARY}\"")
+}
+
+/// The quoted `COST_STATE` word that selects a transcript line carrying a per-model cost state, so
+/// `read_transcript_rows` parses only those lines.
+fn cost_state_marker() -> String {
+  format!("\"{COST_STATE}\"")
 }
 
 /// The tools the compaction command disallows in addition to `HEADLESS_DISALLOWED_TOOLS`.
@@ -172,8 +177,8 @@ pub fn count_compact_boundaries(path: &Path) -> anyhow::Result<usize> {
 
 fn newest_cost_state_model_usage(path: &Path) -> anyhow::Result<Map<String, Value>> {
   let mut newest = Map::new();
-  for row in read_transcript_rows(path, COST_STATE_MARKER)? {
-    if row.get("type").and_then(Value::as_str) == Some("cost-state") {
+  for row in read_transcript_rows(path, &cost_state_marker())? {
+    if row.get("type").and_then(Value::as_str) == Some(COST_STATE) {
       newest = row.get(MODEL_USAGE).and_then(Value::as_object).cloned().unwrap_or_default();
     }
   }

@@ -25,6 +25,7 @@ use charliebot_agents::backend_availability::{self, BackendAvailability};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::model_pool::RotationPositions;
+use charliebot_agents::test_final_stdout;
 use charliebot_anthropic_compatible as anthropic_compatible;
 use charliebot_charlie_code as charlie_code;
 use charliebot_claude_code as claude_code;
@@ -2081,8 +2082,7 @@ fn fake_program_bin() -> PathBuf {
 
 /// A Setup whose registry serves the fake devin in `fake_bin` as the `devin` type and its only option.
 fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
-  // SAFETY: this test binary races on nothing else that reads the variable.
-  unsafe { std::env::set_var("CHARLIEBOT_TEST_FINAL_STDOUT_SUPERVISOR", fake_program_bin()) };
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   DEVIN_HOST
     .with(|cell| *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() }));
   let mut registry = Registry::new();

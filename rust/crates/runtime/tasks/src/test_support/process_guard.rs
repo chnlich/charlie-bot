@@ -32,6 +32,7 @@ pub struct ProcessGroupGuard {
 impl ProcessGroupGuard {
   pub fn new() -> Self {
     // 36 is PR_SET_CHILD_SUBREAPER.
+    // SAFETY: `prctl` with option 36 takes integer arguments only, so it reads no memory of this process.
     if unsafe { libc::prctl(36, 1, 0, 0, 0) } != 0 {
       panic!("process-group guard could not become a child subreaper: {}", std::io::Error::last_os_error());
     }
@@ -51,6 +52,7 @@ impl ProcessGroupGuard {
     if before.pid_start != pid_start {
       return;
     }
+    // SAFETY: `getpgid` takes a pid and no pointer, so it reads no memory.
     let group = unsafe { libc::getpgid(pid as libc::pid_t) };
     if group < 0 {
       let error = std::io::Error::last_os_error();
@@ -60,6 +62,7 @@ impl ProcessGroupGuard {
       panic!("process-group guard could not inspect process {pid}: {error}");
     }
     let Some(after) = charliebot_core::proc_identity::read_pid_stat(pid) else { return };
+    // SAFETY: `getpgid` takes a pid and no pointer, so it reads no memory.
     if after.pid_start != pid_start || unsafe { libc::getpgid(pid as libc::pid_t) } != group {
       return;
     }
@@ -91,6 +94,7 @@ impl Drop for ProcessGroupGuard {
         if !anchors.iter().any(process_is_current) {
           continue;
         }
+        // SAFETY: `kill` takes a negated process-group id and a signal, and no pointer, so it reads no memory.
         let result = unsafe { libc::kill(-*group, libc::SIGKILL) };
         if result != 0 {
           let error = std::io::Error::last_os_error();
@@ -127,6 +131,7 @@ impl Drop for ProcessGroupGuard {
 
 fn process_is_current(process: &TrackedProcess) -> bool {
   charliebot_core::proc_identity::read_pid_stat(process.pid).is_some_and(|stat| stat.pid_start == process.pid_start)
+    // SAFETY: `getpgid` takes a pid and no pointer, so it reads no memory.
     && unsafe { libc::getpgid(process.pid as libc::pid_t) } == process.group
 }
 
@@ -155,6 +160,7 @@ fn processes_in_group(group: i32) -> Vec<TrackedProcess> {
 
 /// Reap tracked zombies adopted by this test process; unrelated child processes are untouched.
 fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
+  // SAFETY: `getpid` takes no arguments and cannot fail, so no precondition can be violated.
   let self_pid = unsafe { libc::getpid() };
   for process in groups.values().flatten() {
     let Some(stat) = charliebot_core::proc_identity::read_pid_stat(process.pid) else { continue };
@@ -166,6 +172,7 @@ fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
       status.lines().find(|line| line.starts_with("PPid:")).and_then(|line| line[5..].trim().parse().ok()).unwrap_or(0);
     if ppid == self_pid {
       let mut wait_status = 0;
+      // SAFETY: `waitpid` writes its status into the live local `wait_status` and, with WNOHANG, never blocks.
       unsafe { libc::waitpid(process.pid as libc::pid_t, &mut wait_status, libc::WNOHANG) };
     }
   }

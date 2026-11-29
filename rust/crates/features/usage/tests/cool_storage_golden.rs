@@ -429,7 +429,9 @@ fn hex(value: &[u8]) -> String {
 
 fn hostname() -> String {
   let mut name = [0 as libc::c_char; 256];
+  // SAFETY: `gethostname` writes at most `name.len()` bytes and, on success, a NUL-terminated name into `name`.
   let result = unsafe { libc::gethostname(name.as_mut_ptr(), name.len()) };
   assert_eq!(result, 0, "gethostname");
+  // SAFETY: `name` holds the NUL-terminated name that the successful call above wrote.
   unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned()
 }

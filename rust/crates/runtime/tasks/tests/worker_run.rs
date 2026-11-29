@@ -2403,6 +2403,104 @@ async fn a_fresh_worker_run_and_its_retry_never_read_a_handoff_note() -> anyhow:
   settle_node(&stack, &manager.id).await
 }
 
+/// The dispatch note of a bound round. The round's goal holds it under a `Session note` heading, as `round_task_spec`
+/// writes the goal.
+const DISPATCH_NOTE: &str = "synthetic dispatch note: the decoupling findings stay in one record";
+
+/// A bound round whose run fails over on quota twice. Each launch prompt of the chain holds the dispatch note once, and
+/// each retry's prompt is its switch note followed by the prompt its original run launched with.
+///
+/// The round is a prompt task with no repository, as `round_task_spec` writes one. An improve host or a worktree would
+/// send the launch elsewhere or add a binding that a retry words differently, so neither is set: the note reaches the
+/// prompt through the goal alone.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result<()> {
+  let quota_exit = events_script(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], 1);
+  let scripts =
+    Scripts::new(vec![quota_exit.clone(), quota_exit, result_script("round done"), result_script("report noted")]);
+  let options = ["fake", "fake2", "fake3"]
+    .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
+    .to_vec();
+  let members = ["fake", "fake2", "fake3"].map(str::to_string).to_vec();
+  let stack = Stack::start_with(options, members).await?;
+  stack.write_access_key()?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let goal = format!("Synthetic round prompt.\n\n## Session note\n\n{DISPATCH_NOTE}\n");
+  let task = TaskSpec {
+    goal: goal.clone(),
+    repo_path: None,
+    base_branch: None,
+    task_type: None,
+    keep_worktree: false,
+    cold_read: None,
+    approver: TaskApprover::User,
+    improve_host: None,
+  };
+  let worker = stack
+    .store()
+    .create_task(
+      CreateTask {
+        request_id: "worker".to_string(),
+        task_parent_id: Some(manager.id.clone()),
+        profile: TaskProfile::Worker,
+        task: Some(task),
+        name: None,
+        backend: Some(ROTATION_POOL_ID.to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let backends = backend_pool::backend_pool(&stack.features)?;
+  let first = backends.selector(&stack.cfg).select(ROTATION_POOL_ID, &[])?.expect("the pool selects a first member").id;
+  stack
+    .store()
+    .update_slot_fields(
+      &worker.id,
+      model_pool::OWNER,
+      Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(first))]),
+    )
+    .await?;
+  let admitted =
+    stack.dispatch.admit_input(&worker.id, event_types::USER, "implement this input batch", "user", json!({})).await?;
+  let record = RunRecord {
+    backend: Some(first),
+    model: Some("fake-model".to_string()),
+    input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
+    ..synthetic_run(&worker.id, "run-original", RunKind::Work)
+  };
+  register_run(&stack, record, &goal).await?;
+  stack.adapter.launch(&worker.id, "run-original")?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-original").await?, RunOutcomeKind::Failed);
+  let first_retry = wait_for_retry(&stack, &worker.id, "run-original").await?.context("the quota end fails over")?;
+  assert_eq!(stack.wait_terminal(&worker.id, &first_retry.id).await?, RunOutcomeKind::Failed);
+  let second_retry =
+    wait_for_retry(&stack, &worker.id, &first_retry.id).await?.context("the first retry's quota end fails over")?;
+  assert_eq!(stack.wait_terminal(&worker.id, &second_retry.id).await?, RunOutcomeKind::Success);
+
+  let launch = |run_id: &str| -> anyhow::Result<String> {
+    Ok(std::fs::read_to_string(stack.store().run_dir(&worker.id, run_id).join(LAUNCH_TEXT_FILENAME))?)
+  };
+  let original = launch("run-original")?;
+  let first_prompt = launch(&first_retry.id)?;
+  let second_prompt = launch(&second_retry.id)?;
+  let counts = [&original, &first_prompt, &second_prompt].map(|prompt| prompt.matches(DISPATCH_NOTE).count());
+  assert_eq!(counts, [1, 1, 1], "each launch prompt holds the dispatch note once: original, first retry, second retry");
+  for (retry, prompt, previous) in
+    [(&first_retry, &first_prompt, "run-original"), (&second_retry, &second_prompt, first_retry.id.as_str())]
+  {
+    let switch = prompt
+      .strip_suffix(original.as_str())
+      .with_context(|| format!("{} launches its switch note before the original prompt: {prompt}", retry.id))?;
+    assert!(switch.contains(previous), "{} names the run it continues: {switch}", retry.id);
+  }
+  settle_node(&stack, &worker.id).await?;
+  settle_node(&stack, &manager.id).await
+}
+
 /// Write the revision run's events log: a read with its result, then a bash call still in progress. The handoff note
 /// summarizes it.
 fn write_run_events(stack: &Stack, worker: &str, run: &str) -> anyhow::Result<()> {

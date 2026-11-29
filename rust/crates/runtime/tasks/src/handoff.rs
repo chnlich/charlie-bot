@@ -106,10 +106,10 @@ pub struct Handoff {
 ///
 /// `reason` names why the run starts a fresh conversation. The note always names the session chat log, its archives
 /// and the source run's directory as absolute paths: "the failed run's directory" for a retry, and "the previous run's
-/// directory" for a turn-start switch. A worker's note and summary name the task's goal; a manager's Goals reach it
-/// through its prompt, so its note and summary name none. A worker's note also names the failed run's task spec file
-/// when that run pinned one. A summary that cannot be assembled leaves a line in the note
-/// and an `unavailable` value for the switch record, and the run proceeds.
+/// directory" for a turn-start switch. A worker's summary names the task's goal line; its note names none, because the
+/// prompt after the note carries the goal. A manager's Goals reach it through its prompt, so its note and summary name
+/// none. A worker's note also names the failed run's task spec file when that run pinned one. A summary that cannot be
+/// assembled leaves a line in the note and an `unavailable` value for the switch record, and the run proceeds.
 pub fn handoff(
   features: &FeatureContext,
   meta: &SessionMetadata,
@@ -152,12 +152,12 @@ pub fn handoff(
   };
   let note = match meta.profile {
     TaskProfile::Manager => session_anchors::manager_switch_reset_note(&meta.id, reason, &context),
-    TaskProfile::Worker => session_anchors::worker_switch_reset_note(reason, task_goal(meta), &context),
+    TaskProfile::Worker => session_anchors::worker_switch_reset_note(reason, &context),
   };
   Ok(Handoff { note: format!("{note}\n\n{summary_text}"), summary: summary_value })
 }
 
-/// The task goal a worker's note and summary name: its task record's goal, or its session name when it has no record.
+/// The task goal a worker's summary names: its task record's goal, or its session name when it has no record.
 fn task_goal(meta: &SessionMetadata) -> &str {
   meta.task.as_ref().map_or(meta.name.as_str(), |task| task.goal.as_str())
 }

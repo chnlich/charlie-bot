@@ -32,9 +32,11 @@ pub fn manager_switch_reset_note(session_id: &str, reason: &str, context: &str) 
   manager_reset_note(session_id, reason, context)
 }
 
-/// The worker note of a retry that continues another run's context at `context`: the absolute paths that hold it.
-pub fn worker_switch_reset_note(reason: &str, task_goal: &str, context: &str) -> String {
-  format!("[Context reset: {reason}. The task is: {task_goal}. {context} {WORKER_INSTRUCTION}]")
+/// The worker note of a retry that continues another run's context at `context`: the absolute paths that hold it. The
+/// note names no task goal: the prompt after it carries the goal as the original run's prompt does, so a goal here
+/// would print it twice.
+pub fn worker_switch_reset_note(reason: &str, context: &str) -> String {
+  format!("[Context reset: {reason}. {context} {WORKER_INSTRUCTION}]")
 }
 
 /// The manager note: the reason, where the history stays, the session memo sentence, then the orientation order and a
@@ -122,13 +124,13 @@ mod tests {
     assert!(!note.contains("data/chat_events.jsonl"), "{note}");
   }
 
-  /// The worker note stays word for word what every worker continuation carried before the manager note changed.
+  /// The worker note is the reason, the context paths, then the orientation instruction, and it names no task goal.
   #[test]
-  fn worker_switch_reset_note_is_unchanged() {
-    let note = worker_switch_reset_note("synthetic reason", "synthetic goal", "at /synthetic/log");
+  fn worker_switch_reset_note_names_no_task_goal() {
+    let note = worker_switch_reset_note("synthetic reason", "at /synthetic/log");
     assert_eq!(
       note,
-      "[Context reset: synthetic reason. The task is: synthetic goal. at /synthetic/log Get oriented from the last two \
+      "[Context reset: synthetic reason. at /synthetic/log Get oriented from the last two \
        turns of that log: run `charliebot session dialog --turns 2` before you respond. Those turns show the actions the \
        session just took, so you continue the work without repeating them. A larger `--turns` value reads earlier turns. \
        Then write two or three sentences on where things stand and the conventions in force. When your rules open the \

@@ -831,7 +831,6 @@ dependencies = [
  "charliebot-store",
  "futures-util",
  "regex",
- "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_yaml",

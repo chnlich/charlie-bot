@@ -7,7 +7,7 @@ mod names;
 
 use sha2::{Digest, Sha256};
 
-pub use names::{COMPRESSED, PASS_THROUGH};
+pub use names::{COMPRESSED, OFFLINE_SHELL_WORKER_TEMPLATE_NAME, PASS_THROUGH};
 
 /// One name's row. `minified` is the minified text, or `None` for a pass-through name.
 pub struct Row {

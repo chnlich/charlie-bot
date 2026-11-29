@@ -636,6 +636,7 @@ fn start_launcher(env: &Env) -> ProcessGroup {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .process_group(watchdog.id() as i32);
+  // SAFETY: the closure runs between fork and exec and calls only `signal` and reads `errno`, both async-signal-safe.
   unsafe {
     command.pre_exec(|| {
       if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {

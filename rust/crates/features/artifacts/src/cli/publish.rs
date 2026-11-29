@@ -248,12 +248,14 @@ mod tests {
 
   impl UmaskReset {
     fn restrictive() -> UmaskReset {
+      // SAFETY: `umask` takes a mode integer and no pointer, and returns the previous mask, so it reads no memory.
       UmaskReset(unsafe { libc::umask(0o077) })
     }
   }
 
   impl Drop for UmaskReset {
     fn drop(&mut self) {
+      // SAFETY: `umask` takes a mode integer and no pointer, so it reads no memory.
       unsafe {
         libc::umask(self.0);
       }

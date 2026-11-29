@@ -1887,6 +1887,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
 
   assert_eq!(exit_code, 0, "the raw log's result is a success");
   assert!(data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(), "the diagnostics are written beside the events log");
+  // SAFETY: `kill` with signal 0 sends nothing and takes no pointer, so the call only probes the group.
   assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, -1, "the agent's process group is gone");
   assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
   // The events log ends with its last persisted terminal event, which carries the scanned exit code. The completion

@@ -1076,6 +1076,7 @@ mod tests {
       if let Some(ProcessIdentity { pid, pid_start: Some(pid_start) }) = pinned
         && identity::read_pid_stat(pid).is_some_and(|stat| stat.pid_start == pid_start)
       {
+        // SAFETY: `kill` takes a pid and a signal and no pointer, so it reads no memory.
         unsafe { libc::kill(i32::try_from(pid).expect("process id fits pid_t"), libc::SIGKILL) };
       }
     }

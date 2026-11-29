@@ -1210,6 +1210,7 @@ mod tests {
 
   impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
+      // SAFETY: `kill` takes a negated process-group id and a signal, and no pointer, so it reads no memory.
       if self.armed && unsafe { libc::kill(-self.process_group, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
@@ -1237,6 +1238,7 @@ mod tests {
   }
 
   async fn stop_child(child: &mut AgentChild, guard: &mut ProcessGroupGuard) {
+    // SAFETY: `kill` takes a negated process-group id and a signal, and no pointer, so it reads no memory.
     assert_ne!(unsafe { libc::kill(-guard.process_group, libc::SIGKILL) }, -1);
     child.wait().await.unwrap();
     guard.disarm();
@@ -1325,6 +1327,7 @@ mod tests {
 
     assert_eq!(spawned.child.clone_calls, 1);
     assert_eq!(spawned.child.clone_flags & (libc::CLONE_VM | libc::CLONE_VFORK), libc::CLONE_VM | libc::CLONE_VFORK);
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     assert_eq!(unsafe { libc::getsid(pid as libc::pid_t) }, pid as libc::pid_t);
     fs::write(root.path().join("release"), "").unwrap();
     assert_eq!(spawned.child.wait().await.unwrap().code(), Some(0));
@@ -1354,6 +1357,7 @@ mod tests {
     let pid = spawned.child.id().unwrap();
     assert_eq!(fs::read_to_string(procs).unwrap(), format!("{pid}\n"));
     assert!(spawned.cgroup.is_some());
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
     spawned.child.kill().await.unwrap();
     spawned.child.wait().await.unwrap();
@@ -1383,8 +1387,11 @@ mod tests {
     let mut spawned = spawn_with_setup(&spec, Some(Signal::SIGKILL), ChildStdin::Null, SpawnSetup::None).await.unwrap();
     let pid = spawned.child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
+    // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(child_nice, own_nice);
@@ -1416,7 +1423,9 @@ mod tests {
     let mut spawned = spawn_one_shot(&spec, Some(Signal::SIGKILL)).await.unwrap();
     let pid = spawned.child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(cgroup_procs, format!("{pid}\n"));
@@ -1448,7 +1457,9 @@ mod tests {
     let mut spawned = spawn_one_shot(&spec, None).await.unwrap();
     let pid = spawned.child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(cgroup_procs, format!("{pid}\n"));
@@ -1462,6 +1473,7 @@ mod tests {
   async fn claude_one_shot_applies_nice_and_session_cgroup_before_exec() {
     let root = tempfile::tempdir().unwrap();
     let (base, procs) = temp_cgroup(root.path());
+    // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     let expected_nice = (own_nice + TURN_TREE_NICE).min(19);
     let script = r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
@@ -1493,7 +1505,9 @@ mod tests {
     let mut recorded_cgroup = String::new();
     stdout.read_line(&mut recorded_nice).await.unwrap();
     stdout.read_line(&mut recorded_cgroup).await.unwrap();
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(recorded_nice.trim().parse::<i32>().unwrap(), expected_nice);
@@ -1510,6 +1524,7 @@ mod tests {
   async fn claude_compaction_keeps_its_nice_and_enters_the_session_cgroup_before_exec() {
     let root = tempfile::tempdir().unwrap();
     let (base, procs) = temp_cgroup(root.path());
+    // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     assert!(own_nice < 19, "test process nice must be below 19, got {own_nice}");
     let script = r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
@@ -1540,7 +1555,9 @@ mod tests {
     let mut recorded_cgroup = String::new();
     stdout.read_line(&mut recorded_nice).await.unwrap();
     stdout.read_line(&mut recorded_cgroup).await.unwrap();
+    // SAFETY: `getpriority` takes a pid and no pointer, so it reads no memory.
     let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    // SAFETY: `getsid` takes a pid and no pointer, so it reads no memory.
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(recorded_nice.trim().parse::<i32>().unwrap(), own_nice);

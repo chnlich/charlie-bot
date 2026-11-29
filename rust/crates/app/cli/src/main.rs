@@ -220,6 +220,7 @@ mod tests {
         home: std::env::var_os(charliebot_core::home::CHARLIEBOT_HOME_ENV),
         repo_root: std::env::var_os(charliebot_core::repo_root::REPO_ROOT_ENV),
       };
+      // SAFETY: every test that sets these variables holds `ENVIRONMENT_LOCK`, so no two of them write them at once.
       unsafe {
         std::env::set_var(charliebot_core::home::CHARLIEBOT_HOME_ENV, home);
         std::env::set_var(charliebot_core::repo_root::REPO_ROOT_ENV, repo_root);
@@ -230,6 +231,7 @@ mod tests {
 
   impl Drop for EnvironmentReset {
     fn drop(&mut self) {
+      // SAFETY: the guard drops while its test holds `ENVIRONMENT_LOCK`, so no other test writes these variables.
       unsafe {
         match &self.home {
           Some(value) => std::env::set_var(charliebot_core::home::CHARLIEBOT_HOME_ENV, value),

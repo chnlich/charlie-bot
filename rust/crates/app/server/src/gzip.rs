@@ -776,8 +776,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_weak_identity_tag_names_its_coded_form_with_a_weak_304() {
-    // A weak identity tag codes to a weak form, `W/"v1-gzip"`. A request that names that form with the weak prefix gets
-    // 304, since the weak comparison ignores the prefix that the request and the stored form both carry.
+    // A weak identity tag codes to a weak form, `W/"v1-gzip"`. A request that names that form with the weak prefix
+    // gets 304, since the weak comparison ignores the prefix that the request and the stored form both carry.
     let uri = "/static/weak-coded-etag.js";
     let text = "c".repeat(MINIMUM_SIZE * 2);
     let (status, headers, body) =
@@ -906,6 +906,11 @@ mod tests {
       assert_eq!(response.status(), StatusCode::OK, "Accept-Encoding {accept:?}");
       let coding = response.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap().to_string());
       assert_eq!(coding.as_deref(), wire, "the wire coding for Accept-Encoding {accept:?}");
+      assert_eq!(
+        response.headers()[header::VARY],
+        "Accept-Encoding",
+        "the status answer varies by Accept-Encoding, identity included, for {accept:?}"
+      );
       let bytes = response.into_body().collect().await.expect("the status body").to_bytes();
       let plain = match wire {
         None => bytes.to_vec(),

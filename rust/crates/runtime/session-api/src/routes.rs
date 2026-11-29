@@ -8,15 +8,15 @@ use lru::LruCache;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-#[cfg(test)]
 use axum::http::header;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body, json_bytes_response};
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
+use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::metadata::{
@@ -265,6 +265,11 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
   let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
   let mut response = json_bytes_response(body.bytes(coding.is_some(), gzip_memoized_body), coding);
+  if coding.is_none() {
+    // The identity answer is a choice Accept-Encoding made too, so a cache keys it on that header, as the coded
+    // answer does.
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
+  }
   response.extensions_mut().insert(HandlerNegotiated);
   response
 }

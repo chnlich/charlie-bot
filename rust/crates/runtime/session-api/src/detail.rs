@@ -17,13 +17,14 @@ use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response,
+  CachedEncoding, CompressedEncoding, HandlerNegotiated, ResponseEncoding, gzip_level_four, json_bytes_response,
 };
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
+use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
@@ -576,12 +577,14 @@ async fn events_jsonl(
     },
     None => None,
   };
-  let encoding = ResponseEncoding::for_request(request.headers());
+  // The events file takes gzip alone, as the parent served it, in both branches: a client that accepts gzip gets gzip,
+  // whatever else it accepts, and one that does not gets identity. The gzip form sets `Content-Encoding`, and the
+  // identity form carries `HandlerNegotiated`, so the transport passes each one's coding through.
+  let encoding = ResponseEncoding::for_gzip_request(request.headers());
   if let Some(tail) = tail {
     let size = metadata.size();
-    // A window is gzip for every client that accepts gzip, whatever else the client accepts, so those clients get the
-    // same bytes. The full file below keeps `encoding`.
-    let wants_gzip = ResponseEncoding::for_gzip_request(request.headers()).compressed().is_some();
+    // A window is gzip for every client that accepts gzip, so those clients get the same bytes.
+    let wants_gzip = encoding.compressed().is_some();
     let result = tokio::task::spawn_blocking(move || {
       let (body, start) = events_window(&path, size, tail, before)?;
       // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
@@ -597,12 +600,15 @@ async fn events_jsonl(
       Err(error) => store_error(StoreError::new(error.to_string())),
     };
   }
-  let Some(coding) = encoding.compressed() else {
-    return static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
-  };
-  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata, coding)).await;
+  if encoding.compressed().is_none() {
+    let mut response = static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
+    response.extensions_mut().insert(HandlerNegotiated);
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
+    return response;
+  }
+  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata)).await;
   match result {
-    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding),
+    Ok(Ok(body)) => negotiation::events_compressed_response(body),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -2423,7 +2429,7 @@ backends:
   }
 
   #[tokio::test]
-  async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_files() {
+  async fn events_jsonl_takes_gzip_alone_for_the_tail_window_and_the_full_file() {
     let (_home, features) = feature_context();
     let meta = crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager).await;
     let path = features.store.chat_events_path(&meta.id);
@@ -2460,15 +2466,36 @@ backends:
       assert_eq!(bytes.as_ref(), window);
     }
 
-    let full_req = Request::builder()
-      .uri("/events.jsonl")
-      .header(header::ACCEPT_ENCODING, "zstd, gzip")
-      .body(Body::empty())
-      .unwrap();
-    let full_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
-    assert_eq!(full_resp.headers()[header::CONTENT_ENCODING], "zstd");
-    assert_eq!(full_resp.headers()[header::VARY], "Accept-Encoding");
-    let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
+    // The full file takes gzip alone, as the parent served it: a client that accepts gzip gets gzip level one even when
+    // it also takes zstd, and a client that does not gets identity. Every answer names `Vary: Accept-Encoding`.
+    let cases: [(Option<&str>, Option<&str>); 5] = [
+      (None, None),
+      (Some("gzip"), Some("gzip")),
+      (Some("zstd"), None),
+      (Some("zstd, gzip"), Some("gzip")),
+      (Some("GZIP"), Some("gzip")),
+    ];
+    for (accept, wire) in cases {
+      let mut builder = Request::builder().uri("/events.jsonl");
+      if let Some(accept) = accept {
+        builder = builder.header(header::ACCEPT_ENCODING, accept);
+      }
+      let req = builder.body(Body::empty()).unwrap();
+      let resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), req).await;
+      assert_eq!(resp.status(), StatusCode::OK, "Accept-Encoding {accept:?}");
+      let coding = resp.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap().to_string());
+      assert_eq!(coding.as_deref(), wire, "the wire coding for Accept-Encoding {accept:?}");
+      assert_eq!(resp.headers()[header::VARY], "Accept-Encoding");
+      let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+      match wire {
+        None => assert_eq!(bytes.as_ref(), raw.as_bytes(), "identity serves the file for Accept-Encoding {accept:?}"),
+        Some(_) => {
+          let mut decoded = Vec::new();
+          flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut decoded).unwrap();
+          assert_eq!(decoded, raw.as_bytes(), "the file inflates for Accept-Encoding {accept:?}");
+          assert_eq!(bytes.as_ref(), gzip_level_one(raw.as_bytes()), "the full file is gzip level one");
+        }
+      }
+    }
   }
 }

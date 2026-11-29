@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use charliebot_core::event_types::{
   AGENT_MESSAGE, CHILD_REPORT, FROM_SESSION, FROM_SESSION_NAME, INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED,
-  TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS, WEB_STATUS_CONFIRMED,
+  TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_registry::FeatureContext;
 use charliebot_registry::turn::{CheckResult, TurnInput};
@@ -186,7 +186,7 @@ fn external_thread_user_input(event: &Value, session_id: &str) -> bool {
 fn names_list(events: &[Value], key: &str) -> bool {
   events.iter().any(|event| {
     event["type"] == WEB_STATUS
-      && event["web_status_changed"]
+      && event[WEB_STATUS_CHANGED]
         .as_array()
         .is_some_and(|changed| changed.iter().any(|item| item.as_str() == Some(key)))
   })

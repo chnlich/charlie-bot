@@ -15,7 +15,7 @@ use charliebot_compat::file_urls;
 use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::config::LabelStyle;
 use charliebot_core::config::sessions_dir_in;
-use charliebot_core::event_types::{BACKEND_LABEL, WEB_REPLY, WEB_STATUS, WEB_STATUS_CONFIRMED};
+use charliebot_core::event_types::{BACKEND_LABEL, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED};
 use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
@@ -910,7 +910,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
         "type": WEB_STATUS,
         "content": format!("Status updated: {}", labels.join(", ")),
         WEB_STATUS: payload.clone(),
-        "web_status_changed": changed,
+        WEB_STATUS_CHANGED: changed,
       }),
     )
     .await?;

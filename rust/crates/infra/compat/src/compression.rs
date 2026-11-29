@@ -1,10 +1,9 @@
 //! The request path's one-shot gzip deflators, and the zstd form of a body a memo serves.
 //!
-//! A response pays the deflate once per body it builds, and a memo serves the repeats. The level-1 deflator
-//! covers per-response bodies of ordinary size, and its byte count is one counter. A per-response body too large
-//! for its short hash chain to find the long matches takes the level-4 form instead. A body a memo keeps and
-//! serves on every repeat deflates at the level-9 and level-8 forms, and keeps the smaller one. The output reaches
-//! every repeat request, so the second deflate, paid once per version, is worth it.
+//! A response pays the deflate once per body it builds, and a memo serves the repeats. The level-1 deflator covers
+//! every per-response gzip body, and its byte count is one counter. The level-4 form serves only the events window
+//! and the history form, where repeated rows need its longer hash chain. A per-response zstd body that no memo keeps
+//! takes the level-3 zstd form.
 //!
 //! A body a memo keeps also has a zstd form, which a client that accepts zstd takes instead. Zstd compresses a
 //! page's markup and inline script smaller than gzip does. The memo pays its slower compression once per body version.
@@ -276,7 +275,7 @@ pub fn gzip_level_one(data: &[u8]) -> Vec<u8> {
   compress(data, 1)
 }
 
-/// The level-4 gzip form of a large body a response compresses afresh.
+/// The level-4 gzip form, used by the events window and the history form.
 ///
 /// Level 1 keeps the fastest deflate, but its short hash chain misses the long matches of a large body built from
 /// near-identical rows. Its output can then run well past the level-9 form's. Level 4 recovers that size for a small

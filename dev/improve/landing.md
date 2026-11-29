@@ -622,7 +622,9 @@ Outside a round, every github-post.sh verb other than pr-merge goes through the 
 The entry points run the call in the round's environment: `CHARLIEBOT_HOME` is the round profile home, which holds the one leak patterns file, and the live revision's charliebot, gh and kit do the call.
 The live revision is the one that the runner's `bin/charliebot` link names, the revision of the latest launch.
 Before any call to GitHub, the entry point checks each item the call needs, including the round profile home and its leak patterns file, and a missing item stops it with a named refusal.
-A pr-create outside a round names the evidence directory with `--evidence-dir`; pr-comment, pr-close, pr-edit and push need none.
+A pr-create outside a round names the evidence directory with `--evidence-dir`, which supplies its repository fact.
+Outside a round, pr-comment, pr-close and pr-edit name their repository with `--repo <host/owner/repo>`.
+Push needs neither an evidence directory nor `--repo`.
 An `--evidence-dir` given as a relative path resolves against the current directory; a path that does not resolve is refused by name as relative.
 Before the merge's claim check, the merge entry fetches the pull request's head (`refs/pull/<number>/head`) into the current clone, so the check reads that head.
 A claim check that cannot find the round head in the clone names `missing object <sha>` and no conflict.

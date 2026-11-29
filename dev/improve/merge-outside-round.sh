@@ -22,6 +22,7 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/outside-round.sh"
 source "$script_dir/kit-skills.sh"
+source "$script_dir/github-repo.sh"
 
 usage() {
   printf 'usage: merge-outside-round.sh --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
@@ -55,7 +56,8 @@ kit_skills_dir "$evidence_revision" > /dev/null \
 # The claim check reads the pull request's head from this clone, and a clone without that head refuses the merge as a
 # missing object. GitHub keeps the head at refs/pull/<number>/head; gh gives the number for a number or a URL. The head
 # goes into refs/improve/pr-heads/, which no other reader moves.
-pr_number=$(gh pr view "$pr" --json number --jq .number) \
+repository=$(round_repository pr-merge "$evidence_dir") || exit 2
+pr_number=$(gh pr view "$pr" --repo "$repository" --json number --jq .number) \
   || refuse "cannot read the number of PR $pr from GitHub"
 fetch_error=$(git fetch --quiet --no-tags --no-write-fetch-head origin \
   "+refs/pull/$pr_number/head:refs/improve/pr-heads/$pr_number" 2>&1) \

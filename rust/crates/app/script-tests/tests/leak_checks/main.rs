@@ -3033,7 +3033,12 @@ impl RoundHost {
     let kit_script =
       format!("#!/usr/bin/env bash\nprintf '%s\\n' \"$CHARLIEBOT_HOME\" \"$PATH\" \"$@\" > '{}'\n", calls.display());
     // The entry reads the pull request's number from gh, which the live revision's tool directory holds.
-    harness::write_executable(&live_dir.join("gh"), "#!/usr/bin/env bash\nprintf '5046\\n'\n");
+    harness::write_executable(
+      &live_dir.join("gh"),
+      format!(
+        "#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"
+      ),
+    );
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
@@ -3217,6 +3222,7 @@ impl PostHost {
     let evidence = home.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
+    std::fs::write(evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     env.insert("CLAUDE_CONFIG_DIR".to_string(), sandbox.dir("claude-config-unset").display().to_string());
     env.insert("CODEX_HOME".to_string(), sandbox.dir("codex-home-unset").display().to_string());
     env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
@@ -3258,11 +3264,14 @@ fn an_outside_round_pr_comment_reads_the_round_home_pattern_file_and_sends_a_cle
   let host = PostHost::new();
   assert!(!host.sandbox.root().join(".charliebot").exists(), "the test home names no ~/.charliebot");
   let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
-  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", clean.to_str().unwrap(), "123"]);
+  let run = host.post(
+    host.sandbox.root(),
+    &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", clean.to_str().unwrap(), "123"],
+  );
   assert_eq!(run.code, 0, "{}", run.describe());
   let calls = host.gh_calls();
   assert_eq!(calls.len(), 1, "{calls:?}");
-  assert!(calls[0].starts_with("pr comment 123"), "{}", calls[0]);
+  assert!(calls[0].contains(&format!("--repo {ROUND_REPOSITORY}")), "{}", calls[0]);
 }
 
 #[test]
@@ -3270,7 +3279,10 @@ fn an_outside_round_pr_comment_reads_the_round_home_pattern_file_and_sends_a_cle
 fn an_outside_round_pr_comment_refuses_a_term_of_the_round_home_pattern_file() {
   let host = PostHost::new();
   let leaky = body_file(&host.sandbox, "leaky.md", &format!("## Evidence\nthe {PATTERN_TERM} value\n"));
-  let run = host.post(host.sandbox.root(), &["pr-comment", "--body-file", leaky.to_str().unwrap(), "123"]);
+  let run = host.post(
+    host.sandbox.root(),
+    &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", leaky.to_str().unwrap(), "123"],
+  );
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("host-leak check hit in body"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");

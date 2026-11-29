@@ -1,6 +1,16 @@
 //! The compact sidebar listing and its kept compressed form.
 
-use super::*;
+use std::sync::{Arc, Mutex};
+
+use axum::body::{Body, Bytes};
+use axum::http::Request;
+use axum::response::Response;
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+};
+use charliebot_store::Store;
+
+use crate::listing::page_rows::{LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text};
 
 /// A sidebar listing's column text and its kept compressed form.
 ///

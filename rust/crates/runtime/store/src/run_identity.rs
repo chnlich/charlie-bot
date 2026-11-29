@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use charliebot_core::event_types;
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity::PID_START_FIELD;
 use serde_json::Value;
 
@@ -12,7 +11,6 @@ use crate::{Store, StoreError, StoreResult};
 
 pub const RUN_IDENTITY_UNKNOWN_DETAIL: &str = "run token does not reference an active run";
 pub const RUN_IDENTITY_NOT_LAUNCHED_DETAIL: &str = "run token references a run that has not launched";
-pub const SESSION_METADATA_NAME: &str = METADATA_FILE_NAME;
 
 /// The identity fields read from a run record.
 #[derive(Clone, Debug, Eq, PartialEq)]

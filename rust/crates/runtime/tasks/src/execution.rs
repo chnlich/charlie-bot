@@ -32,7 +32,8 @@ use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::metadata::{
-  ColdReadSpec, SessionMetadata, TaskProfile, TaskType, ThreadMetadata, ThreadStatus, UtcDateTime,
+  COLD_READ_PAGE_PATH_FIELD, ColdReadSpec, SessionMetadata, TaskProfile, TaskType, ThreadMetadata, ThreadStatus,
+  UtcDateTime,
 };
 use charliebot_store::run_records::{
   self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL,
@@ -1488,7 +1489,8 @@ impl TaskExecutionAdapter {
   fn build_cold_read_context(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
     let cold = cold_spec(meta, &run.id)?;
     let page_bytes = fs::read(&cold.page_path).with_context(|| format!("reading cold-read page {}", cold.page_path))?;
-    let evidence = json!({ "page_path": cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
+    let evidence =
+      json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
     let evidence_path = self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
     fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;
     let checkout = self.features.startup.require::<charliebot_core::RepoRoot>()?;
@@ -1919,7 +1921,7 @@ impl TaskExecutionAdapter {
     let mut evidence = if evidence_path.is_file() {
       serde_json::from_slice::<Value>(&fs::read(&evidence_path)?)?
     } else {
-      json!({ "page_path": cold.page_path, "page_sha256": null })
+      json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": null })
     };
     evidence["error"] = json!(error);
     fsutil::atomic_write_text(&evidence_path, &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON))?;

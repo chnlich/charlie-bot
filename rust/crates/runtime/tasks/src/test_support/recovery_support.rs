@@ -51,7 +51,9 @@ use charliebot_registry::sequence::{
   QuotaFailure, SequenceBinding, SequenceCompletion, SequenceController, SequenceTree,
 };
 use charliebot_store::ChatEvent;
-use charliebot_store::metadata::{SessionMetadata, TASK_TYPE_FIELD, TaskProfile, TaskSpec, UtcDateTime};
+use charliebot_store::metadata::{
+  COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskProfile, TaskSpec, UtcDateTime,
+};
 use charliebot_store::run_records;
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{
@@ -1048,7 +1050,11 @@ pub fn cold_read_body(session_id: &str, page: &Path) -> Value {
     "session_id": session_id,
     "description": format!("cold read of {}", page.display()),
     (TASK_TYPE_FIELD): "cold-read",
-    "cold_read": {"page_path": page.display().to_string(), "genre": "sitrep", "trigger": "where are we?"},
+    "cold_read": {
+      (COLD_READ_PAGE_PATH_FIELD): page.display().to_string(),
+      "genre": "sitrep",
+      "trigger": "where are we?"
+    },
   })
 }
 

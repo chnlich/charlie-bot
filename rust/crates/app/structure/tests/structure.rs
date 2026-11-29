@@ -1185,6 +1185,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::metadata::ARCHIVE_OFFSET`.",
   },
   OwnerRow {
+    name: "page_path",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::metadata::COLD_READ_PAGE_PATH_FIELD`.",
+  },
+  OwnerRow {
     name: "has_pending_plan_approval",
     owner: "runtime/store",
     hint: "Use `charliebot_store::sidebar_state::HAS_PENDING_PLAN_APPROVAL`.",

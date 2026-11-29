@@ -88,10 +88,12 @@
     style.textContent = `
       .cbdx-gap-row > td { padding: 0; background: #f8fafc; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
       .cbdx-gap-cell { display: flex; align-items: center; gap: 6px; padding: 2px 8px; white-space: nowrap; }
+    ` +
       /* A side-by-side pane scrolls its own table sideways when a line is wider than the pane, so the table
          can stand wider than the window. The gap strip belongs to the visible pane, not to the table. The
          controls stick to the pane's left edge and the count to its right, or a wide line would push them
          past the edge and hide them. */
+      `
       .cbdx-gap-controls { position: sticky; left: 0; display: flex; align-items: center; gap: 6px; }
       .cbdx-expand { display: inline-flex; align-items: center; min-height: 24px; border: 1px solid #cbd5e1;
         border-radius: 6px; padding: 2px 8px; background: white; color: #334155; font: 12px system-ui, sans-serif;
@@ -99,15 +101,19 @@
       .cbdx-expand:hover { border-color: #2563eb; color: #2563eb; }
       .cbdx-expand:disabled { cursor: not-allowed; opacity: .55; }
       .cbdx-gap-count { color: #64748b; font-size: 11px; }
+    ` +
       /* A side-by-side gap's last strip carries the count alone. Its 24 px minimum height matches the control
          strip's buttons, so both panes' strip rows keep one height and the lines under them stay level. */
+      `
       .cbdx-gap-count-end { display: inline-flex; align-items: center; min-height: 24px; margin-left: auto;
         position: sticky; right: 0; }
       .cbdx-gap-error { color: #b91c1c; font-size: 12px; }
+    ` +
       /* A side-by-side pane is half the window, and on a phone it is narrower than these controls: 190 px for
          two buttons, 298 px for three. The pane measures its strip here, so a strip that would not fit stacks
          its buttons in one column. Both panes' cells then take the stacked height, keeping the code lines under
          them level. */
+      `
       .d2h-file-side-diff { container-type: inline-size; }
       @container (max-width: 210px) {
         .cbdx-gap-stack { min-height: 58px; }
@@ -117,8 +123,10 @@
         .cbdx-gap-stack-three { min-height: 88px; }
         .cbdx-gap-stack-three .cbdx-gap-controls { flex-direction: column; }
       }
+    ` +
       /* A phone's line-by-line table can stand wider than the screen too. The strip keeps its controls and
          count together at the left there, and a strip too wide for the screen wraps rather than hide one. */
+      `
       @media (max-width: 768px) {
         .cbdx-gap-cell { flex-wrap: wrap; }
       }

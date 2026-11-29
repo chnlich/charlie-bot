@@ -31,6 +31,7 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
     .collect::<std::io::Result<Vec<_>>>()
     .with_context(|| format!("reading process entry in {}", proc_root.display()))?;
   proc_dirs.sort_by_key(|entry| entry.file_name());
+  // SAFETY: `getuid` takes no arguments, reads no memory and cannot fail, so no precondition can be violated.
   let own_uid = unsafe { libc::getuid() };
   let mut processes = Vec::new();
   let mut unreadable = HashSet::new();

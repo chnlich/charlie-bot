@@ -1362,6 +1362,47 @@ fn drain_line(run_id: &str) -> String {
   logline::render("2026-10-26 02:15:04.200Z", "warning", "tasks/recovery.rs:542", "task_recovery_drain", &fields)
 }
 
+/// A task_recovery_resume record for `run_id`, as the launch's log holds it when the restarted server reattaches a run.
+fn resume_line(run_id: &str) -> String {
+  let fields = [("session_id".to_string(), json!(SESSION)), ("run_id".to_string(), json!(run_id))];
+  logline::render("2026-10-26 02:15:04.300Z", "info", "tasks/recovery.rs:1020", "task_recovery_resume", &fields)
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_the_next_check_a_accounts_for_it() {
+  // The run that starts in the gap between the first scan and the old server's SIGTERM is not in the runs file the
+  // first scan wrote. The switch's second read, right before the SIGTERM, records it, and the next switch's check A
+  // reads that file and accounts for the run in the server the stop led to.
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  let launch = format!("{}\n{}\n", resume_line("run-first"), resume_line("run-gap"));
+
+  let run = world.switch_forward_with_gap_run("run-gap", &gap_record, &launch);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
+  let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
+  assert_eq!(recorded, ["run-first", "run-gap"], "the runs file: {runs}");
+
+  // The server the switch's stop led to reattached both runs, and the record of the switch is the log and runs file
+  // above. Check A of the next switch must account for both.
+  let server_started = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+  world.seed_server_log_launched_at(
+    &server_started,
+    &[("task_recovery_resume", "run-first"), ("task_recovery_resume", "run-gap")],
+  );
+  let next = world.stubbed_preflight(&format!("rust {}", world.rust_sha), "rust", &world.old_sha);
+
+  assert_eq!(next.code, 0, "{}", world.report(&next));
+  assert!(
+    next.stdout.contains("check A: every run of the prior switch switch_test.log is accounted for"),
+    "{}",
+    world.report(&next)
+  );
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_adoption_passes_when_the_recorded_run_ended_during_the_switch() {

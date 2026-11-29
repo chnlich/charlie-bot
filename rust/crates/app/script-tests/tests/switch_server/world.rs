@@ -162,9 +162,11 @@ impl World {
     // The switch sources the host release lock from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
-    // The switch sources the prior switch's record reader from beside itself, as it does the lock.
+    // The switch sources its record readers, the prior switch's and the live-run recorder, from beside itself, as it
+    // does the lock.
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");
     copy_repo_file("scripts/switch/prior-record.sh", &scripts.join("switch/prior-record.sh"));
+    copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -440,6 +442,56 @@ impl World {
     self.sandbox.stub("node", "mkdir -p \"$(dirname \"$6\")\" && printf 'png\\n' > \"$6\"\n");
     let _server = self.stand_in_server(target);
     self.forward_to(target, run_pid, launch_output, ":", Capture::Real { known_view: known_views }, extra_env)
+  }
+
+  /// The forward path from the scan to the exit with the old server's real stop, so the switch's second read runs
+  /// before its SIGTERM. A background sleep stands for the old server and dies on that SIGTERM. The hook after the
+  /// first scan stands for the reads between the scan and the stop: it puts `gap_record`, the record of run `gap_run`,
+  /// into the home, so that run starts in the gap. The switch's log and its runs file sit beside each other in the log
+  /// directory.
+  pub fn switch_forward_with_gap_run(&self, gap_run: &str, gap_record: &Path, launch_output: &str) -> Run {
+    let (launch_log, work) = self.launch_files(launch_output);
+    let gap_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(gap_run);
+    let mut env = self.env.clone();
+    env.insert("CLONE".to_string(), self.clone.display().to_string());
+    env.insert("WANT".to_string(), format!("rust {}", self.rust_sha));
+    env.insert("OLD_SHA".to_string(), self.old_sha.clone());
+    env.insert("PORT".to_string(), self.port.to_string());
+    env.insert("LOG".to_string(), self.logs.join("switch_test.log").display().to_string());
+    env.insert("RUNS_FILE".to_string(), self.logs.join("switch_test.runs").display().to_string());
+    env.insert("GAP_DIR".to_string(), gap_dir.display().to_string());
+    env.insert("GAP_RECORD".to_string(), gap_record.display().to_string());
+    env.insert("RESTORED".to_string(), self.root().join("restored").display().to_string());
+    env.insert("SYSTEMCTL_RECORDS".to_string(), self.sandbox.bin().join("systemctl.records").display().to_string());
+    env.insert("NEW_LOG".to_string(), launch_log.display().to_string());
+    env.insert("NEW_OFFSET".to_string(), "0".to_string());
+    env.insert("WORK".to_string(), work.display().to_string());
+    // The driver stands in for the preflight, whose line check A keys the record by; the switch's own log receives the
+    // driver's output from its first line, as run_detached arranges.
+    let script = r#"
+source "$1" rust "$2"
+exec >> "$LOG" 2>&1
+REPO_ROOT="$CLONE"
+OLD_IMPL="rust $OLD_SHA"
+PANE_PID=""
+log "preflight passed: $OLD_IMPL -> $WANT; clone at $OLD_SHA; pane %1; port $PORT"
+sleep 300 &
+LISTENER_PID=$!
+listener_pids() { echo "$LISTENER_PID"; }
+impl_of_pid() { echo "$OLD_IMPL"; }
+start_in_pane() { printf 'server-start\n' >> "$SYSTEMCTL_RECORDS"; }
+wait_ready() { :; }
+serving() { :; }
+probe_turn() { :; }
+delegation_check() { :; }
+live_capture_stage() { :; }
+record_session_reads() { mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"; }
+switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
+switch_forward
+"#;
+    let mut command = harness::command("bash", &env);
+    command.args(["-c", script, "bash"]).arg(repo_switch()).arg(&self.rust_sha);
+    harness::run(&mut command)
   }
 
   /// The target release's stand-in server, started on the world's port. It stops when the returned guard drops.
@@ -931,6 +983,15 @@ preflight
 
   /// A Run record whose process is alive, as the server left it before a restart.
   pub fn seed_live_run(&mut self, run_id: &str, backend: Option<&str>) {
+    let metadata = self.stage_live_run(run_id, backend);
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the run directory");
+    fs::copy(metadata, run_dir.join("metadata.json")).expect("the run record");
+  }
+
+  /// The record of a live run, written beside the home rather than in it, so a test puts it in the home when the run
+  /// starts. The run's process is alive from this call on. Returns the record's path.
+  pub fn stage_live_run(&mut self, run_id: &str, backend: Option<&str>) -> PathBuf {
     let pid = self.spawn_live();
     let mut record = Map::new();
     record.insert("id".to_string(), json!(run_id));
@@ -943,9 +1004,9 @@ preflight
     if let Some(backend) = backend {
       record.insert("backend".to_string(), json!(backend));
     }
-    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
-    fs::create_dir_all(&run_dir).expect("the run directory");
-    fs::write(run_dir.join("metadata.json"), Value::Object(record).to_string()).expect("the run record");
+    let path = self.root().join(format!("{run_id}.metadata.json"));
+    fs::write(&path, Value::Object(record).to_string()).expect("the staged run record");
+    path
   }
 
   /// The release that `current` names at the old sha, started as the server on the port, so the preflight knows the

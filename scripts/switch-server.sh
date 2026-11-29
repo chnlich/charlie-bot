@@ -52,6 +52,8 @@
 # gap in its refusal. A run that is neither refuses the switch and is named. No switch record, or a record without its
 # runs file, refuses it too.
 # `--approve-unaccounted-runs` is the only override: pass it once the user approves the restart over the named runs.
+# The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
+# before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
@@ -162,6 +164,8 @@ export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
 . "$SCRIPT_DIR/release/lock.sh"
 # The prior switch's record and the server log its stop led to: check A reads them through these two functions.
 . "$SCRIPT_DIR/switch/prior-record.sh"
+# The live runs at a stop: runs_missing_from and record_live_runs, the second read before the old server's SIGTERM.
+. "$SCRIPT_DIR/switch/live-runs.sh"
 # The slice-unit install this switch calls. switch_forward points this at a copy outside the checkout, because the
 # clone moves to a switch-back target whose checkout may predate the owner.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
@@ -1150,6 +1154,8 @@ set_current() {
 }
 
 stop_old() {
+  record_live_runs || die "cannot read the run records in $HOME_DIR before the old server stops"
+  [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
   log "stopping the old server, pid $LISTENER ($OLD_IMPL): SIGTERM, ${STOP_WAIT_S}s budget"
   kill -TERM "$LISTENER" 2> /dev/null
   if ! wait_gone "$LISTENER" "$STOP_WAIT_S"; then

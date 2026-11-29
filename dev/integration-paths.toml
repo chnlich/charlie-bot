@@ -55,7 +55,7 @@ rust = "binary_id(charliebot-script-tests::improve) + binary_id(charliebot-scrip
 
 # The server-lifecycle scripts call one another, so each selects the four binaries that run them for real.
 [[entry]]
-paths = ["scripts/switch-server.sh", "scripts/start-server.sh", "scripts/install-slice-units.sh", "scripts/release.sh", "scripts/release/**", "scripts/setup.sh", "scripts/systemd/**"]
+paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.sh", "scripts/install-slice-units.sh", "scripts/release.sh", "scripts/release/**", "scripts/setup.sh", "scripts/systemd/**"]
 rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::setup_scripts)"
 
 # The live capture stage the switch and a rerun share: its access-key tests run the page capture in a real Chrome.

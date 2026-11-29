@@ -6,11 +6,13 @@
 //! and `IMPROVE_KIT_DIR`. A trial server moves `HOME` and `CHARLIEBOT_HOME`, so it is not a round.
 
 use std::env::VarError;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
+use charliebot_core::home::{CHARLIEBOT_HOME_ENV, process_home_dir, resolve_home_with};
 use charliebot_core::paths;
 
-use crate::exit::{CliExit, charliebot_home_or_exit};
+use crate::exit::CliExit;
 
 /// The variable that names the round's launch directory. Only the runner sets it.
 pub const LAUNCH_DIR_ENV: &str = "IMPROVE_LAUNCH_DIR";
@@ -21,13 +23,43 @@ pub const KIT_DIR_ENV: &str = "IMPROVE_KIT_DIR";
 /// The round home beneath the user's home, as the runner names it.
 const ROUND_HOME_SUFFIX: &str = "improve/home";
 
+/// The process facts the round check reads: the variables, and the user's home that `~` expands to. The process
+/// supplies them through [`ProcessEnvironment`], and a test supplies its own.
+pub trait Environment {
+  /// The value of the variable `name`, or `None` when it is unset.
+  fn var_os(&self, name: &str) -> Option<OsString>;
+  /// The user's home directory, as `HOME` names it.
+  fn user_home(&self) -> PathBuf;
+}
+
+/// The environment of this process.
+pub struct ProcessEnvironment;
+
+impl Environment for ProcessEnvironment {
+  fn var_os(&self, name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+  }
+
+  fn user_home(&self) -> PathBuf {
+    process_home_dir()
+  }
+}
+
 /// Whether this process runs in an improve round: the launch directory is set and `CHARLIEBOT_HOME` is the round home.
 pub fn in_improve_round() -> Result<bool, CliExit> {
-  if std::env::var_os(LAUNCH_DIR_ENV).is_none_or(|value| value.is_empty()) {
+  in_improve_round_in(&ProcessEnvironment)
+}
+
+/// [`in_improve_round`] read from `env`, in the order the process reads its variables: the launch directory, then
+/// `CHARLIEBOT_HOME`, then the user's home.
+pub fn in_improve_round_in(env: &impl Environment) -> Result<bool, CliExit> {
+  if env.var_os(LAUNCH_DIR_ENV).is_none_or(|value| value.is_empty()) {
     return Ok(false);
   }
-  let charliebot_home = charliebot_home_or_exit()?;
-  Ok(is_round_home(&charliebot_home, Path::new(&paths::expanduser("~"))))
+  let raw = env.var_os(CHARLIEBOT_HOME_ENV).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+  let charliebot_home =
+    resolve_home_with(&raw, || env.user_home()).map_err(|error| CliExit::error(error.to_string()))?;
+  Ok(is_round_home(&charliebot_home, &env.user_home()))
 }
 
 /// The value of a variable that the runner exports to every round. A missing, empty or non-UTF-8 value is a kit

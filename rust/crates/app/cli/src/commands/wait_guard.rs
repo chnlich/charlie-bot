@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::sync::OnceLock;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::improve_round;
+use charliebot_cli_common::improve_round::{self, Environment, ProcessEnvironment};
 use fancy_regex::{Captures, Regex};
 
 use super::bash_hook::run_bash_guard;
@@ -38,11 +38,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !args.is_empty() {
     return Err(CliExit::usage("wait-guard takes no arguments"));
   }
-  run(std::io::stdin().lock(), &mut std::io::stdout().lock())
+  run(std::io::stdin().lock(), &mut std::io::stdout().lock(), &ProcessEnvironment)
 }
 
-fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
-  let in_round = improve_round::in_improve_round()?;
+fn run<R: Read, W: Write>(input: R, output: &mut W, env: &impl Environment) -> Result<(), CliExit> {
+  let in_round = improve_round::in_improve_round_in(env)?;
   run_bash_guard(input, output, |_event, command| refusal_reason(command, in_round))
 }
 
@@ -338,14 +338,34 @@ fn timeout_pattern() -> &'static Regex {
 #[cfg(test)]
 mod tests {
   use std::io::Cursor;
+  use std::path::PathBuf;
 
   use serde_json::{Value, json};
 
   use super::*;
 
+  /// A process environment that names only `vars`, with `/injected-home` as the user's home. A test names every
+  /// variable the guard reads, so its verdict does not depend on the environment of the test run.
+  struct NamedEnvironment(&'static [(&'static str, &'static str)]);
+
+  impl Environment for NamedEnvironment {
+    fn var_os(&self, name: &str) -> Option<OsString> {
+      self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
+    }
+
+    fn user_home(&self) -> PathBuf {
+      PathBuf::from("/injected-home")
+    }
+  }
+
+  /// Runs the guard outside an improve round: the environment names no variable.
   fn run_input(input: &str) -> (Result<(), CliExit>, Vec<u8>) {
+    run_input_in(input, &NamedEnvironment(&[]))
+  }
+
+  fn run_input_in(input: &str, env: &impl Environment) -> (Result<(), CliExit>, Vec<u8>) {
     let mut output = Vec::new();
-    let result = run(Cursor::new(input.as_bytes()), &mut output);
+    let result = run(Cursor::new(input.as_bytes()), &mut output, env);
     (result, output)
   }
 
@@ -457,6 +477,29 @@ mod tests {
           "hookEventName": "PreToolUse",
           "permissionDecision": "deny",
           "permissionDecisionReason": DENY_REASON
+        }
+      })
+    );
+  }
+
+  /// Inside an improve round the same refusal names the round. The round is the runner's environment: the launch
+  /// directory is set, and `CHARLIEBOT_HOME` is the round home beneath the user's home.
+  #[test]
+  fn refused_command_inside_a_round_prints_the_round_deny_json() {
+    let env = NamedEnvironment(&[
+      ("IMPROVE_LAUNCH_DIR", "/injected-round/launch"),
+      ("CHARLIEBOT_HOME", "/injected-home/improve/home"),
+    ]);
+    let (result, output) = run_input_in(r#"{"tool_name":"Bash","tool_input":{"command":"sleep 61"}}"#, &env);
+    result.unwrap();
+    let actual: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+      actual,
+      json!({
+        "hookSpecificOutput": {
+          "hookEventName": "PreToolUse",
+          "permissionDecision": "deny",
+          "permissionDecisionReason": ROUND_DENY_REASON
         }
       })
     );

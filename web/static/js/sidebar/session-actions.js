@@ -359,27 +359,39 @@ async function setSessionGroup(sessionId, group) {
   }
 }
 
+// The group menu calls these without awaiting them, so a failure is caught here and shown in the toast. An uncaught
+// rejection would leave the page unchanged with no message.
 async function renameGroup(oldName) {
   const newName = prompt(`Rename group "${oldName}" to:`, oldName);
   if (!newName || newName.trim() === '' || newName.trim() === oldName) return;
-  const res = await fetch('/api/sessions/groups/rename', {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({old_name: oldName, new_name: newName.trim()}),
-  });
-  if (!res.ok) throw new Error(`Rename group failed: ${res.status}`);
-  switchSidebarFilter(currentFilter);
+  try {
+    const res = await fetch('/api/sessions/groups/rename', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({old_name: oldName, new_name: newName.trim()}),
+    });
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Rename group failed'));
+    switchSidebarFilter(currentFilter);
+  } catch (err) {
+    console.error('Rename group failed:', err);
+    showToast(err.message, true);
+  }
 }
 
 async function deleteGroup(groupName) {
   if (!confirm(`Remove group "${groupName}"? Sessions will be ungrouped.`)) return;
-  const res = await fetch('/api/sessions/groups/delete', {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({group: groupName}),
-  });
-  if (!res.ok) throw new Error(`Delete group failed: ${res.status}`);
-  switchSidebarFilter(currentFilter);
+  try {
+    const res = await fetch('/api/sessions/groups/delete', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({group: groupName}),
+    });
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Delete group failed'));
+    switchSidebarFilter(currentFilter);
+  } catch (err) {
+    console.error('Delete group failed:', err);
+    showToast(err.message, true);
+  }
 }
 
 // ---------------------------------------------------------------------------

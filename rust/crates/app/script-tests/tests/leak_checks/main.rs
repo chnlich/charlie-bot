@@ -2978,6 +2978,29 @@ fn live_revision_bin(home: &Path) -> PathBuf {
   bin
 }
 
+/// Makes the sandbox root a clone whose origin holds the pull request's head at `refs/pull/5046/head`. The merge entry
+/// fetches that head into the clone it runs in, so the entry needs a clone with an origin to fetch from.
+fn pr_head_clone(sandbox: &Sandbox, env: &Env) {
+  let mut env = env.clone();
+  env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
+  env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
+  for name in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+    env.insert(name.to_string(), "Example".to_string());
+  }
+  for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+    env.insert(name.to_string(), "123+example@users.noreply.github.com".to_string());
+  }
+  let root = sandbox.root();
+  let origin = sandbox.dir("pr-origin.git");
+  git_in(&env, root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+  git_in(&env, root, &["init", "-q", "-b", "main"]);
+  git_in(&env, root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+  std::fs::write(root.join("pr-head.txt"), "head\n").unwrap();
+  git_in(&env, root, &["add", "pr-head.txt"]);
+  git_in(&env, root, &["commit", "-q", "-m", "pr head"]);
+  git_in(&env, root, &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
+}
+
 /// A round host for the entry point: the round profile home with its leak patterns file, the runner's live link and
 /// tool directory for `LIVE_REVISION` (no directory for the round's kit revision), the runner's checkout holding the
 /// round's kit revision, and the evidence directory of that round. The live kit's github-post.sh is a stub that writes
@@ -3009,10 +3032,13 @@ impl RoundHost {
     assert!(!calls.display().to_string().contains('\''), "the calls path carries no quote");
     let kit_script =
       format!("#!/usr/bin/env bash\nprintf '%s\\n' \"$CHARLIEBOT_HOME\" \"$PATH\" \"$@\" > '{}'\n", calls.display());
+    // The entry reads the pull request's number from gh, which the live revision's tool directory holds.
+    harness::write_executable(&live_dir.join("gh"), "#!/usr/bin/env bash\nprintf '5046\\n'\n");
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
     let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
+    pr_head_clone(&sandbox, &env);
     let evidence = home.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
@@ -3342,6 +3368,111 @@ fn an_outside_round_post_refuses_to_run_inside_a_round() {
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("IMPROVE_LAUNCH_DIR"), "{}", run.describe());
   assert!(host.gh_calls().is_empty(), "nothing was sent");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_outside_round_pr_create_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve() {
+  let host = PostHost::new();
+  let clone = push_repo(&host.sandbox, &host.env);
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let body = clean.to_str().unwrap();
+  let pr_create = |evidence: &str| {
+    let mut args = vec!["pr-create", "--title", "clean topic", "--body-file", body];
+    args.extend(["--base", "main", "--head", HEAD_BRANCH, "--evidence-dir", evidence]);
+    host.post(&clone, &args)
+  };
+  // The entry runs in the clone, so ../evidence names the host's evidence directory.
+  let run = pr_create("../evidence");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(host.gh_calls().len(), 1, "{:?}", host.gh_calls());
+  let run = pr_create("../no-such-evidence");
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"), "{}", run.describe());
+  assert_eq!(host.gh_calls().len(), 1, "the refused call sent nothing");
+}
+
+/// Makes the round host's entry layout under the world's sandbox, which is its home: the round profile home with its
+/// leak patterns file, and the runner's live revision. That revision's charliebot is the built binary, so the landing
+/// queue answers as it does in a round, and its kit is this checkout.
+fn live_entry_host(world: &MergeWorld) {
+  let home = world.sandbox.root();
+  let round_home = home.join("improve/home");
+  std::fs::create_dir_all(&round_home).unwrap();
+  let patterns = format!("{PATTERN_FILE_COMMENT}\n{PATTERN_TERM}\n");
+  std::fs::write(round_home.join("skills_leak_patterns.local.txt"), patterns).unwrap();
+  let bin = live_revision_bin(home);
+  let binary = harness::built_binary("charliebot").display().to_string();
+  assert!(!binary.contains('\''), "the binary path carries no quote: {binary}");
+  let live_cli = bin.join(format!("charliebot-{LIVE_REVISION}"));
+  harness::write_executable(&live_cli, format!("#!/usr/bin/env bash\nexec '{binary}' \"$@\"\n"));
+  std::os::unix::fs::symlink(harness::repo_root(), bin.join(LIVE_REVISION).join("kit")).unwrap();
+}
+
+/// Runs the merge entry with `args` from the world's clone, which is the sandbox worktree.
+fn run_merge_entry(world: &MergeWorld, args: &[&str]) -> Run {
+  let mut command = harness::command("bash", &world.env);
+  command.arg(merge_outside_round()).args(args);
+  run_in(&mut command, world.sandbox.root())
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_merge_outside_a_round_resolves_a_relative_evidence_directory_and_names_one_that_does_not_resolve() {
+  let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  live_entry_host(&world);
+  git_in(&world.env, world.sandbox.root(), &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
+  // The evidence directory is named relative to the clone the entry runs in, and resolves to that clone's evidence.
+  let run = run_merge_entry(&world, &["--evidence-dir", "evidence", "5046"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
+  // A relative path that does not resolve is refused by name, and the refusal says that the path is relative.
+  let run = run_merge_entry(&world, &["--evidence-dir", "no-such-evidence", "5046"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("no-such-evidence") && run.stderr.contains("relative path"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_head_the_clone_lacks_is_named_as_a_missing_object_and_the_entry_fetches_it_for_the_claim_check() {
+  let mut world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  live_entry_host(&world);
+  let origin = world.sandbox.root().join("origin.git");
+  // A teammate's clone publishes the pull request's head to origin, and OTHER_CLAIMANT's branch there. The head changes
+  // the claimed path; the claimant changes another file, so the two merge clean. This clone never fetches the head.
+  let author = world.sandbox.dir("author");
+  git_in(&world.env, world.sandbox.root(), &["clone", "-q", origin.to_str().unwrap(), author.to_str().unwrap()]);
+  git_in(&world.env, &author, &["switch", "-q", "-c", OTHER_CLAIMANT, "origin/main"]);
+  std::fs::write(author.join("other.txt"), "other\n").unwrap();
+  git_in(&world.env, &author, &["add", "other.txt"]);
+  git_in(&world.env, &author, &["commit", "-q", "-m", "other claim"]);
+  git_in(&world.env, &author, &["push", "-q", "origin", &format!("HEAD:refs/heads/{OTHER_CLAIMANT}")]);
+  git_in(&world.env, &author, &["switch", "-q", "-c", "pr-head", "origin/main"]);
+  std::fs::create_dir_all(author.join("rust/crates/x/src")).unwrap();
+  std::fs::write(author.join("rust/crates/x/src/lib.rs"), "pub fn x() {}\n").unwrap();
+  git_in(&world.env, &author, &["add", "rust/crates/x/src/lib.rs"]);
+  git_in(&world.env, &author, &["commit", "-q", "-m", "pr head"]);
+  git_in(&world.env, &author, &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
+  let head = git_in(&world.env, &author, &["rev-parse", "HEAD"]);
+  world.head = head.clone();
+  world.env.insert("GH_HEAD_SHA".to_string(), head.clone());
+  world.set_comments(&[verdict_comment(&head, CLEAN_REVIEW)]);
+  world.set_readback("MERGED", &head);
+  write_claims_into(&world.evidence, &[("rust/crates/x/src/lib.rs", OTHER_CLAIMANT)]);
+
+  // The claim check runs in a clone without the head: it names the missing object and reports no conflict.
+  let run = world.merge_from_evidence(&["5046"]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(&format!("missing object {head}")), "{}", run.describe());
+  assert!(!run.stderr.contains("does not merge clean"), "a missing object is no conflict: {}", run.describe());
+  assert!(world.merge_calls().is_empty(), "nothing merged: {}", run.describe());
+
+  // The entry fetches the pull request's head into the clone, and the same claim check then passes.
+  let evidence = world.evidence.display().to_string();
+  let run = run_merge_entry(&world, &["--evidence-dir", &evidence, "5046"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("claim passed"), "{}", run.describe());
+  assert_eq!(world.merge_calls(), [world.expected_merge_call()], "{}", run.describe());
 }
 
 #[test]

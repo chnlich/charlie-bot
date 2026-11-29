@@ -393,7 +393,11 @@ case "$subcommand" in
     }
     round_facts pr-create
     check_inflight_claims "$tmp_dir/changed" "$pr_head" "$pr_head" "$facts_dir/inflight-files.txt" || {
-      printf 'PR changes a path that a live claim holds and does not merge clean with; nothing was sent.\n' >&2
+      if [[ $? -eq 3 ]]; then
+        printf 'nothing was sent.\n' >&2
+      else
+        printf 'PR changes a path that a live claim holds and does not merge clean with; nothing was sent.\n' >&2
+      fi
       exit 2
     }
     moved_references_check "$tmp_dir" "$pr_head" "$body_file" || exit 2
@@ -632,8 +636,12 @@ case "$subcommand" in
       exit 2
     }
     check_inflight_claims "$tmp_dir/changed" "$pr_head" "$merge_head" "$facts_dir/inflight-files.txt" || {
-      printf 'PR %s changes a path that a live claim holds and does not merge clean with; nothing was merged.\n' \
-        "$pr_selector" >&2
+      if [[ $? -eq 3 ]]; then
+        printf 'PR %s: nothing was merged.\n' "$pr_selector" >&2
+      else
+        printf 'PR %s changes a path that a live claim holds and does not merge clean with; nothing was merged.\n' \
+          "$pr_selector" >&2
+      fi
       exit 2
     }
     # The session View lines are checked against the round's launch record, as pr-create checked them before it sent.

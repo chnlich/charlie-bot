@@ -623,6 +623,9 @@ The entry points run the call in the round's environment: `CHARLIEBOT_HOME` is t
 The live revision is the one that the runner's `bin/charliebot` link names, the revision of the latest launch.
 Before any call to GitHub, the entry point checks each item the call needs, including the round profile home and its leak patterns file, and a missing item stops it with a named refusal.
 A pr-create outside a round names the evidence directory with `--evidence-dir`; pr-comment, pr-close, pr-edit and push need none.
+An `--evidence-dir` given as a relative path resolves against the current directory; a path that does not resolve is refused by name as relative.
+Before the merge's claim check, the merge entry fetches the pull request's head (`refs/pull/<number>/head`) into the current clone, so the check reads that head.
+A claim check that cannot find the round head in the clone names `missing object <sha>` and no conflict.
 
 - The merge names that directory with `--evidence-dir`. A merge outside a round needs it.
 - A pull request whose body names a screenshot file also passes `--review-record <that directory>/review-events.ndjson`.

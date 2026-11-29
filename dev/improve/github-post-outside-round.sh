@@ -18,5 +18,29 @@ source "$script_dir/outside-round.sh"
 [[ $# -ge 1 ]] || { printf 'usage: github-post-outside-round.sh <verb> [arguments...]\n' >&2; exit 2; }
 [[ $1 != pr-merge ]] \
   || refuse "pr-merge runs through merge-outside-round.sh, which checks the merge's evidence first"
+
+# Each --evidence-dir names a directory. A relative one resolves here, against the current directory, so the live script
+# reads the directory the caller meant.
+args=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --evidence-dir)
+      [[ $# -ge 2 ]] || refuse "--evidence-dir names no directory"
+      outside_round_absolute --evidence-dir "$2"
+      args+=(--evidence-dir "$resolved_path")
+      shift 2
+      ;;
+    --evidence-dir=*)
+      outside_round_absolute --evidence-dir "${1#--evidence-dir=}"
+      args+=("--evidence-dir=$resolved_path")
+      shift
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+
 outside_round_enter
-exec "$live_script" "$@"
+exec "$live_script" "${args[@]}"

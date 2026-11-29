@@ -10,7 +10,8 @@
 #   - a path in CLAIM_PATH_LEVEL_FILES, a generated lock file, whose merge does not show what the claimant changed;
 #   - a claim the list marks `local-only`: its work is not on origin, so no merge on origin can test it.
 # A claim also refuses, with its cause named, when the merge cannot be computed: the claimant branch is not on origin,
-# or git fails. An unknown result never passes.
+# or git fails. An unknown result never passes. A round head that this clone does not hold is no conflict: the check
+# names it as `missing object <sha>` and returns 3, so a caller reports the missing object instead of a conflict.
 #
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
@@ -82,7 +83,9 @@ claim_conflicts() {
 # check_inflight_claims <changed paths file> <head branch> <head rev> <in-flight list>: return 1 after naming on stderr
 # each claim that refuses the diff, and return 0 after naming each claim that passes. The head rev is the round's head
 # as this clone reads it. The head branch never refuses itself, and a claim the list marks absent-on-origin-main does
-# not refuse. An unreadable list or head refuses with its cause named, and so does an unknown merge.
+# not refuse. An unreadable list refuses with its cause named (1), and so does an unknown merge. A head rev whose commit
+# this clone lacks returns 3 after naming `missing object <head rev>`, and no claim is judged: the check reads the head
+# from this clone and fetches nothing, so the merge entry fetches the pull request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
   local -A changed_paths=() merged=() merge_error=() conflicts=()
@@ -92,8 +95,8 @@ check_inflight_claims() {
     return 1
   fi
   if ! head_commit=$(git rev-parse --verify --quiet "$head_rev^{commit}"); then
-    printf 'cannot read the round head %s in this clone\n' "$head_rev" >&2
-    return 1
+    printf 'missing object %s: the round head is not in this clone\n' "$head_rev" >&2
+    return 3
   fi
   while IFS= read -r path; do
     if [[ -n $path ]]; then

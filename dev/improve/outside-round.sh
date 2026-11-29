@@ -10,6 +10,9 @@
 #
 # refuse <reason>: name the reason on stderr, with the entry's own name, and exit 2. Nothing is sent.
 #
+# outside_round_absolute <option> <path>: set resolved_path to the absolute form of an evidence directory, or refuse by
+# name when a relative path does not resolve.
+#
 # outside_round_enter: refuse by name when the round profile home, its leak patterns file or the live revision's
 # tools are missing or do not run. Otherwise set CHARLIEBOT_HOME to the round profile home, put the live revision's
 # tool directory first on PATH, and set live_script to the live kit's github-post.sh. Call it before any text leaves
@@ -20,6 +23,20 @@
 refuse() {
   printf '%s: %s; nothing was sent.\n' "${0##*/}" "$*" >&2
   exit 2
+}
+
+# outside_round_absolute <option> <path>: set resolved_path to the absolute form of the directory that <option> names.
+# A relative path resolves against the current directory. One that does not resolve refuses by name and says it is
+# relative, so the caller does not report a missing file beneath a directory the user meant elsewhere. This sets a
+# variable rather than printing one, because a refusal inside command substitution would exit only that subshell.
+outside_round_absolute() {
+  local option=$1 path=$2
+  if [[ $path == /* ]]; then
+    resolved_path=$path
+    return 0
+  fi
+  resolved_path=$(realpath -e -- "$path" 2> /dev/null) \
+    || refuse "$option names the relative path \"$path\", which does not resolve from $PWD; give an absolute path"
 }
 
 outside_round_enter() {

@@ -257,12 +257,14 @@ impl PtyAttachment {
     // SAFETY: `winsize` lives across the call, and `None` supplies no terminal attributes. The child arm limits its
     // pre-`execve` calls to async-signal-safe functions.
     match unsafe { forkpty(&winsize, None::<&Termios>) }.map_err(|error| os_error(&io::Error::from(error), None))? {
-      // SAFETY: `path`, `argv_ptrs` and `env_ptrs` were built before the fork and live here. If `execve` fails, the
-      // prebuilt message is written with async-signal-safe `write`, then the child ends with async-signal-safe `_exit`.
-      ForkptyResult::Child => unsafe {
-        libc::execve(path.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
-        libc::write(libc::STDERR_FILENO, exec_error_bytes.as_ptr().cast(), exec_error_bytes.len());
-        libc::_exit(1);
+      ForkptyResult::Child => {
+        // SAFETY: `path`, `argv_ptrs` and `env_ptrs` were built before the fork and live here. If `execve` fails, the
+        // prebuilt message is written with async-signal-safe `write`, then the child ends with async-signal-safe `_exit`.
+        unsafe {
+          libc::execve(path.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+          libc::write(libc::STDERR_FILENO, exec_error_bytes.as_ptr().cast(), exec_error_bytes.len());
+          libc::_exit(1);
+        }
       },
       ForkptyResult::Parent { child, master } => {
         attachment.pid = Some(child);

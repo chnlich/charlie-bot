@@ -90,9 +90,9 @@ async function sendArchive(id) {
   }
 }
 
-// The server's refusal sentence for the row's user, for archive, unarchive and permanent delete. A 409 refusal carries
-// its blockers beside the message (the archive's: the nodes holding an unfinished run). A blocker the message already
-// names is not repeated. A refusal with no body keeps the status line under the action's label.
+// The server's refusal sentence for the user, for archive, unarchive, permanent delete, and group rename and delete. A
+// 409 refusal carries its blockers beside the message (the archive's: the nodes holding an unfinished run). A blocker
+// the message already names is not repeated. A refusal with no body keeps the status line under the action's label.
 async function refusalDetail(res, failedLabel) {
   let detail = `${failedLabel}: ${res.status}`;
   try {
@@ -359,8 +359,9 @@ async function setSessionGroup(sessionId, group) {
   }
 }
 
-// The group menu calls these without awaiting them, so a failure is caught here and shown in the toast. An uncaught
-// rejection would leave the page unchanged with no message.
+// The group menu calls these without awaiting them, so a failure is caught here and shown in a toast above the composer:
+// the default toast position covers the composer's input. An uncaught rejection would leave the page unchanged with no
+// message.
 async function renameGroup(oldName) {
   const newName = prompt(`Rename group "${oldName}" to:`, oldName);
   if (!newName || newName.trim() === '' || newName.trim() === oldName) return;
@@ -374,7 +375,7 @@ async function renameGroup(oldName) {
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Rename group failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 
@@ -390,7 +391,7 @@ async function deleteGroup(groupName) {
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Delete group failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 

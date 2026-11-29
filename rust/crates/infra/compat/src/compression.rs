@@ -68,8 +68,7 @@ pub const SKIP_MEDIA_PREFIXES: &[&str] = &[
 /// negotiation existed. Every `Accept-Encoding` field line is read as one list (RFC 9110 section 5.3), and the last form
 /// that names the coding sets its weight.
 ///
-/// A malformed weight refuses its coding, and a line that is not visible ASCII names no coding. Identity is always a
-/// valid response, so an unreadable request takes it rather than an error.
+/// A line that is not visible ASCII names no coding. A malformed weight refuses its coding (see [`qvalue`]).
 pub fn accepted_weight(headers: &HeaderMap, coding: &str) -> Option<f32> {
   let mut weight = None;
   for line in headers.get_all(header::ACCEPT_ENCODING) {
@@ -81,15 +80,35 @@ pub fn accepted_weight(headers: &HeaderMap, coding: &str) -> Option<f32> {
       }
       let mut value = 1.0f32;
       for parameter in parameters {
-        if let Some(weight) = parameter.trim().strip_prefix("q=") {
-          // A weight that does not parse is 0, so `gzip;q=x` refuses gzip.
-          value = weight.trim().parse().unwrap_or(0.0);
+        if let Some((key, text)) = parameter.trim().split_once('=')
+          && key.eq_ignore_ascii_case("q")
+        {
+          value = qvalue(text).unwrap_or(0.0);
         }
       }
       weight = Some(value);
     }
   }
   weight.filter(|value| *value > 0.0)
+}
+
+/// The weight of a `q=` parameter, by the qvalue grammar of RFC 9110 section 12.4.2: `0` with up to three decimals, or
+/// `1` with up to three zeros. Any other text is malformed.
+///
+/// Rule: identity is always a valid response, so a malformed q-value is a refusal of its coding, and `gzip;q=1.5`
+/// gets identity rather than a guess at what the client meant.
+fn qvalue(text: &str) -> Option<f32> {
+  let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+  let decimals = fraction.len() <= 3 && fraction.bytes().all(|byte| byte.is_ascii_digit());
+  let in_grammar = match whole {
+    "0" => decimals,
+    "1" => decimals && fraction.bytes().all(|byte| byte == b'0'),
+    _ => false,
+  };
+  if !in_grammar {
+    return None;
+  }
+  text.parse().ok()
 }
 
 /// A compressed response encoding, excluding identity.
@@ -499,6 +518,22 @@ mod tests {
     };
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x")), ResponseEncoding::Identity);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=x, zstd")), ResponseEncoding::Zstd);
+    for malformed in ["gzip;q=1.5", "gzip;q=inf", "gzip;q=NaN", "gzip;q=1.001", "gzip;q=0.1234", "gzip;q=+1"] {
+      assert_eq!(ResponseEncoding::for_request(&headers(malformed)), ResponseEncoding::Identity, "{malformed}");
+    }
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=1.000")), ResponseEncoding::Gzip);
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0.001")), ResponseEncoding::Gzip);
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip;Q=0.5")), ResponseEncoding::Gzip);
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("gzip;q=x, gzip")),
+      ResponseEncoding::Gzip,
+      "a later form sets the weight"
+    );
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("gzip, gzip;q=1.5")),
+      ResponseEncoding::Identity,
+      "a later malformed weight refuses"
+    );
     let mut lines = HeaderMap::new();
     lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
     lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));

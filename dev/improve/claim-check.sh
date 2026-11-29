@@ -8,17 +8,17 @@
 # head with the tip, and origin/main with the tip. It compares the round's merge with origin/main's merge, so the claim
 # judges the conflicts the round adds, not the ones the claimant already has with main:
 #   - a claim refuses when the round's merge conflicts on a path that origin/main's merge leaves clean;
-#   - a claim refuses when both merges conflict on the path and the round's merge has a conflict region whose text
-#     origin/main's merge does not have: a new region, or a wider or changed one, which the round's change makes;
+#   - a claim refuses when both merges conflict on the path and the round's conflict regions cannot be matched in file
+#     order to regions in origin/main's merge: a new region, an additional copy, or a wider or changed one;
 #   - otherwise the claim passes. Stderr names it as `claim passed:`, and when origin/main's merge also conflicts on the
 #     path, it names the claim as stale against origin/main: its owner needs to rebase the claimant branch onto main.
 # Two claims refuse without a merge test:
 #   - a path in CLAIM_PATH_LEVEL_FILES, a generated lock file, whose merge does not show what the claimant changed;
 #   - a claim the list marks `local-only`: its work is not on origin, so no merge on origin can test it.
 # A claim also refuses, with its cause named, when a merge cannot be computed: the claimant branch is not on origin,
-# origin/main is unreadable, or git fails. An unknown result never passes. A round head that this clone does not hold
-# is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing object
-# instead of a conflict.
+# origin/main is unreadable when a merge needs it, or git fails. An unknown result never passes. A round head that this
+# clone does not hold is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports
+# the missing object instead of a conflict.
 #
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
@@ -143,11 +143,12 @@ claim_regions() {
   done <<<"$content"
 }
 
-# claim_adds_region <round tree> <main tree> <path>: return 0 when the round's merged path holds a conflict region that
-# origin/main's merged path does not hold, and 1 when every region of the round's path is one of origin/main's. A git
-# failure prints its cause and returns 2.
+# claim_adds_region <round tree> <main tree> <path>: return 0 when the round's merged path has a conflict region that
+# origin/main's merged path does not have, including an additional copy of an existing region, and 1 when the round's
+# regions form an ordered subset of origin/main's. A git failure prints its cause and returns 2.
 claim_adds_region() {
-  local round_tree=$1 main_tree=$2 path=$3 round_regions main_regions region
+  local round_tree=$1 main_tree=$2 path=$3 round_regions main_regions region main_index=0 found
+  local -a main_region_list=()
   if ! round_regions=$(claim_regions "$round_tree" "$path"); then
     printf '%s\n' "$round_regions"
     return 2
@@ -156,8 +157,22 @@ claim_adds_region() {
     printf '%s\n' "$main_regions"
     return 2
   fi
+  if [[ -z $round_regions || -z $main_regions ]]; then
+    printf 'cannot find a conflict region for %s in one of the merged trees\n' "$path"
+    return 2
+  fi
+  mapfile -t main_region_list <<<"$main_regions"
   while IFS= read -r region; do
-    if ! grep -qxF -- "$region" <<<"$main_regions"; then
+    found=0
+    while (( main_index < ${#main_region_list[@]} )); do
+      if [[ ${main_region_list[main_index]} == "$region" ]]; then
+        main_index=$((main_index + 1))
+        found=1
+        break
+      fi
+      main_index=$((main_index + 1))
+    done
+    if (( !found )); then
       return 0
     fi
   done <<<"$round_regions"
@@ -215,14 +230,14 @@ check_claimed_path() {
 # check_inflight_claims <changed paths file> <head branch> <head rev> <in-flight list>: return 1 after naming on stderr
 # each claim that refuses the diff, and return 0 after naming each claim that passes. The head rev is the round's head
 # as this clone reads it, and origin/main is the round's base. The head branch never refuses itself, and a claim the
-# list marks absent-on-origin-main does not refuse. An unreadable list or origin/main refuses with its cause named (1),
-# and so does an unknown merge. A head rev whose commit this clone lacks returns 3 after naming `missing object <head
-# rev>`, and no claim is judged: the check reads the head from this clone and fetches nothing, so the merge entry
-# fetches the pull request's head before it runs.
+# list marks absent-on-origin-main does not refuse. An unreadable list or origin/main needed for a claim merge refuses
+# with its cause named (1), and so does an unknown merge. A head rev whose commit this clone lacks returns 3 after
+# naming `missing object <head rev>`, and no claim is judged: the check reads the head from this clone and fetches
+# nothing, so the merge entry fetches the pull request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
   local -A changed_paths=() merged=() merge_error=() round_out=() main_out=()
-  local path claimed branch marker head_commit main_commit tip found=0
+  local path claimed branch marker head_commit main_commit= main_error= tip found=0
   if [[ ! -r $list ]]; then
     printf 'cannot read the in-flight list %s\n' "$list" >&2
     return 1
@@ -230,10 +245,6 @@ check_inflight_claims() {
   if ! head_commit=$(git rev-parse --verify --quiet "$head_rev^{commit}"); then
     printf 'missing object %s: the round head is not in this clone\n' "$head_rev" >&2
     return 3
-  fi
-  if ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
-    printf 'cannot read origin/main, the round base, for the claim check\n' >&2
-    return 1
   fi
   while IFS= read -r path; do
     if [[ -n $path ]]; then
@@ -263,10 +274,18 @@ check_inflight_claims() {
       merged["$branch"]=1
       if ! tip=$(claim_tip "$branch"); then
         merge_error["$branch"]=$tip
-      elif ! round_out["$branch"]=$(claim_merge "$head_commit" "$tip"); then
-        merge_error["$branch"]=${round_out["$branch"]}
-      elif ! main_out["$branch"]=$(claim_merge "$main_commit" "$tip"); then
-        merge_error["$branch"]=${main_out["$branch"]}
+      else
+        if [[ -z $main_commit && -z $main_error ]] &&
+          ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
+          main_error='cannot read origin/main, the round base, for the claim check'
+        fi
+        if [[ -n $main_error ]]; then
+          merge_error["$branch"]=$main_error
+        elif ! round_out["$branch"]=$(claim_merge "$head_commit" "$tip"); then
+          merge_error["$branch"]=${round_out["$branch"]}
+        elif ! main_out["$branch"]=$(claim_merge "$main_commit" "$tip"); then
+          merge_error["$branch"]=${main_out["$branch"]}
+        fi
       fi
     fi
     if [[ -n ${merge_error["$branch"]:-} ]]; then

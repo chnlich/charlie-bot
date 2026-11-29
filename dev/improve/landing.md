@@ -410,13 +410,13 @@ The claim rule, stated once here: a claim in the list refuses a diff only when t
 The test merges the claimant branch's tip on origin twice with `git merge-tree --write-tree`, once with the round's head and once with origin/main, and compares the two merges. It is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.
 `pr-create`, `pr-merge` and this Step run that same function, so they agree.
 A claim refuses when the round's merge conflicts on the path and origin/main's merge does not. The refusal names the claimed path, the claimant branch and that the merge conflicts.
-A claim that both merges conflict on refuses when the round's merge has a conflict region whose text origin/main's merge does not have: a new region, or a wider or changed one. The refusal names the same three things.
+A claim that both merges conflict on refuses when the round's conflict regions cannot be matched in file order to regions in origin/main's merge by their text: a new region, an additional copy, or a wider or changed one. The refusal names the same three things.
 A clean merge passes, and the check names it on stderr as `claim passed`.
 A claim that passes while origin/main's merge also conflicts on its path is named stale against origin/main in its `claim passed` line, with its claimant and path: its owner needs to rebase the claimant branch onto main.
 Three other cases refuse, each named in the refusal, and none passes on an unknown result.
 A generated lock file listed in `CLAIM_PATH_LEVEL_FILES` (`rust/Cargo.lock` and the other lock files there) refuses on its path alone, whatever the merge says.
 Work that origin does not carry (`local-only`) refuses, because no merge on origin can test it: uncommitted work, and a branch's commits when origin's copy of the branch is not at the commit this checkout holds.
-A claim whose merge with the round or with origin/main cannot be computed refuses with its cause, when its branch is not on origin, origin/main is unreadable or git fails.
+A claim whose merge with the round or with origin/main cannot be computed refuses with its cause, when its branch is not on origin, origin/main is unreadable when a claim merge needs it or git fails.
 The check covers the final diff, not only the topic's planned files.
 Pick a topic, then run `dev/improve/claim-check.sh <branch> "$IMPROVE_LAUNCH_DIR/inflight-files.txt"` on its committed head before `pr-create`: it names each refused claim, and the round keeps the conflicting paths out of its diff rather than sending past a refusal.
 Each refusal names the claimed path and its claimant, and nothing is sent or merged.

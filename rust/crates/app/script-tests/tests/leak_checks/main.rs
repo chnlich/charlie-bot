@@ -547,6 +547,38 @@ fn a_pr_create_refuses_a_claim_already_in_conflict_with_main_when_the_round_chan
 
 #[test]
 #[ignore = "integration"]
+fn a_pr_create_refuses_a_new_conflict_region_with_text_matching_an_existing_region() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let clone = claim_repo_with_main_edit(&sandbox, &env, "seed.txt", 1, Some((1, "main edit")), 10);
+  // Add the same claimant edit at line 10, then make the round conflict with it using the same text as line 1's
+  // existing conflict. The second region is new even though its text matches the first region exactly.
+  git(&env, &clone, &["switch", "-q", OTHER_CLAIMANT]);
+  edit_numbered(&clone, "seed.txt", 10, "claimant edit");
+  git(&env, &clone, &["commit", "-q", "-am", "claimant second edit"]);
+  git(&env, &clone, &["push", "-q", "origin", OTHER_CLAIMANT]);
+  git(&env, &clone, &["switch", "-q", HEAD_BRANCH]);
+  edit_numbered(&clone, "seed.txt", 10, "main edit");
+  git(&env, &clone, &["commit", "-q", "-am", "topic conflict"]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  write_inflight_list(&env, &[("seed.txt", OTHER_CLAIMANT)]);
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    "the refusal names the path, the claimant and the added conflict: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_pr_create_refuses_a_claim_whose_claimant_branch_origin_lacks_and_names_the_cause() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);

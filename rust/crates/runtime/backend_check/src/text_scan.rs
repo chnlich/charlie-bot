@@ -299,7 +299,7 @@ fn assigned_command_constant(line: &str, word: &Word<'_>) -> Option<&'static str
   if !after.starts_with(quote) {
     return None;
   }
-  let before = before.strip_suffix(quote).unwrap().trim_end();
+  let before = before.strip_suffix(quote).expect("quote is the last char of before, read just above").trim_end();
   if !before.ends_with('=') || ["==", "!=", "<=", ">=", "=>"].iter().any(|operator| before.ends_with(operator)) {
     return None;
   }

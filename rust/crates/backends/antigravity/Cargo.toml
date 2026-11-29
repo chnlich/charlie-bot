@@ -19,5 +19,3 @@ tokio.workspace = true
 
 [dev-dependencies]
 charliebot-agents = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
-time.workspace = true

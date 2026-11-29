@@ -788,6 +788,7 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
   let report_write = duplicate_cloexec(report_base_write.as_raw_fd(), 10)?;
   drop(report_base_write);
   let stack_size = 256 * 1024;
+  // SAFETY: a null hint with an anonymous mapping only adds new pages; MAP_FAILED is checked below.
   let stack = unsafe {
     libc::mmap(
       std::ptr::null_mut(),
@@ -801,14 +802,20 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
   if stack == libc::MAP_FAILED {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: all-zero bits are a valid `sigset_t`; `pthread_sigmask` below writes the old mask into it.
   let mut oldmask: libc::sigset_t = unsafe { std::mem::zeroed() };
+  // SAFETY: all-zero bits are a valid `sigset_t`; `sigfillset` fills it below.
   let mut all_signals: libc::sigset_t = unsafe { std::mem::zeroed() };
+  // SAFETY: `all_signals` is a live local that `sigfillset` writes in full.
   if unsafe { libc::sigfillset(&mut all_signals) } == -1 {
+    // SAFETY: `stack` is the mapping that `mmap` returned, and this path unmaps it once.
     unsafe { libc::munmap(stack, stack_size) };
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: both sets are live locals, and `SIG_BLOCK` adds to the mask and saves the old one in `oldmask`.
   let mask_result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &all_signals, &mut oldmask) };
   if mask_result != 0 {
+    // SAFETY: `stack` is still the mapping from `mmap`, since no child has been cloned yet.
     unsafe { libc::munmap(stack, stack_size) };
     return Err(io::Error::from_raw_os_error(mask_result));
   }
@@ -824,6 +831,7 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
     stdout_fd: prepared.fds.stdout.as_raw_fd(),
     stderr_fd: prepared.fds.stderr.as_raw_fd(),
     report_fd: report_write.as_raw_fd(),
+    // SAFETY: `getpid` takes no arguments and cannot fail.
     parent_pid: unsafe { libc::getpid() },
     pdeath_signal: prepared.pdeath_signal.unwrap_or(0),
     child_nice: prepared.child_nice,
@@ -832,15 +840,20 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
   let flags = libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD;
   #[cfg(test)]
   let clone_calls = 1;
+  // SAFETY: the stack top is one past the mapping, which `add` allows. `CLONE_VFORK` suspends this thread until
+  // the child execs or exits, so `args` and the stack stay live.
   let pid = unsafe {
     libc::clone(child_main, (stack as *mut u8).add(stack_size).cast(), flags, (&mut args as *mut ChildSetupArgs).cast())
   };
   let clone_error = io::Error::last_os_error();
+  // SAFETY: `oldmask` is the mask saved by the `SIG_BLOCK` call, and a null old-set pointer is allowed.
   let restore_result = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &oldmask, std::ptr::null_mut()) };
+  // SAFETY: `clone` has returned, so the child has exec'd, exited or never started; none reads the stack now.
   unsafe { libc::munmap(stack, stack_size) };
   drop(report_write);
   if restore_result != 0 {
     if pid > 0 {
+      // SAFETY: `pid` is the child this call cloned and has not reaped, so the signal reaches it.
       unsafe { libc::kill(pid, libc::SIGKILL) };
       reap_pid(pid as u32);
     }
@@ -852,6 +865,7 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
   let error_number = match read_spawn_error(report_read.as_raw_fd()) {
     Ok(error_number) => error_number,
     Err(error) => {
+      // SAFETY: `pid` is the child this call cloned and has not reaped, so the signal reaches it.
       unsafe { libc::kill(pid, libc::SIGKILL) };
       reap_pid(pid as u32);
       return Err(error);
@@ -871,10 +885,12 @@ fn clone_vfork_exec(prepared: PreparedSpawn) -> io::Result<VforkOutcome> {
 }
 
 fn duplicate_cloexec(fd: RawFd, minimum: RawFd) -> io::Result<OwnedFd> {
+  // SAFETY: `F_DUPFD_CLOEXEC` takes only integers, and a closed `fd` returns -1, which is checked below.
   let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, minimum) };
   if duplicate == -1 {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: `duplicate` is a new descriptor from `fcntl` that no other owner holds.
   Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
 
@@ -882,6 +898,7 @@ fn read_spawn_error(fd: RawFd) -> io::Result<Option<libc::c_int>> {
   let mut errno_bytes = [0u8; std::mem::size_of::<libc::c_int>()];
   let mut read = 0;
   while read < errno_bytes.len() {
+    // SAFETY: the buffer is the unread tail of `errno_bytes`, and the length given is that tail's length.
     let count = unsafe { libc::read(fd, errno_bytes[read..].as_mut_ptr().cast(), errno_bytes.len() - read) };
     if count == 0 {
       return if read == 0 {

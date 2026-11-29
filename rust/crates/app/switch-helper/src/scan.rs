@@ -70,6 +70,11 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
   let source_sha = running_impl.strip_prefix("rust ").unwrap_or(&running_impl);
   let sessions = config::sessions_dir_in(&home);
   let mut registrations = Registrations::default();
+  // The builds are read before the home is listed. A build's read spawns a git per backend file, 10 to 20 s on the
+  // switch host. The session list is taken when the walk starts, so a session that a run creates during such a read is
+  // not in the list. Nothing slow runs after the walk starts.
+  registrations.warm(&repo, source_sha).map_err(failed)?;
+  registrations.warm(&repo, &target_sha).map_err(failed)?;
   for session in sorted_directories(&sessions).map_err(failed)? {
     let runs = layout::runs_dir(&session);
     for run_dir in sorted_directories(&runs).map_err(failed)? {
@@ -394,12 +399,18 @@ pub struct Registrations {
 }
 
 impl Registrations {
-  /// The declaration of `backend_type` in build `sha`, read from that build's tree once per build.
-  pub fn lookup(&mut self, repo: &Path, sha: &str, backend_type: &str) -> Result<(ReattachState, String)> {
+  /// Reads build `sha`'s declarations into the cache, once per build.
+  pub fn warm(&mut self, repo: &Path, sha: &str) -> Result<()> {
     if !self.cache.contains_key(sha) {
       let build = read_build_registrations(repo, sha)?;
       self.cache.insert(sha.to_string(), build);
     }
+    Ok(())
+  }
+
+  /// The declaration of `backend_type` in build `sha`, read from that build's tree once per build.
+  pub fn lookup(&mut self, repo: &Path, sha: &str, backend_type: &str) -> Result<(ReattachState, String)> {
+    self.warm(repo, sha)?;
     match self.cache.get(sha).expect("entry inserted") {
       Ok(registrations) => match registrations.get(backend_type) {
         Some(found) => Ok(found.clone()),

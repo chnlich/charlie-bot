@@ -450,10 +450,35 @@ impl World {
   /// into the home, so that run starts in the gap. The switch's log and its runs file sit beside each other in the log
   /// directory.
   pub fn switch_forward_with_gap_run(&self, gap_run: &str, gap_record: &Path, launch_output: &str) -> Run {
+    self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::BeforeRescan)
+  }
+
+  /// [`World::switch_forward_with_gap_run`] with the record landing during the second read, on its first registration
+  /// read. That read is the one the re-scan spends its time in, so this is a run that starts while the re-scan is
+  /// listing the home.
+  pub fn switch_forward_with_run_during_rescan(&self, gap_run: &str, gap_record: &Path, launch_output: &str) -> Run {
+    self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::DuringRescan)
+  }
+
+  fn switch_forward_with_gap(&self, gap_run: &str, gap_record: &Path, launch_output: &str, start: GapStart) -> Run {
     let (launch_log, work) = self.launch_files(launch_output);
     let gap_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(gap_run);
     let mut env = self.env.clone();
     env.insert("CLONE".to_string(), self.clone.display().to_string());
+    env.insert(
+      "GAP_START".to_string(),
+      match start {
+        GapStart::BeforeRescan => "before_rescan",
+        GapStart::DuringRescan => "during_rescan",
+      }
+      .to_string(),
+    );
+    env.insert("GAP_TRIGGER".to_string(), self.root().join("gap-trigger").display().to_string());
+    let gap_bin = self.root().join("gap-bin");
+    fs::create_dir_all(&gap_bin).expect("the gap directory");
+    write_executable(&gap_bin.join("git"), gap_git(&real_git()));
+    let path = env.get("PATH").cloned().expect("PATH is set");
+    env.insert("PATH".to_string(), format!("{}:{path}", gap_bin.display()));
     env.insert("WANT".to_string(), format!("rust {}", self.rust_sha));
     env.insert("OLD_SHA".to_string(), self.old_sha.clone());
     env.insert("PORT".to_string(), self.port.to_string());
@@ -485,7 +510,13 @@ serving() { :; }
 probe_turn() { :; }
 delegation_check() { :; }
 live_capture_stage() { :; }
-record_session_reads() { mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"; }
+record_session_reads() {
+  if [ "$GAP_START" = during_rescan ]; then
+    touch "$GAP_TRIGGER"
+  else
+    mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"
+  fi
+}
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
 "#;
@@ -1499,6 +1530,33 @@ fn listing_git(real: &Path, tail: &Path, keep_clone_listing: bool) -> String {
      if [ \"$1\" = -C ] && [ \"$3\" = worktree ] && [ \"$4\" = list ] && [ \"$5\" = --porcelain ]; then\n  \
      {clone_listing}cat '{}'\n  exit $?\nfi\nexec '{}' \"$@\"\n",
     tail.display(),
+    real.display()
+  )
+}
+
+/// When a gap run's record reaches the home, relative to the switch's second read.
+#[derive(Clone, Copy)]
+enum GapStart {
+  /// Before the second read, as the reads between the first scan and the stop leave it.
+  BeforeRescan,
+  /// On the second read's first registration read, so the run starts while the re-scan is walking the home.
+  DuringRescan,
+}
+
+/// The git the switch's re-scan reads through, in place of the real one. The first `ls-tree` after the trigger file
+/// exists copies the gap record into the home and removes the trigger, so the record lands during the re-scan's
+/// registration reads. Every call then runs the real git.
+fn gap_git(real: &Path) -> String {
+  format!(
+    "#!/bin/sh\n\
+     case \" $* \" in\n  \
+     *\" ls-tree \"*)\n    \
+     if [ -e \"$GAP_TRIGGER\" ]; then\n      \
+     rm -f \"$GAP_TRIGGER\"\n      \
+     mkdir -p \"$GAP_DIR\" && cp \"$GAP_RECORD\" \"$GAP_DIR/metadata.json\" || exit 1\n    \
+     fi\n    ;;\n\
+     esac\n\
+     exec '{}' \"$@\"\n",
     real.display()
   )
 }

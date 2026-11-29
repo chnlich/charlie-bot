@@ -1405,6 +1405,35 @@ fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_t
 
 #[test]
 #[ignore = "integration"]
+fn test_a_run_that_starts_during_the_rescan_is_recorded_before_the_stop() {
+  // The re-scan reads each build's declarations before it lists the home, and those reads take longer than a run
+  // takes to start. A run whose record lands during them is in the home the re-scan lists, so the switch's second
+  // read records it before the SIGTERM. The record lands on the re-scan's first registration read, the moment a run
+  // starts while the re-scan works.
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  let launch = format!("{}\n{}\n", resume_line("run-first"), resume_line("run-gap"));
+
+  let run = world.switch_forward_with_run_during_rescan("run-gap", &gap_record, &launch);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
+  let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
+  assert_eq!(recorded, ["run-first", "run-gap"], "the runs file: {runs}");
+
+  // The re-scan logs each run it reads and each run it adds, so a later switch report can show them.
+  let switch_log = fs::read_to_string(world.logs.join("switch_test.log")).expect("the switch's log");
+  for run_id in ["run-first", "run-gap"] {
+    assert!(
+      switch_log.lines().any(|line| line.contains("re-scan") && line.contains(run_id)),
+      "the re-scan logs {run_id}:\n{switch_log}"
+    );
+  }
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_adoption_passes_when_the_recorded_run_ended_during_the_switch() {
   let mut world = World::new();
   let run_id = "run-ended";

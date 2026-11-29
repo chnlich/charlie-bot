@@ -257,7 +257,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 #new-session-btn { flex: 0 0 auto; }
 #new-session-btn:only-child { flex: 1 1 auto; }
-#new-session-backend { max-width: none !important; flex: 1 1 0; min-width: 0; }
+#new-session-backend { max-width: none !important; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The session search's clear control (index.html): the field's 14 px × in a 24 px box at its right
    end, the pointer floor the sidebar's other controls hold. The glyph is the control's only mark, so
    it takes slate-400, which draws 5.71:1 on the field's slate-800 and stays the tone the field's

@@ -14,7 +14,8 @@ use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 use wait_timeout::ChildExt;
 

@@ -15,11 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::session_cgroup;
-use charliebot_core::{
-  proc_status,
-  ssh::{self, REMOTE_RUNS_DIR},
-  text_repr, timefmt,
-};
+use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
+use charliebot_core::{proc_status, text_repr, timefmt};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::sys::wait::waitpid;

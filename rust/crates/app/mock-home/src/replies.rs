@@ -15,12 +15,13 @@
 //! reply is at the longest length the web reply allows, and the second carries markdown links and a list, so each session
 //! that has two replies shows both forms.
 
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use charliebot_core::event_types::{MASTER_DONE, WEB_REPLY};
+use charliebot_core::fsutil;
 use charliebot_core::reply::REPLY_BUDGET_CHARS;
 use charliebot_store::encode_line;
 use charliebot_store::metadata::TaskProfile;
@@ -230,32 +231,30 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>, path: &Path) -> Resul
 }
 
 /// Inserts the stream's reply rows into the log at `path` and returns the bytes and the lines added. The log is rewritten
-/// beside itself and renamed over it, so every other line keeps its bytes. `last` marks the node's last log.
+/// through a sibling and swapped in, so every other line keeps its bytes. `last` marks the node's last log.
 fn insert_into_log(path: &Path, stream: &mut ReplyStream, last: bool) -> Result<(u64, usize)> {
-  let staged = path.with_extension("replies");
   let mut input = BufReader::new(File::open(path).with_context(|| format!("cannot read {}", path.display()))?);
-  let mut output =
-    BufWriter::new(File::create(&staged).with_context(|| format!("cannot create {}", staged.display()))?);
   let mut bytes = 0;
   let mut lines = 0;
   let mut current = Vec::new();
   let mut ahead = Vec::new();
-  let mut has_current = read_line(&mut input, &mut current, path)?;
-  while has_current {
-    let has_ahead = read_line(&mut input, &mut ahead, path)?;
-    if let Some(reply) = reply_ahead_of(&current, last && !has_ahead, stream, path)? {
-      let encoded = encode_line(&reply);
-      output.write_all(encoded.as_bytes())?;
-      bytes += encoded.len() as u64;
-      lines += 1;
+  fsutil::atomic_write_stream(path, |output| -> Result<()> {
+    let mut has_current = read_line(&mut input, &mut current, path)?;
+    while has_current {
+      let has_ahead = read_line(&mut input, &mut ahead, path)?;
+      if let Some(reply) = reply_ahead_of(&current, last && !has_ahead, stream, path)? {
+        let encoded = encode_line(&reply);
+        output.write_all(encoded.as_bytes())?;
+        bytes += encoded.len() as u64;
+        lines += 1;
+      }
+      output.write_all(&current)?;
+      std::mem::swap(&mut current, &mut ahead);
+      has_current = has_ahead;
     }
-    output.write_all(&current)?;
-    std::mem::swap(&mut current, &mut ahead);
-    has_current = has_ahead;
-  }
-  output.flush()?;
-  drop(output);
-  fs::rename(&staged, path).with_context(|| format!("cannot replace {}", path.display()))?;
+    Ok(())
+  })
+  .with_context(|| format!("cannot replace {}", path.display()))?;
   Ok((bytes, lines))
 }
 

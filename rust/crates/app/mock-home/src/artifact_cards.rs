@@ -17,11 +17,13 @@
 //! id, so the other generated content keeps its bytes too.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use charliebot_compat::file_urls::mount_url;
 use charliebot_core::event_types::MASTER_DONE;
+use charliebot_core::fsutil;
 use charliebot_store::encode_line;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records;
@@ -225,15 +227,15 @@ fn worker_rows(links: &[String], stamp: &str, rng: &mut Rng, language: Language)
 }
 
 /// Splices `rows` into the log at `offset`, with the log's `text` before and after it, and returns the bytes added. The
-/// log is rewritten beside itself and renamed over it, so every other line keeps its bytes.
+/// log is rewritten through a sibling and swapped in, so every other line keeps its bytes.
 fn splice(log: &Path, text: &[u8], offset: usize, rows: &[u8]) -> Result<u64> {
-  let mut out = Vec::with_capacity(text.len() + rows.len());
-  out.extend_from_slice(&text[..offset]);
-  out.extend_from_slice(rows);
-  out.extend_from_slice(&text[offset..]);
-  let staged = log.with_extension("cards");
-  fs::write(&staged, out).with_context(|| format!("cannot write {}", staged.display()))?;
-  fs::rename(&staged, log).with_context(|| format!("cannot replace {}", log.display()))?;
+  fsutil::atomic_write_stream(log, |out| -> Result<()> {
+    out.write_all(&text[..offset])?;
+    out.write_all(rows)?;
+    out.write_all(&text[offset..])?;
+    Ok(())
+  })
+  .with_context(|| format!("cannot replace {}", log.display()))?;
   Ok(rows.len() as u64)
 }
 

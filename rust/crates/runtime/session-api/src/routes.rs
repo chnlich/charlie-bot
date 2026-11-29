@@ -225,8 +225,9 @@ impl StatusBody {
     Self { plain, gzip: OnceLock::new() }
   }
 
-  /// The bytes a request that accepts gzip sends, or plain bytes otherwise.
-  fn bytes(&self, wants_gzip: bool) -> Bytes {
+  /// The bytes a request that accepts gzip sends, or plain bytes otherwise. `compress` makes the gzip form, and runs with
+  /// no memo lock held.
+  fn bytes(&self, wants_gzip: bool, compress: impl FnOnce(&[u8]) -> Vec<u8>) -> Bytes {
     if !wants_gzip {
       return self.plain.clone();
     }
@@ -235,24 +236,24 @@ impl StatusBody {
     }
     // The compression runs before the once-cell is set, so a concurrent first request does not wait on it. The cell
     // keeps the form that was set first.
-    let gzip = Bytes::from(gzip_memoized_body(&self.plain));
+    let gzip = Bytes::from(compress(&self.plain));
     self.gzip.get_or_init(|| gzip).clone()
   }
 }
 
-fn get_status_body(key: &StatusKey) -> Option<Arc<StatusBody>> {
-  let memo = STATUS_BODY_MEMO.get_or_init(|| {
+fn status_memo() -> &'static StatusBodyCache {
+  STATUS_BODY_MEMO.get_or_init(|| {
     Mutex::new(LruCache::new(NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero")))
-  });
-  let mut memo = memo.lock().expect("status body memo mutex is not poisoned");
+  })
+}
+
+fn get_status_body(key: &StatusKey) -> Option<Arc<StatusBody>> {
+  let mut memo = status_memo().lock().expect("status body memo mutex is not poisoned");
   memo.get(key).cloned()
 }
 
 fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
-  let memo = STATUS_BODY_MEMO.get_or_init(|| {
-    Mutex::new(LruCache::new(NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero")))
-  });
-  let mut memo = memo.lock().expect("status body memo mutex is not poisoned");
+  let mut memo = status_memo().lock().expect("status body memo mutex is not poisoned");
   memo.put(key, body);
 }
 
@@ -263,7 +264,7 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 /// transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
   let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
-  let mut response = json_bytes_response(body.bytes(coding.is_some()), coding);
+  let mut response = json_bytes_response(body.bytes(coding.is_some(), gzip_memoized_body), coding);
   response.extensions_mut().insert(HandlerNegotiated);
   response
 }
@@ -1025,11 +1026,12 @@ fn parse_session_ids(ids: &str) -> Vec<String> {
 mod tests {
   use std::sync::Arc;
 
-  use axum::body::to_bytes;
+  use super::{StatusBody, status_memo};
+  use axum::body::{Bytes, to_bytes};
   use axum::http::StatusCode;
   use base64::Engine;
   use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-  use charliebot_compat::compression::zstd_dynamic_body;
+  use charliebot_compat::compression::{gzip_memoized_body, zstd_dynamic_body};
   use charliebot_registry::route_claims::RouteClaims;
   use charliebot_registry::{Registry, store_hooks};
   use charliebot_store::Store;
@@ -1627,5 +1629,16 @@ mod tests {
       serde_json::from_slice::<Value>(&body).unwrap(),
       json!({"detail": {"message": detail, "blockers": [detail]}})
     );
+  }
+
+  #[test]
+  fn the_status_form_compresses_with_the_memo_unlocked() {
+    let memo = status_memo();
+    let plain = Bytes::from_static(b"{\"sessions\":[]}");
+    let form = StatusBody::new(plain.clone()).bytes(true, |bytes| {
+      assert!(memo.try_lock().is_ok(), "the status memo lock is free while the form compresses");
+      gzip_memoized_body(bytes)
+    });
+    assert_eq!(form.as_ref(), gzip_memoized_body(&plain).as_slice());
   }
 }

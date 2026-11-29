@@ -33,38 +33,67 @@ pub(super) fn tree_response(request: &Request<Body>, body: Vec<u8>) -> Response 
 }
 
 /// One compressed response from a per-route body memo, keeping the latest coding requested per body version.
-fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &'static CompressedBodyCache) -> Response {
+fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &CompressedBodyCache) -> Response {
   let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
     return json_bytes_response(Bytes::from(body), None);
   };
+  let compressed = kept_compressed_body(memo, body, coding, |plain| compress_dynamic(plain, coding));
+  json_bytes_response(compressed, Some(coding))
+}
+
+/// The compressed form of one body from a per-route memo: the form the memo holds for `body` and `coding`, or
+/// `compress`'s output kept for the next request. The compression runs with the memo's lock released; the form stored
+/// first for this body and coding is served.
+fn kept_compressed_body(
+  memo: &CompressedBodyCache,
+  body: Vec<u8>,
+  coding: CompressedEncoding,
+  compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Bytes {
   let held = memo
     .lock()
     .expect("compressed body memo mutex is not poisoned")
     .get(&body)
     .filter(|cached| cached.encoding == coding)
     .map(|cached| cached.bytes.clone());
-  let compressed = match held {
-    Some(bytes) => bytes,
-    None => {
-      // The compression runs with the memo's lock released; the form stored first for this body and coding is served.
-      let encoded = Bytes::from(compress_dynamic(&body, coding));
-      let mut cache = memo.lock().expect("compressed body memo mutex is not poisoned");
-      let kept = cache.get(&body).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone());
-      match kept {
-        Some(bytes) => bytes,
-        None => {
-          cache.put(body, CachedEncoding { encoding: coding, bytes: encoded.clone() });
-          encoded
-        }
-      }
-    }
-  };
-  json_bytes_response(compressed, Some(coding))
+  if let Some(bytes) = held {
+    return bytes;
+  }
+  let encoded = Bytes::from(compress(&body));
+  let mut cache = memo.lock().expect("compressed body memo mutex is not poisoned");
+  let kept = cache.get(&body).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone());
+  if let Some(bytes) = kept {
+    return bytes;
+  }
+  cache.put(body, CachedEncoding { encoding: coding, bytes: encoded.clone() });
+  encoded
 }
 
 fn compress_dynamic(plain: &[u8], coding: CompressedEncoding) -> Vec<u8> {
   match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(plain),
     CompressedEncoding::Zstd => zstd_dynamic_body(plain),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body};
+
+  use super::{compressed_body_memo, kept_compressed_body};
+
+  #[test]
+  fn the_search_form_compresses_with_the_memo_unlocked_and_keeps_it() {
+    let memo = compressed_body_memo(2);
+    let body = b"[{\"id\":1}]".to_vec();
+    let form = kept_compressed_body(&memo, body.clone(), CompressedEncoding::Gzip, |plain| {
+      assert!(memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
+      gzip_memoized_body(plain)
+    });
+    assert_eq!(form.as_ref(), gzip_memoized_body(&body).as_slice());
+    let repeat = kept_compressed_body(&memo, body, CompressedEncoding::Gzip, |_| {
+      panic!("the kept form answers the repeat without compressing")
+    });
+    assert_eq!(repeat, form);
   }
 }

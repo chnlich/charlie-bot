@@ -275,24 +275,31 @@ fn compressed_body_with_input_limit(
   memo_max_input_bytes: usize,
 ) -> Bytes {
   let key = body_key(uri, parts, encoding);
+  let memoized = key.is_some() && body.len() <= memo_max_input_bytes;
+  let json_api = is_json_api(uri, parts);
+  kept_compressed(&BODY_MEMO, key, || match (encoding, memoized) {
+    (CompressedEncoding::Gzip, true) => gzip_memoized_body(body),
+    (CompressedEncoding::Gzip, false) => gzip_level_one(body),
+    (CompressedEncoding::Zstd, true) if json_api => zstd_json_api_memo_body(body),
+    (CompressedEncoding::Zstd, true) => zstd_memoized_body(body),
+    (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
+  })
+}
+
+/// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key` for
+/// the next request. The compression runs with the memo's lock released, and the insert keeps the first form stored
+/// under the key. A response with no key is compressed and not kept.
+fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compress: impl FnOnce() -> Vec<u8>) -> Bytes {
   if let Some(key) = &key
-    && let Some(cached) = BODY_MEMO.lock().expect("the gzip body memo mutex is not poisoned").get(key)
+    && let Some(cached) = memo.lock().expect("the gzip body memo mutex is not poisoned").get(key)
   {
     return cached;
   }
-  let memoized = key.is_some() && body.len() <= memo_max_input_bytes;
-  // The compression runs with the memo's lock released; the insert below keeps the first form stored under the key.
-  let compressed = Bytes::from(match (encoding, memoized) {
-    (CompressedEncoding::Gzip, true) => gzip_memoized_body(body),
-    (CompressedEncoding::Gzip, false) => gzip_level_one(body),
-    (CompressedEncoding::Zstd, true) if is_json_api(uri, parts) => zstd_json_api_memo_body(body),
-    (CompressedEncoding::Zstd, true) => zstd_memoized_body(body),
-    (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
-  });
+  let compressed = Bytes::from(compress());
   let Some(key) = key else {
     return compressed;
   };
-  let mut memo = BODY_MEMO.lock().expect("the gzip body memo mutex is not poisoned");
+  let mut memo = memo.lock().expect("the gzip body memo mutex is not poisoned");
   if let Some(kept) = memo.get(&key) {
     return kept;
   }
@@ -347,6 +354,7 @@ mod tests {
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
   use std::io::Read;
+  use std::sync::Arc;
   use tower::ServiceExt;
 
   #[test]
@@ -549,6 +557,35 @@ mod tests {
     assert_eq!(page_form.as_ref(), level_nineteen.as_slice(), "a page body takes level 19");
   }
 
+  #[test]
+  fn compression_runs_outside_the_transport_memo_lock() {
+    // The first response compresses while a second response, on its own thread, reads and writes the memo. The first
+    // compression waits for that answer, so it completes only if the memo's lock is free during the compression. The
+    // thread is detached: when the timeout fails the test, the unwind drops the memo guard the thread waits on.
+    let memo = Arc::new(Mutex::new(BodyMemo::new(MEMO_ENTRIES, MEMO_MAX_BODY_BYTES)));
+    let key = |path: &str| BodyKey {
+      uri: path.parse().expect("the test URI parses"),
+      etag: "\"v1\"".to_string(),
+      encoding: CompressedEncoding::Gzip,
+    };
+    let body = Arc::new("a".repeat(MINIMUM_SIZE * 2).into_bytes());
+    let (sent, received) = std::sync::mpsc::channel();
+    let first = kept_compressed(&memo, Some(key("/static/first.js")), || {
+      let (memo, shared, sent) = (Arc::clone(&memo), Arc::clone(&body), sent.clone());
+      std::thread::spawn(move || {
+        let second = kept_compressed(&memo, Some(key("/static/second.js")), || gzip_memoized_body(&shared));
+        sent.send(second).expect("the first compression waits for the second answer");
+      });
+      received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the second response read and wrote the memo during this compression");
+      gzip_memoized_body(&body)
+    });
+    assert_eq!(first.as_ref(), gzip_memoized_body(&body).as_slice());
+    let kept = memo.lock().expect("the memo mutex is not poisoned").get(&key("/static/second.js"));
+    assert!(kept.is_some(), "the second response's form is kept in the memo");
+  }
+
   /// Drive one response whose body arrives in several messages and whose length it declares.
   async fn run_stream(
     uri: &str,
@@ -742,7 +779,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn the_events_tail_window_keeps_the_parents_coding_through_the_transport() {
+  async fn the_events_tail_window_negotiates_gzip_alone_through_the_transport() {
     // Each value goes through the composed app, so the transport sees the window the handler returns. The parent's coding
     // is the expected one for every value except three the head names: `gzip;q=0` and `x-gzip` are identity, since the
     // parent's substring match served them gzip, and `GZIP` is gzip at level four, where the parent's transport gave
@@ -776,7 +813,7 @@ mod tests {
       .expect("the events file");
     let uri = format!("/api/sessions/{}/events.jsonl?tail=1", session.id);
 
-    // (Accept-Encoding, the wire coding the parent gives, with the head's three exceptions applied).
+    // (Accept-Encoding, the wire coding the window takes: gzip when the client negotiates it, identity otherwise.)
     let cases: [(Option<&str>, Option<&str>); 8] = [
       (None, None),
       (Some("gzip"), Some("gzip")),

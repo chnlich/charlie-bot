@@ -34,7 +34,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::{self, SidebarFields};
 
-use history_answer::{HistoryAnswer, history_response};
+use history_answer::{HistoryAnswer, HistoryMemo, RunRecords, history_response};
 
 mod history_answer;
 
@@ -432,9 +432,6 @@ struct RecordsMemo {
 
 static RECORDS_MEMO: LazyLock<Mutex<Option<RecordsMemo>>> = LazyLock::new(|| Mutex::new(None));
 
-/// A home's run records, shared by every request the memo answers.
-type RunRecords = Arc<Vec<(String, RunRecord)>>;
-
 /// One record scan's result: the records and the generation they answer under.
 type RecordScan = (RunRecords, u64);
 
@@ -658,22 +655,7 @@ fn requested_range(request: &Request<Body>) -> Result<&'static str, Box<Response
   })
 }
 
-/// The body that last bucket built, with the inputs whose identities still name it.
-///
-/// A body's points stand on the buckets' fixed boundaries, so every request inside one bucket builds the same body
-/// from the same run records. The entry holds that body and, once a compressed client asks, one compressed form. A
-/// request the entry answers takes its `Bytes` without a sweep, a body build or re-compression unless the coding
-/// switched. The records' identity is part of the key, because a run record written outside the store moves the record
-/// set without moving the record generation.
-struct HistoryMemo {
-  range: &'static str,
-  records: RunRecords,
-  to: OffsetDateTime,
-  tag: String,
-  body: Bytes,
-  compressed: Option<CachedEncoding>,
-}
-
+/// The history memo: the entry the last bucket built. `history_answer` reads and writes it.
 static HISTORY_MEMO: LazyLock<Mutex<Option<HistoryMemo>>> = LazyLock::new(|| Mutex::new(None));
 
 /// The number of history bodies this process has built.
@@ -718,6 +700,20 @@ fn history_answer(
   now: UtcDateTime,
   encoding: ResponseEncoding,
 ) -> StoreResult<HistoryAnswer> {
+  history_answer_with(store, range, now, encoding, |coding, body| match coding {
+    CompressedEncoding::Gzip => gzip_level_four(body),
+    CompressedEncoding::Zstd => zstd_request_body(body),
+  })
+}
+
+/// [`history_answer`] with the compressor that builds the compressed form. The tests pass a probe in its place.
+fn history_answer_with(
+  store: &Store,
+  range: &'static str,
+  now: UtcDateTime,
+  encoding: ResponseEncoding,
+  compress: impl FnOnce(CompressedEncoding, &[u8]) -> Vec<u8>,
+) -> StoreResult<HistoryAnswer> {
   let (records, _) = all_run_records(store)?;
   let to = bucket_end(now.into_inner(), bucket_seconds(range));
   let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
@@ -740,10 +736,7 @@ fn history_answer(
   }
   // The compression runs with the memo's lock released; the form is kept only if the memo still holds this build.
   drop(memo);
-  let bytes = Bytes::from(match coding {
-    CompressedEncoding::Gzip => gzip_level_four(&body),
-    CompressedEncoding::Zstd => zstd_request_body(&body),
-  });
+  let bytes = Bytes::from(compress(coding, &body));
   let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
   let bytes = match memo.as_mut().filter(|entry| entry.tag == tag) {
     Some(entry) => CachedEncoding::keep(&mut entry.compressed, coding, bytes),

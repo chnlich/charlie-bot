@@ -36,10 +36,25 @@ static EVENTS_FILE_COMPRESSED_MEMO: LazyLock<FileCompressedMemo> = LazyLock::new
 });
 
 pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: CompressedEncoding) -> StoreResult<Bytes> {
+  kept_file_form(&EVENTS_FILE_COMPRESSED_MEMO, path, metadata, coding, |bytes| match coding {
+    CompressedEncoding::Gzip => gzip_level_one(bytes),
+    CompressedEncoding::Zstd => zstd_fast_body(bytes),
+  })
+}
+
+/// The compressed form of an events file: the form `memo` holds for its path and `(mtime, size)`, or `compress`'s output
+/// of the file's bytes kept for the next request. The file read and the compression run with the memo's lock released.
+fn kept_file_form(
+  memo: &FileCompressedMemo,
+  path: &Path,
+  metadata: fs::Metadata,
+  coding: CompressedEncoding,
+  compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> StoreResult<Bytes> {
   let mtime_ns = timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64;
   let size = metadata.size();
   let key = (path.to_path_buf(), mtime_ns, size);
-  if let Some(bytes) = EVENTS_FILE_COMPRESSED_MEMO
+  if let Some(bytes) = memo
     .lock()
     .expect("events-file compressed memo mutex is not poisoned")
     .get(&key)
@@ -49,11 +64,8 @@ pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: Compres
     return Ok(bytes);
   }
   let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
-  let compressed = Bytes::from(match coding {
-    CompressedEncoding::Gzip => gzip_level_one(&bytes),
-    CompressedEncoding::Zstd => zstd_fast_body(&bytes),
-  });
-  let mut memo = EVENTS_FILE_COMPRESSED_MEMO.lock().expect("events-file compressed memo mutex is not poisoned");
+  let compressed = Bytes::from(compress(&bytes));
+  let mut memo = memo.lock().expect("events-file compressed memo mutex is not poisoned");
   if let Some(kept) = memo.get(&key).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone()) {
     return Ok(kept);
   }
@@ -93,4 +105,33 @@ pub(super) fn events_compressed_response(body: Bytes, coding: CompressedEncoding
     .header(header::VARY, ACCEPT_ENCODING)
     .body(Body::from(body))
     .expect("a compressed events response builds")
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+  use std::num::NonZeroUsize;
+  use std::sync::Mutex;
+
+  use charliebot_compat::compression::{CompressedEncoding, gzip_level_one};
+  use lru::LruCache;
+
+  use super::{FILE_COMPRESSED_MEMO_LIMIT, FileCompressedMemo, kept_file_form};
+
+  #[test]
+  fn the_events_file_form_compresses_with_the_memo_unlocked() {
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    let path = dir.path().join("events.jsonl");
+    let text = b"{\"type\":\"user\"}\n";
+    fs::write(&path, text).expect("the events file is written");
+    let memo: FileCompressedMemo =
+      Mutex::new(LruCache::new(NonZeroUsize::new(FILE_COMPRESSED_MEMO_LIMIT).expect("the memo limit is nonzero")));
+    let metadata = fs::metadata(&path).expect("the events file has metadata");
+    let form = kept_file_form(&memo, &path, metadata, CompressedEncoding::Gzip, |bytes| {
+      assert!(memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
+      gzip_level_one(bytes)
+    })
+    .expect("the events file form builds");
+    assert_eq!(form.as_ref(), gzip_level_one(text).as_slice());
+  }
 }

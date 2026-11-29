@@ -1,7 +1,7 @@
 //! The bootstrap route's body memo: one session's JSON body, its kept compressed form per coding, and the wire size of
 //! the untrimmed payload. The payload is built under the memo's lock; the compression runs with the lock released.
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use bytes::Bytes;
 use charliebot_compat::compression::{
@@ -83,25 +83,64 @@ fn bootstrap_body(
   let Some(coding) = encoding.compressed() else {
     return Ok((plain, None, untrimmed));
   };
+  let bytes = kept_bootstrap_form(memo, entry, &plain, coding, held, |body| match coding {
+    CompressedEncoding::Gzip => gzip_level_one(body),
+    CompressedEncoding::Zstd => zstd_request_body(body),
+  });
+  Ok((bytes, Some(coding), untrimmed))
+}
+
+/// The compressed form of one bootstrap body: the form the memo holds for `plain`, or `compress`'s output. The output is
+/// kept when `held` says the memo keeps this body. The compression runs with the memo's lock released; the form is kept
+/// only while the memo still holds `plain`.
+fn kept_bootstrap_form(
+  memo: &BootstrapBodyMemo,
+  entry: MutexGuard<'_, Option<BodyMemoEntry>>,
+  plain: &Bytes,
+  coding: CompressedEncoding,
+  held: bool,
+  compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Bytes {
   if let Some(bytes) = entry
     .as_ref()
-    .filter(|cached| is_same_body(&cached.body, &plain))
+    .filter(|cached| is_same_body(&cached.body, plain))
     .and_then(|cached| CachedEncoding::held(&cached.compressed, coding))
   {
-    return Ok((bytes, Some(coding), untrimmed));
+    return bytes;
   }
-  // The compression runs with the memo's lock released. The form is kept only if the memo still holds this body.
   drop(entry);
-  let compressed = Bytes::from(match coding {
-    CompressedEncoding::Gzip => gzip_level_one(&plain),
-    CompressedEncoding::Zstd => zstd_request_body(&plain),
-  });
+  let compressed = Bytes::from(compress(plain));
   if held {
     let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
-    if let Some(cached) = entry.as_mut().filter(|cached| is_same_body(&cached.body, &plain)) {
-      let bytes = CachedEncoding::keep(&mut cached.compressed, coding, compressed);
-      return Ok((bytes, Some(coding), untrimmed));
+    if let Some(cached) = entry.as_mut().filter(|cached| is_same_body(&cached.body, plain)) {
+      return CachedEncoding::keep(&mut cached.compressed, coding, compressed);
     }
   }
-  Ok((compressed, Some(coding), untrimmed))
+  compressed
+}
+
+#[cfg(test)]
+mod tests {
+  use bytes::Bytes;
+  use charliebot_compat::compression::{CompressedEncoding, gzip_level_one};
+
+  use super::{BootstrapBodyMemo, kept_bootstrap_form};
+
+  #[test]
+  fn the_bootstrap_form_compresses_with_the_memo_unlocked() {
+    let memo = BootstrapBodyMemo::default();
+    let plain = Bytes::from_static(b"{\"session\":\"a\"}");
+    let form = kept_bootstrap_form(
+      &memo,
+      memo.entry.lock().expect("the test holds the only lock"),
+      &plain,
+      CompressedEncoding::Gzip,
+      false,
+      |body| {
+        assert!(memo.entry.try_lock().is_ok(), "the memo lock is free while the form compresses");
+        gzip_level_one(body)
+      },
+    );
+    assert_eq!(form.as_ref(), gzip_level_one(&plain).as_slice());
+  }
 }

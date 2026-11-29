@@ -1,7 +1,7 @@
 //! Session listing projections shared by sidebar routes.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
@@ -504,26 +504,38 @@ pub fn sessions_list_response(
       });
     }
   }
-  let whole = state.whole_body.as_mut().expect("the body is rendered when the inputs changed");
+  let whole = state.whole_body.as_ref().expect("the body is rendered when the inputs changed");
   let Some(coding) = encoding.compressed() else {
     return json_bytes_response(whole.body.clone(), None);
   };
+  let compressed = kept_whole_form(memos, state, coding, |plain| match coding {
+    CompressedEncoding::Gzip => gzip_memoized_body(plain),
+    CompressedEncoding::Zstd => zstd_dynamic_body(plain),
+  });
+  json_bytes_response(compressed, Some(coding))
+}
+
+/// The compressed form of the whole listing body the state holds: the form it keeps for that body, or `compress`'s
+/// output kept for the next request. The compression runs with the state lock released; the form is kept only while the
+/// state still holds this body.
+fn kept_whole_form(
+  memos: &SessionsListMemos,
+  state: MutexGuard<'_, SessionsListMemoState>,
+  coding: CompressedEncoding,
+  compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Bytes {
+  let whole = state.whole_body.as_ref().expect("the body is rendered before its form is read");
   if let Some(compressed) = CachedEncoding::held(&whole.compressed, coding) {
-    return json_bytes_response(compressed, Some(coding));
+    return compressed;
   }
-  // The compression runs with the state lock released; the form is kept only if the state still holds this body.
   let body = whole.body.clone();
   drop(state);
-  let compressed = Bytes::from(match coding {
-    CompressedEncoding::Gzip => gzip_memoized_body(&body),
-    CompressedEncoding::Zstd => zstd_dynamic_body(&body),
-  });
+  let compressed = Bytes::from(compress(&body));
   let mut state = memos.state.lock().expect("sessions list memo mutex is not poisoned");
-  let compressed = match state.whole_body.as_mut().filter(|whole| is_same_body(&whole.body, &body)) {
+  match state.whole_body.as_mut().filter(|whole| is_same_body(&whole.body, &body)) {
     Some(whole) => CachedEncoding::keep(&mut whole.compressed, coding, compressed),
     None => compressed,
-  };
-  json_bytes_response(compressed, Some(coding))
+  }
 }
 
 mod compact;
@@ -1490,5 +1502,32 @@ backends:
     let page = RowSchema::Page.value(&features.store, &meta).unwrap();
     assert!(page["task"].get("goal").is_none());
     assert_eq!(page["task"]["task_type"], "implement");
+  }
+
+  #[test]
+  fn the_whole_listing_form_compresses_with_the_state_unlocked_and_keeps_it() {
+    let memos = SessionsListMemos::default();
+    let derived: Arc<DerivedSidebarMap> = Arc::default();
+    let body = Bytes::from_static(b"[{\"name\":\"a\"}]");
+    memos.state.lock().expect("the test holds the only lock").whole_body = Some(WholeListingBody {
+      source: ListingSource::of(&[], None, &derived, &HashMap::new()),
+      inputs: Vec::new(),
+      body: body.clone(),
+      compressed: None,
+    });
+    let state = memos.state.lock().expect("the test holds the only lock");
+    let form = kept_whole_form(&memos, state, CompressedEncoding::Gzip, |plain| {
+      assert!(memos.state.try_lock().is_ok(), "the state lock is free while the form compresses");
+      gzip_memoized_body(plain)
+    });
+    assert_eq!(form.as_ref(), gzip_memoized_body(&body).as_slice());
+    let kept = memos
+      .state
+      .lock()
+      .expect("the test holds the only lock")
+      .whole_body
+      .as_ref()
+      .and_then(|whole| CachedEncoding::held(&whole.compressed, CompressedEncoding::Gzip));
+    assert_eq!(kept, Some(form));
   }
 }

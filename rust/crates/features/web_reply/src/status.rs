@@ -614,17 +614,6 @@ pub async fn record_remaining_check(
   Ok(json!({REMAINING_SHA256: digest}))
 }
 
-/// Record one cold read of one Waiting on you item.
-pub async fn record_ask_check(
-  features: &FeatureContext,
-  session_id: &str,
-  raw_item: &Value,
-  backend: &str,
-  answer: &str,
-) -> Result<Value, WebReplyError> {
-  record_item_check(features, session_id, cold_read::ASK, raw_item, backend, answer).await
-}
-
 /// Return the waiting items in `text` whose current digest has no matching `ask` cold-read record, the kept items that
 /// still need a settle cold read, the Remaining list that still needs its cold read, and the turn's record when `settle`
 /// or the Remaining read is non-empty. When neither is needed, the answer carries `unread` alone.
@@ -1231,9 +1220,10 @@ mod tests {
 
   /// Records a cold read for the waiting item used by a status set.
   async fn check_waiting_item(home: &Home, session_id: &str, text: &str) {
-    record_ask_check(
+    record_item_check(
       &home.features,
       session_id,
+      cold_read::ASK,
       &waiting_item(text),
       "synthetic-haiku",
       "The options are continue or stop.",
@@ -1800,9 +1790,16 @@ mod tests {
       "context": "The user has not reviewed the revised layout yet.",
       "link": null,
     });
-    record_ask_check(&home.features, &sid, &changed, "synthetic-haiku", "The revised layout is ready.")
-      .await
-      .expect("the changed item cold read records");
+    record_item_check(
+      &home.features,
+      &sid,
+      cold_read::ASK,
+      &changed,
+      "synthetic-haiku",
+      "The revised layout is ready.",
+    )
+    .await
+    .expect("the changed item cold read records");
     set_status(&home.features, &sid, &json!({"waiting": [changed.clone()]}).to_string())
       .await
       .expect("the context edit stores");
@@ -1827,9 +1824,16 @@ mod tests {
       "a late stale-version click does not clear the current mark"
     );
 
-    record_ask_check(&home.features, &sid, &original, "synthetic-haiku", "The options are continue or stop.")
-      .await
-      .expect("the restored item cold read records");
+    record_item_check(
+      &home.features,
+      &sid,
+      cold_read::ASK,
+      &original,
+      "synthetic-haiku",
+      "The options are continue or stop.",
+    )
+    .await
+    .expect("the restored item cold read records");
     set_status(&home.features, &sid, &json!({"waiting": [original]}).to_string())
       .await
       .expect("the original list stores again");
@@ -1875,7 +1879,7 @@ mod tests {
       "context": "The decision is active now. Options are deploy or wait; deploy is recommended.",
       "link": null,
     });
-    record_ask_check(&home.features, &sid, &rewritten, "synthetic-haiku", "Deploy now.")
+    record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.")
       .await
       .expect("the rewritten item cold read records");
     check_kept_item(&home, &sid, "Pick a layout").await;
@@ -2286,7 +2290,9 @@ mod tests {
     let item = json!({"text": "Pick a layout", "context": "The panel folds context.", "link": null});
     let answer = "(1) Pick a layout.\n(2) NOT STATED.";
 
-    let response = record_ask_check(&home.features, &sid, &item, "haiku", answer).await.expect("the ask check records");
+    let response = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", answer)
+      .await
+      .expect("the ask check records");
 
     let digest = item_sha256(&parse_item(&item).unwrap()).unwrap();
     assert_eq!(response, json!({"item_sha256": digest}));
@@ -2328,8 +2334,9 @@ mod tests {
       let sid = home.manager("session", None).await;
       let before = home.events(&sid);
 
-      let error =
-        record_ask_check(&home.features, &sid, &item, "haiku", "answer").await.expect_err("the item is refused");
+      let error = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "answer")
+        .await
+        .expect_err("the item is refused");
 
       assert!(matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected), "{case}");
       assert_eq!(home.events(&sid), before, "{case}");
@@ -2341,9 +2348,10 @@ mod tests {
       let target = if case == "unknown" { "no-such-session" } else { sid.as_str() };
       let before = home.events(&sid);
 
-      let error = record_ask_check(&home.features, target, &json!({"text": "Decide"}), "haiku", "answer")
-        .await
-        .expect_err("the session is refused");
+      let error =
+        record_item_check(&home.features, target, cold_read::ASK, &json!({"text": "Decide"}), "haiku", "answer")
+          .await
+          .expect_err("the session is refused");
 
       let expected = if case == "unknown" { 404 } else { 409 };
       assert!(matches!(error, WebReplyError::Refused { status, .. } if status.as_u16() == expected), "{case}");
@@ -2358,7 +2366,7 @@ mod tests {
       let sid = home.manager("session", None).await;
       let before = home.events(&sid);
 
-      let error = record_ask_check(&home.features, &sid, &waiting_item("Decide"), "haiku", answer)
+      let error = record_item_check(&home.features, &sid, cold_read::ASK, &waiting_item("Decide"), "haiku", answer)
         .await
         .expect_err("the blank answer is refused");
 
@@ -2390,7 +2398,7 @@ mod tests {
       "context": "The source is available now.",
       "link": file_link(&markdown),
     });
-    record_ask_check(&home.features, &sid, &bad_link, "synthetic-haiku", "The page is available.")
+    record_item_check(&home.features, &sid, cold_read::ASK, &bad_link, "synthetic-haiku", "The page is available.")
       .await
       .expect("the item cold read records");
     let before = stored(&home, &sid).await;
@@ -2423,7 +2431,7 @@ mod tests {
     let a = waiting_item("Keep the first action");
     let b = waiting_item("Repair the page link");
     for item in [&a, &b] {
-      record_ask_check(&home.features, &sid, item, "synthetic-haiku", "The step is approved.")
+      record_item_check(&home.features, &sid, cold_read::ASK, item, "synthetic-haiku", "The step is approved.")
         .await
         .expect("the original grade records");
     }
@@ -2453,7 +2461,7 @@ mod tests {
       "context": b["context"],
       "link": "https://example.invalid/page",
     });
-    record_ask_check(&home.features, &sid, &fixed_b, "synthetic-haiku", "The step is approved.")
+    record_item_check(&home.features, &sid, cold_read::ASK, &fixed_b, "synthetic-haiku", "The step is approved.")
       .await
       .expect("the corrected link gets a current cold read");
     check_kept_item(&home, &sid, "Keep the first action").await;
@@ -2518,7 +2526,7 @@ mod tests {
     assert_eq!(without_waiting, json!({"unread": []}));
     let before = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
     assert_eq!(before, json!({"unread": [item]}));
-    let digest = record_ask_check(&home.features, &sid, &item, "haiku", "1k is recommended.")
+    let digest = record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "1k is recommended.")
       .await
       .expect("the ask check records");
     assert_eq!(digest["item_sha256"], item_sha256(&parse_item(&item).unwrap()).unwrap());
@@ -2581,7 +2589,7 @@ mod tests {
     assert!(matches!(error, WebReplyError::Refused { status: StatusCode::CONFLICT, .. }));
     assert!(status_events(&home, &sid).is_empty());
 
-    record_ask_check(&home.features, &sid, &item, "haiku", "deploy is recommended")
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended")
       .await
       .expect("the cold read records");
     let response = set_status(&home.features, &sid, &text).await.expect("the read item stores");
@@ -2609,7 +2617,7 @@ mod tests {
       "context": "The release is ready now. Options are deploy or wait; deploy is recommended.",
       "link": file_link(&page),
     });
-    record_ask_check(&home.features, &sid, &item, "haiku", "deploy is recommended")
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "haiku", "deploy is recommended")
       .await
       .expect("the cold read records");
     fs::write(&page, "changed page").expect("the status page changes");
@@ -2940,7 +2948,7 @@ mod tests {
   /// Records a cold read of `item`, then stores the one-item status file that names it.
   /// Answers the stored status.
   async fn set_after_reads(home: &Home, session_id: &str, item: Value) -> Value {
-    record_ask_check(&home.features, session_id, &item, "synthetic-haiku", "continue is recommended.")
+    record_item_check(&home.features, session_id, cold_read::ASK, &item, "synthetic-haiku", "continue is recommended.")
       .await
       .expect("the item cold read records");
     record_item_check(
@@ -3255,7 +3263,7 @@ mod tests {
         unread_waiting(&home.features, sid, &payload).await.expect("unread checks"),
         json!({"unread": [item]})
       );
-      record_ask_check(&home.features, sid, &item, "synthetic-haiku", "continue is recommended.")
+      record_item_check(&home.features, sid, cold_read::ASK, &item, "synthetic-haiku", "continue is recommended.")
         .await
         .expect("the waiting item cold read records");
       let saved = set_status(&home.features, sid, &payload).await.expect("waiting stores");
@@ -3290,7 +3298,7 @@ mod tests {
 
   /// Stores the one waiting item under test with its ask record, then answers the status the session stores.
   async fn store_one_item(home: &Home, session_id: &str, item: &Value) {
-    record_ask_check(&home.features, session_id, item, "synthetic-haiku", "The item is ready.")
+    record_item_check(&home.features, session_id, cold_read::ASK, item, "synthetic-haiku", "The item is ready.")
       .await
       .expect("the item cold read records");
     set_status(&home.features, session_id, &json!({"waiting": [item]}).to_string()).await.expect("the item stores");
@@ -3666,7 +3674,7 @@ mod tests {
     )
     .await;
     let item = waiting_item("Decide the layout");
-    record_ask_check(&home.features, &sid, &item, "synthetic-haiku", "The item is ready.")
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", "The item is ready.")
       .await
       .expect("the item cold read records");
     set_status(&home.features, &sid, &json!({"waiting": [item.clone()]}).to_string()).await.expect("the item stores");

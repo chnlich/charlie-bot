@@ -36,7 +36,13 @@ Chat.registerMessagePostProcessor(function(root) {
   const namesArtifact = anchors.some((anchor) => ARTIFACT_PAGE_SOURCE.test(anchor.getAttribute('href') || ''))
     || ARTIFACT_PAGE_SOURCE.test(root.textContent || '');
   if (!namesArtifact) return;
+  // The turn engine builds a message in its own root, and it may move the message into the page before the module
+  // arrives. The root's pass embeds a message that still sits in the root; once the root has left the page, the page's
+  // pass embeds the messages that moved out of it. A link that a pass has embedded is skipped by the other.
   loadArtifactCards()
-    .then(() => Chat.embedLinkedHtmlArtifacts(root))
+    .then(() => {
+      Chat.embedLinkedHtmlArtifacts(root);
+      if (!root.isConnected) Chat.embedLinkedHtmlArtifacts(document);
+    })
     .catch((error) => console.error('artifact cards:', error));
 });

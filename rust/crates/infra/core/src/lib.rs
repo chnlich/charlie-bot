@@ -46,6 +46,7 @@ pub mod session_memo;
 pub mod ssh;
 pub mod str_methods;
 pub mod subagent;
+pub mod systemd;
 pub mod tempdir;
 #[cfg(feature = "test-support")]
 pub mod test_support;

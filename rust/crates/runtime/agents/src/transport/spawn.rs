@@ -604,6 +604,7 @@ impl AsyncRead for AgentPipeReader {
       let mut ready = std::task::ready!(this.fd.poll_read_ready(context))?;
       let available = buffer.initialize_unfilled();
       match ready.try_io(|fd| {
+        // SAFETY: `fd` is the reader's open pipe, and `available` is writable for `available.len()` bytes.
         let count = unsafe { libc::read(fd.get_ref().as_raw_fd(), available.as_mut_ptr().cast(), available.len()) };
         if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
       }) {
@@ -647,6 +648,7 @@ impl AsyncWrite for AgentPipeWriter {
       };
       let mut ready = std::task::ready!(fd.poll_write_ready(context))?;
       match ready.try_io(|fd| {
+        // SAFETY: `fd` is the writer's open pipe, and `buffer` is readable for `buffer.len()` bytes.
         let count = unsafe { libc::write(fd.get_ref().as_raw_fd(), buffer.as_ptr().cast(), buffer.len()) };
         if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
       }) {
@@ -920,7 +922,9 @@ fn read_spawn_error(fd: RawFd) -> io::Result<Option<libc::c_int>> {
 }
 
 extern "C" fn child_main(argument: *mut libc::c_void) -> libc::c_int {
+  // SAFETY: `argument` points to the `args` that `clone_vfork_exec` passed, which stays live until exec or exit.
   let args = unsafe { &*(argument.cast::<ChildSetupArgs>()) };
+  // SAFETY: the parent stays suspended until exec, so `args` and every pointer in it stay valid for the calls below.
   unsafe {
     if args.pdeath_signal != 0 {
       if libc::prctl(libc::PR_SET_PDEATHSIG, args.pdeath_signal as libc::c_ulong, 0, 0, 0) == -1 {
@@ -978,6 +982,7 @@ extern "C" fn child_main(argument: *mut libc::c_void) -> libc::c_int {
 }
 
 unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
+  // SAFETY: `errno` is a live local that `write` reads in full, and `_exit` ends the child without unwinding.
   unsafe {
     libc::write(args.report_fd, (&errno as *const libc::c_int).cast(), std::mem::size_of_val(&errno));
     libc::_exit(127);
@@ -986,6 +991,7 @@ unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
 
 /// Move the calling child into its session cgroup, then set its OOM priority, both before exec.
 unsafe fn move_child_to_cgroup(args: &ChildSetupArgs, path: *const libc::c_char) {
+  // SAFETY: `path` meets this function's NUL-terminated contract, and the `c"..."` literal does too.
   unsafe {
     write_decimal_to_file(args, path, libc::getpid() as u32);
     write_decimal_to_file(args, c"/proc/self/oom_score_adj".as_ptr(), args.cgroup_oom_score_adj as u32);
@@ -994,6 +1000,7 @@ unsafe fn move_child_to_cgroup(args: &ChildSetupArgs, path: *const libc::c_char)
 
 /// Write `value` in decimal to the file at `path`. A failure reports to the parent: pre-exec code allocates nothing.
 unsafe fn write_decimal_to_file(args: &ChildSetupArgs, path: *const libc::c_char, mut value: u32) {
+  // SAFETY: `path` meets this function's contract, `fd` is open past the check, and `write` stays inside `digits`.
   unsafe {
     let fd = libc::open(path, libc::O_WRONLY | libc::O_CLOEXEC);
     if fd == -1 {
@@ -1025,12 +1032,14 @@ unsafe fn write_decimal_to_file(args: &ChildSetupArgs, path: *const libc::c_char
 }
 
 unsafe fn current_errno() -> libc::c_int {
+  // SAFETY: `__errno_location` returns the calling thread's errno, which is valid to read.
   unsafe { *libc::__errno_location() }
 }
 
 fn reap_process(pid: u32, sender: watch::Sender<Option<Result<libc::c_int, libc::c_int>>>) {
   let mut status = 0;
   loop {
+    // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
     let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
     if result == pid as libc::pid_t {
       sender.send_replace(Some(Ok(status)));
@@ -1050,6 +1059,7 @@ fn reap_process(pid: u32, sender: watch::Sender<Option<Result<libc::c_int, libc:
 fn reap_pid(pid: u32) {
   let mut status = 0;
   loop {
+    // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
     let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
     if result == pid as libc::pid_t {
       return;
@@ -1067,6 +1077,7 @@ fn apply_turn_tree_limits(pid: u32, cgroup: Option<&SessionCgroup>) {
   if let Some(cgroup) = cgroup {
     cgroup::move_process_to_cgroup(pid, cgroup);
   }
+  // SAFETY: `setpriority` takes no pointer, so no argument can make the call unsound; errno is read below.
   let result = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, TURN_TREE_NICE) };
   if result == -1 {
     let error = io::Error::last_os_error();

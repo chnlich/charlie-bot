@@ -85,9 +85,10 @@ pub fn accepted_weight(headers: &HeaderMap, coding: &str) -> Option<f32> {
       let mut value = 1.0f32;
       for parameter in parameters {
         if let Some((key, text)) = parameter.trim().split_once('=')
-          && key.eq_ignore_ascii_case("q")
+          && key.trim().eq_ignore_ascii_case("q")
         {
-          value = qvalue(text).unwrap_or(0.0);
+          // The grammar puts no whitespace between the name and the `=`, so a spaced name is a malformed weight.
+          value = if key.eq_ignore_ascii_case("q") { qvalue(text).unwrap_or(0.0) } else { 0.0 };
         }
       }
       weight = Some(value);
@@ -541,6 +542,14 @@ mod tests {
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=1.000")), ResponseEncoding::Gzip);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0.001")), ResponseEncoding::Gzip);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;Q=0.5")), ResponseEncoding::Gzip);
+    assert_eq!(
+      ResponseEncoding::for_request(&headers("gzip; q=0.5")),
+      ResponseEncoding::Gzip,
+      "OWS after the ; is valid"
+    );
+    for spaced in ["gzip;q =0.5", "gzip;q = 0.5", "gzip;q =0", "gzip;Q =1"] {
+      assert_eq!(ResponseEncoding::for_request(&headers(spaced)), ResponseEncoding::Identity, "{spaced}");
+    }
     assert_eq!(
       ResponseEncoding::for_request(&headers("gzip;q=x, gzip")),
       ResponseEncoding::Gzip,

@@ -249,7 +249,7 @@ function render() {
       : '')
     + currentStepHtml(summary.active)
     + causeHtml + stopHtml
-    + closingHtml("Worker's last message", summary.closing && summary.closing.work, 'work')
+    + closingHtml(`Worker's last message`, summary.closing && summary.closing.work, 'work')
     + closingHtml('Review verdict', summary.closing && summary.closing.review, 'review')
     + linksRow(summary);
 }

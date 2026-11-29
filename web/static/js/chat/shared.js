@@ -136,7 +136,7 @@ function escapeHtmlAttr(str) {
 function escapeJsSingleQuoted(str) {
   return String(str)
     .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
+    .replace(/'/g, `\\'`)
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r');
 }

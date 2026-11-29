@@ -4,9 +4,8 @@
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use bytes::Bytes;
-use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_one, is_same_body, zstd_request_body,
-};
+use charliebot_compat::compression::{CompressedEncoding, ResponseEncoding, gzip_level_one, zstd_request_body};
+use charliebot_compat::kept_form::{self, CachedEncoding, is_same_body};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
@@ -101,22 +100,26 @@ fn kept_bootstrap_form(
   held: bool,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Bytes {
-  if let Some(bytes) = entry
-    .as_ref()
-    .filter(|cached| is_same_body(&cached.body, plain))
-    .and_then(|cached| CachedEncoding::held(&cached.compressed, coding))
-  {
-    return bytes;
+  if !held {
+    drop(entry);
+    return Bytes::from(compress(&plain[..]));
   }
-  drop(entry);
-  let compressed = Bytes::from(compress(plain));
-  if held {
-    let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
-    if let Some(cached) = entry.as_mut().filter(|cached| is_same_body(&cached.body, plain)) {
-      return CachedEncoding::keep(&mut cached.compressed, coding, compressed);
-    }
-  }
-  compressed
+  kept_form::serve_locked(
+    &memo.entry,
+    entry,
+    plain.clone(),
+    |slot, plain| {
+      slot
+        .as_ref()
+        .filter(|cached| is_same_body(&cached.body, plain))
+        .and_then(|cached| CachedEncoding::held(&cached.compressed, coding))
+    },
+    |plain| compress(&plain[..]),
+    |slot, plain, bytes| match slot.as_mut().filter(|cached| is_same_body(&cached.body, &plain)) {
+      Some(cached) => CachedEncoding::keep(&mut cached.compressed, coding, bytes),
+      None => bytes,
+    },
+  )
 }
 
 #[cfg(test)]

@@ -6,8 +6,9 @@ use axum::body::{Body, Bytes};
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
 };
+use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_store::Store;
 
 use crate::listing::page_rows::{LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text};
@@ -98,21 +99,22 @@ fn kept_listing_form(
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Bytes {
-  let mut body = body_memo.lock().expect("the compact listing memo mutex is not poisoned");
-  if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, text)) {
-    *body = Some(CompactListingBody { text: Arc::clone(text), compressed: None });
-  }
-  let cached = body.as_ref().expect("compact listing body was just populated");
-  if let Some(compressed) = CachedEncoding::held(&cached.compressed, coding) {
-    return compressed;
-  }
-  drop(body);
-  let compressed = Bytes::from(compress(text.as_bytes()));
-  let mut body = body_memo.lock().expect("the compact listing memo mutex is not poisoned");
-  match body.as_mut().filter(|cached| Arc::ptr_eq(&cached.text, text)) {
-    Some(cached) => CachedEncoding::keep(&mut cached.compressed, coding, compressed),
-    None => compressed,
-  }
+  kept_form::serve(
+    body_memo,
+    Arc::clone(text),
+    |body, text| {
+      if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, text)) {
+        *body = Some(CompactListingBody { text: Arc::clone(text), compressed: None });
+      }
+      let cached = body.as_ref().expect("compact listing body was just populated");
+      CachedEncoding::held(&cached.compressed, coding)
+    },
+    |text| compress(text.as_bytes()),
+    |body, text, bytes| match body.as_mut().filter(|cached| Arc::ptr_eq(&cached.text, &text)) {
+      Some(cached) => CachedEncoding::keep(&mut cached.compressed, coding, bytes),
+      None => bytes,
+    },
+  )
 }
 
 #[cfg(test)]

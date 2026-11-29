@@ -733,6 +733,7 @@ dependencies = [
  "http 1.5.0",
  "hyper-util",
  "libc",
+ "lru",
  "md-5",
  "minijinja",
  "minijinja-contrib",
@@ -1316,6 +1317,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bytes",
  "charliebot-compat",
  "charliebot-core",
  "charliebot-inline-js",

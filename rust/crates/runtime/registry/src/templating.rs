@@ -26,6 +26,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::Response;
+use bytes::Bytes;
 use charliebot_compat::compression::{MINIMUM_DEFLATE_BYTES, ResponseEncoding};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
@@ -899,7 +900,7 @@ fn request_context(request: &Parts) -> serde_json::Value {
 /// The page response carrying a body this layer compressed. The transport compression layer passes a response that
 /// already sets `Content-Encoding` through, so this response names its encoding, its compressed length and the header
 /// its bytes vary on.
-fn compressed_html(encoding: &'static str, body: Vec<u8>) -> Response {
+fn compressed_html(encoding: &'static str, body: Bytes) -> Response {
   Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_HTML))

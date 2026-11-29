@@ -32,6 +32,7 @@ use charliebot_compat::compression::{
   gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
 };
 use charliebot_compat::headers::header_text;
+use charliebot_compat::kept_form;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
@@ -281,24 +282,12 @@ fn compressed_body_with_input_limit(
 }
 
 /// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key`
-/// for the next request. The compression runs with the memo's lock released, and the insert keeps the first form stored
-/// under the key. A response with no key is compressed and not kept.
+/// for the next request. A response with no key is compressed and not kept.
 fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compress: impl FnOnce() -> Vec<u8>) -> Bytes {
-  if let Some(key) = &key
-    && let Some(cached) = memo.lock().expect("the gzip body memo mutex is not poisoned").get(key)
-  {
-    return cached;
+  match key {
+    None => Bytes::from(compress()),
+    Some(key) => kept_form::serve(memo, key, |memo, key| memo.get(key), |_| compress(), kept_form::memo_keep),
   }
-  let compressed = Bytes::from(compress());
-  let Some(key) = key else {
-    return compressed;
-  };
-  let mut memo = memo.lock().expect("the gzip body memo mutex is not poisoned");
-  if let Some(kept) = memo.get(&key) {
-    return kept;
-  }
-  memo.store(key, compressed.clone());
-  compressed
 }
 
 /// The identity a complete response's bytes answer under, or `None` when the response names no version of them.

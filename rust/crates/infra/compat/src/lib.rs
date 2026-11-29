@@ -12,6 +12,7 @@ pub mod headers;
 pub mod http_client;
 pub mod jinja;
 pub mod json;
+pub mod kept_form;
 pub mod mimetypes;
 pub mod mimetypes_table;
 pub mod request_body;

@@ -14,6 +14,7 @@ use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body, json_bytes_response};
+use charliebot_compat::kept_form;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
 use charliebot_core::headers::ACCEPT_ENCODING;
@@ -231,13 +232,7 @@ impl StatusBody {
     if !wants_gzip {
       return self.plain.clone();
     }
-    if let Some(gzip) = self.gzip.get() {
-      return gzip.clone();
-    }
-    // The compression runs before the once-cell is set, so a concurrent first request does not wait on it. The cell
-    // keeps the form that was set first.
-    let gzip = Bytes::from(compress(&self.plain));
-    self.gzip.get_or_init(|| gzip).clone()
+    kept_form::serve_once(&self.gzip, || compress(&self.plain[..]))
   }
 }
 

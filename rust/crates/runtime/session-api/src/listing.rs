@@ -8,9 +8,9 @@ use axum::http::Request;
 use axum::response::Response;
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, is_same_body, json_bytes_response,
-  zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
 };
+use charliebot_compat::kept_form::{self, CachedEncoding, is_same_body};
 use charliebot_core::event_types::POOL;
 use charliebot_registry::Registry;
 use charliebot_store::metadata::{
@@ -524,21 +524,29 @@ fn kept_whole_form(
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Bytes {
-  let whole = state.whole_body.as_ref().expect("the body is rendered before its form is read");
-  if let Some(compressed) = CachedEncoding::held(&whole.compressed, coding) {
-    return compressed;
-  }
-  let body = whole.body.clone();
-  drop(state);
-  let compressed = Bytes::from(compress(&body));
-  let mut state = memos.state.lock().expect("sessions list memo mutex is not poisoned");
-  match state.whole_body.as_mut().filter(|whole| is_same_body(&whole.body, &body)) {
-    Some(whole) => CachedEncoding::keep(&mut whole.compressed, coding, compressed),
-    None => compressed,
-  }
+  let body = state.whole_body.as_ref().expect("the body is rendered before its form is read").body.clone();
+  kept_form::serve_locked(
+    &memos.state,
+    state,
+    body,
+    |state, body| {
+      state
+        .whole_body
+        .as_ref()
+        .filter(|whole| is_same_body(&whole.body, body))
+        .and_then(|whole| CachedEncoding::held(&whole.compressed, coding))
+    },
+    |body| compress(&body[..]),
+    |state, body, bytes| match state.whole_body.as_mut().filter(|whole| is_same_body(&whole.body, &body)) {
+      Some(whole) => CachedEncoding::keep(&mut whole.compressed, coding, bytes),
+      None => bytes,
+    },
+  )
 }
 
 mod compact;
+#[cfg(test)]
+mod whole_form_tests;
 
 pub use compact::{CompactListingMemo, ListingForm};
 

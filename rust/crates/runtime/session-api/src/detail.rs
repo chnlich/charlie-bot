@@ -16,9 +16,8 @@ use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
-use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response,
-};
+use charliebot_compat::compression::{CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response};
+use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};

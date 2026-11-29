@@ -157,37 +157,6 @@ pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
   format!("{unquoted}-{}\"", coding.content_encoding())
 }
 
-/// Whether `a` and `b` are one body: the same bytes at the same address. A memo that compressed a body holds a clone of
-/// it, so an equal address names that body alone while the clone lives.
-pub fn is_same_body(a: &Bytes, b: &Bytes) -> bool {
-  a.len() == b.len() && a.as_ptr() == b.as_ptr()
-}
-
-/// One cached compressed form of a body, tagged by its coding so switching codings replaces the buffer rather than
-/// retaining multiple compressed copies per version.
-#[derive(Clone)]
-pub struct CachedEncoding {
-  pub encoding: CompressedEncoding,
-  pub bytes: Bytes,
-}
-
-impl CachedEncoding {
-  /// The kept form of `slot` in `encoding`, when the slot holds that coding.
-  pub fn held(slot: &Option<Self>, encoding: CompressedEncoding) -> Option<Bytes> {
-    slot.as_ref().filter(|cached| cached.encoding == encoding).map(|cached| cached.bytes.clone())
-  }
-
-  /// Keeps `bytes`, the `encoding` form of a body, in `slot` and returns the bytes to serve. A slot that already holds
-  /// that coding keeps its own bytes, so the first form stored wins; a slot that holds another coding takes this one.
-  pub fn keep(slot: &mut Option<Self>, encoding: CompressedEncoding, bytes: Bytes) -> Bytes {
-    if let Some(held) = Self::held(slot, encoding) {
-      return held;
-    }
-    *slot = Some(Self { encoding, bytes: bytes.clone() });
-    bytes
-  }
-}
-
 /// The encoding a response body travels in: the smallest form the request names as acceptable.
 ///
 /// A form with a higher weight wins, and equal weights take `Zstd` over `Gzip`, because zstd's form is smaller.
@@ -577,20 +546,6 @@ mod tests {
     zstd_bytes.extend_from_slice(&zstd.finish());
     let decoded_zstd = zstd::decode_all(zstd_bytes.as_slice()).unwrap();
     assert_eq!(decoded_zstd, b"alpha beta gamma");
-  }
-
-  #[test]
-  fn a_kept_form_serves_its_coding_and_a_switch_replaces_the_slot() {
-    let mut slot = None;
-    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none());
-    let gz = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"gz"));
-    assert_eq!(gz.as_ref(), b"gz");
-    let gz_again = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"other"));
-    assert_eq!(gz_again, gz, "the first form stored for a coding wins");
-    let zstd = CachedEncoding::keep(&mut slot, CompressedEncoding::Zstd, Bytes::from_static(b"zst"));
-    assert_eq!(zstd.as_ref(), b"zst");
-    assert_eq!(slot.as_ref().unwrap().encoding, CompressedEncoding::Zstd);
-    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none(), "a switch replaces the kept form");
   }
 
   #[test]

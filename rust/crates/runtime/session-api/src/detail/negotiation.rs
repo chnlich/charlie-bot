@@ -12,9 +12,8 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, HandlerNegotiated, gzip_level_one, zstd_fast_body,
-};
+use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, gzip_level_one, zstd_fast_body};
+use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
 use charliebot_store::{StoreResult, path_error};
@@ -55,23 +54,16 @@ fn kept_file_form(
   let mtime_ns = timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64;
   let size = metadata.size();
   let key = (path.to_path_buf(), mtime_ns, size);
-  if let Some(bytes) = memo
-    .lock()
-    .expect("events-file compressed memo mutex is not poisoned")
-    .get(&key)
-    .filter(|cached| cached.encoding == coding)
-    .map(|cached| cached.bytes.clone())
-  {
-    return Ok(bytes);
-  }
-  let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
-  let compressed = Bytes::from(compress(&bytes));
-  let mut memo = memo.lock().expect("events-file compressed memo mutex is not poisoned");
-  if let Some(kept) = memo.get(&key).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone()) {
-    return Ok(kept);
-  }
-  memo.put(key, CachedEncoding { encoding: coding, bytes: compressed.clone() });
-  Ok(compressed)
+  kept_form::try_serve(
+    memo,
+    key,
+    |cache, key| kept_form::lru_held(cache, key, coding),
+    |_| {
+      let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
+      Ok(compress(&bytes))
+    },
+    |cache, key, bytes| kept_form::lru_keep(cache, key, coding, bytes),
+  )
 }
 
 /// One window of the events file: its bytes, the byte offset where the window starts, and its compressed form when

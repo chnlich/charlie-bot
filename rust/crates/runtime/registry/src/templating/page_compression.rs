@@ -7,14 +7,16 @@
 
 use std::sync::Mutex;
 
+use bytes::Bytes;
 use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_data_memo_body};
+use charliebot_compat::kept_form;
 
 /// One page body's compressed form in one coding.
 pub(super) struct PageCompressed {
   name: String,
   html: Vec<u8>,
   encoding: CompressedEncoding,
-  bytes: Vec<u8>,
+  bytes: Bytes,
 }
 
 /// How many compressed forms are kept, across page bodies and codings. A new form past this count drops the oldest one,
@@ -31,7 +33,7 @@ pub(super) fn page_compressed(
   name: &str,
   html: &[u8],
   coding: CompressedEncoding,
-) -> Vec<u8> {
+) -> Bytes {
   page_compressed_with(kept, name, html, coding, compress_page)
 }
 
@@ -42,45 +44,44 @@ fn page_compressed_with(
   html: &[u8],
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8], CompressedEncoding) -> Vec<u8>,
-) -> Vec<u8> {
-  if let Some(bytes) = kept_bytes(kept, name, html, coding) {
-    return bytes;
-  }
-  insert(kept, name, html, coding, compress(html, coding))
+) -> Bytes {
+  kept_form::serve(
+    kept,
+    PageKey { name, html, coding },
+    |entries, key| kept_entry(entries, key).map(|entry| entry.bytes.clone()),
+    |key| compress(key.html, key.coding),
+    insert,
+  )
 }
 
-/// The kept bytes of `html` under `name` in `coding`, or `None` when no entry holds that form.
-fn kept_bytes(
-  kept: &Mutex<Vec<PageCompressed>>,
-  name: &str,
-  html: &[u8],
+/// The identity of one page form: the page's name, the page body, and the coding.
+struct PageKey<'a> {
+  name: &'a str,
+  html: &'a [u8],
   coding: CompressedEncoding,
-) -> Option<Vec<u8>> {
-  let kept = kept.lock().expect("the page compressed-form mutex is not poisoned");
-  kept
-    .iter()
-    .find(|entry| entry.name == name && entry.encoding == coding && entry.html == html)
-    .map(|entry| entry.bytes.clone())
 }
 
-/// Keeps `bytes`, the `coding` form of `html` under `name`, and returns the bytes to serve.
+/// The entry that holds the form of `key`: this body, in this coding, under this name.
+fn kept_entry<'e>(entries: &'e [PageCompressed], key: &PageKey) -> Option<&'e PageCompressed> {
+  entries.iter().find(|entry| entry.name == key.name && entry.encoding == key.coding && entry.html == key.html)
+}
+
+/// Keeps `bytes`, the form of `key`, and returns the bytes to serve.
 ///
 /// An entry that already holds this body in this coding keeps its bytes, so the first form stored wins. A new entry
 /// evicts the oldest one past `PAGE_COMPRESSED_ENTRIES`.
-fn insert(
-  kept: &Mutex<Vec<PageCompressed>>,
-  name: &str,
-  html: &[u8],
-  coding: CompressedEncoding,
-  bytes: Vec<u8>,
-) -> Vec<u8> {
-  let mut kept = kept.lock().expect("the page compressed-form mutex is not poisoned");
-  if let Some(entry) = kept.iter().find(|entry| entry.name == name && entry.encoding == coding && entry.html == html) {
+fn insert(entries: &mut Vec<PageCompressed>, key: PageKey, bytes: Bytes) -> Bytes {
+  if let Some(entry) = kept_entry(entries, &key) {
     return entry.bytes.clone();
   }
-  kept.push(PageCompressed { name: name.to_string(), html: html.to_vec(), encoding: coding, bytes: bytes.clone() });
-  if kept.len() > PAGE_COMPRESSED_ENTRIES {
-    kept.remove(0);
+  entries.push(PageCompressed {
+    name: key.name.to_string(),
+    html: key.html.to_vec(),
+    encoding: key.coding,
+    bytes: bytes.clone(),
+  });
+  if entries.len() > PAGE_COMPRESSED_ENTRIES {
+    entries.remove(0);
   }
   bytes
 }
@@ -100,7 +101,7 @@ mod tests {
 
   use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_data_memo_body};
 
-  use super::{PageCompressed, compress_page, insert, page_compressed_with};
+  use super::{PageCompressed, compress_page, page_compressed_with};
 
   fn page_html() -> String {
     format!("<main>{}</main>", "<p>a row of the page</p>".repeat(120))
@@ -161,8 +162,10 @@ mod tests {
   fn the_first_form_stored_for_a_body_and_coding_wins() {
     let kept = Mutex::new(Vec::<PageCompressed>::new());
     let html = page_html();
-    let first = insert(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, b"first".to_vec());
-    let second = insert(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, b"second".to_vec());
+    let first =
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| b"first".to_vec());
+    let second =
+      page_compressed_with(&kept, "page", html.as_bytes(), CompressedEncoding::Gzip, |_, _| b"second".to_vec());
     assert_eq!(first, b"first".to_vec());
     assert_eq!(second, b"first".to_vec(), "the second insert serves the form that landed first");
     let kept = kept.lock().expect("the test holds the only lock");

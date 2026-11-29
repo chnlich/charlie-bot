@@ -9,8 +9,9 @@ use axum::http::Request;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
 };
+use charliebot_compat::kept_form::{self, CachedEncoding};
 use lru::LruCache;
 
 type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
@@ -50,23 +51,13 @@ fn kept_compressed_body(
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Bytes {
-  let held = memo
-    .lock()
-    .expect("compressed body memo mutex is not poisoned")
-    .get(&body)
-    .filter(|cached| cached.encoding == coding)
-    .map(|cached| cached.bytes.clone());
-  if let Some(bytes) = held {
-    return bytes;
-  }
-  let encoded = Bytes::from(compress(&body));
-  let mut cache = memo.lock().expect("compressed body memo mutex is not poisoned");
-  let kept = cache.get(&body).filter(|cached| cached.encoding == coding).map(|cached| cached.bytes.clone());
-  if let Some(bytes) = kept {
-    return bytes;
-  }
-  cache.put(body, CachedEncoding { encoding: coding, bytes: encoded.clone() });
-  encoded
+  kept_form::serve(
+    memo,
+    body,
+    |cache, body| kept_form::lru_held(cache, body, coding),
+    |body| compress(body.as_slice()),
+    |cache, body, bytes| kept_form::lru_keep(cache, body, coding, bytes),
+  )
 }
 
 fn compress_dynamic(plain: &[u8], coding: CompressedEncoding) -> Vec<u8> {

@@ -177,7 +177,11 @@ async fn check_rows(app: &App, rows: &[(&str, String, Wire, Wire)]) -> Vec<Strin
   mismatches
 }
 
+/// The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane. The
+/// Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that
+/// names `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
+#[ignore = "integration"]
 async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_names() {
   let fixture = fixture().await;
   let session = &fixture.session;
@@ -194,7 +198,11 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }
 
+/// The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane. The
+/// Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that
+/// names `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
+#[ignore = "integration"]
 async fn the_chat_page_answers_zstd_level_nineteen_through_the_composed_app() {
   let fixture = fixture().await;
   let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(19), Wire::Zstd(19))];

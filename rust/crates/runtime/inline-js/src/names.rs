@@ -1,11 +1,10 @@
 //! The `.js` names the page loader serves, split by how the table holds them.
 //!
-//! The names the chat page and the diff page inline are compressed: the table holds each one's minified text. Every
-//! other loader-served name is passed through: the table holds its source hash, and the loader serves the source with
-//! its comments removed. The crate's test checks that these two lists hold exactly the names the page templates
-//! include.
+//! The compressed names carry their minified text, which the build makes. The pass-through names carry their source
+//! hash, and the loader serves their source with its comments removed. The crate's test checks that these two lists
+//! hold exactly the names the page templates include.
 
-/// The names the chat page and the diff page inline. The table holds each one minified.
+/// The names the page templates include, served minified. The table holds each one's minified text.
 pub const COMPRESSED: &[&str] = &[
   "js/app.js",
   "js/chat/attachments.js",
@@ -62,7 +61,9 @@ pub const COMPRESSED: &[&str] = &[
   "voice/voice-events.js",
 ];
 
-/// The names other pages serve. The table holds their source hash; the loader serves them comment-stripped.
+/// The names the page templates include or the server renders. The table holds each one's source hash, and the loader
+/// serves the source with its comments removed. The diff page inlines two of them, `js/comment_post.js` and
+/// `open-in-code-server.js`.
 pub const PASS_THROUGH: &[&str] = &[
   "js/comment_post.js",
   "js/concurrency-badge.js",

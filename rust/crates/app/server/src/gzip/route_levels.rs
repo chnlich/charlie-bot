@@ -290,6 +290,7 @@ fn tag_text(headers: &HeaderMap, class: &str) -> String {
 /// the gzip coding, and its decoded body is the identity body. A body that moves between two requests (a status token,
 /// a row a background task just wrote) gives the two answers different bodies, so the pair is asked again until both
 /// hold one body.
+/// A stored form that is wrong gives different bodies on every try, so the tenth try panics.
 async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &str) {
   const ATTEMPTS: usize = 10;
   for _ in 0..ATTEMPTS {

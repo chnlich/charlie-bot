@@ -155,10 +155,16 @@ fn set_coding(parts: &mut http::response::Parts, coding: CompressedEncoding) {
   }
 }
 
+/// The ETag the response names, or `None` when it names none. Every reader of the header goes through here, so the memo
+/// key and the coded tag read one value. A server-set entity tag is visible ASCII, so an unreadable one is a server
+/// defect and stops the request rather than reading as a response with no version.
+fn response_etag(headers: &HeaderMap) -> Option<&str> {
+  headers.get(header::ETAG).map(|tag| tag.to_str().expect("a server-set entity tag is visible ASCII"))
+}
+
 /// The ETag of the `coding` form of the response with these headers, or `None` when the response names no version.
 fn coded_tag(headers: &HeaderMap, coding: CompressedEncoding) -> Option<String> {
-  let tag = headers.get(header::ETAG)?.to_str().expect("a server-set entity tag is visible ASCII");
-  Some(coded_entity_tag(tag, coding))
+  Some(coded_entity_tag(response_etag(headers)?, coding))
 }
 
 /// Whether an `If-None-Match` value names `tag`, the same comparison the entity-tag layer makes for identity tags.
@@ -299,7 +305,7 @@ fn body_key(uri: &Uri, parts: &http::response::Parts, encoding: CompressedEncodi
   if parts.status != StatusCode::OK {
     return None;
   }
-  let etag = parts.headers.get(header::ETAG)?.to_str().ok()?;
+  let etag = response_etag(&parts.headers)?;
   Some(BodyKey { uri: uri.clone(), etag: etag.to_string(), encoding })
 }
 

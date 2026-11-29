@@ -1978,6 +1978,7 @@ fn kill_serve_server_after_runs_request(
 
     let pid_text = fs::read_to_string(pid_path).expect("the controller's server pid");
     let pid: libc::pid_t = pid_text.trim().parse().expect("a numeric server pid");
+    // SAFETY: `kill` takes the pid and the signal by value and reads no memory.
     if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
       fs::write(&controller_error_path, std::io::Error::last_os_error().to_string()).expect("the controller error");
     } else {

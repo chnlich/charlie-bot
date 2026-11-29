@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crate::config::ScheduledTaskConfig;
 use crate::firing::{firing_ref, round_request_id};
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
+use crate::steps::SEQUENCE_KIND;
 use crate::task_slots::update_task_slot;
 use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
 
@@ -661,7 +662,7 @@ impl CronScheduler {
       branch_name: None,
       worktree_path: None,
       sequence_ref: Some(SequenceRef {
-        kind: "cron_steps".to_string(),
+        kind: SEQUENCE_KIND.to_string(),
         owner_ref: firing_ref(task, firing),
         position: 0,
       }),

@@ -32,7 +32,8 @@ use crate::boundary::BoundaryState;
 use crate::config::{ScheduledTaskConfig, StepConfig};
 use crate::firing::{firing_ref, parse_firing_ref};
 use crate::steps::{
-  StepMember, distinct_backend_conflict, distinct_exclusion, option_model, select_step_member, step_backend_id,
+  SEQUENCE_KIND, StepMember, distinct_backend_conflict, distinct_exclusion, option_model, select_step_member,
+  step_backend_id,
 };
 use crate::{loader, rounds, schedule};
 
@@ -394,7 +395,7 @@ impl Service for BindingContextService {
 
 impl SequenceController for CronSequenceController {
   fn sequence_kind(&self) -> &'static str {
-    "cron_steps"
+    SEQUENCE_KIND
   }
 
   fn redrive<'a>(&'a self, session_id: &'a str, tree: &'a dyn SequenceTree) -> BoxFuture<'a, anyhow::Result<()>> {
@@ -424,7 +425,7 @@ impl SequenceController for CronSequenceController {
       let owner_ref = run
         .sequence_ref
         .as_ref()
-        .filter(|sequence| sequence.kind == "cron_steps")
+        .filter(|sequence| sequence.kind == SEQUENCE_KIND)
         .map(|sequence| sequence.owner_ref.clone());
       let features = feature_context(&self.registry).await?;
       let result = match quota {
@@ -568,7 +569,7 @@ fn current_step_runs(
       continue;
     }
     if let Some(sequence) =
-      run.sequence_ref.as_ref().filter(|sequence| sequence.kind == "cron_steps" && sequence.owner_ref == owner_ref)
+      run.sequence_ref.as_ref().filter(|sequence| sequence.kind == SEQUENCE_KIND && sequence.owner_ref == owner_ref)
     {
       by_position.insert(sequence.position as usize, run);
     }
@@ -664,7 +665,7 @@ async fn redrive_firing(
   }
   let records = tree.list_run_records_sync(leaf_id)?;
   let Some(sequence) =
-    records.iter().filter_map(|run| run.sequence_ref.as_ref()).find(|sequence| sequence.kind == "cron_steps")
+    records.iter().filter_map(|run| run.sequence_ref.as_ref()).find(|sequence| sequence.kind == SEQUENCE_KIND)
   else {
     return Ok(BoundaryState::Finished);
   };
@@ -945,7 +946,7 @@ async fn register_step_run(
     branch_name: None,
     worktree_path: None,
     sequence_ref: Some(SequenceRef {
-      kind: "cron_steps".to_string(),
+      kind: SEQUENCE_KIND.to_string(),
       owner_ref: firing_ref(task, firing),
       position: position as i64,
     }),

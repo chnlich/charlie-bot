@@ -12,6 +12,10 @@ use charliebot_store::run_records::{RunFacts, RunOutcomeKind, RunRecord};
 
 use crate::config::{ScheduledTaskConfig, StepConfig};
 
+/// The `sequence_ref.kind` of a cron task's step run. Each run record names its sequence with it, and every reader
+/// of that sequence matches it here.
+pub const SEQUENCE_KIND: &str = "cron_steps";
+
 /// The member a step's run is registered on, or the reason no member is selectable.
 pub(crate) enum StepMember {
   Selected(BackendOption),
@@ -117,7 +121,7 @@ pub(crate) fn steps_chain_awaits_next_step(
   let Some(steps) = task.steps.as_ref().filter(|steps| !steps.is_empty()) else { return Ok(false) };
   let mut by_position = BTreeMap::new();
   for run in runs {
-    if let Some(sequence) = run.sequence_ref.as_ref().filter(|sequence| sequence.kind == "cron_steps") {
+    if let Some(sequence) = run.sequence_ref.as_ref().filter(|sequence| sequence.kind == SEQUENCE_KIND) {
       by_position.insert(sequence.position as usize, run);
     }
   }

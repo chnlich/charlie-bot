@@ -54,9 +54,10 @@
   <script>window.SESSIONS_ROOT = {{ sessions_root|tojson }};</script>
   {# The vendor scripts travel in the document, as the page's own scripts do, so the page's first paint
        waits for no second request: each external fetch is one more connection and round trip on the
-       page's link. The cost is the document's: the page response is no-store, so the vendor bytes now
-       travel on every navigation instead of riding the static files' caches. The stylesheet links beside
-       them keep the form the engine's own local-stylesheet inline reads. #}
+       page's link. The cost is the document's: a changed document re-sends the vendor bytes with it, and
+       a revisit of an unchanged page answers 304 under the page's entity tag, which the server's ETag
+       layer sets, with no body. The stylesheet links beside them keep the form the engine's own
+       local-stylesheet inline reads. #}
   <script>{% include 'vendor/marked-15.0.12.min.js' %}</script>
   <link href="/static/vendor/fira-code-v27.css" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/highlight-github-dark-11.9.0.min.css">

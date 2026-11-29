@@ -52,10 +52,14 @@
     const AUTH_ENABLED = {{ auth_enabled|tojson }};
   </script>
   <script>window.SESSIONS_ROOT = {{ sessions_root|tojson }};</script>
-  <script src="/static/vendor/marked-15.0.12.min.js"></script>
+  {# The vendor scripts travel in the document, as the page's own scripts do: the page response is
+       no-store, so a separate request for one of them buys no caching, and each external fetch is one
+       more connection and round trip on the page's link. The stylesheet links beside them keep the form
+       the engine's own local-stylesheet inline reads. #}
+  <script>{% include 'vendor/marked-15.0.12.min.js' %}</script>
   <link href="/static/vendor/fira-code-v27.css" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/highlight-github-dark-11.9.0.min.css">
-  <script src="/static/vendor/highlight-11.9.0.min.js"></script>
+  <script>{% include 'vendor/highlight-11.9.0.min.js' %}</script>
   {# KaTeX is not here: markdown-renderer.js downloads it at the first message that carries math. #}
   <style>{% include 'css/styles.css' %}</style>
   {% for part in page_parts('head') %}{% include part %}{% endfor %}

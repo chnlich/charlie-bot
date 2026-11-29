@@ -71,4 +71,6 @@ pub const PASS_THROUGH: &[&str] = &[
   "offline-shell-worker.js",
   "open-in-code-server.js",
   "partials/json-highlight.js",
+  "vendor/highlight-11.9.0.min.js",
+  "vendor/marked-15.0.12.min.js",
 ];

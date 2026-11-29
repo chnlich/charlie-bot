@@ -3035,9 +3035,7 @@ impl RoundHost {
     // The entry reads the pull request's number from gh, which the live revision's tool directory holds.
     harness::write_executable(
       &live_dir.join("gh"),
-      format!(
-        "#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"
-      ),
+      format!("#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"),
     );
     let kit_dir = live_dir.join("kit/dev/improve");
     std::fs::create_dir_all(&kit_dir).unwrap();

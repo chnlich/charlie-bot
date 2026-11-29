@@ -1,8 +1,10 @@
 // ---------------------------------------------------------------------------
 // The sidebar list operations' server-answer handling (session-actions.js). A
 // failed archive (POST /api/sessions/{id}/archive), unarchive
-// (POST /api/sessions/{id}/unarchive) or permanent delete
-// (DELETE /api/sessions/{id}/permanent) surfaces the server's detail to the user
+// (POST /api/sessions/{id}/unarchive), permanent delete
+// (DELETE /api/sessions/{id}/permanent), group rename
+// (POST /api/sessions/groups/rename) or group delete
+// (POST /api/sessions/groups/delete) surfaces the server's detail to the user
 // through the page toast. The detail takes three shapes: the 409 blockers
 // shape (message + blocker list, a blocker the message already names is not
 // repeated), a plain string detail, and the status line when the refusal
@@ -357,6 +359,27 @@ test('a refused permanent delete shows the server detail in the toast, naming ea
   await settle();
 
   assert.deepEqual(toasts, [['has preserved conversation/evidence: user, web_reply', true]]);
+});
+
+test('a refused group rename or delete shows its status line in the toast', async () => {
+  const toasts = [];
+  const context = buildContext({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 500,
+      json: async () => {
+        throw new SyntaxError('no body');
+      },
+    }),
+    showToastImpl: (msg, isError) => toasts.push([msg, isError]),
+  });
+  context.prompt = () => 'Renamed group';
+  context.confirm = () => true;
+
+  await context.renameGroup('Work');
+  await context.deleteGroup('Work');
+
+  assert.deepEqual(toasts, [['Rename group failed: 500', true], ['Delete group failed: 500', true]]);
 });
 
 // ---------------------------------------------------------------------------

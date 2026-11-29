@@ -265,12 +265,10 @@ pub fn zstd_dynamic_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_DYNAMIC_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
-/// The zstd level of a bootstrap payload, a concurrency history body or an events tail that a request builds.
+/// The zstd level of a bootstrap payload and a concurrency history body that a request builds.
 ///
-/// Level 6 is the lowest level whose form is smaller than the gzip form of all three bodies the parent served. The
-/// events tail binds: levels 1 to 5 leave a 21,570-byte tail larger than its level-4 gzip form, and level 6 is 29 bytes
-/// under it. Level 6 also has the lowest CPU among the levels that pass all three. The table of bytes and CPU per
-/// level is in the commit that sets this value.
+/// At this level both bodies are smaller than the gzip forms the parent served. The events tail takes gzip level four
+/// (see `gzip_level_four`), so it does not use this level.
 pub const ZSTD_REQUEST_LEVEL: i32 = 6;
 
 /// The [`ZSTD_REQUEST_LEVEL`] zstd form of a body a request builds.

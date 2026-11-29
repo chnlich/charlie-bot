@@ -1016,17 +1016,15 @@ async fn events_jsonl(
   let encoding = ResponseEncoding::for_request(request.headers());
   if let Some(tail) = tail {
     let size = metadata.size();
+    // A window is gzip for every client that accepts gzip, whatever else the client accepts, so those clients get the
+    // same bytes. The full file below keeps `encoding`.
+    let wants_gzip = ResponseEncoding::for_gzip_request(request.headers()).compressed().is_some();
     let result = tokio::task::spawn_blocking(move || {
       let (body, start) = events_window(&path, size, tail, before)?;
-      let compressed = encoding.compressed().map(|coding| {
-        let encoded = match coding {
-          // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
-          // level 4 finds them (see `gzip_level_four`).
-          CompressedEncoding::Gzip => gzip_level_four(&body),
-          CompressedEncoding::Zstd => zstd_request_body(&body),
-        };
-        CachedEncoding { encoding: coding, bytes: Bytes::from(encoded) }
-      });
+      // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
+      // level 4 finds them (see `gzip_level_four`).
+      let compressed = wants_gzip
+        .then(|| CachedEncoding { encoding: CompressedEncoding::Gzip, bytes: Bytes::from(gzip_level_four(&body)) });
       Ok::<_, StoreError>((body, compressed, start))
     })
     .await;
@@ -2928,7 +2926,7 @@ backends:
   }
 
   #[tokio::test]
-  async fn events_jsonl_serves_zstd_for_both_tail_windows_and_full_files() {
+  async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_files() {
     let (_home, features) = feature_context();
     let meta = crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager).await;
     let path = features.store.chat_events_path(&meta.id);
@@ -2942,12 +2940,14 @@ backends:
       .body(Body::empty())
       .unwrap();
     let window_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), window_req).await;
-    assert_eq!(window_resp.headers()[header::CONTENT_ENCODING], "zstd");
+    assert_eq!(window_resp.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(window_resp.headers()[header::VARY], "Accept-Encoding");
     let window_bytes = axum::body::to_bytes(window_resp.into_body(), usize::MAX).await.unwrap();
     let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
-    assert_eq!(zstd::decode_all(&window_bytes[..]).unwrap(), window);
-    assert_eq!(window_bytes.as_ref(), zstd_request_body(window), "the events tail is served at the request level");
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&window_bytes[..]).read_to_end(&mut decoded).unwrap();
+    assert_eq!(decoded, window);
+    assert_eq!(window_bytes.as_ref(), gzip_level_four(window), "the events tail is served at gzip level four");
 
     let full_req = Request::builder()
       .uri("/events.jsonl")

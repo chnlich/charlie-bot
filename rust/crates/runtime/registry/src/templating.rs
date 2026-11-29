@@ -1407,6 +1407,12 @@ mod tests {
     let first = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
     assert_eq!(first.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(first.headers()[header::VARY], "Accept-Encoding");
+    let gzip_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Gzip);
+    assert_eq!(
+      first.headers()[header::ETAG].to_str().unwrap(),
+      gzip_tag,
+      "the gzip page names its identity tag with gzip"
+    );
     let length: usize = first.headers()[header::CONTENT_LENGTH].to_str().unwrap().parse().unwrap();
     let first_body = axum::body::to_bytes(first.into_body(), usize::MAX).await.unwrap();
     assert_eq!(first_body.len(), length);
@@ -1420,6 +1426,12 @@ mod tests {
     let zstd = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
     assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
     assert_eq!(zstd.headers()[header::VARY], "Accept-Encoding");
+    let zstd_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Zstd);
+    assert_eq!(
+      zstd.headers()[header::ETAG].to_str().unwrap(),
+      zstd_tag,
+      "the zstd page names its identity tag with zstd"
+    );
     let zstd_body = axum::body::to_bytes(zstd.into_body(), usize::MAX).await.unwrap();
     assert!(zstd_body.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd response carries a zstd frame");
     assert!(zstd_body.len() < page.len(), "the zstd page is shorter than identity");

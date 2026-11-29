@@ -19,7 +19,7 @@ use charliebot_core::text_repr;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
-use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_metadata};
+use charliebot_store::run_records::{RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata};
 use serde_json::Value;
 
 use crate::common::{USAGE, exact, failed, metadata_read_failure, read_config};
@@ -206,8 +206,8 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<String>, CliExit
     }
     let metadata =
       read_run_metadata(&metadata_path).map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
-    let retries = metadata.get("retry_of_run_id").and_then(Value::as_str) == Some(run_id);
-    let started = metadata.get("started_at").is_some_and(|started| !started.is_null());
+    let retries = metadata.get(RETRY_OF_RUN_ID_FIELD).and_then(Value::as_str) == Some(run_id);
+    let started = metadata.get(STARTED_AT_FIELD).is_some_and(|started| !started.is_null());
     if retries && started {
       successors.push(entry.file_name().to_string_lossy().into_owned());
     }

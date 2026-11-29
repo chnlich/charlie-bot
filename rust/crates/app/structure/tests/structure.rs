@@ -829,6 +829,18 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_records::RUN_EVENTS_NAME`.",
   },
+  OwnerRow {
+    name: "retry_of_run_id",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::RETRY_OF_RUN_ID_FIELD`; the run metadata file names a retry's run \
+           under it.",
+  },
+  OwnerRow {
+    name: "review_of_run_id",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::REVIEW_OF_RUN_ID_FIELD`; the run metadata file names a review's work \
+           run under it.",
+  },
   OwnerRow { name: "threads", owner: "runtime/store", hint: "Use `charliebot_store::layout::threads_dir`." },
   OwnerRow {
     name: "schema_version",

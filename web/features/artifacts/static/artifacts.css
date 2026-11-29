@@ -18,6 +18,7 @@
   border-bottom: none;
   border-radius: 0.5rem 0.5rem 0 0;
   max-width: 100%;
+  flex-wrap: wrap;
 }
 /* A compact card is toolbar-only until it is expanded — close its bottom edge. */
 .html-artifact:not([data-artifact-expanded="1"]) > .html-artifact-toolbar {
@@ -26,6 +27,11 @@
 }
 .html-artifact-toolbar .filename,
 .html-artifact-modal-toolbar .filename { font-weight: 500; color: #cbd5e1; }
+/* A long file name breaks inside itself and takes the room the controls leave. Each control keeps its label on one
+   line, so the toolbar moves a control to its next line before the label breaks inside its box. */
+.html-artifact-toolbar .filename { min-width: 0; overflow-wrap: anywhere; }
+.html-artifact-toolbar a,
+.html-artifact-toolbar button { white-space: nowrap; }
 .html-artifact-toolbar a,
 .html-artifact-toolbar button,
 .html-artifact-modal-toolbar button {

@@ -585,10 +585,11 @@ mod tests {
   use super::*;
   use std::time::Duration;
 
+  use axum::Router;
   use axum::extract::State;
+  use axum::extract::ws::WebSocketUpgrade;
   use axum::routing::get;
   use axum::serve::ListenerExt;
-  use axum::{Router, extract::ws::WebSocketUpgrade};
   use charliebot_core::config::{
     BackendsConfig, GithubConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
   };

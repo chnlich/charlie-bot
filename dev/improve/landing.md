@@ -570,7 +570,7 @@ A review that fails names its reason and its resume handle on stderr, and the ro
 Each review's scratch directory and its `events.ndjson` stay on disk until the next round's start (Step 1), whether the review passed or failed.
 A failed review's scratch directory and its `events.ndjson` are named in the round's final message.
 
-The round posts each verdict as one pull-request comment through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-comment`, with `--verdict-head` naming the full head sha that the review read.
+The round posts each verdict as one pull-request comment through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-comment --body-file <review file> --verdict-head <sha> <PR>`, with `--verdict-head` naming the full head sha that the review read and `<PR>` naming the pull request's number. The script refuses a call that names no pull request.
 The script refuses a head that is not the pull request's full current head sha, and posts nothing on a refusal.
 The verdict text ends with one line, `Round start: <the round's start stamp>`, which names the round's evidence directory.
 That comment is the verdict comment: it carries the verdict without the event stream, and `pr-merge` reads its head sha.
@@ -596,7 +596,7 @@ When the round has no review left for the new head, it leaves the pull request o
 When the pull request is a draft, leave it open for its runner and end the round after its verdict.
 
 Before the merge, the pull request's title and body describe its final commits.
-When the branch gained commits after the description was written, update the title and body through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-edit`.
+When the branch gained commits after the description was written, update the title and body through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-edit <PR>`.
 Keep the body's `## Evidence` section.
 
 Read GitHub's `mergeable` state of the pull request. When GitHub has not computed it yet, read it again.
@@ -608,7 +608,7 @@ Read GitHub's `mergeable` state of the pull request. When GitHub has not compute
   resolved head through the posting script with `--force-with-lease`.
   The resolved head is a head change: it goes through Step 6, and its review counts against the two reviews.
 - When a conflict cannot be resolved, abort the rebase and abandon the pull request: write
-  `improve-abandoned: <topic> — conflict with origin/main` into a comment file and close it through the posting script's `pr-close`.
+  `improve-abandoned: <topic> — conflict with origin/main` into a comment file and close it through the posting script's `pr-close --comment-file <file> <PR>`.
   The abort restores the branch as it was before the rebase, so the clone is left clean for the next round.
 
 Every `improve-abandoned:` and `improve-waiting:` comment goes through the posting script.

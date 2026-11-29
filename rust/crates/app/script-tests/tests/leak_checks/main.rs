@@ -280,6 +280,32 @@ fn a_pr_comment_outside_a_round_refuses_before_gh_when_it_names_no_repository() 
   assert!(gh_log_lines(&gh_log).is_empty(), "nothing may be sent:\n{}", run.describe());
 }
 
+/// A pr-comment names its pull request. Without a number, gh pr view with --repo cannot infer the PR from the current
+/// branch, so the call refuses before any gh call: a plain comment and a verdict alike.
+#[test]
+#[ignore = "integration"]
+fn a_pr_comment_without_a_pr_number_refuses_before_gh() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  let mut command = harness::command("bash", &env);
+  command.arg(github_post()).args(["pr-comment", "--body-file"]).arg(&body);
+  let run = run_in(&mut command, sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
+  assert!(run.stderr.contains("github-post.sh pr-comment"), "the usage line is not named: {}", run.describe());
+  assert!(gh_log_lines(&gh_log).is_empty(), "a refused comment reached gh: {}", run.describe());
+
+  let review = body_file(&sandbox, "review.md", CLEAN_REVIEW);
+  let head = "0123456789abcdef0123456789abcdef01234567";
+  let mut verdict = harness::command("bash", &env);
+  verdict.arg(github_post()).args(["pr-comment", "--verdict-head", head, "--body-file"]).arg(&review);
+  let run = run_in(&mut verdict, sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
+  assert!(gh_log_lines(&gh_log).is_empty(), "a refused verdict reached gh: {}", run.describe());
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_missing_pattern_file_exits_2() {
@@ -1258,6 +1284,28 @@ fn a_pr_edit_refuses_an_argument_it_does_not_send() {
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("--add-label"), "{}", run.stderr);
   assert!(gh_log_lines(&gh_log).is_empty());
+}
+
+/// pr-close and pr-edit name their pull request as pr-comment does: each refuses a call without a number before gh
+/// runs.
+#[test]
+#[ignore = "integration"]
+fn a_pr_close_and_a_pr_edit_without_a_pr_number_refuse_before_gh() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let comment = body_file(&sandbox, "comment.txt", "improve-abandoned: topic — reason\n");
+  let mut close = harness::command("bash", &env);
+  close.arg(github_post()).args(["pr-close", "--comment-file"]).arg(&comment).arg("--delete-branch");
+  let run = run_in(&mut close, sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
+
+  let mut edit = harness::command("bash", &env);
+  edit.arg(github_post()).args(["pr-edit", "--title", "clean topic"]);
+  let run = run_in(&mut edit, sandbox.root());
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
+  assert!(gh_log_lines(&gh_log).is_empty(), "a refused close or edit reached gh: {:?}", gh_log_lines(&gh_log));
 }
 
 #[test]
@@ -3610,6 +3658,18 @@ fn an_outside_round_pr_comment_refuses_a_term_of_the_round_home_pattern_file() {
 
 #[test]
 #[ignore = "integration"]
+fn an_outside_round_pr_comment_without_a_pr_number_refuses_before_gh() {
+  let host = PostHost::new();
+  let clean = body_file(&host.sandbox, "clean.md", CLEAN_BODY);
+  let run =
+    host.post(host.sandbox.root(), &["pr-comment", "--repo", ROUND_REPOSITORY, "--body-file", clean.to_str().unwrap()]);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("without a PR number"), "{}", run.describe());
+  assert!(host.gh_calls().is_empty(), "a refused comment reached gh: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn an_outside_round_pr_create_reads_the_round_home_pattern_file_and_sends_a_clean_body() {
   let host = PostHost::new();
   let clone = push_repo(&host.sandbox, &host.env);
@@ -3865,6 +3925,28 @@ fn a_pr_comment_refuses_a_verdict_head_that_is_not_the_prs_full_head_and_posts_n
   assert!(
     gh_log_lines(&world.gh_log).iter().all(|line| !line.starts_with("pr comment")),
     "a refused verdict reached gh pr comment"
+  );
+}
+
+/// A verdict's head is read from the pull request the call names: from the round's repository when the call names no
+/// --repo, and the comment goes to that same pull request.
+#[test]
+#[ignore = "integration"]
+fn a_pr_comment_verdict_reads_the_head_of_the_named_pr_in_the_round_repository() {
+  let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  let review = world.sandbox.root().join("review.md");
+  std::fs::write(&review, CLEAN_REVIEW).unwrap();
+
+  let run = world.comment(&["--verdict-head", &world.head, "--body-file", review.to_str().unwrap(), "5046"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let log = gh_log_lines(&world.gh_log);
+  assert!(
+    log.contains(&format!("pr view 5046 --repo {ROUND_REPOSITORY} --json headRefOid --jq .headRefOid")),
+    "the verdict head was not read from the named PR in the round repository: {log:?}"
+  );
+  assert!(
+    log.iter().any(|line| line.starts_with(&format!("pr comment 5046 --repo {ROUND_REPOSITORY} "))),
+    "the comment did not name the PR and the round repository: {log:?}"
   );
 }
 

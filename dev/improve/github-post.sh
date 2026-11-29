@@ -71,9 +71,9 @@
 #
 # usage:
 #   github-post.sh pr-create --title <title> --body-file <file> [--evidence-dir <dir>] [--draft] [gh pr create args...]
-#   github-post.sh pr-comment --body-file <file> [--verdict-head <sha>] [gh pr comment args...]
-#   github-post.sh pr-close --comment-file <file> [--delete-branch] [gh pr close args...]
-#   github-post.sh pr-edit [--title <title>] [--body-file <file>] [--repo <owner/repo>] [<PR>]
+#   github-post.sh pr-comment --body-file <file> [--verdict-head <sha>] <PR> [gh pr comment args...]
+#   github-post.sh pr-close --comment-file <file> <PR> [--delete-branch] [gh pr close args...]
+#   github-post.sh pr-edit [--title <title>] [--body-file <file>] [--repo <owner/repo>] <PR>
 #   github-post.sh pr-merge [--evidence-dir <dir>] [--review-record <file>] <PR> [--repo <owner/repo>]
 #   github-post.sh push [git push args...]
 #
@@ -191,47 +191,39 @@ without_evidence_dir() {
   done
 }
 
-# check_verdict_head <head> <gh pr comment args...>: exit 2 unless <head> is the full 40-character sha that GitHub
-# reads as the head of the pull request the call names. An empty or short head, or the sha of an older commit,
-# sends nothing. The refusal names the given head and the pull request's head.
+# refuse_without_pr <verb>: exit 2 with the usage block, because the call names no pull request. gh pr view with --repo
+# cannot infer a pull request from the current branch, so a call without its number would fail inside gh. Nothing is
+# sent.
+refuse_without_pr() {
+  printf 'Refused %s without a PR number: name the pull request by its number or URL; nothing was sent.\n' "$1" >&2
+  usage
+  exit 2
+}
+
+# take_pr_selector <verb>: set pr_selector to the call's one positional argument, the pull request it names. A call
+# that names none, or two, or an empty one (an unset variable's expansion), sends nothing.
+take_pr_selector() {
+  [[ ${#positional_args[@]} -ge 1 ]] || refuse_without_pr "$1"
+  [[ ${#positional_args[@]} -eq 1 ]] || {
+    printf 'Refused a second PR selector: %s takes one; nothing was sent.\n' "$1" >&2
+    exit 2
+  }
+  [[ -n "${positional_args[0]}" ]] || { printf 'Refused an empty PR selector; nothing was sent.\n' >&2; exit 2; }
+  pr_selector=${positional_args[0]}
+}
+
+# check_verdict_head <head> <selector> <repo>: exit 2 unless <head> is the full 40-character sha that GitHub reads as
+# the head of the pull request <selector> names in <repo>. An empty or short head, or the sha of an older commit, sends
+# nothing. The refusal names the given head and the pull request's head.
 check_verdict_head() {
-  local head=$1 selector='' repo='' pr_head target view_args
-  shift
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --verdict-head|--body-file|-F) shift 2 ;;
-      --repo|-R)
-        [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused %s without a repo value.\n' "$1" >&2; exit 2; }
-        repo=$2
-        shift 2
-        ;;
-      --repo=*)
-        repo=${1#--repo=}
-        [[ -n "$repo" ]] || { printf 'Refused --repo without a repo value.\n' >&2; exit 2; }
-        shift
-        ;;
-      -*) shift ;;
-      *)
-        [[ -n "$1" ]] || { printf 'Refused an empty PR selector.\n' >&2; exit 2; }
-        [[ -z "$selector" ]] || { printf 'Refused a second PR selector: pr-comment takes one.\n' >&2; exit 2; }
-        selector=$1
-        shift
-        ;;
-    esac
-  done
-  # gh pr view reads the pull request that gh pr comment names, in the repository the comment names.
-  [[ -n "$repo" ]] || repo=$repository
-  target="PR ${selector:-(current branch)}"
-  view_args=(pr view)
-  [[ -z "$selector" ]] || view_args+=("$selector")
-  view_args+=(--repo "$repo")
-  pr_head=$(gh "${view_args[@]}" --json headRefOid --jq .headRefOid) || {
-    printf 'Cannot read the head of %s; nothing was sent.\n' "$target" >&2
+  local head=$1 selector=$2 repo=$3 pr_head
+  pr_head=$(gh pr view "$selector" --repo "$repo" --json headRefOid --jq .headRefOid) || {
+    printf 'Cannot read the head of PR %s; nothing was sent.\n' "$selector" >&2
     exit 2
   }
   if [[ ! "$head" =~ ^[0-9a-f]{40}$ || "$head" != "$pr_head" ]]; then
-    printf 'Refused --verdict-head "%s": the head of %s is %s, and a verdict names that full 40-character sha; ' \
-      "$head" "$target" "$pr_head" >&2
+    printf 'Refused --verdict-head "%s": the head of PR %s is %s, and a verdict names that full 40-character sha; ' \
+      "$head" "$selector" "$pr_head" >&2
     printf 'nothing was sent.\n' >&2
     exit 2
   fi
@@ -303,6 +295,9 @@ orig_args=("$@")
 title='' body_file='' comment_file='' verdict_head='' verdict_requested=0 evidence_dir=''
 # explicit_repo: the --repo a call names, which gh receives unchanged; repository: the round's, resolved on first use.
 explicit_repo='' repository=''
+# positional_args: the call's arguments that are not flags, in order. A verb that names a pull request takes its number
+# or URL from here (take_pr_selector).
+positional_args=()
 # facts_dir: the directory of the round's facts, which holds the repository fact. merge_facts names the evidence
 # directory of a merge outside a round.
 facts_dir=${IMPROVE_LAUNCH_DIR-}
@@ -344,7 +339,8 @@ while [[ $# -gt 0 ]]; do
       printf 'Refused an inline text argument; pass text with --title, --body-file or --comment-file.\n' >&2
       exit 2
       ;;
-    *) shift ;;
+    -*) shift ;;
+    *) positional_args+=("$1"); shift ;;
   esac
 done
 
@@ -414,12 +410,13 @@ case "$subcommand" in
     gh pr create "${gh_args[@]}"
     ;;
   pr-comment)
+    take_pr_selector pr-comment
     [[ -n "$body_file" ]] || { usage; exit 2; }
     [[ -n $explicit_repo ]] || repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
     require_readable "$body_file" body
     # A verdict comment opens with the full head sha its review read: pr-merge reads that first line back.
     if [[ $verdict_requested -eq 1 ]]; then
-      check_verdict_head "$verdict_head" "${orig_args[@]}"
+      check_verdict_head "$verdict_head" "$pr_selector" "${explicit_repo:-$repository}"
       { printf 'Review verdict on %s\n\n' "$verdict_head"; cat -- "$body_file"; } > "$tmp_dir/verdict-body"
       body_file=$tmp_dir/verdict-body
     fi
@@ -442,6 +439,7 @@ case "$subcommand" in
     gh pr comment "${gh_args[@]}" --body-file "$body_file"
     ;;
   pr-close)
+    take_pr_selector pr-close
     [[ -n "$comment_file" ]] || { usage; exit 2; }
     [[ -n $explicit_repo ]] || repository=$(round_repository "$subcommand" "$facts_dir") || exit 2
     require_readable "$comment_file" comment
@@ -493,15 +491,13 @@ case "$subcommand" in
           ;;
       esac
     done
+    [[ -n "$pr_selector" ]] || refuse_without_pr pr-edit
     [[ -z "$title" ]] || check_string title "$title"
     [[ -z "$body_file" ]] || { require_readable "$body_file" body; check_text body "$body_file"; }
-    # gh pr view resolves the PR from the same selector and --repo that gh pr edit took. Its URL carries the
-    # owner, repo and number for the REST call. Without a selector, gh picks the PR of the current branch.
+    # gh pr view resolves the PR from the selector and --repo that gh pr edit took. Its URL carries the owner, repo and
+    # number for the REST call.
     [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
-    view_args=(pr view)
-    [[ -z "$pr_selector" ]] || view_args+=("$pr_selector")
-    view_args+=(--repo "$pr_repo")
-    pr_url=$(gh "${view_args[@]}" --json url --jq .url)
+    pr_url=$(gh pr view "$pr_selector" --repo "$pr_repo" --json url --jq .url)
     [[ "$pr_url" =~ ^https://[^/]+/([^/]+)/([^/]+)/pull/([0-9]+)$ ]] || {
       printf 'Cannot read the owner, repo and number from the PR URL gh printed: %s\n' "$pr_url" >&2
       exit 2

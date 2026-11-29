@@ -6,9 +6,11 @@
 # Print one `path<TAB>branch` line per claimed path: open pull request files, and the
 # committed and uncommitted paths of each worktree branch with a live claimant. A claimed
 # path that origin/main has no object at carries a third field, `absent-on-origin-main`.
-# Work that origin does not carry, on a path origin/main has, carries the third field `local-only`: uncommitted work,
-# and every committed path of a branch whose origin copy does not contain the commit this checkout holds. No merge on
-# origin can test that work, so the claim check refuses it (dev/improve/claim-check.sh).
+# Work that origin does not carry, on a path origin/main has, carries the third field `local-only`. Uncommitted work has
+# no commit to send, so its claim keeps the three fields and the claim check refuses it. A committed path of a branch
+# whose origin copy does not contain the commit this checkout holds carries a fourth field, that commit's id, and the
+# objects that origin lacks of the commit are written to INFLIGHT_LOCAL_ONLY_DIR as <commit>.pack, so the claim check
+# can merge-test the commit on the improve host (dev/improve/claim-check.sh).
 # The branch is the one that carries the path: uncommitted work prints with the branch of
 # its dirty worktree, a path that an unmerged commit changes prints with that commit's
 # branch, and an open pull request's files print with its head branch. A path whose
@@ -73,20 +75,48 @@ read_main_patch_ids() {
 # The third field of a claim whose path origin/main has no object at. A claim without it names a path origin/main has.
 readonly ABSENT_ON_MAIN_FIELD=absent-on-origin-main
 
-# The third field of a claim whose work origin does not carry: uncommitted work, or a commit that the branch's origin
-# copy lacks. No merge on origin holds that work, so the claim check cannot merge-test it (dev/improve/claim-check.sh
-# reads this field).
+# The third field of a claim whose work origin does not carry: uncommitted work (three fields), or a committed path of a
+# branch whose origin copy lacks the commit this checkout holds (four fields, the fourth being that commit's id).
+# dev/improve/claim-check.sh reads both forms.
 readonly LOCAL_ONLY_FIELD=local-only
 
-# Print one claim as `path<TAB>branch`, with the absent field when origin/main has no object at the path, or the
-# local-only field when the claim is work origin does not carry (local_only=yes) on a path origin/main has. The lookup
-# runs in the repository at root, any checkout of it, because main_ref lives in the refs that all checkouts share. An
-# unreadable repository stops the script. A missing path is no error: git answers it with the object name and `missing`.
+# bundle_local_tip <root> <tip>: write the objects that origin lacks of one local-only commit into
+# INFLIGHT_LOCAL_ONLY_DIR as <tip>.pack, unless that directory already holds the pack. The pack holds what the commit
+# reaches and origin's refs do not: main's commits and origin's branch copies are its boundary. The claim check fetches
+# every origin head before it imports the pack, so the boundary is present on the improve host. An empty pack is valid.
+# A missing directory or a git failure stops the script.
+bundle_local_tip() {
+  local root=$1
+  local tip=$2
+  local pack
+  if [[ -z ${INFLIGHT_LOCAL_ONLY_DIR:-} ]]; then
+    printf 'cannot write the objects of local-only commit %s: INFLIGHT_LOCAL_ONLY_DIR is unset\n' "$tip" >&2
+    exit 1
+  fi
+  pack="$INFLIGHT_LOCAL_ONLY_DIR/$tip.pack"
+  if [[ -e $pack ]]; then
+    return 0
+  fi
+  if ! git -C "$root" rev-list --objects "$tip" --not "$main_ref" --remotes=origin \
+    | git -C "$root" pack-objects --quiet --stdout > "$pack.tmp"; then
+    rm -f -- "$pack.tmp"
+    printf 'cannot write the objects of local-only commit %s in %s\n' "$tip" "$root" >&2
+    exit 1
+  fi
+  mv -- "$pack.tmp" "$pack"
+}
+
+# Print one claim as `path<TAB>branch`, with the absent field when origin/main has no object at the path. A claim origin
+# does not carry (local_only=yes) on a path origin/main has prints the local-only field; when it names the commit (tip),
+# its pack is written and the commit prints as a fourth field. The lookup runs in the repository at root, any checkout
+# of it, because main_ref lives in the refs that all checkouts share. An unreadable repository stops the script. A
+# missing path is no error: git answers it with the object name and `missing`.
 print_claim() {
   local root=$1
   local path=$2
   local branch=$3
   local local_only=${4:-no}
+  local tip=${5:-}
   local answer
   if ! answer=$(git -C "$root" cat-file --batch-check='%(objecttype)' <<<"$main_ref:$path"); then
     printf 'cannot read %s:%s in %s\n' "$main_ref" "$path" "$root" >&2
@@ -94,6 +124,9 @@ print_claim() {
   fi
   if [[ $answer == "$main_ref:$path missing" ]]; then
     printf '%s\t%s\t%s\n' "$path" "$branch" "$ABSENT_ON_MAIN_FIELD"
+  elif [[ $local_only == yes && -n $tip ]]; then
+    bundle_local_tip "$root" "$tip"
+    printf '%s\t%s\t%s\t%s\n' "$path" "$branch" "$LOCAL_ONLY_FIELD" "$tip"
   elif [[ $local_only == yes ]]; then
     printf '%s\t%s\t%s\n' "$path" "$branch" "$LOCAL_ONLY_FIELD"
   else
@@ -102,10 +135,12 @@ print_claim() {
 }
 
 # branch_local_only <root> <branch>: set branch_is_local_only to yes when origin does not contain the commit this
-# checkout holds for the branch, and to no when it does. A remote branch may have advanced while still carrying that
-# commit. A commit origin lacks has no merge on origin to test. An unreadable branch or origin stops the script. The
-# result is a variable, not printed output, so the exit stops the script rather than a subshell.
+# checkout holds for the branch, and to no when it does, and set branch_tip to that commit. A remote branch may have
+# advanced while still carrying that commit. A commit origin lacks is merge-tested on its pack
+# (dev/improve/claim-check.sh). An unreadable branch or origin stops the script. The result is a variable, not printed
+# output, so the exit stops the script rather than a subshell.
 branch_is_local_only=no
+branch_tip=
 branch_local_only() {
   local root=$1
   local branch=$2
@@ -114,6 +149,7 @@ branch_local_only() {
     printf 'cannot read the commit of branch %s in %s\n' "$branch" "$root" >&2
     exit 1
   fi
+  branch_tip=$tip
   if ! listing=$(git -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
     printf 'cannot read branch %s on origin from %s\n' "$branch" "$root" >&2
     exit 1
@@ -202,7 +238,7 @@ list_committed_paths() {
   while IFS= read -r path; do
     [[ -n $path ]] || continue
     if [[ -n ${carried["$path"]:-} || -z ${landed["$path"]:-} ]]; then
-      print_claim "$root" "$path" "$branch" "$branch_is_local_only"
+      print_claim "$root" "$path" "$branch" "$branch_is_local_only" "$branch_tip"
     fi
   done <<<"$changed_paths"
 }

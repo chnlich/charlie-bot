@@ -26,7 +26,8 @@
 #   - the member's login: the gateway token in the environment, or a subscription member's access token in
 #     $CLAUDE_CONFIG_DIR/.credentials.json, or a codex member's login in ~/.codex/auth.json;
 #   - the leak pattern file $CHARLIEBOT_HOME/skills_leak_patterns.local.txt;
-#   - the in-flight files list, which dev/improve/inflight-files.sh prints here;
+#   - the in-flight files list, which dev/improve/inflight-files.sh prints here, and the local-only directory beside it,
+#     which holds the objects that origin lacks of each local-only commit the list names;
 #   - the live sessions record, which dev/improve/live-sessions.sh writes from the live server's task tree, including
 #     archived rows;
 #   - the kit revision: HEAD of this checkout, whose dev/ tree the runner fetches as the round's kit;
@@ -608,9 +609,13 @@ parse_github_origin "$configured_origin" \
   || fail 1 'cannot parse the configured origin of this launcher checkout as a GitHub repository'
 printf '%s\n' "$gh_repository" >"$payload/repository"
 
-# The in-flight list comes from this host: the worktrees of other lines exist only here.
+# The in-flight list comes from this host: the worktrees of other lines exist only here. The objects that origin lacks
+# of each local-only commit the list names go to the payload's local-only directory, which travels with the list
+# (dev/improve/inflight-files.sh, dev/improve/claim-check.sh).
+mkdir -- "$payload/local-only"
 inflight_stderr="$failure_dir/inflight-files.stderr"
-if ! "$SCRIPT_DIR/inflight-files.sh" "improve/$direction/" >"$payload/inflight-files.txt" 2>"$inflight_stderr"; then
+if ! INFLIGHT_LOCAL_ONLY_DIR="$payload/local-only" "$SCRIPT_DIR/inflight-files.sh" "improve/$direction/" \
+  >"$payload/inflight-files.txt" 2>"$inflight_stderr"; then
   cat -- "$inflight_stderr" >&2
   fail 1 'cannot list the in-flight files on this host'
 fi

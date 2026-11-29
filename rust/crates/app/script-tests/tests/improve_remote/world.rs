@@ -1183,6 +1183,8 @@ impl World {
     );
     env.insert("HOME".to_string(), self.local_home.display().to_string());
     env.insert("TMPDIR".to_string(), self.sandbox.dir("local-tmp").display().to_string());
+    // The list writer's pack directory: a direct run of inflight-files.sh writes its local-only commits' packs here.
+    env.insert("INFLIGHT_LOCAL_ONLY_DIR".to_string(), self.sandbox.dir("local-only").display().to_string());
     env.insert("CHARLIEBOT_HOME".to_string(), self.profile_home.display().to_string());
     env.insert("CHARLIEBOT_SESSION_ID".to_string(), SESSION_ID.to_string());
     env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), RUN_TOKEN.to_string());

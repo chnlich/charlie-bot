@@ -36,6 +36,16 @@ fn lists_path(list: &str, path: &str) -> bool {
   list.lines().any(|line| line == path || line.starts_with(&format!("{path}\t")))
 }
 
+/// The list's line of a committed local-only claim: the claimant's commit, `commit`, is the fourth field.
+fn local_only_line(path: &str, branch: &str, commit: &str) -> String {
+  format!("{path}\t{branch}\tlocal-only\t{commit}")
+}
+
+/// The commit that `branch` holds in `repo`, which shares its refs with every checkout of it.
+fn branch_tip(world: &World, repo: &Path, branch: &str) -> String {
+  world.git(repo, &["rev-parse", &format!("refs/heads/{branch}")])
+}
+
 /// Whether `condition` holds within `limit`, polled until it does.
 fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
   let start = Instant::now();
@@ -3143,8 +3153,10 @@ fn an_unlanded_branch_names_its_file_even_when_origin_main_has_changed_it() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let unlanded =
+    local_only_line("shared.md", "charliebot/unlanded", &branch_tip(&world, &world.repo, "charliebot/unlanded"));
   assert!(
-    list.lines().any(|line| line == "shared.md\tcharliebot/unlanded\tlocal-only"),
+    list.lines().any(|line| line == unlanded),
     "the in-flight list misses an unlanded branch's file that origin/main changed:\n{list}"
   );
 }
@@ -3210,20 +3222,19 @@ fn an_unowned_worktree_branch_keeps_all_changed_paths() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  let mut listed: Vec<&str> = list.lines().collect();
+  let mut listed: Vec<String> = list.lines().map(String::from).collect();
   listed.sort_unstable();
   // The branch's one commit carries an unmerged patch, so all four paths it touches print with the
   // branch that carries them.
-  assert_eq!(
-    listed,
-    [
-      "base.md\tcharliebot/partial\tlocal-only",
-      "landed.md\tcharliebot/partial\tlocal-only",
-      "together.md\tcharliebot/partial\tabsent-on-origin-main",
-      "unlanded.md\tcharliebot/partial\tabsent-on-origin-main"
-    ],
-    "the unowned branch loses a changed path:\n{list}"
-  );
+  let partial = branch_tip(&world, &world.repo, "charliebot/partial");
+  let mut expected = [
+    local_only_line("base.md", "charliebot/partial", &partial),
+    local_only_line("landed.md", "charliebot/partial", &partial),
+    "together.md\tcharliebot/partial\tabsent-on-origin-main".to_string(),
+    "unlanded.md\tcharliebot/partial\tabsent-on-origin-main".to_string(),
+  ];
+  expected.sort_unstable();
+  assert_eq!(listed, expected, "the unowned branch loses a changed path:\n{list}");
 }
 
 #[test]
@@ -3251,10 +3262,9 @@ fn an_unowned_rebased_branch_keeps_its_committed_path() {
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   // Main's resolved commit is not the branch's patch, so the branch still carries an unmerged
   // commit for the path, and the path prints with that branch.
-  assert!(
-    list.lines().any(|line| line == "rebased.md\tcharliebot/rebased\tlocal-only"),
-    "the unowned worktree drops its committed path:\n{list}"
-  );
+  let rebased =
+    local_only_line("rebased.md", "charliebot/rebased", &branch_tip(&world, &world.repo, "charliebot/rebased"));
+  assert!(list.lines().any(|line| line == rebased), "the unowned worktree drops its committed path:\n{list}");
 }
 
 #[test]
@@ -3319,17 +3329,17 @@ fn a_running_rounds_clone_keeps_all_changed_paths() {
   stop_live_round(&mut leader);
   assert_eq!(run.code, 0, "{}", run.describe());
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  let mut listed: Vec<&str> = list.lines().collect();
+  let mut listed: Vec<String> = list.lines().map(String::from).collect();
   listed.sort_unstable();
-  assert_eq!(
-    listed,
-    [
-      format!("base.md\timprove/{OTHER_DIRECTION}/partial\tlocal-only"),
-      format!("landed.md\timprove/{OTHER_DIRECTION}/partial\tlocal-only"),
-      format!("unlanded.md\timprove/{OTHER_DIRECTION}/partial\tabsent-on-origin-main"),
-    ],
-    "the live clone loses a changed path:\n{list}"
-  );
+  // The other direction's clone holds the branch, so its commit comes from that clone.
+  let partial = world.git(&clone, &["rev-parse", "HEAD"]);
+  let mut expected = [
+    local_only_line("base.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
+    local_only_line("landed.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
+    format!("unlanded.md\timprove/{OTHER_DIRECTION}/partial\tabsent-on-origin-main"),
+  ];
+  expected.sort_unstable();
+  assert_eq!(listed, expected, "the live clone loses a changed path:\n{list}");
 }
 
 #[test]
@@ -3862,22 +3872,22 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
   assert_eq!(run.code, 0, "{}", run.describe());
   // No task names this worktree, so its committed and dirty paths stay alongside the open pull request's file.
   // Each path prints with the branch that carries it. An unmerged commit's branch carries its file, and origin lacks
-  // that branch, so the file is local-only. The dirty worktree's uncommitted paths are local-only too, so live.md's
-  // two claims print as one line. An open pull request's head branch carries its file.
+  // that branch, so the file is local-only with that commit. The dirty worktree's uncommitted live.md is local-only
+  // too, with no commit, so live.md's two claims print as two lines. An open pull request's head branch carries its
+  // file.
   // main deleted old.md and the fixture has no pr-only.md or fresh.md, so their claims carry the absent field.
-  let mut listed: Vec<&str> = run.stdout.lines().collect();
+  let renamed = branch_tip(&world, &world.repo, "charliebot/renamed");
+  let mut listed: Vec<String> = run.stdout.lines().map(String::from).collect();
   listed.sort_unstable();
-  assert_eq!(
-    listed,
-    [
-      "fresh.md\tcharliebot/renamed\tabsent-on-origin-main",
-      "live.md\tcharliebot/renamed\tlocal-only",
-      "old.md\tcharliebot/renamed\tabsent-on-origin-main",
-      "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main"
-    ],
-    "the in-flight list drops a path from an unowned worktree:\n{}",
-    run.describe()
-  );
+  let mut expected = [
+    "fresh.md\tcharliebot/renamed\tabsent-on-origin-main".to_string(),
+    local_only_line("live.md", "charliebot/renamed", &renamed),
+    "live.md\tcharliebot/renamed\tlocal-only".to_string(),
+    "old.md\tcharliebot/renamed\tabsent-on-origin-main".to_string(),
+    "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main".to_string(),
+  ];
+  expected.sort_unstable();
+  assert_eq!(listed, expected, "the in-flight list drops a path from an unowned worktree:\n{}", run.describe());
 }
 
 /// One task lifecycle state written to the profile home's task store.
@@ -3949,9 +3959,55 @@ fn a_branch_whose_commit_origin_does_not_carry_names_its_claim_local_only() {
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  for listed in ["shared.md\tcharliebot/pushed", "shared.md\tcharliebot/unpushed\tlocal-only"] {
+  let unpushed_tip = branch_tip(&world, &world.repo, "charliebot/unpushed");
+  let unpushed = local_only_line("shared.md", "charliebot/unpushed", &unpushed_tip);
+  for listed in ["shared.md\tcharliebot/pushed".to_string(), unpushed] {
     assert!(run.stdout.lines().any(|line| line == listed), "the in-flight list misses {listed}:\n{}", run.describe());
   }
+}
+
+/// A branch whose commit origin does not carry lists that commit as its fourth field, and writes the objects that
+/// origin lacks of the commit to the pack beside the list. The pack leaves out the commit origin does carry.
+#[test]
+#[ignore = "integration"]
+fn a_local_only_commit_is_listed_with_its_id_and_its_pack_leaves_out_what_origin_carries() {
+  let world = World::new();
+  // pushed.md is on origin/main, so the list names its claim with the commit rather than the absent field.
+  fs::write(world.repo.join("pushed.md"), "main\n").expect("the file on main");
+  world.git(&world.repo, &["add", "-A"]);
+  world.git(&world.repo, &["commit", "-q", "-m", "add the pushed file on main"]);
+  world.git(&world.repo, &["push", "-q", "origin", "main"]);
+  let checkout = world.sandbox.root().join("partial-checkout");
+  world.git(&world.repo, &["worktree", "add", "-q", &checkout.display().to_string(), "-b", "charliebot/partial-pack"]);
+  fs::write(checkout.join("pushed.md"), "pushed\n").expect("the pushed commit's file");
+  world.git(&checkout, &["add", "-A"]);
+  world.git(&checkout, &["commit", "-q", "-m", "synthetic pushed commit"]);
+  let pushed = branch_tip(&world, &world.repo, "charliebot/partial-pack");
+  world.git(&checkout, &["push", "-q", "origin", "charliebot/partial-pack"]);
+  // The second commit edits the same file and stays unpushed, so the list names it and the pack carries only it.
+  fs::write(checkout.join("pushed.md"), "pushed and local\n").expect("the unpushed commit's edit");
+  world.git(&checkout, &["commit", "-q", "-am", "synthetic unpushed commit"]);
+  let unpushed = branch_tip(&world, &world.repo, "charliebot/partial-pack");
+
+  let run = run_inflight_list(&world);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let line = local_only_line("pushed.md", "charliebot/partial-pack", &unpushed);
+  assert!(run.stdout.lines().any(|listed| listed == line), "the in-flight list misses {line}:\n{}", run.describe());
+  let local_only = world.sandbox.root().join("local-only");
+  let pack = local_only.join(format!("{unpushed}.pack"));
+  let index = world.git(&local_only, &["index-pack", &pack.display().to_string()]);
+  assert!(!index.is_empty(), "the pack of the unpushed commit did not index");
+  let idx = local_only.join(format!("{unpushed}.idx"));
+  let objects = world.git(&local_only, &["verify-pack", "-v", &idx.display().to_string()]);
+  assert!(
+    objects.lines().any(|object| object.starts_with(&unpushed)),
+    "the pack misses the unpushed commit:\n{objects}"
+  );
+  assert!(
+    !objects.lines().any(|object| object.starts_with(&pushed)),
+    "the pack carries the commit origin holds:\n{objects}"
+  );
 }
 
 #[test]

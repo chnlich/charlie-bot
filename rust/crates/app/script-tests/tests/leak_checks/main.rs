@@ -645,6 +645,212 @@ fn a_pr_create_refuses_work_origin_does_not_carry_even_when_the_claimant_branch_
   assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
 }
 
+// -- claims of a commit that origin does not carry --
+
+/// The in-flight list line of a `local-only` claim on a committed path: the claimant's commit is the fourth field.
+fn local_only_line(path: &str, commit: &str) -> String {
+  format!("{path}\t{OTHER_CLAIMANT}\tlocal-only\t{commit}")
+}
+
+/// The launch's pack writer: it sources the kit's list writer and runs its pack function, `bundle_local_tip`, in the
+/// claimant's agent checkout. Arguments: the list writer, the pack directory, the agent checkout and the commit.
+const PACK_WRITER: &str = r#"source "$1"
+main_ref=refs/improve/inflight/test
+INFLIGHT_LOCAL_ONLY_DIR=$2
+bundle_local_tip "$3" "$4""#;
+
+/// Writes the launch's pack of `commit` into the round's `local-only/` directory. The pack holds the objects that origin
+/// lacks of the commit: origin/main is the launch's base, and origin's refs are the boundary.
+fn write_launch_pack(env: &Env, agent: &Path, commit: &str) -> PathBuf {
+  let local_only = Path::new(&env["IMPROVE_LAUNCH_DIR"]).join("local-only");
+  std::fs::create_dir_all(&local_only).unwrap();
+  let mut command = harness::command("bash", env);
+  command
+    .args(["-c", PACK_WRITER, "launch-pack"])
+    .arg(harness::repo_root().join("dev/improve/inflight-files.sh"))
+    .arg(&local_only)
+    .arg(agent)
+    .arg(commit);
+  let run = run_in(&mut command, agent);
+  assert_eq!(run.code, 0, "the launch's pack of {commit} was not written: {}", run.describe());
+  local_only.join(format!("{commit}.pack"))
+}
+
+/// A round clone and the claimant's agent checkout for a claimant commit that origin lacks. origin/main holds `path` as
+/// ten numbered lines. The claimant branch lives in the agent checkout: when `pushed_line` is set, its first commit,
+/// which edits that line, is pushed to origin; its unpushed commit edits `claim_line`. The round clone fetches origin's
+/// main only, as the improve host's clone does, and its topic, HEAD_BRANCH, edits `topic_line`.
+struct LocalClaim {
+  round: PathBuf,
+  agent: PathBuf,
+  commit: String,
+}
+
+fn local_claim_repo(
+  sandbox: &Sandbox,
+  env: &Env,
+  path: &str,
+  claim_line: usize,
+  topic_line: usize,
+  pushed_line: Option<usize>,
+) -> LocalClaim {
+  let origin = sandbox.dir("origin.git");
+  let agent = sandbox.dir("agent");
+  let round = sandbox.dir("round");
+  git(env, sandbox.root(), &["init", "--bare", "-q", origin.to_str().unwrap()]);
+  git(env, sandbox.root(), &["init", "-q", "-b", "main", agent.to_str().unwrap()]);
+  git(env, &agent, &["remote", "add", "origin", origin.to_str().unwrap()]);
+  write_numbered(&agent, path, None);
+  git(env, &agent, &["add", path]);
+  git(env, &agent, &["commit", "-q", "-m", "numbered lines"]);
+  git(env, &agent, &["push", "-q", "origin", "main"]);
+  git(env, &agent, &["switch", "-q", "-c", OTHER_CLAIMANT]);
+  if let Some(line) = pushed_line {
+    edit_numbered(&agent, path, line, "pushed claimant edit");
+    git(env, &agent, &["commit", "-q", "-am", "pushed claimant edit"]);
+    git(env, &agent, &["push", "-q", "origin", OTHER_CLAIMANT]);
+  }
+  edit_numbered(&agent, path, claim_line, "claimant edit");
+  git(env, &agent, &["commit", "-q", "-am", "unpushed claimant edit"]);
+  let commit = git(env, &agent, &["rev-parse", "HEAD"]);
+  git(env, &agent, &["switch", "-q", "main"]);
+  git(env, &agent, &["update-ref", "refs/improve/inflight/test", "origin/main"]);
+  git(env, &round, &["init", "-q"]);
+  git(env, &round, &["remote", "add", "origin", origin.to_str().unwrap()]);
+  git(env, &round, &["fetch", "-q", "--no-tags", "origin", "main"]);
+  git(env, &round, &["switch", "-q", "-c", HEAD_BRANCH, "origin/main"]);
+  edit_numbered(&round, path, topic_line, "topic edit");
+  git(env, &round, &["commit", "-q", "-am", "topic edit"]);
+  LocalClaim { round, agent, commit }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_passes_a_local_only_claim_whose_merge_with_the_diff_is_clean_and_names_it() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let claim = local_claim_repo(&sandbox, &env, "seed.txt", 1, 10, None);
+  write_launch_pack(&env, &claim.agent, &claim.commit);
+  write_inflight_list_lines(&env, &[local_only_line("seed.txt", &claim.commit)]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+
+  let run = pr_create(&env, &claim.round, &body);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("claim passed") && line.contains("seed.txt") && line.contains(OTHER_CLAIMANT)),
+    "the passed local-only claim names its path and claimant: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_a_local_only_claim_whose_merge_with_the_diff_conflicts_and_origin_main_does_not() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let claim = local_claim_repo(&sandbox, &env, "seed.txt", 5, 5, None);
+  write_launch_pack(&env, &claim.agent, &claim.commit);
+  write_inflight_list_lines(&env, &[local_only_line("seed.txt", &claim.commit)]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+
+  let run = pr_create(&env, &claim.round, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    "the refusal names the path, the claimant and the conflict: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_a_local_only_claim_whose_pack_did_not_arrive_and_names_the_missing_objects() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let claim = local_claim_repo(&sandbox, &env, "seed.txt", 1, 10, None);
+  write_inflight_list_lines(&env, &[local_only_line("seed.txt", &claim.commit)]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+
+  let run = pr_create(&env, &claim.round, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains("seed.txt")
+        && line.contains(OTHER_CLAIMANT)
+        && line.contains("did not arrive")
+        && line.contains(&claim.commit)
+    }),
+    "the refusal names the path, the claimant and the missing objects of the commit: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_a_local_only_claim_whose_pack_does_not_carry_its_commit() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  let claim = local_claim_repo(&sandbox, &env, "seed.txt", 1, 10, None);
+  let pack = write_launch_pack(&env, &claim.agent, &claim.commit);
+  // The list names a commit that no object of the pack holds: the claimant's pack under another commit's name.
+  const UNREADABLE: &str = "0123456789abcdef0123456789abcdef01234567";
+  std::fs::copy(&pack, pack.with_file_name(format!("{UNREADABLE}.pack"))).unwrap();
+  write_inflight_list_lines(&env, &[local_only_line("seed.txt", UNREADABLE)]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+
+  let run = pr_create(&env, &claim.round, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("does not carry claimant commit")
+    }),
+    "the refusal names the path, the claimant and the unreadable commit: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_tests_a_local_only_claim_on_its_unpushed_commit_not_on_the_pushed_claimant_commit() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  // The claimant pushed an edit to line 1, then made an unpushed edit to line 5. The round edits line 5, which only the
+  // unpushed commit changes. Lines 1 and 5 are apart, because git's merge counts edits on adjacent lines as a conflict:
+  // the pushed edit merges clean with the round, so the refusal shows the test ran on the unpushed commit, and that the
+  // pack's boundary was fetched.
+  let claim = local_claim_repo(&sandbox, &env, "seed.txt", 5, 5, Some(1));
+  write_launch_pack(&env, &claim.agent, &claim.commit);
+  write_inflight_list_lines(&env, &[local_only_line("seed.txt", &claim.commit)]);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+
+  let run = pr_create(&env, &claim.round, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    "the refusal names the path, the claimant and the conflict with the unpushed commit: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
 // -- github-post.sh pr-create of moved code --
 
 /// A work clone whose topic renames `tools/old_name.sh`. The base names the old path at `docs/index.md` line 3 and at

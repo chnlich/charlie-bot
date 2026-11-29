@@ -326,6 +326,9 @@ rewrite_command() {
 other_inflight_files() {
   source "$LAUNCH_DIR/inflight-files.sh"
   local clone other merge_base main_ref origin_url current_branch
+  # A clone's local-only commit is in the clone alone, so its objects go to the launch's local-only directory here.
+  INFLIGHT_LOCAL_ONLY_DIR="$LAUNCH_DIR/local-only"
+  mkdir -p -- "$INFLIGHT_LOCAL_ONLY_DIR"
   main_ref="refs/improve/inflight/$direction"
   for clone in "$HOME_DIR"/improve/*/charlie-bot; do
     [[ -d $clone ]] || continue

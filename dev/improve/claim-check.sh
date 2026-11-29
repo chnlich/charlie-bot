@@ -14,11 +14,15 @@
 #     path, it names the claim as stale against origin/main: its owner needs to rebase the claimant branch onto main.
 # Two claims refuse without a merge test:
 #   - a path in CLAIM_PATH_LEVEL_FILES, a generated lock file, whose merge does not show what the claimant changed;
-#   - a claim the list marks `local-only`: its work is not on origin, so no merge on origin can test it.
-# A claim also refuses, with its cause named, when a merge cannot be computed: the claimant branch is not on origin,
-# origin/main is unreadable when a merge needs it, or git fails. An unknown result never passes. A round head that this
-# clone does not hold is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports
-# the missing object instead of a conflict.
+#   - an uncommitted claim the list marks `local-only`: no commit holds its work, so no merge can test it.
+# A committed `local-only` claim, which the list gives a fourth field, the commit id, is merge-tested on that commit
+# like an origin claim. The launch sent the objects origin lacks as `local-only/<commit>.pack` beside the list, and
+# claim_local_tip imports them, after it fetches origin's heads, which the pack builds on.
+# A claim also refuses, with its cause named, when a merge cannot be computed: the claimant branch is not on origin (an
+# origin claim), its pack is missing or does not carry its commit (a local-only claim), origin/main is unreadable when a
+# merge needs it, or git fails. An unknown result never passes. A round head that this clone does not hold is no
+# conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing object instead
+# of a conflict.
 #
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
@@ -64,6 +68,49 @@ claim_tip() {
     return 1
   fi
   printf '%s\n' "$tip"
+}
+
+# claim_local_tip <list dir> <branch> <tip>: make a local-only claimant's commit readable in this clone, and print it.
+# The launch wrote the objects that origin lacks of the commit as local-only/<tip>.pack beside the list
+# (dev/improve/inflight-files.sh). The pack builds on origin's commits, so the clone first fetches every origin head
+# into the refs this check owns; the pack then imports, and the commit must read after it. A missing pack, a failed
+# fetch or import, or a commit the pack does not hold prints its cause and returns 1.
+claim_local_tip() {
+  local dir=$1 branch=$2 tip=$3 pack error
+  if [[ ! $tip =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    printf 'the in-flight list names no commit id for %s: %s\n' "$branch" "$tip"
+    return 1
+  fi
+  pack="$dir/local-only/$tip.pack"
+  if [[ ! -r $pack ]]; then
+    printf 'the objects of claimant commit %s did not arrive: no pack %s\n' "$tip" "$pack"
+    return 1
+  fi
+  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head --prune origin \
+    '+refs/heads/*:refs/improve/origin-heads/*' 2>&1); then
+    printf 'cannot read the heads of origin for claimant commit %s: %s\n' "$tip" "$(one_line "$error")"
+    return 1
+  fi
+  if ! error=$(git index-pack --stdin < "$pack" 2>&1 >/dev/null); then
+    printf 'cannot read the pack %s of claimant commit %s: %s\n' "$pack" "$tip" "$(one_line "$error")"
+    return 1
+  fi
+  if ! git cat-file -e "$tip^{commit}" 2>/dev/null; then
+    printf 'the pack %s does not carry claimant commit %s\n' "$pack" "$tip"
+    return 1
+  fi
+  printf '%s\n' "$tip"
+}
+
+# claim_commit <list> <branch> <marker> <local tip>: print the commit that a claim's merges run on, and return 1 with
+# its cause when this clone cannot read it. A local-only claim reads the commit its list entry names; any other claim
+# reads its branch's tip on origin.
+claim_commit() {
+  if [[ $3 == local-only ]]; then
+    claim_local_tip "$(dirname -- "$1")" "$2" "$4"
+  else
+    claim_tip "$2"
+  fi
 }
 
 # claim_merge <ours commit> <theirs commit>: print the three-way merge's tree id on the first line, then the paths that
@@ -230,14 +277,16 @@ check_claimed_path() {
 # check_inflight_claims <changed paths file> <head branch> <head rev> <in-flight list>: return 1 after naming on stderr
 # each claim that refuses the diff, and return 0 after naming each claim that passes. The head rev is the round's head
 # as this clone reads it, and origin/main is the round's base. The head branch never refuses itself, and a claim the
-# list marks absent-on-origin-main does not refuse. An unreadable list or origin/main needed for a claim merge refuses
-# with its cause named (1), and so does an unknown merge. A head rev whose commit this clone lacks returns 3 after
-# naming `missing object <head rev>`, and no claim is judged: the check reads the head from this clone and fetches
-# nothing, so the merge entry fetches the pull request's head before it runs.
+# list marks absent-on-origin-main does not refuse. A claim merges its commit on origin, or for a local-only claim with
+# a fourth field, the commit that claim_local_tip reads from the pack beside the list; an uncommitted local-only claim
+# refuses. An unreadable list or origin/main needed for a claim merge refuses with its cause named (1), and so does an
+# unknown merge. A head rev whose commit this clone lacks returns 3 after naming `missing object <head rev>`, and no
+# claim is judged: the check reads the head from this clone and fetches nothing, so the merge entry fetches the pull
+# request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
   local -A changed_paths=() merged=() merge_error=() round_out=() main_out=()
-  local path claimed branch marker head_commit main_commit= main_error= tip found=0
+  local path claimed branch marker local_tip key head_commit main_commit= main_error= tip found=0
   if [[ ! -r $list ]]; then
     printf 'cannot read the in-flight list %s\n' "$list" >&2
     return 1
@@ -251,7 +300,7 @@ check_inflight_claims() {
       changed_paths["$path"]=1
     fi
   done < "$changed"
-  while IFS=$'\t' read -r claimed branch marker; do
+  while IFS=$'\t' read -r claimed branch marker local_tip; do
     if [[ -z $claimed || -z ${changed_paths["$claimed"]:-} ]]; then
       continue
     fi
@@ -264,35 +313,36 @@ check_inflight_claims() {
       found=1
       continue
     fi
-    if [[ $marker == local-only ]]; then
+    if [[ $marker == local-only && -z $local_tip ]]; then
       printf 'claimed path %s, claimed by %s: its work is not on origin, so no merge can test it\n' \
         "$claimed" "$branch" >&2
       found=1
       continue
     fi
-    if [[ -z ${merged["$branch"]:-} ]]; then
-      merged["$branch"]=1
-      if ! tip=$(claim_tip "$branch"); then
-        merge_error["$branch"]=$tip
+    key="$branch"$'\t'"$local_tip"
+    if [[ -z ${merged["$key"]:-} ]]; then
+      merged["$key"]=1
+      if ! tip=$(claim_commit "$list" "$branch" "$marker" "$local_tip"); then
+        merge_error["$key"]=$tip
       else
         if [[ -z $main_commit && -z $main_error ]] &&
           ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
           main_error='cannot read origin/main, the round base, for the claim check'
         fi
         if [[ -n $main_error ]]; then
-          merge_error["$branch"]=$main_error
-        elif ! round_out["$branch"]=$(claim_merge "$head_commit" "$tip"); then
-          merge_error["$branch"]=${round_out["$branch"]}
-        elif ! main_out["$branch"]=$(claim_merge "$main_commit" "$tip"); then
-          merge_error["$branch"]=${main_out["$branch"]}
+          merge_error["$key"]=$main_error
+        elif ! round_out["$key"]=$(claim_merge "$head_commit" "$tip"); then
+          merge_error["$key"]=${round_out["$key"]}
+        elif ! main_out["$key"]=$(claim_merge "$main_commit" "$tip"); then
+          merge_error["$key"]=${main_out["$key"]}
         fi
       fi
     fi
-    if [[ -n ${merge_error["$branch"]:-} ]]; then
+    if [[ -n ${merge_error["$key"]:-} ]]; then
       printf 'claimed path %s, claimed by %s: cannot compute its merge: %s\n' \
-        "$claimed" "$branch" "${merge_error["$branch"]}" >&2
+        "$claimed" "$branch" "${merge_error["$key"]}" >&2
       found=1
-    elif ! check_claimed_path "${round_out["$branch"]}" "${main_out["$branch"]}" "$claimed" "$branch"; then
+    elif ! check_claimed_path "${round_out["$key"]}" "${main_out["$key"]}" "$claimed" "$branch"; then
       found=1
     fi
   done < "$list"

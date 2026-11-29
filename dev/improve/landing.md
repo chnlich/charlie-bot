@@ -30,7 +30,7 @@ refuses a web page change whose evidence directory fails the screenshot check, w
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
 into the squash commit message. Each `View:` line follows the View contract of the Web UI Screenshots rule in
 `prompts/task_base.md`.
-Calls that carry no round-written text stay bare `gh` calls through `gh-shim.sh`, which checks their arguments. This includes:
+Calls that carry no round-written text stay bare `gh` calls: the `gh` on the round's PATH is the shim that `remote-runner.sh` installs from `gh-shim.sh`, and it checks their arguments. This includes:
 
 - `gh api --hostname "${IMPROVE_REPOSITORY%%/*}" -X PUT "repos/${IMPROVE_REPOSITORY#*/}/pulls/<PR>/update-branch"`;
 - `gh run rerun <run-id> --repo "$IMPROVE_REPOSITORY" --failed`;
@@ -407,7 +407,7 @@ The runner's own checkout names nothing at all.
 Both computations fetch `origin/main` before they compare a branch against it, because a stale ref would make merged work look live.
 The fetch goes into a ref the reading side owns, `refs/improve/inflight/<direction>` in each clone and `refs/improve/inflight/<branch prefix>` in this host's main checkout, and never into `refs/remotes/origin/main` or `FETCH_HEAD`: the directions start in a burst, so concurrent launches, rounds and operators fetch those shared refs themselves.
 The claim rule, stated once here: a claim in the list refuses a diff only when the round's change newly conflicts with the claimant's work on that path, so a claimant that already conflicts with origin/main does not block a round that leaves that conflict as it is.
-The test merges the claimant branch's tip on origin twice with `git merge-tree --write-tree`, once with the round's head and once with origin/main, and compares the two merges. It is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.
+The test merges the claimant's commit twice with `git merge-tree --write-tree`, once with the round's head and once with origin/main, and compares the two merges. The commit is the claimant branch's tip on origin, or, for a `local-only` claim that names a commit, that commit (the local-only rule below). It is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.
 `pr-create`, `pr-merge` and this Step run that same function, so they agree.
 A claim refuses when the round's merge conflicts on the path and origin/main's merge does not. The refusal names the claimed path, the claimant branch and that the merge conflicts.
 A claim that both merges conflict on refuses when the round's conflict regions cannot be matched in file order to regions in origin/main's merge by their text: a new region, an additional copy, or a wider or changed one. The refusal names the same three things.
@@ -415,15 +415,19 @@ A clean merge passes, and the check names it on stderr as `claim passed`.
 A claim that passes while origin/main's merge also conflicts on its path is named stale against origin/main in its `claim passed` line, with its claimant and path: its owner needs to rebase the claimant branch onto main.
 Three other cases refuse, each named in the refusal, and none passes on an unknown result.
 A generated lock file listed in `CLAIM_PATH_LEVEL_FILES` (`rust/Cargo.lock` and the other lock files there) refuses on its path alone, whatever the merge says.
-Work that origin does not carry (`local-only`) refuses, because no merge on origin can test it: uncommitted work, and a branch's commits when origin's copy of the branch is not at the commit this checkout holds.
-A claim whose merge with the round or with origin/main cannot be computed refuses with its cause, when its branch is not on origin, origin/main is unreadable when a claim merge needs it or git fails.
+Uncommitted work that origin does not carry refuses (`local-only`, three fields), because no merge can test work that no commit holds.
+A branch's commits that origin's copy of the branch does not hold (`local-only`, with the commit's id as a fourth field) are merge-tested on that commit, as an origin claim is.
+The launch writes the objects that origin lacks of that commit as `local-only/<commit>.pack` beside the list, and the check imports the pack after it fetches origin's heads, because the pack builds on origin's commits.
+A `local-only` claim whose pack is missing, or does not carry its commit, refuses with the cause named.
+The pack lives in the launch directory and goes with it, so a merge after the round ends (`local-only` pack missing) refuses such a claim, and the round's evidence directory does not keep packs.
+A claim whose merge with the round or with origin/main cannot be computed refuses with its cause: an origin claim whose branch is not on origin, a `local-only` claim whose pack is missing or does not carry its commit, an unreadable origin/main when a claim merge needs it, or a git failure.
 The check covers the final diff, not only the topic's planned files.
 Pick a topic, then run `dev/improve/claim-check.sh <branch> "$IMPROVE_LAUNCH_DIR/inflight-files.txt"` on its committed head before `pr-create`: it names each refused claim, and the round keeps the conflicting paths out of its diff rather than sending past a refusal.
 Each refusal names the claimed path and its claimant, and nothing is sent or merged.
 The list is the launch's snapshot, so a claim made after the launch is not in it.
-A path whose only changes are landed commits is not listed. Every listed path prints as `path<TAB>branch`, naming the branch that carries it, with a third field in two cases: `absent-on-origin-main` when origin/main has no object at the path, and `local-only` when origin does not carry the claim's work on a path origin/main has. Other claims have no third field:
-- uncommitted work, with the branch of its dirty worktree (`local-only`);
-- an unmerged commit's path, with that commit's branch, which is `local-only` when origin's copy of the branch does not contain the commit the worktree holds;
+A path whose only changes are landed commits is not listed. Every listed path prints as `path<TAB>branch`, naming the branch that carries it, with a third field in two cases: `absent-on-origin-main` when origin/main has no object at the path, and `local-only` when origin does not carry the claim's work on a path origin/main has. A committed `local-only` claim also has a fourth field, the commit's id. Other claims have no third field:
+- uncommitted work, with the branch of its dirty worktree (`local-only`, three fields);
+- an unmerged commit's path, with that commit's branch, which is `local-only` with the commit's id as a fourth field when origin's copy of the branch does not contain the commit the worktree holds;
 - an open pull request's file, with its head branch.
 
 A claim on a path absent from origin/main does not block a topic; the list marks it `absent-on-origin-main`.

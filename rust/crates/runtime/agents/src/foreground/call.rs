@@ -170,8 +170,10 @@ fn move_self_into(procs: &CStr) -> io::Result<()> {
   if fd < 0 {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: `fd` is open, since the check above returned on a negative value, and `b"0"` is one static byte.
   let written = unsafe { libc::write(fd, b"0".as_ptr().cast(), 1) };
   let error = io::Error::last_os_error();
+  // SAFETY: `fd` is the descriptor opened above, and this is its only close, so it is not used afterwards.
   unsafe {
     libc::close(fd);
   }

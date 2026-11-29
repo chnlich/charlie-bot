@@ -53,6 +53,7 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
   let stderr = fs::OpenOptions::new().append(true).open(directory.join(STDERR_LOG_NAME))?;
   // The agent receives group SIGTERM. The supervisor must remain to record its wait status.
   // A caught handler resets on exec, so the agent retains the default SIGTERM behavior.
+  // SAFETY: `wait_for_agent` is an empty `extern "C"` function, so running it in a signal context touches no state.
   unsafe {
     nix::sys::signal::signal(nix::sys::signal::Signal::SIGTERM, nix::sys::signal::SigHandler::Handler(wait_for_agent))
   }?;

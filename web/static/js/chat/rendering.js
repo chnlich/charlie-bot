@@ -625,9 +625,9 @@ function roundButtonGroupHtml(sessionId, msg) {
   const buttons = roundButtonsHtml(sessionId, msg);
   if (!buttons) return '';
   const eventIndexAttr = msg.event_index != null
-    ? " data-round-event-index=\"" + escapeHtmlAttr(msg.event_index) + "\"" : "";
-  const roundIdAttr = msg.id != null ? " data-round-id=\"" + escapeHtmlAttr(msg.id) + "\"" : "";
-  return "<div class=\"" + ROUND_GROUP_CLASS + "\"" + eventIndexAttr + roundIdAttr + ">" + buttons + "</div>";
+    ? ' data-round-event-index="' + escapeHtmlAttr(msg.event_index) + '"' : '';
+  const roundIdAttr = msg.id != null ? ' data-round-id="' + escapeHtmlAttr(msg.id) + '"' : '';
+  return '<div class="' + ROUND_GROUP_CLASS + '"' + eventIndexAttr + roundIdAttr + '>' + buttons + '</div>';
 }
 
 // The group as an element, for the views that place nodes (turn-engine.js): the
@@ -650,13 +650,13 @@ const SEPARATOR_ROW_CLASS = 'flex items-center gap-3 py-2 px-4 separator-line gr
 // (styles.css): a phone hides a labelled row's hairlines and stacks its label
 // above the controls.
 function separatorRowInnerHtml(sessionId, msg) {
-  const hairline = "<div class=\"flex-1 border-t border-slate-600/40 separator-hairline\"></div>";
-  if (msg.kind === "run_end") {
+  const hairline = '<div class="flex-1 border-t border-slate-600/40 separator-hairline"></div>';
+  if (msg.kind === 'run_end') {
     // The end of one Run: its duration, no rating and no clone buttons.
-    const sepLabel = "run ended" + (msg.thinking_seconds != null
-      ? " &middot; " + formatRunDuration(msg.thinking_seconds) : "");
+    const sepLabel = 'run ended' + (msg.thinking_seconds != null
+      ? ' &middot; ' + formatRunDuration(msg.thinking_seconds) : '');
     return hairline
-      + "<span class=\"text-xs text-slate-500 whitespace-nowrap separator-label\">" + sepLabel + "</span>"
+      + '<span class="text-xs text-slate-500 whitespace-nowrap separator-label">' + sepLabel + '</span>'
       + hairline;
   }
   return hairline + roundButtonGroupHtml(sessionId, msg) + hairline;
@@ -914,25 +914,25 @@ function renderDelegateMetadata(msg, sessionId) {
 // scroll anchoring, and the render harnesses address rows through the
 // data-message-* hooks. A role branch must not hand-build the open tag.
 function openMessageWrapper(layoutClass, msg) {
-  return "<div class=\"" + layoutClass + "\"" + messageIdentityAttrs(msg) + ">";
+  return '<div class="' + layoutClass + '"' + messageIdentityAttrs(msg) + '>';
 }
 
 // The one markdown bubble body: chat bubbles and a separator panel's answer body
 // render through the same escape + renderProseMarkdown + data-raw round-trip.
 function mdDiv(text) {
-  const raw = escapeHtml(text || "").replace(/"/g, "&quot;");
-  return "<div class=\"prose-msg\" data-raw=\"" + raw + "\">" + renderProseMarkdown(text || "") + "</div>";
+  const raw = escapeHtml(text || '').replace(/"/g, '&quot;');
+  return '<div class="prose-msg" data-raw="' + raw + '">' + renderProseMarkdown(text || '') + '</div>';
 }
 
 // The markdown bubbles' time line. The slate-300 tone reads at 6.97:1 on the slate-700
 // bubble and 9.85:1 on a slate-800 card. That clears the 4.5:1 floor for 10px text and
 // stays quieter than the message body. A card that keeps its own tone passes an override
 // that clears the same floor.
-const BUBBLE_TIME_CLASS = "text-slate-300";
+const BUBBLE_TIME_CLASS = 'text-slate-300';
 // A system line's pill and a web reply notice's: a rounded rectangle that wraps its text. The radius is a fixed 1rem,
 // not a full round, so a long notice keeps every line clear of the box's corners.
-const SYSTEM_PILL_CLASS = "bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-2xl max-w-[85%] "
-  + "whitespace-normal break-words text-center";
+const SYSTEM_PILL_CLASS = 'bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-2xl max-w-[85%] '
+  + 'whitespace-normal break-words text-center';
 
 // Message roles a package renders. A registered role takes the whole message and returns its HTML. The core roles
 // below keep their own branches. A package registers its renderer when its script loads.
@@ -958,9 +958,9 @@ function renderMessage(msg, sessionId) {
   if (roleRenderer) return roleRenderer(msg, sessionId);
 
   function timeDiv(colorClass) {
-    if (!msg.timestamp) return "";
+    if (!msg.timestamp) return '';
     const cls = colorClass || BUBBLE_TIME_CLASS;
-    return "<div class=\"text-[10px] " + cls + " mt-1\">" + formatBubbleTime(msg.timestamp) + "</div>";
+    return '<div class="text-[10px] ' + cls + ' mt-1">' + formatBubbleTime(msg.timestamp) + '</div>';
   }
 
   // The web-reply bubble's time row: time on the left, the round's button
@@ -968,91 +968,91 @@ function renderMessage(msg, sessionId) {
   // bubble-time-row class is the projection's hook into the row.
   function webReplyTimeRow() {
     const time = msg.timestamp
-      ? "<span>" + formatBubbleTime(msg.timestamp) + "</span>" : "";
-    return "<div class=\"text-[10px] " + BUBBLE_TIME_CLASS + " mt-1 flex items-center justify-between bubble-time-row\">"
-      + time + "</div>";
+      ? '<span>' + formatBubbleTime(msg.timestamp) + '</span>' : '';
+    return '<div class="text-[10px] ' + BUBBLE_TIME_CLASS + ' mt-1 flex items-center justify-between bubble-time-row">'
+      + time + '</div>';
   }
 
-  if (msg.role === "user") {
-    return openMessageWrapper("flex justify-end", msg)
+  if (msg.role === 'user') {
+    return openMessageWrapper('flex justify-end', msg)
       + renderUserMessageBubble(
-          msg.content, msg.input_mode, msg.timestamp, msg.uploaded_files, msg.request_id, msg.delivery_status) + "</div>";
+          msg.content, msg.input_mode, msg.timestamp, msg.uploaded_files, msg.request_id, msg.delivery_status) + '</div>';
   }
-  if (msg.role === "assistant") {
-    const content = msg.content || "";
-    const contentHtml = content.trimStart().startsWith("<tool_call>")
+  if (msg.role === 'assistant') {
+    const content = msg.content || '';
+    const contentHtml = content.trimStart().startsWith('<tool_call>')
       ? renderRawBackendOutput(content)
       : mdDiv(content);
     const toolsHtml = renderToolActivity(msg.tools);
-    let thinkingHtml = "";
+    let thinkingHtml = '';
     if (msg.thinking) {
       const thinkId = 'think-' + (msg.id || Math.random().toString(36).slice(2));
       thinkingHtml = thinkingToggleHtml(thinkId, msg.thinking);
     }
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm\">"
-      + thinkingHtml + contentHtml + toolsHtml + timeDiv() + "</div></div>";
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm">'
+      + thinkingHtml + contentHtml + toolsHtml + timeDiv() + '</div></div>';
   }
-  if (msg.role === "system" && msg.kind === "run_header") {
+  if (msg.role === 'system' && msg.kind === 'run_header') {
     return runHeaderHtml(msg);
   }
-  if (msg.role === "system" && msg.kind === "run_error") {
+  if (msg.role === 'system' && msg.kind === 'run_error') {
     // A Run's failed-event line: first line visible, the rest behind one
     // "N more lines" button, the full text always in the markup.
-    return openMessageWrapper("flex justify-start", msg)
-      + "<div class=\"max-w-[90%] overflow-hidden bg-red-900/20 border border-red-700/30 rounded-lg px-3 py-1.5 text-xs text-red-400\">"
-      + "<span class=\"whitespace-pre-wrap break-words\">" + errorLinesToggleHtml(msg.content) + "</span>"
-      + "</div></div>";
+    return openMessageWrapper('flex justify-start', msg)
+      + '<div class="max-w-[90%] overflow-hidden bg-red-900/20 border border-red-700/30 rounded-lg px-3 py-1.5 text-xs text-red-400">'
+      + '<span class="whitespace-pre-wrap break-words">' + errorLinesToggleHtml(msg.content) + '</span>'
+      + '</div></div>';
   }
   // A failed turn's error row (isErrorRow): left-aligned in the run_error palette, with the whole text
   // kept on its line breaks and scrolled inside the row past about twelve lines. A run_error row
   // takes the branch above, so it never reaches this one.
   if (isErrorRow(msg)) {
-    const titleAttr = msg.timestamp ? " title=\"" + formatBubbleTime(msg.timestamp) + "\"" : "";
-    return openMessageWrapper("flex justify-start", msg)
-      + "<div class=\"max-w-[90%] max-h-48 overflow-y-auto bg-red-900/20 border border-red-700/30 rounded-lg px-3 py-1.5 text-xs text-red-400\""
-      + titleAttr + ">"
-      + "<span class=\"whitespace-pre-wrap break-words\">" + escapeHtml(msg.content) + "</span></div></div>";
+    const titleAttr = msg.timestamp ? ' title="' + formatBubbleTime(msg.timestamp) + '"' : '';
+    return openMessageWrapper('flex justify-start', msg)
+      + '<div class="max-w-[90%] max-h-48 overflow-y-auto bg-red-900/20 border border-red-700/30 rounded-lg px-3 py-1.5 text-xs text-red-400"'
+      + titleAttr + '>'
+      + '<span class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</span></div></div>';
   }
   // A `cold_read_check` line records the audit of one check's text. A reply check's findings ride on the reply, so
   // its marker draws nothing; the legacy `web_reply_check` line draws nothing the same way.
-  if (msg.role === "cold_read_check" && msg.name === "reply") return "";
+  if (msg.role === 'cold_read_check' && msg.name === 'reply') return '';
   // A reply a chat thread received: the agent's text, under a badge that names the platform. A legacy `Posted to
   // <Platform>:` system line reads as the same reply.
   const threadReply = threadReplyOf(msg);
   if (threadReply) {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm\">"
-      + "<div class=\"flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1\">"
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm">'
+      + '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
       + platformBadgeHtml(threadReply.platform)
-      + "<span>Posted to " + escapeHtml(platformLabel(threadReply.platform)) + " thread</span></div>"
-      + mdDiv(threadReply.content) + timeDiv() + "</div></div>";
+      + '<span>Posted to ' + escapeHtml(platformLabel(threadReply.platform)) + ' thread</span></div>'
+      + mdDiv(threadReply.content) + timeDiv() + '</div></div>';
   }
   // A message from a platform thread that summoned this session: the thread's own text, under its platform badge.
   const summonPlatform = summonPlatformOf(msg);
   if (summonPlatform) {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200\">"
-      + "<div class=\"flex items-center gap-2 mb-1 text-xs text-slate-400\">"
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200">'
+      + '<div class="flex items-center gap-2 mb-1 text-xs text-slate-400">'
       + platformBadgeHtml(summonPlatform)
-      + "<span>Thread summon</span></div>"
-      + "<div class=\"whitespace-pre-wrap break-words\">" + escapeHtml(msg.content) + "</div>" + timeDiv() + "</div></div>";
+      + '<span>Thread summon</span></div>'
+      + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.
-  if (msg.role === "system" || msg.role === "web_status" || msg.role === "web_ask_check" || msg.role === "cold_read_check") {
-    const titleAttr = msg.timestamp ? " title=\"" + formatBubbleTime(msg.timestamp) + "\"" : "";
-    const handlerMark = Object.hasOwn(HANDLER_MARK_ICONS, msg.kind) ? cbIcon(HANDLER_MARK_ICONS[msg.kind], 12) + " " : "";
-    const pillClass = msg.role === "cold_read_check"
-      ? "bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-full max-w-[85%] overflow-hidden truncate"
+  if (msg.role === 'system' || msg.role === 'web_status' || msg.role === 'web_ask_check' || msg.role === 'cold_read_check') {
+    const titleAttr = msg.timestamp ? ' title="' + formatBubbleTime(msg.timestamp) + '"' : '';
+    const handlerMark = Object.hasOwn(HANDLER_MARK_ICONS, msg.kind) ? cbIcon(HANDLER_MARK_ICONS[msg.kind], 12) + ' ' : '';
+    const pillClass = msg.role === 'cold_read_check'
+      ? 'bg-slate-700/50 text-slate-400 text-xs px-3 py-1.5 rounded-full max-w-[85%] overflow-hidden truncate'
       : SYSTEM_PILL_CLASS;
-    return openMessageWrapper("flex justify-center", msg) + "<div class=\"" + pillClass + "\"" + titleAttr + ">"
-      + handlerMark + escapeHtml(msg.content) + "</div></div>";
+    return openMessageWrapper('flex justify-center', msg) + '<div class="' + pillClass + '"' + titleAttr + '>'
+      + handlerMark + escapeHtml(msg.content) + '</div></div>';
   }
-  if (msg.role === "task_delegated") {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-amber-900/30 border border-amber-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300\">"
-      + "<div class=\"flex items-center gap-2 text-amber-400 text-xs font-semibold mb-2\">"
-      + cbIcon("delegated", 14)
-      + "Delegated</div>"
-      + renderDelegateMetadata(msg, sessionId) + timeDiv() + "</div></div>";
+  if (msg.role === 'task_delegated') {
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-amber-900/30 border border-amber-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300">'
+      + '<div class="flex items-center gap-2 text-amber-400 text-xs font-semibold mb-2">'
+      + cbIcon('delegated', 14)
+      + 'Delegated</div>'
+      + renderDelegateMetadata(msg, sessionId) + timeDiv() + '</div></div>';
   }
-  if (msg.role === "run_delivery") {
+  if (msg.role === 'run_delivery') {
     // The worker transcript's close: the delivery summary and the evidence
     // links.
     const delivered = msg.completed;
@@ -1071,115 +1071,115 @@ function renderMessage(msg, sessionId) {
         + refs.map(function(ref) { return '<div class="break-all">' + escapeHtml(String(ref)) + '</div>'; }).join('')
         + '</div>';
     }
-    return openMessageWrapper("flex justify-start", msg) + '<div class="max-w-[90%] overflow-hidden rounded-xl border ' + palette + ' px-4 py-3 space-y-1 text-sm">'
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden rounded-xl border ' + palette + ' px-4 py-3 space-y-1 text-sm">'
       + '<p class="text-xs font-semibold uppercase tracking-wider ' + labelClass + '">' + escapeHtml(stateLabel) + '</p>'
       + (msg.content ? '<p class="text-slate-200 whitespace-pre-wrap">' + escapeHtml(String(msg.content)) + '</p>' : '')
       + '<p class="text-xs flex flex-wrap gap-3">' + links + '</p>'
       + refsHtml + timeDiv() + '</div></div>';
   }
-  if (msg.role === "child_report") {
-    const reportOutcome = String(msg.outcome || "completed");
+  if (msg.role === 'child_report') {
+    const reportOutcome = String(msg.outcome || 'completed');
     // Literal classes only: the Tailwind scanner never sees composed names.
-    const outcomeColorCls = (reportOutcome === "completed" || reportOutcome === "archived") ? "text-emerald-400" : (reportOutcome === "cancelled" ? "text-slate-400" : "text-amber-400");
-    const reportText = String(msg.content || "");
+    const outcomeColorCls = (reportOutcome === 'completed' || reportOutcome === 'archived') ? 'text-emerald-400' : (reportOutcome === 'cancelled' ? 'text-slate-400' : 'text-amber-400');
+    const reportText = String(msg.content || '');
     const refs = Array.isArray(msg.result_refs) ? msg.result_refs : [];
     // A report folds behind a button when it is a long passage or it has refs.
     const longText = isLongPassage(reportText);
     const foldable = longText || refs.length > 0;
-    let refsHtml = "";
+    let refsHtml = '';
     if (refs.length) {
-      refsHtml = "<div class=\"child-report-refs mt-2 pt-2 border-t border-emerald-700/30 text-xs text-emerald-400/50\">"
-        + refs.map(function(ref) { return "<div>" + escapeHtml(String(ref)) + "</div>"; }).join("")
-        + "</div>";
+      refsHtml = '<div class="child-report-refs mt-2 pt-2 border-t border-emerald-700/30 text-xs text-emerald-400/50">'
+        + refs.map(function(ref) { return '<div>' + escapeHtml(String(ref)) + '</div>'; }).join('')
+        + '</div>';
     }
-    const moreLabel = (longText ? "Show full report" : "Show")
-      + (refs.length ? (longText ? " · " : " ") + refs.length + " ref" + (refs.length === 1 ? "" : "s") : "");
+    const moreLabel = (longText ? 'Show full report' : 'Show')
+      + (refs.length ? (longText ? ' · ' : ' ') + refs.length + ' ref' + (refs.length === 1 ? '' : 's') : '');
     // The fold state lives on the card node only: a page reload folds the card again.
     const toggleHtml = foldable
-      ? "<button type=\"button\" class=\"child-report-toggle\" aria-expanded=\"false\" onclick=\"const c=this.closest('.child-report');const o=c.dataset.folded==='true';c.dataset.folded=o?'false':'true';this.setAttribute('aria-expanded',String(o))\">"
-        + "<span class=\"child-report-more\">" + escapeHtml(moreLabel) + " " + cbIcon("disclosure", 12) + "</span>"
-        + "<span class=\"child-report-less\">Show less " + cbIcon("disclosure-open", 12) + "</span></button>"
-      : "";
-    return openMessageWrapper("flex justify-start", msg)
-      + "<div class=\"child-report max-w-[90%] overflow-hidden bg-emerald-900/40 border border-emerald-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300\""
-      + (foldable ? " data-folded=\"true\"" : "") + ">"
-      + "<div class=\"flex items-center gap-2 " + outcomeColorCls + " text-xs font-semibold mb-2\">"
-      + "<span class=\"px-1.5 py-0.5 rounded bg-emerald-900 text-[10px] tracking-wide\">CHILD " + escapeHtml(reportOutcome.toUpperCase()) + "</span>"
-      + "<a href=\"/?session=" + encodeURIComponent(msg.child_session_id || "") + "\" class=\"text-emerald-400/50 underline truncate\">"
-      + escapeHtml(msg.child_session_id || "") + "</a></div>"
-      + "<div class=\"" + (longText ? "child-report-clamp " : "") + "whitespace-pre-wrap break-words\">" + escapeHtml(reportText) + "</div>"
-      + refsHtml + toggleHtml + timeDiv() + "</div></div>";
+      ? `<button type="button" class="child-report-toggle" aria-expanded="false" onclick="const c=this.closest('.child-report');const o=c.dataset.folded==='true';c.dataset.folded=o?'false':'true';this.setAttribute('aria-expanded',String(o))">`
+        + '<span class="child-report-more">' + escapeHtml(moreLabel) + ' ' + cbIcon('disclosure', 12) + '</span>'
+        + '<span class="child-report-less">Show less ' + cbIcon('disclosure-open', 12) + '</span></button>'
+      : '';
+    return openMessageWrapper('flex justify-start', msg)
+      + '<div class="child-report max-w-[90%] overflow-hidden bg-emerald-900/40 border border-emerald-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300"'
+      + (foldable ? ' data-folded="true"' : '') + '>'
+      + '<div class="flex items-center gap-2 ' + outcomeColorCls + ' text-xs font-semibold mb-2">'
+      + '<span class="px-1.5 py-0.5 rounded bg-emerald-900 text-[10px] tracking-wide">CHILD ' + escapeHtml(reportOutcome.toUpperCase()) + '</span>'
+      + '<a href="/?session=' + encodeURIComponent(msg.child_session_id || '') + '" class="text-emerald-400/50 underline truncate">'
+      + escapeHtml(msg.child_session_id || '') + '</a></div>'
+      + '<div class="' + (longText ? 'child-report-clamp ' : '') + 'whitespace-pre-wrap break-words">' + escapeHtml(reportText) + '</div>'
+      + refsHtml + toggleHtml + timeDiv() + '</div></div>';
   }
-  if (msg.role === "worker_summary") {
-    let originFooter = "";
+  if (msg.role === 'worker_summary') {
+    let originFooter = '';
     if (msg.origin_session_id && msg.thread_id && msg.origin_session_id !== sessionId) {
-      originFooter = "<div class=\"mt-2 pt-2 border-t border-emerald-700/30 text-xs text-emerald-400/50\">"
-        + "Ran in session <a href=\"/?session=" + encodeURIComponent(msg.origin_session_id)
-        + "\" class=\"text-emerald-400/50 underline\">"
-        + escapeHtml(msg.origin_session_id) + "</a> &middot; thread " + escapeHtml(msg.thread_id)
-        + "</div>";
+      originFooter = '<div class="mt-2 pt-2 border-t border-emerald-700/30 text-xs text-emerald-400/50">'
+        + 'Ran in session <a href="/?session=' + encodeURIComponent(msg.origin_session_id)
+        + '" class="text-emerald-400/50 underline">'
+        + escapeHtml(msg.origin_session_id) + '</a> &middot; thread ' + escapeHtml(msg.thread_id)
+        + '</div>';
     }
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-emerald-900/40 border border-emerald-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300\">"
-      + mdDiv(msg.content) + timeDiv("text-emerald-400") + originFooter + "</div></div>";
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-emerald-900/40 border border-emerald-700/30 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-300">'
+      + mdDiv(msg.content) + timeDiv('text-emerald-400') + originFooter + '</div></div>';
   }
-  if (msg.role === "plan") {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-slate-800 border border-blue-500/30 rounded-2xl px-4 py-3 text-sm\">"
-      + "<div class=\"flex items-center gap-2 text-blue-400 text-xs font-semibold mb-2\">"
-      + cbIcon("plan", 14)
-      + "Plan</div>"
-      + mdDiv(msg.content) + timeDiv() + "</div></div>";
+  if (msg.role === 'plan') {
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-blue-500/30 rounded-2xl px-4 py-3 text-sm">'
+      + '<div class="flex items-center gap-2 text-blue-400 text-xs font-semibold mb-2">'
+      + cbIcon('plan', 14)
+      + 'Plan</div>'
+      + mdDiv(msg.content) + timeDiv() + '</div></div>';
   }
-  if (msg.role === "clone_start") {
-    return openMessageWrapper("flex items-center gap-3 py-3 px-4", msg)
-      + "<div class=\"flex-1 border-t border-purple-500/40\"></div>"
-      + "<div class=\"flex items-center gap-2 text-purple-400 text-xs\">"
+  if (msg.role === 'clone_start') {
+    return openMessageWrapper('flex items-center gap-3 py-3 px-4', msg)
+      + '<div class="flex-1 border-t border-purple-500/40"></div>'
+      + '<div class="flex items-center gap-2 text-purple-400 text-xs">'
       + CLONE_SVG
-      + "<span>Cloned from <a href=\"/?session=" + encodeURIComponent(msg.parent_session_id || "")
-      + "\" class=\"text-purple-300 hover:text-purple-200 underline\">"
-      + escapeHtml(msg.content || "") + "</a></span></div>"
-      + "<div class=\"flex-1 border-t border-purple-500/40\"></div></div>";
+      + '<span>Cloned from <a href="/?session=' + encodeURIComponent(msg.parent_session_id || '')
+      + '" class="text-purple-300 hover:text-purple-200 underline">'
+      + escapeHtml(msg.content || '') + '</a></span></div>'
+      + '<div class="flex-1 border-t border-purple-500/40"></div></div>';
   }
-  if (msg.role === "scheduled_trigger") {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"w-full bg-slate-700/40 border border-slate-600/30 rounded-lg px-4 py-2 text-xs text-slate-400 whitespace-pre-wrap break-words\">"
-      + escapeHtml(msg.content) + timeDiv() + "</div></div>";
+  if (msg.role === 'scheduled_trigger') {
+    return openMessageWrapper('flex justify-start', msg) + '<div class="w-full bg-slate-700/40 border border-slate-600/30 rounded-lg px-4 py-2 text-xs text-slate-400 whitespace-pre-wrap break-words">'
+      + escapeHtml(msg.content) + timeDiv() + '</div></div>';
   }
-  if (msg.role === "agent_message") {
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"w-full bg-slate-700/40 border border-slate-600/30 rounded-lg px-4 py-2 text-xs text-slate-300\">"
-      + "<div class=\"flex items-center gap-2 mb-1 text-indigo-300 font-semibold\">"
-      + "<span class=\"px-1.5 py-0.5 rounded bg-indigo-900 text-[10px] tracking-wide\">AGENT</span>"
-      + "<span class=\"truncate\" title=\"" + escapeHtmlAttr(msg.from_session_name || "") + "\">"
-      + escapeHtml(msg.from_session_name || "") + "</span>"
-      + "</div>"
-      + "<div class=\"whitespace-pre-wrap break-words\">" + escapeHtml(msg.content) + "</div>"
-      + timeDiv() + "</div></div>";
+  if (msg.role === 'agent_message') {
+    return openMessageWrapper('flex justify-start', msg) + '<div class="w-full bg-slate-700/40 border border-slate-600/30 rounded-lg px-4 py-2 text-xs text-slate-300">'
+      + '<div class="flex items-center gap-2 mb-1 text-indigo-300 font-semibold">'
+      + '<span class="px-1.5 py-0.5 rounded bg-indigo-900 text-[10px] tracking-wide">AGENT</span>'
+      + '<span class="truncate" title="' + escapeHtmlAttr(msg.from_session_name || '') + '">'
+      + escapeHtml(msg.from_session_name || '') + '</span>'
+      + '</div>'
+      + '<div class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</div>'
+      + timeDiv() + '</div></div>';
   }
-  if (msg.role === "web_reply") {
+  if (msg.role === 'web_reply') {
     // The agent's message to the user: an agent-side bubble with the markdown
     // body. The bubble's time row is the flex line the For-you projection
     // hangs the round's button group on (time left, buttons right). It renders
     // even when the reply carries no timestamp.
     const threadPlatform = globalThis.getDisplayedSessionPlatform();
     const replyHeader = threadPlatform !== null
-      ? "<div class=\"flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1\">"
-        + webBadgeHtml() + "<span>Web reply · private, not posted to "
-        + escapeHtml(platformLabel(threadPlatform)) + "</span></div>"
-      : "<div class=\"text-[10px] font-semibold tracking-wider text-slate-400 mb-1\">Reply</div>";
-    return openMessageWrapper("flex justify-start", msg) + "<div class=\"max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm\">"
+      ? '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
+        + webBadgeHtml() + '<span>Web reply · private, not posted to '
+        + escapeHtml(platformLabel(threadPlatform)) + '</span></div>'
+      : '<div class="text-[10px] font-semibold tracking-wider text-slate-400 mb-1">Reply</div>';
+    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm">'
       + replyHeader
-      + mdDiv(msg.content) + webReplyTimeRow() + "</div></div>";
+      + mdDiv(msg.content) + webReplyTimeRow() + '</div></div>';
   }
-  if (msg.role === "web_reply_notice") {
-    return openMessageWrapper("flex justify-center", msg) + "<div class=\"" + SYSTEM_PILL_CLASS + "\">"
-      + escapeHtml(msg.content) + "</div></div>";
+  if (msg.role === 'web_reply_notice') {
+    return openMessageWrapper('flex justify-center', msg) + '<div class="' + SYSTEM_PILL_CLASS + '">'
+      + escapeHtml(msg.content) + '</div></div>';
   }
   // A `web_reply_check` line records the audit of one reply's text. The reply and its findings carry what the reader
   // needs, so the marker draws nothing.
-  if (msg.role === "web_reply_check") return "";
-  if (msg.role === "separator") {
-    const eventIndexAttr = msg.event_index != null ? " data-event-index=\"" + msg.event_index + "\"" : "";
-    return "<div class=\"" + SEPARATOR_ROW_CLASS + "\""
-      + messageIdentityAttrs(msg) + eventIndexAttr + ">"
-      + separatorRowInnerHtml(sessionId, msg) + "</div>";
+  if (msg.role === 'web_reply_check') return '';
+  if (msg.role === 'separator') {
+    const eventIndexAttr = msg.event_index != null ? ' data-event-index="' + msg.event_index + '"' : '';
+    return '<div class="' + SEPARATOR_ROW_CLASS + '"'
+      + messageIdentityAttrs(msg) + eventIndexAttr + '>'
+      + separatorRowInnerHtml(sessionId, msg) + '</div>';
   }
   // A role outside the core branches and the registry has no renderer, so the page cannot show the message
   // whole. The branch names the missing role instead of dropping the message.
@@ -1190,7 +1190,7 @@ function renderMessage(msg, sessionId) {
 // The engine renders it synchronously, like the legacy path, then materializes
 // the projection and pins the bottom when the reader is there.
 function ingestLiveMessage(msg, sessionId, forceScroll) {
-  const container = document.getElementById("messages");
+  const container = document.getElementById('messages');
   const engine = Chat.activeTurnEngineFor(container);
   if (engine) {
     engine.appendMessage(msg, forceScroll);
@@ -1200,13 +1200,13 @@ function ingestLiveMessage(msg, sessionId, forceScroll) {
 }
 
 function _appendRenderedMessage(html, forceScroll) {
-  const container = document.getElementById("messages");
+  const container = document.getElementById('messages');
   const wasAtBottom = shouldAutoScroll(container);
-  const wrapper = document.createElement("div");
+  const wrapper = document.createElement('div');
   wrapper.innerHTML = html;
   globalThis.postProcessRenderedMessages(wrapper);
   const el = wrapper.firstElementChild || wrapper;
-  const streamEl = document.getElementById("streaming-msg");
+  const streamEl = document.getElementById('streaming-msg');
   container.insertBefore(el, streamEl);
   // A landed separator finishes a turn: derive so it becomes a wrapper and the
   // turn before it folds.
@@ -1219,7 +1219,7 @@ function appendMessageObject(msg, sessionId, forceScroll) {
   // deliver messages the reader did not produce — a WS arrival from another
   // client, a catch-up page — pass false. The engine's pin intent then makes
   // the follow decision.
-  const follow = forceScroll !== undefined ? forceScroll : msg.role === "user";
+  const follow = forceScroll !== undefined ? forceScroll : msg.role === 'user';
   if (ingestLiveMessage(msg, sessionId, follow)) return;
   _appendRenderedMessage(globalThis.renderMessage(msg, sessionId || SESSION_ID), follow);
 }
@@ -1227,7 +1227,7 @@ function appendMessageObject(msg, sessionId, forceScroll) {
 function appendMessage(role, content, inputMode, timestamp, uploadedFiles, requestId) {
   const msg = {
     role: role,
-    content: content || "",
+    content: content || '',
     input_mode: inputMode || null,
     timestamp: timestamp || null,
     uploaded_files: uploadedFiles || null,
@@ -1237,8 +1237,8 @@ function appendMessage(role, content, inputMode, timestamp, uploadedFiles, reque
     msg.request_id = requestId;
     msg.delivery_status = 'Sending…';
   }
-  if (!ingestLiveMessage(msg, SESSION_ID, role === "user")) {
-    _appendRenderedMessage(globalThis.renderMessage(msg, SESSION_ID), role === "user");
+  if (!ingestLiveMessage(msg, SESSION_ID, role === 'user')) {
+    _appendRenderedMessage(globalThis.renderMessage(msg, SESSION_ID), role === 'user');
   }
   return msg;
 }

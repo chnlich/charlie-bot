@@ -509,7 +509,7 @@
   // The open direct children's Now, one row each.
   function childrenNowRow() {
     const row = statusRow('children-now');
-    row.appendChild(labelSpan("Child sessions' Now"));
+    row.appendChild(labelSpan(`Child sessions' Now`));
     const column = document.createElement('div');
     column.className = 'min-w-0 flex-1 space-y-1';
     for (const child of panelChildren) column.appendChild(childNowItem(child));
@@ -566,7 +566,7 @@
     lead.textContent = 'No status yet.';
     line.appendChild(lead);
     line.appendChild(textSpan('',
-      " The session's Goal and Now appear here once it reports them, and Waiting on you lists the items waiting on you."));
+      ` The session's Goal and Now appear here once it reports them, and Waiting on you lists the items waiting on you.`));
     row.appendChild(line);
     return row;
   }

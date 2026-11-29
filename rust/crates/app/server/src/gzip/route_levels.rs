@@ -1,0 +1,247 @@
+//! The coding and zstd level each route class answers with, read from the wire through the composed app.
+//!
+//! A class is sent twice: with `Accept-Encoding: zstd` alone, and with the list a browser sends. A zstd body's level is
+//! read from the bytes the client receives, whichever layer compressed them: a level reproduces the body when its zstd
+//! form of the decoded body equals those bytes. A row passes when its table level reproduces the body and, on a
+//! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
+//! level that reproduces the body.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
+use charliebot_compat::mimetypes::MimeTypes;
+use charliebot_compat::responses::Failure;
+use charliebot_registry::FeatureContext;
+use charliebot_store::metadata::TaskProfile;
+use charliebot_store::{CreateTask, TaskCaller};
+use http_body_util::BodyExt;
+use serde_json::Map;
+use tower::ServiceExt;
+use tower::util::BoxCloneSyncService;
+
+use crate::app;
+use crate::buildinfo::BuildInfo;
+use crate::packages::composed_app;
+use crate::state::{AppState, StaticMount};
+
+type App = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
+
+const ACCESS_KEY: &str = "synthetic-access-key";
+/// The `Accept-Encoding` of a zstd-only client, and the list a browser sends.
+const ZSTD_ONLY: &str = "zstd";
+const FULL_LIST: &str = "gzip, deflate, br, zstd";
+/// The synthetic sessions the listing routes name, and the lines of the first session's events file. Each listing body
+/// and each events body is larger than the transport's minimum size.
+const SESSIONS: usize = 12;
+const EVENT_LINES: usize = 40;
+
+/// The coding a route class answers with: identity, gzip, or zstd at the levels its table names.
+#[derive(Clone, Copy, Debug)]
+enum Wire {
+  Identity,
+  Gzip,
+  Zstd(i32),
+}
+
+impl Wire {
+  fn label(self) -> String {
+    match self {
+      Wire::Identity => "identity".to_string(),
+      Wire::Gzip => "gzip".to_string(),
+      Wire::Zstd(level) => format!("zstd {level}"),
+    }
+  }
+}
+
+/// A synthetic home served by the composed app. The home stays alive with the fixture, since the app reads its files.
+struct Fixture {
+  app: App,
+  session: String,
+  /// A plain text file under the home, read through the file server's absolute-path mount.
+  notes: PathBuf,
+  _home: tempfile::TempDir,
+}
+
+/// The composed app's router over `features`, with the `/static` mount the server's startup gives the web app's static
+/// tree (`main.rs`). `composed_app` builds with no static mounts, so a `/static` path would answer 404 there.
+fn app_with_static_mount(features: Arc<FeatureContext>) -> App {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let state = Arc::new(AppState {
+    features,
+    build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
+    static_mounts: StaticMount::app_mounts(&repo_root, &[]),
+    mime_types: MimeTypes::builtin(),
+  });
+  app::build(state)
+}
+
+async fn fixture() -> Fixture {
+  let home = tempfile::tempdir().expect("a temporary home");
+  std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+    .expect("the credentials file");
+  std::fs::write(
+    home.path().join("config.yaml"),
+    "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
+  )
+  .expect("the config file");
+  let (_, features) = composed_app(home.path());
+  let app = app_with_static_mount(Arc::clone(&features));
+  let mut ids = Vec::new();
+  for index in 0..SESSIONS {
+    let meta = features
+      .store
+      .create_task(
+        CreateTask {
+          request_id: format!("route-level-{index}"),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some(format!("needle session {index}")),
+          backend: Some("synthetic-claude".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::System,
+        Map::new(),
+      )
+      .await
+      .expect("a synthetic session");
+    ids.push(meta.id);
+  }
+  let session = ids.swap_remove(0);
+  let events = features.store.chat_events_path(&session);
+  std::fs::create_dir_all(events.parent().expect("the session directory")).expect("the session directory");
+  let lines: String = (0..EVENT_LINES)
+    .map(|index| format!("{{\"type\":\"assistant\",\"content\":\"event {index} {}\"}}\n", "e".repeat(60)))
+    .collect();
+  std::fs::write(&events, lines).expect("the events file");
+  let notes = home.path().join("notes.txt");
+  let text: String = (0..EVENT_LINES)
+    .map(|index| {
+      let hash = (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+      format!("note {index} {hash:016x} {}\n", "n".repeat(24))
+    })
+    .collect();
+  std::fs::write(&notes, text).expect("the notes file");
+  Fixture { app, session, notes, _home: home }
+}
+
+/// One answer through the app: its status, its `Content-Encoding`, its body, and the failure a 500 carries.
+struct Answer {
+  status: StatusCode,
+  coding: Option<String>,
+  body: Vec<u8>,
+  failure: Option<String>,
+}
+
+async fn answer(app: &App, path: &str, accept: &str) -> Answer {
+  let request = Request::builder()
+    .uri(path)
+    .header(header::AUTHORIZATION, format!("Bearer {ACCESS_KEY}"))
+    .header(header::ACCEPT_ENCODING, accept)
+    .body(Body::empty())
+    .expect("the request builds");
+  let response = app.clone().oneshot(request).await.expect("the route answers");
+  let status = response.status();
+  let coding = response
+    .headers()
+    .get(header::CONTENT_ENCODING)
+    .map(|value| value.to_str().expect("a coding is visible ASCII").to_string());
+  let failure = response.extensions().get::<Failure>().map(|failure| format!("{}: {}", failure.kind, failure.detail));
+  let body = response.into_body().collect().await.expect("the body reads").to_bytes().to_vec();
+  Answer { status, coding, body, failure }
+}
+
+/// Whether the zstd form of `wire`'s decoded body at `level` is `wire` itself.
+fn reproduces(wire: &[u8], level: i32) -> bool {
+  let decoded = zstd::decode_all(wire).expect("the zstd body decodes");
+  zstd::encode_all(decoded.as_slice(), level).expect("the body compresses") == wire
+}
+
+/// Every level from 1 to 19 that reproduces `wire`, for a mismatch's message.
+fn reproducing_levels(wire: &[u8]) -> Vec<i32> {
+  (1..=19).filter(|level| reproduces(wire, *level)).collect()
+}
+
+/// Whether `answer` is the wire `expected` names. A zstd row checks its table level and, on a per-request row, that
+/// level 19 does not reproduce the body: a level-19 body is the form this test exists to exclude.
+fn matches(answer: &Answer, expected: Wire) -> bool {
+  match (expected, answer.coding.as_deref()) {
+    (Wire::Identity, None) | (Wire::Gzip, Some("gzip")) => true,
+    (Wire::Zstd(level), Some("zstd")) => {
+      reproduces(&answer.body, level) && (level == 19 || !reproduces(&answer.body, 19))
+    }
+    _ => false,
+  }
+}
+
+/// Sends each row's route with both client headers, prints one row per answer, and returns the answers that differ from
+/// the wire their row names.
+async fn check_rows(app: &App, rows: &[(&str, String, Wire, Wire)]) -> Vec<String> {
+  println!("{:<18} {:<26} {:<16} {:<12} result", "route class", "Accept-Encoding", "Content-Encoding", "expected");
+  let mut mismatches = Vec::new();
+  for (class, path, zstd_only, full_list) in rows {
+    for (accept, expected) in [(ZSTD_ONLY, *zstd_only), (FULL_LIST, *full_list)] {
+      let answer = answer(app, path, accept).await;
+      assert_eq!(
+        answer.status,
+        StatusCode::OK,
+        "{class} answers 200 for Accept-Encoding {accept}: {:?} {}",
+        answer.failure,
+        String::from_utf8_lossy(&answer.body[..answer.body.len().min(400)])
+      );
+      let ok = matches(&answer, expected);
+      let shown = answer.coding.as_deref().unwrap_or("identity");
+      let result = if ok { "ok" } else { "MISMATCH" };
+      println!("{class:<18} {accept:<26} {shown:<16} {:<12} {result}", expected.label());
+      if !ok {
+        let levels = match answer.coding.as_deref() {
+          Some("zstd") => format!("zstd levels that reproduce the body: {:?}", reproducing_levels(&answer.body)),
+          _ => "no zstd levels".to_string(),
+        };
+        mismatches.push(format!("{class} for {accept}: coding {shown}, {levels}, expected {}", expected.label()));
+      }
+    }
+  }
+  mismatches
+}
+
+/// The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane. The
+/// Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that
+/// names `charliebot-server::bin/charliebot-server`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_names() {
+  let fixture = fixture().await;
+  let session = &fixture.session;
+  let rows = [
+    ("tree", "/api/sessions/tree".to_string(), Wire::Zstd(9), Wire::Zstd(9)),
+    ("search", "/api/sessions/search?q=needle".to_string(), Wire::Zstd(9), Wire::Zstd(9)),
+    ("bootstrap", format!("/api/sessions/{session}/bootstrap"), Wire::Zstd(6), Wire::Zstd(6)),
+    ("history", "/api/concurrency/history?range=7d".to_string(), Wire::Zstd(6), Wire::Zstd(6)),
+    ("events full file", format!("/api/sessions/{session}/events.jsonl"), Wire::Zstd(3), Wire::Zstd(3)),
+    ("events tail", format!("/api/sessions/{session}/events.jsonl?tail=200"), Wire::Identity, Wire::Gzip),
+    ("status answer", "/api/sessions/status?filter=all".to_string(), Wire::Identity, Wire::Gzip),
+    ("static asset", "/static/css/styles.css".to_string(), Wire::Identity, Wire::Gzip),
+    ("plain file", format!("{FILE_SERVER_MOUNT}{}", fixture.notes.display()), Wire::Zstd(9), Wire::Zstd(9)),
+  ];
+  let mismatches = check_rows(&fixture.app, &rows).await;
+  assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
+}
+
+/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so both client headers take the data
+/// level, 9. The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane.
+/// The Integration workflow selects it through the `dev/integration-paths.toml` entry for
+/// `rust/crates/app/server/**` that names `charliebot-server::bin/charliebot-server`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
+  let fixture = fixture().await;
+  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
+  let mismatches = check_rows(&fixture.app, &rows).await;
+  assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
+}

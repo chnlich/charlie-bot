@@ -157,8 +157,9 @@ fn same_body(held: &Bytes, current: &Bytes) -> bool {
 static TAG_MEMO: LazyLock<Mutex<TagMemo>> = LazyLock::new(|| Mutex::new(TagMemo::default()));
 
 /// Whether an `If-None-Match` value names `tag`: a list of entity tags, or `*`. The comparison is weak, as RFC 9110
-/// specifies for this header, so a `W/` prefix on either side does not change the match.
-fn names(if_none_match: &str, tag: &str) -> bool {
+/// specifies for this header, so a `W/` prefix on either side does not change the match. The gzip layer's coded tags
+/// use this same comparison.
+pub(crate) fn names(if_none_match: &str, tag: &str) -> bool {
   let tag = tag.trim().trim_start_matches("W/");
   if_none_match.trim() == "*"
     || if_none_match.split(',').any(|candidate| candidate.trim().trim_start_matches("W/") == tag)

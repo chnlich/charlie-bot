@@ -8,12 +8,12 @@ use lru::LruCache;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Request, StatusCode, header};
+use axum::http::header;
+use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::accepts_gzip;
-use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body, json_bytes_response};
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
 use charliebot_core::headers::ACCEPT_ENCODING;
@@ -24,7 +24,6 @@ use charliebot_store::metadata::{
   SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::sidebar_state;
-use http::header::HeaderValue;
 use serde_json::{Map, Value, json};
 
 use crate::api;
@@ -33,21 +32,17 @@ use crate::route_support::{Query, blocking_store, store_error};
 use crate::sidebar::SidebarFields;
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
+mod compressed;
+
+use compressed::{search_response, tree_response};
+
 static ACTIVE_MEMOS: LazyLock<SessionsListMemos> = LazyLock::new(SessionsListMemos::default);
 static COMPACT_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
 static MOVE_LISTING_MEMO: LazyLock<CompactListingMemo> = LazyLock::new(CompactListingMemo::default);
 const STATUS_BODY_MEMO_LIMIT: usize = 4;
 
 type StatusBodyCache = Mutex<LruCache<StatusKey, Arc<StatusBody>>>;
-type GzipBodyCache = Mutex<LruCache<Vec<u8>, Vec<u8>>>;
-
-fn gzip_body_memo(limit: usize) -> GzipBodyCache {
-  Mutex::new(LruCache::new(NonZeroUsize::new(limit).expect("the gzip memo limit is nonzero")))
-}
-
 static STATUS_BODY_MEMO: OnceLock<StatusBodyCache> = OnceLock::new();
-static SEARCH_GZIP_MEMO: LazyLock<GzipBodyCache> = LazyLock::new(|| gzip_body_memo(2));
-static TREE_GZIP_MEMO: LazyLock<GzipBodyCache> = LazyLock::new(|| gzip_body_memo(4));
 
 /// The body length below which the transport middleware leaves a response uncompressed (`GZipMiddleware`).
 const TRANSPORT_GZIP_MINIMUM_SIZE: usize = 1000;
@@ -217,8 +212,9 @@ impl IdSet {
 ///
 /// A repeat request shares both allocations instead of copying the body. The response hands the ETag layer the same
 /// `Bytes` every time, so its tag memo answers the repeat without hashing the body again. The memo keeps the body,
-/// so its compressed form is paid once per version and takes the smaller of the level-9 and level-8 forms a kept
-/// body uses.
+/// so its compressed form is paid once per version and takes the smaller of the level-9 and level-8 forms. On the
+/// 14,451-row status body, `gzip_memoized_body` is 308,869 bytes against 322,108 bytes for zstd level 9 (+4.3%) while
+/// zstd level 19 takes over 2 seconds per churn miss, so status responses keep gzip when a client accepts it.
 struct StatusBody {
   plain: Bytes,
   gzip: OnceLock<Bytes>,
@@ -229,36 +225,53 @@ impl StatusBody {
     Self { plain, gzip: OnceLock::new() }
   }
 
-  /// The bytes a request that names `wants_gzip` sends.
-  fn bytes(&self, wants_gzip: bool) -> Bytes {
-    if wants_gzip {
-      self.gzip.get_or_init(|| Bytes::from(charliebot_compat::compression::gzip_memoized_body(&self.plain))).clone()
-    } else {
-      self.plain.clone()
+  /// The bytes a request that accepts gzip sends, or plain bytes otherwise. `compress` makes the gzip form, and runs
+  /// with no memo lock held.
+  fn bytes(&self, wants_gzip: bool, compress: impl FnOnce(&[u8]) -> Vec<u8>) -> Bytes {
+    if !wants_gzip {
+      return self.plain.clone();
     }
+    if let Some(gzip) = self.gzip.get() {
+      return gzip.clone();
+    }
+    // The compression runs before the once-cell is set, so a concurrent first request does not wait on it. The cell
+    // keeps the form that was set first.
+    let gzip = Bytes::from(compress(&self.plain));
+    self.gzip.get_or_init(|| gzip).clone()
   }
 }
 
-fn get_status_body(key: &StatusKey) -> Option<Arc<StatusBody>> {
-  let memo = STATUS_BODY_MEMO.get_or_init(|| {
+fn status_memo() -> &'static StatusBodyCache {
+  STATUS_BODY_MEMO.get_or_init(|| {
     Mutex::new(LruCache::new(NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero")))
-  });
-  let mut memo = memo.lock().expect("status body memo mutex is not poisoned");
+  })
+}
+
+fn get_status_body(key: &StatusKey) -> Option<Arc<StatusBody>> {
+  let mut memo = status_memo().lock().expect("status body memo mutex is not poisoned");
   memo.get(key).cloned()
 }
 
 fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
-  let memo = STATUS_BODY_MEMO.get_or_init(|| {
-    Mutex::new(LruCache::new(NonZeroUsize::new(STATUS_BODY_MEMO_LIMIT).expect("the status memo limit is nonzero")))
-  });
-  let mut memo = memo.lock().expect("status body memo mutex is not poisoned");
+  let mut memo = status_memo().lock().expect("status body memo mutex is not poisoned");
   memo.put(key, body);
 }
 
-/// The response for one status body, compressed when the request accepts gzip.
+/// The response for one status body, gzip-compressed when the request accepts gzip.
+///
+/// The status answer takes gzip alone, by the static assets' rule ([`ResponseEncoding::for_gzip_request`]), so it
+/// carries [`HandlerNegotiated`]: a client that takes only zstd gets the identity body the parent served, not the zstd
+/// form the transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
-  let wants_gzip = accepts_gzip(request.headers());
-  json_bytes_response(body.bytes(wants_gzip), wants_gzip)
+  let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
+  let mut response = json_bytes_response(body.bytes(coding.is_some(), gzip_memoized_body), coding);
+  if coding.is_none() {
+    // The identity answer is a choice Accept-Encoding made too, so a cache keys it on that header, as the coded
+    // answer does.
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
+  }
+  response.extensions_mut().insert(HandlerNegotiated);
+  response
 }
 
 /// The route patterns `routes` mounts, the merged writes, fork and detail routers included. The trailing-slash redirect
@@ -874,42 +887,19 @@ async fn session_tree(State(features): State<Arc<FeatureContext>>, request: Requ
   }
 }
 
-/// A task-tree page sent with the compressed body a repeat request already deflated.
+/// A task-tree page sent with the compressed body a repeat request already encoded.
 ///
-/// A page holds its bytes across requests while the tree and its rows hold, and deflating it again on every repeat
-/// costs about two thirds of this route's latency. The memo answers a repeat with the bytes it already compressed.
-///
-/// The memo keeps the body, so its compressed form is paid once per page version. That form is the smaller of the
-/// level-9 and level-8 forms a kept body uses, the form the transport's own body memo sends. On the 7,160-session
-/// mock home that is 5,627 bytes of the page's 30,950, against the 7,401 bytes the per-response level-1 form spends.
+/// A page holds its bytes across requests while the tree and its rows hold, and compressing it again on every repeat
+/// costs most of this route's latency. The memo answers a repeat with the bytes it already compressed.
 ///
 /// The middleware leaves a response that names its own `Content-Encoding` untouched, so this sender writes the
-/// headers the middleware would write. They are `Vary: Accept-Encoding` with the compressed body, and the plain
-/// response for a body below the middleware's minimum size.
+/// headers the middleware would write: `Vary: Accept-Encoding` with the compressed body, and the plain response for a
+/// body below the middleware's minimum size.
 fn tree_page_response(request: &Request<Body>, body: Vec<u8>) -> Response {
-  let wants_gzip = accepts_gzip(request.headers());
-  if !wants_gzip || body.len() < TRANSPORT_GZIP_MINIMUM_SIZE {
+  if body.len() < TRANSPORT_GZIP_MINIMUM_SIZE {
     return responses::fast_json_rendered(StatusCode::OK, body);
   }
-  let compressed = {
-    let mut cache = TREE_GZIP_MEMO.lock().expect("tree gzip memo mutex is not poisoned");
-    match cache.get(&body).cloned() {
-      Some(compressed) => compressed,
-      None => {
-        let compressed = charliebot_compat::compression::gzip_memoized_body(&body);
-        cache.put(body, compressed.clone());
-        compressed
-      }
-    }
-  };
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, compressed.len())
-    .header(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"))
-    .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING))
-    .body(Body::from(compressed))
-    .expect("a compressed JSON response builds")
+  tree_response(request, body)
 }
 
 async fn session_search(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
@@ -931,7 +921,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
     if let Err(error) = sidebar::count_memoized_read(&features.store, &features.registry, &rows) {
       return store_error(error);
     }
-    return gzip_response(&request, (*body).clone(), &SEARCH_GZIP_MEMO);
+    return search_response(&request, (*body).clone());
   }
   let (answer, derived, sequence_fields) = match blocking_store(move || {
     let answer = search::search_sessions(&store, &q)?;
@@ -955,7 +945,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   if let Some(source) = &answer.source
     && let Some(body) = source.body(generation)
   {
-    return gzip_response(&request, (*body).clone(), &SEARCH_GZIP_MEMO);
+    return search_response(&request, (*body).clone());
   }
   let body = match listing::search_columns_text(&features.store, &answer.rows, &derived, &sequence_fields) {
     Ok(text) => text.into_bytes(),
@@ -964,7 +954,7 @@ async fn session_search(State(features): State<Arc<FeatureContext>>, request: Re
   if let Some(source) = &answer.source {
     source.remember_body(generation, Arc::new(body.clone()));
   }
-  gzip_response(&request, body, &SEARCH_GZIP_MEMO)
+  search_response(&request, body)
 }
 
 fn apply_derived_fields(
@@ -1037,56 +1027,36 @@ fn parse_session_ids(ids: &str) -> Vec<String> {
   api::parse_session_ids(ids)
 }
 
-/// One search answer: the body, compressed for a client that accepts gzip, from the memo that keeps its form.
-///
-/// The memo keeps the body, so its compressed form is paid once per version and takes the smaller of the level-9 and
-/// level-8 forms a kept body uses. On the 7,160-session mock home a search for `permission` is 16,063 bytes of its
-/// 256,488-byte answer, against the 22,512 bytes the per-response level-1 form spends.
-fn gzip_response(request: &Request<Body>, body: Vec<u8>, memo: &'static GzipBodyCache) -> Response {
-  if !accepts_gzip(request.headers()) {
-    return json_bytes_response(Bytes::from(body), false);
-  }
-  let compressed = {
-    let mut cache = memo.lock().expect("gzip body memo mutex is not poisoned");
-    match cache.get(&body).cloned() {
-      Some(compressed) => compressed,
-      None => {
-        let compressed = charliebot_compat::compression::gzip_memoized_body(&body);
-        cache.put(body, compressed.clone());
-        compressed
-      }
-    }
-  };
-  json_bytes_response(Bytes::from(compressed), true)
-}
-
-fn json_bytes_response(body: Bytes, gzip: bool) -> Response {
-  let mut builder = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if gzip {
-    builder = builder
-      .header(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"))
-      .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
-  builder.body(Body::from(body)).expect("a JSON response builds")
-}
-
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
 
-  use axum::body::to_bytes;
+  use super::{StatusBody, status_memo};
+  use axum::body::{Bytes, to_bytes};
   use axum::http::StatusCode;
   use base64::Engine;
   use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+  use charliebot_compat::compression::{gzip_memoized_body, zstd_dynamic_body};
   use charliebot_registry::route_claims::RouteClaims;
   use charliebot_registry::{Registry, store_hooks};
   use charliebot_store::Store;
   use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 
   use super::*;
+
+  #[test]
+  fn the_status_answer_takes_gzip_alone_and_the_identity_body_is_handler_negotiated() {
+    // A client that takes only zstd gets the identity body the parent served. The marker keeps the transport from
+    // compressing it with zstd, which it would do to an identity response of this size.
+    let body = StatusBody::new(Bytes::from(vec![b' '; 2048]));
+    let zstd_only = Request::builder().header(header::ACCEPT_ENCODING, "zstd").body(Body::empty()).unwrap();
+    let identity = status_response(&zstd_only, &body);
+    assert!(identity.headers().get(header::CONTENT_ENCODING).is_none());
+    assert!(identity.extensions().get::<HandlerNegotiated>().is_some());
+    let gzip = Request::builder().header(header::ACCEPT_ENCODING, "gzip, zstd").body(Body::empty()).unwrap();
+    let gzipped = status_response(&gzip, &body);
+    assert_eq!(gzipped.headers()[header::CONTENT_ENCODING], "gzip");
+  }
 
   #[test]
   fn route_claims_follow_the_mounted_patterns_and_refuse_an_unrouted_sub_path() {
@@ -1484,6 +1454,14 @@ mod tests {
       charliebot_compat::compression::gzip_memoized_body(&quiet),
       "the memo keeps the compressed form, so the answer takes the smaller kept-body level"
     );
+    let zstd = Request::builder()
+      .uri("/api/sessions/search?q=walrus")
+      .header(header::ACCEPT_ENCODING, "gzip, zstd")
+      .body(Body::empty())
+      .unwrap();
+    let zstd_response = session_search(State(Arc::clone(&features)), zstd).await;
+    assert_eq!(zstd_response.headers().get(header::CONTENT_ENCODING).unwrap(), "zstd");
+    assert_eq!(to_bytes(zstd_response.into_body(), usize::MAX).await.unwrap().as_ref(), zstd_dynamic_body(&quiet));
     let quiet: Value = serde_json::from_slice(&quiet).unwrap();
     assert_eq!(quiet["thinking_since"][0], Value::Null);
 
@@ -1608,6 +1586,13 @@ mod tests {
     let repeat = answer("gzip").await;
     let repeat = to_bytes(repeat.into_body(), usize::MAX).await.unwrap();
     assert_eq!(repeat, compressed, "a repeat page answers with the compressed body the memo already holds");
+
+    let zstd = answer("gzip, zstd").await;
+    assert_eq!(zstd.headers().get(header::CONTENT_ENCODING).unwrap(), "zstd");
+    assert_eq!(zstd.headers().get(header::VARY).unwrap(), "Accept-Encoding");
+    let zstd_compressed = to_bytes(zstd.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(zstd_compressed.as_ref(), zstd_dynamic_body(&identity));
+    assert_eq!(to_bytes(answer("zstd").await.into_body(), usize::MAX).await.unwrap(), zstd_compressed);
   }
 
   #[tokio::test]
@@ -1649,5 +1634,19 @@ mod tests {
       serde_json::from_slice::<Value>(&body).unwrap(),
       json!({"detail": {"message": detail, "blockers": [detail]}})
     );
+  }
+
+  #[test]
+  fn the_status_form_compresses_with_the_memo_unlocked() {
+    // session_status writes the global status memo, and every test that calls it holds the sidebar gate through its
+    // fixture. This probe holds the gate too, so no such test holds the memo while the probe reads its lock.
+    let _gate = crate::test_support::hold_sidebar_gate();
+    let memo = status_memo();
+    let plain = Bytes::from_static(b"{\"sessions\":[]}");
+    let form = StatusBody::new(plain.clone()).bytes(true, |bytes| {
+      assert!(memo.try_lock().is_ok(), "the status memo lock is free while the form compresses");
+      gzip_memoized_body(bytes)
+    });
+    assert_eq!(form.as_ref(), gzip_memoized_body(&plain).as_slice());
   }
 }

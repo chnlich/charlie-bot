@@ -1,0 +1,146 @@
+//! The bootstrap route's body memo: one session's JSON body, its kept compressed form per coding, and the wire size of
+//! the untrimmed payload. The payload is built under the memo's lock; the compression runs with the lock released.
+
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+use bytes::Bytes;
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_one, is_same_body, zstd_request_body,
+};
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::{Store, StoreResult};
+
+use crate::detail::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+
+/// One body-memo entry: the payload key, the JSON body, its kept compressed form when built, and the wire bytes the
+/// untrimmed payload takes.
+struct BodyMemoEntry {
+  key: PageBootstrapKey,
+  body: Bytes,
+  compressed: Option<CachedEncoding>,
+  untrimmed: usize,
+}
+
+/// The bootstrap route's JSON body one request built last, with its kept compressed form when a request asked for one
+/// and the wire bytes the untrimmed payload takes.
+///
+/// The body carries the session's message tail: the largest session's is about a hundred megabytes, and building and
+/// serializing it takes about two hundred milliseconds. A repeat request whose payload inputs still hold their value
+/// serves the bytes already built. The key is the page bootstrap's, so a page and this route memoize the same payload
+/// under the same inputs. One entry holds one session, as the page's memo does.
+#[derive(Default)]
+struct BootstrapBodyMemo {
+  entry: Mutex<Option<BodyMemoEntry>>,
+}
+
+static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
+
+/// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
+/// this module's memo. See [`bootstrap_body`].
+pub(super) fn cached_bootstrap_body(
+  store: &Store,
+  cfg: &Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+  encoding: ResponseEncoding,
+) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize)> {
+  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, cfg, meta, encoding)
+}
+
+/// The bootstrap payload's response bytes for `meta`, the selected content coding, and the untrimmed wire size, from
+/// `memo` when every payload input still holds its value.
+fn bootstrap_body(
+  memo: &BootstrapBodyMemo,
+  store: &Store,
+  cfg: &Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+  encoding: ResponseEncoding,
+) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize)> {
+  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
+  let matches_cached = match (&inputs, entry.as_ref()) {
+    (Some(inputs), Some(cached)) => cached.key.matches(inputs),
+    _ => false,
+  };
+  let (plain, untrimmed, held) = if matches_cached {
+    let cached = entry.as_ref().expect("matched entry exists");
+    (cached.body.clone(), cached.untrimmed, true)
+  } else {
+    let payload = build_bootstrap_payload(store, cfg, meta)?;
+    let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
+    let untrimmed = payload.untrimmed_wire_bytes;
+    let held = inputs.is_some();
+    if let Some(inputs) = &inputs {
+      *entry = Some(BodyMemoEntry {
+        key: PageBootstrapKey::from_inputs(inputs),
+        body: body.clone(),
+        compressed: None,
+        untrimmed,
+      });
+    }
+    (body, untrimmed, held)
+  };
+  let Some(coding) = encoding.compressed() else {
+    return Ok((plain, None, untrimmed));
+  };
+  let bytes = kept_bootstrap_form(memo, entry, &plain, coding, held, |body| match coding {
+    CompressedEncoding::Gzip => gzip_level_one(body),
+    CompressedEncoding::Zstd => zstd_request_body(body),
+  });
+  Ok((bytes, Some(coding), untrimmed))
+}
+
+/// The compressed form of one bootstrap body: the form the memo holds for `plain`, or `compress`'s output. The output
+/// is kept when `held` says the memo keeps this body. The compression runs with the memo's lock released; the form is
+/// kept only while the memo still holds `plain`.
+fn kept_bootstrap_form(
+  memo: &BootstrapBodyMemo,
+  entry: MutexGuard<'_, Option<BodyMemoEntry>>,
+  plain: &Bytes,
+  coding: CompressedEncoding,
+  held: bool,
+  compress: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Bytes {
+  if let Some(bytes) = entry
+    .as_ref()
+    .filter(|cached| is_same_body(&cached.body, plain))
+    .and_then(|cached| CachedEncoding::held(&cached.compressed, coding))
+  {
+    return bytes;
+  }
+  drop(entry);
+  let compressed = Bytes::from(compress(plain));
+  if held {
+    let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
+    if let Some(cached) = entry.as_mut().filter(|cached| is_same_body(&cached.body, plain)) {
+      return CachedEncoding::keep(&mut cached.compressed, coding, compressed);
+    }
+  }
+  compressed
+}
+
+#[cfg(test)]
+mod tests {
+  use bytes::Bytes;
+  use charliebot_compat::compression::{CompressedEncoding, gzip_level_one};
+
+  use super::{BootstrapBodyMemo, kept_bootstrap_form};
+
+  #[test]
+  fn the_bootstrap_form_compresses_with_the_memo_unlocked() {
+    let memo = BootstrapBodyMemo::default();
+    let plain = Bytes::from_static(b"{\"session\":\"a\"}");
+    let form = kept_bootstrap_form(
+      &memo,
+      memo.entry.lock().expect("the test holds the only lock"),
+      &plain,
+      CompressedEncoding::Gzip,
+      false,
+      |body| {
+        assert!(memo.entry.try_lock().is_ok(), "the memo lock is free while the form compresses");
+        gzip_level_one(body)
+      },
+    );
+    assert_eq!(form.as_ref(), gzip_level_one(&plain).as_slice());
+  }
+}

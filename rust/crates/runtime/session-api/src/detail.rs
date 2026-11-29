@@ -3,9 +3,8 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
@@ -13,18 +12,19 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use charliebot_agents::model_pool::MISSING_BACKEND_OPTION;
 use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::{accepts_gzip, gzip_level_four, gzip_level_one};
+#[cfg(test)]
+use charliebot_compat::compression::gzip_level_one;
+use charliebot_compat::compression::{
+  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response,
+};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::text_repr;
-use charliebot_core::timefmt;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
@@ -34,40 +34,38 @@ use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
 use charliebot_triggers::triggers::TriggerManager;
 use http::header::HeaderValue;
-use lru::LruCache;
 use serde_json::{Map, Value, json};
 
 use crate::api;
 use crate::route_support::{Query, blocking_store};
 use crate::{listing, worker_transcript};
 
-const BOOTSTRAP_MESSAGE_LIMIT: usize = 40;
-/// The bootstrap field of the For-you rows before the first screen, oldest first. Every session carries it; a worker
-/// or thread session carries an empty array.
-const OLDER_FOR_YOU_FIELD: &str = "older_for_you";
-/// The wire budget of the bootstrap's first screen. The payload trims its message tail until its
-/// gzip fits the budget, so a switch's own transfer sets its time on a slow link. The messages the
-/// budget drops reach the page through the scroll-up paging the tail's cursor already feeds.
-const FIRST_SCREEN_WIRE_BUDGET_BYTES: usize = 10 * 1024;
+mod bootstrap_body_memo;
+mod bootstrap_payload;
+mod negotiation;
+
+use bootstrap_body_memo::cached_bootstrap_body;
+pub(crate) use bootstrap_payload::response_metadata;
+pub use bootstrap_payload::{
+  ACTIVE_BACKEND_FIELD, ACTIVE_BACKEND_TYPE_FIELD, BootstrapPayload, build_bootstrap_payload,
+};
+#[cfg(test)]
+use bootstrap_payload::{
+  BOOTSTRAP_MESSAGE_LIMIT, FIRST_SCREEN_WIRE_BUDGET_BYTES, NewestTurn, OLDER_FOR_YOU_FIELD, displayed_backend_id,
+  fit_first_screen_payload, next_bootstrap_read, worker_turn_start_after,
+};
+use bootstrap_payload::{
+  EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
+};
+
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
 /// this answer.
 pub const BOOTSTRAP_UNTRIMMED_BYTES_HEADER: &str = "x-bootstrap-untrimmed-bytes";
-const FILE_GZIP_MEMO_LIMIT: usize = 2;
 /// The most lines one events window may ask for.
 const EVENTS_WINDOW_MAX_LINES: usize = 2_000;
 /// The bytes one backwards read of an events window examines at a time.
 const EVENTS_WINDOW_CHUNK: u64 = 64 * 1024;
-
-/// The compressed body of an events file, keyed by its path and `(mtime, size)`.
-///
-/// The value is a [`Bytes`] handle, so a hit shares the one stored buffer through a refcount bump.
-/// The largest production log holds about 18 MB of compressed bytes.
-type FileGzipMemo = Mutex<LruCache<(PathBuf, i64, u64), Bytes>>;
-
-static EVENTS_FILE_GZIP_MEMO: LazyLock<FileGzipMemo> = LazyLock::new(|| {
-  Mutex::new(LruCache::new(NonZeroUsize::new(FILE_GZIP_MEMO_LIMIT).expect("the gzip memo limit is nonzero")))
-});
 
 /// The session detail, transcript, usage, events, and task-read routes.
 pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
@@ -80,280 +78,6 @@ pub(crate) fn routes() -> Router<Arc<FeatureContext>> {
     .route(api::SESSION_EVENTS_JSONL_PATH, get_only(events_jsonl))
     .route(api::SESSION_RUNS_PATH, get_only(session_runs))
     .route("/api/sessions/{session_id}/task-inputs/pending", get_only(pending_task_inputs))
-}
-
-/// The bootstrap payload of one build, with the wire bytes the payload takes without the first
-/// screen's trim.
-pub struct BootstrapPayload {
-  pub value: Value,
-  /// The gzip bytes the untrimmed payload takes: what the trim saved, and the size a realistic
-  /// switch target's content has to reach (`BOOTSTRAP_UNTRIMMED_BYTES_HEADER`).
-  pub untrimmed_wire_bytes: usize,
-}
-
-/// The bootstrap payload for a session, shared with the future index-page owner.
-///
-/// The payload renders the session's message tail trimmed to [`FIRST_SCREEN_WIRE_BUDGET_BYTES`] on
-/// the wire, so the switch's own transfer sets its time on a slow link. The trim drops the tail's
-/// oldest whole turns and moves the paging cursor onto the first kept one. The dropped history
-/// still reaches the page through scroll-up paging. The tail's newest visible row always renders on
-/// the first screen. When the turn holding it (the running turn, or the last finished one while nothing
-/// runs) is over the budget alone, the cut lands inside that turn, keeping its newest events that fit,
-/// and the payload may then exceed the budget by that row.
-pub fn build_bootstrap_payload(
-  store: &Store,
-  cfg: &CharlieBotConfig,
-  meta: &SessionMetadata,
-) -> StoreResult<BootstrapPayload> {
-  let response_meta = response_metadata(store, meta)?;
-  let mut worker_summary = None;
-  // The tail the payload renders, oldest first, with the ordinal of its first slot in the space
-  // the session's older pages read. That ordinal is a message ordinal in a worker's transcript
-  // projection, and an event index for every other session, whose events fold to messages one to
-  // many. The events branch keeps the fold of the whole tail, which is the payload's first trim step.
-  enum Tail {
-    Slots { messages: Vec<Value>, start: usize },
-    Events { events: Vec<charliebot_store::ChatEvent>, start: usize, messages: Vec<Value> },
-  }
-  let (tail, pending_draft, event_count, newest) = if meta.profile == TaskProfile::Worker {
-    let transcript = worker_transcript::load_worker_transcript(store, &meta.id)?;
-    let (messages, oldest, _has_more) = transcript.projection.tail(BOOTSTRAP_MESSAGE_LIMIT);
-    worker_summary = Some(transcript.summary.clone());
-    let pending_draft = transcript.projection.pending_draft().cloned();
-    let event_count = transcript.projection.event_count();
-    let separators: Vec<usize> = messages
-      .iter()
-      .enumerate()
-      .filter(|(_, message)| message["role"] == SEPARATOR_ROLE)
-      .map(|(index, _)| index)
-      .collect();
-    let rows =
-      messages.iter().enumerate().filter(|(_, message)| message["role"] != SEPARATOR_ROLE).map(|(index, _)| index);
-    let newest =
-      NewestTurn::of(messages.len(), &separators, rows, |separator| worker_turn_start_after(&messages, separator));
-    (Tail::Slots { messages, start: oldest }, pending_draft, event_count, newest)
-  } else {
-    let archive_offset = usize::try_from(meta.archive_offset.max(0)).expect("non-negative archive offset fits usize");
-    // A turn's events fold to more than one message, so a read of the message budget's count of events can fold to
-    // fewer messages than the page shows. The read that ends the loop keeps its fold: the payload's first trim step
-    // takes that same tail, and a longer tail only adds whole turns the trim drops. The next read therefore holds
-    // the events this session's own ratio needs, never the next doubling of the last.
-    // The read covers the log's last `read` lines, and a line that does not parse is no event. The cursor counts
-    // the lines the tail covers, not the events they parse to, so a malformed line never advances it.
-    let mut read = BOOTSTRAP_MESSAGE_LIMIT;
-    let (events, total_count, oldest, messages, pending_draft) = loop {
-      let (events, total_count, _has_more) = store.load_chat_events_tail(&meta.id, read)?;
-      let complete = total_count <= read;
-      let oldest = archive_offset + total_count.saturating_sub(read.min(total_count));
-      let (messages, pending_draft) = store.events_to_view_at(&events, oldest)?;
-      if messages.len() >= BOOTSTRAP_MESSAGE_LIMIT || complete {
-        break (events, total_count, oldest, messages, pending_draft);
-      }
-      read = next_bootstrap_read(read, messages.len(), total_count);
-    };
-    let separators: Vec<usize> = events
-      .iter()
-      .enumerate()
-      .filter(|(_, event)| {
-        matches!(event["type"].as_str(), Some(event_types::MASTER_DONE) | Some(event_types::RUN_END))
-      })
-      .map(|(index, _)| index)
-      .collect();
-    let rows = messages
-      .iter()
-      .filter(|message| message["role"] != SEPARATOR_ROLE)
-      .filter_map(|message| message[event_types::EVENT_INDEX].as_u64())
-      .map(|index| index as usize - oldest);
-    let newest =
-      NewestTurn::of(events.len(), &separators, rows, |separator| events_turn_start_after(&events, separator));
-    (Tail::Events { events, start: oldest, messages }, pending_draft, archive_offset + total_count, newest)
-  };
-
-  // The payload's fields that no trim step changes, built once. Each step clones them and inserts
-  // the tail it keeps, so a trim of the largest tail costs its turns' serializations alone.
-  let mut base = Map::new();
-  base.insert("session".to_string(), listing::metadata_value(store, &response_meta)?);
-  base.insert("pending_draft".to_string(), pending_draft.unwrap_or(Value::Null));
-  base.insert("event_count".to_string(), Value::from(event_count));
-  if let Some(summary) = worker_summary {
-    base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
-  }
-  base.extend(active_backend_payload(store, &response_meta, cfg)?);
-
-  // The payload of one trim step: the tail kept from slot `drop` on, its paging cursor moved onto
-  // the first kept slot, and `has_more` true whenever older history remains.
-  let mut build = |drop: usize| -> StoreResult<Value> {
-    let (messages, start) = match &tail {
-      Tail::Slots { messages, start, .. } => (messages[drop..].to_vec(), start + drop),
-      Tail::Events { events, start, messages } => {
-        if drop == 0 {
-          (messages.clone(), *start)
-        } else {
-          let (messages, _) = store.events_to_view_at(&events[drop..], start + drop)?;
-          (messages, start + drop)
-        }
-      }
-    };
-    let mut payload = base.clone();
-    payload.insert("messages".to_string(), Value::Array(messages));
-    payload.insert(api::OLDEST_MESSAGE_ORDINAL_FIELD.to_string(), Value::from(start));
-    payload.insert(api::HAS_MORE_FIELD.to_string(), Value::Bool(start > 0));
-    Ok(Value::Object(payload))
-  };
-  // The next turn start a trim step may drop to, in the tail's own indexes (the `drop` a `build` step takes). The
-  // trim accepts a step only up to the start of the turn holding the newest visible row, so every older turn is dropped
-  // whole. A worker's step reads the separator messages of its tail, and every other session reads the events behind
-  // the fold's turn separators (master_done, run_end).
-  let next_drop = |drop: usize| -> Option<usize> {
-    match &tail {
-      Tail::Slots { messages, .. } => messages
-        .iter()
-        .enumerate()
-        .skip(drop)
-        .find(|(_, message)| message["role"] == SEPARATOR_ROLE)
-        .map(|(index, _)| worker_turn_start_after(messages, index)),
-      Tail::Events { events, .. } => events
-        .iter()
-        .enumerate()
-        .skip(drop)
-        .find(|(_, event)| {
-          matches!(event["type"].as_str(), Some(event_types::MASTER_DONE) | Some(event_types::RUN_END))
-        })
-        .map(|(index, _)| events_turn_start_after(events, index)),
-    }
-  };
-  let (mut value, untrimmed_wire_bytes) = fit_first_screen_payload(&mut build, &next_drop, newest)?;
-  // The older rows stay outside the first screen's wire budget: they are the For-you catch-up the page shows before
-  // its older pages land, so a trim never drops a turn to make room for them.
-  let oldest = value[api::OLDEST_MESSAGE_ORDINAL_FIELD].as_u64().expect("the payload names its oldest ordinal");
-  // The execution role decides the manager path; the session's own events decide which rows exist.
-  let older_for_you = if meta.profile == TaskProfile::Manager {
-    store.for_you_rows_before(&meta.id, usize::try_from(oldest).expect("an ordinal fits usize"))?
-  } else {
-    Vec::new()
-  };
-  value
-    .as_object_mut()
-    .expect("the bootstrap payload is an object")
-    .insert(OLDER_FOR_YOU_FIELD.to_string(), Value::Array(older_for_you));
-  Ok(BootstrapPayload { value, untrimmed_wire_bytes })
-}
-
-/// The next tail read after one that folded `read` events to `messages` messages. It holds the events the message
-/// budget needs at that ratio, bounded to eight times the last read and to the log's own line count.
-///
-/// The read grows by at least half, so a fold that missed the budget by a few messages still ends the loop at the
-/// next read.
-fn next_bootstrap_read(read: usize, messages: usize, total: usize) -> usize {
-  let wanted = read.saturating_mul(BOOTSTRAP_MESSAGE_LIMIT) / messages.max(1);
-  let grown = read.saturating_add((read / 2).max(1));
-  grown.max(wanted.min(read.saturating_mul(8))).min(total)
-}
-
-/// The newest visible row of a tail and the turn that holds it, in the tail's own indexes: the trim's two stages both
-/// stay inside that turn.
-#[derive(Clone, Copy)]
-struct NewestTurn {
-  /// The first unit of the turn holding the newest visible row. A turn-boundary step never moves past it, so every
-  /// older turn is dropped whole before that turn is cut.
-  start: usize,
-  /// The unit of the tail's newest visible row. A cut inside the turn never passes it.
-  last_row: usize,
-}
-
-impl NewestTurn {
-  /// The turn holding the newest visible row of a tail of `len` units. `separators` lists the units holding a turn
-  /// separator in order, `rows` the units of the tail's visible rows, and `turn_start_after` the first unit of the turn
-  /// after a separator.
-  ///
-  /// The row is the tail's last one, so a running turn holds it once that turn has a visible row, and the last finished
-  /// turn holds it while the running turn has none. A run's `run_delivery` or `run_finished` follows its separator and
-  /// belongs to the turn before it, so the next turn's start is past it.
-  fn of(
-    len: usize,
-    separators: &[usize],
-    rows: impl Iterator<Item = usize>,
-    turn_start_after: impl Fn(usize) -> usize,
-  ) -> NewestTurn {
-    let last_row = rows.max().unwrap_or(len.saturating_sub(1));
-    let start = separators
-      .iter()
-      .map(|separator| turn_start_after(*separator))
-      .filter(|start| *start <= last_row)
-      .max()
-      .unwrap_or(0);
-    NewestTurn { start, last_row }
-  }
-}
-
-/// The role the fold gives a turn's separator row, which `master_done` and `run_end` render as.
-const SEPARATOR_ROLE: &str = "separator";
-
-/// The first event of the turn after the separator at `index`. The run's `run_finished` closes the run behind its
-/// separator and folds to no message, so the turn starts past it.
-fn events_turn_start_after(events: &[charliebot_store::ChatEvent], index: usize) -> usize {
-  let mut next = index + 1;
-  while events.get(next).is_some_and(|event| event["type"] == event_types::RUN_FINISHED) {
-    next += 1;
-  }
-  next
-}
-
-/// The first message of the run after the separator at `index`. A worker's run closes with its `run_delivery` row right
-/// after the separator, so the next run starts past that row.
-fn worker_turn_start_after(messages: &[Value], index: usize) -> usize {
-  index + 1 + messages[index + 1..].iter().take_while(|message| message["role"] == event_types::RUN_DELIVERY).count()
-}
-
-/// The payload with the tail kept from unit `drop` on, for the trim's smallest cut whose messages fit
-/// `BOOTSTRAP_MESSAGE_LIMIT` and whose gzip fits [`FIRST_SCREEN_WIRE_BUDGET_BYTES`]. Returns the payload and the wire
-/// bytes the untrimmed payload takes.
-///
-/// The trim runs in two stages. It first drops whole older turns, one turn-boundary step at a time, and never past the
-/// start of the turn holding the newest visible row. When that turn alone is still over the budget, the trim searches
-/// the cuts inside it for the smallest that fits, which keeps its newest events that fit, and it never cuts past that
-/// row. A payload still over the budget at that row keeps the row, so the served size exceeds the budget by one row. Each
-/// step serializes and gzips one payload, well under a millisecond of a level-one gzip at these sizes.
-fn fit_first_screen_payload(
-  build: &mut dyn FnMut(usize) -> StoreResult<Value>,
-  next_drop: &dyn Fn(usize) -> Option<usize>,
-  newest: NewestTurn,
-) -> StoreResult<(Value, usize)> {
-  let wire_of = |payload: &Value| gzip_level_one(&charliebot_compat::json::fast_json_bytes(payload)).len();
-  let messages_of = |payload: &Value| payload["messages"].as_array().map_or(0, Vec::len);
-  let over_budget = |payload: &Value| {
-    wire_of(payload) > FIRST_SCREEN_WIRE_BUDGET_BYTES || messages_of(payload) > BOOTSTRAP_MESSAGE_LIMIT
-  };
-  let mut payload = build(0)?;
-  let untrimmed_wire = wire_of(&payload);
-  let mut drop = 0;
-  while over_budget(&payload) {
-    let Some(next) = next_drop(drop).filter(|next| *next <= newest.start) else { break };
-    drop = next;
-    payload = build(drop)?;
-  }
-  if !over_budget(&payload) || newest.last_row <= drop {
-    return Ok((payload, untrimmed_wire));
-  }
-  // `low` is over the budget, and `high` is the largest cut the newest turn keeps its last row at. The smallest cut
-  // in (low, high] that fits is the answer, when one fits at all.
-  let mut low = drop;
-  let mut high = newest.last_row;
-  let mut fitting = build(high)?;
-  if over_budget(&fitting) {
-    return Ok((fitting, untrimmed_wire));
-  }
-  while high - low > 1 {
-    let middle = low + (high - low) / 2;
-    let candidate = build(middle)?;
-    if over_budget(&candidate) {
-      low = middle;
-    } else {
-      high = middle;
-      fitting = candidate;
-    }
-  }
-  Ok((fitting, untrimmed_wire))
 }
 
 /// A session page's bootstrap payload as the page carries it.
@@ -383,124 +107,6 @@ pub struct PageBootstrapMemo {
 
 /// The bootstraps one page keeps: the session it served most recently, and the ones before it a reader comes back to.
 const PAGE_BOOTSTRAP_MEMO_ENTRIES: usize = 4;
-
-/// The identity of a session's live event log: its modification time in nanoseconds and its size.
-type EventLogIdentity = (i128, u64);
-
-/// The inputs [`build_bootstrap_payload`] reads for a session whose events it reads from the live log.
-///
-/// The tail the payload renders is the log's last events, so the log's identity names that tail: an appended event
-/// moves it. The metadata compares by content, because the store hands a caller its own copy of the row. Everything
-/// else compares by value, except the config, which compares by pointer because a reload builds a new one.
-struct PageBootstrapKey {
-  session_id: String,
-  meta: SessionMetadata,
-  run_backend: Option<String>,
-  thinking_since: Option<UtcDateTime>,
-  backend: Map<String, Value>,
-  config: Arc<CharlieBotConfig>,
-  events: EventLogIdentity,
-}
-
-/// One request's payload inputs, borrowed from the row the request read, so a memo hit compares them without
-/// copying the row or building the key it already holds.
-struct PageBootstrapInputs<'a> {
-  session_id: &'a str,
-  meta: &'a SessionMetadata,
-  run_backend: Option<String>,
-  thinking_since: Option<UtcDateTime>,
-  backend: Map<String, Value>,
-  config: &'a Arc<CharlieBotConfig>,
-  events: EventLogIdentity,
-}
-
-impl PageBootstrapKey {
-  /// The key of one request's inputs, for a memo that holds no entry matching them.
-  fn from_inputs(inputs: &PageBootstrapInputs<'_>) -> PageBootstrapKey {
-    PageBootstrapKey {
-      session_id: inputs.session_id.to_string(),
-      meta: inputs.meta.clone(),
-      run_backend: inputs.run_backend.clone(),
-      thinking_since: inputs.thinking_since,
-      backend: inputs.backend.clone(),
-      config: Arc::clone(inputs.config),
-      events: inputs.events,
-    }
-  }
-
-  /// Whether this key's inputs still hold these values.
-  fn matches(&self, inputs: &PageBootstrapInputs<'_>) -> bool {
-    self.session_id == inputs.session_id
-      && self.meta == *inputs.meta
-      && self.run_backend == inputs.run_backend
-      && self.thinking_since == inputs.thinking_since
-      && self.backend == inputs.backend
-      && Arc::ptr_eq(&self.config, inputs.config)
-      && self.events == inputs.events
-  }
-}
-
-/// One body-memo entry: the payload key, the JSON body, its gzip when built, and the wire bytes the
-/// untrimmed payload takes.
-type BodyMemoEntry = (PageBootstrapKey, Bytes, Option<Bytes>, usize);
-
-/// The bootstrap route's JSON body one request built last, with its gzip when a request asked for
-/// one and the wire bytes the untrimmed payload takes.
-///
-/// The body carries the session's message tail: the largest session's is about a hundred megabytes, and building and
-/// serializing it takes about two hundred milliseconds. A repeat request whose payload inputs still hold their value
-/// serves the bytes already built. The key is the page bootstrap's, so a page and this route memoize the same payload
-/// under the same inputs. One entry holds one session, as the page's memo does.
-#[derive(Default)]
-struct BootstrapBodyMemo {
-  entry: Mutex<Option<BodyMemoEntry>>,
-}
-
-static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
-
-/// The bootstrap payload's JSON body for `meta`, its gzip when `accepts_gzip`, and the untrimmed
-/// wire size, from `memo` when every payload input still holds its value.
-fn bootstrap_body(
-  memo: &BootstrapBodyMemo,
-  store: &Store,
-  cfg: &Arc<CharlieBotConfig>,
-  meta: &SessionMetadata,
-  accepts_gzip: bool,
-) -> StoreResult<(Bytes, Option<Bytes>, usize)> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
-  let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
-  let cached = match &inputs {
-    Some(inputs) => match entry.as_ref() {
-      Some((cached, body, gzip, untrimmed)) if cached.matches(inputs) => Some((body.clone(), gzip.clone(), *untrimmed)),
-      None | Some(_) => None,
-    },
-    None => None,
-  };
-  let (body, mut gzip, untrimmed, held) = match cached {
-    Some(cached) => (cached.0, cached.1, cached.2, true),
-    None => {
-      let payload = build_bootstrap_payload(store, cfg, meta)?;
-      let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
-      let untrimmed = payload.untrimmed_wire_bytes;
-      let held = inputs.is_some();
-      if let Some(inputs) = &inputs {
-        *entry = Some((PageBootstrapKey::from_inputs(inputs), body.clone(), None, untrimmed));
-      }
-      (body, None, untrimmed, held)
-    }
-  };
-  if !accepts_gzip {
-    return Ok((body, None, untrimmed));
-  }
-  if gzip.is_none() {
-    let compressed = Bytes::from(gzip_level_one(&body));
-    if held {
-      entry.as_mut().expect("the memo holds the body it built").2 = Some(compressed.clone());
-    }
-    gzip = Some(compressed);
-  }
-  Ok((body, gzip, untrimmed))
-}
 
 /// The bootstrap payload of `meta`, with its text taken from `memo` when every payload input still holds its value.
 ///
@@ -538,46 +144,6 @@ pub fn page_bootstrap(
     }
   }
   Ok(bootstrap)
-}
-
-/// The payload inputs of `meta`, or `None` when the payload reads state the memo key cannot name.
-///
-/// A worker session's transcript and an archived session's event file are read fresh for every payload, so neither
-/// session kind is memoized.
-fn page_bootstrap_inputs<'a>(
-  store: &Store,
-  cfg: &'a Arc<CharlieBotConfig>,
-  meta: &'a SessionMetadata,
-) -> StoreResult<Option<PageBootstrapInputs<'a>>> {
-  if meta.profile == TaskProfile::Worker || meta.archive_offset != 0 {
-    return Ok(None);
-  }
-  let Some(events) = live_event_log_identity(store, &meta.id)? else { return Ok(None) };
-  // The payload renders the displayed backend from the row's own backend, its profile and its bound picker entries,
-  // so the row itself carries every input this payload reads.
-  let backend = active_backend_payload(store, meta, cfg)?;
-  Ok(Some(PageBootstrapInputs {
-    session_id: &meta.id,
-    meta,
-    run_backend: listing::run_backend(store, meta)?,
-    thinking_since: store.busy_since(&meta.id),
-    backend,
-    config: cfg,
-    events,
-  }))
-}
-
-/// The identity of a session's live event log: the modification time in nanoseconds and the size.
-///
-/// A payload that reads the log's tail holds this pair. An appended event moves the pair, so the memo no
-/// longer serves the body it built before the append.
-fn live_event_log_identity(store: &Store, session_id: &str) -> StoreResult<Option<EventLogIdentity>> {
-  let path = store.chat_events_path(session_id);
-  match fs::metadata(&path) {
-    Ok(metadata) => Ok(Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), metadata.len()))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(path_error(&path, error)),
-  }
 }
 
 pub(crate) async fn session_detail(
@@ -637,12 +203,10 @@ async fn session_bootstrap(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let store = Arc::clone(&features.store);
-  let wants_gzip = accepts_gzip(request.headers());
-  let result =
-    tokio::task::spawn_blocking(move || bootstrap_body(&BOOTSTRAP_BODY_MEMO, &store, &cfg, &meta, wants_gzip)).await;
+  let encoding = ResponseEncoding::for_request(request.headers());
+  let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
   match result {
-    Ok(Ok((_body, Some(gzip), untrimmed))) => bootstrap_response(gzip, Some("gzip"), untrimmed),
-    Ok(Ok((body, None, untrimmed))) => bootstrap_response(body, None, untrimmed),
+    Ok(Ok((body, coding, untrimmed))) => bootstrap_response(body, coding, untrimmed),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -1012,29 +576,33 @@ async fn events_jsonl(
     },
     None => None,
   };
+  let encoding = ResponseEncoding::for_request(request.headers());
   if let Some(tail) = tail {
     let size = metadata.size();
-    let wants_gzip = accepts_gzip(request.headers());
+    // A window is gzip for every client that accepts gzip, whatever else the client accepts, so those clients get the
+    // same bytes. The full file below keeps `encoding`.
+    let wants_gzip = ResponseEncoding::for_gzip_request(request.headers()).compressed().is_some();
     let result = tokio::task::spawn_blocking(move || {
       let (body, start) = events_window(&path, size, tail, before)?;
       // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
       // level 4 finds them (see `gzip_level_four`).
-      let gzip = wants_gzip.then(|| Bytes::from(gzip_level_four(&body)));
-      Ok::<_, StoreError>((body, gzip, start))
+      let compressed = wants_gzip
+        .then(|| CachedEncoding { encoding: CompressedEncoding::Gzip, bytes: Bytes::from(gzip_level_four(&body)) });
+      Ok::<_, StoreError>((body, compressed, start))
     })
     .await;
     return match result {
-      Ok(Ok((body, gzip, start))) => events_window_response(body, gzip, start),
+      Ok(Ok((body, compressed, start))) => negotiation::events_window_response(body, compressed, start),
       Ok(Err(error)) => store_error(error),
       Err(error) => store_error(StoreError::new(error.to_string())),
     };
   }
-  if !accepts_gzip(request.headers()) {
+  let Some(coding) = encoding.compressed() else {
     return static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
-  }
-  let result = tokio::task::spawn_blocking(move || gzip_file(&path, metadata)).await;
+  };
+  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata, coding)).await;
   match result {
-    Ok(Ok(body)) => events_gzip_response(body),
+    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -1246,63 +814,8 @@ fn pending_input_value(event: &Value) -> StoreResult<Value> {
   }))
 }
 
-/// The payload key holding the backend id the session page shows.
-pub const ACTIVE_BACKEND_FIELD: &str = "active_backend";
-/// The payload key holding that backend's configured type, empty when no configured option matches it.
-pub const ACTIVE_BACKEND_TYPE_FIELD: &str = "active_backend_type";
-
-fn active_backend_payload(
-  store: &Store,
-  meta: &SessionMetadata,
-  cfg: &CharlieBotConfig,
-) -> StoreResult<Map<String, Value>> {
-  let live_run_backend = (meta.profile == TaskProfile::Worker).then(|| store.run_backend(&meta.id)).flatten();
-  let active_backend = match displayed_backend_id(meta, live_run_backend.as_deref()) {
-    Some(backend) => backend,
-    None => cfg.backends.new_session_backend().ok_or_else(|| StoreError::invalid(MISSING_BACKEND_OPTION))?,
-  };
-  let active_option = cfg.get_backend_option(&active_backend);
-  let known_active = cfg.backends.pool(&active_backend).is_some() || active_option.is_some();
-  // A session whose backend names no configured id keeps that id first, marked "(not in config)" by the page.
-  // The picker then shows the current value and lists the configured choices after it.
-  let mut switchable: Vec<String> = if known_active { Vec::new() } else { vec![active_backend.clone()] };
-  switchable.extend(cfg.backends.options.iter().map(|option| option.id.clone()));
-  switchable.extend(cfg.backends.pools.iter().map(|pool| pool.id.clone()));
-  // The pickers list only the config's visible entries. The session's own active entry stays exempt, so the
-  // header menu still shows it as the current value.
-  let switchable: Vec<String> =
-    switchable.into_iter().filter(|id| id == &active_backend || cfg.backends.picker_visible(id)).collect();
-  let mut payload = Map::new();
-  payload.insert(ACTIVE_BACKEND_FIELD.to_string(), Value::String(active_backend.clone()));
-  payload.insert(
-    ACTIVE_BACKEND_TYPE_FIELD.to_string(),
-    Value::String(active_option.map_or_else(String::new, |option| option.backend_type.clone())),
-  );
-  payload.insert("switchable_backends".to_string(), Value::Array(switchable.into_iter().map(Value::String).collect()));
-  Ok(payload)
-}
-
-/// The displayed backend: only a worker's in-memory run backend overrides its metadata backend.
-fn displayed_backend_id(meta: &SessionMetadata, run_backend: Option<&str>) -> Option<String> {
-  let active_backend = if meta.profile == TaskProfile::Worker {
-    run_backend
-      .filter(|backend| !backend.is_empty())
-      .or_else(|| (!meta.backend.is_empty()).then_some(meta.backend.as_str()))
-  } else {
-    (!meta.backend.is_empty()).then_some(meta.backend.as_str())
-  };
-  active_backend.map(str::to_string)
-}
-
 fn listed_session_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult<Value> {
   listing::metadata_value(store, &response_metadata(store, meta)?)
-}
-
-pub(crate) fn response_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult<SessionMetadata> {
-  let mut response_meta = meta.clone();
-  response_meta.run_backend = listing::run_backend(store, meta)?;
-  response_meta.thinking_since = store.busy_since(&meta.id);
-  Ok(response_meta)
 }
 
 fn store_error(error: StoreError) -> Response {
@@ -1318,74 +831,15 @@ fn events_file_not_found() -> Response {
   responses::json(StatusCode::NOT_FOUND, &json!({"detail": "Events file not found"}))
 }
 
-fn gzip_file(path: &Path, metadata: fs::Metadata) -> StoreResult<Bytes> {
-  let mtime_ns = timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64;
-  let size = metadata.size();
-  let key = (path.to_path_buf(), mtime_ns, size);
-  if let Some(body) =
-    EVENTS_FILE_GZIP_MEMO.lock().expect("events-file gzip memo mutex is not poisoned").get(&key).cloned()
-  {
-    return Ok(body);
-  }
-  let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
-  let compressed = Bytes::from(gzip_level_one(&bytes));
-  let mut memo = EVENTS_FILE_GZIP_MEMO.lock().expect("events-file gzip memo mutex is not poisoned");
-  memo.put(key, compressed.clone());
-  Ok(compressed)
-}
-
-fn json_bytes_response(body: Bytes, encoding: Option<&'static str>) -> Response {
-  let mut builder = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(encoding) = encoding {
-    builder = builder
-      .header(header::CONTENT_ENCODING, HeaderValue::from_static(encoding))
-      .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
-  builder.body(Body::from(body)).expect("a session JSON response builds")
-}
-
 /// The bootstrap route's answer: the payload body, plus the header that names the wire bytes the
 /// untrimmed payload takes, the size a realistic switch target's content is measured against.
-fn bootstrap_response(body: Bytes, encoding: Option<&'static str>, untrimmed_wire_bytes: usize) -> Response {
+fn bootstrap_response(body: Bytes, encoding: Option<CompressedEncoding>, untrimmed_wire_bytes: usize) -> Response {
   let mut response = json_bytes_response(body, encoding);
   response.headers_mut().insert(
     BOOTSTRAP_UNTRIMMED_BYTES_HEADER,
     HeaderValue::from_str(&untrimmed_wire_bytes.to_string()).expect("a byte count is a valid header value"),
   );
   response
-}
-
-/// One window of the events file: its bytes, the byte offset where the window starts, and its gzip form when the
-/// request asked for one.
-fn events_window_response(body: Bytes, gzip: Option<Bytes>, start: u64) -> Response {
-  let (served, encoding) = match gzip {
-    Some(compressed) => (compressed, Some("gzip")),
-    None => (body, None),
-  };
-  let mut builder = Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "application/x-ndjson")
-    .header(header::CONTENT_LENGTH, served.len())
-    .header("x-window-start", start)
-    .header(header::VARY, ACCEPT_ENCODING);
-  if let Some(encoding) = encoding {
-    builder = builder.header(header::CONTENT_ENCODING, encoding);
-  }
-  builder.body(Body::from(served)).expect("an events window response builds")
-}
-
-fn events_gzip_response(body: Bytes) -> Response {
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "application/x-ndjson")
-    .header(header::CONTENT_LENGTH, body.len())
-    .header(header::CONTENT_ENCODING, "gzip")
-    .header(header::VARY, ACCEPT_ENCODING)
-    .body(Body::from(body))
-    .expect("a compressed events response builds")
 }
 
 fn to_index(value: i64) -> usize {
@@ -1401,6 +855,8 @@ mod tests {
   use charliebot_store::for_you::{self, FOR_YOU_MAX_JSON_BYTES, FOR_YOU_MAX_ROWS};
   use charliebot_store::run_records::RunKind;
   use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskCaller};
+
+  use charliebot_compat::compression::zstd_request_body;
 
   use super::*;
   use crate::test_support::{answer, create_node, feature_context, feature_context_with_auto};
@@ -1719,6 +1175,17 @@ backends:
     let second = bootstrap_body(&features, &meta.id, true).await;
     assert_eq!(charliebot_compat::compression::level_one_bytes_deflated() - before, 0);
     assert_eq!(first, second, "the memo serves the stored gzip bytes");
+
+    let zstd_request = Request::builder()
+      .uri("/bootstrap")
+      .header(header::ACCEPT_ENCODING, "gzip, zstd")
+      .body(Body::empty())
+      .expect("the zstd bootstrap request builds");
+    let zstd_response = session_bootstrap(State(Arc::clone(&features)), AxumPath(meta.id.clone()), zstd_request).await;
+    assert_eq!(zstd_response.headers()[header::CONTENT_ENCODING], "zstd");
+    let zstd_bytes = axum::body::to_bytes(zstd_response.into_body(), usize::MAX).await.expect("zstd body");
+    assert_eq!(zstd_bytes.as_ref(), zstd_request_body(&plain), "the bootstrap answer is served at the request level");
+    assert_eq!(zstd::decode_all(&zstd_bytes[..]).unwrap(), plain);
 
     features
       .store
@@ -2953,5 +2420,55 @@ backends:
     let (body, start) = events_window(&path, size, 1, Some(5)).unwrap();
     assert_eq!(body.as_ref(), b"b\n");
     assert_eq!(start, 2);
+  }
+
+  #[tokio::test]
+  async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_files() {
+    let (_home, features) = feature_context();
+    let meta = crate::test_support::create_node(&features.store, "events-zstd", None, TaskProfile::Manager).await;
+    let path = features.store.chat_events_path(&meta.id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = "{\"type\":\"user\",\"content\":\"hello\"}\n{\"type\":\"assistant\",\"content\":\"world\"}\n";
+    fs::write(&path, raw).unwrap();
+
+    let window_req = Request::builder()
+      .uri("/events.jsonl?tail=1")
+      .header(header::ACCEPT_ENCODING, "gzip, zstd")
+      .body(Body::empty())
+      .unwrap();
+    let window_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), window_req).await;
+    assert_eq!(window_resp.headers()[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(window_resp.headers()[header::VARY], "Accept-Encoding");
+    let window_bytes = axum::body::to_bytes(window_resp.into_body(), usize::MAX).await.unwrap();
+    let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&window_bytes[..]).read_to_end(&mut decoded).unwrap();
+    assert_eq!(decoded, window);
+    assert_eq!(window_bytes.as_ref(), gzip_level_four(window), "the events tail is served at gzip level four");
+
+    // A client that does not accept gzip gets the window uncompressed, as the parent serves it.
+    for accept in [Some("zstd"), None] {
+      let mut builder = Request::builder().uri("/events.jsonl?tail=1");
+      if let Some(accept) = accept {
+        builder = builder.header(header::ACCEPT_ENCODING, accept);
+      }
+      let req = builder.body(Body::empty()).unwrap();
+      let resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), req).await;
+      assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "the parent serves identity without gzip");
+      assert_eq!(resp.headers()[header::VARY], "Accept-Encoding");
+      let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+      assert_eq!(bytes.as_ref(), window);
+    }
+
+    let full_req = Request::builder()
+      .uri("/events.jsonl")
+      .header(header::ACCEPT_ENCODING, "zstd, gzip")
+      .body(Body::empty())
+      .unwrap();
+    let full_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
+    assert_eq!(full_resp.headers()[header::CONTENT_ENCODING], "zstd");
+    assert_eq!(full_resp.headers()[header::VARY], "Accept-Encoding");
+    let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
   }
 }

@@ -159,7 +159,9 @@ pub async fn spawn_raw_log<C: Send + 'static>(
   };
   let child_fds = ChildFds {
     stdin: child_stdin,
+    // SAFETY: the descriptor comes from `into_raw_fd` on a file this code owns and does not use again.
     stdout: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(raw.into_raw_fd()) })?,
+    // SAFETY: the descriptor comes from `into_raw_fd` on a file this code owns and does not use again.
     stderr: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(stderr.into_raw_fd()) })?,
   };
   let parent_io = ParentIo { stdin: parent_stdin, stdout: None, stderr: None };
@@ -234,7 +236,9 @@ pub async fn spawn_detached_files(
   };
   let fds = ChildFds {
     stdin: devnull_fd()?,
+    // SAFETY: the descriptor comes from `into_raw_fd` on a file this code owns and does not use again.
     stdout: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(stdout.into_raw_fd()) })?,
+    // SAFETY: the descriptor comes from `into_raw_fd` on a file this code owns and does not use again.
     stderr: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(stderr.into_raw_fd()) })?,
   };
   let prepared = PreparedSpawn::new(spec, None, setup, cgroup.clone(), fds)?;
@@ -280,6 +284,7 @@ fn report_unclaimed_parent_death_spawn(result: io::Result<VforkOutcome>) {
     Ok(outcome) => {
       let pid = outcome.pid;
       super::kill::kill_process_group(pid, Signal::SIGKILL);
+      // SAFETY: `kill` reads no memory of ours; `pid` names the child this thread spawned.
       if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
         tracing::warn!(target: "charliebot_agents", pid, error = %error, "unclaimed_spawn_kill_failed");
@@ -495,6 +500,7 @@ impl AgentChild {
     if self.try_wait()?.is_some() {
       return Ok(());
     }
+    // SAFETY: `kill` reads no memory of ours; `self.pid` names the child this handle owns.
     if unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) } == -1 {
       return Err(io::Error::last_os_error());
     }
@@ -729,10 +735,13 @@ fn piped_reader() -> io::Result<(OwnedFd, AgentPipeReader)> {
 
 fn pipe_pair() -> io::Result<(OwnedFd, OwnedFd)> {
   let mut fds = [-1; 2];
+  // SAFETY: `pipe2` fills the array with two new descriptors or returns -1.
   if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == -1 {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: `fds[0]` holds an open descriptor from `pipe2` that no owner manages.
   let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+  // SAFETY: `fds[1]` holds an open descriptor from `pipe2` that no owner manages.
   let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
   Ok((ensure_fd_above_stdio(read)?, ensure_fd_above_stdio(write)?))
 }
@@ -741,14 +750,17 @@ fn devnull_fd() -> io::Result<OwnedFd> {
   OpenOptions::new()
     .read(true)
     .open("/dev/null")
+    // SAFETY: the descriptor comes from `into_raw_fd` on a file this code owns and does not use again.
     .and_then(|file| ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(file.into_raw_fd()) }))
 }
 
 fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+  // SAFETY: `fd` is open for the call; `F_GETFL` only reads its status flags.
   let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
   if flags == -1 {
     return Err(io::Error::last_os_error());
   }
+  // SAFETY: `fd` is open for the call; `F_SETFL` only sets its status flags.
   if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
     return Err(io::Error::last_os_error());
   }

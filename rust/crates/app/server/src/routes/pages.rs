@@ -13,7 +13,7 @@ use bytes::Bytes;
 use charliebot_agents::model_pool::{MISSING_BACKEND_OPTION, POOL_MEMBER_FIELD};
 use charliebot_agents::pool_display::session_metadata_shown;
 use charliebot_cli_common::route;
-use charliebot_compat::compression::{PageTail, ResponseEncoding, gzip_memoized_body, zstd_memoized_body};
+use charliebot_compat::compression::{PageTail, ResponseEncoding, gzip_memoized_body, zstd_data_memo_body};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
@@ -190,7 +190,7 @@ fn compressed_page(
   if tail.is_empty() {
     return Bytes::from(match encoding {
       PageEncoding::Gzip => gzip_memoized_body(body),
-      PageEncoding::Zstd => zstd_memoized_body(body),
+      PageEncoding::Zstd => zstd_data_memo_body(body),
       PageEncoding::Identity => unreachable!("an identity page body travels whole"),
     });
   }
@@ -1544,7 +1544,7 @@ mod tests {
     let html = page_html();
     let compressed = PageCompressed {
       encoding: "zstd",
-      bytes: Bytes::from(charliebot_compat::compression::zstd_memoized_body(html.as_bytes())),
+      bytes: Bytes::from(charliebot_compat::compression::zstd_data_memo_body(html.as_bytes())),
     };
     let (parts, body) = page_response(Bytes::from(html.clone()), Some(compressed), StatusCode::OK).into_parts();
     let headers = parts.headers;

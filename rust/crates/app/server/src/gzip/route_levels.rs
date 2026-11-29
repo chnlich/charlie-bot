@@ -233,14 +233,15 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }
 
-/// The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane. The
-/// Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that
-/// names `charliebot-server::bin/charliebot-server`.
+/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so both client headers take the data
+/// level, 9. The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane.
+/// The Integration workflow selects it through the `dev/integration-paths.toml` entry for
+/// `rust/crates/app/server/**` that names `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_chat_page_answers_zstd_level_nineteen_through_the_composed_app() {
+async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
   let fixture = fixture().await;
-  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(19), Wire::Zstd(19))];
+  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }

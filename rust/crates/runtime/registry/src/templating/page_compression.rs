@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_memoized_body};
+use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_data_memo_body};
 
 /// One page body's compressed form in one coding.
 pub(super) struct PageCompressed {
@@ -88,7 +88,7 @@ fn insert(
 fn compress_page(html: &[u8], coding: CompressedEncoding) -> Vec<u8> {
   match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(html),
-    CompressedEncoding::Zstd => zstd_memoized_body(html),
+    CompressedEncoding::Zstd => zstd_data_memo_body(html),
   }
 }
 
@@ -98,7 +98,7 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::time::{Duration, Instant};
 
-  use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_memoized_body};
+  use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body, zstd_data_memo_body};
 
   use super::{PageCompressed, compress_page, insert, page_compressed_with};
 
@@ -124,7 +124,7 @@ mod tests {
     }
     assert_eq!(compressions.load(Ordering::SeqCst), 2, "each coding compresses once");
     assert_eq!(gzip, gzip_memoized_body(html.as_bytes()));
-    assert_eq!(zstd, zstd_memoized_body(html.as_bytes()));
+    assert_eq!(zstd, zstd_data_memo_body(html.as_bytes()));
     assert_eq!(kept.lock().expect("the test holds the only lock").len(), 2, "one entry per coding");
   }
 

@@ -334,37 +334,23 @@ pub fn zstd_request_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, ZSTD_REQUEST_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
-/// The zstd level of a page body and of a page's static tail, which the page memos keep.
+/// The zstd level for every memoized body whose cache key is session or data: the transport memo's bodies (`gzip.rs`),
+/// whole and tail page bodies (`routes/pages.rs` and [`PageTail`]), and templated page bodies
+/// (`templating/page_compression.rs`). Level 19 is reserved for release-keyed bodies; this code has none.
 ///
-/// The memo keeps the output, so the one-time compression buys the smaller bytes for every repeat request. Level 19
-/// trades a slower one-time compression for a smaller body. On the 7,160-session mock home the chat page body falls
-/// from 99,974 bytes (the memoized gzip form) to 86,817 (13.2%). That costs about 120 ms of a version's first
-/// request. The page memos apply this level: the chat page's body memo (`routes/pages.rs`), the templating page memo
-/// (`templating/page_compression.rs`), and [`PageTail`] for a page's static tail. The transport memo (`gzip.rs`) does
-/// not. A page body that the transport would compress already carries its own `Content-Encoding`, so the transport
-/// passes it through, and every body the transport keeps takes [`JSON_API_MEMO_LEVEL`]. The dynamic listings and
-/// answers take [`ZSTD_DYNAMIC_LEVEL`].
-pub const ZSTD_MEMOIZED_LEVEL: i32 = 19;
-
-/// The [`ZSTD_MEMOIZED_LEVEL`] zstd form of a page body a page memo serves on every repeat request.
-pub fn zstd_memoized_body(data: &[u8]) -> Vec<u8> {
-  zstd::encode_all(data, ZSTD_MEMOIZED_LEVEL).expect("compressing into a Vec cannot fail")
-}
-
-/// The zstd level of each body the transport memo keeps (`gzip.rs`): a complete `200` body that names its ETag and fits
-/// the memo's input bound, whatever its content type.
+/// A transport memo body is a complete `200` body that names its ETag and fits the memo's input bound, whatever its
+/// content type. The transport checks neither the method nor the content type. The ETag layer (`etag.rs`) tags only
+/// `GET` answers, so a response of another method takes this level only when its handler names an ETag itself.
 ///
-/// The transport checks neither the method nor the content type. The ETag layer (`etag.rs`) tags only `GET` answers,
-/// so a response of another method takes this level only when its handler names an ETag itself.
-///
-/// The memo compresses such a body on the request that misses it, so the level sets that request's cost. On host3 a
-/// 256 KiB body has a median of 1.07 ms at this level. Of the levels measured there (1, 3, 6, 9, 12, 15 and 19), this
-/// is the highest whose median is at most 2.0 ms: levels 12, 15 and 19 take 11.62, 19.26 and 73.37 ms.
-pub const JSON_API_MEMO_LEVEL: i32 = 9;
+/// Such a body compresses again whenever its data changes, so its level has to stay cheap for each change. The
+/// transport memo's ETag names a body's data version, and a page body's key holds the data it was built from. On host3
+/// a 256 KiB body has a median of 1.07 ms at this level. Of the levels measured there (1, 3, 6, 9, 12, 15 and
+/// 19), this is the highest whose median is at most 2.0 ms: levels 12, 15 and 19 take 11.62, 19.26 and 73.37 ms.
+pub const DATA_MEMO_LEVEL: i32 = 9;
 
-/// The [`JSON_API_MEMO_LEVEL`] zstd form of a body the transport memo keeps, which repeat requests read from the memo.
-pub fn zstd_json_api_memo_body(data: &[u8]) -> Vec<u8> {
-  zstd::encode_all(data, JSON_API_MEMO_LEVEL).expect("compressing into a Vec cannot fail")
+/// The [`DATA_MEMO_LEVEL`] zstd form of a memoized body whose cache key is session or data.
+pub fn zstd_data_memo_body(data: &[u8]) -> Vec<u8> {
+  zstd::encode_all(data, DATA_MEMO_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
 /// The zstd level of a page head, the part of a body that changes with the request.
@@ -452,9 +438,7 @@ impl PageTail {
 
   /// The zstd stream carrying `head` in its first frame and this tail in its second.
   pub fn zstd(&mut self, head: &[u8]) -> Vec<u8> {
-    let tail = self
-      .zstd
-      .get_or_insert_with(|| zstd::encode_all(self.tail.as_slice(), ZSTD_MEMOIZED_LEVEL).expect("a zstd frame builds"));
+    let tail = self.zstd.get_or_insert_with(|| zstd_data_memo_body(&self.tail));
     let mut out = zstd::encode_all(head, ZSTD_HEAD_LEVEL).expect("a zstd frame builds");
     out.extend_from_slice(tail);
     out
@@ -631,7 +615,7 @@ mod tests {
   #[test]
   fn the_zstd_form_decodes_to_its_body_and_is_smaller_than_the_gzip_form() {
     let body = b"<div class=\"page\"><script>const answer = 42;</script></div>\n".repeat(200);
-    let zstd = zstd_memoized_body(&body);
+    let zstd = zstd_data_memo_body(&body);
     let decoded = zstd::decode_all(zstd.as_slice()).expect("the zstd form decodes");
     assert_eq!(decoded, body, "the zstd form decodes to the body it compressed");
     assert!(zstd.len() < gzip_memoized_body(&body).len(), "the memo's zstd form is smaller than its gzip form");

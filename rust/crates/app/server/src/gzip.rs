@@ -10,7 +10,7 @@
 //!
 //! A complete body that carries an ETag has one version named by that ETag, so the memo keeps its compressed bytes and
 //! serves them to every repeat request. A body the memo can hold compresses once per version and encoding
-//! (`gzip_memoized_body`, or `zstd_json_api_memo_body` at `JSON_API_MEMO_LEVEL` for zstd, whatever the body's kind).
+//! (`gzip_memoized_body`, or `zstd_data_memo_body` at `DATA_MEMO_LEVEL` for zstd, whatever the body's kind).
 //! A body longer than the memo's input bound, and a response compressed per request, keep the fast level
 //! (`gzip_level_one` or `zstd_fast_body`). A page body never reaches the memo: the page layer codes each page body the
 //! transport would compress, and [`apply`] passes a coded response through.
@@ -29,7 +29,7 @@ use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::compression::{
   CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag, gzip_level_one,
-  gzip_memoized_body, zstd_fast_body, zstd_json_api_memo_body,
+  gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
 };
 use charliebot_compat::headers::header_text;
 use charliebot_core::headers::ACCEPT_ENCODING;
@@ -256,7 +256,7 @@ static BODY_MEMO: LazyLock<Mutex<BodyMemo<BodyKey>>> =
 /// resource, ETag and encoding, or a fresh compression that the memo keeps for the next request.
 ///
 /// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`, or
-/// `zstd_json_api_memo_body` for zstd), and every repeat request reads the smaller bytes. A body longer than the memo's
+/// `zstd_data_memo_body` for zstd), and every repeat request reads the smaller bytes. A body longer than the memo's
 /// input bound compresses at the fast level, and the memo keeps that form only when it fits the memo's cap. A response
 /// with no ETag to key on compresses at the fast level and is not kept.
 fn compressed_body(uri: &Uri, parts: &http::response::Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {
@@ -275,7 +275,7 @@ fn compressed_body_with_input_limit(
   kept_compressed(&BODY_MEMO, key, || match (encoding, memoized) {
     (CompressedEncoding::Gzip, true) => gzip_memoized_body(body),
     (CompressedEncoding::Gzip, false) => gzip_level_one(body),
-    (CompressedEncoding::Zstd, true) => zstd_json_api_memo_body(body),
+    (CompressedEncoding::Zstd, true) => zstd_data_memo_body(body),
     (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
   })
 }
@@ -337,7 +337,7 @@ fn compressed_stream(encoding: CompressedEncoding, first: Bytes, body: Body) -> 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use charliebot_compat::compression::{accepted_weight, gzip_level_four, zstd_memoized_body};
+  use charliebot_compat::compression::{accepted_weight, gzip_level_four};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
@@ -513,16 +513,15 @@ mod tests {
   }
 
   #[test]
-  fn a_memo_body_takes_level_nine_whatever_its_content_type() {
-    // Every body the memo keeps takes the level-9 form, a JSON API body and a text/html body alike. The level-19 form
-    // only proves the two forms differ on this body, so the test cannot pass on a body where they agree.
+  fn a_data_memo_body_takes_level_nine_whatever_its_content_type() {
+    // Every body the memo keeps takes level 9, a JSON API body and a text/html body alike.
     let body: Vec<u8> = (0..200)
       .map(|index| format!("{{\"id\":{index},\"goal\":\"{}\"}}\n", index * 7919 % 10007))
       .collect::<String>()
       .into_bytes();
-    let level_nine = zstd_json_api_memo_body(&body);
-    let level_nineteen = zstd_memoized_body(&body);
-    assert_ne!(level_nine, level_nineteen, "the two levels' forms differ on this body");
+    let level_nine = zstd_data_memo_body(&body);
+    let expected_level_nine = zstd::encode_all(body.as_slice(), 9).expect("the body compresses");
+    assert_eq!(level_nine, expected_level_nine, "the memoized form uses zstd level 9");
 
     let api_uri: Uri = "/api/sessions/level-nine/tree".parse().unwrap();
     let api = Response::builder()

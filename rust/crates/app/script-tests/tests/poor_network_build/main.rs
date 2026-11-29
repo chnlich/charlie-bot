@@ -188,6 +188,21 @@ fn a_build_root_inside_the_out_directory_is_refused_before_cargo_runs() {
   assert_eq!(through_link.code, 2, "{}", through_link.describe());
   assert!(through_link.stderr.contains("lies inside --out-dir"), "{}", through_link.describe());
 
+  let out_link = case.sandbox.root().join("out-link");
+  symlink(&case.out, &out_link).expect("the out-directory symlink");
+  let through_out_link = case.out.join("out-link-builds");
+  let out_alias =
+    call(&case, None, "build_side_root", &[&through_out_link.display().to_string(), &out_link.display().to_string()]);
+  assert_eq!(out_alias.code, 2, "{}", out_alias.describe());
+  assert!(out_alias.stderr.contains("lies inside --out-dir"), "{}", out_alias.describe());
+  assert!(!through_out_link.exists(), "the refused build root was created inside the out directory");
+
+  let beneath_root = case.sandbox.root().join("root-evidence-builds");
+  let root_evidence = call(&case, None, "build_side_root", &[&beneath_root.display().to_string(), "/"]);
+  assert_eq!(root_evidence.code, 2, "{}", root_evidence.describe());
+  assert!(root_evidence.stderr.contains("lies inside --out-dir"), "{}", root_evidence.describe());
+  assert!(!beneath_root.exists(), "the refused build root was created beneath the root out directory");
+
   assert!(!case.cargo_log.exists(), "cargo ran for a refused build root");
 }
 

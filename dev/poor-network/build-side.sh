@@ -18,6 +18,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../improve/target-cache.sh"
 # directory is refused too.
 build_side_root() {
   local named=$1 out_dir=$2 root
+  out_dir=$(cd -- "$out_dir" && pwd -P) || return $?
   if [[ -n $named ]]; then
     root=$named
   elif [[ -n ${IMPROVE_DIRECTION:-} ]]; then
@@ -27,13 +28,13 @@ build_side_root() {
       "or run inside an improve round, whose IMPROVE_DIRECTION names its target cache" >&2
     return 2
   fi
-  mkdir -p -- "$root"
-  root=$(cd -- "$root" && pwd -P)
-  if [[ $root/ == "$out_dir"/* ]]; then
+  root=$(realpath -m -- "$root") || return $?
+  if [[ $out_dir == / || $root == "$out_dir" || $root/ == "$out_dir"/* ]]; then
     printf 'poor-network: the build root %s lies inside --out-dir %s; build products stay out of the evidence\n' \
       "$root" "$out_dir" >&2
     return 2
   fi
+  mkdir -p -- "$root"
   printf '%s\n' "$root"
 }
 

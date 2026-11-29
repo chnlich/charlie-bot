@@ -876,9 +876,9 @@ fn version_sha(args: &[String]) -> Result<i32, String> {
 /// Whether the process's environment or argv names `needle`.
 fn environ_has(pid: u32, needle: &str) -> bool {
   let needle = needle.as_bytes();
-  ["environ", "cmdline"].into_iter().any(|name| {
-    fs::read(format!("/proc/{pid}/{name}")).is_ok_and(|data| data.windows(needle.len()).any(|window| window == needle))
-  })
+  let holds = |data: Vec<u8>| data.windows(needle.len()).any(|window| window == needle);
+  fs::read(format!("/proc/{pid}/environ")).is_ok_and(holds)
+    || proc_identity::read_cmdline(&proc_identity::process_dir(pid)).is_ok_and(holds)
 }
 
 fn listener_pid(args: &[String]) -> Result<i32, String> {

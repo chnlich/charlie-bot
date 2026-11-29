@@ -1,10 +1,12 @@
 //! Process identity reads shared by run stores and task-tree liveness checks, and the `/proc/<pid>/stat` text and its
-//! fields that the readback and renderer process trees read for their state, parent and start time.
+//! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline`
+//! file of a process directory is read here too, for the process scans that match a command line.
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::num::ParseIntError;
+use std::path::{Path, PathBuf};
 
 use procfs::process::Process;
 use procfs::{CurrentSI, KernelStats};
@@ -30,6 +32,21 @@ pub fn read_pid_stat(pid: u32) -> Option<ProcessStat> {
 /// `ESRCH` when the entry goes away during the read; each caller decides what that absence means.
 pub fn read_stat_text(pid: u32) -> io::Result<String> {
   fs::read_to_string(format!("/proc/{pid}/stat"))
+}
+
+/// The file in a process's `/proc/<pid>` directory that holds its argument bytes.
+pub const CMDLINE_FIELD: &str = "cmdline";
+
+/// The `/proc/<pid>` directory of a process.
+pub fn process_dir(pid: u32) -> PathBuf {
+  PathBuf::from(format!("/proc/{pid}"))
+}
+
+/// The argument bytes of a process, read from the `CMDLINE_FIELD` file in its `/proc/<pid>` directory. A process that
+/// has ended has no file, so the read fails with `NotFound`, or with `ESRCH` when the file goes away during the read;
+/// each caller decides what that absence means.
+pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
+  fs::read(process_dir.join(CMDLINE_FIELD))
 }
 
 /// The fields of a stat text that follow the command name, or `None` when the text has no `)`. The command name sits

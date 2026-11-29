@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use charliebot_core::paths;
+use charliebot_core::{paths, proc_identity};
 
 type ProcessPaths = Vec<(u32, Vec<PathBuf>)>;
 
@@ -101,7 +101,7 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
       Ok(paths) => resolved.extend(paths),
       Err(_) => process_unreadable = true,
     }
-    let cmdline = match fs::read(process_dir.join("cmdline")) {
+    let cmdline = match proc_identity::read_cmdline(&process_dir) {
       Ok(cmdline) => cmdline,
       Err(error) if process_gone(&error) => Vec::new(),
       Err(_) => {

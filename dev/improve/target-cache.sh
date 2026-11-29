@@ -3,8 +3,9 @@
 #
 #   trim_target_cache <home directory> <direction>
 #
-# once, before the round's agent or build starts. The file defines functions and constants only. It relies on the
-# runner's `fail` and STDERR_PREFIX.
+# once, before the round's agent or build starts. dev/poor-network/build-side.sh sources the file too, for
+# target_cache_root, the one place that names the cache root. The file defines functions and constants only. The trim
+# relies on the runner's `fail` and STDERR_PREFIX.
 
 # A direction's pinned cargo target cache is capped at 128 GiB. Host3's perf target measured 79 GiB after its
 # incremental data went, so the cap leaves about 49 GiB for one release and debug target to grow before the next trim.
@@ -13,6 +14,11 @@ readonly TARGET_CACHE_CAP_MIB=$((128 * 1024))
 # measured growth of the largest round build times the number of directions that can build at once. No such growth is
 # measured, so the floor is the fallback of 200 GiB.
 readonly TARGET_FREE_FLOOR_MIB=$((200 * 1024))
+
+# target_cache_root <home directory>: the directory that holds every direction's pinned target cache.
+target_cache_root() {
+  printf '%s/.cache/improve-target\n' "$1"
+}
 
 # target_size_mib <directory>: the size of a directory in MiB, 0 when it does not exist.
 target_size_mib() {
@@ -49,7 +55,8 @@ remove_incremental_data() {
 # stops before any build when the floor is still not met.
 trim_target_cache() {
   local home_dir=$1 direction=$2
-  local cache_root=$home_dir/.cache/improve-target
+  local cache_root
+  cache_root=$(target_cache_root "$home_dir")
   local target_dir=$cache_root/$direction
   local before after free action=none
   mkdir -p -- "$cache_root"

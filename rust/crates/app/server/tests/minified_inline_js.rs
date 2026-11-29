@@ -344,7 +344,7 @@ impl Browser {
     );
     let state: Value = serde_json::from_str(evaluated["result"]["value"].as_str().expect("the page state is a string"))
       .expect("the page state is JSON");
-    PageView::new(&self.cdp.queued, &self.session, state)
+    PageView::new(&self.cdp.queued, &self.session, base, state)
   }
 }
 
@@ -393,9 +393,10 @@ struct PageView {
 }
 
 impl PageView {
-  fn new(events: &VecDeque<Value>, session: &str, state: Value) -> Self {
+  fn new(events: &VecDeque<Value>, session: &str, base: &str, state: Value) -> Self {
     let mut error_classes = BTreeSet::new();
     let mut page_errors = BTreeSet::new();
+    let favicon_url = format!("{base}/favicon.ico");
     for event in events.iter().filter(|value| value.get("sessionId").and_then(Value::as_str) == Some(session)) {
       let params = &event["params"];
       match event["method"].as_str() {
@@ -415,7 +416,11 @@ impl PageView {
         Some("Log.entryAdded") => {
           let entry = &params["entry"];
           let level = entry["level"].as_str().unwrap_or_default();
-          if matches!(level, "error" | "warning") {
+          // Chrome requests `/favicon.ico` on its own when a page names no icon, and the server answers that request
+          // with a 404. Whether the 404 lands inside the settle window depends on timing, and no page script makes the
+          // request, so this origin's network entry for it is left out of both sides.
+          let favicon = entry["source"].as_str() == Some("network") && entry["url"].as_str() == Some(&favicon_url);
+          if matches!(level, "error" | "warning") && !favicon {
             let text = entry["text"].as_str().unwrap_or_default();
             let url = entry["url"].as_str().unwrap_or_default();
             error_classes.insert(normalize(&format!("log.{level}: {text} {url}")));

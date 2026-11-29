@@ -138,11 +138,12 @@ test('a stylesheet that fails leaves the card readable, so the module still load
   assert.deepEqual(embedded, [root]);
 });
 
-test('a message root that the turn engine moved into the page hands its card to the page', async () => {
+test('a detached message root gets its own pass, then the page pass for a message the turn engine moved out', async () => {
   const {loads, processors, embedded, context} = buildContext();
   const root = messageRoot({hrefs: ['/absolute_filepath/home/artifacts/page.html'], isConnected: false});
   processors[0](root);
   await settle();
   assert.equal(loads.length, 1);
-  assert.deepEqual(embedded, [context.document], 'the cards go to the messages that now sit on the page');
+  assert.deepEqual(embedded, [root, context.document],
+    'the root still holding its message embeds it, and the page embeds a message already moved into the page');
 });

@@ -54,6 +54,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_backend_check::{Hit, Vocabulary, gate};
+use charliebot_core::fsutil;
 use charliebot_core::git::ancestry_args;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
@@ -67,7 +68,6 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::signal::unix::{SignalKind, signal};
-use uuid::Uuid;
 
 use crate::git;
 use crate::github_api::{RestOutcome, rest_get, run_gh};
@@ -2080,9 +2080,7 @@ pub fn read_landing_record(session_dir: &Path) -> anyhow::Result<Option<LandingR
 fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
   let path = session_dir.join(LANDING_FILE_NAME);
   let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
-  let staged = session_dir.join(format!("{LANDING_FILE_NAME}.{}.tmp", Uuid::new_v4()));
-  std::fs::write(&staged, text).map_err(|error| anyhow::anyhow!("{}: {error}", staged.display()))?;
-  std::fs::rename(&staged, &path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
+  fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
 }
 
 async fn gh_json(workdir: &Path, args: &[&str]) -> anyhow::Result<Value> {

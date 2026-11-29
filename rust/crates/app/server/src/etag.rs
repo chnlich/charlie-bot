@@ -22,11 +22,11 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use bytes::Bytes;
+use charliebot_compat::compression::entity_tag;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, TEXT_HTML};
 use charliebot_compat::responses;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use sha2::{Digest, Sha256};
 
 /// The largest body the layer reads whole to hash it. Every JSON and page handler builds its body in memory first, so
 /// the bound stops a runaway body rather than shaping a normal response.
@@ -87,13 +87,6 @@ fn not_modified(tag: HeaderValue, headers: &HeaderMap) -> Response {
     out.insert(header::VARY, vary.clone());
   }
   response
-}
-
-/// The entity tag of a body: the first 128 bits of its SHA-256, in the quoted form an `ETag` header carries.
-fn entity_tag(body: &[u8]) -> String {
-  let digest = Sha256::digest(body);
-  let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-  format!("\"{hex}\"")
 }
 
 /// The tags of the bodies this layer hashed, keyed by the body's identity: its address and its length.

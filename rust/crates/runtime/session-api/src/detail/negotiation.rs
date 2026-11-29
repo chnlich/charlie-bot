@@ -12,7 +12,9 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, gzip_level_one, zstd_fast_body};
+use charliebot_compat::compression::{
+  CompressedEncoding, HandlerNegotiated, coded_entity_tag, coded_response, gzip_level_one, zstd_fast_body,
+};
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
@@ -89,15 +91,10 @@ pub(super) fn events_window_response(body: Bytes, compressed: Option<CachedEncod
   builder.body(Body::from(served)).expect("an events window response builds")
 }
 
-pub(super) fn events_compressed_response(body: Bytes, coding: CompressedEncoding) -> Response {
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "application/x-ndjson")
-    .header(header::CONTENT_LENGTH, body.len())
-    .header(header::CONTENT_ENCODING, coding.content_encoding())
-    .header(header::VARY, ACCEPT_ENCODING)
-    .body(Body::from(body))
-    .expect("a compressed events response builds")
+/// The whole events file's coded form. Its identity answer carries the file's identity ETag, so this form names that
+/// tag with the coding's name.
+pub(super) fn events_compressed_response(body: Bytes, coding: CompressedEncoding, identity_tag: &str) -> Response {
+  coded_response("application/x-ndjson", body, coding, &coded_entity_tag(identity_tag, coding))
 }
 
 #[cfg(test)]

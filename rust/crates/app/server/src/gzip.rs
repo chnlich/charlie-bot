@@ -16,8 +16,9 @@
 //! transport would compress, and [`apply`] passes a coded response through.
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
-//! (`coded_entity_tag`). A request that names that tag gets `304` here, since the entity-tag layer inside this one
-//! matches only the identity tag.
+//! (`coded_entity_tag`). A handler that compresses its own body sets that tag, and a request that names the tag of a
+//! response that sets its own `Content-Encoding` gets `304` here. The entity-tag layer inside this one answers only the
+//! tag of a JSON or page answer, so the events file's coded form takes its `304` from this layer.
 
 use std::sync::{LazyLock, Mutex};
 
@@ -93,6 +94,11 @@ fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
 
 async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, response: Response) -> Response {
   let (mut parts, mut body) = response.into_parts();
+  if let Some(tag) = handler_coded_tag(&parts)
+    && etag::names(if_none_match, tag)
+  {
+    return not_modified(tag, &parts.headers);
+  }
   if parts.extensions.get::<HandlerNegotiated>().is_some() || passes_through(encoding, &parts.headers) {
     return Response::from_parts(parts, body);
   }
@@ -158,6 +164,16 @@ fn set_coding(parts: &mut http::response::Parts, coding: CompressedEncoding) {
   }
 }
 
+/// The ETag of a `200` response that its handler compressed itself: the coded tag the handler set. `None` for any other
+/// response.
+fn handler_coded_tag(parts: &http::response::Parts) -> Option<&str> {
+  if parts.status == StatusCode::OK && parts.headers.contains_key(header::CONTENT_ENCODING) {
+    response_etag(&parts.headers)
+  } else {
+    None
+  }
+}
+
 /// The ETag the response names, or `None` when it names none. Every reader of the header goes through here, so the memo
 /// key and the coded tag read one value. A server-set entity tag is visible ASCII, so an unreadable one is a server
 /// defect and stops the request rather than reading as a response with no version.
@@ -170,13 +186,13 @@ fn coded_tag(headers: &HeaderMap, coding: CompressedEncoding) -> Option<String> 
   Some(coded_entity_tag(response_etag(headers)?, coding))
 }
 
-/// The `304` answer to a request that names the form's tag: the form's ETag, and the `Cache-Control` and `Vary` the
+/// The `304` answer to a request that names the response's tag: that ETag, and the `Cache-Control` and `Vary` the
 /// response carries, with no body.
-fn not_modified(coded: &str, headers: &HeaderMap) -> Response {
+fn not_modified(tag: &str, headers: &HeaderMap) -> Response {
   let mut response = Response::new(Body::empty());
   *response.status_mut() = StatusCode::NOT_MODIFIED;
   let out = response.headers_mut();
-  out.insert(header::ETAG, HeaderValue::from_str(coded).expect("a coded entity tag is visible ASCII"));
+  out.insert(header::ETAG, HeaderValue::from_str(tag).expect("an entity tag is visible ASCII"));
   for name in [header::CACHE_CONTROL, header::VARY] {
     if let Some(value) = headers.get(&name) {
       out.insert(name, value.clone());

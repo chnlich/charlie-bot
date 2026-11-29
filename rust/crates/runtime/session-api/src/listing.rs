@@ -8,9 +8,11 @@ use axum::http::Request;
 use axum::response::Response;
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_compat::compression::{
-  CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
+  json_bytes_response, zstd_dynamic_body,
 };
 use charliebot_compat::kept_form::{self, CachedEncoding, is_same_body};
+use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::event_types::POOL;
 use charliebot_registry::Registry;
 use charliebot_store::metadata::{
@@ -51,6 +53,8 @@ struct WholeListingBody {
   source: ListingSource,
   inputs: Vec<RowInputs>,
   body: Bytes,
+  /// The identity body's entity tag, hashed once when the body is rendered.
+  tag: String,
   compressed: Option<CachedEncoding>,
 }
 
@@ -496,23 +500,26 @@ pub fn sessions_list_response(
         Err(error) => return charliebot_compat::responses::internal_error("RuntimeError", error.to_string()),
       };
       let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&Value::Array(values)));
+      let tag = entity_tag(&body);
       state.whole_body = Some(WholeListingBody {
         source: ListingSource::of(rows, shared, derived, sequence_fields),
         inputs,
         body,
+        tag,
         compressed: None,
       });
     }
   }
   let whole = state.whole_body.as_ref().expect("the body is rendered when the inputs changed");
   let Some(coding) = encoding.compressed() else {
-    return json_bytes_response(whole.body.clone(), None);
+    return json_bytes_response(whole.body.clone());
   };
+  let tag = coded_entity_tag(&whole.tag, coding);
   let compressed = kept_whole_form(memos, state, coding, |plain| match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(plain),
     CompressedEncoding::Zstd => zstd_dynamic_body(plain),
   });
-  json_bytes_response(compressed, Some(coding))
+  coded_response(APPLICATION_JSON, compressed, coding, &tag)
 }
 
 /// The compressed form of the whole listing body the state holds: the form it keeps for that body, or `compress`'s
@@ -1521,6 +1528,7 @@ backends:
       source: ListingSource::of(&[], None, &derived, &HashMap::new()),
       inputs: Vec::new(),
       body: body.clone(),
+      tag: entity_tag(&body),
       compressed: None,
     });
     let state = memos.state.lock().expect("the test holds the only lock");

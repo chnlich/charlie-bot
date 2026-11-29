@@ -230,7 +230,7 @@ impl FileHeaders {
     );
     let mtime = timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec());
     let etag = match etag_source {
-      EtagSource::Identity => identity_etag(mtime, metadata.size(), content_encoding.is_some()),
+      EtagSource::Identity => file_identity_etag(metadata, content_encoding.is_some()),
       EtagSource::Bytes => content_etag(path, metadata)?,
     };
     Ok(FileHeaders {
@@ -542,6 +542,12 @@ fn identity_etag(mtime: f64, size: u64, precompressed: bool) -> String {
     etag_base.push_str("-br");
   }
   format!("\"{:x}\"", Md5::digest(etag_base.as_bytes()))
+}
+
+/// The identity ETag of a file version, as [`serve_file`] and the static tree serve it. A handler whose coded form of
+/// the file names the identity answer's tag starts from this one.
+pub fn file_identity_etag(metadata: &std::fs::Metadata, precompressed: bool) -> String {
+  identity_etag(timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.size(), precompressed)
 }
 
 /// The ETag of a file's bytes: the md5 of the bytes the response carries. A release that rewrites a file with the same

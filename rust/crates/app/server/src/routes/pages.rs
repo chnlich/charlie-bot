@@ -13,7 +13,9 @@ use bytes::Bytes;
 use charliebot_agents::model_pool::{MISSING_BACKEND_OPTION, POOL_MEMBER_FIELD};
 use charliebot_agents::pool_display::session_metadata_shown;
 use charliebot_cli_common::route;
-use charliebot_compat::compression::{PageTail, ResponseEncoding, gzip_memoized_body, zstd_data_memo_body};
+use charliebot_compat::compression::{
+  CompressedEncoding, PageTail, ResponseEncoding, coded_entity_tag, entity_tag, gzip_memoized_body, zstd_data_memo_body,
+};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
@@ -119,6 +121,8 @@ struct PageBodyEntry {
   sidebar_text: Option<Arc<String>>,
   bootstrap_text: Option<Arc<String>>,
   body: Bytes,
+  /// The identity body's entity tag, hashed once when the body is built.
+  tag: String,
   /// The bytes this body ends with in common with the page's last body: the tail a page keeps compressed once.
   tail: Bytes,
   gzip: Option<Bytes>,
@@ -133,11 +137,13 @@ struct PageTailEntry {
 /// The encoding a page body travels in: the shared response-encoding negotiation.
 type PageEncoding = ResponseEncoding;
 
-/// A page body's compressed form and the `Content-Encoding` it names.
+/// A page body's compressed form, its coding, and the form's entity tag: the identity body's tag with the coding's
+/// name.
 #[derive(Clone)]
 struct PageCompressed {
-  encoding: &'static str,
+  encoding: CompressedEncoding,
   bytes: Bytes,
+  tag: String,
 }
 
 /// The shortest tail worth keeping compressed: a smaller one saves less deflate than the memo costs to compare.
@@ -256,6 +262,7 @@ impl PageBodyMemo {
         let html = templating::substitute_placeholders(name, template_html.as_str().to_string(), substitutions)
           .map_err(|error| failure(error.kind(), error))?;
         let body = Bytes::from(html);
+        let tag = entity_tag(&body);
         let previous = self.entries.iter().find(|entry| entry.name == name).map(|entry| &entry.body);
         let tail = page_tail(name, &body, previous, &self.tails);
         let entry = PageBodyEntry {
@@ -264,6 +271,7 @@ impl PageBodyMemo {
           sidebar_text: sidebar_text.cloned(),
           bootstrap_text: bootstrap_text.cloned(),
           body,
+          tag,
           tail,
           gzip: None,
           zstd: None,
@@ -294,13 +302,14 @@ impl PageBodyMemo {
     let compressed = if let Some(coding) = encoding.compressed()
       && body.len() >= gzip::MINIMUM_SIZE
     {
+      let tag = coded_entity_tag(&entry.tag, coding);
       let slot = match encoding {
         PageEncoding::Gzip => &mut entry.gzip,
         PageEncoding::Zstd => &mut entry.zstd,
         PageEncoding::Identity => unreachable!("an identity page body travels whole"),
       };
       let bytes = slot.get_or_insert_with(|| compressed_page(name, &body, &tail, encoding, tails)).clone();
-      Some(PageCompressed { encoding: coding.content_encoding(), bytes })
+      Some(PageCompressed { encoding: coding, bytes, tag })
     } else {
       None
     };
@@ -1000,8 +1009,9 @@ fn page_response(body: Bytes, compressed: Option<PageCompressed>, status: Status
     Some(compressed) => {
       builder = builder
         .header(header::CONTENT_LENGTH, compressed.bytes.len())
-        .header(header::CONTENT_ENCODING, compressed.encoding)
-        .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
+        .header(header::CONTENT_ENCODING, compressed.encoding.content_encoding())
+        .header(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING))
+        .header(header::ETAG, compressed.tag);
       compressed.bytes
     }
     None => {
@@ -1525,12 +1535,18 @@ mod tests {
   #[tokio::test]
   async fn a_gzip_client_gets_the_compressed_page_with_the_transport_headers() {
     let html = page_html();
-    let compressed = PageCompressed { encoding: "gzip", bytes: Bytes::from(gzip_level_one(html.as_bytes())) };
+    let tag = coded_entity_tag(&entity_tag(html.as_bytes()), CompressedEncoding::Gzip);
+    let compressed = PageCompressed {
+      encoding: CompressedEncoding::Gzip,
+      bytes: Bytes::from(gzip_level_one(html.as_bytes())),
+      tag: tag.clone(),
+    };
     let (parts, body) = page_response(Bytes::from(html.clone()), Some(compressed), StatusCode::OK).into_parts();
     let headers = parts.headers;
     assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
     assert_eq!(headers[header::VARY], "Accept-Encoding");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::ETAG], tag.as_str(), "the gzip form names the page's identity tag with gzip");
     let compressed = body.collect().await.expect("a page body collects").to_bytes();
     assert_eq!(
       headers[header::CONTENT_LENGTH].to_str().expect("a length header is text"),
@@ -1543,8 +1559,9 @@ mod tests {
   async fn a_zstd_client_gets_the_memo_smaller_form_under_its_own_header() {
     let html = page_html();
     let compressed = PageCompressed {
-      encoding: "zstd",
+      encoding: CompressedEncoding::Zstd,
       bytes: Bytes::from(charliebot_compat::compression::zstd_data_memo_body(html.as_bytes())),
+      tag: coded_entity_tag(&entity_tag(html.as_bytes()), CompressedEncoding::Zstd),
     };
     let (parts, body) = page_response(Bytes::from(html.clone()), Some(compressed), StatusCode::OK).into_parts();
     let headers = parts.headers;
@@ -1638,8 +1655,8 @@ mod tests {
     let (_, zstd) = memo.body("home.html", &template, &[], None, None, PageEncoding::Zstd).unwrap();
     let gzip = gzip.expect("a gzip client gets the gzip form");
     let zstd = zstd.expect("a zstd client gets the zstd form");
-    assert_eq!(gzip.encoding, "gzip");
-    assert_eq!(zstd.encoding, "zstd");
+    assert_eq!(gzip.encoding, CompressedEncoding::Gzip);
+    assert_eq!(zstd.encoding, CompressedEncoding::Zstd);
     assert_eq!(gunzip(&gzip.bytes), String::from_utf8(plain.to_vec()).unwrap());
     assert!(zstd.bytes.len() < gzip.bytes.len(), "the zstd form is smaller than the gzip form");
   }

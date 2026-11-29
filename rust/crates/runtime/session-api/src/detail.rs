@@ -16,7 +16,9 @@ use charliebot_agents::pool_display::session_detail_shown;
 use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
-use charliebot_compat::compression::{CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response};
+use charliebot_compat::compression::{
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, gzip_level_four, json_bytes_response,
+};
 use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
@@ -205,7 +207,7 @@ async fn session_bootstrap(
   let encoding = ResponseEncoding::for_request(request.headers());
   let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
   match result {
-    Ok(Ok((body, coding, untrimmed))) => bootstrap_response(body, coding, untrimmed),
+    Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -599,9 +601,10 @@ async fn events_jsonl(
   let Some(coding) = encoding.compressed() else {
     return static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
   };
+  let identity_tag = static_files::file_identity_etag(&metadata, false);
   let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata, coding)).await;
   match result {
-    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding),
+    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding, &identity_tag),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -831,9 +834,18 @@ fn events_file_not_found() -> Response {
 }
 
 /// The bootstrap route's answer: the payload body, plus the header that names the wire bytes the
-/// untrimmed payload takes, the size a realistic switch target's content is measured against.
-fn bootstrap_response(body: Bytes, encoding: Option<CompressedEncoding>, untrimmed_wire_bytes: usize) -> Response {
-  let mut response = json_bytes_response(body, encoding);
+/// untrimmed payload takes, the size a realistic switch target's content is measured against. A coded body names
+/// the identity payload's tag with its coding's name.
+fn bootstrap_response(
+  body: Bytes,
+  coding: Option<CompressedEncoding>,
+  identity_tag: &str,
+  untrimmed_wire_bytes: usize,
+) -> Response {
+  let mut response = match coding {
+    Some(coding) => coded_response(APPLICATION_JSON, body, coding, &coded_entity_tag(identity_tag, coding)),
+    None => json_bytes_response(body),
+  };
   response.headers_mut().insert(
     BOOTSTRAP_UNTRIMMED_BYTES_HEADER,
     HeaderValue::from_str(&untrimmed_wire_bytes.to_string()).expect("a byte count is a valid header value"),

@@ -9,9 +9,11 @@ use axum::http::Request;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::compression::{
-  CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, coded_body_tag, coded_response, gzip_memoized_body, json_bytes_response,
+  zstd_dynamic_body,
 };
 use charliebot_compat::kept_form::{self, CachedEncoding};
+use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use lru::LruCache;
 
 type CompressedBodyCache = Mutex<LruCache<Vec<u8>, CachedEncoding>>;
@@ -33,13 +35,15 @@ pub(super) fn tree_response(request: &Request<Body>, body: Vec<u8>) -> Response 
   compressed_response(request, body, &TREE_COMPRESSED_MEMO)
 }
 
-/// One compressed response from a per-route body memo, keeping the latest coding requested per body version.
+/// One compressed response from a per-route body memo, keeping the latest coding requested per body version. The form's
+/// tag is the identity body's tag with the coding's name.
 fn compressed_response(request: &Request<Body>, body: Vec<u8>, memo: &CompressedBodyCache) -> Response {
   let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
-    return json_bytes_response(Bytes::from(body), None);
+    return json_bytes_response(Bytes::from(body));
   };
+  let tag = coded_body_tag(&body, coding);
   let compressed = kept_compressed_body(memo, body, coding, |plain| compress_dynamic(plain, coding));
-  json_bytes_response(compressed, Some(coding))
+  coded_response(APPLICATION_JSON, compressed, coding, &tag)
 }
 
 /// The compressed form of one body from a per-route memo: the form the memo holds for `body` and `coding`, or

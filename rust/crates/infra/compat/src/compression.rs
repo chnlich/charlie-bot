@@ -21,6 +21,7 @@ use charliebot_core::headers::ACCEPT_ENCODING;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, StatusCode, header};
+use sha2::{Digest, Sha256};
 
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
@@ -132,17 +133,29 @@ impl CompressedEncoding {
   }
 }
 
-/// The JSON response of a body: its `Content-Type` and `Content-Length`, with the coding's `Content-Encoding` and
-/// `Vary: Accept-Encoding` when `encoding` names the coding the body is compressed to. A plain body carries neither.
-pub fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
-  let mut builder = Response::builder()
+/// The JSON response of an identity body: its `Content-Type` and `Content-Length`. The entity-tag layer names its
+/// version.
+pub fn json_bytes_response(body: Bytes) -> Response {
+  Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(coding) = encoding {
-    builder = builder.header(header::CONTENT_ENCODING, coding.content_encoding()).header(header::VARY, ACCEPT_ENCODING);
-  }
-  builder.body(Body::from(body)).expect("a JSON response builds")
+    .header(header::CONTENT_LENGTH, body.len())
+    .body(Body::from(body))
+    .expect("a JSON response builds")
+}
+
+/// The response of a body a handler compressed to `coding`: its `Content-Type` and `Content-Length`, the coding's
+/// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_body_tag`].
+pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncoding, coded_tag: &str) -> Response {
+  Response::builder()
+    .status(StatusCode::OK)
+    .header(header::CONTENT_TYPE, content_type)
+    .header(header::CONTENT_LENGTH, body.len())
+    .header(header::CONTENT_ENCODING, coding.content_encoding())
+    .header(header::VARY, ACCEPT_ENCODING)
+    .header(header::ETAG, coded_tag)
+    .body(Body::from(body))
+    .expect("a coded response builds")
 }
 
 /// A response extension that marks a response whose handler negotiated its own content coding. The transport passes such
@@ -155,6 +168,20 @@ pub struct HandlerNegotiated;
 pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
   let unquoted = tag.strip_suffix('"').expect("a server-set entity tag ends with its closing quote");
   format!("{unquoted}-{}\"", coding.content_encoding())
+}
+
+/// The entity tag of a body: the first 128 bits of its SHA-256, in the quoted form an `ETag` header carries. The
+/// entity-tag layer names an identity answer with this tag, and every coded form of the same body starts from it.
+pub fn entity_tag(body: &[u8]) -> String {
+  let digest = Sha256::digest(body);
+  let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+  format!("\"{hex}\"")
+}
+
+/// The entity tag of the `coding` form of a body whose identity answer names `identity`'s tag: that tag with the
+/// coding's name (RFC 9110 section 8.8.3).
+pub fn coded_body_tag(identity: &[u8], coding: CompressedEncoding) -> String {
+  coded_entity_tag(&entity_tag(identity), coding)
 }
 
 /// The encoding a response body travels in: the smallest form the request names as acceptable.

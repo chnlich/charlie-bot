@@ -20,20 +20,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use axum::body::Body;
 use axum::http::HeaderValue;
-use axum::http::StatusCode;
 use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{MINIMUM_DEFLATE_BYTES, ResponseEncoding};
+use charliebot_compat::compression::{
+  CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_body_tag, coded_response,
+};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::{jinja, responses};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::{git, text_repr, timefmt};
 use ignore::WalkBuilder;
 use minijinja::{Environment, Error, ErrorKind, Value};
@@ -359,7 +358,7 @@ impl Templating {
     // and an unchanged body costs a `304` instead of a transfer.
     let mut response = match coding {
       Some(coding) => {
-        compressed_html(coding.content_encoding(), page_compressed(&self.page_forms, name, html.as_bytes(), coding))
+        compressed_html(coding, html.as_bytes(), page_compressed(&self.page_forms, name, html.as_bytes(), coding))
       }
       None => responses::html(html),
     };
@@ -897,18 +896,12 @@ fn request_context(request: &Parts) -> serde_json::Value {
   json!({"method": request.method.as_str(), "path": request.uri.path(), "query": request.uri.query().unwrap_or("")})
 }
 
-/// The page response carrying a body this layer compressed. The transport compression layer passes a response that
-/// already sets `Content-Encoding` through, so this response names its encoding, its compressed length and the header
-/// its bytes vary on.
-fn compressed_html(encoding: &'static str, body: Bytes) -> Response {
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_HTML))
-    .header(header::CONTENT_LENGTH, body.len())
-    .header(header::CONTENT_ENCODING, encoding)
-    .header(header::VARY, ACCEPT_ENCODING)
-    .body(Body::from(body))
-    .expect("a page response builds")
+/// The page response carrying a body this layer compressed from `identity`. The transport compression layer passes a
+/// response that already sets `Content-Encoding` through, so this response names its encoding, its compressed length,
+/// the header its bytes vary on, and the form's tag: the identity page's tag with the coding's name.
+fn compressed_html(coding: CompressedEncoding, identity: &[u8], body: Bytes) -> Response {
+  let tag = coded_body_tag(identity, coding);
+  coded_response(&mimetypes::with_utf8_charset(TEXT_HTML), body, coding, &tag)
 }
 
 /// A recursive walk that applies no hidden-file or ignore-file filters.

@@ -27,7 +27,7 @@ record_live_runs() {
   missing="$(runs_missing_from "$RUNS_FILE" "$scan")" || return 1
   BLOCKERS="$(awk -F'\t' '$1 == "block" { print $2 }' <<<"$scan")"
   if [ -n "$missing" ]; then
-    printf '%s\n' "$missing" >> "$RUNS_FILE"
+    printf '%s\n' "$missing" >> "$RUNS_FILE" || return 1
   fi
   log "recorded $(grep -c . <<<"$missing") live run(s) that started after the first read, in $RUNS_FILE"
 }

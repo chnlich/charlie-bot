@@ -1154,7 +1154,7 @@ set_current() {
 }
 
 stop_old() {
-  record_live_runs || die "cannot read the run records in $HOME_DIR before the old server stops"
+  record_live_runs || die "cannot refresh the run records in $HOME_DIR before the old server stops"
   [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
   log "stopping the old server, pid $LISTENER ($OLD_IMPL): SIGTERM, ${STOP_WAIT_S}s budget"
   kill -TERM "$LISTENER" 2> /dev/null

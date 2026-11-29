@@ -1401,6 +1401,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: "Glob", owner: "infra/core", hint: "Use `charliebot_core::event_types::GLOB_TOOL`." },
   OwnerRow { name: "Grep", owner: "infra/core", hint: "Use `charliebot_core::event_types::GREP_TOOL`." },
+  OwnerRow { name: "cost-state", owner: "infra/core", hint: "Use `charliebot_core::event_types::COST_STATE`." },
   OwnerRow {
     name: "Content-Type",
     owner: "infra/core",

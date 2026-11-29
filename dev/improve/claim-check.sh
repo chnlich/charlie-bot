@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# The one claim test: whether a round's diff may change a path that a live claim in the in-flight list holds.
+# The one claim test: whether a round's diff adds a conflict with a live claim in the in-flight list.
 #
 #   dev/improve/claim-check.sh <head branch> <in-flight list>
 #
-# The diff is the head's change against origin/main, the round's base. A claim refuses the diff only when its
-# claimant's change conflicts with the round's change on that path: the three-way merge of the round's head and the
-# claimant branch's tip on origin (git merge-tree --write-tree) conflicts on the path. A clean merge passes, and stderr
-# names it as `claim passed:`. Two claims refuse without a merge test:
+# The diff is the head's change against origin/main, the round's base. For each claim on a path that the diff changes,
+# the check runs two three-way merges of the claimant branch's tip on origin (git merge-tree --write-tree): the round's
+# head with the tip, and origin/main with the tip. It compares the round's merge with origin/main's merge, so the claim
+# judges the conflicts the round adds, not the ones the claimant already has with main:
+#   - a claim refuses when the round's merge conflicts on a path that origin/main's merge leaves clean;
+#   - a claim refuses when both merges conflict on the path and the round's merge has a conflict region whose text
+#     origin/main's merge does not have: a new region, or a wider or changed one, which the round's change makes;
+#   - otherwise the claim passes. Stderr names it as `claim passed:`, and when origin/main's merge also conflicts on the
+#     path, it names the claim as stale against origin/main: its owner needs to rebase the claimant branch onto main.
+# Two claims refuse without a merge test:
 #   - a path in CLAIM_PATH_LEVEL_FILES, a generated lock file, whose merge does not show what the claimant changed;
 #   - a claim the list marks `local-only`: its work is not on origin, so no merge on origin can test it.
-# A claim also refuses, with its cause named, when the merge cannot be computed: the claimant branch is not on origin,
-# or git fails. An unknown result never passes. A round head that this clone does not hold is no conflict: the check
-# names it as `missing object <sha>` and returns 3, so a caller reports the missing object instead of a conflict.
+# A claim also refuses, with its cause named, when a merge cannot be computed: the claimant branch is not on origin,
+# origin/main is unreadable, or git fails. An unknown result never passes. A round head that this clone does not hold
+# is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing object
+# instead of a conflict.
 #
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
@@ -59,37 +66,163 @@ claim_tip() {
   printf '%s\n' "$tip"
 }
 
-# claim_conflicts <round commit> <claimant commit>: print the paths on which the three-way merge of the two commits
-# conflicts, one per line, and return 0. A clean merge prints nothing and returns 0. A merge that git cannot compute
-# prints its cause and returns 1. git merge-tree exits 1 both for a conflict and for an error, so exit 1 reads as a
-# conflict only when it prints a commit id followed by the conflicted paths.
-claim_conflicts() {
+# claim_merge <ours commit> <theirs commit>: print the three-way merge's tree id on the first line, then the paths that
+# the merge conflicts on, one per line, and return 0. A clean merge prints only its tree. The conflict style is pinned
+# to the default, so a reader's merge.conflictStyle cannot add a base section to a region's text. A merge that git
+# cannot compute prints its cause and returns 1. git merge-tree exits 1 both for a conflict and for an error, so exit 1
+# reads as a conflict only when it prints a commit id followed by the conflicted paths.
+claim_merge() {
   local ours=$1 theirs=$2 listing status
   local -a lines=()
-  if listing=$(git merge-tree --write-tree --name-only --no-messages "$ours" "$theirs" 2>&1); then
-    return 0
+  if listing=$(git -c merge.conflictStyle=merge merge-tree --write-tree --name-only --no-messages \
+    "$ours" "$theirs" 2>&1); then
+    status=0
   else
     status=$?
   fi
   mapfile -t lines <<<"$listing"
-  if (( status == 1 )) && (( ${#lines[@]} > 1 )) && [[ ${lines[0]} =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-    printf '%s\n' "${lines[@]:1}"
+  if [[ ${lines[0]} =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] &&
+    (( status == 0 || (status == 1 && ${#lines[@]} > 1) )); then
+    printf '%s\n' "${lines[@]}"
     return 0
   fi
   printf 'git merge-tree exited %s: %s\n' "$status" "$(one_line "$listing")"
   return 1
 }
 
+# claim_merge_tree <merge output>: print the tree id that claim_merge printed first.
+claim_merge_tree() {
+  head -n 1 <<<"$1"
+}
+
+# claim_conflicts_on <merge output> <path>: return 0 when the path is one of the paths that claim_merge's output lists
+# as conflicted. The first line is the tree id, so it is left out of the search.
+claim_conflicts_on() {
+  grep -qxF -- "$2" < <(tail -n +2 <<<"$1")
+}
+
+# claim_regions <merge tree> <path>: print one line per conflict region of the path in the merged tree, and return 0. A
+# region's line is the git blob id of its text: the head side's lines, the separator and the claimant side's lines, each
+# with its newline. The marker lines' labels stay out of the text, because a label names the merged commit, and the two
+# merges name different commits. A path whose merged content has no conflict markers, such as a binary file or a
+# modify-delete conflict, prints the blob id of the whole path, so its text is compared whole, or `absent` when the
+# tree has no such path. A git failure prints its cause and returns 1.
+claim_regions() {
+  local tree=$1 path=$2 blob content line text=
+  local inside=0 grep_status=0
+  if ! blob=$(git rev-parse --verify --quiet "$tree:$path"); then
+    printf 'absent\n'
+    return 0
+  fi
+  git grep -q -e '^<<<<<<< ' "$tree" -- "$path" || grep_status=$?
+  if (( grep_status == 1 )); then
+    printf '%s\n' "$blob"
+    return 0
+  fi
+  if (( grep_status != 0 )); then
+    printf 'git grep exited %s on %s in %s\n' "$grep_status" "$path" "$tree"
+    return 1
+  fi
+  if ! content=$(git cat-file blob "$blob"); then
+    printf 'cannot read the merged blob %s of %s\n' "$blob" "$path"
+    return 1
+  fi
+  while IFS= read -r line; do
+    if [[ $line == '<<<<<<< '* ]]; then
+      inside=1
+      text=
+    elif (( inside )) && [[ $line == '>>>>>>> '* ]]; then
+      if ! printf '%s' "$text" | git hash-object --stdin; then
+        printf 'cannot hash a conflict region of %s\n' "$path"
+        return 1
+      fi
+      inside=0
+    elif (( inside )); then
+      text+="$line"$'\n'
+    fi
+  done <<<"$content"
+}
+
+# claim_adds_region <round tree> <main tree> <path>: return 0 when the round's merged path holds a conflict region that
+# origin/main's merged path does not hold, and 1 when every region of the round's path is one of origin/main's. A git
+# failure prints its cause and returns 2.
+claim_adds_region() {
+  local round_tree=$1 main_tree=$2 path=$3 round_regions main_regions region
+  if ! round_regions=$(claim_regions "$round_tree" "$path"); then
+    printf '%s\n' "$round_regions"
+    return 2
+  fi
+  if ! main_regions=$(claim_regions "$main_tree" "$path"); then
+    printf '%s\n' "$main_regions"
+    return 2
+  fi
+  while IFS= read -r region; do
+    if ! grep -qxF -- "$region" <<<"$main_regions"; then
+      return 0
+    fi
+  done <<<"$round_regions"
+  return 1
+}
+
+# claim_stale_line <path> <claimant>: name on stderr a passing claim whose merge with origin/main conflicts on the path.
+# The claimant conflicts with main whatever the round changes, so its owner needs to rebase the claimant branch onto main.
+claim_stale_line() {
+  printf 'claim passed: path %s, claimed by %s: stale against origin/main, so its owner needs to rebase: ' "$1" "$2" >&2
+  printf 'its merge with origin/main conflicts on the path, and the round adds no conflict\n' >&2
+}
+
+# check_claimed_path <round merge> <main merge> <path> <claimant>: name on stderr the verdict on one claimed path, and
+# return 0 when the claim passes or 1 when it refuses. The claim refuses when the round's merge conflicts on the path
+# and origin/main's merge does not, or when both conflict and the round's merge has a conflict region that origin/main's
+# merge does not have. A passing claim that origin/main's merge also conflicts on is named stale.
+check_claimed_path() {
+  local round_out=$1 main_out=$2 path=$3 branch=$4 region_out region_status=0
+  if ! claim_conflicts_on "$round_out" "$path"; then
+    if claim_conflicts_on "$main_out" "$path"; then
+      claim_stale_line "$path" "$branch"
+    else
+      printf 'claim passed: path %s, claimed by %s: the merge with the round is clean\n' "$path" "$branch" >&2
+    fi
+    return 0
+  fi
+  if ! claim_conflicts_on "$main_out" "$path"; then
+    printf 'claimed path %s, claimed by %s: the merge conflicts with its change, and the merge with origin/main ' \
+      "$path" "$branch" >&2
+    printf 'does not\n' >&2
+    return 1
+  fi
+  region_out=$(claim_adds_region "$(claim_merge_tree "$round_out")" "$(claim_merge_tree "$main_out")" "$path") ||
+    region_status=$?
+  case $region_status in
+    0)
+      printf 'claimed path %s, claimed by %s: the merge conflicts with its change in a region that the merge with ' \
+        "$path" "$branch" >&2
+      printf 'origin/main does not have\n' >&2
+      return 1
+      ;;
+    1)
+      claim_stale_line "$path" "$branch"
+      return 0
+      ;;
+    *)
+      printf 'claimed path %s, claimed by %s: cannot compare its conflicts with origin/main: %s\n' \
+        "$path" "$branch" "$(one_line "$region_out")" >&2
+      return 1
+      ;;
+  esac
+}
+
 # check_inflight_claims <changed paths file> <head branch> <head rev> <in-flight list>: return 1 after naming on stderr
 # each claim that refuses the diff, and return 0 after naming each claim that passes. The head rev is the round's head
-# as this clone reads it. The head branch never refuses itself, and a claim the list marks absent-on-origin-main does
-# not refuse. An unreadable list refuses with its cause named (1), and so does an unknown merge. A head rev whose commit
-# this clone lacks returns 3 after naming `missing object <head rev>`, and no claim is judged: the check reads the head
-# from this clone and fetches nothing, so the merge entry fetches the pull request's head before it runs.
+# as this clone reads it, and origin/main is the round's base. The head branch never refuses itself, and a claim the
+# list marks absent-on-origin-main does not refuse. An unreadable list or origin/main refuses with its cause named (1),
+# and so does an unknown merge. A head rev whose commit this clone lacks returns 3 after naming `missing object <head
+# rev>`, and no claim is judged: the check reads the head from this clone and fetches nothing, so the merge entry
+# fetches the pull request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
-  local -A changed_paths=() merged=() merge_error=() conflicts=()
-  local path claimed branch marker head_commit tip out found=0
+  local -A changed_paths=() merged=() merge_error=() round_out=() main_out=()
+  local path claimed branch marker head_commit main_commit tip found=0
   if [[ ! -r $list ]]; then
     printf 'cannot read the in-flight list %s\n' "$list" >&2
     return 1
@@ -97,6 +230,10 @@ check_inflight_claims() {
   if ! head_commit=$(git rev-parse --verify --quiet "$head_rev^{commit}"); then
     printf 'missing object %s: the round head is not in this clone\n' "$head_rev" >&2
     return 3
+  fi
+  if ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
+    printf 'cannot read origin/main, the round base, for the claim check\n' >&2
+    return 1
   fi
   while IFS= read -r path; do
     if [[ -n $path ]]; then
@@ -124,25 +261,20 @@ check_inflight_claims() {
     fi
     if [[ -z ${merged["$branch"]:-} ]]; then
       merged["$branch"]=1
-      if tip=$(claim_tip "$branch"); then
-        if out=$(claim_conflicts "$head_commit" "$tip"); then
-          conflicts["$branch"]=$out
-        else
-          merge_error["$branch"]=$out
-        fi
-      else
+      if ! tip=$(claim_tip "$branch"); then
         merge_error["$branch"]=$tip
+      elif ! round_out["$branch"]=$(claim_merge "$head_commit" "$tip"); then
+        merge_error["$branch"]=${round_out["$branch"]}
+      elif ! main_out["$branch"]=$(claim_merge "$main_commit" "$tip"); then
+        merge_error["$branch"]=${main_out["$branch"]}
       fi
     fi
     if [[ -n ${merge_error["$branch"]:-} ]]; then
-      printf 'claimed path %s, claimed by %s: cannot compute the merge with its change: %s\n' \
+      printf 'claimed path %s, claimed by %s: cannot compute its merge: %s\n' \
         "$claimed" "$branch" "${merge_error["$branch"]}" >&2
       found=1
-    elif grep -qxF -- "$claimed" <<<"${conflicts["$branch"]:-}"; then
-      printf 'claimed path %s, claimed by %s: the merge conflicts with its change\n' "$claimed" "$branch" >&2
+    elif ! check_claimed_path "${round_out["$branch"]}" "${main_out["$branch"]}" "$claimed" "$branch"; then
       found=1
-    else
-      printf 'claim passed: path %s, claimed by %s: the merge with the round is clean\n' "$claimed" "$branch" >&2
     fi
   done < "$list"
   [[ $found -eq 0 ]]

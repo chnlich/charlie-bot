@@ -392,9 +392,35 @@ fn write_numbered(clone: &Path, path: &str, edited: Option<(usize, &str)>) {
   std::fs::write(clone.join(path), text).unwrap();
 }
 
+/// Replaces line `at` of `path` in `clone` with `text` and keeps the file's other lines, so an edit made after another
+/// one keeps that edit.
+fn edit_numbered(clone: &Path, path: &str, at: usize, text: &str) {
+  let file = clone.join(path);
+  let edited: String = std::fs::read_to_string(&file)
+    .unwrap()
+    .lines()
+    .enumerate()
+    .map(|(index, line)| if index + 1 == at { format!("{text}\n") } else { format!("{line}\n") })
+    .collect();
+  std::fs::write(file, edited).unwrap();
+}
+
 /// A work clone whose origin/main holds `path` as ten numbered lines. The claimant branch on origin edits line
 /// `claim_line`, and the topic branch, HEAD_BRANCH, edits line `topic_line`: each branch is one commit ahead of main.
 fn claim_repo(sandbox: &Sandbox, env: &Env, path: &str, claim_line: usize, topic_line: usize) -> PathBuf {
+  claim_repo_with_main_edit(sandbox, env, path, claim_line, None, topic_line)
+}
+
+/// `claim_repo`, with origin/main also edited at `main_edit` after the claimant branched, so the claimant already
+/// conflicts with main on that line. The topic branch starts from the edited main, so the head carries main's edit.
+fn claim_repo_with_main_edit(
+  sandbox: &Sandbox,
+  env: &Env,
+  path: &str,
+  claim_line: usize,
+  main_edit: Option<(usize, &str)>,
+  topic_line: usize,
+) -> PathBuf {
   let origin = sandbox.dir("origin.git");
   let clone = sandbox.dir("clone");
   git(env, sandbox.root(), &["init", "--bare", "-q", origin.to_str().unwrap()]);
@@ -409,8 +435,13 @@ fn claim_repo(sandbox: &Sandbox, env: &Env, path: &str, claim_line: usize, topic
   git(env, &clone, &["commit", "-q", "-am", "claimant edit"]);
   git(env, &clone, &["push", "-q", "origin", OTHER_CLAIMANT]);
   git(env, &clone, &["switch", "-q", "main"]);
+  if let Some((line, text)) = main_edit {
+    write_numbered(&clone, path, Some((line, text)));
+    git(env, &clone, &["commit", "-q", "-am", "main edit"]);
+    git(env, &clone, &["push", "-q", "origin", "main"]);
+  }
   git(env, &clone, &["switch", "-q", "-c", HEAD_BRANCH]);
-  write_numbered(&clone, path, Some((topic_line, "topic edit")));
+  edit_numbered(&clone, path, topic_line, "topic edit");
   git(env, &clone, &["commit", "-q", "-am", "topic edit"]);
   clone
 }
@@ -444,6 +475,59 @@ fn a_pr_create_refuses_a_claim_whose_merge_with_the_diff_conflicts() {
   let sandbox = Sandbox::new();
   let (env, gh_log, _home) = post(&sandbox);
   let clone = claim_repo(&sandbox, &env, "seed.txt", 5, 5);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  write_inflight_list(&env, &[("seed.txt", OTHER_CLAIMANT)]);
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run
+      .stderr
+      .lines()
+      .any(|line| line.contains("seed.txt") && line.contains(OTHER_CLAIMANT) && line.contains("conflicts")),
+    "the refusal names the path, the claimant and the conflict: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_passes_a_claim_already_in_conflict_with_main_when_the_round_adds_no_conflict_and_names_it_stale() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  // origin/main edits line 1, which the claimant edits too, so the claimant conflicts with main there. The topic
+  // edits line 10, a different region, so the round's merge holds the same conflict and nothing new.
+  let clone = claim_repo_with_main_edit(&sandbox, &env, "seed.txt", 1, Some((1, "main edit")), 10);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  write_inflight_list(&env, &[("seed.txt", OTHER_CLAIMANT)]);
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains("claim passed")
+        && line.contains("stale")
+        && line.contains("rebase")
+        && line.contains("seed.txt")
+        && line.contains(OTHER_CLAIMANT)
+    }),
+    "the passed claim names its path, its claimant and the stale rebase: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_a_claim_already_in_conflict_with_main_when_the_round_changes_that_region() {
+  let sandbox = Sandbox::new();
+  let (env, gh_log, _home) = post(&sandbox);
+  // origin/main and the topic both edit line 1, where the claimant edits too: the round adds a conflict region that
+  // origin/main's merge does not have, so the claim refuses although it already conflicts with main.
+  let clone = claim_repo_with_main_edit(&sandbox, &env, "seed.txt", 1, Some((1, "main edit")), 1);
   let body = body_file(&sandbox, "body.md", CLEAN_BODY);
   write_inflight_list(&env, &[("seed.txt", OTHER_CLAIMANT)]);
 

@@ -123,11 +123,6 @@ pub fn resolve(plain: &Path) -> Option<RunLog> {
   compressed.is_file().then(|| RunLog { plain: plain.to_path_buf(), stored: compressed })
 }
 
-/// [`resolve`] for one log file of a run directory.
-pub fn resolve_in(run_dir: &Path, kind: &RunLogKind) -> Option<RunLog> {
-  resolve(&run_dir.join(kind.file_name()))
-}
-
 /// The path a reader should open for the log at `plain`: the file that exists, plain or compressed.
 pub fn existing_path(plain: &Path) -> Option<PathBuf> {
   resolve(plain).map(|log| log.stored)
@@ -212,7 +207,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join(RUN_EVENTS_NAME);
     fs::write(&plain, b"{\"a\": 1}\n").unwrap();
-    let log = resolve_in(dir.path(), &RunLogKind::Events).expect("the plain log resolves");
+    let log = resolve(&dir.path().join(RunLogKind::Events.file_name())).expect("the plain log resolves");
     assert_eq!(log.plain_path(), plain);
     assert_eq!(log.stored_path(), plain);
     assert!(!log.is_compressed());
@@ -224,7 +219,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let content = b"{\"a\": 1}\n{\"b\": 2}\n".repeat(100);
     let plain = compressed_log(dir.path(), RAW_LOG_NAME, &content);
-    let log = resolve_in(dir.path(), &RunLogKind::Raw).expect("the compressed log resolves");
+    let log = resolve(&dir.path().join(RunLogKind::Raw.file_name())).expect("the compressed log resolves");
     assert_eq!(log.plain_path(), plain);
     assert_eq!(log.stored_path(), compressed_path(&plain));
     assert!(log.is_compressed());
@@ -235,8 +230,8 @@ mod tests {
   #[test]
   fn a_missing_log_resolves_to_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(resolve_in(dir.path(), &RunLogKind::Events).is_none());
-    assert!(resolve_in(dir.path(), &RunLogKind::RawRotated(1)).is_none());
+    assert!(resolve(&dir.path().join(RunLogKind::Events.file_name())).is_none());
+    assert!(resolve(&dir.path().join(RunLogKind::RawRotated(1).file_name())).is_none());
     assert!(read_bytes(&dir.path().join(RUN_EVENTS_NAME)).unwrap().is_none());
     assert!(open(&dir.path().join(RUN_EVENTS_NAME)).unwrap().is_none());
   }
@@ -256,7 +251,7 @@ mod tests {
   fn rotated_names_resolve_like_the_raw_name() {
     let dir = tempfile::tempdir().unwrap();
     compressed_log(dir.path(), &RunLogKind::RawRotated(3).file_name(), b"rotated");
-    let log = resolve_in(dir.path(), &RunLogKind::RawRotated(3)).expect("the rotated log resolves");
+    let log = resolve(&dir.path().join(RunLogKind::RawRotated(3).file_name())).expect("the rotated log resolves");
     assert_eq!(log.read_to_string().unwrap(), "rotated");
   }
 

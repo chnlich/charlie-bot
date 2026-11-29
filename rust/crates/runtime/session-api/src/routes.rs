@@ -225,8 +225,8 @@ impl StatusBody {
     Self { plain, gzip: OnceLock::new() }
   }
 
-  /// The bytes a request that accepts gzip sends, or plain bytes otherwise. `compress` makes the gzip form, and runs with
-  /// no memo lock held.
+  /// The bytes a request that accepts gzip sends, or plain bytes otherwise. `compress` makes the gzip form, and runs
+  /// with no memo lock held.
   fn bytes(&self, wants_gzip: bool, compress: impl FnOnce(&[u8]) -> Vec<u8>) -> Bytes {
     if !wants_gzip {
       return self.plain.clone();
@@ -259,9 +259,9 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 
 /// The response for one status body, gzip-compressed when the request accepts gzip.
 ///
-/// The status answer takes gzip alone, by the static assets' rule ([`ResponseEncoding::for_gzip_request`]), so it carries
-/// [`HandlerNegotiated`]: a client that takes only zstd gets the identity body the parent served, not the zstd form the
-/// transport would otherwise give it.
+/// The status answer takes gzip alone, by the static assets' rule ([`ResponseEncoding::for_gzip_request`]), so it
+/// carries [`HandlerNegotiated`]: a client that takes only zstd gets the identity body the parent served, not the zstd
+/// form the transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
   let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
   let mut response = json_bytes_response(body.bytes(coding.is_some(), gzip_memoized_body), coding);

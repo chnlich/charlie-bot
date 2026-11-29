@@ -286,8 +286,8 @@ fn compressed_body_with_input_limit(
   })
 }
 
-/// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key` for
-/// the next request. The compression runs with the memo's lock released, and the insert keeps the first form stored
+/// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key`
+/// for the next request. The compression runs with the memo's lock released, and the insert keeps the first form stored
 /// under the key. A response with no key is compressed and not kept.
 fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compress: impl FnOnce() -> Vec<u8>) -> Bytes {
   if let Some(key) = &key

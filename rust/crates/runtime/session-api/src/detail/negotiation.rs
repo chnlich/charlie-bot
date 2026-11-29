@@ -42,8 +42,9 @@ pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: Compres
   })
 }
 
-/// The compressed form of an events file: the form `memo` holds for its path and `(mtime, size)`, or `compress`'s output
-/// of the file's bytes kept for the next request. The file read and the compression run with the memo's lock released.
+/// The compressed form of an events file: the form `memo` holds for its path and `(mtime, size)`, or `compress`'s
+/// output of the file's bytes kept for the next request. The file read and the compression run with the memo's lock
+/// released.
 fn kept_file_form(
   memo: &FileCompressedMemo,
   path: &Path,

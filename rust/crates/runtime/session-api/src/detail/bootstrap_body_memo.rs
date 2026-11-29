@@ -90,9 +90,9 @@ fn bootstrap_body(
   Ok((bytes, Some(coding), untrimmed))
 }
 
-/// The compressed form of one bootstrap body: the form the memo holds for `plain`, or `compress`'s output. The output is
-/// kept when `held` says the memo keeps this body. The compression runs with the memo's lock released; the form is kept
-/// only while the memo still holds `plain`.
+/// The compressed form of one bootstrap body: the form the memo holds for `plain`, or `compress`'s output. The output
+/// is kept when `held` says the memo keeps this body. The compression runs with the memo's lock released; the form is
+/// kept only while the memo still holds `plain`.
 fn kept_bootstrap_form(
   memo: &BootstrapBodyMemo,
   entry: MutexGuard<'_, Option<BodyMemoEntry>>,

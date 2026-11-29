@@ -805,8 +805,8 @@ fn is_falsy(value: &Value) -> bool {
   }
 }
 
-/// The response key of the chat platform a session is bound to (`slack`, `discord`, `feishu`). It is absent for a session
-/// bound to no chat thread.
+/// The response key of the chat platform a session is bound to (`slack`, `discord`, `feishu`). It is absent for a
+/// session bound to no chat thread.
 pub const CHANNEL_PLATFORM: &str = "channel_platform";
 
 /// The metadata rendered as the response model does, excluding `task.goal`. `channel_platform` names the platform of a

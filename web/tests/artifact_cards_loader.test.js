@@ -12,17 +12,19 @@ const LOADER_JS = fs.readFileSync(
   path.join(__dirname, '..', 'templates', 'artifacts', 'artifact-cards.js'), 'utf8');
 
 // The rendered-message root the loader's forward reads: anchors whose hrefs name paths, and the message's own text.
-function messageRoot({hrefs = [], text = ''} = {}) {
+function messageRoot({hrefs = [], text = '', isConnected = true} = {}) {
   const anchors = hrefs.map((href) => ({tagName: 'A', getAttribute: (name) => (name === 'href' ? href : null)}));
   return {
     querySelectorAll: (selector) => (selector === '[href*="artifacts/"]'
       ? anchors.filter((anchor) => anchor.getAttribute('href').indexOf('artifacts/') !== -1)
       : []),
     textContent: text,
+    isConnected,
   };
 }
 
 function buildContext({moduleLoaded = false, loadFails = false, styleFails = false} = {}) {
+  const pageDocument = {page: 'the chat page'};
   const loads = [];
   const styleLoads = [];
   const fileLinkLoads = [];
@@ -30,6 +32,7 @@ function buildContext({moduleLoaded = false, loadFails = false, styleFails = fal
   const embedded = [];
   const errors = [];
   const context = {
+    document: pageDocument,
     console: {error(...args) { errors.push(args.join(' ')); }},
     // The chat page's file-link loader: the artifact module reads the helpers the module installs.
     loadFileLinks() {
@@ -133,4 +136,13 @@ test('a stylesheet that fails leaves the card readable, so the module still load
   assert.match(errors[0], /^artifact cards: .*the page stylesheet did not load/);
   assert.deepEqual(loads.map((load) => load.key), ['artifacts-cards']);
   assert.deepEqual(embedded, [root]);
+});
+
+test('a message root that the turn engine moved into the page hands its card to the page', async () => {
+  const {loads, processors, embedded, context} = buildContext();
+  const root = messageRoot({hrefs: ['/absolute_filepath/home/artifacts/page.html'], isConnected: false});
+  processors[0](root);
+  await settle();
+  assert.equal(loads.length, 1);
+  assert.deepEqual(embedded, [context.document], 'the cards go to the messages that now sit on the page');
 });

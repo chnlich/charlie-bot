@@ -36,7 +36,9 @@ Chat.registerMessagePostProcessor(function(root) {
   const namesArtifact = anchors.some((anchor) => ARTIFACT_PAGE_SOURCE.test(anchor.getAttribute('href') || ''))
     || ARTIFACT_PAGE_SOURCE.test(root.textContent || '');
   if (!namesArtifact) return;
+  // The turn engine builds a message in its own root and then moves the message into the page, so a root that has
+  // left the page holds no message by the time the module arrives. Its cards go to the messages on the page instead.
   loadArtifactCards()
-    .then(() => Chat.embedLinkedHtmlArtifacts(root))
+    .then(() => Chat.embedLinkedHtmlArtifacts(root.isConnected ? root : document))
     .catch((error) => console.error('artifact cards:', error));
 });

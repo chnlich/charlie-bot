@@ -13,6 +13,7 @@ use axum::response::Response;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, validation};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::paths;
 use charliebot_registry::{FeatureContext, Registry};
@@ -118,11 +119,11 @@ async fn list_branches(State(state): State<Arc<GitState>>, Query(query): Query<P
   let mut repo_path = PathBuf::from(paths::expanduser(&repo));
   // This check is wider than `resolve_repo`'s: a path that IS a `.git` directory passes, since git resolves the repo
   // from the directory it runs in.
-  if !repo_path.join(".git").exists() && repo_path.file_name() != Some(OsStr::new(".git")) {
+  if !repo_path.join(GIT_DIR_NAME).exists() && repo_path.file_name() != Some(OsStr::new(GIT_DIR_NAME)) {
     return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("Not a git repo: {repo}"));
   }
   // The signature reads `<repo>/.git`, so a `.git` path normalizes to its parent: the same repo, one memo key.
-  if repo_path.file_name() == Some(OsStr::new(".git")) {
+  if repo_path.file_name() == Some(OsStr::new(GIT_DIR_NAME)) {
     repo_path = parent_of(&repo_path);
   }
   let lines = match state.branch_lines(&repo_path).await {
@@ -361,7 +362,7 @@ async fn revision_line_count(repo: &Path, revision: &str, path: &str) -> Result<
 /// workspace directory or a registered diff root.
 fn resolve_repo(repo: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<PathBuf, Response> {
   let repo_path = paths::realpath(&PathBuf::from(paths::expanduser(repo)));
-  if !repo_path.join(".git").exists() {
+  if !repo_path.join(GIT_DIR_NAME).exists() {
     return Err(responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &format!("Not a git repo: {repo}")));
   }
   let mut roots: Vec<PathBuf> =

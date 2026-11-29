@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, bail};
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::str_repr;
 use charliebot_registry::turn::{DELIVERY_FULL, DELIVERY_INDEX};
@@ -138,7 +139,7 @@ static ENSURE_STORE_LOCK: Mutex<()> = Mutex::new(());
 pub fn ensure_store(memory_dir: &Path) -> anyhow::Result<()> {
   let _guard = ENSURE_STORE_LOCK.lock().expect("the memory store lock was poisoned by an earlier ensure_store");
   fs::create_dir_all(memory_dir).with_context(|| format!("create {}", memory_dir.display()))?;
-  if !memory_dir.join(".git").exists() {
+  if !memory_dir.join(GIT_DIR_NAME).exists() {
     git_init(memory_dir)?;
   }
   seed_if_missing(&memory_dir.join(TOPICS_FILENAME), DEFAULT_MEMORY_TOPICS)?;

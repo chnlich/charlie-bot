@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 
 /// One discovered repository: the directory's name and its resolved absolute path.
@@ -26,7 +27,7 @@ pub(crate) fn discover(cfg: &CharlieBotConfig) -> io::Result<Vec<Repo>> {
     for child in std::fs::read_dir(parent)? {
       let child = child?;
       let child_path = child.path();
-      if !child_path.is_dir() || !child_path.join(".git").exists() {
+      if !child_path.is_dir() || !child_path.join(GIT_DIR_NAME).exists() {
         continue;
       }
       let path = paths::display(&paths::realpath(&child_path));

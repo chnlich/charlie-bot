@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::{config, repo_root};
 
 use crate::exemptions;
@@ -16,7 +17,7 @@ use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
 
 /// The directories the walk never enters: version control, build output and environments.
-const SKIPPED_DIRS: [&str; 5] = [".git", "target", "node_modules", ".venv", "__pycache__"];
+const SKIPPED_DIRS: [&str; 5] = [GIT_DIR_NAME, "target", "node_modules", ".venv", "__pycache__"];
 
 /// The text files under `dir`, in walk order. Hidden files count. Ignored files and the skipped directories do not.
 pub(crate) fn walk(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {

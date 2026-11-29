@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::git::GIT_DIR_NAME;
 
 use super::task_spec_headings::{is_heading, is_next_heading};
 
@@ -66,7 +67,7 @@ fn normalize_origin(origin: &str) -> String {
     origin.to_string()
   };
   let remote = remote.trim_end_matches('/');
-  remote.strip_suffix(".git").unwrap_or(remote).to_string()
+  remote.strip_suffix(GIT_DIR_NAME).unwrap_or(remote).to_string()
 }
 
 pub(super) fn check_source_files(spec: &str, repo: &Path) -> Result<(), CliExit> {

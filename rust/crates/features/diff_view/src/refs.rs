@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -55,7 +56,7 @@ pub(crate) fn signature(repo: &Path) -> io::Result<Signature> {
 
 /// The git dir and the common dir, following a worktree's `.git` file and its `commondir` link.
 fn git_dirs(repo: &Path) -> io::Result<(PathBuf, PathBuf)> {
-  let dot_git = repo.join(".git");
+  let dot_git = repo.join(GIT_DIR_NAME);
   let git_dir = if dot_git.is_file() {
     let text = std::fs::read_to_string(&dot_git)?;
     let line = text.trim();

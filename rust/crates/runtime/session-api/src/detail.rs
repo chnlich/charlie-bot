@@ -2949,28 +2949,7 @@ backends:
     assert_eq!(decoded, window);
     assert_eq!(window_bytes.as_ref(), gzip_level_four(window), "the events tail is served at gzip level four");
 
-    let full_req = Request::builder()
-      .uri("/events.jsonl")
-      .header(header::ACCEPT_ENCODING, "zstd, gzip")
-      .body(Body::empty())
-      .unwrap();
-    let full_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
-    assert_eq!(full_resp.headers()[header::CONTENT_ENCODING], "zstd");
-    assert_eq!(full_resp.headers()[header::VARY], "Accept-Encoding");
-    let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
-  }
-
-  #[tokio::test]
-  async fn events_jsonl_serves_the_window_uncompressed_when_gzip_is_not_accepted() {
-    let (_home, features) = feature_context();
-    let meta = crate::test_support::create_node(&features.store, "events-identity", None, TaskProfile::Manager).await;
-    let path = features.store.chat_events_path(&meta.id);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let raw = "{\"type\":\"user\",\"content\":\"hello\"}\n{\"type\":\"assistant\",\"content\":\"world\"}\n";
-    fs::write(&path, raw).unwrap();
-    let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
-
+    // A client that does not accept gzip gets the window uncompressed, as the parent serves it.
     for accept in [Some("zstd"), None] {
       let mut builder = Request::builder().uri("/events.jsonl?tail=1");
       if let Some(accept) = accept {
@@ -2983,5 +2962,16 @@ backends:
       let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
       assert_eq!(bytes.as_ref(), window);
     }
+
+    let full_req = Request::builder()
+      .uri("/events.jsonl")
+      .header(header::ACCEPT_ENCODING, "zstd, gzip")
+      .body(Body::empty())
+      .unwrap();
+    let full_resp = events_jsonl(State(Arc::clone(&features)), AxumPath(meta.id.clone()), full_req).await;
+    assert_eq!(full_resp.headers()[header::CONTENT_ENCODING], "zstd");
+    assert_eq!(full_resp.headers()[header::VARY], "Accept-Encoding");
+    let full_bytes = axum::body::to_bytes(full_resp.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(zstd::decode_all(&full_bytes[..]).unwrap(), raw.as_bytes());
   }
 }

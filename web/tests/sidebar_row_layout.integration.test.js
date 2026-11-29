@@ -191,7 +191,7 @@ async function measureList(listHtml, width, measure) {
     const page = await openPage(chrome.cdp, `http://127.0.0.1:${server.address().port}/`,
       {width: width + 40, height: 900});
     try {
-      await until(async () => (await page.evaluate("document.readyState")) === 'complete', 'the sidebar page');
+      await until(async () => (await page.evaluate('document.readyState')) === 'complete', 'the sidebar page');
       return await page.evaluate(measure);
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});

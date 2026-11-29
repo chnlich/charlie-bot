@@ -95,7 +95,7 @@ function clickRename(dom, id = 's1') {
 }
 
 test('row handlers carry no session name: every startRename call holds only the id', () => {
-  const hostile = "O'Brien & Co <b>\"x\"";
+  const hostile = 'O\'Brien & Co <b>"x"';
   for (const filter of ['all', 'scheduled']) {
     const html = loadGroups().Sidebar.renderSessionItem(
       {id: 's1', name: hostile, updated_at: '2026-07-29T17:12:00Z'}, filter);
@@ -180,7 +180,7 @@ test('the row name is hidden and the row is renaming while the field is open', (
 });
 
 test('hostile names round-trip exactly through the prefill', () => {
-  const hostile = "O'Brien & Co\nline2 \\ end";
+  const hostile = 'O\'Brien & Co\nline2 \\ end';
   const dom = makeDom({rowName: hostile, headerName: 'stale header'});
   clickRename(dom);
   assert.equal(dom.input.value, hostile);

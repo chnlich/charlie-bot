@@ -99,9 +99,9 @@ test('the For you view lists the cold-read checks under no role', () => {
 });
 
 // The usage lines and the reason that a failed charlie-code run writes to its error row.
-const ERROR_TEXT = "Error: Agent error: Usage: charlie-code [OPTIONS]\n"
-    + "Try 'charlie-code --help' for help.\n\n"
-    + "Error: Invalid value: --image: '/tmp/example.jpg' is 5000000 bytes; the limit is 4194304 bytes (4 MiB)";
+const ERROR_TEXT = 'Error: Agent error: Usage: charlie-code [OPTIONS]\n'
+    + 'Try \'charlie-code --help\' for help.\n\n'
+    + 'Error: Invalid value: --image: \'/tmp/example.jpg\' is 5000000 bytes; the limit is 4194304 bytes (4 MiB)';
 
 test('an error row renders left-aligned in the red palette with every line of its text', () => {
   const context = loadChatRendering();

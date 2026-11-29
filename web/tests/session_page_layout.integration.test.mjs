@@ -253,7 +253,7 @@ for (const {width, height} of VIEWPORTS) {
   test(`the expanded single-account usage strip holds its toggle inside its bounds at ${width} px`,
     {timeout: 120000}, async () => {
       const m = await withSessionPage({width, height, usage: USAGE, bound: false}, async (page) => {
-        await page.evaluate("document.getElementById('ext-usage-toggle').click()");
+        await page.evaluate('document.getElementById(\'ext-usage-toggle\').click()');
         return page.evaluate(MEASURE);
       });
       assert.equal(m.stripShown, true, 'the usage strip stays shown when expanded');
@@ -302,7 +302,7 @@ for (const {width, height} of VIEWPORTS) {
     const m = await withSessionPage({width, height, usage: USAGE, bound: true}, async (page) => {
       await page.evaluate(`openTaskContextModal(${JSON.stringify(SESSION_ID)}), true`);
       await until(async () => page.evaluate(
-        "document.getElementById('task-context-modal-body').textContent.includes('Scheduled task')",
+        'document.getElementById(\'task-context-modal-body\').textContent.includes(\'Scheduled task\')',
       ), 'the Scheduled task section in the dialog');
       return page.evaluate(DIALOG_SECTION);
     });
@@ -332,7 +332,7 @@ for (const {name, width, height, mainWidth, bars} of STRIP_WINDOWS) {
   test(`the expanded usage panel fits ${name} with no sideways scroll and no reading under the chip`,
     {timeout: 120000}, async () => {
       const m = await withSessionPage({width, height, usage: CROWDED_USAGE, bound: false, mainWidth}, async (page) => {
-        await page.evaluate("document.getElementById('ext-usage-toggle').click()");
+        await page.evaluate('document.getElementById(\'ext-usage-toggle\').click()');
         return page.evaluate(STRIP_FIT);
       });
       assert.ok(m.scrollWidth <= m.clientWidth + 1,

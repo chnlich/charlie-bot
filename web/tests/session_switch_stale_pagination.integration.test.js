@@ -164,8 +164,8 @@ test('interleaving (a): stale page landing between placeholder and render is dro
 
   assert.deepEqual(h.fetchCalls, [A_PAGE_900], 'no auto-continue chain and no fresh A request may leak');
   const sentinel = findSentinel(h);
-  assert.ok(sentinel, "B's sentinel must survive the stale landing");
-  assert.equal(sentinel.getAttribute('data-state'), 'idle', "B's has_more must not be overwritten");
+  assert.ok(sentinel, 'B\'s sentinel must survive the stale landing');
+  assert.equal(sentinel.getAttribute('data-state'), 'idle', 'B\'s has_more must not be overwritten');
   assert.doesNotMatch(collectText(h.messages), /A-OLDER-PAGE/, 'no A message node in the container');
 
   h.messages.scrollTop = 0;
@@ -187,7 +187,7 @@ test('interleaving (b): stale page landing after B rendered, no B flight, is dro
   assert.deepEqual(h.fetchCalls, [A_PAGE_900], 'the dropped page must not spawn any request');
   const sentinel = findSentinel(h);
   assert.ok(sentinel, 'a stale has_more:false page must not strip B of its sentinel');
-  assert.equal(sentinel.getAttribute('data-state'), 'idle', "B's has_more must not be overwritten");
+  assert.equal(sentinel.getAttribute('data-state'), 'idle', 'B\'s has_more must not be overwritten');
   assert.doesNotMatch(collectText(h.messages), /A-OLDER-PAGE/, 'no A message node in the container');
 
   h.messages.scrollTop = 0;
@@ -219,7 +219,7 @@ test('interleaving (c): stale page landing while B own pagination is in flight i
       'the whole fill chain derives from B own cursor; A next cursor (800) never enters it');
   assert.doesNotMatch(collectText(h.messages), /A-OLDER-PAGE/, 'no A message node in the container');
   assert.ok(!findSentinel(h),
-      "B's own has_more:false ended the chain; the dropped A page's has_more:true never revived it");
+      'B\'s own has_more:false ended the chain; the dropped A page\'s has_more:true never revived it');
 });
 
 // ---------------------------------------------------------------------------

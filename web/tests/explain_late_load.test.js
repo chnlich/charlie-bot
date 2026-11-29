@@ -26,7 +26,7 @@ function load({readyState = 'complete', sessionId = 'sid-1'} = {}) {
   const context = {
     Chat: {
       escapeHtmlAttr: (value) => String(value == null ? '' : value),
-      escapeJsSingleQuoted: (value) => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'"),
+      escapeJsSingleQuoted: (value) => String(value).replace(/\\/g, '\\\\').replace(/'/g, '\\\''),
       registerSeparatorButton: (render) => { separatorButton = render; },
       registerSeparatorPanel: () => ({}),
       repaintRoundButtons: (root) => repainted.push(root),

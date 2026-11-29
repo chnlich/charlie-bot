@@ -275,8 +275,8 @@ test('at desktop width the Waiting on you label sits in the Now label column, le
     })()`);
     assert.ok(layout.labelDrawn, 'the label is visible and carries text');
     assert.ok(layout.labelWidth > 0 && layout.labelHeight > 0, 'the label takes a box');
-    assert.equal(layout.labelLeft, layout.nowLabelLeft, "the label starts in the Now row's label column");
-    assert.equal(layout.labelWidth, layout.nowLabelWidth, "the label is as wide as the Now row's label column");
+    assert.equal(layout.labelLeft, layout.nowLabelLeft, 'the label starts in the Now row\'s label column');
+    assert.equal(layout.labelWidth, layout.nowLabelWidth, 'the label is as wide as the Now row\'s label column');
     assert.equal(layout.nowUpdatedLeft, layout.nowValueLeft,
       'an empty Now keeps its update time flush with the value column');
     assert.ok(layout.precedesFirst, 'the label precedes the first item in the document');
@@ -312,8 +312,8 @@ test('at mobile width the Waiting on you label is drawn above the first item', a
     assert.ok(layout.precedesFirst, 'the label precedes the first item in the document');
     assert.ok(layout.labelBottom <= layout.firstTop,
       `the label's bottom ${layout.labelBottom}px sits above the first item's top ${layout.firstTop}px`);
-    assert.equal(layout.labelLeft, layout.rowLeft, "the label starts at the row's left edge");
+    assert.equal(layout.labelLeft, layout.rowLeft, 'the label starts at the row\'s left edge');
     assert.equal(layout.nowUpdatedLeft, layout.rowLeft,
-      "an empty Now keeps its update time flush at the row's left edge");
+      'an empty Now keeps its update time flush at the row\'s left edge');
   }, {mobile: true});
 });

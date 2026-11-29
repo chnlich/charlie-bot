@@ -21,7 +21,7 @@ function preHtml(html) {
 function textContent(html) {
   return String(html).replace(/<[^>]*>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    .replace(/&#39;/g, '\'').replace(/&amp;/g, '&');
 }
 
 function unwrapForBaseline(context) {
@@ -143,7 +143,7 @@ test('surrogate-pair emoji box whole', async () => {
   }
 });
 
-test("combining marks and U+FE0F attach to the wide char's box", async () => {
+test('combining marks and U+FE0F attach to the wide char\'s box', async () => {
   const context = await loadRendererContext();
   const w = context.wrapWideChars;
   assert.equal(w('\u4e2d\u0301'), '<span class="wc2ch">\u4e2d\u0301</span>');
@@ -164,7 +164,7 @@ test('blocks without wide chars render byte-identical to the unwrapped bytes', a
   assert.equal(wrapped, baseline);
 });
 
-test("copyCode's textContent source is byte-identical through the wrap", async () => {
+test('copyCode\'s textContent source is byte-identical through the wrap', async () => {
   const context = await loadRendererContext(shapedHljs);
   const code = 'const \u4e2d\u6587 = "a<b>&c"; // \u2500\u2502 \u00b1 \u{1F600}';
   const html = context.marked.parse('```js\n' + code + '\n```');

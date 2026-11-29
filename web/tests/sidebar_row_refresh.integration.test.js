@@ -218,7 +218,7 @@ test('a row archived while the socket was closed leaves the list when it reopens
 
   page.connect();
   page.socket().emitOpen();
-  assert.equal(page.listLoadCount(), 0, "a page load's first socket reloads nothing");
+  assert.equal(page.listLoadCount(), 0, 'a page load\'s first socket reloads nothing');
 
   // The network close, and the reopen its backoff lands.
   page.socket().emitClose({code: 1006});

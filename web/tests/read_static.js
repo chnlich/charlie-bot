@@ -108,7 +108,7 @@ function iconTableScript() {
 // so the table and cbIcon are also set on the global, where the chat modules read them as bare names.
 function runIconModule(context) {
   if (typeof context.cbIcon === 'function') return;
-  vm.runInContext("if (typeof window === 'undefined') { globalThis.window = globalThis; }", context);
+  vm.runInContext('if (typeof window === \'undefined\') { globalThis.window = globalThis; }', context);
   vm.runInContext(iconTableScript(), context, {filename: 'icons.table.js'});
   vm.runInContext(readStatic('icons.js'), context, {filename: 'icons.js'});
   vm.runInContext('globalThis.CB_ICON_TABLE = window.CB_ICON_TABLE; globalThis.cbIcon = window.cbIcon;', context);

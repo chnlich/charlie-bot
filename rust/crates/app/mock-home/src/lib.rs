@@ -10,7 +10,9 @@
 //! The task-tree shape (`task_tree`) adds the production startup's task tree to the same sessions, and `reset` returns
 //! such a home to its generated state after a server start. `recovery_check` holds the startup lab recovery check's
 //! sessions and digests. `replies` adds each manager session's web replies to its event log, in the live server's form.
+//! `artifact_cards` adds the chat messages that link artifact pages, and writes the pages into their sessions.
 
+mod artifact_cards;
 pub mod check;
 mod constants;
 mod cron;

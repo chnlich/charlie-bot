@@ -13,6 +13,7 @@ use charliebot_store::{layout, metadata, run_records};
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
+use crate::artifact_cards::{self, CardNode};
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::replies;
@@ -44,15 +45,13 @@ pub fn generate(output: &Path, sessions: usize, seed: u64, shape: Shape, languag
   let staging = parent.join(format!(".{name}.staging-{}", std::process::id()));
   fs::create_dir(&staging).with_context(|| format!("cannot create the staging directory {}", staging.display()))?;
 
-  let written = match shape {
-    Shape::Default | Shape::View | Shape::Search => write_home(&staging, sessions, seed, shape, language),
-    Shape::TaskTree | Shape::ServeTaskTree => {
-      let home = fs::canonicalize(parent)
-        .with_context(|| format!("cannot resolve {}", parent.display()))
-        .map(|parent| parent.join(name.as_ref()));
-      home.and_then(|home| task_tree::write_home(&staging, &home, sessions, seed, language, shape))
-    }
-  };
+  let home = fs::canonicalize(parent)
+    .with_context(|| format!("cannot resolve {}", parent.display()))
+    .map(|parent| parent.join(name.as_ref()));
+  let written = home.and_then(|home| match shape {
+    Shape::Default | Shape::View | Shape::Search => write_home(&staging, &home, sessions, seed, shape, language),
+    Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(&staging, &home, sessions, seed, language, shape),
+  });
   let total = match written {
     Ok(total) => total,
     Err(error) => {
@@ -249,18 +248,19 @@ fn cron_bound_sessions(listed: &[SessionMetadata]) -> Result<[String; BOUND_SESS
   Ok(std::array::from_fn(|index| listed[(start + index) % listed.len()].id.clone()))
 }
 
-/// Writes the sessions and the manifest into `home`, and returns the total event-log bytes, replies included. The view and
-/// search shapes add a task spec to each session; the other shapes write the same bytes. Every shape adds each manager
-/// session's web replies (`crate::replies`). The default shape gives the newest rows a `web_status` goal and binds its cron
-/// fixture to four manager sessions. The search shape adds its match sets after the view's sessions, which the manifest
-/// does not list: the bench counts the active sessions, and these are archived.
-fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<u64> {
+/// Writes the sessions and the manifest into `home`, and returns the total event-log bytes, replies included. The view
+/// and search shapes add a task spec to each session; the other shapes write the same bytes. Every shape adds each
+/// manager session's web replies (`crate::replies`) and the artifact cards of every `CARD_SESSION_EVERY`th session
+/// (`crate::artifact_cards`), whose links name `links`, the home's final path. The default shape gives the newest rows
+/// a `web_status` goal and binds its cron fixture to four manager sessions. The search shape adds its match sets after
+/// the view's sessions, which the manifest does not list: the bench counts the active sessions, and these are archived.
+fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<u64> {
   let view = matches!(shape, Shape::View | Shape::Search);
   let (mut rng, text, sizes) = planned_home(sessions, seed, language);
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut listed = Vec::with_capacity(sessions);
   let mut total = 0;
-  for size in sizes {
+  for (index, size) in sizes.into_iter().enumerate() {
     let id = session_id(&mut rng);
     let session_dir = home.join(&id);
     fs::create_dir_all(layout::data_dir(&session_dir))
@@ -272,6 +272,16 @@ fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: L
     let (planned_bytes, event_count) = write_event_log(&log_path, size, &mut rng, &text, started_at, &final_text)?;
     let replies =
       replies::add_to_node(&log_path, None, metadata::TaskProfile::Manager, &id, language, 0, planned_bytes)?;
+    let card_bytes = artifact_cards::add_to_node(&CardNode {
+      id: &id,
+      profile: metadata::TaskProfile::Manager,
+      index,
+      language,
+      log: &log_path,
+      staged: &session_dir,
+      linked: &links.join(&id),
+    })?;
+    let log_bytes = replies.live_bytes + card_bytes;
     let metadata = SessionMetadata {
       id: id.clone(),
       name: text::title(&mut rng, language),
@@ -287,8 +297,8 @@ fn write_home(home: &Path, sessions: usize, seed: u64, shape: Shape, language: L
       web_status: None,
     };
     listed.push(metadata);
-    manifest_sessions.push(ManifestSession { id, event_log_bytes: replies.live_bytes, last_message: Some(final_text) });
-    total += replies.live_bytes;
+    manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message: Some(final_text) });
+    total += log_bytes;
   }
   if shape == Shape::Default {
     give_newest_web_status(&mut listed, &mut rng);

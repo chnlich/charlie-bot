@@ -17,6 +17,7 @@ path = "src/bin/startup_lab_launcher.rs"
 anyhow.workspace = true
 chrono.workspace = true
 charliebot-cli-common.workspace = true
+charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-cron.workspace = true
 charliebot-session-api.workspace = true

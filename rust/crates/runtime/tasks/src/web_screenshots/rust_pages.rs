@@ -62,6 +62,10 @@ mod harness {
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
     (
+      "rust/crates/app/mock-home/src/artifact_cards.rs",
+      "writes the synthetic artifact pages of a mock home as test data into its sessions; it renders no page template",
+    ),
+    (
       "rust/crates/features/artifacts/src/artifact_check.rs",
       "its probe page is a temporary file that headless Chrome loads from disk, so no server sends it",
     ),

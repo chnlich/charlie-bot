@@ -79,7 +79,12 @@ pub fn charliebot_home_dir() -> Result<PathBuf, HomeError> {
 /// The state directory used when `CHARLIEBOT_HOME` is unset: the user's home joined with
 /// [`DEFAULT_HOME_DIR_NAME`], not resolved.
 pub fn default_charliebot_home() -> PathBuf {
-  PathBuf::from(paths::expanduser("~")).join(DEFAULT_HOME_DIR_NAME)
+  process_home_dir().join(DEFAULT_HOME_DIR_NAME)
+}
+
+/// The user's home as this process reads it: `HOME`, or the password database's entry when `HOME` is unset.
+pub fn process_home_dir() -> PathBuf {
+  PathBuf::from(paths::expanduser("~"))
 }
 
 /// The profile home when `CHARLIEBOT_HOME` is set and not blank, or `None` when it is not.
@@ -94,14 +99,30 @@ pub fn explicit_charliebot_home() -> Result<Option<PathBuf>, HomeError> {
 
 /// The home a raw `CHARLIEBOT_HOME` value names; a blank value names the default home.
 pub(crate) fn resolve_home(raw: &str) -> Result<PathBuf, HomeError> {
+  resolve_home_with(raw, process_home_dir)
+}
+
+/// [`resolve_home`] with the user's home read through `user_home`, which runs only when the rule needs it: a blank
+/// value names the default home beneath it, and a `~` or `~/` prefix expands to it. A caller that reads the variables
+/// through its own lookup passes that lookup's home.
+pub fn resolve_home_with(raw: &str, user_home: impl Fn() -> PathBuf) -> Result<PathBuf, HomeError> {
   let raw = raw.trim();
   if raw.is_empty() {
-    return Ok(default_charliebot_home());
+    return Ok(user_home().join(DEFAULT_HOME_DIR_NAME));
   }
   if !raw.starts_with('~') && !raw.starts_with('/') {
     return Err(HomeError { raw: raw.to_string() });
   }
-  Ok(paths::realpath(&PathBuf::from(paths::expanduser(raw))))
+  Ok(paths::realpath(&expand_home_prefix(raw, &user_home)))
+}
+
+/// `raw` with a leading `~` or `~/` replaced by the user's home. `~user` and an absolute path expand as
+/// `paths::expanduser` expands them.
+fn expand_home_prefix(raw: &str, user_home: &impl Fn() -> PathBuf) -> PathBuf {
+  match raw.strip_prefix('~') {
+    Some(rest) if rest.is_empty() || rest.starts_with('/') => user_home().join(rest.trim_start_matches('/')),
+    _ => PathBuf::from(paths::expanduser(raw)),
+  }
 }
 
 /// [`resolve_home`] for the explicit-home fact: a blank value gives `None` rather than the default home.

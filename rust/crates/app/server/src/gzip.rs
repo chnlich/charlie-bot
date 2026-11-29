@@ -39,6 +39,8 @@ use http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use http_body::{Body as _, Frame};
 use http_body_util::{BodyExt, BodyStream, StreamBody};
 
+use crate::etag;
+
 /// `GZipMiddleware(minimum_size=1000)`.
 pub const MINIMUM_SIZE: usize = charliebot_compat::compression::MINIMUM_DEFLATE_BYTES;
 
@@ -96,7 +98,7 @@ async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, respo
   if let Some(coding) = encoding.compressed()
     && parts.status == StatusCode::OK
     && let Some(coded) = coded_tag(&parts.headers, coding)
-    && names_tag(if_none_match, &coded)
+    && etag::names(if_none_match, &coded)
   {
     add_vary_accept_encoding(&mut parts.headers);
     return not_modified(&coded, &parts.headers);
@@ -165,12 +167,6 @@ fn response_etag(headers: &HeaderMap) -> Option<&str> {
 /// The ETag of the `coding` form of the response with these headers, or `None` when the response names no version.
 fn coded_tag(headers: &HeaderMap, coding: CompressedEncoding) -> Option<String> {
   Some(coded_entity_tag(response_etag(headers)?, coding))
-}
-
-/// Whether an `If-None-Match` value names `tag`, the same comparison the entity-tag layer makes for identity tags.
-fn names_tag(if_none_match: &str, tag: &str) -> bool {
-  if_none_match.trim() == "*"
-    || if_none_match.split(',').any(|candidate| candidate.trim().trim_start_matches("W/") == tag)
 }
 
 /// The `304` answer to a request that names the form's tag: the form's ETag, and the `Cache-Control` and `Vary` the
@@ -776,6 +772,20 @@ mod tests {
       run_conditional(uri, Some("\"v1\""), ResponseEncoding::Zstd, "text/plain", Body::from(text), "\"v1-gzip\"").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::ETAG], "\"v1-zstd\"");
+  }
+
+  #[tokio::test]
+  async fn a_weak_identity_tag_names_its_coded_form_with_a_weak_304() {
+    // A weak identity tag codes to a weak form, `W/"v1-gzip"`. A request that names that form with the weak prefix gets
+    // 304, since the weak comparison ignores the prefix that the request and the stored form both carry.
+    let uri = "/static/weak-coded-etag.js";
+    let text = "c".repeat(MINIMUM_SIZE * 2);
+    let (status, headers, body) =
+      run_conditional(uri, Some("W/\"v1\""), ResponseEncoding::Gzip, "text/plain", Body::from(text), "W/\"v1-gzip\"")
+        .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(headers[header::ETAG], "W/\"v1-gzip\"");
   }
 
   #[tokio::test]

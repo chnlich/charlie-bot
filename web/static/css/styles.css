@@ -212,10 +212,14 @@
   padding-bottom: 0;
 }
 /* A For-you reply's time row holds the round's five buttons beside its time. At a 390 px width the bubble's content
-   box is 238 px, the 12 px gap makes the button group 168 px, and the time (79 px) breaks onto two lines. A 6 px gap
-   makes the group 144 px, so the time stays on one line beside it. The buttons keep their 24 px boxes. */
+   box is 238 px and the button group is 144 px (24 px buttons with a 6 px gap), so a time up to 94 px wide stays on
+   one line beside it: "Jan 28, 9:36 AM" (79 px). A time that names its year, "Oct 30, 2025, 5:30 AM" (112 px), does
+   not fit beside the group. Its text stays on one line and the group wraps under it, at the right edge. The buttons
+   keep their 24 px boxes. */
 @media (max-width: 768px) {
-  .bubble-time-row > .round-buttons { gap: 0.375rem; }
+  .bubble-time-row > .round-buttons { gap: 0.375rem; margin-left: auto; }
+  .bubble-time-row:has(> .round-buttons) { flex-wrap: wrap; row-gap: 0.25rem; }
+  .bubble-time-row:has(> .round-buttons) > span { white-space: nowrap; }
 }
 /* A labelled separator row (chat/rendering.js, the run_end row) keeps its label and the
    fold control on one line. The chat list clips horizontal overflow (#messages), and a

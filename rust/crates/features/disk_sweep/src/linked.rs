@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use charliebot_core::git::worktree_remove_args;
+use charliebot_core::git::{GIT_DIR_NAME, worktree_remove_args};
 
 use crate::git;
 
@@ -20,7 +20,7 @@ pub(crate) struct LinkedWorktree {
 pub(crate) fn linked_worktrees(repositories: &[PathBuf]) -> Result<Option<Vec<LinkedWorktree>>> {
   let mut linked = Vec::new();
   for repository in repositories {
-    let dot_git = repository.join(".git");
+    let dot_git = repository.join(GIT_DIR_NAME);
     let metadata = fs::symlink_metadata(&dot_git).with_context(|| format!("inspecting {}", dot_git.display()))?;
     if !metadata.is_file() {
       continue;
@@ -34,7 +34,7 @@ pub(crate) fn linked_worktrees(repositories: &[PathBuf]) -> Result<Option<Vec<Li
       .parent()
       .filter(|dir| dir.file_name().is_some_and(|name| name == "worktrees"))
       .and_then(Path::parent)
-      .filter(|dir| dir.file_name().is_some_and(|name| name == ".git"))
+      .filter(|dir| dir.file_name().is_some_and(|name| name == GIT_DIR_NAME))
       .and_then(Path::parent)
     else {
       return Ok(None);

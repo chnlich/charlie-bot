@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::git::{
   ancestry_args, object_exists_args, worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
@@ -838,7 +839,7 @@ fn assert_safe_worktree_cleanup_target(
 /// True when *path* contains any `.git` marker without following symlinks. An entry that
 /// cannot be read is not a marker.
 fn contains_git_marker(path: &Path) -> bool {
-  worktree_walk(path).build().flatten().any(|entry| entry.file_name() == ".git")
+  worktree_walk(path).build().flatten().any(|entry| entry.file_name() == GIT_DIR_NAME)
 }
 
 /// Whether `name` is one of the cache, env and build directories a worktree sheds before removal.
@@ -862,7 +863,7 @@ fn collect_local_worktree_artifacts(wt_path: &Path, artifacts: &mut Vec<PathBuf>
   let captured_artifacts = Arc::clone(&found_artifacts);
   let mut walker = worktree_walk(wt_path);
   walker.filter_entry(move |entry| {
-    if entry.file_name() == ".git" {
+    if entry.file_name() == GIT_DIR_NAME {
       return false;
     }
     if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
@@ -872,7 +873,7 @@ fn collect_local_worktree_artifacts(wt_path: &Path, artifacts: &mut Vec<PathBuf>
       captured_artifacts.lock().expect("artifact-walk capture is not poisoned").push(entry.path().to_path_buf());
       return false;
     }
-    !(entry.path().parent() != Some(root.as_path()) && entry.path().join(".git").symlink_metadata().is_ok())
+    !(entry.path().parent() != Some(root.as_path()) && entry.path().join(GIT_DIR_NAME).symlink_metadata().is_ok())
   });
   for _entry in walker.build().flatten() {}
   let mut found_artifacts = found_artifacts.lock().expect("artifact-walk capture is not poisoned");
@@ -1166,7 +1167,7 @@ pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &s
 /// GitHub serves — `https://`, `ssh://` and the scp style — all end in an `owner/repo` path.
 pub fn repo_from_remote_url(url: &str) -> Option<String> {
   let trimmed = url.trim().trim_end_matches('/');
-  let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+  let trimmed = trimmed.strip_suffix(GIT_DIR_NAME).unwrap_or(trimmed);
   let path = if let Some((_, rest)) = trimmed.split_once("://") {
     rest.split_once('/').map(|(_, tail)| tail)
   } else {

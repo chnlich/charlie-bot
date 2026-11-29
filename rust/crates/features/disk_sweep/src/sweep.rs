@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::{event_types, paths};
 use charliebot_registry::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
@@ -742,13 +743,13 @@ fn nested_repositories(path: &Path) -> Result<Vec<PathBuf>> {
   let walk = WalkDir::new(path)
     .sort_by_file_name()
     .into_iter()
-    .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+    .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != GIT_DIR_NAME);
   for entry in walk {
     let entry = entry.map_err(walk_io_error)?;
     if !entry.file_type().is_dir() {
       continue;
     }
-    let git_dir = entry.path().join(".git");
+    let git_dir = entry.path().join(GIT_DIR_NAME);
     match git_dir.symlink_metadata() {
       Ok(_) => repositories.push(entry.into_path()),
       Err(error) if error.kind() == io::ErrorKind::NotFound => {}

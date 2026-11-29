@@ -8,7 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::output_within;
+use charliebot_core::git::{GIT_DIR_NAME, output_within};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_UNTRACKED_BYTES: u64 = 10 * 1024 * 1024;
@@ -287,7 +287,7 @@ fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
 fn collect_untracked_leaves(directory: &Path, output: &mut HashSet<PathBuf>) -> Result<()> {
   for entry in sorted_entries(directory)? {
     let name = entry.file_name();
-    if name.as_bytes() == b".git" {
+    if name.as_bytes() == GIT_DIR_NAME.as_bytes() {
       continue;
     }
     let path = entry.path();

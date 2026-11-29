@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::{CREDENTIALS_FILENAME, SESSIONS_DIR_NAME};
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME};
 use charliebot_registry::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
@@ -24,7 +25,7 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
   vec![
     // The profile's opencode store is the top-level directory only. A deeper part with the same name stays.
     format!("{home}/{OPENCODE_DIR_NAME}"),
-    ".git".to_string(),
+    GIT_DIR_NAME.to_string(),
     CLAUDE_CONFIG_DIR_NAME.to_string(),
     // CREDENTIALS_FILENAME is the profile's secrets file. It must never ride a snapshot.
     CREDENTIALS_FILENAME.to_string(),

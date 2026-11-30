@@ -37,7 +37,9 @@
 #   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
 #     merge outside the round;
 #   - the origin URL of this launcher's checkout, which the runner clones from;
-#   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL.
+#   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL;
+#   - the round's prompt, read once from standard input: its `### Settled items` section, when it holds one, goes with
+#     the launch as settled.md (dev/improve/settled-items.sh), and review-task.sh gives it to every review.
 # It writes only ~/improve/<direction>/evidence/.
 #
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file; 3 an ssh step to the improve host
@@ -76,8 +78,8 @@ readonly REATTACH_SECONDS=${IMPROVE_REATTACH_SECONDS:-1800}
 readonly REATTACH_POLL_SECONDS=${IMPROVE_REATTACH_POLL_SECONDS:-30}
 readonly REATTACH_CALL_SECONDS=60
 # A call that sends no input of its own adds -n. Without -n, ssh reads this launcher's standard input, which
-# carries the round's prompt, and the remote command drops what it does not read. Only the main run passes that
-# standard input on to the remote agent.
+# carries the round's prompt until step 4 copies it, and the remote command drops what it does not read. Only the main
+# run sends the prompt on to the remote agent, from that copy.
 readonly SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=10)
 
 fail() {
@@ -140,6 +142,7 @@ readonly SCRIPT_DIR=$script_dir
 source "$SCRIPT_DIR/live-sessions.sh"
 source "$SCRIPT_DIR/github-repo.sh"
 source "$SCRIPT_DIR/round-merge.sh"
+source "$SCRIPT_DIR/settled-items.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -576,12 +579,21 @@ failure_dir=$(mktemp -d "$payload_parent/improve-failure.XXXXXXXX") \
   || { rm -rf -- "$payload"; fail 1 'cannot make the failure log directory'; }
 # The round's standard output as this launch passed it on. A reattach resumes from its size.
 round_stream=$failure_dir/round.stdout
+prompt_copy=
 cleanup_payload() {
   [[ $payload == "$payload_parent"/improve-launch.* ]] && rm -rf -- "$payload"
   [[ $failure_dir == "$payload_parent"/improve-failure.* ]] && rm -rf -- "$failure_dir"
+  [[ $prompt_copy == "$payload_parent"/improve-prompt.* ]] && rm -f -- "$prompt_copy"
   return 0
 }
 trap cleanup_payload EXIT
+# The round's prompt is read once, here, from this launcher's standard input, and step 5 sends its bytes to the
+# agent with the skill roots mapped. Its settled items section goes with the launch when the prompt holds one
+# (settled-items.sh).
+prompt_copy=$(mktemp "$payload_parent/improve-prompt.XXXXXXXX") || fail 1 'cannot make the prompt copy'
+cat >"$prompt_copy"
+settled_items_section "$prompt_copy" >"$payload/settled.md" || exit 1
+[[ -s $payload/settled.md ]] || rm -f -- "$payload/settled.md"
 
 # Each host path maps to the name of its copy in the launch directory; the runner prefixes the
 # launch directory, so this host never needs the remote home path.
@@ -738,12 +750,11 @@ if (( prepare_status != 0 )); then
 fi
 
 # ---------- 5. Start ----------
-# The round's prompt is on this launcher's standard input, and the main run sends it to the agent with the skill roots
-# mapped. The start's output passes through the stream file, so the launch knows the bytes it has passed on when a
-# connection drops.
+# The main run sends the round's prompt, the copy that step 4 read, to the agent with the skill roots mapped. The
+# start's output passes through the stream file, so the launch knows the bytes it has passed on when a connection drops.
 : >"$round_stream"
 set +e
-map_skill_roots | "${SSH[@]}" "$REMOTE_HOST" \
+map_skill_roots <"$prompt_copy" | "${SSH[@]}" "$REMOTE_HOST" \
   "bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction $cli_commit $kind $member_version $review_kind $review_version" \
   3>&- | tee -a -- "$round_stream"
 run_status=${PIPESTATUS[1]}

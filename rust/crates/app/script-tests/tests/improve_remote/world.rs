@@ -243,6 +243,10 @@ fi
 if [[ -n ${FAKE_CLAUDE_INFLIGHT_NOTICES:-} && -e $IMPROVE_LAUNCH_DIR/inflight-files-notices.txt ]]; then
   cp -- "$IMPROVE_LAUNCH_DIR/inflight-files-notices.txt" "$FAKE_CLAUDE_INFLIGHT_NOTICES"
 fi
+# The settled items section that the launch carried, when the round's launch directory holds one.
+if [[ -n ${FAKE_CLAUDE_SETTLED:-} && -e $IMPROVE_LAUNCH_DIR/settled.md ]]; then
+  cp -- "$IMPROVE_LAUNCH_DIR/settled.md" "$FAKE_CLAUDE_SETTLED"
+fi
 # The probe answer that the round's environment names, copied as the serve trial reads it.
 if [[ -n ${CHARLIEBOT_TRIAL_PROBE_ANSWER-} ]]; then
   cp -- "$CHARLIEBOT_TRIAL_PROBE_ANSWER" "$FAKE_CLAUDE_PROBE"
@@ -859,6 +863,7 @@ impl World {
       "code-style-rules.sh",
       "moved-references.sh",
       "live-sessions.sh",
+      "settled-items.sh",
       "skill-reads.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));

@@ -30,6 +30,10 @@ Check, in order of importance:
    criteria. Report overlap with page content, clipping and missing controls; a finding names the after image by its
    file name.
 
+The task file may hold a section headed `### Settled items`. The improve line behind the pull request decided each item
+in that section. Each item is a decided item: every check above holds it as settled, and the review reports only
+the findings that the settled items leave open.
+
 Report every finding whose confidence is at least 80 on a 0-100 scale, as one list item:
 `- <finding> (confidence <n>) — <file>: <one-line reason>`. With no finding above the bar, the verdict's first line is
 exactly `Code review: no issues found.`, and its next line is `Scope: <one line naming the commits and files you read>.`

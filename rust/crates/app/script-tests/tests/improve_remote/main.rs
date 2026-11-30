@@ -164,6 +164,75 @@ fn the_prompt_on_the_launchers_standard_input_reaches_the_remote_claude() {
   assert_eq!(text, PROMPT, "the remote claude did not receive the prompt:\n{}", run.describe());
 }
 
+/// A round prompt whose dispatch note holds the settled items section: the goal holds the note under `## Session note`,
+/// and the worker prompt's next section follows it.
+const PROMPT_WITH_SETTLED_ITEMS: &str = concat!(
+  "Improve one topic in the performance direction.\n\n",
+  "## Session note\n\n",
+  "The ux line settled one item.\n\n",
+  "### Settled items\n\n",
+  "- The transient toast overlap ruled acceptable for #5750, #5754 and #5766.\n\n",
+  "## Iteration Reports\n",
+);
+/// The section of `PROMPT_WITH_SETTLED_ITEMS`, as the launch carries it.
+const SETTLED_ITEMS_SECTION: &str =
+  "### Settled items\n\n- The transient toast overlap ruled acceptable for #5750, #5754 and #5766.\n";
+
+/// Launches one round with `prompt` on its standard input and returns the run and the settled.md that claude saw in
+/// the round's launch directory, when there was one. The prompt that claude received is at `world.claude_stdin`.
+fn launch_with_prompt(world: &World, prompt: &str) -> (harness::Run, Option<String>) {
+  let prompt_file = world.sandbox.root().join("prompt.txt");
+  fs::write(&prompt_file, prompt).expect("the prompt");
+  let settled = world.sandbox.root().join("claude-settled.md");
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_STDIN".to_string(), world.claude_stdin.display().to_string());
+  env.insert("FAKE_CLAUDE_SETTLED".to_string(), settled.display().to_string());
+  let stdin = fs::File::open(&prompt_file).expect("open the prompt");
+  let mut command = world.launcher_command(&env);
+  let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
+  let received = settled.exists().then(|| fs::read_to_string(&settled).expect("the settled.md that claude saw"));
+  (run, received)
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_settled_items_section_of_the_prompt_reaches_the_round_launch_verbatim() {
+  let world = World::new();
+  let (run, settled) = launch_with_prompt(&world, PROMPT_WITH_SETTLED_ITEMS);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  let text = fs::read_to_string(&world.claude_stdin).expect("the prompt that claude received");
+  assert_eq!(text, PROMPT_WITH_SETTLED_ITEMS, "the remote claude did not receive the prompt:\n{}", run.describe());
+  assert_eq!(
+    settled.as_deref(),
+    Some(SETTLED_ITEMS_SECTION),
+    "the launch holds no verbatim section:\n{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_prompt_without_the_settled_items_section_sends_no_settled_file() {
+  let world = World::new();
+  let (run, settled) = launch_with_prompt(&world, PROMPT);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  assert_eq!(settled, None, "a prompt without the section left a settled.md in the launch:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_prompt_with_two_settled_items_sections_stops_the_launch_before_any_send() {
+  let world = World::new();
+  let doubled = format!("{PROMPT_WITH_SETTLED_ITEMS}{PROMPT_WITH_SETTLED_ITEMS}");
+  let (run, settled) = launch_with_prompt(&world, &doubled);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(stderr(&run).contains("holds 2"), "the refusal names no count:\n{}", run.describe());
+  assert!(!world.claude_ran(), "the launch sent the round after a refused note:\n{}", run.describe());
+  assert_eq!(settled, None, "{}", run.describe());
+}
+
 /// The Skills Discovery section of the instructions a round receives (prompts/task_base.md renders it).
 const SKILLS_DISCOVERY: &str = "- Look in `~/.claude/skills/` or `~/.agents/skills/`: both symlink the two canonical \
   sources, the charlie-bot checkout's `skills/` (general, writing-style included) and `$CHARLIEBOT_HOME/skills/`.\n";

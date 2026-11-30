@@ -550,12 +550,13 @@ The round runs the review through `charliebot backend run`, and names no model, 
 `option.json` in the review launch directory already holds the resolved backend for `backends.calls.improve_review`; its
 `login` variables carry that backend's login.
 Pass `--launch "$IMPROVE_LAUNCH_DIR/review"` without `--call` or `--backend`.
-The review's task file is a copy of `$IMPROVE_KIT_DIR/dev/improve/code_review_prompt.md` that the round writes in the
-review's scratch directory, outside the clone.
-The round appends to the copy a `PR:` line that names the pull request by its number, as the copy's last line.
-When the pull request names screenshots, the round appends an `EVIDENCE:` line before the `PR:` line, naming the
-round's evidence directory, whatever the round's direction.
-The repository file stays unchanged, so the `PR:` and `EVIDENCE:` lines exist only in the copy.
+The line's dispatch note may hold one section headed `### Settled items`, which lists items the line has settled.
+Every review input includes that section verbatim, and the review treats each item as a decision, not a finding.
+When the section is absent, the review input stays unchanged.
+A note with two such sections or a section with no item stops the launch with exit 1.
+The kit builds each review input through `$IMPROVE_KIT_DIR/dev/improve/review-task.sh`, including a rerun.
+When the pull request names screenshots, the round passes its evidence directory to `review-task.sh`, whatever the
+round's direction, so the review reads the screenshots the body names.
 The review's credential reaches only the review process.
 The review's working directory is a scratch directory outside the clone, and it is not a git checkout.
 The review prompt has the reviewer clone the repository into that directory, and the reviewer's git commands run only in that clone.

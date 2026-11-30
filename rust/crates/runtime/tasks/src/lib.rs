@@ -29,7 +29,6 @@ pub mod routes;
 pub mod run_support;
 pub mod session_anchors;
 pub mod session_turn;
-pub mod skip_proof;
 pub mod spawner_backends;
 pub mod spawner_prompt;
 pub mod task_input_prompt;

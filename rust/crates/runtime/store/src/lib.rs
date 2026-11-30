@@ -2,6 +2,8 @@
 
 pub mod aggregator;
 mod aggregator_hold;
+mod boot_lifecycle;
+pub mod boot_proof;
 mod chat_event_type;
 pub mod chat_events;
 pub mod compact;

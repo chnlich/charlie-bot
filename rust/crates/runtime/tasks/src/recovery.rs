@@ -27,6 +27,7 @@ use charliebot_registry::sequence::{
   SequenceTreeRuntime, StoreSequenceTree,
 };
 use charliebot_store::ChatEvent;
+use charliebot_store::boot_proof::{BootProof, SkipProofRow, SkipProofSource};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
   RAW_LOG_NAME, RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text,
@@ -44,7 +45,6 @@ use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
 use crate::master_queue::{MasterQueue, SessionCallbacks};
 use crate::master_run;
 use crate::master_state::{MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback};
-use crate::skip_proof::{SkipProof, SkipProofRow, SkipProofSource};
 use crate::spawner_prompt;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
@@ -414,7 +414,7 @@ pub async fn reconcile_task_tree(
   let marker = read_boot_recovery_marker(&cfg.charliebot_home)?;
   let marker_text = marker.as_ref().map(|marker| marker.pass_started_at.to_isoformat_text());
   // The last pass's skip verdicts, each valid only while its node's log and metadata keep the identities it recorded.
-  let skip_proof = SkipProof::read(&cfg.charliebot_home);
+  let skip_proof = BootProof::read(&cfg.charliebot_home);
   let mut failed_sessions = BTreeSet::new();
   let mut proven_skips: Vec<SkipProofRow> = Vec::new();
 
@@ -435,6 +435,8 @@ pub async fn reconcile_task_tree(
   session_dirs.sort();
   let listing_ms = phase_ms();
   tracing::info!(target: "charliebot_tasks", sessions = session_dirs.len(), "task_tree_recovery_walk_started");
+  // The skip checks may serve their lifecycle verdicts from the proof, so the pass opens before them.
+  features.store.begin_boot_lifecycle_pass(skip_proof.lifecycle_rows());
   // The skip checks only read, and no node pass has run yet, so the checks run in parallel and their verdicts are
   // applied in the walk's order: the first failing session in that order fails the walk.
   let check_features = Arc::clone(features);
@@ -620,7 +622,8 @@ pub async fn reconcile_task_tree(
   // boot runs its full pass again while the other nodes keep the marker's rule or the proof's verdict.
   if !stop.is_cancelled() {
     write_boot_recovery_marker(&cfg.charliebot_home, started_at, &failed_sessions)?;
-    if let Err(error) = crate::skip_proof::write(&cfg.charliebot_home, &proven_skips) {
+    let carried = features.store.end_boot_lifecycle_pass();
+    if let Err(error) = BootProof::write(&cfg.charliebot_home, &proven_skips, &carried) {
       tracing::warn!(target: "charliebot_tasks", error = %error, "skip_proof_write_failed");
     }
   }
@@ -655,7 +658,7 @@ fn examine_session_dir(
   features: &FeatureContext,
   session_dir: &std::path::Path,
   marker: Option<&BootMarker>,
-  proof: &SkipProof,
+  proof: &BootProof,
 ) -> anyhow::Result<WalkEntry> {
   // The metadata file's stat answers both "this directory holds a node" and the proof's metadata identity, and the
   // log's stat completes the proof's identity. A served node therefore costs two stats, not four.
@@ -2744,20 +2747,20 @@ mod tests {
     let plain_file = sessions.join("not-a-session");
     std::fs::write(&plain_file, b"").expect("the plain file writes");
     assert!(
-      matches!(examine_session_dir(&features, &plain_file, None, &SkipProof::default()), Ok(WalkEntry::Absent)),
+      matches!(examine_session_dir(&features, &plain_file, None, &BootProof::default()), Ok(WalkEntry::Absent)),
       "a plain file in the sessions directory is no node"
     );
     let empty = sessions.join("empty-session");
     std::fs::create_dir_all(&empty).expect("the empty directory exists");
     assert!(
-      matches!(examine_session_dir(&features, &empty, None, &SkipProof::default()), Ok(WalkEntry::Absent)),
+      matches!(examine_session_dir(&features, &empty, None, &BootProof::default()), Ok(WalkEntry::Absent)),
       "a directory without a metadata file is no node"
     );
     let session_id = closed_worker_node(&features, "synthetic-logless-node", 0).await;
     std::fs::remove_file(features.store.chat_events_path(&session_id)).expect("the log is removed");
     assert!(
       matches!(
-        examine_session_dir(&features, &features.store.session_dir(&session_id), None, &SkipProof::default()),
+        examine_session_dir(&features, &features.store.session_dir(&session_id), None, &BootProof::default()),
         Ok(WalkEntry::Kept { .. })
       ),
       "a node whose log is absent keeps its pass"
@@ -2797,12 +2800,13 @@ mod tests {
     let own_runs = features.store.run_record_read_count() - runs;
 
     // The same verdict from the proof, without either read.
-    crate::skip_proof::write(
+    BootProof::write(
       home.path(),
       &[SkipProofRow { session_id: session_id.clone(), source, newest_backend: own.clone() }],
+      &[],
     )
     .expect("the proof writes");
-    let proof = SkipProof::read(home.path());
+    let proof = BootProof::read(home.path());
     let tails = features.store.task_state_tail_read_count();
     let runs = features.store.run_record_read_count();
     match examine_session_dir(&features, &session_dir, Some(&marker), &proof).expect("the session is examined") {
@@ -2828,26 +2832,27 @@ mod tests {
 
     // A missing or torn proof serves nothing, so each node reads its own files.
     std::fs::remove_file(charliebot_core::home::boot_skip_proof_path(home.path())).expect("the proof is removed");
-    let missing = SkipProof::read(home.path());
+    let missing = BootProof::read(home.path());
     match examine_session_dir(&features, &session_dir, Some(&marker), &missing).expect("the session is examined") {
       WalkEntry::Skipped { .. } => {}
       _ => panic!("a node without a proof keeps the walk's own verdict"),
     }
     std::fs::write(charliebot_core::home::boot_skip_proof_path(home.path()), b"{\"version\": 1}\nnode\t1\t2")
       .expect("the torn proof writes");
-    let torn = SkipProof::read(home.path());
+    let torn = BootProof::read(home.path());
     assert!(torn.served(&session_id, &source).is_none(), "a torn row serves nothing");
     match examine_session_dir(&features, &session_dir, Some(&marker), &torn).expect("the session is examined") {
       WalkEntry::Skipped { .. } => {}
       _ => panic!("a torn proof leaves the walk's own verdict"),
     }
     // A proof whose row names the pre-change identities serves nothing either: the row is stale for this node.
-    crate::skip_proof::write(
+    BootProof::write(
       home.path(),
       &[SkipProofRow { session_id: session_id.clone(), source, newest_backend: own.clone() }],
+      &[],
     )
     .expect("the stale proof writes");
-    let stale = SkipProof::read(home.path());
+    let stale = BootProof::read(home.path());
     let changed = SkipProofSource::read(
       &session_dir,
       SkipProofSource::metadata_file(&session_dir).expect("the metadata file stats"),

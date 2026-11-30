@@ -989,8 +989,7 @@ impl Store {
       }
     }
 
-    self.task_state_tail_reads.fetch_add(1, Ordering::Relaxed);
-    let state = self.lifecycle_state_at(session_id, identity)?;
+    let state = self.lifecycle_state_for_boot(session_id, identity)?;
     self
       .task_state_tail_cache
       .lock()
@@ -1002,7 +1001,8 @@ impl Store {
   /// The task state of the history at `identity`: its newest lifecycle fact, or open when it holds none.
   ///
   /// The walk reads back through the live log and then the archives, and caches nothing but the verdict.
-  fn lifecycle_state_at(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<TaskState> {
+  pub(crate) fn lifecycle_state_at(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<TaskState> {
+    self.task_state_tail_reads.fetch_add(1, Ordering::Relaxed);
     let live_end = live_end(identity);
     let state = self
       .visit_chat_facts_from_end(session_id, LIFECYCLE_STATE_TYPES, live_end, |event| lifecycle_state_of(&event))?;

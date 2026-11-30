@@ -42,7 +42,7 @@ static FIELD: LazyLock<Regex> =
 /// Lines that carry only timing, or that each build words differently by design.
 const DROP_EVENTS: [&str; 3] = [STARTUP_SEGMENT_EVENT, "task_tree_recovery_phases", SERVER_READY_EVENT];
 /// The startup-only files that are line-oriented rather than one JSON document: the boot's skip proof (a header line,
-/// then one row per skipped node; `charliebot_tasks::skip_proof` owns its form), the boot's trigger index (a header
+/// then one row per skipped node; `charliebot_store::boot_proof` owns its form), the boot's trigger index (a header
 /// line, then one row per trigger file a boot proved not pending; `charliebot_triggers::trigger_index` owns its form)
 /// and the fact checkpoint (a header line, a facts line, a binary table and one line per kept event). The JSON arms
 /// below cannot read these.

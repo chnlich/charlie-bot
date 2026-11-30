@@ -399,6 +399,8 @@ pub struct Store {
   pub(crate) node_state_cache: StdMutex<HashMap<String, CachedNodeState>>,
   pub(crate) task_state_tail_cache: StdMutex<HashMap<String, CachedTaskStateTail>>,
   pub(crate) task_state_tail_reads: AtomicU64,
+  /// The boot pass's lifecycle verdicts; `None` outside a pass.
+  pub(crate) boot_lifecycle: StdMutex<Option<crate::boot_proof::BootLifecyclePass>>,
   /// The activity memo: each node's verdict keyed by the records generation and the history identity.
   pub(crate) activity_cache: StdMutex<HashMap<String, CachedActivity>>,
   /// The outcomes memo: each node's run facts keyed by the history identity they were folded from.
@@ -510,6 +512,7 @@ impl Store {
       node_state_cache: StdMutex::new(HashMap::new()),
       task_state_tail_cache: StdMutex::new(HashMap::new()),
       task_state_tail_reads: AtomicU64::new(0),
+      boot_lifecycle: StdMutex::new(None),
       activity_cache: StdMutex::new(HashMap::new()),
       run_facts_by_session: StdMutex::new(HashMap::new()),
       sealed_prompt_changes: StdMutex::new(HashMap::new()),

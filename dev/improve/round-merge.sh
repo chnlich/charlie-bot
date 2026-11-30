@@ -32,7 +32,7 @@ round_merge_export() {
 }
 
 # round_merge_refuse: exit 2 when a pr-merge inside a round finds the switch off, and name merge-outside-round.sh as the
-# merge path. The switch is unset on 1; 0 and false turn it off; any other value refuses, so a bad value is named and
+# merge path. An unset switch means 1; 0 and false turn it off; any other value refuses, so a bad value is named and
 # nothing is merged. Outside a round this returns at once. It runs before any call to GitHub.
 round_merge_refuse() {
   [[ -n ${IMPROVE_LAUNCH_DIR-} ]] || return 0

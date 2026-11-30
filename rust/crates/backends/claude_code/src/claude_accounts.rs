@@ -1438,7 +1438,8 @@ pub fn retire_transcript_copies(cfg: &CharlieBotConfig, session_id: &str, keep: 
     }
   }
   copies.sort_by_key(|copy| std::cmp::Reverse(copy.0));
-  for (_, path) in copies.into_iter().skip(keep) {
+  let excess_copies = copies.into_iter().skip(keep);
+  for (_, path) in excess_copies {
     let result = (|| -> anyhow::Result<()> {
       fs::remove_file(&path)?;
       let sidecar = path.with_extension("");

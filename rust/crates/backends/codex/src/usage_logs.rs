@@ -111,7 +111,8 @@ fn read_rollout(codex_home: &Path, path: &Path, account: &str) -> anyhow::Result
   let session = session_id(path, codex_home)?;
 
   let mut model = None;
-  for line in lines.iter().filter(|line| is_context(line)) {
+  let context_lines = lines.iter().filter(|line| is_context(line));
+  for line in context_lines {
     if let Some(named) = payload_model(line)? {
       model = Some(named);
       break;
@@ -183,10 +184,10 @@ fn marker_lines(bytes: &[u8]) -> anyhow::Result<Vec<Map<String, Value>>> {
     return Ok(Vec::new());
   };
   let mut records = Vec::new();
-  for line in bytes[..=last_newline]
+  let matching_lines = bytes[..=last_newline]
     .split(|byte| *byte == b'\n')
-    .filter(|line| MARKERS.iter().any(|marker| memmem::find(line, marker).is_some()))
-  {
+    .filter(|line| MARKERS.iter().any(|marker| memmem::find(line, marker).is_some()));
+  for line in matching_lines {
     match serde_json::from_slice::<Value>(line) {
       Ok(Value::Object(record)) => records.push(record),
       Ok(other) => anyhow::bail!("codex rollout marker line is not a JSON object: {other}"),

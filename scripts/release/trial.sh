@@ -1218,9 +1218,10 @@ server_tree_pids() {
 
 # unproven_holders LISTENERS TREE prints the CAUSE text (holder_cause) of each listening line whose socket no process
 # of TREE holds, one per line. A process of TREE holds a socket when its fd table lists the socket's inode. Only the
-# trial's own processes are read, so the proof admits nothing else. It fails when a line has no socket inode.
+# trial's own processes are read, so the proof admits nothing else. It fails when a line has no socket inode. It returns
+# 3 at once when a listener has closed since the poll read it, so the poll reads the port again.
 unproven_holders() {
-  local listeners=$1 tree=$2 line inode pid proven
+  local listeners=$1 tree=$2 line inode pid proven cause
   while IFS= read -r line; do
     inode=$(listener_inode "$line") || return 1
     proven=0
@@ -1231,36 +1232,32 @@ unproven_holders() {
       fi
     done
     if (( proven == 0 )); then
-      holder_cause "$line" "$inode"
-      printf '\n'
+      cause=$(holder_cause "$line" "$inode") || return 3
+      printf '%s\n' "$cause"
     fi
   done <<<"$listeners"
 }
 
 # holder_pid LINE INODE prints the pid that `ss -p -e` names for the socket inode of one `ss -e` line, or nothing when
-# ss names no pid for it. It fails when ss cannot list the sockets. The pid names the holder in a CAUSE line and selects
-# the holder's trial; no check of the trial's own tree reads it.
+# ss lists the socket with no pid. It fails when ss cannot list the sockets. It returns 3 when ss no longer lists the
+# inode: the listener closed after the poll read it. The pid selects the holder's trial; no tree check reads it.
 holder_pid() {
-  local line=$1 inode=$2 named named_line pid=
+  local line=$1 inode=$2 named named_line
   if ! named=$(ss -H -ltnpe "sport = :$CHOSEN_PORT"); then
     return 1
   fi
   while IFS= read -r named_line; do
     [[ $named_line =~ (^|[[:space:]])ino:${inode}([[:space:]]|$) ]] || continue
-    pid=$(sed -n 's/.*pid=\([0-9]*\).*/\1/p' <<<"$named_line")
-    break
+    sed -n 's/.*pid=\([0-9]*\).*/\1/p' <<<"$named_line"
+    return 0
   done <<<"$named"
-  printf '%s' "$pid"
+  return 3
 }
 
-# holder_text LINE INODE describes the process that holds the socket of one `ss -e` line: its pid, command line and
-# working directory. When `ss -p` names no pid, the line describes the listener and its inode.
+# holder_text LINE PID describes the process that holds the socket of one `ss -e` line: its pid, command line and
+# working directory. An empty PID means `ss -p` lists the socket with no pid: a holder this user cannot name.
 holder_text() {
-  local line=$1 inode=$2 pid
-  if ! pid=$(holder_pid "$line" "$inode"); then
-    printf 'a listener ss could not name (%s)' "$line"
-    return 0
-  fi
+  local line=$1 pid=$2
   if [[ -z $pid ]]; then
     printf 'a process this user cannot name (%s)' "$line"
     return 0
@@ -1286,20 +1283,30 @@ trial_holder_text() {
     "$(readlink "/proc/$pid/cwd" 2>/dev/null)"
 }
 
-# holder_cause LINE INODE prints the CAUSE text of one listener that no process of this trial holds. A holder that a
-# trial started names that trial's pid. When the trial has ended, the holder is a teardown defect: a trial stops its
-# server before it ends, so a server that still holds the port outlived its trial. When the trial still runs, the holder
-# is a side that serves at the same time. A holder no trial started keeps the generic text.
+# holder_cause LINE INODE prints the CAUSE text of one listener that no process of this trial holds. It returns 3 and
+# prints nothing when `ss -p` no longer lists the listener. A holder that a trial started names that trial's pid. When
+# the trial has ended, the holder is a teardown defect: a trial stops its server before it ends, so a server that still
+# holds the port outlived its trial. When the trial still runs, the holder is a side that serves at the same time. A
+# holder no trial started keeps the generic text.
 holder_cause() {
-  local line=$1 inode=$2 pid trial holder trial_state
-  pid=$(holder_pid "$line" "$inode") || pid=
+  local line=$1 inode=$2 pid status trial holder trial_state
+  pid=$(holder_pid "$line" "$inode")
+  status=$?
+  if (( status == 3 )); then
+    return 3
+  fi
+  if (( status != 0 )); then
+    printf '%s' "port $CHOSEN_PORT is held by another process, so this trial's server cannot bind it: " \
+      "a listener ss could not name ($line)"
+    return 0
+  fi
   trial=
   if [[ -n $pid ]]; then
     trial=$(holder_trial_pid "$pid")
   fi
   if [[ -z $trial ]]; then
     printf '%s' "port $CHOSEN_PORT is held by another process, so this trial's server cannot bind it: " \
-      "$(holder_text "$line" "$inode")"
+      "$(holder_text "$line" "$pid")"
     return 0
   fi
   holder=$(trial_holder_text "$pid")
@@ -1338,7 +1345,7 @@ start_server() {
   # The helper writes the port it bound before replacing itself with the server. Once that line appears, each poll reads
   # the port's listeners and asks whether a process this trial started holds each one. A foreign listener fails the side.
   for _ in $(seq 1 "$SERVE_READY_POLLS"); do
-    local listeners tree holders summary held status state
+    local listeners tree holders holder_status summary held status state
     if (( port_reported == 0 )); then
       local reported_port
       reported_port=$(sed -nE 's/^trial_listener_port=([0-9]+)$/\1/p' "$SERVER_LOG" | sed -n '1p')
@@ -1363,7 +1370,9 @@ start_server() {
         startup_failed "port $CHOSEN_PORT has unproven listener $summary; trial process list failed"
         return 1
       fi
-      if ! holders=$(unproven_holders "$listeners" "$tree"); then
+      holders=$(unproven_holders "$listeners" "$tree")
+      holder_status=$?
+      if (( holder_status == 1 )); then
         summary=$(paste -sd ';' <<<"$listeners")
         startup_failed "port $CHOSEN_PORT has a listener without a socket inode: $summary"
         return 1
@@ -1372,9 +1381,12 @@ start_server() {
         startup_failed "$(paste -sd ';' <<<"$holders")"
         return 1
       fi
-      # Every listener on the port is held by this trial's server, so the answer is this server's.
-      status=$(http_get /api/auth/status "$AUTH_STATUS_FILE")
-      [[ $status == 200 ]] && grep -qE '[[:space:]]server_ready[[:space:]]' "$SERVER_LOG" && return 0
+      # A listener that closed since the poll read it decides nothing, so the next poll reads the port again. Otherwise
+      # every listener on the port is held by this trial's server, so the answer is this server's.
+      if (( holder_status == 0 )); then
+        status=$(http_get /api/auth/status "$AUTH_STATUS_FILE")
+        [[ $status == 200 ]] && grep -qE '[[:space:]]server_ready[[:space:]]' "$SERVER_LOG" && return 0
+      fi
     fi
     state=$(process_state "$SERVER_PID")
     if [[ -z $state || $state == *Z* ]]; then
@@ -1395,18 +1407,23 @@ start_server() {
         startup_failed "server exited; port $CHOSEN_PORT has unproven listener $summary (process list failed)"
         return 1
       fi
-      if ! holders=$(unproven_holders "$listeners" "$tree"); then
+      holders=$(unproven_holders "$listeners" "$tree")
+      holder_status=$?
+      if (( holder_status == 1 )); then
         summary=$(paste -sd ';' <<<"$listeners")
         startup_failed "server exited before ready; port $CHOSEN_PORT has listener without socket inode: $summary"
         return 1
       fi
-      if [[ -z $holders ]]; then
+      if [[ -n $holders ]]; then
+        startup_failed "the trial server exited before it became ready; $(paste -sd ';' <<<"$holders")"
+        return 1
+      fi
+      # A listener that closed since the poll read it decides nothing. The next poll reads the port again.
+      if (( holder_status == 0 )); then
         held="port $CHOSEN_PORT is held by a process of the trial tree"
         startup_failed "the trial server exited before it became ready; $held"
         return 1
       fi
-      startup_failed "the trial server exited before it became ready; $(paste -sd ';' <<<"$holders")"
-      return 1
     fi
     sleep 0.25
   done

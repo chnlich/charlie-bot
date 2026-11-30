@@ -1759,8 +1759,13 @@ fn run_within(trial: &mut Command, limit: Duration) -> Run {
 
 /// The pid that a serve trial logged for its started server, from its `SERVE PASS Startup ... pid=<pid>` line.
 fn started_server_pid(run: &Run) -> String {
-  let line = run.stdout.lines().find(|line| line.starts_with("SERVE PASS Startup")).expect("the startup line");
-  line.split_whitespace().find_map(|field| field.strip_prefix("pid=")).expect("the server pid").to_string()
+  let Some(line) = run.stdout.lines().find(|line| line.starts_with("SERVE PASS Startup")) else {
+    panic!("the startup line is missing: {}", run.describe());
+  };
+  let Some(pid) = line.split_whitespace().find_map(|field| field.strip_prefix("pid=")) else {
+    panic!("the server pid is missing: {}", run.describe());
+  };
+  pid.to_string()
 }
 
 /// The port the trial reports after its helper has bound and handed over the listener.
@@ -2466,6 +2471,71 @@ fn test_trial_serve_fails_the_side_when_an_unnamed_process_holds_its_port() {
   assert!(!run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
   assert!(!marker.exists(), "a command ran on a side whose port an unnamed process holds: {}", run.describe());
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
+}
+
+/// A serve trial whose listener closes between two reads of the port. The stub `ss` lists a listener on its first
+/// call and no listener on the calls after it, so the listener is gone when the trial asks `ss -p` who holds it. A
+/// closed listener holds nothing: the side neither fails nor names a process this user cannot name, and the trial
+/// reads the port again. The stub server binds no port, so the trial would poll for its whole budget. The test stops
+/// the trial once it has read the port past the closed listener: the first call lists the listener, the second asks
+/// `ss -p`, and the third and fourth read the port again.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_reads_the_port_again_after_a_listener_closes_before_its_holder_is_named() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let tree_root = world.tree_root();
+  let stub_release = world.sandbox.dir("stub-release");
+  symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
+  let calls = world.sandbox.dir("ss").join("calls");
+  // The stub logs one line per call. Its first call lists a listener that no process of the trial holds.
+  world.sandbox.stub(
+    "ss",
+    &format!(
+      "[ -s '{0}' ] || echo 'LISTEN 0 4096 127.0.0.1:1 0.0.0.0:* ino:987654321'\necho call >> '{0}'\nexit 0\n",
+      calls.display()
+    ),
+  );
+  let mut command = harness::command("bash", &world.env);
+  command
+    .arg(world.repo.join("scripts/release/trial.sh"))
+    .args(["--serve", "--in-caller-scope", "--tree-root"])
+    .arg(tree_root)
+    .arg(&world.commit)
+    .arg(stub_release.join("charliebot-server"))
+    .args(["--", "true"])
+    .process_group(0)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+  let mut trial = harness::spawn(&mut command);
+
+  let deadline = Instant::now() + Duration::from_secs(60);
+  let mut ended = trial.try_wait().expect("the trial's status");
+  while ended.is_none() && ss_calls(&calls) < 4 && Instant::now() < deadline {
+    thread::sleep(Duration::from_millis(20));
+    ended = trial.try_wait().expect("the trial's status");
+  }
+  if ended.is_none() {
+    // SAFETY: kill sends SIGKILL to the process group the trial leads, which this test created for it.
+    unsafe { libc::kill(-(trial.id() as libc::pid_t), libc::SIGKILL) };
+  }
+  let output = trial.wait_with_output().expect("the trial's output");
+  let run = Run {
+    code: output.status.code().unwrap_or(-1),
+    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+  };
+  assert!(!run.stdout.contains("FAIL serve"), "the side failed on a listener that had closed: {}", run.describe());
+  assert!(ss_calls(&calls) >= 4, "the trial did not read the port again after the listener closed: {}", run.describe());
+}
+
+/// The number of calls that the stub `ss` has answered, one line each in its log.
+fn ss_calls(log: &Path) -> usize {
+  if !log.exists() {
+    return 0;
+  }
+  fs::read_to_string(log).expect("the stub ss log").lines().count()
 }
 
 /// Waits until the trial's server log holds the stand-in's readiness line, which the trial reads before it checks the

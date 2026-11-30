@@ -91,9 +91,9 @@ fn not_modified(tag: HeaderValue, headers: &HeaderMap) -> Response {
 
 /// The tags of the bodies this layer hashed, keyed by the body's identity: its address and its length.
 ///
-/// The compact listing's gzip form and a session's bootstrap answer every request from the same `Bytes`, and hashing a
-/// body of a few hundred kilobytes costs more than the rest of the request. A handler that builds its body again per
-/// request allocates a new one, so its body hashes again. An entry holds the body it hashed, so the address it keys on
+/// The layer hashes each GET `200` answer that is a page or JSON under `/api/` and whose handler sets no `ETag`. These
+/// include a session's bootstrap, the status, the whole sidebar listing, the compact listing's identity form, a page.
+/// A body built again per request hashes again. An entry holds the body it hashed, so the address it keys on
 /// stays that body's alone: the allocator cannot hand the same range to another body while the entry lives.
 struct TagMemo {
   entries: VecDeque<TagEntry>,

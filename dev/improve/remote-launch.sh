@@ -33,7 +33,9 @@
 #   - the kit revision: HEAD of this checkout, whose dev/ tree the runner fetches as the round's kit;
 #   - the skills revision: HEAD of this checkout, whose skills/ tree the runner archives as the round's skills;
 #   - the worker session's metadata.json, for task_parent_id;
-#   - the cron task file of that parent session, for prompt_file and for the round-merge switch, enable_round_merge;
+#   - the cron task file of that parent session, for prompt_file;
+#   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
+#     merge outside the round;
 #   - the origin URL of this launcher's checkout, which the runner clones from;
 #   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL.
 # It writes only ~/improve/<direction>/evidence/.
@@ -43,7 +45,7 @@
 # when ssh printed nothing, or the reattach bound after a dropped connection; 4 the direction's clone is missing, is not
 # this protocol's clone, or holds uncommitted work
 # that blocks its checkout of origin/main; 5 the previous round of this direction still runs; 6 the round's direction
-# or its round-merge setting cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
+# cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
 # names it; 8 the member's login has less access-token life than a round needs, and stderr names the login and its
 # minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id.
 # Codes 4 to 8 start no agent
@@ -162,7 +164,7 @@ yaml_value() {
 }
 
 # resolve_task_file: print the cron task file whose session_id names this worker session's parent. The file holds the
-# direction's prompt_file and its round-merge setting. Every link is checked here because the direction names the scope,
+# direction's prompt_file. Every link is checked here because the direction names the scope,
 # the boundary and TMPDIR: a guessed direction would write another direction's directories.
 resolve_task_file() {
   local metadata="$PROFILE_HOME/sessions/$SESSION_ID/metadata.json"
@@ -192,12 +194,13 @@ resolve_direction() {
   printf '%s' "$name"
 }
 
-# resolve_round_merge <task file>: print the direction's round-merge switch, 1 unless the task file's enable_round_merge
-# key is false (round-merge.sh). Any other value stops the launch.
+# resolve_round_merge <direction>: print the direction's round-merge switch, 1 unless the kit's direction list
+# round-merge-off.txt names the direction (round-merge.sh). The list is a round dependency, so a missing or unreadable
+# one stops the launch and names the file.
 resolve_round_merge() {
-  local value
-  value=$(yaml_value "$1" enable_round_merge)
-  round_merge_from_setting "$value" || fail 6 "the task file's enable_round_merge is not true or false: $1"
+  local list=$SCRIPT_DIR/round-merge-off.txt
+  [[ -r $list ]] || fail 7 "the round-merge direction list is missing or unreadable: $list"
+  round_merge_switch "$1" "$list"
 }
 
 # Copy the evidence that the previous launch of this direction did not finish copying. A killed
@@ -546,8 +549,8 @@ fi
 if ! direction=$(resolve_direction "$task_file"); then
   exit 6
 fi
-if ! round_merge=$(resolve_round_merge "$task_file"); then
-  exit 6
+if ! round_merge=$(resolve_round_merge "$direction"); then
+  exit 7
 fi
 
 # The skill roots that a round's instructions file and prompt name map to $IMPROVE_SKILLS_DIR, the skills of the round's

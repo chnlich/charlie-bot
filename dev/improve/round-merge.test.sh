@@ -101,12 +101,17 @@ for value in 1 true unset; do
   expect_reaches_gh "$value"
 done
 
-case_name='a switch value from the launch maps to the round switch'
-[[ $(round_merge_from_setting '') == 1 ]] || fail_case "an absent key does not keep the switch on"
-[[ $(round_merge_from_setting true) == 1 ]] || fail_case "true does not keep the switch on"
-[[ $(round_merge_from_setting false) == 0 ]] || fail_case "false does not turn the switch off"
-if round_merge_from_setting no >/dev/null; then
-  fail_case "a value other than true or false maps to a switch"
+case_name='the kit direction list maps a direction to its switch'
+list=$TMP_ROOT/round-merge-off.txt
+: >"$list"
+[[ $(round_merge_switch test_perf "$list") == 1 ]] || fail_case "an empty list does not keep the switch on"
+printf 'other_direction\n' >"$list"
+[[ $(round_merge_switch test_perf "$list") == 1 ]] \
+  || fail_case "a list that names another direction turns the switch off"
+printf 'test_perf\n' >"$list"
+[[ $(round_merge_switch test_perf "$list") == 0 ]] || fail_case "a listed direction does not turn the switch off"
+if round_merge_switch test_perf "$TMP_ROOT/no-such-round-merge-list" >/dev/null; then
+  fail_case "a missing list maps to a switch"
 fi
 
 case_name='the runner exports the launch switch'

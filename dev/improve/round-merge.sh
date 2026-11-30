@@ -1,21 +1,20 @@
 # The round-merge switch: whether a round merges its own pull request, or the merge waits for a merge outside a round.
 #
-# The switch is ENABLE_ROUND_MERGE in a round's environment, and it is on by default. A direction turns it off with
-# `enable_round_merge: false` in its cron task file. The launch reads that key (round_merge_from_setting) and ships the
-# switch in its payload as the file enable-round-merge, which holds 1 or 0. The runner exports it to the round
-# (round_merge_export), and github-post.sh pr-merge refuses a merge inside the round while it is off
-# (round_merge_refuse). Outside a round the switch does nothing: merge-outside-round.sh is the merge path there.
+# The switch is ENABLE_ROUND_MERGE in a round's environment, and it is on by default. The kit's direction list
+# round-merge-off.txt names each direction whose rounds merge outside the round, one name per line. The launch reads the
+# direction's switch from that list (round_merge_switch) and ships it in its payload as the file enable-round-merge,
+# which holds 1 or 0. The runner exports it to the round (round_merge_export), and github-post.sh pr-merge refuses a
+# merge inside the round while it is off (round_merge_refuse). Outside a round the switch does nothing:
+# merge-outside-round.sh is the merge path there.
 #
 # Sourced, not run: this file defines functions and runs nothing.
 
-# round_merge_from_setting <value>: print the switch for a task file's enable_round_merge value, which is empty when the
-# key is absent. An absent key and true print 1; false prints 0. Any other value returns 1, and the caller names it.
-round_merge_from_setting() {
-  case $1 in
-    '' | true) printf '1' ;;
-    false) printf '0' ;;
-    *) return 1 ;;
-  esac
+# round_merge_switch <direction> <list file>: print the direction's switch. The list names each direction whose round
+# merges are off, one name per line; a direction the list does not name, or an empty list, prints 1. A list that is
+# missing or unreadable returns 1, and the caller names it.
+round_merge_switch() {
+  [[ -r $2 ]] || return 1
+  if grep -Fxq -- "$1" "$2"; then printf '0'; else printf '1'; fi
 }
 
 # round_merge_export <launch directory>: export ENABLE_ROUND_MERGE with the value that the launch wrote there.

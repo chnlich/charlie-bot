@@ -827,6 +827,15 @@ impl World {
   }
 
   pub fn new_with_direction(direction: &'static str) -> Self {
+    Self::new_with_round_merges(direction, true)
+  }
+
+  /// A world whose direction's rounds merge outside the round: the commit's direction list names the direction.
+  pub fn new_with_round_merges_off(direction: &'static str) -> Self {
+    Self::new_with_round_merges(direction, false)
+  }
+
+  fn new_with_round_merges(direction: &'static str, round_merges_on: bool) -> Self {
     let tmp_root = lock_tmp_root();
     let sandbox = Sandbox::new();
     let repo = sandbox.dir("repo");
@@ -842,6 +851,7 @@ impl World {
       "target-cache.sh",
       "round-cgroup.sh",
       "round-merge.sh",
+      "round-merge-off.txt",
       "member_kinds.txt",
       "gh-shim.sh",
       "github-post.sh",
@@ -878,6 +888,12 @@ impl World {
     // The round loads the rule files of the commit's skills/ tree, so the commit carries one of them.
     let genres = sandbox.dir("repo/skills/writing-style/genres");
     fs::write(genres.join("code.md"), PINNED_RULE).expect("the commit's rule file");
+    // A direction whose rounds merge outside the round is named in the commit's direction list, so the launch reads its
+    // switch from the list.
+    if !round_merges_on {
+      fs::write(scripts.join("round-merge-off.txt"), format!("{direction}\n"))
+        .expect("the commit's round-merge direction list");
+    }
     git(&sandbox, &git_env, &repo, &["add", "-A"]);
     git(&sandbox, &git_env, &repo, &["commit", "-q", "-m", "synthetic launcher commit"]);
     let commit = git(&sandbox, &git_env, &repo, &["rev-parse", "HEAD"]);

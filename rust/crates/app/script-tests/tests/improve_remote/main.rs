@@ -86,16 +86,12 @@ fn the_round_reads_the_probe_answer_the_launcher_shipped() {
   assert_eq!(world.claude_probe_answer(), SYNTHETIC_PROBE_ANSWER);
 }
 
-/// The direction's task file names `enable_round_merge: false`, so the launch ships the switch off and the round's
-/// environment names it: a round then leaves its merge to the merge outside the round.
+/// The commit's direction list names the direction, so the launch ships the switch off and the round's environment
+/// names it: a round then leaves its merge to the merge outside the round.
 #[test]
 #[ignore = "integration"]
-fn a_task_file_that_turns_round_merges_off_starts_its_round_with_the_switch_off() {
-  let world = World::new();
-  let task = world.profile_home.join("config.d/cron.d").join(format!("improve-{DIRECTION}.yaml"));
-  let mut text = fs::read_to_string(&task).expect("the task file");
-  text.push_str("enable_round_merge: false\n");
-  fs::write(&task, text).expect("the task file with the round-merge setting");
+fn a_direction_whose_round_merges_are_off_starts_its_round_with_the_switch_off() {
+  let world = World::new_with_round_merges_off(DIRECTION);
 
   let run = world.run(&world.env());
 
@@ -104,10 +100,11 @@ fn a_task_file_that_turns_round_merges_off_starts_its_round_with_the_switch_off(
   assert_eq!(world.claude_environment().get("ENABLE_ROUND_MERGE"), Some(&"0".to_string()));
 }
 
-/// A task file that names no round-merge setting keeps the switch on, so the round merges its own pull request.
+/// A direction the commit's direction list does not name keeps round merges on, so the round merges its own pull
+/// request.
 #[test]
 #[ignore = "integration"]
-fn a_task_file_without_a_round_merge_setting_starts_its_round_with_the_switch_on() {
+fn a_direction_the_round_merge_list_does_not_name_starts_its_round_with_the_switch_on() {
   let world = World::new();
 
   let run = world.run(&world.env());

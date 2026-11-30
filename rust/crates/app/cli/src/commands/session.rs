@@ -220,7 +220,8 @@ struct SendArgs {
 
 #[derive(Args)]
 struct DialogArgs {
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)
+  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes). Inside a run, a command acts as
+  /// the run's own session, so --session must name that session or be omitted.
   #[arg(long)]
   session: Option<String>,
   /// Print only the last N complete turns plus the turn in progress

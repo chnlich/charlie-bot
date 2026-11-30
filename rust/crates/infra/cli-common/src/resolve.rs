@@ -40,7 +40,7 @@ pub fn resolve_session_id(sources: SessionSources<'_>) -> Result<Resolved, CliEx
     if let Some(arg_session) = sources.arg_session
       && arg_session != env_session
     {
-      return Err(ambiguous(format!("--session={arg_session} {SESSION_ID_ENV}={env_session}")));
+      return Err(run_session_mismatch(arg_session, env_session));
     }
     let mut note = None;
     if let Some(cwd_session) = &cwd_session
@@ -104,6 +104,18 @@ fn cwd_session(cwd: &Path, sessions_dir: &Path) -> Option<String> {
 
 fn ambiguous(source_text: String) -> CliExit {
   CliExit::usage(format!("session id mismatch: {source_text}; refusing to use an ambiguous session"))
+}
+
+/// The refusal for an explicit `--session` that differs from the run's own session. The rule comes first, then the
+/// reads that work from a run.
+fn run_session_mismatch(arg_session: &str, env_session: &str) -> CliExit {
+  CliExit::usage(format!(
+    "session id mismatch: --session={arg_session} {SESSION_ID_ENV}={env_session}; refusing to use an ambiguous \
+     session. A command inside a run acts as the run's own session ({env_session}), so --session must name it or be \
+     omitted. From a run, `charliebot session conclusion --session <id>` prints a child session's result. In the \
+     owning manager's own turn, `charliebot web status show` with no --session prints its descendants' Waiting on you \
+     items and each child's Now."
+  ))
 }
 
 #[cfg(test)]
@@ -202,9 +214,9 @@ mod tests {
     let outside = layout.outside();
     let error = resolve(&layout, &outside, Some("arg-session"), Some("env-session")).unwrap_err();
     assert_eq!(error.code, 2);
-    assert_eq!(
-      error.body["error"].as_str().unwrap(),
-      "session id mismatch: --session=arg-session CHARLIEBOT_SESSION_ID=env-session; refusing to use an ambiguous session"
-    );
+    let message = error.body["error"].as_str().unwrap();
+    assert!(message.contains("--session=arg-session CHARLIEBOT_SESSION_ID=env-session"), "{message}");
+    assert!(message.contains("the run's own session"), "{message}");
+    assert!(message.contains("session conclusion"), "{message}");
   }
 }

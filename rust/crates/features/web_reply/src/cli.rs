@@ -77,7 +77,8 @@ struct ReplyArgs {
 
 #[derive(Args)]
 struct SessionArgs {
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)
+  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment).
+  /// Inside a run, a command acts as the run's own session, so --session must name that session or be omitted.
   #[arg(long)]
   session: Option<String>,
 }

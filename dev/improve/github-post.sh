@@ -32,6 +32,8 @@
 # pull request's head sha and reports no issues. pr-comment --verdict-head writes that comment: its first line names
 # the head the review read, and the call refuses any head that is not the pull request's full head sha as GitHub
 # reads it now, before it posts.
+# Inside a round, pr-merge refuses every merge while the round's switch is off (round-merge.sh): the refusal names
+# merge-outside-round.sh as the merge path and sends nothing, so the pull request stays open for that merge.
 # pr-merge also refuses a merge whose round event log or review record reads a skill file outside the round's skills
 # directory; dev/improve/skill-reads.sh names each such path. Inside a round (IMPROVE_LAUNCH_DIR is set) the round's
 # facts are the live launch directory and IMPROVE_SKILLS_DIR. A merge outside a round takes them from the evidence
@@ -81,7 +83,7 @@
 # 3 credential hit (nothing sent; the round stops), 4 merge sent but its readback does not confirm it,
 # 75 nothing merged: the foreground wait for the landing queue's turn reached its bound and the entry was removed, so
 # the pull request stays open with its clean verdict. An adoption round retries an in-round merge; the caller reruns an
-# out-of-round merge (landing.md, Merging).
+# out-of-round merge (landing.md, Step 7).
 set -euo pipefail
 
 usage() {
@@ -99,6 +101,7 @@ source "$repo_root/dev/improve/live-sessions.sh"
 source "$repo_root/dev/improve/claim-check.sh"
 source "$repo_root/dev/improve/kit-skills.sh"
 source "$repo_root/dev/improve/github-repo.sh"
+source "$repo_root/dev/improve/round-merge.sh"
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
@@ -231,7 +234,7 @@ check_verdict_head() {
 
 # round_facts <verb>: set facts_dir, the directory of the in-flight list and the live sessions record that a call's
 # claim check reads. Inside a round it is the live launch directory. Outside one it is the evidence directory that
-# --evidence-dir names, which holds the round's copy of the in-flight list (landing.md, Merging). A missing item
+# --evidence-dir names, which holds the round's copy of the in-flight list (landing.md, Step 7). A missing item
 # stops the call and names it. This runs before any call to GitHub, so nothing is sent.
 round_facts() {
   local verb=$1
@@ -509,6 +512,8 @@ case "$subcommand" in
     printf '%s\n' "$pr_url"
     ;;
   pr-merge)
+    # Inside a round, a merge with the round-merge switch off is refused before any call to GitHub (round-merge.sh).
+    round_merge_refuse
     # The round's merge. A web page change passes the screenshot check of
     # `charliebot screenshots check`, which reads the changed paths on stdin, and
     # its pull request body must carry a full-URL View line starting with `/`. The check prints a

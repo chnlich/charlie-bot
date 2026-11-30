@@ -701,7 +701,8 @@ fn scoped_windows(raw: &Map<String, Value>, account: &str, quota: &QuotaState) -
     }
   };
   let mut windows = Vec::new();
-  for (index, entry) in entries.iter().enumerate() {
+  let indexed_entries = entries.iter().enumerate();
+  for (index, entry) in indexed_entries {
     let slot = entry
       .as_object()
       .and_then(|object| object.get("kind"))

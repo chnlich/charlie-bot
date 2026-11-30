@@ -202,7 +202,8 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
   }
 
   let bytes = identity_body(source)?;
-  let mut builder = identity_headers(source, StatusCode::OK, source.metadata.size(), &tag, &last_modified);
+  let mut builder = identity_headers(source, StatusCode::OK, source.metadata.size(), &tag, &last_modified)
+    .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE);
   if source.precompressed {
     builder = builder.header(header::CONTENT_ENCODING, "br");
   }
@@ -244,7 +245,8 @@ fn file_body_key(path: &Path, metadata: &Metadata) -> FileBodyKey {
   }
 }
 
-/// The response headers shared by complete and partial representations of this file identity.
+/// The response headers shared by complete and partial representations of this file identity. Each caller sets the
+/// Content-Type, since the multipart form names its own, and a builder appends every value it is given.
 fn identity_headers(
   source: &IdentitySource,
   status: StatusCode,
@@ -254,7 +256,6 @@ fn identity_headers(
 ) -> http::response::Builder {
   let builder = Response::builder()
     .status(status)
-    .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
     .header(header::ACCEPT_RANGES, "bytes")
     .header(header::CONTENT_LENGTH, content_length)
     .header(header::LAST_MODIFIED, last_modified)
@@ -271,6 +272,7 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], bytes: &Bytes)
     let (start, end) = (*start, *end);
     let body = bytes.slice(start as usize..end as usize);
     let builder = identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
+      .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
       .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{}", end - 1, source.metadata.size()));
     return builder.body(Body::from(body)).expect("a 206 response builds");
   }

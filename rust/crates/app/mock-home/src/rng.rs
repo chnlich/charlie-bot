@@ -49,7 +49,8 @@ impl Rng {
 
   /// Shuffles `items` in place with the Fisher-Yates method.
   pub fn shuffle<T>(&mut self, items: &mut [T]) {
-    for index in (1..items.len()).rev() {
+    let descending_positions = (1..items.len()).rev();
+    for index in descending_positions {
       items.swap(index, self.below(index as u64 + 1) as usize);
     }
   }

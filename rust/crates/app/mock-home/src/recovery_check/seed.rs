@@ -236,7 +236,8 @@ fn raw_log(label: &str, finished: bool) -> Vec<Value> {
 /// `<session id> <run id> <label>` per live run to `live_runs`.
 pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
   let mut live = String::new();
-  for (index, case) in CASES.iter().enumerate() {
+  let indexed_cases = CASES.iter().enumerate();
+  for (index, case) in indexed_cases {
     let label = case.label;
     let session_id = uid(label);
     let session_dir = sessions.join(&session_id);

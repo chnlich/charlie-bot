@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
-use charliebot_core::cgroup::CRASHPAD_HANDLER_EXE;
+use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::proc_identity::{
   CMDLINE_FIELD, parse_stat_fields, process_dir, read_cmdline, read_process_executable, read_stat_text,
 };
@@ -516,7 +516,7 @@ fn is_orphaned_renderer(
 fn is_renderer_browser(process: &ProcessRecord) -> bool {
   let argv0_name =
     process.argv.first().and_then(|argument| Path::new(argument).file_name()).and_then(|name| name.to_str());
-  (process.exe_name.as_deref() == Some("chrome") || argv0_name == Some("chrome"))
+  (process.exe_name.as_deref() == Some(CHROME_EXE) || argv0_name == Some(CHROME_EXE))
     && process.state != 'Z'
     && process.state != 'X'
     && process.argv.iter().all(|argument| !argument.starts_with("--type="))

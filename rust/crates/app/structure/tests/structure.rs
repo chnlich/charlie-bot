@@ -1482,6 +1482,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_process_executable`.",
   },
+  OwnerRow { name: "chrome", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CHROME_EXE`." },
   OwnerRow {
     name: "offline-shell-worker.js",
     owner: "runtime/inline-js",

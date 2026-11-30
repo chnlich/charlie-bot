@@ -555,6 +555,8 @@ Every review input includes that section verbatim, and the review treats each it
 When the section is absent, the review input stays unchanged.
 A note with two such sections or a section with no item stops the launch with exit 1.
 The kit builds each review input through `$IMPROVE_KIT_DIR/dev/improve/review-task.sh`, including a rerun.
+When the pull request names screenshots, the round passes its evidence directory to `review-task.sh`, whatever the
+round's direction, so the review reads the screenshots the body names.
 The review's credential reaches only the review process.
 The review's working directory is a scratch directory outside the clone, and it is not a git checkout.
 The review prompt has the reviewer clone the repository into that directory, and the reviewer's git commands run only in that clone.

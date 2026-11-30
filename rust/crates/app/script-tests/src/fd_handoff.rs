@@ -63,6 +63,7 @@ pub fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
   }
   // SAFETY: recvmsg filled the aligned control buffer with the single SCM_RIGHTS header sent by `send`.
   let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+  // SAFETY: The reads follow the null check, so header points at a cmsghdr in the live control buffer.
   if header.is_null()
     || unsafe { (*header).cmsg_level != libc::SOL_SOCKET }
     || unsafe { (*header).cmsg_type != libc::SCM_RIGHTS }
@@ -77,6 +78,7 @@ pub fn receive(stream: &UnixStream) -> io::Result<OwnedFd> {
 }
 
 fn control_buffer() -> Vec<usize> {
+  // SAFETY: CMSG_SPACE computes a size from its argument and reads no memory.
   let bytes = unsafe { libc::CMSG_SPACE(size_of::<libc::c_int>() as _) } as usize;
   vec![0; bytes.div_ceil(size_of::<usize>())]
 }

@@ -8,6 +8,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+
 /// Binds a trial-range port, saves it in the trial config, reports it, then replaces this process with the server.
 pub(super) fn serve_on_free_port(args: &[String]) -> Result<i32, String> {
   if args.len() < 4 {
@@ -43,7 +45,7 @@ fn exec_server(
     .map_err(|error| format!("writing the trial listener port failed: {error}"))?;
 
   let mut command = Command::new(server);
-  command.args(server_args).env("USE_INHERITED_LISTENER", "1").stdin(Stdio::from(OwnedFd::from(listener)));
+  command.args(server_args).env(USE_INHERITED_LISTENER_ENV, "1").stdin(Stdio::from(OwnedFd::from(listener)));
   Err(format!("executing {server}: {}", command.exec()))
 }
 

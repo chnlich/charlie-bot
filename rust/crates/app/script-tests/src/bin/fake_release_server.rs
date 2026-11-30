@@ -25,6 +25,7 @@ use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_di
 use charliebot_core::event_types::{self, READ_TOOL};
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::logging;
 use charliebot_core::logline;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
@@ -177,7 +178,7 @@ fn serve() -> io::Result<()> {
     return Err(io::Error::other("the stand-in exits before server_ready"));
   }
   recovery_logs(&home, behavior.adopt)?;
-  let listener = if env::var("USE_INHERITED_LISTENER").as_deref() == Ok("1") {
+  let listener = if env::var(USE_INHERITED_LISTENER_ENV).as_deref() == Ok("1") {
     let stdin = io::stdin();
     let owned = stdin.as_fd().try_clone_to_owned()?;
     // SAFETY: F_SETFD reads no pointer and stdin is a descriptor owned by this process.

@@ -17,6 +17,7 @@ use axum::response::Response;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, validation};
 use charliebot_core::config::{CharlieBotConfig, PathsConfig};
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths;
 use charliebot_core::proc_status;
 use charliebot_core::repo_root::RepoRoot;
@@ -192,7 +193,7 @@ fn spawn(binary: &str, config_path: &Path, listener: Option<OwnedFd>) -> io::Res
   command.arg("--config").arg(config_path).stdout(Stdio::null()).stderr(Stdio::null());
   match listener {
     Some(listener) => {
-      command.env("USE_INHERITED_LISTENER", "1").stdin(Stdio::from(listener));
+      command.env(USE_INHERITED_LISTENER_ENV, "1").stdin(Stdio::from(listener));
     }
     None => {
       command.stdin(Stdio::null());

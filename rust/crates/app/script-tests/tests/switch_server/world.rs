@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, ScopeRecord, write_executable};
 use chrono::{SecondsFormat, Utc};
 use nix::unistd::getuid;
@@ -545,7 +546,7 @@ switch_forward
       .open(self.root().join("stand-in-server.log"))
       .expect("the stand-in server's log");
     let child = harness::command(self.releases.join(target).join("charliebot-server"), &self.env)
-      .env("USE_INHERITED_LISTENER", "1")
+      .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log.try_clone().expect("a log handle")))
       .stderr(Stdio::from(log))
@@ -786,7 +787,7 @@ switch_forward
     let listener = self.clone_port_listener();
     let mut command = harness::command(&binary, &self.env);
     command
-      .env("USE_INHERITED_LISTENER", "1")
+      .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::null())
       .stderr(Stdio::null());
@@ -1080,7 +1081,7 @@ preflight
     let listener = self.take_port_listener().expect("the release server listener is still held");
     let mut command = harness::command(self.releases.join(&self.old_sha).join("charliebot-server"), &self.env);
     command
-      .env("USE_INHERITED_LISTENER", "1")
+      .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::null())
       .stderr(Stdio::null());

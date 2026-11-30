@@ -12,6 +12,7 @@ use std::path::Path;
 
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use serde_json::json;
 
 const CRON_TASKS_REQUEST: &[u8] = b"GET /api/cron/tasks ";
@@ -22,7 +23,7 @@ fn main() {
   unsafe {
     libc::signal(libc::SIGTERM, libc::SIG_IGN);
   }
-  let listener = if std::env::var("USE_INHERITED_LISTENER").as_deref() == Ok("1") {
+  let listener = if std::env::var(USE_INHERITED_LISTENER_ENV).as_deref() == Ok("1") {
     let stdin = std::io::stdin();
     let owned = stdin.as_fd().try_clone_to_owned().expect("the handed listener is duplicated");
     TcpListener::from(owned)

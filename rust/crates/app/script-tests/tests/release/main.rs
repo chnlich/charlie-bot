@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -653,8 +654,9 @@ struct LiveServer {
 }
 
 impl LiveServer {
-  /// Starts the server on `home` and returns once its log holds `server_ready`.
-  fn start(sandbox: &Sandbox, env: &Env, home: &Path, repo: &Path) -> Self {
+  /// Starts the server on `home`, serving `listener` on the port it holds, and returns once its log holds
+  /// `server_ready`.
+  fn start(sandbox: &Sandbox, env: &Env, home: &Path, repo: &Path, listener: TcpListener) -> Self {
     let log = sandbox.dir("live-logs").join("server.log");
     let log_file = fs::File::create(&log).expect("the live server log");
     let mut command = harness::command(harness::built_binary("charliebot-server"), env);
@@ -662,6 +664,8 @@ impl LiveServer {
       .current_dir(repo)
       .env("CHARLIEBOT_HOME", home)
       .env("CHARLIEBOT_REPO_ROOT", repo)
+      .env("USE_INHERITED_LISTENER", "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log_file.try_clone().expect("the live server log handle")))
       .stderr(Stdio::from(log_file));
     let child = command.spawn().expect("the live server starts");
@@ -773,7 +777,9 @@ impl ServeWorld {
     symlink(harness::built_binary("charliebot-server"), release.join("charliebot-server")).expect("the server link");
     symlink(harness::built_binary("charliebot"), release.join("charliebot")).expect("the CLI link");
     let live_home = sandbox.dir("live-home");
-    let live_port = free_port();
+    // The live server serves this listener, so its port is held from the pick until the server takes it.
+    let live_listener = TcpListener::bind("127.0.0.1:0").expect("a port for the live server");
+    let live_port = live_listener.local_addr().expect("the live server's address").port();
     fs::write(
       live_home.join("config.yaml"),
       format!(
@@ -813,7 +819,7 @@ impl ServeWorld {
     let disabled = harness::run(&mut disable_tasks);
     assert_eq!(disabled.code, 0, "{}", disabled.describe());
 
-    let live = LiveServer::start(&sandbox, &env, &live_home, &repo);
+    let live = LiveServer::start(&sandbox, &env, &live_home, &repo, live_listener);
     // The trial's port range starts at a port the kernel frees for this world, not at the default range, which other
     // trials on the host share. A foreign listener on the port a trial picked fails that side.
     let trial_ports = free_port();

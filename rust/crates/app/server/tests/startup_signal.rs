@@ -1,5 +1,6 @@
 use std::fmt::Write;
 use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -98,6 +99,25 @@ fn start_server(
   gate_recovery: bool,
   cpus: Cpus,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
+  spawn_server(root, home, gate_recovery, cpus, None)
+}
+
+/// Starts the server with `listener` handed over on stdin, under `USE_INHERITED_LISTENER=1`.
+fn start_server_on_handed_listener(
+  root: &Path,
+  home: &Path,
+  listener: std::net::TcpListener,
+) -> (ServerChild, Receiver<io::Result<String>>) {
+  spawn_server(root, home, false, Cpus::All, Some(listener))
+}
+
+fn spawn_server(
+  root: &Path,
+  home: &Path,
+  gate_recovery: bool,
+  cpus: Cpus,
+  handed: Option<std::net::TcpListener>,
+) -> (ServerChild, Receiver<io::Result<String>>) {
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let mut command = Command::new(test_server_binary(root));
   command
@@ -107,9 +127,16 @@ fn start_server(
     .env("HOME", root)
     .env("CHARLIEBOT_HOME", home)
     .env("CHARLIEBOT_REPO_ROOT", &repo_root)
-    .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+  match handed {
+    Some(listener) => {
+      command.env("USE_INHERITED_LISTENER", "1").stdin(Stdio::from(OwnedFd::from(listener)));
+    }
+    None => {
+      command.stdin(Stdio::null());
+    }
+  }
   if gate_recovery {
     command.env("CHARLIEBOT_TEST_TASK_RECOVERY_DELAY_MS", RECOVERY_GATE_MS);
   }
@@ -327,6 +354,20 @@ fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
   );
   let (status, _) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
   assert_eq!(status.code(), Some(1), "{status:?}");
+}
+
+/// A listener the test binds and hands to the server on stdin: the server serves that socket and logs `server_ready`.
+/// The configured port is the handed socket's own port, so a server that binds it again fails with `bind_failed`.
+#[test]
+#[ignore = "integration"]
+fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let handed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
+  let port = handed.local_addr().expect("the handed address").port();
+  let home = prepare_home(temporary.path(), port);
+
+  let (mut server, receiver) = start_server_on_handed_listener(temporary.path(), &home, handed);
+  wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
 }
 
 /// Task-tree nodes the boot pass walks, and the chat events each node carries. On one CPU the walk takes at least

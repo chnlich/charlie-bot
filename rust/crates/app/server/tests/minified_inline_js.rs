@@ -14,7 +14,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -97,14 +98,6 @@ fn first_session(sessions: &Path) -> Session {
   }
 }
 
-fn free_port() -> u16 {
-  TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-    .expect("a loopback port is free")
-    .local_addr()
-    .expect("the listener has an address")
-    .port()
-}
-
 /// A server process on its own home. It is killed when the test ends.
 struct Server {
   child: Child,
@@ -117,11 +110,14 @@ impl Server {
     fs::create_dir_all(&home).expect("the server home is created");
     generate(&home.join("sessions"), SESSIONS, DEFAULT_SEED, Shape::Default, Language::English)
       .expect("the mock home is generated");
-    let port = free_port();
+    // The server serves the listener this test binds, so the port is held from the pick until the server takes it.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
+    let port = listener.local_addr().expect("the listener has an address").port();
     fs::write(home.join("config.yaml"), config_text(port)).expect("the config is written");
     fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
       .expect("the credentials are written");
-    let log = File::create(root.join(format!("{mode}-server.log"))).expect("the server log is created");
+    let log_path = root.join(format!("{mode}-server.log"));
+    let log = File::create(&log_path).expect("the server log is created");
     let mut command = Command::new(server_bin);
     command
       .current_dir(repo_root)
@@ -130,28 +126,32 @@ impl Server {
       .env("HOME", root)
       .env("CHARLIEBOT_HOME", &home)
       .env("CHARLIEBOT_REPO_ROOT", repo_root)
-      .stdin(Stdio::null())
-      .stdout(Stdio::null())
+      .env("USE_INHERITED_LISTENER", "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
+      .stdout(Stdio::from(log.try_clone().expect("the server log handle")))
       .stderr(Stdio::from(log));
     if let Some(value) = minified_switch {
       command.env("USE_MINIFIED_INLINE_JS", value);
     }
     let child = command.spawn().expect("the server process starts");
     let mut server = Self { child, port };
-    server.wait_until_listening();
+    server.wait_until_ready(&log_path);
     server
   }
 
-  fn wait_until_listening(&mut self) {
+  /// Returns once the server's log holds `server_ready`. The handed listener accepts connections before the server
+  /// serves them, so a connection proves nothing about readiness.
+  fn wait_until_ready(&mut self, log: &Path) {
     let deadline = Instant::now() + SERVER_TIMEOUT;
     loop {
-      if TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).is_ok() {
+      let text = fs::read_to_string(log).unwrap_or_default();
+      if text.split_whitespace().any(|word| word == "server_ready") {
         return;
       }
       if let Some(status) = self.child.try_wait().expect("the server status can be read") {
-        panic!("the server exited before it listened: {status}");
+        panic!("the server exited before it was ready: {status}\n{text}");
       }
-      assert!(Instant::now() < deadline, "the server did not listen on port {} within {SERVER_TIMEOUT:?}", self.port);
+      assert!(Instant::now() < deadline, "the server logged no server_ready within {SERVER_TIMEOUT:?}: {text}");
       thread::sleep(Duration::from_millis(50));
     }
   }

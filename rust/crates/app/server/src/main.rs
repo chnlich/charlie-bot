@@ -26,6 +26,7 @@ mod cookies;
 mod etag;
 mod gzip;
 mod home_fence;
+mod listener;
 mod packages;
 mod request_log;
 mod request_path;
@@ -34,7 +35,6 @@ mod state;
 mod store_setup;
 
 use std::ffi::OsStr;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -55,7 +55,6 @@ use charliebot_registry::templating::Templating;
 use charliebot_registry::{FeatureContext, Registry, StartupState, StartupStop};
 use charliebot_store::v1_sessions;
 use nix::sys::signal::{SigHandler, Signal};
-use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::buildinfo::BuildInfo;
@@ -330,9 +329,9 @@ async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment) -> ExitCode 
   if !startup_stop.mark_ready() {
     return finish_boot_stop(Some(&mut lifespan), Some(&mut writer_fence), signal_receiver).await;
   }
-  // The listener binds before `server_ready` is logged, so the line means the configured port answers. A failed bind
-  // logs `bind_failed` and stops without `server_ready`.
-  let listener = match bind(&cfg.server.host, cfg.server.port).await {
+  // The listener is bound, or the one handed over on stdin is taken, before `server_ready` is logged, so the line means
+  // the configured port answers. A failed bind logs `bind_failed` and stops without `server_ready`.
+  let listener = match listener::listen(&cfg.server.host, cfg.server.port).await {
     Ok(listener) => listener,
     Err(message) => {
       tracing::error!(error = %message, "bind_failed");
@@ -584,23 +583,6 @@ fn load_inputs(registry: &Arc<Registry>, repo_root: &RepoRoot) -> Result<StatePa
   }
   parts.credentials.get().map_err(|error| error.to_string())?;
   Ok(parts)
-}
-
-/// An IPv6 socket when the host holds a `:`, IPv4 otherwise.
-async fn bind(host: &str, port: u16) -> Result<TcpListener, String> {
-  let address = if host.contains(':') {
-    let ip: IpAddr = host.parse().map_err(|error| format!("server.host {host:?} is not an IPv6 address: {error}"))?;
-    SocketAddr::new(ip, port)
-  } else {
-    (host, port)
-      .to_socket_addrs()
-      .map_err(|error| format!("resolving server.host {host:?} failed: {error}"))?
-      .find(SocketAddr::is_ipv4)
-      .ok_or_else(|| format!("server.host {host:?} has no IPv4 address"))?
-  };
-  TcpListener::bind(address)
-    .await
-    .map_err(|error| format!("error while attempting to bind on address {address}: {error}"))
 }
 
 /// SIGTERM and SIGINT, installed before startup. A signal during startup stops startup at the next safe point, before

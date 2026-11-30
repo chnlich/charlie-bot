@@ -88,13 +88,12 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
   brotli.push(".br");
   let brotli = PathBuf::from(brotli);
   if headers.contains_key(&header::RANGE) {
-    return Ok(IdentitySource {
-      path: path.to_path_buf(),
-      file,
-      metadata,
-      precompressed: false,
-      vary_accept_encoding: std::fs::metadata(&brotli).is_ok(),
-    });
+    let vary_accept_encoding = match std::fs::metadata(&brotli) {
+      Ok(_) => true,
+      Err(error) if error.kind() == ErrorKind::NotFound => false,
+      Err(error) => return Err(path_error(&brotli, error)),
+    };
+    return Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding });
   }
   let sibling = match File::open(&brotli) {
     Ok(sibling) => sibling,
@@ -172,7 +171,7 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
         return Ok(response);
       }
     };
-    let (bytes, _) = read_fstat(&source.file, &source.metadata, source.precompressed)?;
+    let (bytes, _) = read_fstat(&source.path, &source.file, &source.metadata, source.precompressed)?;
     return Ok(range_response(source, &ranges, &bytes));
   }
 
@@ -206,7 +205,7 @@ fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
   if let Some(bytes) = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key) {
     return Ok(bytes);
   }
-  let (bytes, _) = read_fstat(&source.file, &source.metadata, source.precompressed)?;
+  let (bytes, _) = read_fstat(&source.path, &source.file, &source.metadata, source.precompressed)?;
   FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").store(key, bytes.clone());
   Ok(bytes)
 }

@@ -71,7 +71,7 @@ fn kept_file_form(
     key,
     |cache, key| kept_form::lru_held(cache, key, coding),
     |_| {
-      let (bytes, _) = read_fstat(file, metadata, false)?;
+      let (bytes, _) = read_fstat(path, file, metadata, false)?;
       Ok(compress(&bytes))
     },
     |cache, key, bytes| kept_form::lru_keep(cache, key, coding, bytes),

@@ -576,7 +576,8 @@ async function toggleSessionStar(id, currentlyStarred) {
     }
   } catch (err) {
     console.error('Star toggle failed:', err);
-    // The server kept the stored state, so the row shows that state again and the refusal reads in the page toast.
+    // The star repaints to the state before the click. A refusal means the server kept that state. On a
+    // network error the stored state is unknown, so the refusal reads in the page toast.
     paintStarButton(id, currentlyStarred);
     if (currentFilter === 'archived') archivedStarToggled(id, currentlyStarred);
     showToast(err.message, true, {aboveComposer: true});

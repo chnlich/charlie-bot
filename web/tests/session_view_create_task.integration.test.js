@@ -133,8 +133,12 @@ test('from the welcome screen a create lands through a full page load', async ()
   assert.equal(h.renders.length, 0);
 });
 
-test('a failed create logs and leaves the current session in place', async () => {
-  const h = buildHarness({createResponse: () => ({ok: false, status: 409, json: async () => ({})})});
+test('a failed create logs, shows the refusal in the page toast and leaves the current session in place', async () => {
+  const h = buildHarness({
+    createResponse: () => ({ok: false, status: 409, json: async () => ({detail: 'The task tree refused the node'})}),
+  });
+  h.toasts = [];
+  h.context.showToast = (msg, isError) => h.toasts.push([msg, isError]);
 
   h.context.createSession();
   await settle();
@@ -142,4 +146,5 @@ test('a failed create logs and leaves the current session in place', async () =>
   assert.equal(h.context.SESSION_ID, 'session-a');
   assert.equal(h.consoleErrors.length, 1);
   assert.deepEqual(h.expanded, []);
+  assert.deepEqual(h.toasts, [['The task tree refused the node', true]]);
 });

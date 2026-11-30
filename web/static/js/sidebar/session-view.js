@@ -1478,7 +1478,7 @@ async function createSessionNode(taskParentId, group) {
     headers: JSON_HEADERS,
     body: JSON.stringify(taskCreateBody(taskParentId, backend, group)),
   });
-  if (!res.ok) throw new Error(`Create session failed: ${res.status}`);
+  if (!res.ok) throw new Error(await refusalDetail(res, 'Create session failed'));
   return res.json();
 }
 
@@ -1529,6 +1529,7 @@ async function createTaskNode(taskParentId, group) {
     scheduleLazySessionDataLoad();
   } catch (err) {
     console.error('Create session failed:', err);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 

@@ -262,9 +262,9 @@ function loadPageStyles(key, paths) {
 if (typeof registerChatMathLoader === 'function') registerChatMathLoader(loadPageStyles, loadPageScripts);
 
 // The server's refusal sentence for the user, for archive, unarchive, permanent delete, group rename and delete,
-// session rename and the star toggle. A 409 refusal carries its blockers beside the message (the archive's: the nodes
-// holding an unfinished run). A blocker the message already names is not repeated. A refusal with no body keeps the
-// status line under the action's label.
+// session rename, the star toggle and create session. A 409 refusal carries its blockers beside the message (the
+// archive's: the nodes holding an unfinished run). A blocker the message already names is not repeated. A refusal
+// with no body keeps the status line under the action's label.
 async function refusalDetail(res, failedLabel) {
   let detail = `${failedLabel}: ${res.status}`;
   try {

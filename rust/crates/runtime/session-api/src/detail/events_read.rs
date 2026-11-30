@@ -22,6 +22,17 @@ thread_local! {
   pub(super) static BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The handle's current length must be at least `size`, the length its fstat named. A shorter file fails with `path`
+/// and both lengths. Each read of `size` bytes calls this before it reads, so a shrunk file fails the answer
+/// instead of serving bytes under the fstat's tag.
+fn ensure_handle_holds(path: &Path, file: &File, size: u64) -> StoreResult<()> {
+  let held = file.metadata().map_err(|error| path_error(path, error))?.len();
+  if held < size {
+    return Err(path_error(path, format!("the file holds {held} bytes, its fstat said {size}")));
+  }
+  Ok(())
+}
+
 /// The whole-file read: exactly `metadata.size()` bytes of `file` from its start, and the identity tag of that fstat.
 ///
 /// The read stops at the fstat's size, so an append after the fstat stays out of the bytes, and the tag names the same
@@ -34,6 +45,7 @@ pub(super) fn read_fstat(
   precompressed: bool,
 ) -> StoreResult<(Bytes, String)> {
   let size = metadata.size();
+  ensure_handle_holds(path, file, size)?;
   let capacity = usize::try_from(size)
     .map_err(|_| StoreError::new(format!("the events file of {size} bytes is too large to read")))?;
   let mut bytes = Vec::with_capacity(capacity);
@@ -49,9 +61,11 @@ pub(super) fn read_fstat(
   Ok((Bytes::from(bytes), file_identity_etag(metadata, precompressed)))
 }
 
-/// The bytes `[start, end)` of `file`, read from the handle at offset `start`. The caller keeps the range within the
-/// fstat's size. A read that comes up short fails with its cause, and the error names `path`.
-pub(super) fn read_range(path: &Path, file: &File, start: u64, end: u64) -> StoreResult<Bytes> {
+/// The bytes `[start, end)` of `file`, read from the handle at offset `start`. The handle must hold `size`, the length
+/// of its fstat, and the caller keeps the range within `size`. A read that comes up short fails with its cause, and the
+/// error names `path`.
+pub(super) fn read_range(path: &Path, file: &File, size: u64, start: u64, end: u64) -> StoreResult<Bytes> {
+  ensure_handle_holds(path, file, size)?;
   let len = usize::try_from(end - start).map_err(|error| path_error(path, error))?;
   let mut bytes = vec![0u8; len];
   file.read_exact_at(&mut bytes, start).map_err(|error| path_error(path, error))?;

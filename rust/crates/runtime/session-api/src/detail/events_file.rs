@@ -212,22 +212,18 @@ fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
   Ok(bytes)
 }
 
-/// The bytes of each requested range, each within the fstat's size. A memo hit slices the whole body the memo holds
-/// for this fstat. On a miss, each range is read from the handle at its offset, and those partial reads stay out of
-/// the memo.
+/// The bytes of each requested range, each within the fstat's size: parse_range_header checked every range against that
+/// size. A memo hit slices the whole body the memo holds for this fstat. On a miss, each range is read from the handle
+/// at its offset, and those partial reads stay out of the memo.
 fn range_parts(source: &IdentitySource, ranges: &[(u64, u64)]) -> StoreResult<Vec<Bytes>> {
   let size = source.metadata.size();
   let key = file_body_key(&source.path, &source.metadata);
   let memoized = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key);
   let mut parts = Vec::with_capacity(ranges.len());
   for &(start, end) in ranges {
-    if end > size || start > end {
-      let message = format!("the range {start}-{end} lies outside the {size} bytes of its stat");
-      return Err(path_error(&source.path, message));
-    }
     let part = match &memoized {
       Some(bytes) => bytes.slice(start as usize..end as usize),
-      None => read_range(&source.path, &source.file, start, end)?,
+      None => read_range(&source.path, &source.file, size, start, end)?,
     };
     parts.push(part);
   }
@@ -400,12 +396,12 @@ mod tests {
     let Err(error) = compress_file(&path, &file, &metadata, CompressedEncoding::Gzip) else {
       panic!("a read shorter than the fstat's size is an error");
     };
-    assert!(error.to_string().contains("shorter than its stat"), "the error names the cause: {error}");
+    assert!(error.to_string().contains("the file holds 0 bytes"), "the error names the cause: {error}");
 
     let Err(error) = identity_answer(&path, file, metadata, &HeaderMap::new()) else {
       panic!("a read shorter than the fstat's size fails the identity answer");
     };
-    assert!(error.to_string().contains("shorter than its stat"), "the error names the cause: {error}");
+    assert!(error.to_string().contains("the file holds 0 bytes"), "the error names the cause: {error}");
   }
 
   /// With a `.br` sibling present, a brotli request gets the sibling's bytes under the sibling's own fstat tag. A
@@ -546,6 +542,78 @@ mod tests {
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the range body is read");
     assert_eq!(body.as_ref(), &text[2..7]);
+  }
+
+  /// A Range inside the bytes that a shrunk events file still holds fails with the path, since the fstat named more
+  /// bytes than the file holds.
+  #[test]
+  fn a_range_over_an_events_file_shrunk_after_its_fstat_fails_with_its_path() {
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    let path = dir.path().join("chat_events.jsonl");
+    fs::write(&path, b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").expect("the events file is written");
+    let file = fs::File::open(&path).expect("the events file opens");
+    let metadata = file.metadata().expect("the events file has an fstat");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&path)
+      .and_then(|shrunk| shrunk.set_len(16))
+      .expect("a second handle shrinks the events file");
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
+
+    let Err(error) = identity_answer(&path, file, metadata, &headers) else {
+      panic!("a range over a file shorter than its fstat fails the answer instead of answering 206");
+    };
+    let named = path.to_str().expect("the scratch path is UTF-8");
+    assert!(error.to_string().contains(named), "the error names the path: {error}");
+  }
+
+  /// A Range answered from the body memo slices the memoized body of its fstat and reads no bytes from the file.
+  #[tokio::test]
+  async fn a_range_answered_from_the_body_memo_reads_no_bytes() {
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    let path = dir.path().join("chat_events.jsonl");
+    let text = b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
+    fs::write(&path, text).expect("the events file is written");
+    let file = fs::File::open(&path).expect("the events file opens");
+    let metadata = file.metadata().expect("the events file has an fstat");
+    let whole = identity_answer(
+      &path,
+      file.try_clone().expect("the events file handle clones"),
+      metadata.clone(),
+      &HeaderMap::new(),
+    )
+    .expect("the whole-file answer builds");
+    let body = to_bytes(whole.into_body(), usize::MAX).await.expect("the whole-file body is read");
+    assert_eq!(body.as_ref(), text);
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
+    BYTES_READ.with(|count| count.set(0));
+    let response = identity_answer(&path, file, metadata, &headers).expect("the range answers");
+    assert_eq!(BYTES_READ.with(|count| count.get()), 0, "the memoized body serves the range with no file read");
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    let range = to_bytes(response.into_body(), usize::MAX).await.expect("the range body is read");
+    assert_eq!(range.as_ref(), &text[2..7]);
+  }
+
+  /// A Range whose `.br` sibling stat fails with an error other than not-found fails with the sibling's path. The
+  /// events file name is 255 bytes, so the 258-byte sibling name is past NAME_MAX and its stat fails with ENAMETOOLONG.
+  #[test]
+  fn a_range_fails_when_the_brotli_sibling_stat_fails_for_a_reason_other_than_not_found() {
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    let path = dir.path().join("e".repeat(255));
+    fs::write(&path, b"{\"type\":\"user\"}\n").expect("the events file is written");
+    let file = fs::File::open(&path).expect("the events file opens");
+    let metadata = file.metadata().expect("the events file has an fstat");
+    let mut headers = accepting("br");
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+
+    let Err(error) = identity_answer(&path, file, metadata, &headers) else {
+      panic!("a sibling stat that fails other than not-found fails the range answer");
+    };
+    let sibling = format!("{}.br", path.display());
+    assert!(error.to_string().starts_with(sibling.as_str()), "the error names the sibling path: {error}");
   }
 
   /// If-Modified-Since uses the fstat's Last-Modified value and returns before reading a changed, shorter file.

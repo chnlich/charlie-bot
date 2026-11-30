@@ -519,7 +519,8 @@ fn require_open_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbErro
 /// The index of the plan with this id. The scan stops at the first match, and a plan that is not a JSON object fails
 /// the scan before it.
 fn require_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbError> {
-  for (index, plan) in plans.iter().enumerate() {
+  let indexed_plans = plans.iter().enumerate();
+  for (index, plan) in indexed_plans {
     if plan_map(plan)?.get("id") == Some(plan_id) {
       return Ok(index);
     }
@@ -530,7 +531,8 @@ fn require_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbError> {
 /// The indices of the plans with neither a closed mark nor a takeoff, in registry order.
 fn open_candidates(plans: &[Value]) -> Result<Vec<usize>, VerbError> {
   let mut candidates = Vec::new();
-  for (index, plan) in plans.iter().enumerate() {
+  let indexed_plans = plans.iter().enumerate();
+  for (index, plan) in indexed_plans {
     let plan = plan_map(plan)?;
     if absent(plan, "closed") && absent(plan, "takeoff") {
       candidates.push(index);

@@ -654,7 +654,8 @@ fn check_style_verbatim(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOu
 /// the browser moves it into `body`. CSS left after a head's `</style>` is such text.
 fn check_head_text(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
   let mut failures = Vec::new();
-  for (index, node) in context.nodes.iter().enumerate() {
+  let indexed_nodes = context.nodes.iter().enumerate();
+  for (index, node) in indexed_nodes {
     let container = match (index, node.tag.as_str()) {
       (0, _) => "the document root",
       (_, "html") => "<html>",
@@ -1185,7 +1186,8 @@ fn check_fork_options(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
     }
     let lines = visible_option_lines(&context.nodes, fork);
     let mut names = Vec::new();
-    for (position, &line) in lines.iter().enumerate() {
+    let indexed_lines = lines.iter().enumerate();
+    for (position, &line) in indexed_lines {
       let text = str_methods::collapse_whitespace(&element_text(&context.nodes, line));
       match option_name(&text) {
         Some(name) => names.push(name.to_owned()),
@@ -1260,7 +1262,8 @@ fn check_fork_demos(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcom
       continue;
     }
     let section = text_repr::str_repr(&section_heading(&context.nodes, fork));
-    for (position, ((demos, reasons), &line)) in markers.iter().zip(&lines).enumerate() {
+    let indexed_markers = markers.iter().zip(&lines).enumerate();
+    for (position, ((demos, reasons), &line)) in indexed_markers {
       let drawn = demos
         .iter()
         .any(|&demo| !folded_ancestor(&context.nodes, demo, Some(line)) && demo_has_content(&context.nodes, demo));
@@ -1677,7 +1680,8 @@ fn check_explain_figures(context: &Context<'_>) -> anyhow::Result<Vec<AssertionO
     return Ok(vec![outcome(EXPLAIN_FIGURES, true, "")]);
   }
   let mut failures = Vec::new();
-  for (index, &step) in steps.iter().enumerate() {
+  let indexed_steps = steps.iter().enumerate();
+  for (index, &step) in indexed_steps {
     let index = index + 1;
     let heading = text_repr::str_repr(&section_heading(&context.nodes, step));
     let svgs = find(&context.nodes, step, "svg", &[]);
@@ -1752,7 +1756,8 @@ fn check_explain_examples(context: &Context<'_>) -> anyhow::Result<Vec<Assertion
       failures.push(outcome(EXPLAIN_EXAMPLES, false, format!("no {label} on the page")));
     }
   }
-  for (index, example) in find(&context.nodes, 0, "div", &["example"]).into_iter().enumerate() {
+  let indexed_examples = find(&context.nodes, 0, "div", &["example"]).into_iter().enumerate();
+  for (index, example) in indexed_examples {
     if find(&context.nodes, example, "span", &["src"]).is_empty() {
       let index = index + 1;
       let heading = text_repr::str_repr(&section_heading(&context.nodes, example));
@@ -1765,7 +1770,8 @@ fn check_explain_examples(context: &Context<'_>) -> anyhow::Result<Vec<Assertion
 /// Every `span.tag.fact` label sits in a block that also carries a `span.src`.
 fn check_fact_anchored(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
   let mut failures = Vec::new();
-  for (index, fact) in find(&context.nodes, 0, "span", &["tag", "fact"]).into_iter().enumerate() {
+  let indexed_facts = find(&context.nodes, 0, "span", &["tag", "fact"]).into_iter().enumerate();
+  for (index, fact) in indexed_facts {
     let index = index + 1;
     let mut block = context.nodes[fact].parent;
     while let Some(current) = block {
@@ -1830,7 +1836,8 @@ fn check_req_chips(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome
     return Ok(vec![outcome(REQ_CHIPS, true, "no span.req requirement chips on the page")]);
   }
   let mut failures = Vec::new();
-  for (index, chip) in chips.iter().enumerate() {
+  let indexed_chips = chips.iter().enumerate();
+  for (index, chip) in indexed_chips {
     let index = index + 1;
     let mut block = context.nodes[*chip].parent;
     while let Some(current) = block {

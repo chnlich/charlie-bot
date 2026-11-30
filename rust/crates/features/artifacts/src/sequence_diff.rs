@@ -51,7 +51,8 @@ fn find_longest_match_with_positions<T: Eq + Hash>(
   let mut best_size = 0;
   let mut previous_lengths = HashMap::new();
   let mut current_lengths = HashMap::new();
-  for (a_index, a_item) in a.iter().enumerate().take(a_end).skip(a_start) {
+  let a_window = a.iter().enumerate().take(a_end).skip(a_start);
+  for (a_index, a_item) in a_window {
     current_lengths.clear();
     if let Some(indices) = b_positions.get(a_item) {
       for &b_index in indices {
@@ -129,7 +130,8 @@ fn matching_blocks<T: Eq + Hash>(a: &[T], b: &[T]) -> Vec<MatchingBlock> {
 
 fn build_b_positions<T: Eq + Hash>(b: &[T]) -> HashMap<&T, Vec<usize>> {
   let mut b_positions = HashMap::new();
-  for (index, item) in b.iter().enumerate() {
+  let indexed_items = b.iter().enumerate();
+  for (index, item) in indexed_items {
     b_positions.entry(item).or_insert_with(Vec::new).push(index);
   }
   b_positions

@@ -122,7 +122,7 @@ fn tmux_pty_env() -> Vec<(OsString, OsString)> {
 }
 
 pub(super) fn tmux_binary() -> Result<PathBuf, String> {
-  let Some(path) = std::env::var_os("PATH") else {
+  let Some(path) = charliebot_core::paths::process_path() else {
     return Err("tmux binary not found on PATH — install tmux".to_string());
   };
   charliebot_core::paths::executable_on_path("tmux", &path)

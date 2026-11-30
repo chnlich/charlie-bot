@@ -2032,7 +2032,7 @@ fn program_available(program: &str) -> bool {
   if path.components().count() > 1 {
     return charliebot_core::paths::is_executable(path);
   }
-  program_available_on_path(program, std::env::var_os("PATH").as_deref())
+  program_available_on_path(program, charliebot_core::paths::process_path().as_deref())
 }
 
 fn program_available_on_path(program: &str, paths: Option<&OsStr>) -> bool {

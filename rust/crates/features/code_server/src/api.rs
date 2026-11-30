@@ -185,7 +185,7 @@ fn spawn(binary: &str, config_path: &Path) -> io::Result<Child> {
 pub(crate) fn executable(section: &CodeServerConfig) -> anyhow::Result<Option<String>> {
   let setting =
     section.bin.as_deref().filter(|bin| !bin.is_empty()).map(|bin| paths::expanduser(&config::pathlib_text(bin)));
-  resolve_executable(setting.as_deref(), std::env::var_os("PATH").as_deref())
+  resolve_executable(setting.as_deref(), paths::process_path().as_deref())
 }
 
 /// How long a resolved executable answers the next caller.

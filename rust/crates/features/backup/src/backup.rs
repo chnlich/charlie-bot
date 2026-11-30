@@ -38,7 +38,8 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
 
 /// The restic executable on PATH.
 pub fn restic_program() -> anyhow::Result<PathBuf> {
-  let path = std::env::var_os("PATH").ok_or_else(|| anyhow!("PATH is unset, so restic cannot be found"))?;
+  let path =
+    charliebot_core::paths::process_path().ok_or_else(|| anyhow!("PATH is unset, so restic cannot be found"))?;
   charliebot_core::paths::executable_on_path("restic", &path).ok_or_else(|| anyhow!("restic is not on PATH"))
 }
 

@@ -39,11 +39,11 @@ use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::repo_root;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
-use charliebot_core::str_methods::universal_newlines;
 use charliebot_core::text_repr::{is_truthy, str_repr};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_records::RUN_TASK_SPEC_NAME;
+use charliebot_tasks::spawner_prompt::{self, TextReadError};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use fancy_regex::Regex;
 use serde_json::{Value, json};
@@ -664,11 +664,13 @@ fn is_file(path: &Path) -> bool {
   std::fs::metadata(path).map(|metadata| metadata.is_file()).unwrap_or(false)
 }
 
+/// The text of a skill file. `spawner_prompt::read_text` reads, decodes and normalizes the file. This function keeps
+/// the error text the skill reader reports: an OS error names its errno and path as `os_error::text` writes them.
 fn read_text(path: &Path) -> Result<String, String> {
-  let bytes =
-    std::fs::read(path).map_err(|error| charliebot_core::os_error::text(&error, &str_repr(&paths::display(path))))?;
-  let text = decode_utf8(&bytes)?;
-  Ok(universal_newlines(&text))
+  spawner_prompt::read_text(path).map_err(|error| match error {
+    TextReadError::Io(error) => charliebot_core::os_error::text(&error, &str_repr(&paths::display(path))),
+    TextReadError::Decode(message) => message,
+  })
 }
 
 fn skill_block(skill: &SkillText) -> String {

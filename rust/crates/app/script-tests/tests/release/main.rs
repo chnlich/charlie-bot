@@ -2452,6 +2452,33 @@ exec /usr/bin/ss "$@"
   assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
 }
 
+/// A serve trial of the real server whose fd proof shows no listener: an `ls` stub lists no fd table, so every poll
+/// must accept the holder by pid. `ss -p` names the started server, a process of the trial's tree, so the poll reads
+/// the port again instead of naming it as another process, and the trial passes once the server answers. This is the
+/// startup path that failed this way on main with the real binary and the real listener handover.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_accepts_its_own_server_when_the_fd_proof_shows_no_listener() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let tree_root = world.tree_root();
+  world.sandbox.stub(
+    "ls",
+    r#"case "$*" in
+  '-l /proc/'*'/fd') exit 0 ;;
+esac
+exec /usr/bin/ls "$@"
+"#,
+  );
+
+  let run = world.serve(tree_root, &seed, &["true"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
+  assert!(!run.stdout.contains("another process"), "{}", run.describe());
+  assert!(!run.stdout.contains("CAUSE serve"), "{}", run.describe());
+}
+
 /// A serve trial whose side was built before serve-on-free-port existed: its paired charliebot lists no such verb in its
 /// release-helper usage. The preflight refuses the side before any server starts. The FAIL and CAUSE lines name the verb
 /// and the side's commit from its source-commit record, and neither a startup failure nor a port holder is named.

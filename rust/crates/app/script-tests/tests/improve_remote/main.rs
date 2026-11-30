@@ -466,7 +466,12 @@ fn a_launch_whose_live_server_cannot_be_read_sends_no_record_and_the_round_still
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the round did not start:\n{}", run.describe());
   assert!(run.stderr.contains("cannot reach the live server"), "the read's failure is named:\n{}", run.describe());
-  assert!(run.stderr.contains("no live sessions record was sent"), "{}", run.describe());
+  let missing = run.stderr.lines().find(|line| line.contains("no live sessions record was sent")).unwrap_or_default();
+  assert!(
+    missing.ends_with("/live-sessions.stderr"),
+    "the missing record's line names the failure file:\n{}",
+    run.describe()
+  );
   let stamp = world.claude_environment().get("IMPROVE_ROUND_START").cloned().expect("the round's start stamp");
   let remote = world.remote_home.join("improve").join(DIRECTION).join("evidence").join(&stamp);
   for evidence in [remote, world.local_evidence().join(&stamp)] {

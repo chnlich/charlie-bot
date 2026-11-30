@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Runs live_sessions_record against a stub charliebot on PATH, so no live server is read. The stub serves a fixture
+# tree in pages of two rows and fails one continuation page as each case says. Each case checks the record it writes,
+# or the failure it names, and the calls the walk made.
+#
+#   dev/improve/live-sessions.test.sh
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+MODULE=$SCRIPT_DIR/live-sessions.sh
+
+TMP_ROOT=$(mktemp -d)
+trap 'rm -rf -- "$TMP_ROOT"' EXIT
+export HOME=$TMP_ROOT/home
+export PATH=$HOME/bin:$PATH
+export STUB_LOG=$TMP_ROOT/stub.log
+export STUB_DIR=$TMP_ROOT/stub
+export TREE_DIR=$TMP_ROOT/tree
+# The sessions the stub resolves. B is listed by the tree and is left out of the record.
+export KNOWN_SESSIONS="A C A1 A2 A3 C1"
+mkdir -p -- "$HOME/bin" "$STUB_DIR" "$TREE_DIR"
+
+# The stub charliebot. `session tree` serves the fixture page of the root and cursor it names. It fails the
+# continuation page of $FAIL_ROOT as $FAIL_MODE says: `once` fails the first such call, `always` each such call, and
+# `other` each such call with another error. The CLI prints a failure on stderr, and so does the stub.
+# `screenshots resolve` exits 0 for the known sessions and refuses the others as the land check does.
+cat >"$HOME/bin/charliebot" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_LOG"
+# error_body <message>: the body the CLI prints for a server rejection, with the message as `error.message`.
+error_body() {
+  printf '{"error": {"message": "%s", "blockers": ["%s"]}, "code": "server_error", "effect": "none"}\n' "$1" "$1" >&2
+}
+case "${1-}:${2-}" in
+  session:tree)
+    parent= cursor= fail=
+    shift 2
+    while (( $# > 0 )); do
+      case $1 in
+        --root) parent=$2; shift 2 ;;
+        --cursor) cursor=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [[ -n $cursor && $parent == "$FAIL_ROOT" ]]; then
+      case $FAIL_MODE in
+        once) if [[ ! -e $STUB_DIR/failed ]]; then : >"$STUB_DIR/failed"; fail=repaginate; fi ;;
+        always) fail=repaginate ;;
+        other) fail=other ;;
+      esac
+    fi
+    case $fail in
+      repaginate) error_body 'task tree changed during pagination; refresh and re-paginate'; exit 1 ;;
+      other) error_body 'malformed tree page cursor: \"p2\"'; exit 1 ;;
+    esac
+    cat -- "$TREE_DIR/${parent:-roots}${cursor:+-$cursor}.json"
+    ;;
+  screenshots:resolve)
+    session=${3#'/?session='}
+    if [[ " $KNOWN_SESSIONS " == *" $session "* ]]; then
+      exit 0
+    fi
+    printf 'the View line `%s` must name a view on the live server, but the live server does not know session %s\n' \
+      "$3" "$session" >&2
+    exit 1
+    ;;
+  *)
+    printf 'the walk ran an unexpected charliebot command: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod 755 -- "$HOME/bin/charliebot"
+
+# The fixture tree: roots A and B on the first page and C on the second; A has children A1 and A2 on its first page
+# and A3 on its second; C has child C1. B has no children.
+cat >"$TREE_DIR/roots.json" <<'EOF'
+{"items": [{"id": "A", "name": "Session A", "child_count": 3},
+           {"id": "B", "name": "Session B", "child_count": 0}], "next_cursor": "p2"}
+EOF
+cat >"$TREE_DIR/roots-p2.json" <<'EOF'
+{"items": [{"id": "C", "name": "Session C", "child_count": 1}], "next_cursor": null}
+EOF
+cat >"$TREE_DIR/A.json" <<'EOF'
+{"items": [{"id": "A1", "name": "Session A1", "child_count": 0},
+           {"id": "A2", "name": "Session A2", "child_count": 0}], "next_cursor": "p2"}
+EOF
+cat >"$TREE_DIR/A-p2.json" <<'EOF'
+{"items": [{"id": "A3", "name": "Session A3", "child_count": 0}], "next_cursor": null}
+EOF
+cat >"$TREE_DIR/C.json" <<'EOF'
+{"items": [{"id": "C1", "name": "Session C1", "child_count": 0}], "next_cursor": null}
+EOF
+
+ROOT_PAGE='session tree --include-archived --limit 500'
+case_name=
+exit_status=0
+
+# Runs the walk and the record in a fresh shell under the launcher's `set -euo pipefail`, with the stub failing the
+# continuation page of $1 as $2 says. The shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the
+# record in $TMP_ROOT/record.tsv when one is written.
+walk_fixture() {  # walk_fixture <fail root> <fail mode>
+  rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv"
+  exit_status=0
+  FAIL_ROOT=$1 FAIL_MODE=$2 bash -c 'set -euo pipefail; source "$1"; live_sessions_record "$2"' _ "$MODULE" \
+    "$TMP_ROOT/record.tsv" 2>"$TMP_ROOT/stderr" || exit_status=$?
+}
+
+fail_case() {  # fail_case <what is wrong>
+  printf 'FAIL %s: %s; stderr:\n' "$case_name" "$1" >&2
+  cat -- "$TMP_ROOT/stderr" >&2
+  exit 1
+}
+
+# The number of stub calls whose arguments are exactly $1.
+calls_of() {
+  awk -v want="$1" '$0 == want { n++ } END { print n + 0 }' "$STUB_LOG"
+}
+
+# A continuation page of A's children answers the re-paginate error once. The walk starts again from the roots with
+# empty state, so the record lists each session once, in walk order, and the roots are listed on both walks.
+check_repaginate_once_restarts_and_writes_record() {
+  local want records
+  case_name=repaginate-once
+  walk_fixture A once
+  (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
+  want=$'A\tSession A\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
+  records=$(tail -n +2 -- "$TMP_ROOT/record.tsv")
+  [[ $(head -n 1 -- "$TMP_ROOT/record.tsv") == read_at$'\t'* ]] \
+    || fail_case "the record does not open with its read time"
+  [[ $records == "$want" ]] || fail_case "the record holds the wrong sessions:
+$records"
+  (( $(calls_of "$ROOT_PAGE") == 2 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 2"
+  if ! grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the restart is not named"; fi
+  printf 'ok %s: the walk restarts from the roots and writes the record\n' "$case_name"
+}
+
+# The continuation page answers the re-paginate error on every walk. After five walks the walk fails, naming the
+# error and the attempt count, and writes no record.
+check_repaginate_on_every_walk_fails_after_the_bound() {
+  case_name=repaginate-always
+  walk_fixture A always
+  (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
+  [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
+  if ! grep -qF -- "task tree changed during pagination; refresh and re-paginate" "$TMP_ROOT/stderr"; then
+    fail_case "the failure does not name the error"
+  fi
+  if ! grep -qF -- "on each of 5 walks" "$TMP_ROOT/stderr"; then
+    fail_case "the failure does not name the attempt count"
+  fi
+  (( $(calls_of "$ROOT_PAGE") == 5 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 5"
+  printf 'ok %s: five walks, then a failure that names the error and the count\n' "$case_name"
+}
+
+# Another error fails the walk at once, with the server's error in the failure text, and the roots are listed once.
+check_other_error_fails_without_restart() {
+  local walk_status=0
+  case_name=other-error
+  walk_fixture A other
+  (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
+  [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
+  if ! grep -qF -- "charliebot session tree failed; no record was written" "$TMP_ROOT/stderr"; then
+    fail_case "the failure is not named"
+  fi
+  if ! grep -qF -- "malformed tree page cursor" "$TMP_ROOT/stderr"; then
+    fail_case "the server's error is not in the failure text"
+  fi
+  if grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the walk restarted"; fi
+  (( $(calls_of "$ROOT_PAGE") == 1 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 1"
+  FAIL_ROOT=A FAIL_MODE=other bash -c '
+    set -uo pipefail
+    source "$1"
+    declare -a walked=()
+    live_sessions_walk walked
+  ' _ "$MODULE" 2>"$TMP_ROOT/walk.stderr" || walk_status=$?
+  (( walk_status == 1 )) || fail_case "the other error returned walk status $walk_status, want 1"
+  printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
+}
+
+check_repaginate_once_restarts_and_writes_record
+check_repaginate_on_every_walk_fails_after_the_bound
+check_other_error_fails_without_restart

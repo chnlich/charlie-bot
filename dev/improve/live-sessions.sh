@@ -12,14 +12,26 @@
 #
 # This file defines functions for the scripts that source it, and runs nothing.
 
-# live_sessions_record <file>: write the record of sessions the live server resolves to <file>. The tree is walked from
-# its roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. A session
-# that the tree lists but the server does not resolve is left out. On a failure the function names it and writes no file.
-live_sessions_record() {
-  local out=$1 read_at parent cursor page rows children id name status err content
-  local -a queue=("") args order=()
-  local -A seen=() names=()
-  read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+# The server's answer when a continuation page's task tree changed after its first page. The server raises it in
+# rust/crates/runtime/session-api/src/tree.rs, and routes.rs answers it as HTTP 409 with `detail.message`
+# (rust/crates/runtime/registry/src/task_errors.rs). The CLI prints it on stderr as `error.message`
+# (rust/crates/infra/cli-common/src/client.rs and rust/crates/app/cli/src/main.rs).
+LIVE_SESSIONS_REPAGINATE='task tree changed during pagination; refresh and re-paginate'
+# The return status of live_sessions_walk for that answer. Any other walk failure returns 1.
+LIVE_SESSIONS_CONFLICT=3
+# The walks allowed in all, the first one included, so four restarts at most. A walk's tree calls take 10 to 16 s on the
+# agent box, so five walks cost at most about 80 s there. Each restart walks the tree again from the roots.
+LIVE_SESSIONS_MAX_WALKS=5
+
+# live_sessions_walk <array>: fill the named array with `<session id><TAB><name>` for each session the tree lists, in
+# walk order. Each call starts from the roots with empty state: the array, the queue of parents, the seen rows and the
+# cursor. It returns LIVE_SESSIONS_CONFLICT for the re-paginate answer, and 1 for any other failure after naming it.
+live_sessions_walk() {
+  local -n found=$1
+  local parent cursor reply rows children id name
+  local -a queue=("") args=()
+  local -A seen=()
+  found=()
   while (( ${#queue[@]} > 0 )); do
     parent=${queue[0]}
     queue=("${queue[@]:1}")
@@ -28,34 +40,63 @@ live_sessions_record() {
       args=(session tree --include-archived --limit 500)
       [[ -z $parent ]] || args+=(--root "$parent")
       [[ -z $cursor ]] || args+=(--cursor "$cursor")
-      if ! page=$(charliebot "${args[@]}"); then
+      if ! reply=$(charliebot "${args[@]}" 2>&1); then
+        if [[ $(jq -r '.error.message? // empty' <<<"$reply") == "$LIVE_SESSIONS_REPAGINATE" ]]; then
+          return "$LIVE_SESSIONS_CONFLICT"
+        fi
+        printf '%s\n' "$reply" >&2
         printf 'live sessions: charliebot session tree failed; no record was written\n' >&2
         return 1
       fi
-      rows=$(jq -r '.items[] | [(.child_count | tostring), .id, .name] | @tsv' <<<"$page") || {
+      rows=$(jq -r '.items[] | [(.child_count | tostring), .id, .name] | @tsv' <<<"$reply") || {
         printf 'live sessions: the tree page is not the expected JSON; no record was written\n' >&2
         return 1
       }
       while IFS=$'\t' read -r children id name; do
         [[ -n $id && -z ${seen[$id]+x} ]] || continue
         seen[$id]=1
-        names[$id]=$name
-        order+=("$id")
+        found+=("$id"$'\t'"$name")
         if (( children > 0 )); then queue+=("$id"); fi
       done <<<"$rows"
-      cursor=$(jq -r '.next_cursor // empty' <<<"$page") || {
+      cursor=$(jq -r '.next_cursor // empty' <<<"$reply") || {
         printf 'live sessions: the tree page has no readable next_cursor; no record was written\n' >&2
         return 1
       }
       [[ -n $cursor ]] || break
     done
   done
+}
+
+# live_sessions_record <file>: write the record of sessions the live server resolves to <file>. The tree is walked from
+# its roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. When the
+# server answers the re-paginate conflict, the walk starts again from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in
+# all. A session that the tree lists but the server does not resolve is left out. On a failure the function names it and
+# writes no file.
+live_sessions_record() {
+  local out=$1 read_at attempt=0 walk_status=0 status err content id line
+  local -a walked=()
+  while :; do
+    attempt=$((attempt + 1))
+    read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+    walk_status=0
+    live_sessions_walk walked || walk_status=$?
+    if (( walk_status == 0 )); then break; fi
+    if (( walk_status != LIVE_SESSIONS_CONFLICT )); then return 1; fi
+    if (( attempt == LIVE_SESSIONS_MAX_WALKS )); then
+      printf 'live sessions: charliebot session tree answered "%s" on each of %s walks; no record was written\n' \
+        "$LIVE_SESSIONS_REPAGINATE" "$attempt" >&2
+      return 1
+    fi
+    printf 'live sessions: the task tree changed during walk %s of %s; restarting from the roots\n' \
+      "$attempt" "$LIVE_SESSIONS_MAX_WALKS" >&2
+  done
   content="read_at"$'\t'"$read_at"$'\n'
-  for id in "${order[@]}"; do
+  for line in "${walked[@]}"; do
+    id=${line%%$'\t'*}
     status=0
     err=$(charliebot screenshots resolve "/?session=$id" 2>&1 >/dev/null) || status=$?
     if (( status == 0 )); then
-      content+="$id"$'\t'"${names[$id]}"$'\n'
+      content+="$line"$'\n'
     elif (( status == 1 )) && [[ $err == *"does not know session $id"* ]]; then
       continue
     else

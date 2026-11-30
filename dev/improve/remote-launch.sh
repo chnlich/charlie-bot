@@ -34,6 +34,8 @@
 #   - the skills revision: HEAD of this checkout, whose skills/ tree the runner archives as the round's skills;
 #   - the worker session's metadata.json, for task_parent_id;
 #   - the cron task file of that parent session, for prompt_file;
+#   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
+#     merge outside the round;
 #   - the origin URL of this launcher's checkout, which the runner clones from;
 #   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL.
 # It writes only ~/improve/<direction>/evidence/.
@@ -43,9 +45,10 @@
 # when ssh printed nothing, or the reattach bound after a dropped connection; 4 the direction's clone is missing, is not
 # this protocol's clone, or holds uncommitted work
 # that blocks its checkout of origin/main; 5 the previous round of this direction still runs; 6 the round's direction
-# cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr names it; 8 the member's
-# login has less access-token life than a round needs, and stderr names the login and its minutes left; 9 the round's
-# runner ended with no status after a dropped connection, and stderr names the launch id. Codes 4 to 8 start no agent
+# cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
+# names it; 8 the member's login has less access-token life than a round needs, and stderr names the login and its
+# minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id.
+# Codes 4 to 8 start no agent
 # and no scope, and codes 7 and 8 send nothing to the host. Codes 3 and 9 after a dropped connection come from a round that
 # the launch started; the reattach contract in landing.md states when each applies. Code 7 also covers the review backend: an
 # unresolved `backends.calls.improve_review`, a missing key or login, or a login with too little life; and the probe: a
@@ -136,6 +139,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 readonly SCRIPT_DIR=$script_dir
 source "$SCRIPT_DIR/live-sessions.sh"
 source "$SCRIPT_DIR/github-repo.sh"
+source "$SCRIPT_DIR/round-merge.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -159,29 +163,44 @@ yaml_value() {
   sed -n "s/^$key:[[:space:]]*//p" "$file" | head -n 1 | sed 's/[[:space:]]*#.*//; s/^["'\'']//; s/["'\'']$//'
 }
 
-# The direction is the name of the task session's prompt file: `dev/improve/perf.md` gives
-# `perf`. Every link is checked here because the direction names the scope, the boundary and
-# TMPDIR: a guessed direction would write another direction's directories.
-resolve_direction() {
+# resolve_task_file: print the cron task file whose session_id names this worker session's parent. The file holds the
+# direction's prompt_file. Every link is checked here because the direction names the scope,
+# the boundary and TMPDIR: a guessed direction would write another direction's directories.
+resolve_task_file() {
   local metadata="$PROFILE_HOME/sessions/$SESSION_ID/metadata.json"
   [[ -f $metadata ]] || fail 6 "the worker session's metadata.json is missing: $metadata"
   local parent
   parent=$(sed -n 's/^[[:space:]]*"task_parent_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$metadata" | head -n 1)
   [[ -n $parent ]] || fail 6 "the worker session's metadata.json names no task_parent_id: $metadata"
-  local candidate session prompt
+  local candidate session
   for candidate in "$CRON_DIR"/*.yaml; do
     [[ -f $candidate ]] || continue
     session=$(yaml_value "$candidate" session_id)
     [[ $session == "$parent" ]] || continue
-    prompt=$(yaml_value "$candidate" prompt_file)
-    [[ -n $prompt ]] || fail 6 "the task file names no prompt_file: $candidate"
-    local name
-    name=$(basename -- "$prompt" .md)
-    [[ $name =~ ^[a-z][a-z0-9_]*$ ]] || fail 6 "the prompt file names no improve direction: $prompt"
-    printf '%s' "$name"
+    printf '%s' "$candidate"
     return
   done
   fail 6 "no cron task file under $CRON_DIR names session_id $parent"
+}
+
+# resolve_direction <task file>: print the direction, which is the name of the task's prompt file: `dev/improve/perf.md`
+# gives `perf`.
+resolve_direction() {
+  local prompt name
+  prompt=$(yaml_value "$1" prompt_file)
+  [[ -n $prompt ]] || fail 6 "the task file names no prompt_file: $1"
+  name=$(basename -- "$prompt" .md)
+  [[ $name =~ ^[a-z][a-z0-9_]*$ ]] || fail 6 "the prompt file names no improve direction: $prompt"
+  printf '%s' "$name"
+}
+
+# resolve_round_merge <direction>: print the direction's round-merge switch, 1 unless the kit's direction list
+# round-merge-off.txt names the direction (round-merge.sh). The list is a round dependency, so a missing or unreadable
+# one stops the launch and names the file.
+resolve_round_merge() {
+  local list=$SCRIPT_DIR/round-merge-off.txt
+  [[ -r $list ]] || fail 7 "the round-merge direction list is missing or unreadable: $list"
+  round_merge_switch "$1" "$list"
 }
 
 # Copy the evidence that the previous launch of this direction did not finish copying. A killed
@@ -524,8 +543,14 @@ if (( preflight_status != 0 )); then
 fi
 
 # ---------- 3. Direction ----------
-if ! direction=$(resolve_direction); then
+if ! task_file=$(resolve_task_file); then
   exit 6
+fi
+if ! direction=$(resolve_direction "$task_file"); then
+  exit 6
+fi
+if ! round_merge=$(resolve_round_merge "$direction"); then
+  exit 7
 fi
 
 # The skill roots that a round's instructions file and prompt name map to $IMPROVE_SKILLS_DIR, the skills of the round's
@@ -577,6 +602,8 @@ printf '%s\n' "$cli_commit" >"$payload/kit-revision"
 # The revision of the skills the runner archives from that commit. It is this checkout's HEAD as well. The runner
 # refuses the launch unless the kit revision, this one and its charliebot name the same commit.
 printf '%s\n' "$cli_commit" >"$payload/skills-revision"
+# The direction's round-merge switch, which the runner exports to the round as ENABLE_ROUND_MERGE (round-merge.sh).
+printf '%s\n' "$round_merge" >"$payload/enable-round-merge"
 # The review backend's answer: the runner reads the review's backend record from it, and the answer holds no key.
 mkdir -- "$payload/review"
 printf '%s\n' "$review_answer" >"$payload/review/option.json"
@@ -597,6 +624,8 @@ cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 cp -- "$SCRIPT_DIR/target-cache.sh" "$payload/target-cache.sh"
 # The runner sources the round's cgroup functions from this copy: the round's guarded commands run in that cgroup.
 cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
+# The runner sources the round-merge switch from this copy, and exports it before the round starts.
+cp -- "$SCRIPT_DIR/round-merge.sh" "$payload/round-merge.sh"
 # The runner clones its own checkout from this origin, so the round tools are built from the
 # runtime clone's repository and not from the direction clone's configuration.
 runtime_origin=$(git -C "$SCRIPT_DIR/../.." remote get-url origin 2>/dev/null) || runtime_origin=

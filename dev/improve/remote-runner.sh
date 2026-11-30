@@ -1272,6 +1272,8 @@ cleanup_launch_dir() {
 }
 [[ -r $LAUNCH_DIR/round-cgroup.sh ]] || fail 1 "the round cgroup module is missing: $LAUNCH_DIR/round-cgroup.sh"
 source "$LAUNCH_DIR/round-cgroup.sh"
+[[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"
+source "$LAUNCH_DIR/round-merge.sh"
 open_round_record
 trap cleanup_launch_dir EXIT
 # A signal this wrapper can handle ends the round the way the round's own end does: the scope ends, so the member
@@ -1321,6 +1323,9 @@ export IMPROVE_REPOSITORY=$gh_repository
 # that the launcher resolved and shipped.
 export CHARLIEBOT_TRIAL_PROBE_ANSWER="$LAUNCH_DIR/probe/option.json"
 export IMPROVE_DIRECTION="$direction"
+# The direction's round-merge switch, which the round's github-post.sh pr-merge reads (round-merge.sh).
+round_merge_export "$LAUNCH_DIR" \
+  || fail 1 "the launch's round-merge switch is missing or not 0 or 1: $LAUNCH_DIR/enable-round-merge"
 export PATH="$RUNNER_ROOT/bin:$HOME_DIR/.local/bin:$HOME_DIR/.cargo/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 check_existing_runner_directory "$ROUND_TMP"
 mkdir -p -- "$ROUND_ROOT/evidence" "$ROUND_TMP" "$ROUND_TMPDIR" "$ROUND_HOME" "$CLAUDE_CONFIG_DIR"

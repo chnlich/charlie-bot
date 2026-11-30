@@ -86,6 +86,34 @@ fn the_round_reads_the_probe_answer_the_launcher_shipped() {
   assert_eq!(world.claude_probe_answer(), SYNTHETIC_PROBE_ANSWER);
 }
 
+/// The commit's direction list names the direction, so the launch ships the switch off and the round's environment
+/// names it: a round then leaves its merge to the merge outside the round.
+#[test]
+#[ignore = "integration"]
+fn a_direction_whose_round_merges_are_off_starts_its_round_with_the_switch_off() {
+  let world = World::new_with_round_merges_off(DIRECTION);
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  assert_eq!(world.claude_environment().get("ENABLE_ROUND_MERGE"), Some(&"0".to_string()));
+}
+
+/// A direction the commit's direction list does not name keeps round merges on, so the round merges its own pull
+/// request.
+#[test]
+#[ignore = "integration"]
+fn a_direction_the_round_merge_list_does_not_name_starts_its_round_with_the_switch_on() {
+  let world = World::new();
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  assert_eq!(world.claude_environment().get("ENABLE_ROUND_MERGE"), Some(&"1".to_string()));
+}
+
 #[test]
 #[ignore = "integration"]
 fn the_round_receives_claudes_arguments_with_the_launch_directory_paths() {

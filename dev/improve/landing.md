@@ -24,7 +24,8 @@ A credential value never enters any text the round writes, and no write reaches 
 A leak-rule hit is the only hit the round rewrites: the round removes the matched content from the text, rewrites it, and runs the subcommand again.
 The script sends nothing on a hit, so the posted text is always text that passed.
 A credential hit stops the round. The kind that the check names is the round's stop reason, and the round writes no rewrite of the text.
-Inside a round, a merge goes through the posting script's `pr-merge`, which refuses a merge whose head lacks a clean verdict,
+Inside a round, a merge goes through the posting script's `pr-merge` unless the round's direction turns round merges off (Step 7).
+`pr-merge` refuses a merge whose head lacks a clean verdict,
 refuses a diff whose claim on a listed path the round's change newly conflicts with, as Step 3's merge test states,
 refuses a web page change whose evidence directory fails the screenshot check, whose pull request body names no
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
@@ -380,7 +381,7 @@ Switch the clone to its branch.
 When the newest verdict comment (Step 6) names the current head and reports no issues, run Step 7.
 Otherwise run Step 6: a head without a verdict gets the freshness step and its review, and a head whose verdict reports findings starts with its fixes.
 When its newest comment starts `improve-waiting:`, read Step 8 first.
-End the round after it closes, merged or abandoned, and open no new pull request.
+End the round after it closes, merged or abandoned, or after Step 7 leaves it open for a merge outside the round, and open no new pull request.
 This rule finishes a started topic before a new one.
 
 Go to Step 3 only when the list is empty, because an adopted pull request holds the round, and a draft is not adopted.
@@ -588,6 +589,9 @@ A silent skip breaks the protocol.
 ## Step 7: land the pull request or abandon it
 
 Merge only when the merge head carries a clean verdict and the pull request is ready for review (category rule).
+A round merges its pull request inside the round unless its direction's setting turns round merges off.
+When that setting is off, the round does not merge its pull request by any other call: `pr-merge` refuses the merge inside the round, and the round ends with its pull request open.
+A merge outside a round then lands the pull request through `dev/improve/merge-outside-round.sh`.
 Every merge head has passed the freshness step and its review, so the checks that the freshness step watched cover it.
 A head change after the verdict makes that verdict stale: a review fix, a rebase, an update from main, a CI fix or any other push.
 A pure update from main with no conflict is a head change too, and it keeps no earlier verdict.
@@ -706,8 +710,8 @@ Before building a fix, read the branch and the open pull requests:
     git ls-remote origin refs/heads/main-repair/current
     gh pr list --repo "$IMPROVE_REPOSITORY" --state open --json headRefName --jq '.[].headRefName' | grep '^main-repair/'
 
-When the branch exists with an open pull request, another direction holds the repair.
-A second repair would race the first for the same branch, so this round waits: write an `improve-waiting: main repair held by another direction` comment file, post it on this round's pull request through the posting script, and end the round.
+When the branch exists with an open pull request, a repair already holds it: another direction's, or this direction's own repair that Step 7 left open under round merges off.
+A second repair would race the first for the same branch, so this round waits: write an `improve-waiting: main repair held by an open repair` comment file, post it on this round's pull request through the posting script, and end the round.
 
 When the branch exists with no open pull request, the round that pushed it died before it opened one.
 Check out the branch, open its pull request through the posting script with the round's evidence directory, and continue
@@ -739,9 +743,11 @@ These steps return `main` to green and resume the step that needed it.
    A red check follows the inside-diff fix steps with the same two-fix budget.
 5. Confirm that the repair still carries a diff against a fresh `origin/main`.
    An emptied repair has nothing to merge, so close it through the posting script with `--delete-branch` and a comment file that reads `improve-abandoned: main repair — nothing left to merge`, then return to the sending step.
-6. Review the repair pull request with Step 6, act on its findings, and merge it as Step 7 states once it is green and its merge head carries a clean verdict.
+6. Review the repair pull request with Step 6 and act on its findings.
    A repair lands on `main` as well, so it gets the same review as a topic.
-   Wait for the merge's main run in calls of 60 seconds or less, as the main-CI wait above does, then return to the sending step.
+   When the direction turns round merges off, the round does not merge the repair (Step 7): it leaves the repair open and returns to the sending step with main still failed, so a merge outside the round lands it.
+   Otherwise, once the repair is green and its merge head carries a clean verdict, merge it as Step 7 states.
+   Then wait for the merge's main run in calls of 60 seconds or less, as the main-CI wait above does, and return to the sending step.
 7. When the failure names no fix, or the repair pull request is abandoned,
    return to the sending step with main still failed.
 

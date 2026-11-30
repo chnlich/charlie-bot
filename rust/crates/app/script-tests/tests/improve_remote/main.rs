@@ -178,8 +178,8 @@ const PROMPT_WITH_SETTLED_ITEMS: &str = concat!(
 const SETTLED_ITEMS_SECTION: &str =
   "### Settled items\n\n- The transient toast overlap ruled acceptable for #5750, #5754 and #5766.\n";
 
-/// Launches one round with `prompt` on its standard input and returns the run, the prompt that claude received and the
-/// settled.md that claude saw in the round's launch directory, when there was one.
+/// Launches one round with `prompt` on its standard input and returns the run and the settled.md that claude saw in
+/// the round's launch directory, when there was one. The prompt that claude received is at `world.claude_stdin`.
 fn launch_with_prompt(world: &World, prompt: &str) -> (harness::Run, Option<String>) {
   let prompt_file = world.sandbox.root().join("prompt.txt");
   fs::write(&prompt_file, prompt).expect("the prompt");

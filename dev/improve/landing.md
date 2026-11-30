@@ -24,7 +24,8 @@ A credential value never enters any text the round writes, and no write reaches 
 A leak-rule hit is the only hit the round rewrites: the round removes the matched content from the text, rewrites it, and runs the subcommand again.
 The script sends nothing on a hit, so the posted text is always text that passed.
 A credential hit stops the round. The kind that the check names is the round's stop reason, and the round writes no rewrite of the text.
-Inside a round, a merge goes through the posting script's `pr-merge`, which refuses a merge whose head lacks a clean verdict,
+Inside a round, a merge goes through the posting script's `pr-merge` unless the round's direction turns round merges off (Step 7).
+`pr-merge` refuses a merge whose head lacks a clean verdict,
 refuses a diff whose claim on a listed path the round's change newly conflicts with, as Step 3's merge test states,
 refuses a web page change whose evidence directory fails the screenshot check, whose pull request body names no
 `View:` line, or whose review record shows no read of a screenshot that the body names, and carries the `View:` lines
@@ -588,6 +589,9 @@ A silent skip breaks the protocol.
 ## Step 7: land the pull request or abandon it
 
 Merge only when the merge head carries a clean verdict and the pull request is ready for review (category rule).
+A round merges its pull request inside the round unless its direction's setting turns round merges off.
+When that setting is off, the round does not merge its pull request by any other call: `pr-merge` refuses the merge inside the round, and the round ends with its pull request open.
+A merge outside a round then lands the pull request through `dev/improve/merge-outside-round.sh`.
 Every merge head has passed the freshness step and its review, so the checks that the freshness step watched cover it.
 A head change after the verdict makes that verdict stale: a review fix, a rebase, an update from main, a CI fix or any other push.
 A pure update from main with no conflict is a head change too, and it keeps no earlier verdict.

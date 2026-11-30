@@ -3,8 +3,9 @@
 // failed archive (POST /api/sessions/{id}/archive), unarchive
 // (POST /api/sessions/{id}/unarchive), permanent delete
 // (DELETE /api/sessions/{id}/permanent), group rename
-// (POST /api/sessions/groups/rename) or group delete
-// (POST /api/sessions/groups/delete) surfaces the server's detail to the user
+// (POST /api/sessions/groups/rename), group delete
+// (POST /api/sessions/groups/delete) or a set-group move
+// (POST /api/sessions/{id}/group) surfaces the server's detail to the user
 // through the page toast. The detail takes three shapes: the 409 blockers
 // shape (message + blocker list, a blocker the message already names is not
 // repeated), a plain string detail, and the status line when the refusal
@@ -382,6 +383,29 @@ test('a refused group rename or delete shows its status line in the toast', asyn
   await context.deleteGroup('Work');
 
   assert.deepEqual(toasts, [['Rename group failed: 500', true], ['Delete group failed: 500', true]]);
+});
+
+test('a refused set-group move shows the server detail, or the status line without a body', async () => {
+  const toasts = [];
+  const answers = [
+    {ok: false, status: 404, json: async () => ({detail: 'Session not found'})},
+    {
+      ok: false,
+      status: 500,
+      json: async () => {
+        throw new SyntaxError('no body');
+      },
+    },
+  ];
+  const context = buildContext({
+    fetchImpl: async () => answers.shift(),
+    showToastImpl: (msg, isError) => toasts.push([msg, isError]),
+  });
+
+  await context.Sidebar.setSessionGroup('session-leaf-1', 'Work');
+  await context.Sidebar.setSessionGroup('session-leaf-1', null);
+
+  assert.deepEqual(toasts, [['Session not found', true], ['Set group failed: 500', true]]);
 });
 
 // ---------------------------------------------------------------------------

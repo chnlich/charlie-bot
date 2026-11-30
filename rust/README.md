@@ -110,7 +110,7 @@ roots copy.
 
 - **A name that two crates agree on has one owner.** A file or directory name, an environment variable name, an event
   name or an HTTP path has one owner module, and the other crates reference that module's const or function.
-  Environment variable names live in `infra/core` (`home.rs`, `repo_root.rs`, `run_token.rs`). The structure
+  Environment variable names live in `infra/core` (`home.rs`, `repo_root.rs`, `run_token.rs`, `inherited_listener.rs`). The structure
   test `no_name_is_spelled_outside_its_owner` in `crates/app/structure/tests/structure.rs` protects each kind of name.
   A session layout name has one row each in `OWNER_TABLE`, and the crate that owns a new shared file or directory name
   adds its row in the same commit. An event name needs no table edit: the rule reads `infra/core/src/event_types.rs`

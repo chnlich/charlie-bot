@@ -1065,6 +1065,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "HTTPS_PROXY", owner: "infra/core", hint: "Use `charliebot_core::proxy_env::HTTPS_PROXY`." },
   OwnerRow { name: "NO_PROXY", owner: "infra/core", hint: "Use `charliebot_core::proxy_env::NO_PROXY`." },
   OwnerRow {
+    name: "USE_INHERITED_LISTENER",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV`.",
+  },
+  OwnerRow {
     name: "/message/content",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::MESSAGE_CONTENT_POINTER`.",

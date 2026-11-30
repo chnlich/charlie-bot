@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::{event_types, logline};
 use charliebot_shell_harness::copy_file;
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
@@ -131,7 +132,7 @@ fn spawn_server(
     .stderr(Stdio::null());
   match handed {
     Some(listener) => {
-      command.env("USE_INHERITED_LISTENER", "1").stdin(Stdio::from(OwnedFd::from(listener)));
+      command.env(USE_INHERITED_LISTENER_ENV, "1").stdin(Stdio::from(OwnedFd::from(listener)));
     }
     None => {
       command.stdin(Stdio::null());

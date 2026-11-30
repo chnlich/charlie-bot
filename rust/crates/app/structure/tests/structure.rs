@@ -883,6 +883,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
            `prompts/`.",
   },
   OwnerRow {
+    name: "task_base.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::spawner_prompt::TASK_BASE_PROMPT_FILE`, or `TASK_BASE_PROMPT_PATH` for the path under \
+           `prompts/`.",
+  },
+  OwnerRow {
     name: "master_cc_resuming",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT`.",

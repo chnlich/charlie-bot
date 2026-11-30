@@ -77,6 +77,8 @@ function refreshAllRoundRatingButtons(root) {
   });
 }
 
+// A rating shows on its buttons only after the server answers with it. A refused or failed write leaves the buttons as
+// they were and shows the refusal in the page toast above the composer.
 async function rateRound(sessionId, roundId, rating) {
   const roundKey = String(roundId);
   const nextRating = activeRoundRatings[roundKey] === rating ? null : rating;
@@ -86,13 +88,14 @@ async function rateRound(sessionId, roundId, rating) {
       headers: JSON_HEADERS,
       body: JSON.stringify({rating: nextRating}),
     });
-    if (!res.ok) throw new Error(`Rate round failed: ${res.status}`);
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Rate round failed'));
     const session = await res.json();
     if (SESSION_ID !== sessionId) return;
     setActiveRoundRatings(session.round_ratings || {});
     updateRoundRatingButtons(sessionId, roundKey, getRoundRating(roundKey));
   } catch (err) {
     console.error('Rate round failed:', err);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 

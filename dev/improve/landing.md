@@ -550,20 +550,11 @@ The round runs the review through `charliebot backend run`, and names no model, 
 `option.json` in the review launch directory already holds the resolved backend for `backends.calls.improve_review`; its
 `login` variables carry that backend's login.
 Pass `--launch "$IMPROVE_LAUNCH_DIR/review"` without `--call` or `--backend`.
-The line's dispatch note may hold one section headed `### Settled items`, which lists the items the line has already
-settled.
-The launch carries that section to the round's reviews.
-Without that section, each review reads the review prompt and the pull request's lines alone.
-A dispatch note with two such sections, or with a section that names no item, stops the launch with exit 1.
-The review's task file is built by `$IMPROVE_KIT_DIR/dev/improve/review-task.sh`, in the review's scratch directory
-outside the clone.
-The round names the file's path, the pull request's number and, when the pull request names screenshots, the round's
-evidence directory, whatever the round's direction.
-The script writes the review prompt, then the settled items section verbatim when the launch carries one, then an
-`EVIDENCE:` line when an evidence directory is named, then the `PR:` line as the file's last line.
-Every review the round starts builds its task file this way, the rerun included, so each review holds the settled items
-as decided items and reports only the findings that they leave open.
-The repository file stays unchanged, so the task file exists only in the scratch directory.
+The line's dispatch note may hold one section headed `### Settled items`, which lists items the line has settled.
+Every review input includes that section verbatim, and the review treats each item as a decision, not a finding.
+When the section is absent, the review input stays unchanged.
+A note with two such sections or a section with no item stops the launch with exit 1.
+The kit builds each review input through `$IMPROVE_KIT_DIR/dev/improve/review-task.sh`, including a rerun.
 The review's credential reaches only the review process.
 The review's working directory is a scratch directory outside the clone, and it is not a git checkout.
 The review prompt has the reviewer clone the repository into that directory, and the reviewer's git commands run only in that clone.

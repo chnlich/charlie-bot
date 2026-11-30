@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::paths;
 use charliebot_store::layout;
 use serde_json::{Map, Value, json};
 
@@ -19,7 +20,7 @@ pub fn user_devin_config_path() -> io::Result<PathBuf> {
   let config_home = match std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
     Some(config_home) => PathBuf::from(config_home),
     None => {
-      let home = std::env::var_os("HOME")
+      let home = paths::process_home()
         .filter(|home| !home.is_empty())
         .ok_or_else(|| io::Error::other("HOME is unset, so the Devin config file cannot be located"))?;
       PathBuf::from(home).join(".config")

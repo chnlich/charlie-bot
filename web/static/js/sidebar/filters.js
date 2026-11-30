@@ -548,30 +548,38 @@ function sendSearchRequest() {
     });
 }
 
+// Paints the session row's star button in one state: the icon, the lit class and the onclick that the next click
+// toggles away from. groups.js's renderStarButton paints the same state from the same icon keys and class literals.
+function paintStarButton(id, starred) {
+  const btn = document.getElementById('star-' + id);
+  if (!btn) return;
+  btn.querySelector('svg').outerHTML = cbIcon(starred ? 'starred' : 'star', 14);
+  btn.classList.toggle('text-yellow-400', starred);
+  btn.classList.toggle('!opacity-100', starred);
+  btn.classList.toggle('hover:text-yellow-400', !starred);
+  btn.setAttribute('onclick', Sidebar.starButtonOnclick(id, starred));
+}
+
 async function toggleSessionStar(id, currentlyStarred) {
   const endpoint = currentlyStarred ? 'unstar' : 'star';
-  // Optimistic UI update: repaint the button into the new state; groups.js's
-  // renderStarButton paints the same state from the same icon keys and class literals.
-  const btn = document.getElementById('star-' + id);
-  if (btn) {
-    const starred = !currentlyStarred;
-    btn.querySelector('svg').outerHTML = cbIcon(starred ? 'starred' : 'star', 14);
-    btn.classList.toggle('text-yellow-400', starred);
-    btn.classList.toggle('!opacity-100', starred);
-    btn.classList.toggle('hover:text-yellow-400', !starred);
-    btn.setAttribute('onclick', Sidebar.starButtonOnclick(id, starred));
-  }
+  // Optimistic UI update: the button shows the new state before the server answers.
+  paintStarButton(id, !currentlyStarred);
   // The archived tree's next repaint re-renders from its merged row list, so
   // the flip rides the stored row too, not just the on-screen button.
   if (currentFilter === 'archived') archivedStarToggled(id, !currentlyStarred);
   try {
-    await fetch(`/api/sessions/${id}/${endpoint}`, { method: 'POST' });
+    const res = await fetch(`/api/sessions/${id}/${endpoint}`, { method: 'POST' });
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Star failed'));
     // If viewing starred filter and we just unstarred, remove from list
     if (currentFilter === 'starred' && currentlyStarred) {
       switchSidebarFilter(currentFilter);
     }
   } catch (err) {
     console.error('Star toggle failed:', err);
+    // The server kept the stored state, so the row shows that state again and the refusal reads in the page toast.
+    paintStarButton(id, currentlyStarred);
+    if (currentFilter === 'archived') archivedStarToggled(id, currentlyStarred);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 

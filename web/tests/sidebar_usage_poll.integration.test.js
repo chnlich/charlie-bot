@@ -1346,3 +1346,26 @@ test('switchBackend updates the active backend badge in place on success', async
   assert.equal(context.getActiveBackendId(), 'codex-o3');
   assert.equal(elements.get('backend-badge').textContent, 'Codex O3');
 });
+
+test('a refused star write restores the row star and shows the refusal in the page toast', async () => {
+  const {context, elements, fetchRequests} = buildNavContext();
+  const star = createElement({className: 'star-btn'});
+  star.querySelector = (selector) => (selector === 'svg' ? {outerHTML: ''} : null);
+  elements.set('star-work-1', star);
+  const toasts = [];
+  context.showToast = (message, isError, options) => toasts.push({message, isError, options});
+  context.fetch = async (url, opts = {}) => {
+    fetchRequests.push({url, method: opts.method});
+    return {ok: false, status: 500, headers: NO_STORED_COPY, async json() { return {detail: 'The store refused the star'}; }};
+  };
+
+  await context.toggleSessionStar('work-1', false);
+
+  assert.deepEqual(fetchRequests, [{url: '/api/sessions/work-1/star', method: 'POST'}]);
+  assert.equal(star.classList.contains('text-yellow-400'), false);
+  assert.equal(star.getAttribute('onclick').includes("'work-1', false"), true);
+  // The toast's options come from the page's realm, so the fields are compared, not the object.
+  assert.deepEqual(toasts.map((toast) => ({
+    message: toast.message, isError: toast.isError, aboveComposer: toast.options.aboveComposer,
+  })), [{message: 'The store refused the star', isError: true, aboveComposer: true}]);
+});

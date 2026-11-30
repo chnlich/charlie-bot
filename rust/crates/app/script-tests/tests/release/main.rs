@@ -23,6 +23,7 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use release_lock::LockHolder;
 use serde_json::json;
@@ -664,7 +665,7 @@ impl LiveServer {
       .current_dir(repo)
       .env("CHARLIEBOT_HOME", home)
       .env("CHARLIEBOT_REPO_ROOT", repo)
-      .env("USE_INHERITED_LISTENER", "1")
+      .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log_file.try_clone().expect("the live server log handle")))
       .stderr(Stdio::from(log_file));

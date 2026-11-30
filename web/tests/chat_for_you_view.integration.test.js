@@ -747,6 +747,29 @@ test('rating and Explain state repaint the round group each view places', async 
   assert.equal(buttonsOf(regrouped).find((button) => button.classList.contains('explain-toggle')).dataset.explainState, 'pending');
 });
 
+test('a refused round rating shows the server refusal above the composer and leaves the rating unchanged', async () => {
+  const rig = forYouRig(replyRound());
+  const group = roundGroupFor(rig.root, 701);
+  const toasts = [];
+  rig.context.showToast = (msg, isError, options) => toasts.push({msg, isError, options});
+  rig.context.fetch = async () => ({
+    ok: false,
+    status: 500,
+    json: async () => {
+      throw new Error('not json');
+    },
+  });
+
+  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_up');
+
+  assert.equal(toasts.length, 1, 'the refusal shows one toast');
+  assert.equal(toasts[0].msg, 'Rate round failed: 500');
+  assert.equal(toasts[0].isError, true);
+  assert.equal(toasts[0].options.aboveComposer, true, 'the toast sits above the composer');
+  assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_up')
+      .classList.contains('text-green-400'), false);
+});
+
 test('an Explain click in For you opens the panel below the bubble and marks the bubble button pending', async () => {
   const rig = forYouRig(replyRound());
   const group = roundGroupFor(rig.root, 701);

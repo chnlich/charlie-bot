@@ -11,12 +11,9 @@ use std::env::{self, VarError};
 use std::net::{IpAddr, SocketAddr, TcpListener as StdTcpListener, ToSocketAddrs};
 use std::os::fd::AsFd;
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use tokio::net::TcpListener;
-
-/// The environment switch that makes the server serve the listener on stdin. Any value but 0 or 1 stops the server at
-/// start.
-pub const USE_INHERITED_LISTENER_ENV: &str = "USE_INHERITED_LISTENER";
 
 /// Reads the listener switch before startup can spawn a child, marking a handed socket close-on-exec.
 pub fn prepare() -> Result<bool, String> {

@@ -24,6 +24,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::{DEFAULT_SEED, Language, Shape};
 use nix::sys::signal::{Signal, killpg};
@@ -126,7 +127,7 @@ impl Server {
       .env("HOME", root)
       .env("CHARLIEBOT_HOME", &home)
       .env("CHARLIEBOT_REPO_ROOT", repo_root)
-      .env("USE_INHERITED_LISTENER", "1")
+      .env(USE_INHERITED_LISTENER_ENV, "1")
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log.try_clone().expect("the server log handle")))
       .stderr(Stdio::from(log));

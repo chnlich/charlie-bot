@@ -27,8 +27,9 @@
 # that listener to the server, so the port stays held from selection through startup. A side that cannot get a listener
 # fails at start: the FAIL and CAUSE lines name the port and its holder, and no command runs. Each server carries its
 # trial's pid in CHARLIEBOT_RELEASE_TRIAL_PID. A holder whose trial has ended is a teardown defect, named as one with
-# the holder's pid, binary and scope. A holder whose trial still runs is a side serving at the same time. Any other
-# holder is reported as another process.
+# the holder's pid, binary and scope. A holder whose trial still runs is a side serving at the same time. A holder
+# that carries this trial's own pid, or runs in this trial's serve scope, is this trial's server and is never named
+# as another process. Any other holder is reported as another process. The holder naming lives in trial-holders.sh.
 #
 # This host gives an unprivileged process no read-only view of /sys/fs/cgroup, so the preflight refuses (exit 2,
 # nothing started) a commit whose diff against its merge base with origin/main touches the cgroup code
@@ -76,6 +77,8 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# The port-holder naming is sourced from its own module beside this script.
+source "$SCRIPT_DIR/trial-holders.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -1182,142 +1185,6 @@ report_server_peak() {
   max=$(cat -- "$SERVER_CGROUP_DIR/memory.max") \
     || { printf 'FAIL serve MemoryPeak: the memory cap of scope %s cannot be read\n' "$SERVE_UNIT.scope"; return 1; }
   printf 'SERVE PASS MemoryPeak: scope=%s peak=%s max=%s\n' "$SERVE_UNIT.scope" "$peak" "$max"
-}
-
-# port_listeners prints the `ss` line of each listening socket on the trial's port, with its socket inode (-e). The
-# lines name no owner, and the check does not ask ss for one: `ss -p` reads the fds of every process before it dumps
-# the sockets, so a listener bound during that read is listed without its owner. Ownership comes from the fd tables
-# of the trial's processes instead (server_tree_pids and unproven_holders).
-port_listeners() {
-  ss -H -ltne "sport = :$CHOSEN_PORT"
-}
-
-# listener_inode LINE prints the socket inode of one `ss -e` line. A line without an inode fails: no proof exists.
-listener_inode() {
-  local inode
-  inode=$(sed -n 's/.* ino:\([0-9]*\).*/\1/p' <<<"$1")
-  [[ -n $inode ]] || return 1
-  printf '%s' "$inode"
-}
-
-# server_tree_pids prints the pid of the trial's server process and of each process it started, descendants included.
-# pgrep -P exits 1 for a process without children, which is not an error.
-server_tree_pids() {
-  local -a queue=("$SERVER_PID")
-  local pid children status
-  while (( ${#queue[@]} > 0 )); do
-    pid=${queue[0]}
-    queue=("${queue[@]:1}")
-    printf '%s\n' "$pid"
-    children=$(pgrep -P "$pid")
-    status=$?
-    (( status == 0 || status == 1 )) || return 1
-    queue+=($children)
-  done
-}
-
-# unproven_holders LISTENERS TREE prints the CAUSE text (holder_cause) of each listening line whose socket no process
-# of TREE holds, one per line. A process of TREE holds a socket when its fd table lists the socket's inode. Only the
-# trial's own processes are read, so the proof admits nothing else. It fails when a line has no socket inode. It returns
-# 3 at once when a listener has closed since the poll read it, so the poll reads the port again.
-unproven_holders() {
-  local listeners=$1 tree=$2 line inode pid proven cause
-  while IFS= read -r line; do
-    inode=$(listener_inode "$line") || return 1
-    proven=0
-    for pid in $tree; do
-      if ls -l "/proc/$pid/fd" 2>/dev/null | grep -F "socket:[$inode]" >/dev/null; then
-        proven=1
-        break
-      fi
-    done
-    if (( proven == 0 )); then
-      cause=$(holder_cause "$line" "$inode") || return 3
-      printf '%s\n' "$cause"
-    fi
-  done <<<"$listeners"
-}
-
-# holder_pid LINE INODE prints the pid that `ss -p -e` names for the socket inode of one `ss -e` line, or nothing when
-# ss lists the socket with no pid. It fails when ss cannot list the sockets. It returns 3 when ss no longer lists the
-# inode: the listener closed after the poll read it. The pid selects the holder's trial; no tree check reads it.
-holder_pid() {
-  local line=$1 inode=$2 named named_line
-  if ! named=$(ss -H -ltnpe "sport = :$CHOSEN_PORT"); then
-    return 1
-  fi
-  while IFS= read -r named_line; do
-    [[ $named_line =~ (^|[[:space:]])ino:${inode}([[:space:]]|$) ]] || continue
-    sed -n 's/.*pid=\([0-9]*\).*/\1/p' <<<"$named_line"
-    return 0
-  done <<<"$named"
-  return 3
-}
-
-# holder_text LINE PID describes the process that holds the socket of one `ss -e` line: its pid, command line and
-# working directory. An empty PID means `ss -p` lists the socket with no pid: a holder this user cannot name.
-holder_text() {
-  local line=$1 pid=$2
-  if [[ -z $pid ]]; then
-    printf 'a process this user cannot name (%s)' "$line"
-    return 0
-  fi
-  printf 'pid %s %s (cwd %s)' "$pid" "$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null)" \
-    "$(readlink "/proc/$pid/cwd" 2>/dev/null)"
-}
-
-# holder_trial_pid PID prints the pid of the trial that started PID: each trial gives its server
-# CHARLIEBOT_RELEASE_TRIAL_PID, its own pid, in the server's environment. It prints nothing for a process that no trial
-# started, or whose environment this user cannot read.
-holder_trial_pid() {
-  { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null | sed -n 's/^CHARLIEBOT_RELEASE_TRIAL_PID=//p'
-}
-
-# trial_holder_text PID names a trial's server that holds the port: its pid, its binary, its scope and its working
-# directory. The scope is the leaf of the process's cgroup: the serve unit of a scoped trial, or the caller's cgroup.
-trial_holder_text() {
-  local pid=$1 cmdline cgroup
-  cmdline=$({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null)
-  cgroup=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null)
-  printf 'pid %s, binary %s, scope %s (cwd %s)' "$pid" "${cmdline%% *}" "${cgroup##*/}" \
-    "$(readlink "/proc/$pid/cwd" 2>/dev/null)"
-}
-
-# holder_cause LINE INODE prints the CAUSE text of one listener that no process of this trial holds. It returns 3 and
-# prints nothing when `ss -p` no longer lists the listener. A holder that a trial started names that trial's pid. When
-# the trial has ended, the holder is a teardown defect: a trial stops its server before it ends, so a server that still
-# holds the port outlived its trial. When the trial still runs, the holder is a side that serves at the same time. A
-# holder no trial started keeps the generic text.
-holder_cause() {
-  local line=$1 inode=$2 pid status trial holder trial_state
-  pid=$(holder_pid "$line" "$inode")
-  status=$?
-  if (( status == 3 )); then
-    return 3
-  fi
-  if (( status != 0 )); then
-    printf '%s' "port $CHOSEN_PORT is held by another process, so this trial's server cannot bind it: " \
-      "a listener ss could not name ($line)"
-    return 0
-  fi
-  trial=
-  if [[ -n $pid ]]; then
-    trial=$(holder_trial_pid "$pid")
-  fi
-  if [[ -z $trial ]]; then
-    printf '%s' "port $CHOSEN_PORT is held by another process, so this trial's server cannot bind it: " \
-      "$(holder_text "$line" "$pid")"
-    return 0
-  fi
-  holder=$(trial_holder_text "$pid")
-  trial_state=$(process_state "$trial")
-  if [[ -n $trial_state && $trial_state != *Z* ]]; then
-    printf '%s' "port $CHOSEN_PORT is held by another process, so this trial's server cannot bind it: $holder, " \
-      "the server of trial pid $trial, which still runs: a side serving at the same time holds the port"
-  else
-    printf '%s' "teardown defect: port $CHOSEN_PORT is held by $holder, " \
-      "the server of trial pid $trial, which has ended and left its server running"
-  fi
 }
 
 start_server() {

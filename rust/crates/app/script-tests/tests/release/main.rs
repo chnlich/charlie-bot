@@ -714,6 +714,17 @@ fn trial_port_range_start() -> u16 {
 /// The number of ports in a serve world's trial range, the size of the trial's default range.
 const TRIAL_PORT_SPAN: u16 = 20;
 
+/// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
+/// directory.
+fn copy_trial_scripts(repo: &Path) {
+  for name in ["trial.sh", "trial-holders.sh"] {
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release").join(name),
+      &repo.join("scripts/release").join(name),
+    );
+  }
+}
+
 /// One serve trial's inputs: a throwaway repository whose origin/main names its commit, the server and the CLI beside
 /// each other, and a live home with its live server. The live home's backends name a probe member and the two Claude
 /// options the trial copies models from. A stub charlie-code completes the inputs. The trial's evidence stays under the
@@ -737,7 +748,7 @@ impl ServeWorld {
     let trees = tempfile::Builder::new().prefix(TREE_ROOT_PREFIX).tempdir().expect("the tree root");
     let repo = sandbox.dir("repo");
     fs::create_dir_all(repo.join("scripts/release")).expect("the script directory");
-    harness::copy_file(&harness::repo_root().join("scripts/release/trial.sh"), &repo.join("scripts/release/trial.sh"));
+    copy_trial_scripts(&repo);
     fs::write(repo.join("README.md"), "serve trial\n").expect("the README");
 
     let mut env = sandbox.env();
@@ -1002,7 +1013,7 @@ impl PreflightWorld {
     let sandbox = Sandbox::new();
     let repo = sandbox.dir("repo");
     fs::create_dir_all(repo.join("scripts/release")).expect("the script directory");
-    harness::copy_file(&harness::repo_root().join("scripts/release/trial.sh"), &repo.join("scripts/release/trial.sh"));
+    copy_trial_scripts(&repo);
     fs::write(repo.join("README.md"), "preflight\n").expect("the README");
     let mut env = sandbox.env();
     for (name, value) in [
@@ -2268,10 +2279,14 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
 }
 
 /// One serve trial whose chosen port a server takes after the trial picks it. The holder is the stand-in server that
-/// ignores SIGTERM, started with `holder_trial` as its CHARLIEBOT_RELEASE_TRIAL_PID, the way a trial starts its own
+/// ignores SIGTERM, started with the trial that `holder_trial_of` names as its CHARLIEBOT_RELEASE_TRIAL_PID (it is given
+/// the pid of the trial that the helper starts), the way a trial starts its own
 /// server. The trial's stand-in server logs `server_ready` and never binds, so the holder takes the port once that line
 /// is in the trial's log. Returns the trial's run, the holder's pid, the port and the marker a command would leave.
-fn serve_trial_against_trial_holder(world: &ServeWorld, holder_trial: u32) -> (Run, u32, u16, PathBuf) {
+fn serve_trial_against_trial_holder(
+  world: &ServeWorld,
+  holder_trial_of: impl FnOnce(u32) -> u32,
+) -> (Run, u32, u16, PathBuf) {
   let tree_root = world.tree_root();
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
@@ -2283,6 +2298,7 @@ fn serve_trial_against_trial_holder(world: &ServeWorld, holder_trial: u32) -> (R
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
   let port = wait_for_server_ready(&server_log);
+  let holder_trial = holder_trial_of(trial.id());
   let mut holder = harness::spawn(
     harness::command(harness::built_binary("term-ignoring-server"), &world.env)
       .env("TRIAL_PORT_MIN", port.to_string())
@@ -2320,7 +2336,7 @@ fn test_trial_serve_names_a_port_holder_of_an_ended_trial_as_a_teardown_defect()
   let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
   assert_eq!(state, Some("Z"), "the ended trial did not remain a zombie: {stat}");
 
-  let (run, holder, port, marker) = serve_trial_against_trial_holder(&world, ended);
+  let (run, holder, port, marker) = serve_trial_against_trial_holder(&world, |_| ended);
   ended_child.wait().expect("the ended trial is reaped");
 
   assert_eq!(run.code, 1, "{}", run.describe());
@@ -2345,7 +2361,7 @@ fn test_trial_serve_names_a_port_holder_of_a_running_trial_as_a_concurrent_side(
   let world = ServeWorld::new();
   let tree_root = world.tree_root();
 
-  let (run, holder, port, marker) = serve_trial_against_trial_holder(&world, std::process::id());
+  let (run, holder, port, marker) = serve_trial_against_trial_holder(&world, |_| std::process::id());
 
   assert_eq!(run.code, 1, "{}", run.describe());
   let cause = format!("CAUSE serve: port {port} is held by another process, so this trial's server cannot bind it:");
@@ -2358,6 +2374,25 @@ fn test_trial_serve_names_a_port_holder_of_a_running_trial_as_a_concurrent_side(
   assert!(!run.stdout.contains("teardown defect"), "{}", run.describe());
   assert!(!marker.exists(), "a command ran on a side whose port a running side holds: {}", run.describe());
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
+}
+
+/// A serve trial whose port a holder takes that carries the trial's own pid as its CHARLIEBOT_RELEASE_TRIAL_PID, the way
+/// the trial starts its own server. The holder runs outside the trial's process tree, so the fd tables of the trial's
+/// processes do not show it. The trial names it by that pid, so it is this trial's own server: the side accepts it once
+/// its readiness check passes, and no process is named as another one.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+
+  let (run, _holder, _port, marker) = serve_trial_against_trial_holder(&world, |trial| trial);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
+  assert!(!run.stdout.contains("another process"), "{}", run.describe());
+  assert!(!run.stdout.contains("FAIL serve"), "{}", run.describe());
+  assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
 }
 
 /// A serve trial whose chosen port another process takes after the trial picks it. The stand-in server logs

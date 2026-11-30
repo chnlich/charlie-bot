@@ -1356,7 +1356,8 @@ test('a refused star write restores the row star and shows the refusal in the pa
   context.showToast = (message, isError, options) => toasts.push({message, isError, options});
   context.fetch = async (url, opts = {}) => {
     fetchRequests.push({url, method: opts.method});
-    return {ok: false, status: 500, headers: NO_STORED_COPY, async json() { return {detail: 'The store refused the star'}; }};
+    return {ok: false, status: 500, headers: NO_STORED_COPY,
+      async json() { return {detail: 'The store refused the star'}; }};
   };
 
   await context.toggleSessionStar('work-1', false);

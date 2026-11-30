@@ -587,8 +587,9 @@ cleanup_payload() {
   return 0
 }
 trap cleanup_payload EXIT
-# The round's prompt is read once, here, from this launcher's standard input, and step 5 sends these same bytes to the
-# agent. Its settled items section goes with the launch when the prompt holds one (settled-items.sh).
+# The round's prompt is read once, here, from this launcher's standard input, and step 5 sends its bytes to the
+# agent with the skill roots mapped. Its settled items section goes with the launch when the prompt holds one
+# (settled-items.sh).
 prompt_copy=$(mktemp "$payload_parent/improve-prompt.XXXXXXXX") || fail 1 'cannot make the prompt copy'
 cat >"$prompt_copy"
 settled_items_section "$prompt_copy" >"$payload/settled.md" || exit 1

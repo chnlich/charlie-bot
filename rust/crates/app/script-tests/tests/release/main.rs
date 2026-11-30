@@ -2396,6 +2396,62 @@ fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server
   assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
 }
 
+/// A serve trial whose own server holds the listener the release helper handed it, while the trial's fd proof does not
+/// show that listener: an `ls` stub lists no fd table, and the first two owner reads of `ss -p` drop the pid. The
+/// holder is unnamed while the server starts, so the trial reads the port again, then names the server by its pid in
+/// the trial's tree and starts. This is the shape of the CAUSE that CI run 46371510371 and ux round 92064701 reported: the
+/// trial's own server, named as another process.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_passes_when_the_fd_proof_misses_its_own_server_holding_the_listener() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let tree_root = world.tree_root();
+  let stub_release = world.sandbox.dir("stub-release");
+  symlink(harness::built_binary("serve-hold-stub"), stub_release.join("charliebot-server")).expect("the stub link");
+  symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
+  world.sandbox.stub(
+    "ls",
+    r#"case "$*" in
+  '-l /proc/'*'/fd') exit 0 ;;
+esac
+exec /usr/bin/ls "$@"
+"#,
+  );
+  let owner_reads = world.sandbox.dir("ss").join("owner-reads");
+  world.sandbox.stub(
+    "ss",
+    &format!(
+      r#"case "$2" in
+  -ltnpe)
+    echo call >> '{0}'
+    if [ "$(grep -c call '{0}')" -le 2 ]; then /usr/bin/ss "$@" | sed 's/pid=[0-9]*//'; exit 0; fi
+    ;;
+esac
+exec /usr/bin/ss "$@"
+"#,
+      owner_reads.display()
+    ),
+  );
+  let marker = world.sandbox.root().join("command-ran");
+  let touch = format!("touch '{}'", marker.display());
+  let trial =
+    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+
+  let output = trial.wait_with_output().expect("the trial ends");
+  let run = Run {
+    code: output.status.code().unwrap_or(-1),
+    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+  };
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("SERVE PASS Startup"), "{}", run.describe());
+  assert!(!run.stdout.contains("another process"), "{}", run.describe());
+  assert!(!run.stdout.contains("FAIL serve"), "{}", run.describe());
+  assert!(ss_calls(&owner_reads) >= 3, "the owner was not read until the server named it: {}", run.describe());
+  assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
+}
+
 /// A serve trial whose side was built before serve-on-free-port existed: its paired charliebot lists no such verb in its
 /// release-helper usage. The preflight refuses the side before any server starts. The FAIL and CAUSE lines name the verb
 /// and the side's commit from its source-commit record, and neither a startup failure nor a port holder is named.

@@ -28,8 +28,10 @@
 # fails at start: the FAIL and CAUSE lines name the port and its holder, and no command runs. Each server carries its
 # trial's pid in CHARLIEBOT_RELEASE_TRIAL_PID. A holder whose trial has ended is a teardown defect, named as one with
 # the holder's pid, binary and scope. A holder whose trial still runs is a side serving at the same time. A holder
-# that carries this trial's own pid, or runs in this trial's serve scope, is this trial's server and is never named
-# as another process. Any other holder is reported as another process. The holder naming lives in trial-holders.sh.
+# that is one of this trial's processes, carries this trial's own pid, or runs in this trial's serve scope, is this
+# trial's server and is never named as another process. While the server has not logged server_ready, a listener
+# with no owner named is read again on the next poll. Any other holder is reported as another process. The holder
+# naming lives in trial-holders.sh.
 #
 # This host gives an unprivileged process no read-only view of /sys/fs/cgroup, so the preflight refuses (exit 2,
 # nothing started) a commit whose diff against its merge base with origin/main touches the cgroup code

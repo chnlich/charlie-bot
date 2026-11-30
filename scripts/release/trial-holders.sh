@@ -1,6 +1,6 @@
 # The port-holder naming of a serve trial: which process holds the trial's port, and whether this trial started it. A
-# caller sources this file, and its functions read the caller's CHOSEN_PORT, SERVER_PID, IN_CALLER_SCOPE and SERVE_UNIT,
-# and the caller's own pid $$. This file defines functions only.
+# caller sources this file, and its functions read the caller's CHOSEN_PORT, SERVER_PID, SERVER_LOG, IN_CALLER_SCOPE and
+# SERVE_UNIT, and the caller's own pid $$. This file defines functions only.
 
 # port_listeners prints the `ss` line of each listening socket on the trial's port, with its socket inode (-e). The
 # lines name no owner, and the check does not ask ss for one: `ss -p` reads the fds of every process before it dumps
@@ -34,11 +34,12 @@ server_tree_pids() {
   done
 }
 
-# unproven_holders LISTENERS TREE prints the CAUSE text (holder_cause) of each listening line whose socket no process
-# of TREE holds, one per line. A process of TREE holds a socket when its fd table lists the socket's inode. Only the
-# trial's own processes are read, so the proof admits nothing else. A listener that holder_cause finds to be this
-# trial's own server (holder_is_own) prints nothing. It fails when a line has no socket inode. It returns 3 at once
-# when a listener has closed since the poll read it, so the poll reads the port again.
+# unproven_holders LISTENERS TREE prints the CAUSE text (holder_cause) of each listening line that the trial's own
+# processes do not prove, one per line. The fd proof: a process of TREE holds a socket when its fd table lists the
+# socket's inode. Only the trial's processes are read, so the proof admits nothing else. A listener that holder_cause
+# finds to be this trial's own server (holder_is_own) prints nothing. It fails when a line has no socket inode. It
+# returns 3 when a listener has closed since the poll read it, or when no owner is named while the server starts:
+# either way the poll reads the port again.
 unproven_holders() {
   local listeners=$1 tree=$2 line inode pid proven cause status
   while IFS= read -r line; do
@@ -51,7 +52,7 @@ unproven_holders() {
       fi
     done
     if (( proven == 0 )); then
-      cause=$(holder_cause "$line" "$inode")
+      cause=$(holder_cause "$line" "$inode" "$tree")
       status=$?
       if (( status == 3 )); then
         return 3
@@ -65,7 +66,8 @@ unproven_holders() {
 
 # holder_pid LINE INODE prints the pid that `ss -p -e` names for the socket inode of one `ss -e` line, or nothing when
 # ss lists the socket with no pid. It fails when ss cannot list the sockets. It returns 3 when ss no longer lists the
-# inode: the listener closed after the poll read it. The pid selects the holder's trial; no tree check reads it.
+# inode: the listener closed after the poll read it. The pid is checked against the trial's tree by holder_is_own, and
+# it selects the holder's trial when the holder is another trial's.
 holder_pid() {
   local line=$1 inode=$2 named named_line
   if ! named=$(ss -H -ltnpe "sport = :$CHOSEN_PORT"); then
@@ -108,11 +110,16 @@ trial_holder_text() {
     "$(readlink "/proc/$pid/cwd" 2>/dev/null)"
 }
 
-# holder_is_own PID succeeds when PID is this trial's own server: it carries this trial's pid as
-# CHARLIEBOT_RELEASE_TRIAL_PID, or it runs in this trial's serve scope. A caller scope (IN_CALLER_SCOPE) has no serve
-# scope of its own, so only the pid applies there.
+# holder_is_own PID TREE succeeds when PID is this trial's own server: a process of TREE, which the trial started, a
+# process that carries this trial's pid as CHARLIEBOT_RELEASE_TRIAL_PID, or a process in this trial's serve scope. A
+# caller scope (IN_CALLER_SCOPE) has no serve scope of its own, so the scope rule does not apply there.
 holder_is_own() {
-  local pid=$1 cgroup
+  local pid=$1 tree=$2 member cgroup
+  for member in $tree; do
+    if [[ $member == "$pid" ]]; then
+      return 0
+    fi
+  done
   if [[ $(holder_trial_pid "$pid") == "$$" ]]; then
     return 0
   fi
@@ -121,14 +128,19 @@ holder_is_own() {
   [[ ${cgroup##*/} == "$SERVE_UNIT.scope" ]]
 }
 
-# holder_cause LINE INODE prints the CAUSE text of one listener that no process of this trial holds. It returns 3 and
-# prints nothing when `ss -p` no longer lists the listener. It returns 4 and prints nothing when the holder is this
-# trial's own server (holder_is_own). A holder that another trial started names that trial's pid. When that trial has
-# ended, the holder is a teardown defect: a trial stops its server before it ends, so a server that still holds the port
-# outlived its trial. When that trial still runs, the holder is a side that serves at the same time. A holder no trial
-# started keeps the generic text.
+# server_starting succeeds while the trial's server has not logged server_ready, the line start_server waits for.
+server_starting() {
+  ! grep -qE '[[:space:]]server_ready[[:space:]]' "$SERVER_LOG"
+}
+
+# holder_cause LINE INODE TREE prints the CAUSE text of one listener that no process of TREE proves. It returns 3 and
+# prints nothing when `ss -p` no longer lists the listener, or when it lists the listener with no owner while the
+# server starts. It returns 4 and prints nothing when the holder is this trial's own server (holder_is_own). A holder
+# that another trial started names that trial's pid. When that trial has ended, the holder is a teardown defect: a
+# trial stops its server before it ends, so a server that still holds the port outlived its trial. When that trial
+# still runs, the holder is a side that serves at the same time. A holder no trial started keeps the generic text.
 holder_cause() {
-  local line=$1 inode=$2 pid status trial holder trial_state
+  local line=$1 inode=$2 tree=$3 pid status trial holder trial_state
   pid=$(holder_pid "$line" "$inode")
   status=$?
   if (( status == 3 )); then
@@ -139,7 +151,10 @@ holder_cause() {
       "a listener ss could not name ($line)"
     return 0
   fi
-  if [[ -n $pid ]] && holder_is_own "$pid"; then
+  if [[ -z $pid ]] && server_starting; then
+    return 3
+  fi
+  if [[ -n $pid ]] && holder_is_own "$pid" "$tree"; then
     return 4
   fi
   trial=

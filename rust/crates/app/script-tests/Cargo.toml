@@ -25,6 +25,11 @@ path = "src/bin/fake_charliebot.rs"
 name = "serve-stub"
 path = "src/bin/serve_stub.rs"
 
+# The stand-in server of the own-listener serve test: it keeps the listener the release helper handed it and serves it.
+[[bin]]
+name = "serve-hold-stub"
+path = "src/bin/serve_hold_stub.rs"
+
 # The stand-in server of the SIGTERM serve test: it binds the trial's port and ignores SIGTERM.
 [[bin]]
 name = "term-ignoring-server"

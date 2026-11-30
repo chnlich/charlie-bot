@@ -24,6 +24,16 @@ pub fn process_home_text() -> Result<String, std::env::VarError> {
   std::env::var("HOME")
 }
 
+/// The `PATH` variable as a search path, or `None` when it is unset. Each caller decides what a missing `PATH` means.
+pub fn process_path() -> Option<OsString> {
+  std::env::var_os("PATH")
+}
+
+/// The `PATH` variable as text: `Err` when it is unset or not valid Unicode, as `std::env::var` reports it.
+pub fn process_path_text() -> Result<String, std::env::VarError> {
+  std::env::var("PATH")
+}
+
 /// `expanduser`: `~` and `~user` prefixes become the home directory; other paths pass through.
 ///
 /// `~` reads `HOME`, falling back to the password database entry of the current uid; `~user` reads
@@ -205,7 +215,7 @@ pub fn program_path(invoked: &OsStr) -> PathBuf {
   if path.components().count() > 1 {
     return path.to_path_buf();
   }
-  let search = std::env::var_os("PATH").expect("a bare argv[0] is resolved on PATH");
+  let search = process_path().expect("a bare argv[0] is resolved on PATH");
   std::env::split_paths(&search)
     .map(|directory| directory.join(path))
     .find(|candidate| candidate.is_file())

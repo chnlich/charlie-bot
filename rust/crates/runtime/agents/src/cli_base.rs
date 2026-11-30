@@ -47,7 +47,7 @@ impl CliHost {
   /// The host of the running server. HOME must be set.
   pub fn from_process() -> anyhow::Result<Self> {
     let home = paths::process_home().context("HOME must be set for the CLI backend types")?;
-    let path = match std::env::var("PATH") {
+    let path = match paths::process_path_text() {
       Ok(path) => path,
       Err(std::env::VarError::NotPresent) => DEFAULT_PATH.to_string(),
       Err(error) => return Err(error).context("PATH must be valid Unicode for the CLI backend types"),

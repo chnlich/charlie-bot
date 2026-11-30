@@ -579,7 +579,8 @@ fn log_permission_refusals(scan: &ProcessScan) {
 fn end_orphaned_renderers_from(scan: &ProcessScan) -> anyhow::Result<usize> {
   let by_pid: HashMap<u32, &ProcessRecord> = scan.records.iter().map(|process| (process.pid, process)).collect();
   let mut profiles = BTreeSet::new();
-  for process in scan.records.iter().filter(|process| is_orphaned_renderer(process, &by_pid, &scan.refused)) {
+  let orphaned_processes = scan.records.iter().filter(|process| is_orphaned_renderer(process, &by_pid, &scan.refused));
+  for process in orphaned_processes {
     let profile = renderer_user_data_dir(&process.argv)
       .ok_or_else(|| anyhow!("renderer browser {} has no renderer user-data directory", process.pid))?;
     profiles.insert(PathBuf::from(profile));
@@ -813,7 +814,9 @@ fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
     if part.is_empty() {
       continue;
     }
-    for argument in String::from_utf8_lossy(part).split(' ').filter(|argument| !argument.is_empty()) {
+    let argument_text = String::from_utf8_lossy(part);
+    let arguments = argument_text.split(' ').filter(|argument| !argument.is_empty());
+    for argument in arguments {
       argv.push(argument.to_owned());
     }
   }

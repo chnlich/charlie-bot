@@ -131,9 +131,11 @@ struct Reference {
 fn plan_references(data: &Value, parent_dir: &Path) -> anyhow::Result<Vec<Reference>> {
   let top = attribute_dict(data)?;
   let mut references = Vec::new();
-  for (plan_index, plan) in registry_list(top.get("plans"))?.iter().enumerate() {
+  let indexed_plans = registry_list(top.get("plans"))?.iter().enumerate();
+  for (plan_index, plan) in indexed_plans {
     let plan = attribute_dict(plan)?;
-    for (version_index, version) in registry_list(plan.get("versions"))?.iter().enumerate() {
+    let indexed_versions = registry_list(plan.get("versions"))?.iter().enumerate();
+    for (version_index, version) in indexed_versions {
       let version = attribute_dict(version)?;
       let Some(file) = version.get("file").filter(|file| is_truthy(file)) else {
         continue;

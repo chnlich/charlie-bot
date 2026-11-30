@@ -1,9 +1,9 @@
-//! The read every events answer shares from the events file's handle, and the store-error answer of the session detail
+//! The reads the events answers take from the events file's handle, and the store-error answer of the session detail
 //! routes. This module imports nothing from `detail`, so `detail` and its events submodules can all import it.
 
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
 use axum::response::Response;
@@ -15,8 +15,14 @@ pub(super) fn store_error(error: StoreError) -> Response {
   crate::route_support::store_error(error)
 }
 
-/// The read every events answer shares: exactly `metadata.size()` bytes of `file` from its start, and the identity tag
-/// of that fstat.
+#[cfg(test)]
+thread_local! {
+  /// The bytes that events reads have taken from files on this thread. A test resets it before a request and reads
+  /// it back after, so reads on other test threads do not count into that request.
+  pub(super) static BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The whole-file read: exactly `metadata.size()` bytes of `file` from its start, and the identity tag of that fstat.
 ///
 /// The read stops at the fstat's size, so an append after the fstat stays out of the bytes, and the tag names the same
 /// fstat. A file that holds fewer bytes than its fstat fails with the cause, since no answer may go out under a tag its
@@ -35,8 +41,21 @@ pub(super) fn read_fstat(
   let mut reader = file;
   reader.seek(SeekFrom::Start(0)).map_err(|error| path_error(path, error))?;
   let read = reader.take(size).read_to_end(&mut bytes).map_err(|error| path_error(path, error))?;
+  #[cfg(test)]
+  BYTES_READ.with(|count| count.set(count.get() + read));
   if read as u64 != size {
     return Err(StoreError::new(format!("the events file is shorter than its stat: read {read} of {size} bytes")));
   }
   Ok((Bytes::from(bytes), file_identity_etag(metadata, precompressed)))
+}
+
+/// The bytes `[start, end)` of `file`, read from the handle at offset `start`. The caller keeps the range within the
+/// fstat's size. A read that comes up short fails with its cause, and the error names `path`.
+pub(super) fn read_range(path: &Path, file: &File, start: u64, end: u64) -> StoreResult<Bytes> {
+  let len = usize::try_from(end - start).map_err(|error| path_error(path, error))?;
+  let mut bytes = vec![0u8; len];
+  file.read_exact_at(&mut bytes, start).map_err(|error| path_error(path, error))?;
+  #[cfg(test)]
+  BYTES_READ.with(|count| count.set(count.get() + len));
+  Ok(Bytes::from(bytes))
 }

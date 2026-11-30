@@ -1,8 +1,9 @@
-//! The events file's identity answer, and the one handle read that the events answers share.
+//! The events file's identity answer, and the handle reads that the events answers take.
 //!
 //! The handler opens the events file once and fstats that handle. The tag and body memo key use that fstat, and a body
-//! read takes exactly its size from that handle. A range slices those same bytes. When the request accepts brotli
-//! without a range, a `.br` sibling serves in its place, read and tagged from its own handle.
+//! read takes exactly its size from that handle. A range reads only its requested bytes from that handle, or slices
+//! them from the memoized body of the same fstat. When the request accepts brotli without a range, a `.br` sibling
+//! serves in its place, read and tagged from its own handle.
 
 use std::fs::{File, Metadata};
 use std::io::ErrorKind;
@@ -23,7 +24,7 @@ use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
 use charliebot_store::{StoreError, StoreResult, path_error};
 
-use super::events_read::{read_fstat, store_error};
+use super::events_read::{read_fstat, read_range, store_error};
 
 /// The media type of the events file's identity answer.
 const EVENTS_MEDIA_TYPE: &str = "application/x-ndjson";
@@ -129,8 +130,9 @@ fn accepts_brotli(headers: &HeaderMap) -> bool {
     .any(|coding| coding.split(';').next().is_some_and(|name| name.trim() == "br"))
 }
 
-/// The identity answer of the selected file. Revalidation uses the fstat before any body read. An active range reads
-/// the same handle and takes its slices from those bytes; a whole-file response reuses the body memo for this fstat.
+/// The identity answer of the selected file. Revalidation uses the fstat before any body read. An active range takes
+/// its bytes from the body memo when it holds this fstat, and otherwise reads each requested range from the same
+/// handle. A whole-file response reuses the body memo for this fstat.
 fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResult<Response> {
   let tag = file_identity_etag(&source.metadata, source.precompressed);
   let mtime = timefmt::float_seconds(source.metadata.mtime(), source.metadata.mtime_nsec());
@@ -171,8 +173,8 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
         return Ok(response);
       }
     };
-    let (bytes, _) = read_fstat(&source.path, &source.file, &source.metadata, source.precompressed)?;
-    return Ok(range_response(source, &ranges, &bytes));
+    let parts = range_parts(source, &ranges)?;
+    return Ok(range_response(source, &ranges, &parts));
   }
 
   let bytes = identity_body(source)?;
@@ -210,6 +212,28 @@ fn identity_body(source: &IdentitySource) -> StoreResult<Bytes> {
   Ok(bytes)
 }
 
+/// The bytes of each requested range, each within the fstat's size. A memo hit slices the whole body the memo holds
+/// for this fstat. On a miss, each range is read from the handle at its offset, and those partial reads stay out of
+/// the memo.
+fn range_parts(source: &IdentitySource, ranges: &[(u64, u64)]) -> StoreResult<Vec<Bytes>> {
+  let size = source.metadata.size();
+  let key = file_body_key(&source.path, &source.metadata);
+  let memoized = FILE_BODY_MEMO.lock().expect("the events file body memo mutex is not poisoned").get(&key);
+  let mut parts = Vec::with_capacity(ranges.len());
+  for &(start, end) in ranges {
+    if end > size || start > end {
+      let message = format!("the range {start}-{end} lies outside the {size} bytes of its stat");
+      return Err(path_error(&source.path, message));
+    }
+    let part = match &memoized {
+      Some(bytes) => bytes.slice(start as usize..end as usize),
+      None => read_range(&source.path, &source.file, start, end)?,
+    };
+    parts.push(part);
+  }
+  Ok(parts)
+}
+
 /// The memo key uses the selected path and the same mtime and size that produce the file's tag.
 fn file_body_key(path: &Path, metadata: &Metadata) -> FileBodyKey {
   FileBodyKey {
@@ -237,18 +261,18 @@ fn identity_headers(
   if source.vary_accept_encoding { builder.header(header::VARY, ACCEPT_ENCODING) } else { builder }
 }
 
-/// The requested ranges of `bytes`, in the static file responder's single and multipart response shapes.
-fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], bytes: &Bytes) -> Response {
+/// The requested ranges, with `parts` holding each range's bytes, in the static file responder's single and multipart
+/// response shapes.
+fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes]) -> Response {
   let tag = file_identity_etag(&source.metadata, source.precompressed);
   let mtime = timefmt::float_seconds(source.metadata.mtime(), source.metadata.mtime_nsec());
   let last_modified = timefmt::http_date(mtime.floor() as i64);
-  if let [(start, end)] = ranges {
+  if let ([(start, end)], [part]) = (ranges, parts) {
     let (start, end) = (*start, *end);
-    let body = bytes.slice(start as usize..end as usize);
     let builder = identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
       .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
       .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{}", end - 1, source.metadata.size()));
-    return builder.body(Body::from(body)).expect("a 206 response builds");
+    return builder.body(Body::from(part.clone())).expect("a 206 response builds");
   }
 
   let boundary = match random_hex(13) {
@@ -256,7 +280,7 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], bytes: &Bytes)
     Err(error) => return charliebot_compat::responses::internal_error("OSError", format!("/dev/urandom: {error}")),
   };
   let mut body = Vec::new();
-  for &(start, end) in ranges {
+  for (&(start, end), part) in ranges.iter().zip(parts) {
     body.extend_from_slice(
       format!(
         "--{boundary}\r\nContent-Type: {EVENTS_MEDIA_TYPE}\r\nContent-Range: bytes {start}-{}/{}\r\n\r\n",
@@ -265,7 +289,7 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], bytes: &Bytes)
       )
       .as_bytes(),
     );
-    body.extend_from_slice(&bytes[start as usize..end as usize]);
+    body.extend_from_slice(part);
     body.extend_from_slice(b"\r\n");
   }
   body.extend_from_slice(format!("--{boundary}--").as_bytes());
@@ -306,6 +330,7 @@ mod tests {
   use flate2::read::GzDecoder;
 
   use super::{identity_answer, identity_response, identity_source};
+  use crate::detail::events_read::BYTES_READ;
   use crate::detail::negotiation::{compress_file, events_compressed_response};
 
   fn append(path: &Path, bytes: &[u8]) {
@@ -501,6 +526,26 @@ mod tests {
     );
     assert_eq!(body.as_ref(), expected.as_bytes());
     assert_eq!(content_length, body.len().to_string().as_str());
+  }
+
+  /// A single range reads only its own bytes from the events handle, so a 5-byte range of a 37-byte file reads 5 bytes.
+  #[tokio::test]
+  async fn a_range_request_reads_only_its_requested_bytes_from_the_handle() {
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    let path = dir.path().join("chat_events.jsonl");
+    let text = b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
+    fs::write(&path, text).expect("the events file is written");
+    let file = fs::File::open(&path).expect("the events file opens");
+    let metadata = file.metadata().expect("the events file has an fstat");
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
+
+    BYTES_READ.with(|count| count.set(0));
+    let response = identity_answer(&path, file, metadata, &headers).expect("the range answers");
+    assert_eq!(BYTES_READ.with(|count| count.get()), 5, "the range reads its 5 bytes and no more");
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the range body is read");
+    assert_eq!(body.as_ref(), &text[2..7]);
   }
 
   /// If-Modified-Since uses the fstat's Last-Modified value and returns before reading a changed, shorter file.

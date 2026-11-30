@@ -857,6 +857,7 @@ fn test_a_switch_that_finds_the_release_lock_held_refuses_at_once_and_names_the_
   // second switch starts in a later second, so its log is not the file the refusal's log shares a name with.
   holder.kill();
   assert!(holder.record().exists(), "the killed holder left no stale record");
+  drop(world.take_port_listener());
   thread::sleep(Duration::from_secs(1));
   let run = world.switch(&["rust", &commit]);
   assert!(!run.stdout.contains("is held"), "the stale record blocked the next switch: {}", world.report(&run));

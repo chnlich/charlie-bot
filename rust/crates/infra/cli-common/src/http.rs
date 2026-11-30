@@ -90,13 +90,6 @@ mod tests {
   use std::io::{Read, Write};
   use std::net::TcpListener;
 
-  fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-  }
-
   /// One accept that reads the whole request and closes without an answer. The listener lives
   /// until the acceptor has served the one connection.
   fn drop_after_request_server() -> u16 {
@@ -123,7 +116,7 @@ mod tests {
 
   #[test]
   fn a_refused_connection_is_a_connect_phase_error_with_the_message() {
-    let error = send_http(&get(free_port(), "/api/internal/x")).unwrap_err();
+    let error = send_http(&get(0, "/api/internal/x")).unwrap_err();
     assert_eq!(error, TransportError::ConnectPhase("[Errno 111] Connection refused".to_string()));
   }
 

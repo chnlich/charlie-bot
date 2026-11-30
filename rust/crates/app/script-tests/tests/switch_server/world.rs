@@ -8,10 +8,13 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +26,11 @@ use serde_json::{Map, Value, json};
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use uuid::Uuid;
+
+// The launcher fixture uses the send half; the fake server binary uses only the receive half.
+#[allow(dead_code)]
+#[path = "../../src/fd_handoff.rs"]
+mod fd_handoff;
 
 pub const ACCESS_KEY: &str = "switch-test-key";
 pub const SESSION: &str = "11111111-2222-3333-4444-555555555555";
@@ -104,6 +112,7 @@ pub struct World {
   /// A later release whose checkout predates the slice-unit install owner.
   pub no_owner_sha: String,
   pub port: u16,
+  port_listener: Mutex<Option<TcpListener>>,
   /// The files the disk preflight reads instead of the live disk and cgroup tree.
   pub cgroups: PathBuf,
   pub proc: PathBuf,
@@ -247,7 +256,8 @@ impl World {
     let agents_slice = world_agents_slice(&cgroups);
     fs::create_dir_all(&agents_slice).expect("the fake agents slice cgroup");
     fs::write(agents_slice.join("cgroup.controllers"), "cpu memory pids io\n").expect("the fake controllers");
-    let port = free_port();
+    let port_listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port for the fake release server");
+    let port = port_listener.local_addr().expect("the fake release server's address").port();
     let config = format!("server:\n  host: 127.0.0.1\n  port: {port}\n{BACKEND_OPTIONS}");
     fs::write(home.join("config.yaml"), config).expect("the config");
     fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
@@ -296,6 +306,7 @@ impl World {
       new_sha,
       no_owner_sha,
       port,
+      port_listener: Mutex::new(Some(port_listener)),
       cgroups,
       proc,
       live: Vec::new(),
@@ -527,12 +538,15 @@ switch_forward
 
   /// The target release's stand-in server, started on the world's port. It stops when the returned guard drops.
   fn stand_in_server(&self, target: &str) -> StandInServer {
+    let listener = self.clone_port_listener();
     let log = OpenOptions::new()
       .create(true)
       .append(true)
       .open(self.root().join("stand-in-server.log"))
       .expect("the stand-in server's log");
     let child = harness::command(self.releases.join(target).join("charliebot-server"), &self.env)
+      .env("USE_INHERITED_LISTENER", "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log.try_clone().expect("a log handle")))
       .stderr(Stdio::from(log))
       .spawn()
@@ -545,6 +559,21 @@ switch_forward
       thread::sleep(Duration::from_millis(50));
     }
     panic!("the stand-in server does not listen on port {}", self.port);
+  }
+
+  fn clone_port_listener(&self) -> TcpListener {
+    self
+      .port_listener
+      .lock()
+      .expect("the fake release server listener lock is not poisoned")
+      .as_ref()
+      .expect("the fake release server listener is still held")
+      .try_clone()
+      .expect("the fake release server listener is duplicated")
+  }
+
+  pub(super) fn take_port_listener(&self) -> Option<TcpListener> {
+    self.port_listener.lock().expect("the fake release server listener lock is not poisoned").take()
   }
 
   /// The forward path to `target` with the live capture step `capture` names.
@@ -754,8 +783,13 @@ switch_forward
     let binary = dir.join("charliebot-server");
     harness::copy_file(&fake_release_server(), &binary);
     write_behavior(&dir, behavior);
+    let listener = self.clone_port_listener();
     let mut command = harness::command(&binary, &self.env);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+      .env("USE_INHERITED_LISTENER", "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
     let server = FakeServer { child: harness::spawn(&mut command), dir };
     wait_until(|| ready(self), Duration::from_secs(10));
     server
@@ -1043,8 +1077,13 @@ preflight
   /// The release that `current` names at the old sha, started as the server on the port, so the preflight knows the
   /// running build that the scan reads.
   pub fn start_release(&mut self) {
+    let listener = self.take_port_listener().expect("the release server listener is still held");
     let mut command = harness::command(self.releases.join(&self.old_sha).join("charliebot-server"), &self.env);
-    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command
+      .env("USE_INHERITED_LISTENER", "1")
+      .stdin(Stdio::from(OwnedFd::from(listener)))
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
     let child = harness::spawn(&mut command);
     self.live.push(child);
     wait_until(|| !self.listener_pids().is_empty(), Duration::from_secs(10));
@@ -1069,15 +1108,52 @@ preflight
 
   /// Types the clone's launcher into the pane, as the operator does, and waits for its server_ready line.
   pub fn start_server(&self, pane: &str) {
-    let command = format!(
-      "cd {} && env CHARLIEBOT_HOME={} CHARLIEBOT_RELEASES_DIR={} CHARLIEBOT_LOG_DIR={} ./scripts/start-server.sh",
-      quote(&self.clone),
-      quote(&self.home),
-      quote(&self.releases),
-      quote(&self.logs),
-    );
+    let handoff = self.take_port_listener().map(|listener| {
+      let socket = self.sandbox.dir("listener-handoff").join("listener.sock");
+      let server = UnixListener::bind(&socket).expect("the server listener handoff socket");
+      server.set_nonblocking(true).expect("the handoff socket is nonblocking");
+      (listener, socket, server)
+    });
+    let command = if let Some((_, socket, _)) = &handoff {
+      format!(
+        "cd {} && env CHARLIEBOT_HOME={} CHARLIEBOT_RELEASES_DIR={} CHARLIEBOT_LOG_DIR={} \
+         CHARLIEBOT_TEST_LISTENER_HANDOFF_SOCKET={} ./scripts/start-server.sh",
+        quote(&self.clone),
+        quote(&self.home),
+        quote(&self.releases),
+        quote(&self.logs),
+        quote(socket),
+      )
+    } else {
+      format!(
+        "cd {} && env CHARLIEBOT_HOME={} CHARLIEBOT_RELEASES_DIR={} CHARLIEBOT_LOG_DIR={} ./scripts/start-server.sh",
+        quote(&self.clone),
+        quote(&self.home),
+        quote(&self.releases),
+        quote(&self.logs),
+      )
+    };
     self.tmux(&["send-keys", "-t", pane, command.as_str(), "Enter"]);
+    if let Some((listener, socket, handoff)) = handoff {
+      let mut connection = None;
+      wait_until(
+        || match handoff.accept() {
+          Ok((stream, _)) => {
+            connection = Some(stream);
+            true
+          }
+          Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+          Err(error) => panic!("accept the server listener handoff: {error}"),
+        },
+        Duration::from_secs(30),
+      );
+      let connection = connection.expect("the server's listener handoff connection");
+      fd_handoff::send(&connection, listener.as_fd()).expect("send the held server listener");
+      fs::remove_file(socket).expect("remove the server listener handoff socket");
+    }
     wait_until(|| self.latest_log().contains("server_ready"), Duration::from_secs(30));
+    let pids = self.listener_pids();
+    assert_eq!(pids.len(), 1, "expected the launcher to leave one server on port {}: {}", self.port, self.latest_log());
   }
 
   /// The newest server log, which the launcher's symlink names.
@@ -1570,11 +1646,6 @@ fn real_git() -> PathBuf {
 /// One file of the repository copied into the test's tree, keeping its mode.
 fn copy_repo_file(relative: &str, to: &Path) {
   harness::copy_file(&harness::repo_root().join(relative), to);
-}
-
-fn free_port() -> u16 {
-  let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
-  listener.local_addr().expect("the bound address").port()
 }
 
 fn sha256_hex(path: &Path) -> String {

@@ -43,6 +43,8 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
+mod serve_server;
+
 /// The websocket frames and their signature list: raw UTF-8, compact separators.
 const COMPACT_JSON: JsonStyle =
   JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ":", indent: None };
@@ -73,6 +75,7 @@ const VERBS: &[(&str, &str)] = &[
   ("run-page", "RUNS_PATH"),
   ("run-summary", "RUNS_PATH"),
   ("runs-success", "RUNS_PATH"),
+  ("serve-on-free-port", "MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]"),
   ("seed-run", "SESSIONS_DIR SESSION PID PID_START BACKEND RUN_ID"),
   ("self-test", ""),
   ("session-id", "RESPONSE_PATH"),
@@ -144,6 +147,7 @@ fn dispatch(name: &str, args: &[String]) -> Result<i32, String> {
     "self-test" => self_test(args),
     "session-id" => session_id(args),
     "session-weights" => session_weights(args),
+    "serve-on-free-port" => serve_server::serve_on_free_port(args),
     "stand-in-options" => stand_in_options(args),
     "sweep-check" => sweep_check(args),
     "version-sha" => version_sha(args),
@@ -1119,9 +1123,14 @@ fn free_port(args: &[String]) -> Result<i32, String> {
   let min: u16 = min.parse().map_err(|error| format!("{min}: {error}"))?;
   let max: u16 = max.parse().map_err(|error| format!("{max}: {error}"))?;
   for port in min..=max {
-    if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-      println!("{port}");
-      return Ok(0);
+    match TcpListener::bind(("127.0.0.1", port)) {
+      Ok(listener) => {
+        println!("{port}");
+        drop(listener);
+        return Ok(0);
+      }
+      Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+      Err(error) => return Err(format!("binding 127.0.0.1:{port}: {error}")),
     }
   }
   Ok(1)

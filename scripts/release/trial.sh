@@ -23,12 +23,12 @@
 # side; its CAUSE line names its pid, binary and scope.
 #
 # A side is ready only when the port's listener is this trial's server (or a process it started) and that server
-# answers its auth status with 200 after it logged server_ready. free-port picks the port before the server binds it,
-# so another process can take the port in between, and a side that starts while another side's server is still booting
-# can pick the same port. Then the side fails at start: the FAIL and CAUSE lines name the port and its holder, and no
-# command runs. Each server carries its trial's pid in CHARLIEBOT_RELEASE_TRIAL_PID. A holder whose trial has ended is a
-# teardown defect, named as one with the holder's pid, binary and scope. A holder whose trial still runs is a side
-# serving at the same time. Any other holder is reported as another process.
+# answers its auth status with 200 after it logged server_ready. The release helper binds the selected port and hands
+# that listener to the server, so the port stays held from selection through startup. A side that cannot get a listener
+# fails at start: the FAIL and CAUSE lines name the port and its holder, and no command runs. Each server carries its
+# trial's pid in CHARLIEBOT_RELEASE_TRIAL_PID. A holder whose trial has ended is a teardown defect, named as one with
+# the holder's pid, binary and scope. A holder whose trial still runs is a side serving at the same time. Any other
+# holder is reported as another process.
 #
 # This host gives an unprivileged process no read-only view of /sys/fs/cgroup, so the preflight refuses (exit 2,
 # nothing started) a commit whose diff against its merge base with origin/main touches the cgroup code
@@ -286,8 +286,6 @@ readonly CPU_WEIGHT_SWITCH IO_WEIGHT_SWITCH
 if ! CHOSEN_PORT=$("$TRIAL_CLI" release-helper free-port "$PORT_MIN" "$PORT_MAX"); then
   preflight_fail "a free 127.0.0.1 port exists in $PORT_MIN-$PORT_MAX"
 fi
-readonly CHOSEN_PORT
-
 # Without --tree-root the tree sits in the caller's TMPDIR, and the uid in its name keeps users apart. A round's write
 # boundary allows the round's TMPDIR, so a round's trial needs no --tree-root.
 #
@@ -1323,21 +1321,38 @@ start_server() {
   # reads the pid, and holder_cause names the trial that started the holder and whether that trial has ended.
   if (( IN_CALLER_SCOPE == 1 )); then
     # The server stays in the caller's cgroup, whose memory limit the caller's scope already sets.
-    CHARLIEBOT_RELEASE_TRIAL_PID=$$ "$BINARY" >>"$SERVER_LOG" 2>&1 &
+    CHARLIEBOT_RELEASE_TRIAL_PID=$$ "$TRIAL_CLI" release-helper serve-on-free-port "$PORT_MIN" "$PORT_MAX" \
+      "$TRIAL_CB_HOME/config.yaml" "$BINARY" >>"$SERVER_LOG" 2>&1 &
   else
     # The server runs inside a scope whose MemoryMax keeps a measurement beside the live server from pressing the host
     # into swap.
     SERVE_UNIT_STARTED=1
     CHARLIEBOT_RELEASE_TRIAL_PID=$$ systemd-run --user --scope -p "MemoryMax=$SERVE_MEMORY_MAX" --unit="$SERVE_UNIT" \
+      "$TRIAL_CLI" release-helper serve-on-free-port "$PORT_MIN" "$PORT_MAX" "$TRIAL_CB_HOME/config.yaml" \
       "$BINARY" >>"$SERVER_LOG" 2>&1 &
   fi
   SERVER_PID=$!
   SERVER_PIDS+=("$SERVER_PID")
   printf '%s\n' "$SERVER_PID" >"$SERVER_PID_FILE"
-  # Each poll reads the port's listeners, then asks whether a process this trial started holds each one. A listener that
-  # none of them holds is another process's: this server's bind fails behind it, so the side fails now, with the holder.
+  local port_reported=0
+  # The helper writes the port it bound before replacing itself with the server. Once that line appears, each poll reads
+  # the port's listeners and asks whether a process this trial started holds each one. A foreign listener fails the side.
   for _ in $(seq 1 "$SERVE_READY_POLLS"); do
     local listeners tree holders summary held status state
+    if (( port_reported == 0 )); then
+      local reported_port
+      reported_port=$(sed -nE 's/^trial_listener_port=([0-9]+)$/\1/p' "$SERVER_LOG" | sed -n '1p')
+      if [[ -n $reported_port ]]; then
+        CHOSEN_PORT=$reported_port
+        port_reported=1
+      else
+        state=$(process_state "$SERVER_PID")
+        if [[ -n $state && $state != *Z* ]]; then
+          sleep 0.25
+          continue
+        fi
+      fi
+    fi
     if ! listeners=$(port_listeners); then
       startup_failed "ss cannot list the listeners on 127.0.0.1:$CHOSEN_PORT"
       return 1

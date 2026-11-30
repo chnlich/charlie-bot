@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -73,6 +74,26 @@ async fn open(State(features): State<Arc<FeatureContext>>, Query(query): Query<H
 
 /// The answer of `open` for `folder`, under the config `cfg` and the repository `repo_root`.
 pub(crate) async fn open_code_server(cfg: &CharlieBotConfig, repo_root: &Path, folder: &str) -> Response {
+  open_code_server_with_listener(cfg, repo_root, folder, None).await
+}
+
+/// Test entry point that starts a stand-in with a bound, not-yet-listening socket on stdin.
+#[cfg(test)]
+pub(crate) async fn open_code_server_on_listener(
+  cfg: &CharlieBotConfig,
+  repo_root: &Path,
+  folder: &str,
+  listener: OwnedFd,
+) -> Response {
+  open_code_server_with_listener(cfg, repo_root, folder, Some(listener)).await
+}
+
+async fn open_code_server_with_listener(
+  cfg: &CharlieBotConfig,
+  repo_root: &Path,
+  folder: &str,
+  listener: Option<OwnedFd>,
+) -> Response {
   let section = cfg.section::<CodeServerConfig>("code_server").clone();
   let paths = cfg.paths.clone();
   let repo_root = repo_root.to_path_buf();
@@ -85,7 +106,7 @@ pub(crate) async fn open_code_server(cfg: &CharlieBotConfig, repo_root: &Path, f
   };
 
   if !is_listening(setup.port).await {
-    let mut child = match spawn(&setup.binary, &setup.config_path) {
+    let mut child = match spawn(&setup.binary, &setup.config_path, listener) {
       Ok(child) => child,
       Err(error) => {
         tracing::error!(error = %error, "code_server_start_failed");
@@ -166,9 +187,17 @@ async fn is_listening(port: u16) -> bool {
 
 /// `<binary> --config <path>` in a new session, with stdin, stdout and stderr closed. The child
 /// outlives the request.
-fn spawn(binary: &str, config_path: &Path) -> io::Result<Child> {
+fn spawn(binary: &str, config_path: &Path, listener: Option<OwnedFd>) -> io::Result<Child> {
   let mut command = Command::new(binary);
-  command.arg("--config").arg(config_path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+  command.arg("--config").arg(config_path).stdout(Stdio::null()).stderr(Stdio::null());
+  match listener {
+    Some(listener) => {
+      command.env("USE_INHERITED_LISTENER", "1").stdin(Stdio::from(listener));
+    }
+    None => {
+      command.stdin(Stdio::null());
+    }
+  }
   // SAFETY: `setsid` is async-signal-safe, and the closure runs between fork and exec with nothing else to touch.
   unsafe {
     command.as_std_mut().pre_exec(|| {

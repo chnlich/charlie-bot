@@ -494,7 +494,7 @@ fn test_a_login_page_capture_fails_its_commit_and_size_through_the_capture_stage
   world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=abc"]);
   let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
   let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let listener = TcpListener::bind(("127.0.0.1", world.port)).expect("the world's port");
+  let listener = world.take_port_listener().expect("the world's held port listener");
   let _seen = stand_in_origin(listener, login_page_only());
 
   let run = world.live_capture_against(world.port, &before, &head, "/?session=abc");

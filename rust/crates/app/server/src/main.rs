@@ -3,7 +3,8 @@
 //! Startup: replace the process environment with the agent environment before any thread starts, build the registry
 //! from the composition root, load and check the config, take the home writer fence (another holder exits 3 after
 //! logging `server_startup_refused_home_writer_fence`), capture the build identity, initialize the home, log
-//! `charliebot_home_ready`, run the lifespan's startup steps, bind the configured host and port, then log
+//! `charliebot_home_ready`, run the lifespan's startup steps, bind the configured host and port (port 0 lets the kernel
+//! choose one), then log
 //! `server_ready`. SIGINT and SIGTERM are installed before startup. A boot stop waits for the current safe point, stops
 //! started services, closes shared clients, releases the fence and logs `charliebot_shutdown` with `boot=true`. After
 //! `server_ready`, a stop signal drains requests for up to five seconds, stops services, closes shared clients,
@@ -169,6 +170,13 @@ fn check_config() -> ExitCode {
 }
 
 fn run_server() -> ExitCode {
+  let use_inherited_listener = match listener::prepare() {
+    Ok(use_inherited_listener) => use_inherited_listener,
+    Err(message) => {
+      eprintln!("charliebot-server: {message}");
+      return ExitCode::from(EXIT_CONFIG);
+    }
+  };
   // Before the logger and the runtime start, so the environment changes while this is the only thread.
   let (repo_root, agent_base) = match replace_environment() {
     Ok(inputs) => inputs,
@@ -179,10 +187,10 @@ fn run_server() -> ExitCode {
   };
   logging::init();
   let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
-  runtime.block_on(run(repo_root, agent_base))
+  runtime.block_on(run(repo_root, agent_base, use_inherited_listener))
 }
 
-async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment) -> ExitCode {
+async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment, use_inherited_listener: bool) -> ExitCode {
   let mut stop = match StopSignal::install() {
     Ok(stop) => stop,
     Err(error) => {
@@ -330,8 +338,8 @@ async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment) -> ExitCode 
     return finish_boot_stop(Some(&mut lifespan), Some(&mut writer_fence), signal_receiver).await;
   }
   // The listener is bound, or the one handed over on stdin is taken, before `server_ready` is logged, so the line means
-  // the configured port answers. A failed bind logs `bind_failed` and stops without `server_ready`.
-  let listener = match listener::listen(&cfg.server.host, cfg.server.port).await {
+  // the server's port answers. A failed bind logs `bind_failed` and stops without `server_ready`.
+  let listener = match listener::listen(&cfg.server.host, cfg.server.port, use_inherited_listener).await {
     Ok(listener) => listener,
     Err(message) => {
       tracing::error!(error = %message, "bind_failed");

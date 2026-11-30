@@ -1,8 +1,8 @@
-//! The open route's answers: no executable, a folder outside the roots, an invalid `bind-addr`, and a stub executable
-//! that listens on the configured port. Another stub exits before it listens.
+//! The open route's answers: no executable, a folder outside the roots, an invalid `bind-addr`, an existing listener,
+//! and a stub executable that exits before it listens.
 
 use std::fs;
-use std::net::TcpListener;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use axum::body::to_bytes;
@@ -12,7 +12,9 @@ use charliebot_registry::Registry;
 use charliebot_shell_harness::write_executable;
 use serde_json::{Value, json};
 
-use crate::api::{executable, open_code_server, reads_working_directory, resolve_executable};
+use crate::api::{
+  executable, open_code_server, open_code_server_on_listener, reads_working_directory, resolve_executable,
+};
 use crate::config::CodeServerConfig;
 use crate::register;
 
@@ -40,25 +42,51 @@ fn write_code_server_config(repo_root: &Path, bind_addr: &str) {
     .expect("the code-server config writes");
 }
 
-/// A stub that listens on `port` and exits once the test process does, so it outlives no test run. It is a `sh`
-/// wrapper whose `exec` runs the `listening_stub` example, so the example keeps the wrapper's process and parent.
-fn listening_stub(path: &Path, port: u16) {
-  let binary = built_example("listening_stub");
-  write_executable(path, format!("#!/bin/sh\nexec '{}' {port}\n", binary.display()));
+/// A bound socket the stub can start listening on after it is spawned, so the port remains reserved across startup.
+fn bound_socket() -> (OwnedFd, u16) {
+  // SAFETY: socket creates an owned stream socket; SOCK_CLOEXEC keeps it in this process until Stdio hands it over.
+  let raw_fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+  assert_ne!(raw_fd, -1, "create the bound code-server test socket: {}", std::io::Error::last_os_error());
+  // SAFETY: socket returned a new descriptor and ownership transfers to OwnedFd.
+  let listener = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+  let mut address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+  address.sin_family = libc::AF_INET as libc::sa_family_t;
+  address.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+  // SAFETY: address has the IPv4 layout and stays live for bind.
+  let bound = unsafe {
+    libc::bind(
+      listener.as_raw_fd(),
+      (&address as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
+      std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+    )
+  };
+  assert_ne!(bound, -1, "bind the code-server test socket: {}", std::io::Error::last_os_error());
+  let mut address_length = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+  // SAFETY: address is writable and its length describes the IPv4 layout.
+  let named = unsafe {
+    libc::getsockname(
+      listener.as_raw_fd(),
+      (&mut address as *mut libc::sockaddr_in).cast::<libc::sockaddr>(),
+      &mut address_length,
+    )
+  };
+  assert_ne!(named, -1, "read the code-server test socket address: {}", std::io::Error::last_os_error());
+  (listener, u16::from_be(address.sin_port))
 }
 
-/// The example `name`, which `cargo test` builds into the `examples` directory beside the test binary's profile.
+/// The executable stub that listens on the socket handed over on stdin.
+fn listening_stub(path: &Path) {
+  let binary = built_example("listening_stub");
+  write_executable(path, format!("#!/bin/sh\nexec '{}'\n", binary.display()));
+}
+
+/// The example `name`, which `cargo test` builds beside the test binary's profile.
 fn built_example(name: &str) -> PathBuf {
   let test_binary = std::env::current_exe().expect("the test binary path reads");
   let profile = test_binary.parent().and_then(Path::parent).expect("the test binary sits in a profile directory");
   let binary = profile.join("examples").join(name);
   assert!(binary.is_file(), "cargo test builds the example at {}", binary.display());
   binary
-}
-
-/// A port nothing listens on at the moment of the call.
-fn free_port() -> u16 {
-  TcpListener::bind("127.0.0.1:0").expect("a loopback port binds").local_addr().expect("the address reads").port()
 }
 
 async fn body_of(response: axum::response::Response) -> (StatusCode, Value) {
@@ -125,15 +153,16 @@ async fn a_bind_addr_without_a_port_answers_500_with_the_config_error() {
 #[ignore = "integration"]
 async fn a_stub_that_listens_on_the_configured_port_answers_200_with_the_port_and_the_folder() {
   let dir = tempfile::tempdir().expect("a temp dir");
-  let port = free_port();
+  let (listener, port) = bound_socket();
   let bin = dir.path().join("code-server");
-  listening_stub(&bin, port);
+  listening_stub(&bin);
   let workspace = dir.path().join("workspace");
   let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
   write_code_server_config(dir.path(), &format!("127.0.0.1:{port}"));
   let folder = project_under(&workspace);
 
-  let (status, body) = body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;
+  let (status, body) =
+    body_of(open_code_server_on_listener(&cfg, dir.path(), folder.to_str().unwrap(), listener).await).await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(body, json!({"port": port, "folder": fs::canonicalize(&folder).unwrap().to_str().unwrap()}));
 }
@@ -142,12 +171,11 @@ async fn a_stub_that_listens_on_the_configured_port_answers_200_with_the_port_an
 #[ignore = "integration"]
 async fn a_stub_that_exits_before_listening_answers_503() {
   let dir = tempfile::tempdir().expect("a temp dir");
-  let port = free_port();
   let bin = dir.path().join("code-server");
   write_executable(&bin, "#!/bin/sh\nexit 3\n");
   let workspace = dir.path().join("workspace");
   let cfg = load_config(&dir.path().join("home"), json!({"bin": bin.to_str().unwrap()}), &workspace);
-  write_code_server_config(dir.path(), &format!("127.0.0.1:{port}"));
+  write_code_server_config(dir.path(), "127.0.0.1:0");
   let folder = project_under(&workspace);
 
   let (status, body) = body_of(open_code_server(&cfg, dir.path(), folder.to_str().unwrap()).await).await;

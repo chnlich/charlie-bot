@@ -1,4 +1,5 @@
-//! The stand-in server of the SIGTERM serve test. It binds the trial's port, logs `server_ready`, and ignores SIGTERM,
+//! The stand-in server of the SIGTERM serve test. It serves the handed listener, logs `server_ready`, and ignores
+//! SIGTERM,
 //! so only the trial's SIGKILL ends it. It answers every connection with 200: the scheduled task list lists each cron
 //! task file of the trial home as disabled, as the started server reads them, and any other route gets an empty run
 //! page. The port is the trial's own range, which the test sets as TRIAL_PORT_MIN and the trial sets as its chosen port.
@@ -6,6 +7,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::fd::AsFd;
 use std::path::Path;
 
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
@@ -15,14 +17,20 @@ use serde_json::json;
 const CRON_TASKS_REQUEST: &[u8] = b"GET /api/cron/tasks ";
 
 fn main() {
-  let port: u16 =
-    std::env::var("TRIAL_PORT_MIN").expect("the trial's port range").parse().expect("a numeric trial port");
   let home = std::env::var(CHARLIEBOT_HOME_ENV).expect("the trial's home");
   // SAFETY: SIG_IGN takes no pointer; the call only changes SIGTERM's disposition for this process.
   unsafe {
     libc::signal(libc::SIGTERM, libc::SIG_IGN);
   }
-  let listener = TcpListener::bind(("127.0.0.1", port)).expect("the trial's port");
+  let listener = if std::env::var("USE_INHERITED_LISTENER").as_deref() == Ok("1") {
+    let stdin = std::io::stdin();
+    let owned = stdin.as_fd().try_clone_to_owned().expect("the handed listener is duplicated");
+    TcpListener::from(owned)
+  } else {
+    let port: u16 =
+      std::env::var("TRIAL_PORT_MIN").expect("the trial's port range").parse().expect("a numeric trial port");
+    TcpListener::bind(("127.0.0.1", port)).expect("the trial's port")
+  };
   println!(
     "2026-11-22 11:31:05.017Z [info     ] server/main.rs:340             server_ready                   ready_in_ms=1"
   );

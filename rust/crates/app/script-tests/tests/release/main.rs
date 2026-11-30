@@ -701,9 +701,13 @@ impl Drop for LiveServer {
   }
 }
 
-/// A port that is free on 127.0.0.1 at the moment of the call.
-fn free_port() -> u16 {
-  TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("the port's address").port()
+/// The lower bound for this world's trial range. The server's actual port comes from the helper's held listener.
+fn trial_port_range_start() -> u16 {
+  TcpListener::bind("127.0.0.1:0")
+    .expect("a starting point for the trial range")
+    .local_addr()
+    .expect("the starting point's address")
+    .port()
 }
 
 /// The number of ports in a serve world's trial range, the size of the trial's default range.
@@ -822,7 +826,7 @@ impl ServeWorld {
     let live = LiveServer::start(&sandbox, &env, &live_home, &repo, live_listener);
     // The trial's port range starts at a port the kernel frees for this world, not at the default range, which other
     // trials on the host share. A foreign listener on the port a trial picked fails that side.
-    let trial_ports = free_port();
+    let trial_ports = trial_port_range_start();
     env.insert("TRIAL_PORT_MIN".to_string(), trial_ports.to_string());
     env.insert("TRIAL_PORT_MAX".to_string(), (trial_ports + TRIAL_PORT_SPAN - 1).to_string());
     env.insert("CHARLIEBOT_HOME".to_string(), live_home.display().to_string());
@@ -894,10 +898,21 @@ impl ServeWorld {
   /// One serve trial started without waiting for it: its port range is `port` alone, and `server` is its server binary,
   /// with the CLI beside it. The caller reads the output once the trial ends.
   fn spawn_serve_on_port(&self, tree_root: &Path, port: u16, server: &Path, command: &[&str]) -> Child {
+    self.spawn_serve_on_ports(tree_root, port, port, server, command)
+  }
+
+  /// One serve trial over this world's whole range, so the helper chooses and holds the actual port.
+  fn spawn_serve_in_world_range(&self, tree_root: &Path, server: &Path, command: &[&str]) -> Child {
+    let min = self.env["TRIAL_PORT_MIN"].parse().expect("the world's trial range minimum");
+    let max = self.env["TRIAL_PORT_MAX"].parse().expect("the world's trial range maximum");
+    self.spawn_serve_on_ports(tree_root, min, max, server, command)
+  }
+
+  fn spawn_serve_on_ports(&self, tree_root: &Path, min: u16, max: u16, server: &Path, command: &[&str]) -> Child {
     let mut trial = harness::command("bash", &self.env);
     trial
-      .env("TRIAL_PORT_MIN", port.to_string())
-      .env("TRIAL_PORT_MAX", port.to_string())
+      .env("TRIAL_PORT_MIN", min.to_string())
+      .env("TRIAL_PORT_MAX", max.to_string())
       .arg(self.repo.join("scripts/release/trial.sh"))
       .args(["--serve", "--in-caller-scope", "--tree-root"])
       .arg(tree_root)
@@ -961,6 +976,10 @@ case "$*" in
   'release-helper stand-in-options '*) printf -- '- id: stub-stand-in\n  type: cc-claude\n  model: stub-model\n' ;;
   'release-helper disable-cron-tasks '*) printf 'memory-curator\nstub-stand-in\n' ;;
   'release-helper free-port '*) echo 18650 ;;
+  'release-helper serve-on-free-port '*)
+    printf 'trial_listener_port=%s\n' "$3"
+    exec "${@:6}"
+    ;;
   'release-helper redact-stdin') cat ;;
   *) echo "charliebot stub: unexpected arguments: $*" >&2; exit 1 ;;
 esac
@@ -1743,6 +1762,17 @@ fn started_server_pid(run: &Run) -> String {
   line.split_whitespace().find_map(|field| field.strip_prefix("pid=")).expect("the server pid").to_string()
 }
 
+/// The port the trial reports after its helper has bound and handed over the listener.
+fn started_server_port(run: &Run) -> u16 {
+  let line = run.stdout.lines().find(|line| line.starts_with("SERVE PASS Startup")).expect("the startup line");
+  let url = line.split_whitespace().find_map(|field| field.strip_prefix("url=")).expect("the startup URL");
+  url
+    .strip_prefix("http://127.0.0.1:")
+    .expect("the startup URL uses the trial's loopback address")
+    .parse()
+    .expect("the startup port")
+}
+
 /// A serve trial whose server stops as its command exits: the command sends SIGTERM to the server and ends at once. The
 /// trial waits for the runs of its home, and it cannot read a run page from a server that is gone, so it ends within a
 /// minute, failing the run wait and naming the server's pid.
@@ -2189,7 +2219,6 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
   symlink(harness::built_binary("term-ignoring-server"), stub_release.join("charliebot-server"))
     .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
-  let port = TcpListener::bind(("127.0.0.1", 0)).expect("a free port").local_addr().expect("the port").port();
   let lock = world.sandbox.root().join("bench.lock");
   let mut trial = harness::command("sh", &world.env);
   trial
@@ -2197,13 +2226,12 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
     .arg("exec 9>\"$0\"; flock -n 9 || exit 75; exec \"$@\"")
     .arg(&lock)
     .arg("bash")
-    .args(world.serve_arguments(tree_root, &seed, &stub_release.join("charliebot-server"), &["true"]))
-    .env("TRIAL_PORT_MIN", port.to_string())
-    .env("TRIAL_PORT_MAX", port.to_string());
+    .args(world.serve_arguments(tree_root, &seed, &stub_release.join("charliebot-server"), &["true"]));
 
   let run = run_within(&mut trial, Duration::from_secs(120));
 
   assert_eq!(run.code, 1, "{}", run.describe());
+  let port = started_server_port(&run);
   let pid = started_server_pid(&run);
   assert!(run.stdout.contains("SERVE command exit=0"), "{}", run.describe());
   assert!(run.stdout.contains("FAIL serve Stop:"), "{}", run.describe());
@@ -2242,14 +2270,13 @@ fn serve_trial_against_trial_holder(world: &ServeWorld, holder_trial: u32) -> (R
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
-  let port = free_port();
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
   let trial =
-    world.spawn_serve_on_port(tree_root, port, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
-  wait_for_server_ready(&server_log);
+  let port = wait_for_server_ready(&server_log);
   let mut holder = harness::spawn(
     harness::command(harness::built_binary("term-ignoring-server"), &world.env)
       .env("TRIAL_PORT_MIN", port.to_string())
@@ -2340,14 +2367,13 @@ fn test_trial_serve_fails_the_side_when_another_process_holds_its_port() {
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
-  let port = TcpListener::bind(("127.0.0.1", 0)).expect("a free port").local_addr().expect("the port").port();
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
   let trial =
-    world.spawn_serve_on_port(tree_root, port, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
-  wait_for_server_ready(&server_log);
+  let port = wait_for_server_ready(&server_log);
   let holder = TcpListener::bind(("127.0.0.1", port)).expect("the test takes the port the trial picked");
   thread::spawn(move || answer_probes(holder));
 
@@ -2414,14 +2440,13 @@ fn test_trial_serve_fails_the_side_when_an_unnamed_process_holds_its_port() {
   let stub_release = world.sandbox.dir("stub-release");
   symlink(harness::built_binary("serve-stub"), stub_release.join("charliebot-server")).expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
-  let port = TcpListener::bind(("127.0.0.1", 0)).expect("a free port").local_addr().expect("the port").port();
   let marker = world.sandbox.root().join("command-ran");
   let touch = format!("touch '{}'", marker.display());
   let trial =
-    world.spawn_serve_on_port(tree_root, port, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+    world.spawn_serve_in_world_range(tree_root, &stub_release.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
 
   let server_log = tree_root.join(format!("trial-{}", &world.commit[..12])).join("server-1.log");
-  wait_for_server_ready(&server_log);
+  let port = wait_for_server_ready(&server_log);
   let mut holder =
     harness::spawn(harness::command(harness::built_binary("port-holder"), &world.env).arg(port.to_string()));
 
@@ -2444,9 +2469,18 @@ fn test_trial_serve_fails_the_side_when_an_unnamed_process_holds_its_port() {
 
 /// Waits until the trial's server log holds the stand-in's readiness line, which the trial reads before it checks the
 /// port.
-fn wait_for_server_ready(log: &Path) {
+fn wait_for_server_ready(log: &Path) -> u16 {
   let deadline = Instant::now() + Duration::from_secs(60);
-  while !fs::read_to_string(log).is_ok_and(|text| text.contains(" server_ready ")) {
+  loop {
+    let text = fs::read_to_string(log).unwrap_or_default();
+    if text.contains(" server_ready ") {
+      return text
+        .lines()
+        .find_map(|line| line.strip_prefix("trial_listener_port="))
+        .expect("the helper logged its held listener port")
+        .parse()
+        .expect("the helper logged a numeric listener port");
+    }
     assert!(Instant::now() < deadline, "the trial's server log never logged server_ready: {}", log.display());
     thread::sleep(Duration::from_millis(10));
   }

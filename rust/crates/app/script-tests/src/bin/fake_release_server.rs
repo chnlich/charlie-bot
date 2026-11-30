@@ -10,6 +10,8 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -41,7 +43,13 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+// The launcher fixture uses the send half; this process uses only the receive half.
+#[allow(dead_code)]
+#[path = "../fd_handoff.rs"]
+mod fd_handoff;
+
 const PROBE_SESSION: &str = "probe-session";
+const LISTENER_HANDOFF_SOCKET_ENV: &str = "CHARLIEBOT_TEST_LISTENER_HANDOFF_SOCKET";
 /// The delegation check's parent session, the child session its task runs in, and the task's run.
 const PARENT_SESSION: &str = "delegation-session";
 const CHILD_SESSION: &str = "delegation-child";
@@ -169,7 +177,24 @@ fn serve() -> io::Result<()> {
     return Err(io::Error::other("the stand-in exits before server_ready"));
   }
   recovery_logs(&home, behavior.adopt)?;
-  let listener = TcpListener::bind(("127.0.0.1", port))?;
+  let listener = if env::var("USE_INHERITED_LISTENER").as_deref() == Ok("1") {
+    let stdin = io::stdin();
+    let owned = stdin.as_fd().try_clone_to_owned()?;
+    // SAFETY: F_SETFD reads no pointer and stdin is a descriptor owned by this process.
+    if unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+      return Err(io::Error::last_os_error());
+    }
+    TcpListener::from(owned)
+  } else if let Some(path) = env::var_os(LISTENER_HANDOFF_SOCKET_ENV) {
+    let stream = UnixStream::connect(path)?;
+    TcpListener::from(fd_handoff::receive(&stream)?)
+  } else {
+    TcpListener::bind(("127.0.0.1", port))?
+  };
+  let address = listener.local_addr()?;
+  if address.ip().to_string() != "127.0.0.1" || address.port() != port {
+    return Err(io::Error::other(format!("the handed listener serves {address}, not 127.0.0.1:{port}")));
+  }
   log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
   let server = Arc::new(Server { dir, home, key, behavior, state: Mutex::new(State::default()) });
   for stream in listener.incoming() {

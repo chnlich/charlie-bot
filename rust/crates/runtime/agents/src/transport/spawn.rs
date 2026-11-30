@@ -981,6 +981,12 @@ extern "C" fn child_main(argument: *mut libc::c_void) -> libc::c_int {
   }
 }
 
+/// Report `errno` to the parent over the report pipe, then end the child with status 127.
+///
+/// # Safety
+///
+/// Call only in the vfork child before exec, since `_exit` ends the calling process.
+/// `args.report_fd` must be the report pipe's open write end.
 unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
   // SAFETY: `errno` is a live local that `write` reads in full, and `_exit` ends the child without unwinding.
   unsafe {
@@ -990,6 +996,10 @@ unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
 }
 
 /// Move the calling child into its session cgroup, then set its OOM priority, both before exec.
+///
+/// # Safety
+///
+/// Call only in the vfork child before exec, with `path` a NUL-terminated C string valid for the call.
 unsafe fn move_child_to_cgroup(args: &ChildSetupArgs, path: *const libc::c_char) {
   // SAFETY: `path` meets this function's NUL-terminated contract, and the `c"..."` literal does too.
   unsafe {
@@ -999,6 +1009,10 @@ unsafe fn move_child_to_cgroup(args: &ChildSetupArgs, path: *const libc::c_char)
 }
 
 /// Write `value` in decimal to the file at `path`. A failure reports to the parent: pre-exec code allocates nothing.
+///
+/// # Safety
+///
+/// Call only in the vfork child before exec, with `path` a NUL-terminated C string valid for the call.
 unsafe fn write_decimal_to_file(args: &ChildSetupArgs, path: *const libc::c_char, mut value: u32) {
   // SAFETY: `path` meets this function's contract, `fd` is open past the check, and `write` stays inside `digits`.
   unsafe {
@@ -1031,6 +1045,11 @@ unsafe fn write_decimal_to_file(args: &ChildSetupArgs, path: *const libc::c_char
   }
 }
 
+/// Read the calling thread's errno.
+///
+/// # Safety
+///
+/// Call on the thread whose libc call failed, before another call on that thread changes errno.
 unsafe fn current_errno() -> libc::c_int {
   // SAFETY: `__errno_location` returns the calling thread's errno, which is valid to read.
   unsafe { *libc::__errno_location() }

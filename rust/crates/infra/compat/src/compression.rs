@@ -158,8 +158,9 @@ pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncodin
     .expect("a coded response builds")
 }
 
-/// A response extension that marks a response whose handler negotiated its own content coding. The transport passes such
-/// a response through untouched, so a client the handler sent identity still gets identity.
+/// A response extension that marks a response whose handler negotiated its own content coding. The transport passes
+/// such a response through untouched, so a client the handler sent identity still gets identity. Only a response that
+/// names its coded tag is the exception: the gzip layer's early check can answer it 304 before the pass-through.
 #[derive(Clone, Copy, Debug)]
 pub struct HandlerNegotiated;
 

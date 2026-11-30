@@ -1473,6 +1473,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "/proc/{pid}/exe",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_process_executable`.",
+  },
+  OwnerRow {
     name: "offline-shell-worker.js",
     owner: "runtime/inline-js",
     hint: "Use `charliebot_inline_js::OFFLINE_SHELL_WORKER_TEMPLATE_NAME`.",

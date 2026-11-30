@@ -12,6 +12,7 @@ use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
 use crate::config::CharlieBotConfig;
+use crate::proc_identity;
 
 pub const SESSION_CGROUP_PREFIX: &str = "charliebot-sess-";
 /// The one leaf slice that holds every session cgroup. It carries the host's agent memory limit.
@@ -207,7 +208,7 @@ fn session_procs(base_dir: &Path, session_id: &str) -> Vec<u32> {
 /// Whether `pid`'s `/proc/<pid>/exe` names one of [`BROWSER_EXE_NAMES`], with the kernel's ` (deleted)` marker of an
 /// unlinked binary removed. A process that has no readable exe, such as one that just exited, is no browser.
 fn is_browser_process(pid: u32) -> bool {
-  fs::read_link(format!("/proc/{pid}/exe"))
+  proc_identity::read_process_executable(pid)
     .ok()
     .and_then(|target| target.file_name()?.to_str().map(str::to_owned))
     .is_some_and(|name| {

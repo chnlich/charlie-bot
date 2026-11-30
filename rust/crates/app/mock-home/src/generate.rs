@@ -195,7 +195,8 @@ const NEWEST_WEB_STATUS_GOAL_CHARS: usize = 143;
 /// first, and then by `id`, newest first, so the newest rows are those that come first in that order.
 fn give_newest_web_status(rows: &mut [SessionMetadata], rng: &mut Rng) {
   rows.sort_by(|left, right| (&right.updated_at, &right.id).cmp(&(&left.updated_at, &left.id)));
-  for row in rows.iter_mut().take(NEWEST_WEB_STATUS_ROWS) {
+  let newest_rows = rows.iter_mut().take(NEWEST_WEB_STATUS_ROWS);
+  for row in newest_rows {
     row.web_status = Some(web_status_of(han_text(rng, NEWEST_WEB_STATUS_GOAL_CHARS)));
   }
 }
@@ -260,7 +261,8 @@ fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shap
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut listed = Vec::with_capacity(sessions);
   let mut total = 0;
-  for (index, size) in sizes.into_iter().enumerate() {
+  let indexed_sizes = sizes.into_iter().enumerate();
+  for (index, size) in indexed_sizes {
     let id = session_id(&mut rng);
     let session_dir = home.join(&id);
     fs::create_dir_all(layout::data_dir(&session_dir))

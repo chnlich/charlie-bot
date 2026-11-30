@@ -50,7 +50,8 @@ pub(crate) fn event_stamp(started_at: NaiveDateTime, index: u64) -> String {
 
 /// The event-log size in bytes at quantile `u`, for 0 <= u <= 1.
 fn event_log_size(u: f64) -> f64 {
-  for (segment, exponent) in SEGMENT_EXPONENTS.iter().enumerate() {
+  let indexed_exponents = SEGMENT_EXPONENTS.iter().enumerate();
+  for (segment, exponent) in indexed_exponents {
     let (u_low, size_low) = SIZE_KNOTS[segment];
     let (u_high, size_high) = SIZE_KNOTS[segment + 1];
     if u <= u_high {

@@ -427,7 +427,8 @@ impl HomePlan {
   /// reopened children join the active listing.
   fn serve_fixture(sessions: &[SessionPlan]) -> Option<ServeFixture> {
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); sessions.len()];
-    for (index, session) in sessions.iter().enumerate() {
+    let indexed_sessions = sessions.iter().enumerate();
+    for (index, session) in indexed_sessions {
       if let Some(parent) = session.parent {
         children[parent].push(index);
       }
@@ -492,7 +493,8 @@ impl HomePlan {
   /// start's node passes did, and a parent that is itself a full pass reads its own live log in its pass.
   fn plan_archives(sessions: &mut [SessionPlan], sizes: &[u64]) {
     let has_child = Self::has_child(sessions);
-    for (index, (session, size)) in sessions.iter_mut().zip(sizes).enumerate() {
+    let sized_sessions = sessions.iter_mut().zip(sizes).enumerate();
+    for (index, (session, size)) in sized_sessions {
       session.archived = has_child[index] && (ARCHIVE_MIN_BYTES..=ARCHIVE_MAX_BYTES).contains(size);
     }
   }
@@ -535,7 +537,8 @@ impl HomePlan {
       total += sizes[*parent] as f64;
       cumulative.push(total);
     }
-    for (index, session) in sessions.iter_mut().enumerate() {
+    let indexed_sessions = sessions.iter_mut().enumerate();
+    for (index, session) in indexed_sessions {
       if !session.has_task || parents.contains(&index) || rng.unit() >= CHILD_SHARE {
         continue;
       }
@@ -548,7 +551,8 @@ impl HomePlan {
   /// Draws each worker's task type: from `WORKTREE_WORKER_TYPES` for a worker kept for its worktree, else from
   /// `WORKER_TYPES`. A worker kept for its sequence ref stays an implement task.
   fn type_workers(sessions: &mut [SessionPlan], rng: &mut Rng) {
-    for session in sessions.iter_mut().filter(|session| session.profile == TaskProfile::Worker) {
+    let worker_sessions = sessions.iter_mut().filter(|session| session.profile == TaskProfile::Worker);
+    for session in worker_sessions {
       let types: &[(Option<TaskType>, f64)] = match session.reason {
         Some(KeepReason::SequenceRef) => continue,
         Some(KeepReason::WorktreeExists) => &WORKTREE_WORKER_TYPES,
@@ -557,7 +561,8 @@ impl HomePlan {
       let total: f64 = types.iter().map(|(_, weight)| weight).sum();
       let point = rng.unit() * total;
       let mut bound = 0.0;
-      for (task_type, weight) in types.iter().copied() {
+      let type_weights = types.iter().copied();
+      for (task_type, weight) in type_weights {
         bound += weight;
         if point < bound {
           session.task_type = task_type;
@@ -571,7 +576,8 @@ impl HomePlan {
   /// run's automatic request and reports to its parent with odds `AUTO_CLOSE_SHARE`; the user archived the other
   /// workers, with no report. The user archived a manager, and an archived manager reports to its parent.
   fn plan_closes(sessions: &mut [SessionPlan], rng: &mut Rng, language: Language) {
-    for session in sessions.iter_mut().filter(|session| session.reason != Some(KeepReason::StateOpen)) {
+    let not_state_open = sessions.iter_mut().filter(|session| session.reason != Some(KeepReason::StateOpen));
+    for session in not_state_open {
       let auto_odds = rng.unit();
       let summary = text::phrase(rng, language);
       let archived_id = plan_id(rng);
@@ -631,7 +637,8 @@ impl HomePlan {
     let mut reasons = vec![None; sizes.len()];
     let mut dealt = chosen.into_iter();
     for (reason, count) in targets {
-      for index in dealt.by_ref().take(count as usize) {
+      let reason_indices = dealt.by_ref().take(count as usize);
+      for index in reason_indices {
         reasons[index] = Some(reason);
       }
     }
@@ -650,7 +657,8 @@ impl HomePlan {
     let mut rest: Vec<usize> = (0..flags.len()).filter(|index| !flags[*index]).collect();
     let wanted = ((share * flags.len() as f64).round() as usize).saturating_sub(flags.len() - rest.len());
     rng.shuffle(&mut rest);
-    for index in rest.into_iter().take(wanted) {
+    let flagged = rest.into_iter().take(wanted);
+    for index in flagged {
       flags[index] = true;
     }
     flags
@@ -835,7 +843,8 @@ fn write_task_log(
   for span in 0..spans {
     let limit = target as i64 * (span as i64 + 1) / spans as i64;
     let mut inputs = Vec::new();
-    for (_, report) in reports.iter().enumerate().filter(|(index, _)| report_span(*index) == span) {
+    let span_reports = reports.iter().enumerate().filter(|(index, _)| report_span(*index) == span);
+    for (_, report) in span_reports {
       let reported_at = UtcDateTime::parse(&log.next_stamp()).expect("an event stamp parses");
       log.push(&control_events::build_control_event(
         event_types::CHILD_REPORT,
@@ -1077,7 +1086,8 @@ pub(crate) fn write_home(
   fs::create_dir(staging.join(WORKTREES_DIR)).context("cannot create the worktree directory")?;
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut total = 0;
-  for (index, (session, size)) in plan.sessions.iter().zip(&sizes).enumerate() {
+  let sized_sessions = plan.sessions.iter().zip(&sizes).enumerate();
+  for (index, (session, size)) in sized_sessions {
     let id = session.id.clone();
     let session_dir = staging.join(&id);
     fs::create_dir_all(layout::data_dir(&session_dir))
@@ -1120,7 +1130,8 @@ pub(crate) fn write_home(
       archive_offset: replies.archive_events,
     };
     session::write_json(&layout::metadata_path(&session_dir), &metadata, b"  ")?;
-    for (run, inputs) in session.runs.iter().zip(log.run_inputs) {
+    let runs_with_inputs = session.runs.iter().zip(log.run_inputs);
+    for (run, inputs) in runs_with_inputs {
       let run_dir = layout::runs_dir(&session_dir).join(&run.id);
       fs::create_dir_all(&run_dir).with_context(|| format!("cannot create {}", run_dir.display()))?;
       let record = run_records::run_record_text(&run_record(&id, run, inputs, &worktrees));
@@ -1240,7 +1251,8 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape);
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
-  for (session, listed) in plan.sessions.iter().zip(&manifest.sessions) {
+  let planned_and_listed = plan.sessions.iter().zip(&manifest.sessions);
+  for (session, listed) in planned_and_listed {
     if session.id != listed.id {
       bail!(
         "{} lists session {} where this plan has {}: generate the home again with this mock-home",
@@ -1260,7 +1272,8 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
       );
     }
     set_session_times(&session_dir, session.modified_at)?;
-    for run in session.runs.iter().filter(|run| run.worktree == Worktree::Present) {
+    let present_runs = session.runs.iter().filter(|run| run.worktree == Worktree::Present);
+    for run in present_runs {
       let path = worktrees.join(&run.id);
       if !path.is_dir() {
         fs::create_dir(&path).with_context(|| format!("cannot create {}", path.display()))?;

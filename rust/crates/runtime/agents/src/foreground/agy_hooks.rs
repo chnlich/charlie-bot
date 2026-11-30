@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::paths;
 use serde_json::{Map, Value, json};
 
 use super::HOOK_COMMAND;
@@ -20,7 +21,7 @@ const HOOK_TIMEOUT_SECS: u64 = 10;
 
 /// The user-level hook file that agy reads: `~/.gemini/config/hooks.json`.
 pub fn agy_hooks_path() -> io::Result<PathBuf> {
-  let home = std::env::var_os("HOME")
+  let home = paths::process_home()
     .filter(|home| !home.is_empty())
     .ok_or_else(|| io::Error::other("HOME is unset, so the agy hook file cannot be located"))?;
   Ok(PathBuf::from(home).join(".gemini/config/hooks.json"))

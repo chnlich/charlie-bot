@@ -174,7 +174,8 @@ impl CodexTranslator {
     if text.is_empty()
       && let Some(summary) = item.get("summary").and_then(Value::as_array)
     {
-      for part in summary.iter().filter_map(Value::as_object) {
+      let summary_objects = summary.iter().filter_map(Value::as_object);
+      for part in summary_objects {
         if text_of(part, "type") == Some("summary_text") {
           text.push_str(text_of(part, "text").unwrap_or(""));
         }
@@ -233,7 +234,8 @@ impl CodexTranslator {
       Some(_) => return Ok(Vec::new()),
     };
     let mut lines = Vec::new();
-    for todo in todos.iter().filter_map(Value::as_object) {
+    let todo_objects = todos.iter().filter_map(Value::as_object);
+    for todo in todo_objects {
       let label = todo_label(todo);
       if !label.is_empty() {
         lines.push(format!("- {} {label}", todo_marker(todo)));
@@ -306,7 +308,8 @@ fn content_text(item: &Map<String, Value>) -> anyhow::Result<String> {
     return Ok(String::new());
   };
   let mut text = String::new();
-  for part in parts.iter().filter_map(Value::as_object) {
+  let part_objects = parts.iter().filter_map(Value::as_object);
+  for part in part_objects {
     if text_of(part, "type") != Some("text") {
       continue;
     }

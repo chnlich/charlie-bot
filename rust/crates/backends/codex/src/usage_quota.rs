@@ -352,7 +352,8 @@ fn latest_token_count(
   lines: Vec<&str>,
   matches: fn(&Map<String, Value>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Option<Map<String, Value>>> {
-  for raw_line in lines.iter().rev() {
+  let reversed_lines = lines.iter().rev();
+  for raw_line in reversed_lines {
     let line = str_methods::strip(raw_line);
     if line.is_empty() {
       continue;
@@ -597,7 +598,8 @@ fn extract_spend_events(path: &Path) -> anyhow::Result<Option<Vec<SpendEvent>>> 
   let text = std::str::from_utf8(&bytes).with_context(|| format!("decoding {}", path.display()))?;
   let mut events = Vec::new();
   let mut current_model = String::new();
-  for (index, raw_line) in splitlines(text).into_iter().enumerate() {
+  let indexed_lines = splitlines(text).into_iter().enumerate();
+  for (index, raw_line) in indexed_lines {
     let line = str_methods::strip(raw_line);
     if line.is_empty() {
       continue;

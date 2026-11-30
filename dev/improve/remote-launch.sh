@@ -626,11 +626,12 @@ fi
 cat -- "$inflight_stderr" >&2
 
 # The live sessions record, which only this host can read: the live server is reachable from here alone. A failed read
-# sends no record and names why. The round still starts, and a web page PR of the round that names a session stops at
-# pr-create for the missing record.
+# sends no record and names why, in the failure directory's live-sessions.stderr. The round still starts, and a web page
+# PR of the round that names a session stops at pr-create for the missing record.
 if ! live_sessions_record "$payload/live-sessions.tsv" 2>"$failure_dir/live-sessions.stderr"; then
   cat -- "$failure_dir/live-sessions.stderr" >&2
-  printf '%s no live sessions record was sent for this round\n' "$STDERR_PREFIX" >&2
+  printf '%s no live sessions record was sent for this round; the failure text is in %s\n' \
+    "$STDERR_PREFIX" "$failure_dir/live-sessions.stderr" >&2
 fi
 
 # The forwarded variables: the gateway and model settings of this backend, which start with

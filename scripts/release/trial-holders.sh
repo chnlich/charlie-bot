@@ -128,9 +128,12 @@ holder_is_own() {
   [[ ${cgroup##*/} == "$SERVE_UNIT.scope" ]]
 }
 
-# server_starting succeeds while the trial's server has not logged server_ready, the line start_server waits for.
+# server_starting succeeds while the trial's server still runs and has not logged server_ready, the line start_server
+# waits for. A server that has exited is not starting: a listener it does not prove is named at once, as before.
 server_starting() {
-  ! grep -qE '[[:space:]]server_ready[[:space:]]' "$SERVER_LOG"
+  local state
+  state=$(process_state "$SERVER_PID")
+  [[ -n $state && $state != *Z* ]] && ! grep -qE '[[:space:]]server_ready[[:space:]]' "$SERVER_LOG"
 }
 
 # holder_cause LINE INODE TREE prints the CAUSE text of one listener that no process of TREE proves. It returns 3 and

@@ -77,8 +77,9 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# The port-holder naming is sourced from its own module beside this script.
+# The port-holder naming and the side CLI check are sourced from their own modules beside this script.
 source "$SCRIPT_DIR/trial-holders.sh"
+source "$SCRIPT_DIR/trial-side-cli.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -173,6 +174,9 @@ fi
 # The trial checks the release it was given: every helper below is the charliebot of the same CI build.
 if [[ ! -x $TRIAL_CLI ]] || ! "$TRIAL_CLI" release-helper --help > /dev/null 2>&1; then
   preflight_fail "the charliebot beside the server binary runs release-helper: $TRIAL_CLI"
+fi
+if ! side_cli_check "$TRIAL_CLI" "$BINARY"; then
+  exit 2
 fi
 git -C "$SOURCE_REPO" cat-file -e "$COMMIT^{commit}" 2>/dev/null \
   || preflight_fail "the trial sha $COMMIT is not in $SOURCE_REPO; fetch it first"

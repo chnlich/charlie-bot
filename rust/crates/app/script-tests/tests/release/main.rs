@@ -717,7 +717,7 @@ const TRIAL_PORT_SPAN: u16 = 20;
 /// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
 /// directory.
 fn copy_trial_scripts(repo: &Path) {
-  for name in ["trial.sh", "trial-holders.sh"] {
+  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh"] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
       &repo.join("scripts/release").join(name),
@@ -971,11 +971,12 @@ fn trial_socket_path_limit() -> usize {
 const PREFLIGHT_UID: &str = "999999";
 
 /// The CLI beside the server: the verbs that the trial calls before its server starts. Any other verb fails the trial.
-/// `release-helper endpoint-option` reads the live home and resolves its target through the live server, so with
-/// PREFLIGHT_SERVER=down it fails as the CLI fails when no server runs.
+/// Its `--help` lists serve-on-free-port, the verb a side built from a current commit has, so the side passes the
+/// preflight's side CLI check. `release-helper endpoint-option` reads the live home and resolves its target through the
+/// live server, so with PREFLIGHT_SERVER=down it fails as the CLI fails when no server runs.
 const CLI_STUB: &str = r#"#!/usr/bin/env bash
 case "$*" in
-  'release-helper --help') ;;
+  'release-helper --help') echo '  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]' ;;
   'config get server.enable_local_work_guard') echo false ;;
   'release-helper endpoint-option '*)
     if [[ ${PREFLIGHT_SERVER:-up} == down ]]; then
@@ -2393,6 +2394,59 @@ fn test_trial_serve_accepts_a_port_holder_that_carries_its_own_pid_as_its_server
   assert!(!run.stdout.contains("another process"), "{}", run.describe());
   assert!(!run.stdout.contains("FAIL serve"), "{}", run.describe());
   assert!(marker.exists(), "the command did not run on the side that accepted its own server: {}", run.describe());
+}
+
+/// A serve trial whose side was built before serve-on-free-port existed: its paired charliebot lists no such verb in its
+/// release-helper usage. The preflight refuses the side before any server starts. The FAIL and CAUSE lines name the verb
+/// and the side's commit from its source-commit record, and neither a startup failure nor a port holder is named.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_refuses_a_side_whose_charliebot_predates_serve_on_free_port() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let tree_root = world.tree_root();
+  let side = world.sandbox.dir("old-side");
+  symlink(harness::built_binary("serve-stub"), side.join("charliebot-server")).expect("the stub link");
+  let calls_log = world.sandbox.root().join("old-cli-calls");
+  let script = format!(
+    r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+if [ "$1 $2" = "release-helper --help" ]; then
+  printf 'usage: charliebot release-helper <name> [args...]\n\n  free-port MIN MAX\n'
+  exit 0
+fi
+exit 1
+"#,
+    calls_log.display()
+  );
+  let cli = side.join("charliebot");
+  fs::write(&cli, script).expect("the old CLI");
+  fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("the old CLI is executable");
+  fs::write(side.join("charliebot-server.source-commit"), format!("{}\n", world.commit))
+    .expect("the side's commit record");
+  let marker = world.sandbox.root().join("command-ran");
+  let touch = format!("touch '{}'", marker.display());
+  let trial =
+    world.spawn_serve_in_world_range(tree_root, &side.join("charliebot-server"), &["sh", "-c", touch.as_str()]);
+
+  let output = trial.wait_with_output().expect("the trial ends");
+  let run = Run {
+    code: output.status.code().unwrap_or(-1),
+    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+  };
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("FAIL serve SideCli: the side predates serve-on-free-port"), "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!("CAUSE serve: the side was built from commit {}; ", world.commit)),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("FAIL serve Startup"), "{}", run.describe());
+  assert!(!marker.exists(), "a command ran on a side that predates the verb: {}", run.describe());
+  let calls = fs::read_to_string(&calls_log).expect("the old CLI's calls");
+  assert!(!calls.contains("serve-on-free-port"), "the trial called the verb the side lacks: {calls}");
+  assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
 /// A serve trial whose chosen port another process takes after the trial picks it. The stand-in server logs

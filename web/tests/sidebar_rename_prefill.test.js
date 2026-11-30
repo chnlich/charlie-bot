@@ -13,6 +13,7 @@ const {readStatic, runIconModule} = require('./read_static');
 const {loadGroups} = require('./sidebar_groups_context_stub');
 
 const NAMESPACE_JS = readStatic('sidebar/namespace.js');
+const UTILS_JS = readStatic('utils.js');
 const MODALS_JS = readStatic('sidebar/modals.js');
 
 // modals.js wires startRename as a bare global through Sidebar.wire; the fake
@@ -40,6 +41,7 @@ function loadModals(dom, fetchImpl) {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(NAMESPACE_JS, context, {filename: 'namespace.js'});
+  vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
   vm.runInContext(MODALS_JS, context, {filename: 'modals.js'});
   return context;
 }
@@ -152,6 +154,29 @@ test('Enter on an untouched shortened field commits the full name', async () => 
   assert.deepEqual(JSON.parse(fetches[0].opts.body), {name: 'Slack #docs-review 2026-11-10 12:17'});
   assert.equal(dom.nameSpan.style.visibility, '', 'the commit left the row name hidden');
   assert.ok(!dom.rowClasses.has('renaming'), 'the commit left the hover actions on the name line');
+});
+
+test('a refused rename leaves the row and header on their names and shows the status in the toast', async () => {
+  const toasts = [];
+  const names = [];
+  const dom = makeDom({rowName: 'demo session', headerName: 'demo session'});
+  const context = loadModals(dom, async () => ({
+    ok: false,
+    status: 500,
+    json: async () => {
+      throw new SyntaxError('no body');
+    },
+  }));
+  context.showToast = (msg, isError) => toasts.push([msg, isError]);
+  context.updateSidebarSessionName = (id, name) => names.push(['row', id, name]);
+  context.refreshDisplayedSessionName = (id, name) => names.push(['header', id, name]);
+  context.startRename({preventDefault() {}, stopPropagation() {}}, 's1');
+  dom.input.value = 'renamed session';
+  context.handleRenameKey({key: 'Enter', preventDefault() {}});
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(names, [], 'the server kept no name, so no row or header shows one');
+  assert.deepEqual(toasts, [['Rename failed: 500', true]]);
 });
 
 test('the field ends 4 px before the leftmost row button that has a box', () => {

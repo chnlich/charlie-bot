@@ -130,6 +130,8 @@ function buildContext({fetchImpl, showToastImpl, archivedForgetSessionImpl = () 
   // namespace.js first, as on the page: it supplies Sidebar.wire and the
   // currentFilter state the actions module reads.
   vm.runInContext(readStatic('sidebar/namespace.js'), context, {filename: 'namespace.js'});
+  // refusalDetail is the page's shared helper: utils.js defines it, and the page loads utils.js before the sidebar.
+  vm.runInContext(readStatic('utils.js'), context, {filename: 'utils.js'});
   // Of the modules the page loads between namespace and session-actions, the
   // archive path touches one helper: Sidebar.removeSessionFromRenderedList.
   context.Sidebar.removeSessionFromRenderedList = () => true;

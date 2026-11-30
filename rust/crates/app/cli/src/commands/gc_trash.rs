@@ -114,7 +114,8 @@ fn list_trash_entries(trash_path: &Path, now: SystemTime) -> Result<Vec<TrashEnt
 fn dir_size_bytes(path: &Path) -> u64 {
   let Ok(children) = std::fs::read_dir(path) else { return 0 };
   let mut total = 0;
-  for child in children.flatten() {
+  let dir_children = children.flatten();
+  for child in dir_children {
     let Ok(file_type) = child.file_type() else { continue };
     if file_type.is_dir() {
       total += dir_size_bytes(&child.path());

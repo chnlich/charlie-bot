@@ -1006,7 +1006,8 @@ fn stand_in_records(cron_defaults: &str, config_example: &str) -> Result<Vec<Val
     .and_then(|tasks| tasks.iter().find(|task| task["name"] == STAND_IN_TASK))
     .ok_or_else(|| format!("{cron_defaults} has no scheduled task named {STAND_IN_TASK}"))?;
   let mut ids: Vec<&str> = Vec::new();
-  for step in task["steps"].as_array().into_iter().flatten() {
+  let steps = task["steps"].as_array().into_iter().flatten();
+  for step in steps {
     if let Some(id) = step["backend"].as_str().filter(|id| !ids.contains(id)) {
       ids.push(id);
     }

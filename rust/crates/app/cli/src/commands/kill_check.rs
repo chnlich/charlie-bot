@@ -66,7 +66,8 @@ pub fn scan_repo(root: &Path) -> anyhow::Result<Vec<Refusal>> {
     .with_context(|| format!("cannot list the tracked files of {}", root.display()))?;
   anyhow::ensure!(output.status.success(), "git ls-files failed in {}", root.display());
   let mut refusals = Vec::new();
-  for path in output.stdout.split(|&byte| byte == 0).filter(|path| !path.is_empty()) {
+  let nul_terminated_paths = output.stdout.split(|&byte| byte == 0).filter(|path| !path.is_empty());
+  for path in nul_terminated_paths {
     let path = std::str::from_utf8(path).context("a tracked path is not UTF-8")?;
     let bytes = std::fs::read(root.join(path)).with_context(|| format!("cannot read {path}"))?;
     // A file that is not UTF-8 is binary, and holds no Rust or shell text to read.

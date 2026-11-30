@@ -72,7 +72,8 @@ fn provision_home(
     home_init::init_charliebot_home(cfg, repo)
       .map_err(|error| format!("{}: {error}", cfg.charliebot_home.display()))?;
   }
-  for ((_, label, path), existed) in home_items.iter().zip(existed_before) {
+  let items_before = home_items.iter().zip(existed_before);
+  for ((_, label, path), existed) in items_before {
     let status = if dry_run {
       if path.exists() { home_init::SEED_EXISTS } else { home_init::SEED_WOULD_CREATE }
     } else if existed {

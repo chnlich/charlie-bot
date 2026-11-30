@@ -31,11 +31,8 @@ fn main() {
     let mut request = [0u8; 1024];
     let read = stream.read(&mut request).expect("the probe request");
     assert!(read > 0, "the probe closed before it sent a request");
-    let body = if request[..read].starts_with(CRON_TASKS_REQUEST) {
-      cron_tasks(Path::new(&home))
-    } else {
-      run_page.to_owned()
-    };
+    let body =
+      if request[..read].starts_with(CRON_TASKS_REQUEST) { cron_tasks(Path::new(&home)) } else { run_page.to_owned() };
     write!(
       stream,
       "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

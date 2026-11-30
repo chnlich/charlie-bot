@@ -31,6 +31,10 @@ use crate::mimetypes_table::{
 
 static LEVEL_ONE_BYTES_DEFLATED: AtomicU64 = AtomicU64::new(0);
 
+/// The calls [`entity_tag`] has made, compiled in only for the test that counts an answer path's hashes.
+#[cfg(feature = "hash-count")]
+static ENTITY_TAG_HASHES: AtomicU64 = AtomicU64::new(0);
+
 /// The smallest complete body worth deflating: `GZipMiddleware(minimum_size=1000)` of the transport, and the
 /// smallest body a page compresses itself.
 pub const MINIMUM_DEFLATE_BYTES: usize = 1000;
@@ -145,7 +149,10 @@ pub fn json_bytes_response(body: Bytes) -> Response {
 }
 
 /// The response of a body a handler compressed to `coding`: its `Content-Type` and `Content-Length`, the coding's
-/// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_body_tag`].
+/// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_entity_tag`]: the
+/// identity body's tag with the coding's name. The callers that pass [`coded_entity_tag`]'s output are
+/// `session-api/src/routes.rs:267`, `session-api/src/listing.rs:517`, `session-api/src/listing/compact.rs:116`,
+/// `session-api/src/detail.rs:846` and `session-api/src/detail/negotiation.rs:97`.
 pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncoding, coded_tag: &str) -> Response {
   Response::builder()
     .status(StatusCode::OK)
@@ -174,6 +181,8 @@ pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
 /// The entity tag of a body: the first 128 bits of its SHA-256, in the quoted form an `ETag` header carries. The
 /// entity-tag layer names an identity answer with this tag, and every coded form of the same body starts from it.
 pub fn entity_tag(body: &[u8]) -> String {
+  #[cfg(feature = "hash-count")]
+  ENTITY_TAG_HASHES.fetch_add(1, Ordering::Relaxed);
   let digest = Sha256::digest(body);
   let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
   format!("\"{hex}\"")
@@ -482,6 +491,13 @@ fn compress(data: &[u8], level: u32) -> Vec<u8> {
 /// The request-path bytes fed to the level-1 deflator since server start.
 pub fn level_one_bytes_deflated() -> u64 {
   LEVEL_ONE_BYTES_DEFLATED.load(Ordering::Relaxed)
+}
+
+/// The calls [`entity_tag`] has made since process start, for the test that counts an answer path's hashes.
+#[cfg(feature = "hash-count")]
+#[doc(hidden)]
+pub fn entity_tag_hashes() -> u64 {
+  ENTITY_TAG_HASHES.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]

@@ -35,6 +35,10 @@ tokio-tungstenite.workspace = true
 tokio.workspace = true
 zstd.workspace = true
 
+[features]
+# The hash-call counter that a test outside this crate reads to check each answer path's hash calls.
+hash-count = []
+
 [dev-dependencies]
 sha1.workspace = true
 tower.workspace = true

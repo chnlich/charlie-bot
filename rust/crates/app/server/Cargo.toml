@@ -47,6 +47,8 @@ tracing.workspace = true
 # The shutdown test's SlowStop service implements the registry's Service trait, whose start and stop return
 # anyhow::Result; no server module outside `#[cfg(test)]` names anyhow.
 anyhow.workspace = true
+# The hash-count test reads the entity tag counter, which the feature compiles into the compat crate.
+charliebot-compat = { workspace = true, features = ["hash-count"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
 # The minified inline script check builds its home with the mock home generator.
 charliebot-mock-home.workspace = true

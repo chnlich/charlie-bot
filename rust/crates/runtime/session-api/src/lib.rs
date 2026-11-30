@@ -6,6 +6,8 @@ mod concurrency;
 pub mod detail;
 mod entry;
 mod fork_routes;
+#[cfg(test)]
+mod hash_count_tests;
 pub mod listing;
 mod prompt_routes;
 mod route_support;

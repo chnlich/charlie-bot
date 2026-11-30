@@ -25,9 +25,7 @@ use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::Response;
 use bytes::Bytes;
-use charliebot_compat::compression::{
-  CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_body_tag, coded_response,
-};
+use charliebot_compat::compression::{CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_response};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::{jinja, responses};
@@ -358,7 +356,8 @@ impl Templating {
     // and an unchanged body costs a `304` instead of a transfer.
     let mut response = match coding {
       Some(coding) => {
-        compressed_html(coding, html.as_bytes(), page_compressed(&self.page_forms, name, html.as_bytes(), coding))
+        let (body, tag) = page_compressed(&self.page_forms, name, html.as_bytes(), coding);
+        compressed_html(coding, body, &tag)
       }
       None => responses::html(html),
     };
@@ -896,12 +895,11 @@ fn request_context(request: &Parts) -> serde_json::Value {
   json!({"method": request.method.as_str(), "path": request.uri.path(), "query": request.uri.query().unwrap_or("")})
 }
 
-/// The page response carrying a body this layer compressed from `identity`. The transport compression layer passes a
-/// response that already sets `Content-Encoding` through, so this response names its encoding, its compressed length,
-/// the header its bytes vary on, and the form's tag: the identity page's tag with the coding's name.
-fn compressed_html(coding: CompressedEncoding, identity: &[u8], body: Bytes) -> Response {
-  let tag = coded_body_tag(identity, coding);
-  coded_response(&mimetypes::with_utf8_charset(TEXT_HTML), body, coding, &tag)
+/// The page response carrying a body this layer compressed. The transport compression layer passes a response that
+/// already sets `Content-Encoding` through, so this response names its encoding, its compressed length, the header its
+/// bytes vary on, and the form's tag: the identity page's tag with the coding's name.
+fn compressed_html(coding: CompressedEncoding, body: Bytes, tag: &str) -> Response {
+  coded_response(&mimetypes::with_utf8_charset(TEXT_HTML), body, coding, tag)
 }
 
 /// A recursive walk that applies no hidden-file or ignore-file filters.
@@ -1039,6 +1037,8 @@ mod tests {
 
   use axum::http::header::CONTENT_TYPE;
   use axum::http::{Request, StatusCode};
+
+  use charliebot_compat::compression::coded_body_tag;
 
   use super::*;
   use crate::context::features_over;

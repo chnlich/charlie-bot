@@ -13,6 +13,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
+use charliebot_compat::compression::entity_tag_hashes;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
@@ -81,6 +82,12 @@ fn app_with_static_mount(features: Arc<FeatureContext>) -> App {
 }
 
 async fn fixture() -> Fixture {
+  fixture_over(SESSIONS, true).await
+}
+
+/// [`fixture`] with `sessions` synthetic sessions, and with the `/static` mount only when `static_mount` asks for it.
+/// The hash-count test needs neither the static mount nor a dozen sessions, so it builds the cheaper fixture.
+async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials file");
@@ -89,10 +96,10 @@ async fn fixture() -> Fixture {
     "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
   )
   .expect("the config file");
-  let (_, features) = composed_app(home.path());
-  let app = app_with_static_mount(Arc::clone(&features));
+  let (composed, features) = composed_app(home.path());
+  let app = if static_mount { app_with_static_mount(Arc::clone(&features)) } else { composed };
   let mut ids = Vec::new();
-  for index in 0..SESSIONS {
+  for index in 0..sessions {
     let meta = features
       .store
       .create_task(
@@ -374,4 +381,58 @@ async fn the_status_tree_and_whole_listing_gzip_answers_name_the_identity_tag() 
   ] {
     assert_gzip_answer_names_identity_tag(&fixture.app, class, path).await;
   }
+}
+
+/// The entity-tag hash calls one answer path takes on a repeat request: the second of two requests that name the same
+/// body's coding, retried until both answers hold one body. The counter is process-wide, and nextest runs each test in
+/// its own process, so no other test's hashes enter this window.
+async fn repeat_hash_calls(app: &App, path: &str, accept: &str) -> u64 {
+  const ATTEMPTS: usize = 10;
+  for _ in 0..ATTEMPTS {
+    let (status, _, first) = answer_with_headers(app, path, Some(accept), None).await;
+    assert_eq!(status, StatusCode::OK, "{path} answers its body");
+    let before = entity_tag_hashes();
+    let (status, _, second) = answer_with_headers(app, path, Some(accept), None).await;
+    let calls = entity_tag_hashes() - before;
+    assert_eq!(status, StatusCode::OK, "{path} answers its body on the repeat");
+    if first == second {
+      return calls;
+    }
+  }
+  panic!("{path} answered different bodies in {ATTEMPTS} attempts");
+}
+
+/// Every answer path that returns a coded or tagged body hashes no more on a repeat request than the base did, when
+/// the base served the body from its memo. The base hashed each of these coded forms once, when its memo first built
+/// it, and answered every repeat from the memo without hashing. The fixture's first render of the chat page costs
+/// longer than the unit-test time bound, so this test runs in the Integration lane.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_memo() {
+  let fixture = fixture_over(SESSIONS, false).await;
+  let session = &fixture.session;
+  let rows = [
+    ("chat page", format!("/?session={session}")),
+    ("home page", "/home".to_string()),
+    ("events viewer page", format!("/sessions/{session}/events")),
+    ("status", "/api/sessions/status?filter=all".to_string()),
+    ("search", "/api/sessions/search?q=needle".to_string()),
+    ("tree", "/api/sessions/tree".to_string()),
+    ("whole listing", "/api/sessions/".to_string()),
+    ("compact listing", "/api/sessions/?compact=1".to_string()),
+    ("compact move listing", "/api/sessions/?compact=move".to_string()),
+    ("bootstrap", format!("/api/sessions/{session}/bootstrap")),
+    ("events file", format!("/api/sessions/{session}/events.jsonl")),
+    ("history", "/api/concurrency/history?range=7d".to_string()),
+  ];
+  println!("{:<24} {:>12}", "path", "repeat hashes");
+  let mut over = Vec::new();
+  for (class, path) in &rows {
+    let calls = repeat_hash_calls(&fixture.app, path, "gzip").await;
+    println!("{class:<24} {calls:>12}");
+    if calls > 0 {
+      over.push(format!("{class} ({path}) took {calls} hash calls on a repeat request"));
+    }
+  }
+  assert!(over.is_empty(), "a repeat request hashed where the base served from its memo:\n{}", over.join("\n"));
 }

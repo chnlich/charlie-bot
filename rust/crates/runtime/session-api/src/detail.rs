@@ -44,6 +44,7 @@ use crate::{listing, worker_transcript};
 mod bootstrap_body_memo;
 mod bootstrap_payload;
 mod events_file;
+mod events_read;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -59,6 +60,7 @@ use bootstrap_payload::{
 use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
 };
+use events_read::store_error;
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
@@ -822,10 +824,6 @@ fn pending_input_value(event: &Value) -> StoreResult<Value> {
 
 fn listed_session_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult<Value> {
   listing::metadata_value(store, &response_metadata(store, meta)?)
-}
-
-fn store_error(error: StoreError) -> Response {
-  crate::route_support::store_error(error)
 }
 
 fn is_bad_run_cursor(error: &StoreError) -> bool {

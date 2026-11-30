@@ -5,7 +5,7 @@
 //! without a range, a `.br` sibling serves in its place, read and tagged from its own handle.
 
 use std::fs::{File, Metadata};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -16,12 +16,14 @@ use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::headers::header_text;
-use charliebot_compat::static_files::{RangeError, file_identity_etag, parse_http_date, parse_range_header, random_hex};
+use charliebot_compat::static_files::{
+  RangeError, file_identity_etag, parse_http_date, parse_range_header, random_hex,
+};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
 use charliebot_store::{StoreError, StoreResult, path_error};
 
-use super::store_error;
+use super::events_read::{read_fstat, store_error};
 
 /// The media type of the events file's identity answer.
 const EVENTS_MEDIA_TYPE: &str = "application/x-ndjson";
@@ -68,27 +70,6 @@ pub(super) async fn serve_identity(path: PathBuf, file: File, metadata: Metadata
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
-}
-
-/// The read every events answer shares: exactly `metadata.size()` bytes of `file` from its start, and the identity tag
-/// of that fstat.
-///
-/// The read stops at the fstat's size, so an append after the fstat stays out of the bytes, and the tag names the same
-/// fstat. A file that holds fewer bytes than its fstat fails with the cause, since no answer may go out under a tag its
-/// bytes do not match. `precompressed` selects the tag form of a `.br` sibling.
-pub(super) fn read_fstat(file: &File, metadata: &Metadata, precompressed: bool) -> StoreResult<(Bytes, String)> {
-  let size = metadata.size();
-  let capacity = usize::try_from(size)
-    .map_err(|_| StoreError::new(format!("the events file of {size} bytes is too large to read")))?;
-  let mut bytes = Vec::with_capacity(capacity);
-  // The handle's position is shared by every read through it, so each read starts at the file's first byte.
-  let mut reader = file;
-  reader.seek(SeekFrom::Start(0)).map_err(|error| StoreError::new(error.to_string()))?;
-  let read = reader.take(size).read_to_end(&mut bytes).map_err(|error| StoreError::new(error.to_string()))?;
-  if read as u64 != size {
-    return Err(StoreError::new(format!("the events file is shorter than its stat: read {read} of {size} bytes")));
-  }
-  Ok((Bytes::from(bytes), file_identity_etag(metadata, precompressed)))
 }
 
 /// The file an identity answer sends. A range names the events file even when the request accepts brotli. Otherwise a
@@ -138,13 +119,7 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
       vary_accept_encoding: true,
     })
   } else {
-    Ok(IdentitySource {
-      path: path.to_path_buf(),
-      file,
-      metadata,
-      precompressed: false,
-      vary_accept_encoding: false,
-    })
+    Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding: false })
   }
 }
 

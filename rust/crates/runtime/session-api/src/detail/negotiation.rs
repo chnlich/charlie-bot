@@ -21,7 +21,7 @@ use charliebot_core::timefmt;
 use charliebot_store::StoreResult;
 use lru::LruCache;
 
-use super::events_file::read_fstat;
+use super::events_read::read_fstat;
 
 const FILE_COMPRESSED_MEMO_LIMIT: usize = 2;
 

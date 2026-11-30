@@ -841,6 +841,7 @@ impl World {
       "codex-skill-roots.sh",
       "target-cache.sh",
       "round-cgroup.sh",
+      "round-merge.sh",
       "member_kinds.txt",
       "gh-shim.sh",
       "github-post.sh",
@@ -1485,6 +1486,8 @@ impl World {
     harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
     harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/round-merge.sh"), &launch.join("round-merge.sh"));
+    fs::write(launch.join("enable-round-merge"), "1\n").expect("the launch's round-merge switch");
     harness::copy_file(&self.resolve_answer, &launch.join("review/option.json"));
     harness::copy_file(&self.probe_answer, &launch.join("probe/option.json"));
     // The launcher names the revision of the kit and of the skills the runner fetches, which is the commit its charliebot

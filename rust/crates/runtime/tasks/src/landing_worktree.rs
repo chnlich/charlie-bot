@@ -77,7 +77,6 @@ impl Drop for LandingWorktree {
 /// Runs `git -C <repo> <args>` and returns git's stderr when it fails. A drop cannot await, so this is the synchronous
 /// form of the call.
 fn git_sync(repo: &Path, args: &[&str]) -> Result<(), String> {
-  let output =
-    std::process::Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|error| error.to_string())?;
+  let output = charliebot_core::git::output(repo, args, &[]).map_err(|error| error.to_string())?;
   if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_string()) }
 }

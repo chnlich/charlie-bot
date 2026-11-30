@@ -10,7 +10,6 @@ pub use charliebot_core::test_support::LogCapture;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -997,7 +996,7 @@ impl SyntheticRepo {
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> anyhow::Result<()> {
-  let output = Command::new("git").arg("-C").arg(cwd).args(args).output()?;
+  let output = charliebot_core::git::output(cwd, args, &[])?;
   anyhow::ensure!(
     output.status.success(),
     "git {args:?} failed in {}: {}",
@@ -1499,7 +1498,7 @@ pub fn init_repo_with_origin(dir: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
 
 /// Run one git command in `dir`, failing on a non-zero exit.
 pub fn synthetic_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-  let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+  let output = charliebot_core::git::output(dir, args, &[])?;
   anyhow::ensure!(
     output.status.success(),
     "git {args:?} failed in {}: {}",

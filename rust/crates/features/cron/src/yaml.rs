@@ -302,7 +302,8 @@ fn analyze_scalar(value: &str) -> ScalarAnalysis {
   let mut previous_space = false;
   let mut previous_break = false;
 
-  for (index, &ch) in chars.iter().enumerate() {
+  let indexed_chars = chars.iter().enumerate();
+  for (index, &ch) in indexed_chars {
     let followed_by_whitespace = chars.get(index + 1).is_none_or(|&next| is_yaml_whitespace(next));
     if index == 0 {
       if matches!(ch, '#' | ',' | '[' | ']' | '{' | '}' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`') {

@@ -850,7 +850,8 @@ pub(crate) fn sessions_with_next_fire(
     tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
   }
   let mut held = HashSet::new();
-  for task in snapshot.tasks.iter().filter(|task| task.enabled) {
+  let enabled_tasks = snapshot.tasks.iter().filter(|task| task.enabled);
+  for task in enabled_tasks {
     let Some(session_id) = task.session_id.as_deref() else { continue };
     match bound_fire_holds(features, task, session_id, now) {
       Ok(true) => {

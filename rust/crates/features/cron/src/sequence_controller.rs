@@ -807,7 +807,8 @@ async fn finish_successful_chain(
 ) -> anyhow::Result<()> {
   let mut blocks = Vec::new();
   let mut result_refs = Vec::new();
-  for (position, step) in steps.iter().enumerate() {
+  let indexed_steps = steps.iter().enumerate();
+  for (position, step) in indexed_steps {
     let Some(run) = by_position.get(&position) else { continue };
     let result = run_result_text(tree, leaf_id, &run.id)?;
     let backend = run.backend.as_deref().unwrap_or("None");

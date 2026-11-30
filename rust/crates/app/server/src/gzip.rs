@@ -17,8 +17,8 @@
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
 //! (`coded_entity_tag`). A handler that compresses its own body sets that tag, and a request that names the tag of a
-//! response that sets its own `Content-Encoding` gets `304` here. The entity-tag layer inside this one answers only the
-//! tag of a JSON or page answer, so the events file's coded form takes its `304` from this layer.
+//! 200 response that sets its own `Content-Encoding` gets `304` here. The entity-tag layer inside this one answers
+//! only the tag of a JSON or page answer, so the events file's coded form takes its `304` from this layer.
 
 use std::sync::{LazyLock, Mutex};
 

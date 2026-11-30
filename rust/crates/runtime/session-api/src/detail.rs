@@ -43,6 +43,7 @@ use crate::{listing, worker_transcript};
 
 mod bootstrap_body_memo;
 mod bootstrap_payload;
+mod events_file;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -553,8 +554,11 @@ async fn events_jsonl(
   request: Request<Body>,
 ) -> Response {
   let path = features.store.chat_events_path(&session_id);
-  let metadata = match fs::metadata(&path) {
-    Ok(metadata) if metadata.is_file() => metadata,
+  // The file opens once. Its fstat names the size and tag of every answer, and each answer reads its bytes through
+  // this handle, so an append after the fstat reaches neither the bytes nor the tag.
+  let opened = fs::File::open(&path).and_then(|file| file.metadata().map(|metadata| (file, metadata)));
+  let (file, metadata) = match opened {
+    Ok((file, metadata)) if metadata.is_file() => (file, metadata),
     Ok(_) => return events_file_not_found(),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return events_file_not_found(),
     Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
@@ -599,10 +603,10 @@ async fn events_jsonl(
     };
   }
   let Some(coding) = encoding.compressed() else {
-    return static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
+    return events_file::serve_identity(path, file, metadata, request.headers().clone()).await;
   };
   let identity_tag = static_files::file_identity_etag(&metadata, false);
-  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata, coding)).await;
+  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, &file, &metadata, coding)).await;
   match result {
     Ok(Ok(body)) => negotiation::events_compressed_response(body, coding, &identity_tag),
     Ok(Err(error)) => store_error(error),

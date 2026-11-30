@@ -395,7 +395,7 @@ fn is_not_modified(file_headers: &FileHeaders, request: &HeaderMap) -> bool {
 
 /// Parse an HTTP date (`Sun, 18 Oct 2026 07:15:40 GMT`, with or without the weekday) into a
 /// `(year, month, day, hour, minute, second)` tuple. The zone is ignored.
-fn parse_http_date(text: &str) -> Option<(i64, i64, i64, i64, i64, i64)> {
+pub fn parse_http_date(text: &str) -> Option<(i64, i64, i64, i64, i64, i64)> {
   const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   let mut words: Vec<&str> = text.split_whitespace().collect();
   if words.first().is_some_and(|word| word.ends_with(',') || word.len() == 3 && word.chars().all(char::is_alphabetic)) {
@@ -419,13 +419,13 @@ fn parse_http_date(text: &str) -> Option<(i64, i64, i64, i64, i64, i64)> {
   Some((year, month, day, hour, minute, second))
 }
 
-enum RangeError {
+pub enum RangeError {
   Malformed(&'static str),
   NotSatisfiable,
 }
 
 /// The requested `[start, end)` ranges, merged when several.
-fn parse_range_header(range: &str, file_size: u64) -> Result<Vec<(u64, u64)>, RangeError> {
+pub fn parse_range_header(range: &str, file_size: u64) -> Result<Vec<(u64, u64)>, RangeError> {
   let (units, spec) = range.split_once('=').ok_or(RangeError::Malformed("Malformed range header."))?;
   if units.trim().to_lowercase() != "bytes" {
     return Err(RangeError::Malformed("Only support bytes range"));
@@ -520,7 +520,7 @@ fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u
 }
 
 /// `count` random bytes in hex: the multipart boundary.
-fn random_hex(count: usize) -> std::io::Result<String> {
+pub fn random_hex(count: usize) -> std::io::Result<String> {
   let mut bytes = vec![0u8; count];
   std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
   Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

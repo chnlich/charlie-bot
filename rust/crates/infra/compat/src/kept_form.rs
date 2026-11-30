@@ -1,9 +1,9 @@
 //! The compressed form a memo keeps for one body, and the protocol that serves it.
 //!
 //! A memo keeps a body's compressed form under the body's key, so a repeat request reads the kept bytes instead of
-//! compressing again. Every such memo serves through [`serve`], [`serve_locked`] or [`try_serve`]: the lookup runs
-//! under the memo's lock, the compression runs with no lock held, and the form is stored under a second lock. The first
-//! form stored for a key wins, so two first requests that compress at once serve the same bytes.
+//! compressing again. Every such memo serves through [`serve`], [`serve_locked`], [`try_serve`] or [`serve_once`]: the
+//! lookup runs under the memo's lock, the compression runs with no lock held, and the form is stored under a second
+//! lock. The first form stored for a key wins, so two first requests that compress at once serve the same bytes.
 //!
 //! Each memo keeps its own key, bound and eviction. The helpers here hold the rules of the storage shapes the server
 //! uses: one body in one coding slot ([`CachedEncoding`]), a bounded LRU of such slots ([`lru_held`], [`lru_keep`]), a

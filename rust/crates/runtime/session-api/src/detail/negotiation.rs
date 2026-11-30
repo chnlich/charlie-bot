@@ -1,7 +1,7 @@
 //! The compressed forms of the session detail's events file for the clients that negotiate them: the whole file's kept
 //! form, and the window responses that carry a window's form.
 
-use std::fs;
+use std::fs::{File, Metadata};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,10 @@ use charliebot_compat::compression::{
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
-use charliebot_store::{StoreResult, path_error};
+use charliebot_store::StoreResult;
 use lru::LruCache;
+
+use super::events_file::read_fstat;
 
 const FILE_COMPRESSED_MEMO_LIMIT: usize = 2;
 
@@ -36,20 +38,28 @@ static EVENTS_FILE_COMPRESSED_MEMO: LazyLock<FileCompressedMemo> = LazyLock::new
   ))
 });
 
-pub(super) fn compress_file(path: &Path, metadata: fs::Metadata, coding: CompressedEncoding) -> StoreResult<Bytes> {
-  kept_file_form(&EVENTS_FILE_COMPRESSED_MEMO, path, metadata, coding, |bytes| match coding {
+/// The compressed form of the events file that `file` opens. `metadata` is the fstat of `file`: it names the memo key,
+/// and the form covers the `metadata.size()` bytes that the handle reads, so the form and its tag name one version.
+pub(super) fn compress_file(
+  path: &Path,
+  file: &File,
+  metadata: &Metadata,
+  coding: CompressedEncoding,
+) -> StoreResult<Bytes> {
+  kept_file_form(&EVENTS_FILE_COMPRESSED_MEMO, path, file, metadata, coding, |bytes| match coding {
     CompressedEncoding::Gzip => gzip_level_one(bytes),
     CompressedEncoding::Zstd => zstd_fast_body(bytes),
   })
 }
 
 /// The compressed form of an events file: the form `memo` holds for its path and `(mtime, size)`, or `compress`'s
-/// output of the file's bytes kept for the next request. The file read and the compression run with the memo's lock
-/// released.
+/// output of the bytes `file` holds for the size in `metadata`, kept for the next request. The read and the compression
+/// run with the memo's lock released.
 fn kept_file_form(
   memo: &FileCompressedMemo,
   path: &Path,
-  metadata: fs::Metadata,
+  file: &File,
+  metadata: &Metadata,
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> StoreResult<Bytes> {
@@ -61,7 +71,7 @@ fn kept_file_form(
     key,
     |cache, key| kept_form::lru_held(cache, key, coding),
     |_| {
-      let bytes = fs::read(path).map_err(|error| path_error(path, error))?;
+      let (bytes, _) = read_fstat(file, metadata, false)?;
       Ok(compress(&bytes))
     },
     |cache, key, bytes| kept_form::lru_keep(cache, key, coding, bytes),
@@ -116,8 +126,9 @@ mod tests {
     fs::write(&path, text).expect("the events file is written");
     let memo: FileCompressedMemo =
       Mutex::new(LruCache::new(NonZeroUsize::new(FILE_COMPRESSED_MEMO_LIMIT).expect("the memo limit is nonzero")));
-    let metadata = fs::metadata(&path).expect("the events file has metadata");
-    let form = kept_file_form(&memo, &path, metadata, CompressedEncoding::Gzip, |bytes| {
+    let file = fs::File::open(&path).expect("the events file opens");
+    let metadata = file.metadata().expect("the events file has an fstat");
+    let form = kept_file_form(&memo, &path, &file, &metadata, CompressedEncoding::Gzip, |bytes| {
       assert!(memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
       gzip_level_one(bytes)
     })

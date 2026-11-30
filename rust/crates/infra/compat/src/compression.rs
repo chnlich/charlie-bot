@@ -150,9 +150,7 @@ pub fn json_bytes_response(body: Bytes) -> Response {
 
 /// The response of a body a handler compressed to `coding`: its `Content-Type` and `Content-Length`, the coding's
 /// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_entity_tag`]: the
-/// identity body's tag with the coding's name. The callers that pass [`coded_entity_tag`]'s output are
-/// `session-api/src/routes.rs:267`, `session-api/src/listing.rs:517`, `session-api/src/listing/compact.rs:116`,
-/// `session-api/src/detail.rs:846` and `session-api/src/detail/negotiation.rs:97`.
+/// identity body's tag with the coding's name.
 pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncoding, coded_tag: &str) -> Response {
   Response::builder()
     .status(StatusCode::OK)
@@ -188,8 +186,8 @@ pub fn entity_tag(body: &[u8]) -> String {
   format!("\"{hex}\"")
 }
 
-/// The entity tag of the `coding` form of a body whose identity answer names `identity`'s tag: that tag with the
-/// coding's name (RFC 9110 section 8.8.3).
+/// The entity tag of the `coding` form of the body bytes `identity`, the bytes this function receives: the entity tag
+/// of those identity bytes with the coding's name (RFC 9110 section 8.8.3).
 pub fn coded_body_tag(identity: &[u8], coding: CompressedEncoding) -> String {
   coded_entity_tag(&entity_tag(identity), coding)
 }

@@ -154,6 +154,7 @@ check_repaginate_on_every_walk_fails_after_the_bound() {
 
 # Another error fails the walk at once, with the server's error in the failure text, and the roots are listed once.
 check_other_error_fails_without_restart() {
+  local walk_status=0
   case_name=other-error
   walk_fixture A other
   (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
@@ -166,6 +167,13 @@ check_other_error_fails_without_restart() {
   fi
   if grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the walk restarted"; fi
   (( $(calls_of "$ROOT_PAGE") == 1 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 1"
+  FAIL_ROOT=A FAIL_MODE=other bash -c '
+    set -uo pipefail
+    source "$1"
+    declare -a walked=()
+    live_sessions_walk walked
+  ' _ "$MODULE" 2>"$TMP_ROOT/walk.stderr" || walk_status=$?
+  (( walk_status == 1 )) || fail_case "the other error returned walk status $walk_status, want 1"
   printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
 }
 

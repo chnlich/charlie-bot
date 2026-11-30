@@ -160,7 +160,8 @@ fn project_files(root: &Path) -> Vec<PathBuf> {
 /// (`sweep_root_entries`).
 fn root_entries(roots: &[PathBuf]) -> Vec<PathBuf> {
   let mut entries = Vec::new();
-  for root in roots.iter().filter(|root| root.is_dir()) {
+  let existing_roots = roots.iter().filter(|root| root.is_dir());
+  for root in existing_roots {
     match sorted_children(root) {
       Ok(children) => entries.extend(children),
       Err(error) => {

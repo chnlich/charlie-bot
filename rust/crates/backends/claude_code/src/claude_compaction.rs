@@ -191,7 +191,8 @@ fn snake_case_keys(meta: &Map<String, Value>) -> Map<String, Value> {
     .map(|(key, value)| {
       let mut converted = String::new();
       let characters = key.chars().collect::<Vec<_>>();
-      for (index, character) in characters.iter().enumerate() {
+      let indexed = characters.iter().enumerate();
+      for (index, character) in indexed {
         if character.is_ascii_uppercase()
           && index > 0
           && (characters[index - 1].is_ascii_lowercase() || characters[index - 1].is_ascii_digit())

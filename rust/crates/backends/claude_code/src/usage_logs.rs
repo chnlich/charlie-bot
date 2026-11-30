@@ -107,7 +107,8 @@ fn account_label(dir: &Path) -> String {
 /// in the position of the first.
 fn labeled_login_dirs(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
   let mut labeled: Vec<(String, PathBuf)> = Vec::new();
-  for dir in dirs.iter().filter(|dir| dir.join(PROJECTS_DIR_NAME).is_dir()) {
+  let login_dirs = dirs.iter().filter(|dir| dir.join(PROJECTS_DIR_NAME).is_dir());
+  for dir in login_dirs {
     let label = account_label(dir);
     match labeled.iter_mut().find(|(known, _)| *known == label) {
       Some((_, path)) => *path = dir.clone(),

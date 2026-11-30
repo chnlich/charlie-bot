@@ -318,6 +318,7 @@ async function showGroupSelector(sessionId, currentGroup) {
   document.getElementById('new-group-input').focus();
 }
 
+// The Set Group dialog closes before this request is sent, so a refusal shows in the toast above the composer.
 async function setSessionGroup(sessionId, group) {
   try {
     const res = await fetch(`/api/sessions/${sessionId}/group`, {
@@ -325,7 +326,7 @@ async function setSessionGroup(sessionId, group) {
       headers: JSON_HEADERS,
       body: JSON.stringify({group}),
     });
-    if (!res.ok) throw new Error(`Set group failed: ${res.status}`);
+    if (!res.ok) throw new Error(await refusalDetail(res, 'Set group failed'));
     if (currentFilter === 'archived') {
       // The archived view updates the row and filter-strip counts in place.
       // A refetch would rebuild the whole paginated list.
@@ -335,6 +336,7 @@ async function setSessionGroup(sessionId, group) {
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Set group failed:', err);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 

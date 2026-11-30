@@ -119,7 +119,7 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
       vary_accept_encoding: true,
     })
   } else {
-    Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding: false })
+    Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding: true })
   }
 }
 
@@ -522,6 +522,34 @@ mod tests {
     );
     assert_eq!(body.as_ref(), expected.as_bytes());
     assert_eq!(content_length, body.len().to_string().as_str());
+  }
+
+  /// A full read that accepts brotli gets `Vary` when a directory named `.br` sits beside the events file, and the same
+  /// status and body as without the directory. A directory is not a regular file, so the events file is served.
+  #[tokio::test]
+  async fn a_full_read_with_a_directory_brotli_sibling_sets_vary_as_base_does() {
+    let text = b"{\"type\":\"user\"}\n";
+    let answer = |dir: &Path| {
+      let path = dir.join("chat_events.jsonl");
+      let file = fs::File::open(&path).expect("the events file opens");
+      let metadata = file.metadata().expect("the events file has an fstat");
+      identity_answer(&path, file, metadata, &accepting("br")).expect("the full read answers")
+    };
+
+    let plain_dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    fs::write(plain_dir.path().join("chat_events.jsonl"), text).expect("the events file is written");
+    let plain = answer(plain_dir.path());
+
+    let dir = tempfile::tempdir().expect("a scratch directory for the events file");
+    fs::write(dir.path().join("chat_events.jsonl"), text).expect("the events file is written");
+    fs::create_dir(dir.path().join("chat_events.jsonl.br")).expect("the directory sibling is created");
+    let response = answer(dir.path());
+
+    assert_eq!(response.status(), plain.status());
+    assert_eq!(response.headers()[header::VARY], ACCEPT_ENCODING);
+    let served = to_bytes(response.into_body(), usize::MAX).await.expect("the full body is read");
+    let expected = to_bytes(plain.into_body(), usize::MAX).await.expect("the full body is read");
+    assert_eq!(served, expected);
   }
 
   /// A single range reads only its own bytes from the events handle, so a 5-byte range of a 37-byte file reads 5 bytes.

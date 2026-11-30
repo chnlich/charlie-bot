@@ -49,6 +49,11 @@ pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
   fs::read(process_dir.join(CMDLINE_FIELD))
 }
 
+/// The executable link of a process.
+pub fn read_process_executable(pid: u32) -> io::Result<PathBuf> {
+  fs::read_link(format!("/proc/{pid}/exe"))
+}
+
 /// The fields of a stat text that follow the command name, or `None` when the text has no `)`. The command name sits
 /// in parentheses and may hold spaces, so the fields start after its last `)`: the state, then the parent pid, then
 /// the process group, in the kernel's order.

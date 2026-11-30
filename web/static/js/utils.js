@@ -260,3 +260,25 @@ function loadPageStyles(key, paths) {
 // loads before this one on the chat page). A page that loads this file without that renderer, such as the diff page,
 // registers nothing. Everything else here is a plain definition the page calls.
 if (typeof registerChatMathLoader === 'function') registerChatMathLoader(loadPageStyles, loadPageScripts);
+
+// The server's refusal sentence for the user, for archive, unarchive, permanent delete, group rename and delete, and
+// session rename. A 409 refusal carries its blockers beside the message (the archive's: the nodes holding an unfinished
+// run). A blocker the message already names is not repeated. A refusal with no body keeps the status line under the
+// action's label.
+async function refusalDetail(res, failedLabel) {
+  let detail = `${failedLabel}: ${res.status}`;
+  try {
+    const body = await res.json();
+    const d = body && body.detail;
+    if (typeof d === 'string') {
+      detail = d;
+    } else if (d && typeof d === 'object') {
+      detail = d.message || detail;
+      const unnamed = Array.isArray(d.blockers) ? d.blockers.filter((blocker) => !detail.includes(blocker)) : [];
+      if (unnamed.length) detail += '\n' + unnamed.join('\n');
+    }
+  } catch (err) {
+    // A bodyless refusal keeps the status line.
+  }
+  return detail;
+}

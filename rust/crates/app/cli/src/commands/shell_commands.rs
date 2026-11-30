@@ -119,7 +119,8 @@ fn call(
     if name == "command" && is_command_query(arguments) {
       return Ok(());
     }
-    for (offset, word) in arguments.iter().enumerate() {
+    let indexed_words = arguments.iter().enumerate();
+    for (offset, word) in indexed_words {
       if is_dynamic(word) {
         found.push(Invocation::Dynamic);
         break;

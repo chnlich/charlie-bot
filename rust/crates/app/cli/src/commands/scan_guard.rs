@@ -354,11 +354,11 @@ fn read_run_log_glob_segments(text: &str) -> Result<bool, String> {
     if !is_reader_segment(segment.as_str()) {
       continue;
     }
-    for token in segment
+    let tokens = segment
       .as_str()
       .split(|character: char| character.is_whitespace() || ";&|()<>`".contains(character))
-      .filter(|token| !token.is_empty())
-    {
+      .filter(|token| !token.is_empty());
+    for token in tokens {
       if reaches_run_logs(&strip_quotes(token))? {
         return Ok(true);
       }

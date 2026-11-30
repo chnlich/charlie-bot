@@ -442,7 +442,8 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
       params.push(("cursor".to_string(), cursor.clone()));
     }
     let page = client::get(&route::fill(session_routes::SESSION_RUNS_PATH, &[args.session_id.as_str()]), Some(params))?;
-    for row in field(&page, "items")?.as_array().cloned().unwrap_or_default() {
+    let item_rows = field(&page, "items")?.as_array().cloned().unwrap_or_default();
+    for row in item_rows {
       let id = field(&row, "id")?.as_str().ok_or_else(|| CliExit::error("a run row's id is not a string"))?;
       if run_ids.contains(&id) {
         run_rows.insert(id.to_string(), row);
@@ -665,8 +666,10 @@ fn dialog(args: &DialogArgs) -> Result<(), CliExit> {
   let mut printed = 0usize;
   let mut blocks: Vec<String> = Vec::new();
   let mut first: Option<(i64, usize, Value)> = None;
-  for (page_start, page) in page_starts.iter().rev().zip(pages.iter().rev()) {
-    for (position, message) in page.iter().enumerate() {
+  let newest_pages = page_starts.iter().rev().zip(pages.iter().rev());
+  for (page_start, page) in newest_pages {
+    let indexed_messages = page.iter().enumerate();
+    for (position, message) in indexed_messages {
       if printed < cut {
         printed += 1;
         continue;

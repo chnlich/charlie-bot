@@ -379,7 +379,8 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
     .position(|line| is_heading(line, "Source Files"))
     .expect("the required Source Files heading was found");
   let mut saw_source_entry = false;
-  for line in lines.iter().skip(source_start + 1).take_while(|line| !is_next_heading(line)) {
+  let source_entries = lines.iter().skip(source_start + 1).take_while(|line| !is_next_heading(line));
+  for line in source_entries {
     let stripped = line.trim();
     if !stripped.starts_with("- ") {
       continue;
@@ -475,7 +476,8 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
     return Ok(());
   };
   let mut quotes = Vec::new();
-  for line in lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line)).map(|line| line.trim()) {
+  let requester_lines = lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line)).map(|line| line.trim());
+  for line in requester_lines {
     if line.is_empty() {
       continue;
     }

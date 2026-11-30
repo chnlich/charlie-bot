@@ -74,7 +74,8 @@ pub(super) fn check_source_files(spec: &str, repo: &Path) -> Result<(), CliExit>
   let lines: Vec<_> = spec.lines().collect();
   let start = lines.iter().position(|line| is_heading(line, "Source Files")).expect("task spec already validated");
   let mut target = None;
-  for line in lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line)) {
+  let source_entries = lines.iter().skip(start + 1).take_while(|line| !is_next_heading(line));
+  for line in source_entries {
     let Some(path) = line.trim().strip_prefix("- /") else { continue };
     let path = PathBuf::from(format!("/{}", path.trim()));
     let resolved =

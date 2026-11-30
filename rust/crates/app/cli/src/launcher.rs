@@ -90,7 +90,8 @@ pub fn launch_local(
   procs: &Path,
 ) -> Result<Launch, LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
-  for dir in [log_path.parent(), exit_file.parent()].into_iter().flatten() {
+  let dirs = [log_path.parent(), exit_file.parent()].into_iter().flatten();
+  for dir in dirs {
     std::fs::create_dir_all(dir).map_err(io)?;
   }
   let log = OpenOptions::new().create(true).append(true).open(log_path).map_err(io)?;

@@ -492,7 +492,8 @@ fn dedent_block_string(raw: &str) -> String {
   let normalized = universal_newlines(raw);
   let lines: Vec<&str> = normalized.split('\n').collect();
   let mut common_indent: Option<usize> = None;
-  for line in lines.iter().skip(1) {
+  let tail_lines = lines.iter().skip(1);
+  for line in tail_lines {
     let indent = line.bytes().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
     if indent < line.len() {
       common_indent = Some(common_indent.map_or(indent, |cur| cur.min(indent)));

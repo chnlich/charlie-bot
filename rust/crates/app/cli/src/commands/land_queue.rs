@@ -114,7 +114,8 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
   if view.entries.is_empty() && view.turn.is_none() {
     println!("the landing queue is empty");
   }
-  for (position, (name, beat)) in view.entries.iter().enumerate() {
+  let queued_entries = view.entries.iter().enumerate();
+  for (position, (name, beat)) in queued_entries {
     println!(
       "{} {} PR {} owner {} ci passed {}s ago, heartbeat {}s old",
       position + 1,

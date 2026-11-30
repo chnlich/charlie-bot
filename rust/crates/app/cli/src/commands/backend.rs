@@ -364,7 +364,8 @@ fn read_login(path: &Path) -> Result<Env, CliExit> {
   }
   let text = files::read_text_mode(path)?;
   let mut login = Env::new();
-  for line in text.lines().filter(|line| !line.trim().is_empty()) {
+  let assignment_lines = text.lines().filter(|line| !line.trim().is_empty());
+  for line in assignment_lines {
     let Some((name, value)) = line.split_once('=') else {
       return Err(CliExit::error(format!("a login line of {} is not NAME=VALUE", path.display())));
     };

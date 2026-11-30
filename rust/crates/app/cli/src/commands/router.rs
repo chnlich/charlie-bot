@@ -335,7 +335,8 @@ fn roles_of(
       return Err(field_error(path_text, &field, "a non-empty list of class names"));
     }
     let mut listed = Vec::new();
-    for (index, name) in names.iter().enumerate() {
+    let indexed_names = names.iter().enumerate();
+    for (index, name) in indexed_names {
       let Some(name) = name.as_str() else {
         return Err(field_error(path_text, &format!("{field}[{index}]"), "a class name"));
       };
@@ -373,7 +374,8 @@ fn read_request(raw: &str) -> Result<RouteRequest, String> {
     ));
   };
   let mut candidate_ids = Vec::new();
-  for (index, candidate) in candidates.iter().enumerate() {
+  let indexed_candidates = candidates.iter().enumerate();
+  for (index, candidate) in indexed_candidates {
     let identifier = candidate.as_object().and_then(|candidate| candidate.get(backend_pool::ROUTER_CANDIDATE_ID_FIELD));
     match identifier {
       Some(Value::String(identifier)) if !identifier.trim().is_empty() => candidate_ids.push(identifier.clone()),

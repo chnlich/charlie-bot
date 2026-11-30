@@ -143,7 +143,8 @@ pub fn validate_task(task: &ScheduledTaskConfig) -> Result<(), String> {
     return Err("steps must be a non-empty list".to_string());
   }
   if let Some(steps) = task.steps.as_ref() {
-    for (index, step) in steps.iter().enumerate() {
+    let indexed_steps = steps.iter().enumerate();
+    for (index, step) in indexed_steps {
       if step.name.is_empty() {
         return Err("step name must have at least 1 character".to_string());
       }

@@ -131,7 +131,8 @@ pub(crate) fn trigger_input_in_flight(
   let node = features.store.node_state(session_id)?;
   let mut boot = HostBoot::default();
   let mut claiming = Vec::new();
-  for run in runs.iter().filter(|run| !run.input_event_ids.is_empty()) {
+  let runs_with_input = runs.iter().filter(|run| !run.input_event_ids.is_empty());
+  for run in runs_with_input {
     if node.display_state(run, &mut boot)?.is_live() {
       claiming.push(run);
     }

@@ -53,7 +53,8 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
   let cfg = features.config.get()?;
   let (snapshot, _reloaded) = loader::read_snapshot(features, &cfg)?;
   let mut hosted = Vec::new();
-  for task in snapshot.tasks.iter().filter(|task| task.enabled) {
+  let enabled_tasks = snapshot.tasks.iter().filter(|task| task.enabled);
+  for task in enabled_tasks {
     if let Some(alias) = task_host(task) {
       hosted.push((task, alias.to_string()));
     }

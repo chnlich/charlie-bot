@@ -559,7 +559,8 @@ fn cron_files_problems(cfg: &CharlieBotConfig, repo: &Path) -> Result<(), String
   let mut problems: Vec<String> =
     snapshot.errors.iter().map(|error| format!("{}: {}", error.path, error.error)).collect();
   for task in &snapshot.tasks {
-    for step in task.steps.iter().flatten() {
+    let steps = task.steps.iter().flatten();
+    for step in steps {
       if let Some(backend) = step.backend.as_deref().filter(|backend| !backend.is_empty())
         && let Err(error) = cfg.backends.check_backend_id(backend)
       {

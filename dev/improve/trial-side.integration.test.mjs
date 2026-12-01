@@ -5,8 +5,8 @@
 // removes the trial tree after a stop, so the next side for the commit starts, and that the stop line names a tree that
 // a SIGKILL left; one of them signals the whole side tree at once, as a call guard does, and checks that the cleanup
 // still ends and that the stop line still names the trial pid. The bench lock is a scratch file, so no case takes the
-// host's lock. Each case removes only the marker roots it names, stop<pid>x<n>; none removes the ux root of a
-// lock-free side.
+// host's lock. Each case runs its sides under its own directory and TMPDIR, and cleanupTest removes only that directory
+// and the case's own stop<pid>x<n> marker roots; no case names the ux root.
 // A test file's name ends in .test.mjs, so the bench-lock naming check in
 // dev/poor-network/lock.integration.test.mjs reads it as a test.
 
@@ -30,14 +30,30 @@ function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-// The marker root of a stop test's side, /tmp/improve-<direction>. This file names its own directories stop<pid>x<n>.
-// Any other direction, ux included, is a live improve round's root: the helper throws before it touches the filesystem.
+// The TMPDIR of one case's side: a directory inside the case's own directory, so the side's trial-pid file and its
+// trial tree sit under it and go with the case.
+function perTestTmp(dir) {
+  const tmp = path.join(dir, 'tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  return tmp;
+}
+
+// The one cleanup of a case: removes the case's own directories and its own marker roots. A marker direction must be a
+// stop<pid>x<n> name, which this file makes for its stop sides. Any other name, ux included, throws before anything is
+// removed, so a refused call leaves every root in place.
 const OWN_DIRECTION = /^stop\d+x\d+$/;
-function removeMarkerRoot(direction) {
-  if (!OWN_DIRECTION.test(direction)) {
-    throw new Error(`refusing to remove /tmp/improve-${direction}: this file removes only its stop<pid>x<n> roots`);
+function cleanupTest({ roots, directions = [] }) {
+  for (const direction of directions) {
+    if (!OWN_DIRECTION.test(direction)) {
+      throw new Error(`refusing to remove /tmp/improve-${direction}: this file removes only its stop<pid>x<n> roots`);
+    }
   }
-  fs.rmSync(path.join('/tmp', `improve-${direction}`), { recursive: true, force: true });
+  for (const root of roots) {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  for (const direction of directions) {
+    fs.rmSync(path.join('/tmp', `improve-${direction}`), { recursive: true, force: true });
+  }
 }
 
 // The environment of a process whose bench lock is the scratch file, so the test never reaches the host's lock.
@@ -65,15 +81,18 @@ function blindGrep(binDir) {
   return `${binDir}:${process.env.PATH}`;
 }
 
-// One lockless side: dev/improve/trial-side.sh runs `bash -c <body>` under a scratch home and evidence directory.
-function locklessSide(home, evidence, body, args, extraEnv = {}) {
+// One lockless side: dev/improve/trial-side.sh runs `bash -c <body>` under a scratch home, the case's evidence
+// directory and the case's TMPDIR. The side names direction ux, as a lockless side must, and never reaches the marker
+// root.
+function locklessSide(home, dir, body, args, extraEnv = {}) {
   return spawnSync('bash', [TRIAL_SIDE, 'bash', '-c', body, 'bash', ...args], {
     env: {
       ...scratchEnv(home),
       IMPROVE_DIRECTION: 'ux',
       IMPROVE_TRIAL_USE_LOCK: '0',
       IMPROVE_TRIAL_LOCK_WAIT_SECONDS: '5',
-      CHARLIEBOT_RELEASE_RUN_DIR: evidence,
+      CHARLIEBOT_RELEASE_RUN_DIR: path.join(dir, 'evidence'),
+      TMPDIR: perTestTmp(dir),
       ...extraEnv,
     },
     encoding: 'utf8',
@@ -154,8 +173,8 @@ async function waitFor(predicate, timeoutMs = 30000) {
 test('a lockless side records an unreadable holder at both points and runs its command', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const marker = path.join(dir, 'held');
   const evidence = path.join(dir, 'evidence');
   const ran = path.join(dir, 'ran');
@@ -166,7 +185,7 @@ test('a lockless side records an unreadable holder at both points and runs its c
     // The scan is blind from the first read, so the side never learns the holder of the lock it runs beside.
     const holderPids = heldLockPids(lockFile);
     assert.equal(holderPids.length, 1, `expected one held lock, found ${holderPids.length}`);
-    const side = locklessSide(home, evidence, 'touch "$1"; exit "$2"', [ran, '3'], {
+    const side = locklessSide(home, dir, 'touch "$1"; exit "$2"', [ran, '3'], {
       PATH: blindGrep(path.join(dir, 'bin')),
       BLIND_GREP_FLAG: marker,
     });
@@ -183,16 +202,15 @@ test('a lockless side records an unreadable holder at both points and runs its c
   } finally {
     fs.writeFileSync(`${marker}.release`, '');
     await holder.exited;
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir] });
   }
 });
 
 test('a holder that becomes unreadable at the side end keeps the command\'s exit code', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const marker = path.join(dir, 'held');
   const evidence = path.join(dir, 'evidence');
   const ran = path.join(dir, 'ran');
@@ -202,7 +220,7 @@ test('a holder that becomes unreadable at the side end keeps the command\'s exit
   try {
     await waitFor(() => fs.existsSync(marker));
     // The command makes the scan blind before it exits, so the start read names the holder and the end read cannot.
-    const side = locklessSide(home, evidence, 'touch "$1"; touch "$2"; exit "$3"', [ran, flag, '4'], {
+    const side = locklessSide(home, dir, 'touch "$1"; touch "$2"; exit "$3"', [ran, flag, '4'], {
       PATH: blindGrep(path.join(dir, 'bin')),
       BLIND_GREP_FLAG: flag,
     });
@@ -221,25 +239,46 @@ test('a holder that becomes unreadable at the side end keeps the command\'s exit
   } finally {
     fs.writeFileSync(`${marker}.release`, '');
     await holder.exited;
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir] });
   }
 });
 
 test('the trial and its server do not see a trial-pid variable in their environment', () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
-  const evidence = path.join(dir, 'evidence');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const envFile = path.join(dir, 'trial-env');
   try {
-    const side = locklessSide(home, evidence, 'env > "$1"', [envFile]);
+    const side = locklessSide(home, dir, 'env > "$1"', [envFile]);
     assert.equal(side.status, 0, side.stderr);
     // The pid file reaches the launcher as an argument, so the trial keeps the side's environment as main has it.
     const names = fs.readFileSync(envFile, 'utf8').split('\n').map((line) => line.slice(0, line.indexOf('=')));
     assert.ok(!names.includes('TRIAL_PID_FILE'), 'the trial environment carries TRIAL_PID_FILE');
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
+test('a lockless side keeps its trial-pid file under its TMPDIR while the trial runs', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  const evidence = path.join(dir, 'evidence');
+  try {
+    // Once the launcher has written the trial's pid, the trial lists the trial-pid files under its TMPDIR and reads
+    // them. The file must hold the trial's own pid, which is the pid of the body's shell.
+    const body = 'sleep 0.5; find "$TMPDIR" -maxdepth 1 -name "trial-side.*" > "$CHARLIEBOT_RELEASE_RUN_DIR/listing"; '
+      + 'find "$TMPDIR" -maxdepth 1 -name "trial-side.*" -exec cat {} + > "$CHARLIEBOT_RELEASE_RUN_DIR/content"; '
+      + 'printf "%s\\n" "$$" > "$CHARLIEBOT_RELEASE_RUN_DIR/trial.pid"';
+    const side = locklessSide(home, dir, body, []);
+    assert.equal(side.status, 0, side.stderr);
+    const listing = fs.readFileSync(path.join(evidence, 'listing'), 'utf8').trim().split('\n');
+    assert.equal(listing.length, 1, `expected one trial-pid file under TMPDIR, found: ${listing.join(' ')}`);
+    assert.equal(path.dirname(listing[0]), path.join(dir, 'tmp'), `the pid file is not under TMPDIR: ${listing[0]}`);
+    const trialPid = fs.readFileSync(path.join(evidence, 'trial.pid'), 'utf8').trim();
+    assert.equal(fs.readFileSync(path.join(evidence, 'content'), 'utf8').trim(), trialPid,
+      'the trial-pid file does not hold the trial pid');
+    assert.equal(fs.existsSync(listing[0]), false, 'the side left its trial-pid file behind');
+  } finally {
+    cleanupTest({ roots: [home, dir] });
   }
 });
 
@@ -285,6 +324,7 @@ function startStopSide(home, dir, extraEnv = {}) {
       ...scratchEnv(home),
       IMPROVE_DIRECTION: direction,
       CHARLIEBOT_RELEASE_RUN_DIR: path.join(dir, 'evidence'),
+      TMPDIR: perTestTmp(dir),
       STUB_DIR: dir,
       ...extraEnv,
     },
@@ -326,18 +366,24 @@ function sideRecordLines(evidence) {
   return fs.readFileSync(path.join(evidence, records[0]), 'utf8').trim().split('\n');
 }
 
-// The helper throws before its removal, so this case touches no file.
-test('the marker-root helper refuses ux and each name this file does not create', () => {
-  for (const direction of ['ux', '', 'stop1x', 'stop1x2/../..']) {
-    assert.throws(() => removeMarkerRoot(direction), /refusing to remove \/tmp\/improve-/);
+// The cleanup throws before it removes anything, so the case directory survives every refused call.
+test('the cleanup refuses ux and each other direction before it removes anything', () => {
+  const dir = scratch('trial-side-run-');
+  try {
+    for (const direction of ['ux', '', 'stop1x', 'stop1x2/../..']) {
+      assert.throws(() => cleanupTest({ roots: [dir], directions: [direction] }), /refusing to remove \/tmp\/improve-/);
+    }
+    assert.equal(fs.existsSync(dir), true, 'a refused cleanup removed the case directory');
+  } finally {
+    cleanupTest({ roots: [dir] });
   }
 });
 
 test('a SIGTERM to a running side stops its trial, frees the lock and records the stop', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const lockFile = path.join(home, LOCK_FILE);
   const side = startStopSide(home, dir);
   try {
@@ -356,17 +402,15 @@ test('a SIGTERM to a running side stops its trial, frees the lock and records th
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    removeMarkerRoot(side.direction);
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir], directions: [side.direction] });
   }
 });
 
 test('a trial that ignores SIGTERM is SIGKILLed at the stop bound, and its side still stops', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const lockFile = path.join(home, LOCK_FILE);
   const side = startStopSide(home, dir, { STUB_IGNORE_TERM: '1', IMPROVE_TRIAL_STOP_WAIT_SECONDS: '2' });
   try {
@@ -385,17 +429,15 @@ test('a trial that ignores SIGTERM is SIGKILLed at the stop bound, and its side 
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    removeMarkerRoot(side.direction);
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir], directions: [side.direction] });
   }
 });
 
 test('a SIGTERM while a side waits for the bench lock starts no trial and leaves the holder its lock', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const marker = path.join(dir, 'held');
   const lockFile = path.join(home, LOCK_FILE);
   const holder = startHolder(home, marker);
@@ -412,13 +454,9 @@ test('a SIGTERM while a side waits for the bench lock starts no trial and leaves
     assert.equal(fs.existsSync(path.join(dir, 'trial.pid')), false, 'a trial started during the lock wait');
     assert.equal(lockFree(lockFile), false, 'the stop freed the lock the holder keeps');
   } finally {
-    if (side !== null) {
-      removeMarkerRoot(side.direction);
-    }
     fs.writeFileSync(`${marker}.release`, '');
     await holder.exited;
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir], directions: side === null ? [] : [side.direction] });
   }
 });
 
@@ -478,8 +516,7 @@ function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
   fs.writeFileSync(`${binary}.source-commit`, `${STOP_COMMIT}\n`);
   const stub = path.join(dir, 'tree-trial.sh');
   fs.writeFileSync(stub, TREE_STUB, { mode: 0o755 });
-  const tmpdir = path.join(dir, 'tmp');
-  fs.mkdirSync(tmpdir, { recursive: true });
+  const tmpdir = perTestTmp(dir);
   const { tree, tempRoot } = trialPaths(tmpdir, STOP_COMMIT);
   stopCount += 1;
   const direction = useLock === '0' ? 'ux' : `stop${process.pid}x${stopCount}`;
@@ -510,8 +547,8 @@ function startTreeSide(home, dir, useLock, evidence, extraEnv = {}) {
 for (const useLock of ['1', '0']) {
   test(`a SIGTERM to a side (IMPROVE_TRIAL_USE_LOCK=${useLock}) lets the trial's cleanup remove its tree, and the next `
     + 'side for the commit starts', { timeout: 60000 }, async () => {
-    const home = scratch('improve-trial-home-');
-    const dir = scratch('improve-trial-run-');
+    const home = scratch('trial-side-home-');
+    const dir = scratch('trial-side-run-');
     const lockFile = path.join(home, LOCK_FILE);
     const side = startTreeSide(home, dir, useLock, 'evidence-stopped');
     let next = null;
@@ -542,15 +579,12 @@ for (const useLock of ['1', '0']) {
       assert.equal(run.status, 0, run.stderr);
       assert.doesNotMatch(run.stderr, /preflight failed/);
     } finally {
-      // A lock-free side runs as ux, whose root the round owns, so only a locked side's roots are removed here.
-      if (useLock === '1') {
-        removeMarkerRoot(side.direction);
-        if (next !== null) {
-          removeMarkerRoot(next.direction);
-        }
+      // A lock-free side names ux, the round's own root, so only a locked side's stop roots are removed here.
+      const directions = useLock === '1' ? [side.direction] : [];
+      if (useLock === '1' && next !== null) {
+        directions.push(next.direction);
       }
-      fs.rmSync(home, { recursive: true, force: true });
-      fs.rmSync(dir, { recursive: true, force: true });
+      cleanupTest({ roots: [home, dir], directions });
     }
   });
 }
@@ -558,8 +592,8 @@ for (const useLock of ['1', '0']) {
 test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line names the trial paths that remain', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const side = startTreeSide(home, dir, '0', 'evidence', {
     STUB_IGNORE_TERM: '1',
     IMPROVE_TRIAL_STOP_WAIT_SECONDS: '2',
@@ -582,8 +616,7 @@ test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line 
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir] });
   }
 });
 
@@ -620,8 +653,8 @@ function treePids(root) {
 test('a TERM to the whole side tree lets the trial\'s cleanup end, and the stop line names the trial pid', {
   timeout: 60000,
 }, async () => {
-  const home = scratch('improve-trial-home-');
-  const dir = scratch('improve-trial-run-');
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
   const side = startTreeSide(home, dir, '0', 'evidence-whole-tree');
   try {
     await waitFor(() => fs.existsSync(path.join(dir, 'child.pid')));
@@ -646,7 +679,6 @@ test('a TERM to the whole side tree lets the trial\'s cleanup end, and the stop 
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
     // The side is lock-free, so its root is the ux round's, which this file never removes.
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    cleanupTest({ roots: [home, dir] });
   }
 });

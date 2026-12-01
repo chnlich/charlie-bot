@@ -28,7 +28,8 @@ stub server binds `127.0.0.1` port 0, so no case can reach the live server or ho
 From `rust/`:
 
 ```sh
-cargo-slot.sh test -p charliebot-cli --test golden
+cargo-slot.sh test -p charliebot-cli --test golden -- --ignored
 ```
 
-The cases replay against the built binary; the expectations stay as committed history.
+The cases replay against the built binary; the expectations stay as committed history. The replay is an
+integration test (`#[ignore = "integration"]`), so `--ignored` runs it; without that flag the target runs no case.

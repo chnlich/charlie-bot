@@ -1,8 +1,8 @@
 //! Process identity reads shared by run stores and task-tree liveness checks, and the `/proc/<pid>/stat` text and its
-//! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline`
-//! file of a process directory and its short command name (`comm`) are read here too: the process scans match a
-//! command line, and the leftover report names each process. The process root is listed here as well, by
-//! `list_process_dirs`, so each scan reads the same pid entries.
+//! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline` and
+//! `environ` files of a process directory and its short command name (`comm`) are read here too: the process scans
+//! match a command line or an environment entry, and the leftover report names each process. The process root is
+//! listed here as well, by `list_process_dirs`, so each scan reads the same pid entries.
 
 use std::fmt;
 use std::fs;
@@ -69,6 +69,13 @@ pub fn list_process_dirs(proc_root: &Path) -> io::Result<impl Iterator<Item = io
 /// each caller decides what that absence means.
 pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
   fs::read(process_dir.join(CMDLINE_FIELD))
+}
+
+/// The environment block of a process, from `/proc/<pid>/environ`: its `NAME=value` entries, each ended by a NUL byte.
+/// A process that has ended has no entry, so the read fails with `NotFound`; each caller decides what that absence
+/// means.
+pub fn read_environ(pid: u32) -> io::Result<Vec<u8>> {
+  fs::read(format!("/proc/{pid}/environ"))
 }
 
 /// The executable link of a process.

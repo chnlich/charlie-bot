@@ -1472,6 +1472,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_chat_threads::thread_read::AUTHOR_ID`; every message view in a thread read names the \
            author field from it.",
   },
+  OwnerRow {
+    name: "/proc/{pid}/environ",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_environ`.",
+  },
 ];
 
 /// Plain names that only an exact literal match catches. The path matcher reads a plain word as a path segment, so a

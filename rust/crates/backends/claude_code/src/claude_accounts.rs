@@ -26,6 +26,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED};
 use charliebot_core::model_id;
 use charliebot_core::paths;
+use charliebot_core::proc_identity;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_registry::backend::{
   IMPROVE_TOKEN_MIN_SECONDS, LaunchContext, MemberFailure, MemberReading, MemberWindow,
@@ -834,7 +835,7 @@ pub fn unreserved_cool_destination(
 
 /// The login whose credentials directory the process `pid` carries as `CLAUDE_CONFIG_DIR` in its environment.
 fn process_login(cfg: &CharlieBotConfig, pid: u32) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
-  let data = match fs::read(format!("/proc/{pid}/environ")) {
+  let data = match proc_identity::read_environ(pid) {
     Ok(data) => data,
     Err(_) => return Ok(None),
   };

@@ -61,6 +61,9 @@ use crate::session::{self, EventLog};
 use crate::text::{self, SyntheticText};
 use crate::{DATA_VERSION, Language, Shape};
 
+mod session_count;
+pub(crate) use session_count::check_session_count;
+
 /// The directory beside the sessions that holds the worktrees the run records name. Its dot keeps it out of the seed
 /// copy, which takes only visible directories.
 const WORKTREES_DIR: &str = ".worktrees";
@@ -170,13 +173,6 @@ const OPEN_TASK_LOOKBACK_SECONDS: u64 = 7 * 86_400;
 
 /// The open tasks whose last run has a live process at a release start. Production's release start resumed 10 runs.
 const LIVE_RUN_SESSIONS: usize = 10;
-
-/// The smallest count of the `TaskTree` shape. At 12 sessions `PARENT_SHARE` rounds to one parent slot, the first the
-/// tree has; below it no session can hold a child.
-const TREE_MIN_SESSIONS: usize = 12;
-/// The smallest count of the `ServeTaskTree` shape. Its fixture row and decoy are two open root tasks, and
-/// `REFERENCE_KEEPS` opens `318 * sessions / 8930` of them, which first reaches two at 43 sessions.
-const SERVE_MIN_SESSIONS: usize = 43;
 
 /// The file that lists each live run as `<session> <run>`, which a release start gives a live process.
 const LIVE_RUNS_NAME: &str = "live-runs.txt";
@@ -1080,26 +1076,6 @@ fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
     .with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// Refuses a session count below the shape's minimum, before any session is planned. Shapes other than the task-tree
-/// pair have no minimum. The error names the shape by its command-line name and states the minimum.
-pub fn check_session_count(shape: Shape, sessions: usize) -> Result<()> {
-  let (name, minimum, reason) = match shape {
-    Shape::TaskTree => {
-      ("task-tree", TREE_MIN_SESSIONS, "its tree needs a parent, and fewer sessions leave no parent slot to fill")
-    }
-    Shape::ServeTaskTree => (
-      "serve-task-tree",
-      SERVE_MIN_SESSIONS,
-      "its fixture row and decoy are two open tasks, and fewer sessions do not open two",
-    ),
-    Shape::Default | Shape::View | Shape::Search => return Ok(()),
-  };
-  if sessions < minimum {
-    bail!("the {name} shape needs at least {minimum} sessions, so {sessions} is refused: {reason}");
-  }
-  Ok(())
-}
-
 /// Writes a task-tree home of `sessions` sessions for `seed` into `staging`, whose final path is `home`. Returns the
 /// total event-log bytes.
 pub(crate) fn write_home(
@@ -1552,26 +1528,6 @@ mod tests {
     // The 09:06Z start's walk counted 7,938 follow-ups over 8,930 nodes. The run knots spread the finished runs over
     // this home's kept nodes, and the sum lands within a quarter of that reference.
     assert!((followups / scaled(7938.0, sessions) - 1.0).abs() < 0.25, "{followups} follow-ups");
-  }
-
-  /// Each task-tree shape refuses a count below its minimum, and the refusal states that minimum. The minimum itself is
-  /// accepted, and a shape without a minimum accepts any count.
-  #[test]
-  fn the_task_tree_shapes_refuse_counts_below_their_minimum() {
-    for (shape, minimum) in [(Shape::TaskTree, TREE_MIN_SESSIONS), (Shape::ServeTaskTree, SERVE_MIN_SESSIONS)] {
-      let refusal = check_session_count(shape, minimum - 1).expect_err("a count below the minimum is refused");
-      assert!(format!("{refusal:#}").contains(&minimum.to_string()), "{shape:?} refusal states {minimum}");
-      check_session_count(shape, minimum).expect("the minimum is supported");
-    }
-    check_session_count(Shape::Default, 1).expect("the default shape has no minimum");
-  }
-
-  /// A plan whose parent slots no manager fills is refused. At 12 sessions seed 38 has no manager that can be a parent,
-  /// so its children have no parent to draw, and the plan is refused rather than indexing an empty parent list.
-  #[test]
-  fn a_plan_with_no_eligible_parent_is_refused() {
-    let (_, _, sizes) = session::planned_home(TREE_MIN_SESSIONS, 38, Language::Mixed);
-    assert!(HomePlan::new(&sizes, 38, Language::Mixed, Shape::TaskTree).is_err(), "seed 38 has no parent");
   }
 }
 

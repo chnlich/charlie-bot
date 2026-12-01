@@ -404,10 +404,13 @@ mod tests {
   /// output path is not created and the directory beside it gains no staging directory.
   #[test]
   fn one_session_of_a_task_tree_shape_is_refused_before_any_output() {
-    for shape in [Shape::TaskTree, Shape::ServeTaskTree] {
+    for (shape, name, minimum) in [(Shape::TaskTree, "task-tree", 12), (Shape::ServeTaskTree, "serve-task-tree", 43)] {
       let dir = tempfile::tempdir().expect("a temporary directory");
       let home = dir.path().join("home");
-      generate(&home, 1, 1, shape, Language::Mixed).expect_err("one session is below the minimum");
+      let error = generate(&home, 1, 1, shape, Language::Mixed).expect_err("one session is below the minimum");
+      let message = format!("{error:#}");
+      assert!(message.contains(name), "the refusal names {name}: {message}");
+      assert!(message.contains(&minimum.to_string()), "the refusal states {minimum}: {message}");
       assert!(!home.exists(), "{shape:?} wrote {}", home.display());
       assert_eq!(fs::read_dir(dir.path()).expect("the directory").count(), 0, "{shape:?} left a staging directory");
     }

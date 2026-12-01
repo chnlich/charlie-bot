@@ -36,12 +36,10 @@ The For-you view shows your web replies and hides the rest of your turn output.
 
 ## When to set the session status
 
-- When the turn received an input and Waiting on you holds items, or the turn received a user message or a child report
-  and Remaining holds items, store a `web status set` after the last input that carries each such list as it stands
-  after that input. Waiting on you applies to every input; Remaining applies only to a turn that received a user message
-  or a child report, so a turn whose inputs are only agent messages or scheduled triggers owes no Remaining set. A
-  parent-approved session's Waiting on you list is exempt: its set refuses a non-empty one, so the set carries only its
-  Remaining list.
+- When the turn received an input and Waiting on you or Remaining holds items, store a `web status set` after the last
+  input that carries each such list as it stands after that input. Waiting on you and Remaining apply to every input,
+  whatever its kind. A parent-approved session's Waiting on you list is exempt: its set refuses a non-empty one, so the
+  set carries only its Remaining list.
 - When that status set prints the cold read of the kept items against this turn's record, act on each item before the
   next set: remove a settled item, rewrite a changed item, and keep an open item.
 - Otherwise, when no set above is owed, end the turn with the session status that matches what the turn did: store a

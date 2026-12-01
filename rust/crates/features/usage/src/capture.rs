@@ -406,7 +406,8 @@ fn thread_records(
   let session = &parts[parts.len() - 5];
   let thread = &parts[parts.len() - 3];
   let mut records = Vec::with_capacity(results.len());
-  for (index, result) in results.into_iter().enumerate() {
+  let indexed_results = results.into_iter().enumerate();
+  for (index, result) in indexed_results {
     let usage = usage_object(result.get("usage"))?;
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
     let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
@@ -541,7 +542,8 @@ fn run_record(
         let result = last_result(&previous_objects)?
           .ok_or_else(|| anyhow!("predecessor run {} has no result", run_id(&previous).unwrap_or("unknown")))?;
         let previous_counts = native_counts(usage_object(result.get("usage"))?, source)?;
-        for (current, prior) in counts.iter_mut().zip(previous_counts) {
+        let pairs = counts.iter_mut().zip(previous_counts);
+        for (current, prior) in pairs {
           if current.compare(prior).is_lt() {
             bail!("run {id} has a lower cumulative snapshot than predecessor run {}", run_id(&previous)?);
           }
@@ -683,7 +685,8 @@ impl<'a> ConversationRuns<'a> {
 }
 
 fn last_result(objects: &[Value]) -> anyhow::Result<Option<&Map<String, Value>>> {
-  for value in objects.iter().rev() {
+  let values = objects.iter().rev();
+  for value in values {
     let object = as_object(value, "run event")?;
     if is_type(object, RESULT) {
       return Ok(Some(object));

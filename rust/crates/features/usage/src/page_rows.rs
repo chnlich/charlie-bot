@@ -250,7 +250,8 @@ pub(crate) fn group_thousands(value: Count) -> String {
   };
   let digits = whole.unsigned_abs().to_string();
   let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-  for (index, digit) in digits.chars().enumerate() {
+  let indexed_digits = digits.chars().enumerate();
+  for (index, digit) in indexed_digits {
     if index > 0 && (digits.len() - index).is_multiple_of(3) {
       grouped.push(',');
     }

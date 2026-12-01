@@ -202,7 +202,9 @@ mod tests {
     let stat = read_pid_stat(std::process::id()).expect("the test process has a proc stat");
     assert!(!stat.pid_start.is_empty());
     assert!(!stat.state.is_empty());
-    assert_eq!(try_read_pid_stat(std::process::id()).expect("the test process has a stat text"), stat);
+    // The state can change between the two reads, so only the start tick, which a process keeps, is compared.
+    let checked = try_read_pid_stat(std::process::id()).expect("the test process has a stat text");
+    assert_eq!(checked.pid_start, stat.pid_start);
   }
 
   #[ignore = "integration"]

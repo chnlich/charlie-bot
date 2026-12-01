@@ -21,6 +21,10 @@ const PR_URL: &str = "https://github.com/chnlich/charlie-bot/pull/5046";
 const PATCH_PREFIX: &str = "api -X PATCH repos/chnlich/charlie-bot/pulls/5046";
 /// The round's `repository` fact, in the `HOST/OWNER/REPO` form that `gh --repo` takes. Every gh call of a round names it.
 const ROUND_REPOSITORY: &str = "github.com/chnlich/charlie-bot";
+/// The round's origin as its clone configures it, and the SSH push URL that the outside merge entry sets for its
+/// landing-queue push. The entry pushes over SSH as a round does, so its preflight reads an origin of this form.
+const ROUND_ORIGIN: &str = "https://github.com/chnlich/charlie-bot";
+const ROUND_SSH_PUSH_URL: &str = "git@github.com:chnlich/charlie-bot.git";
 
 fn github_post() -> PathBuf {
   harness::repo_root().join("dev/improve/github-post.sh")
@@ -3349,8 +3353,9 @@ fn live_revision_bin(home: &Path) -> PathBuf {
 }
 
 /// Makes the sandbox root a clone whose origin holds the pull request's head at `refs/pull/5046/head`. The merge entry
-/// fetches that head into the clone it runs in, so the entry needs a clone with an origin to fetch from.
-fn pr_head_clone(sandbox: &Sandbox, env: &Env) {
+/// fetches that head into the clone it runs in, so the entry needs a clone with an origin to fetch from. Returns the
+/// bare origin's path, which `merge_push_auth_env` sends the entry's GitHub URLs back to.
+fn pr_head_clone(sandbox: &Sandbox, env: &Env) -> String {
   let mut env = env.clone();
   env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
   env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
@@ -3369,6 +3374,33 @@ fn pr_head_clone(sandbox: &Sandbox, env: &Env) {
   git_in(&env, root, &["add", "pr-head.txt"]);
   git_in(&env, root, &["commit", "-q", "-m", "pr head"]);
   git_in(&env, root, &["push", "-q", "origin", "HEAD:refs/pull/5046/head"]);
+  origin.display().to_string()
+}
+
+/// Adds one entry to the environment's git configuration, which every git process the command starts reads. The entry
+/// takes the next index, so entries the entry point adds keep theirs.
+fn add_git_config_entry(env: &mut Env, key: &str, value: &str) {
+  let index: usize = env.get("GIT_CONFIG_COUNT").map_or(0, |count| count.parse().expect("a numeric GIT_CONFIG_COUNT"));
+  env.insert(format!("GIT_CONFIG_KEY_{index}"), key.to_string());
+  env.insert(format!("GIT_CONFIG_VALUE_{index}"), value.to_string());
+  env.insert("GIT_CONFIG_COUNT".to_string(), (index + 1).to_string());
+}
+
+/// Gives a merge entry the push authentication a round's clone has while the sandbox's origin stays local: the origin
+/// names the round's GitHub repository, and `url.*.insteadOf` sends both that URL and the SSH push URL the entry sets
+/// back to `local_origin`. Nothing reaches GitHub.
+fn merge_push_auth_env(env: &mut Env, local_origin: &str) {
+  add_git_config_entry(env, "remote.origin.url", ROUND_ORIGIN);
+  add_git_config_entry(env, &format!("url.{local_origin}.insteadOf"), ROUND_ORIGIN);
+  add_git_config_entry(env, &format!("url.{local_origin}.insteadOf"), ROUND_SSH_PUSH_URL);
+}
+
+/// A readable identity for the entry's `ssh -G` check: the stub answers each lookup with a key file in the sandbox, so
+/// no host's SSH configuration decides the test.
+fn stub_ssh_identity(sandbox: &Sandbox) {
+  let key = sandbox.root().join("id_ed25519");
+  std::fs::write(&key, "test identity\n").unwrap();
+  sandbox.stub("ssh", &format!("[[ $1 == -G ]] || exit 1\nprintf 'identityfile %s\\n' '{}'\n", key.display()));
 }
 
 /// A round host for the entry point: the round profile home with its leak patterns file, the runner's live link and
@@ -3411,7 +3443,9 @@ impl RoundHost {
     std::fs::create_dir_all(&kit_dir).unwrap();
     harness::write_executable(&kit_dir.join("github-post.sh"), kit_script);
     let kit_revision = runner_checkout(&sandbox, &env, &["the round's kit rule\n"]).remove(0);
-    pr_head_clone(&sandbox, &env);
+    let local_origin = pr_head_clone(&sandbox, &env);
+    merge_push_auth_env(&mut env, &local_origin);
+    stub_ssh_identity(&sandbox);
     let evidence = home.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();
     std::fs::write(evidence.join("inflight-files.txt"), "").unwrap();
@@ -3799,11 +3833,17 @@ fn live_entry_host(world: &MergeWorld) {
   let live_cli = bin.join(format!("charliebot-{LIVE_REVISION}"));
   harness::write_executable(&live_cli, format!("#!/usr/bin/env bash\nexec '{binary}' \"$@\"\n"));
   std::os::unix::fs::symlink(harness::repo_root(), bin.join(LIVE_REVISION).join("kit")).unwrap();
+  stub_ssh_identity(&world.sandbox);
 }
 
-/// Runs the merge entry with `args` from the world's clone, which is the sandbox worktree.
+/// Runs the merge entry with `args` from the world's clone, which is the sandbox worktree. The entry pushes its
+/// landing-queue ref over SSH, so its environment names the round's GitHub origin and sends those URLs back to the
+/// sandbox's bare origin.
 fn run_merge_entry(world: &MergeWorld, args: &[&str]) -> Run {
-  let mut command = harness::command("bash", &world.env);
+  let local_origin = git_in(&world.env, world.sandbox.root(), &["config", "--get", "remote.origin.url"]);
+  let mut env = world.env.clone();
+  merge_push_auth_env(&mut env, &local_origin);
+  let mut command = harness::command("bash", &env);
   command.arg(merge_outside_round()).args(args);
   run_in(&mut command, world.sandbox.root())
 }

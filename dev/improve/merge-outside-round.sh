@@ -11,9 +11,12 @@
 # one that does not resolve is refused by name as a relative path.
 #
 # Before any call to GitHub, the script checks each item that the merge depends on. A missing item stops it with a
-# refusal that names the item: exit 2, nothing merged. Then it fetches the pull request's head into the current clone,
-# so the claim check reads that head, and runs the live revision's github-post.sh pr-merge in that setup. That call's
-# exit code is the script's own.
+# refusal that names the item: exit 2, nothing merged. The queue entry's push is one such item. A round's clone pushes
+# over SSH (git@<host>:<owner>/<repo>.git) with the identity key that ssh -G names for the host. This call does the
+# same: it checks that such a key is readable, and it sets the clone's SSH push URL in the call's git environment, so
+# no config file or credential changes. Then it fetches the pull request's head into the current clone, so the claim
+# check reads that head, and runs the live revision's github-post.sh pr-merge in that setup. That call's exit code is
+# the script's own.
 #
 # Exit codes: 2 a refusal (nothing sent); otherwise pr-merge's exit code (75: no landing-queue turn within the wait,
 # nothing merged; 4: sent, but GitHub does not show it merged).
@@ -27,6 +30,36 @@ source "$script_dir/github-repo.sh"
 usage() {
   printf 'usage: merge-outside-round.sh --evidence-dir <dir> [--review-record <file>] <PR>\n' >&2
   exit 2
+}
+
+# push_identity <host>: refuse by name unless the SSH client would find a readable identity key for <host>. ssh -G
+# prints each identity file it tries with its ~ unexpanded, so the path expands against HOME here. A round's push takes
+# the same key: its environment holds no token and no credential helper.
+push_identity() {
+  local host=$1 ssh_config key value identity
+  ssh_config=$(ssh -G "$host") \
+    || refuse "cannot read the SSH client's configuration for $host, so the queue's push has no identity"
+  while read -r key value; do
+    [[ $key == identityfile ]] || continue
+    identity=${value/#\~/$HOME}
+    if [[ -r $identity ]]; then
+      return 0
+    fi
+  done <<<"$ssh_config"
+  refuse "no SSH identity for $host is readable (ssh -G names no identity file that exists), so the queue's push" \
+    "cannot authenticate"
+}
+
+# set_push_url <host> <owner/repo>: point this call's git pushes at the SSH URL of the clone's origin, as a round's
+# clone does. git reads GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> in every process this call starts, so
+# the landing queue's push, made by the charliebot binary, takes the URL. A caller's own entries keep their place: the
+# new entry takes the next index.
+set_push_url() {
+  local host=$1 path=$2 count
+  count=${GIT_CONFIG_COUNT:-0}
+  export GIT_CONFIG_COUNT=$((count + 1))
+  export "GIT_CONFIG_KEY_$count=remote.origin.pushurl"
+  export "GIT_CONFIG_VALUE_$count=git@$host:$path.git"
 }
 
 evidence_dir='' review_record='' pr=''
@@ -52,6 +85,15 @@ evidence_revision=$(<"$evidence_dir/kit-revision")
   || refuse "$evidence_dir/kit-revision holds no full kit revision"
 kit_skills_dir "$evidence_revision" > /dev/null \
   || refuse "the runner checkout holds no skills tree for kit revision $evidence_revision"
+
+# The queue entry's push goes to the clone's origin over SSH, as a round's push does. The origin names the GitHub
+# repository that the push reaches; the origin URL is not printed, because it may carry a credential.
+origin=$(git config --get remote.origin.url) \
+  || refuse "the current directory has no clone whose origin is set, so the queue's push has no SSH URL"
+parse_github_origin "$origin" \
+  || refuse "the clone's origin names no GitHub repository, so the queue's push has no SSH URL"
+push_identity "$gh_hostname"
+set_push_url "$gh_hostname" "$gh_repository_path"
 
 # The claim check reads the pull request's head from this clone, and a clone without that head refuses the merge as a
 # missing object. GitHub keeps the head at refs/pull/<number>/head; gh gives the number for a number or a URL. The head

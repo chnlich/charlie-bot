@@ -3,6 +3,10 @@
 # GitHub. A case in a round says whether the switch refuses the merge before any gh call or lets it reach gh. The stub
 # answers the draft read, so a merge that passes the switch stops at the draft check with its gh call recorded.
 #
+# The last cases run merge-outside-round.sh on a round host built under TMP_ROOT: its push check refuses by name when no
+# SSH identity is readable, and with one it gives the call the clone's SSH push URL. The stub ssh answers `ssh -G`, and
+# the clone's GitHub origin is rewritten to a local bare repository, so the fetch and the live script stay local.
+#
 #   dev/improve/round-merge.test.sh
 set -euo pipefail
 
@@ -150,5 +154,119 @@ env -u ENABLE_ROUND_MERGE -u IMPROVE_LAUNCH_DIR ENABLE_ROUND_MERGE=0 "$MERGE_OUT
 grep -qF 'round profile home is missing' "$TMP_ROOT/stderr" \
   || fail_case "the outside merge did not reach its own setup check"
 grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refused the outside merge"
+
+# outside_round_host <name>: build one round host under $TMP_ROOT/<name> for a merge of PR 5 outside a round. Its home
+# holds the round profile home, the live revision's tools and kit (a stub github-post.sh that records its arguments and
+# its GIT_CONFIG environment), the runner's checkout with the kit revision's skills, stub gh and ssh, and the evidence
+# directory. The clone's origin is GitHub's URL; run_outside_merge rewrites that URL to a local bare repository.
+outside_round_host() {
+  local root=$TMP_ROOT/$1 home runner rev
+  home=$root/home
+  runner=$home/improve/runner
+  mkdir -p -- "$home/bin" "$home/improve/home" "$runner/bin" "$root/evidence"
+  printf 'improve-test-pattern-never-present\n' >"$home/improve/home/skills_leak_patterns.local.txt"
+
+  git init -q "$runner/charlie-bot"
+  mkdir -p -- "$runner/charlie-bot/skills"
+  printf 'skill\n' >"$runner/charlie-bot/skills/readme.md"
+  git -C "$runner/charlie-bot" add skills
+  git -C "$runner/charlie-bot" -c user.name=test -c user.email=test@example.invalid commit -q -m kit
+  rev=$(git -C "$runner/charlie-bot" rev-parse HEAD)
+
+  # The runner lays out the live revision's charliebot as bin/charliebot -> charliebot-<rev>, and bin/<rev>/charliebot
+  # -> ../charliebot-<rev>.
+  printf '#!/bin/sh\nexit 0\n' >"$runner/bin/charliebot-$rev"
+  chmod 755 -- "$runner/bin/charliebot-$rev"
+  ln -s -- "charliebot-$rev" "$runner/bin/charliebot"
+  mkdir -p -- "$runner/bin/$rev/kit/dev/improve"
+  ln -s -- "../charliebot-$rev" "$runner/bin/$rev/charliebot"
+  cat >"$runner/bin/$rev/kit/dev/improve/github-post.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$LIVE_LOG"
+env | sed -n '/^GIT_CONFIG_/p' >>"$LIVE_LOG"
+EOF
+  chmod 755 -- "$runner/bin/$rev/kit/dev/improve/github-post.sh"
+
+  : >"$root/evidence/inflight-files.txt"
+  : >"$root/evidence/round-events.ndjson"
+  printf '%s\n' "$rev" >"$root/evidence/kit-revision"
+  printf 'github.com/chnlich/charlie-bot\n' >"$root/evidence/repository"
+
+  # The bare repository holds PR 5's head at refs/pull/5/head, which the clone's fetch reads.
+  git init -q --bare "$root/origin.git"
+  git init -q "$root/clone"
+  git -C "$root/clone" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m pr
+  git -C "$root/clone" push -q "$root/origin.git" HEAD:refs/pull/5/head
+  git -C "$root/clone" remote add origin https://github.com/chnlich/charlie-bot
+
+  cat >"$home/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+case "$*" in
+  *"pr view 5 "*"--json number"*) printf '5\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat >"$home/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+# The stub answers `ssh -G <host>` with the default identity line; a host without that key file has no readable
+# identity.
+[[ $1 == -G ]] || exit 1
+printf 'identityfile ~/.ssh/id_ed25519\n'
+EOF
+  chmod 755 -- "$home/bin/gh" "$home/bin/ssh"
+}
+
+# run_outside_merge <name>: run merge-outside-round.sh for PR 5 from the case's clone, with the case's home first on
+# PATH. The status goes to got, the stderr to $TMP_ROOT/stderr, and the gh and live-script records to the case's logs.
+# The environment is set in a subshell, so the rewrite of the origin does not reach the test's own git calls.
+run_outside_merge() {
+  local root=$TMP_ROOT/$1
+  got=0
+  rm -f -- "$root/gh.log" "$root/live.log"
+  (
+    cd -- "$root/clone"
+    export HOME=$root/home PATH=$root/home/bin:$PATH
+    export GH_LOG=$root/gh.log LIVE_LOG=$root/live.log
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0="url.$root/origin.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/chnlich/charlie-bot
+    unset ENABLE_ROUND_MERGE IMPROVE_LAUNCH_DIR
+    "$MERGE_OUTSIDE" --evidence-dir "$root/evidence" 5
+  ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || got=$?
+}
+
+case_name='the outside merge refuses by name when no SSH identity is readable'
+outside_round_host no-identity
+run_outside_merge no-identity
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'no SSH identity for github.com is readable' "$TMP_ROOT/stderr" \
+  || fail_case "the refusal does not name the SSH identity"
+[[ ! -e $TMP_ROOT/no-identity/gh.log ]] || fail_case "gh was called before the push check"
+[[ ! -e $TMP_ROOT/no-identity/live.log ]] || fail_case "the live script ran after the refusal"
+
+case_name='the outside merge gives the queue push the SSH push URL when an identity is readable'
+outside_round_host identity
+mkdir -p -- "$TMP_ROOT/identity/home/.ssh"
+printf 'test key\n' >"$TMP_ROOT/identity/home/.ssh/id_ed25519"
+run_outside_merge identity
+(( got == 0 )) || fail_case "exit $got, want 0"
+live=$TMP_ROOT/identity/live.log
+grep -qx 'GIT_CONFIG_COUNT=2' "$live" || fail_case "the call's git environment does not count its push URL entry"
+grep -qx 'GIT_CONFIG_KEY_1=remote.origin.pushurl' "$live" || fail_case "the live script lacks the push URL key"
+grep -qx 'GIT_CONFIG_VALUE_1=git@github.com:chnlich/charlie-bot.git' "$live" \
+  || fail_case "the push URL is not the clone's SSH URL"
+# The URL lives only in the call's environment: the clone's config and the home's git config stay as they were.
+if git -C "$TMP_ROOT/identity/clone" config --get remote.origin.pushurl > /dev/null; then
+  fail_case "the clone's config gained a push URL"
+fi
+[[ ! -e $TMP_ROOT/identity/home/.gitconfig ]] || fail_case "a global git config was written"
+
+case_name='the outside merge refuses by name when the clone origin names no GitHub repository'
+outside_round_host local-origin
+git -C "$TMP_ROOT/local-origin/clone" remote set-url origin "$TMP_ROOT/local-origin/origin.git"
+run_outside_merge local-origin
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF 'names no GitHub repository' "$TMP_ROOT/stderr" || fail_case "the refusal does not name the origin"
+[[ ! -e $TMP_ROOT/local-origin/gh.log ]] || fail_case "gh was called before the origin check"
 
 printf 'round-merge tests passed\n'

@@ -1,11 +1,13 @@
-//! HTML tokenizer, character-reference, and page-open fold primitives.
+//! HTML tokenizer, character-reference, page-open fold primitives, and the page assembly of a genre template.
 
 mod elements;
 mod entities;
 mod fold;
+mod page_assembly;
 mod parser;
 
 pub use elements::{BLOCK_TAGS, VOID_TAGS};
 pub use entities::{EscapeContext, escape, unescape};
 pub use fold::folds_at_open;
+pub use page_assembly::{assemble_page, template_body};
 pub use parser::{Event, EventKind, ParseError, StreamEvent, parse, parse_with};

@@ -14,7 +14,8 @@
 //! a served copy opens the pages of its own directory.
 //!
 //! The pass adds lines only: every other line of the log keeps its bytes. It draws from a stream seeded by the session
-//! id, so the other generated content keeps its bytes too.
+//! id, so the other generated content keeps its bytes too. A page's text draws from its own stream (`artifact_pages`),
+//! so the file names and the card messages do not depend on the text of the pages.
 
 use std::fs;
 use std::io::Write;
@@ -30,6 +31,7 @@ use charliebot_store::run_records;
 use serde_json::Value;
 
 use crate::Language;
+use crate::artifact_pages::{self, GENRES};
 use crate::replies::{self, LINK_LABELS};
 use crate::rng::Rng;
 use crate::session::{assistant_text_event, session_id};
@@ -42,8 +44,6 @@ pub(crate) const CARD_SESSION_EVERY: usize = 200;
 pub(crate) const LONGEST_TITLE_CHARS: usize = 63;
 /// The directory of a session's artifact pages, beside its `data/` directory.
 const ARTIFACTS_DIR: &str = "artifacts";
-/// The genres that the live file names begin with (`prompts/manager_workflows.md`).
-const GENRES: [&str; 4] = ["explain", "debug", "sitrep", "understanding"];
 /// The words that the synthetic topic slugs repeat.
 const SLUG_WORDS: [&str; 10] =
   ["queue", "render", "timing", "review", "rollout", "batch", "sidebar", "retry", "digest", "replay"];
@@ -138,19 +138,19 @@ fn write_pages(node: &CardNode, cards: usize, rng: &mut Rng) -> Result<Vec<Strin
       0 => LONGEST_TITLE_CHARS,
       _ => rng.range(OTHER_TITLE_CHARS.0, OTHER_TITLE_CHARS.1) as usize,
     };
-    let name = artifact_name(rng, ordinal, chars);
+    let (genre, name) = artifact_name(rng, ordinal, chars);
     let path = dir.join(&name);
-    fs::write(&path, page_html(&name, rng, node.language))
-      .with_context(|| format!("cannot write {}", path.display()))?;
+    let html = artifact_pages::page(genre, &name, node.id, node.language)?;
+    fs::write(&path, html).with_context(|| format!("cannot write {}", path.display()))?;
     names.push(name);
   }
   Ok(names)
 }
 
-/// A file name of `chars` characters in the live form: a genre, a topic slug and a version. The slug repeats the
-/// synthetic words and is cut to its length.
-fn artifact_name(rng: &mut Rng, ordinal: usize, chars: usize) -> String {
-  let genre = rng.choose(&GENRES);
+/// A genre and a file name of `chars` characters in the live form: a genre, a topic slug and a version. The slug
+/// repeats the synthetic words and is cut to its length.
+fn artifact_name(rng: &mut Rng, ordinal: usize, chars: usize) -> (&'static str, String) {
+  let genre = *rng.choose(&GENRES);
   let suffix = format!("_v{}.html", ordinal + 1);
   let slug_chars = chars - genre.len() - 1 - suffix.len();
   let mut slug = String::new();
@@ -165,26 +165,7 @@ fn artifact_name(rng: &mut Rng, ordinal: usize, chars: usize) -> String {
     slug.pop();
     slug.push('x');
   }
-  format!("{genre}_{slug}{suffix}")
-}
-
-/// A synthetic artifact page: a title, a heading and two to four paragraphs, in the document form of an artifact page.
-fn page_html(name: &str, rng: &mut Rng, language: Language) -> String {
-  let mut html = format!(
-    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{name}</title>\n\
-     <style>body {{ font-family: sans-serif; line-height: 1.5; margin: 16px; }}</style>\n</head>\n<body>\n\
-     <h1>{name}</h1>\n"
-  );
-  for _ in 0..rng.range(2, 4) {
-    html.push_str(&format!("<p>{}</p>\n", escape(&text::paragraph(rng, language))));
-  }
-  html.push_str("</body>\n</html>\n");
-  html
-}
-
-/// The text with its markup characters escaped, for a text node of a page.
-fn escape(text: &str) -> String {
-  text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+  (genre, format!("{genre}_{slug}{suffix}"))
 }
 
 /// A markdown link to `url` with a label from the reply labels.

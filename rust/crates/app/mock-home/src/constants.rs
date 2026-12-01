@@ -2,8 +2,12 @@
 //! words.
 
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
-/// to the bytes that `generate` writes. Version 12 ends each manager session's longest web reply at a whole sentence
-/// within the reply budget (`replies::longest`). Version 11 adds HTML artifact cards: every 200th session in plan order
+/// to the bytes that `generate` writes. Version 13 builds each artifact page from its genre's template under
+/// `prompts/`, with synthetic prose filling the template's blocks (`artifact_pages`, `page_fill`). A page's prose draws
+/// from a stream of its own, so the card messages that link the pages change in file names and rows, and no other line
+/// does.
+/// Version 12 ends each manager session's longest web reply at a whole sentence within the reply budget
+/// (`replies::longest`). Version 11 adds HTML artifact cards: every 200th session in plan order
 /// carries chat messages that link its artifact pages, and the pages sit in the session's `artifacts/` directory
 /// (`artifact_cards`). Version 10 adds each manager session's web replies to its event log (`replies`) and writes the
 /// version as the manifest's `data_version`. Version 9 is the task-tree shape, which the improve rounds
@@ -11,7 +15,7 @@
 /// also writes the fixture row that a ux round captures: one sidebar row that carries six row indicators (the child
 /// count, the unread dot, the pending-trigger bell, both waiting boxes and the loader) with a long display name and a
 /// backend whose label is long (`task_tree::ServeFixture`).
-pub const DATA_VERSION: &str = "12";
+pub const DATA_VERSION: &str = "13";
 /// The session count of the production home, and the default of `generate`: the live store's session directories when
 /// it was measured (14,451 at 18:04Z on 2026-11-19).
 pub const PRODUCTION_SESSIONS: usize = 14_451;

@@ -33,6 +33,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/voice/src/api.rs", // /voice-recordings
   "rust/crates/infra/compat/src/jinja.rs", // the template environment every page renders through
   "rust/crates/infra/compat/src/responses.rs", // the HTML response helper
+  "rust/crates/infra/html/src/page_assembly.rs", // the page assembly of the artifact wrap verb
   "rust/crates/runtime/registry/src/icons.rs", // icon markup of pages and the directory listing
   "rust/crates/runtime/registry/src/inlined_markup.rs", // the served form of every page's markup
   "rust/crates/runtime/registry/src/inlined_script.rs", // the served form of inline scripts
@@ -62,8 +63,8 @@ mod harness {
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
     (
-      "rust/crates/app/mock-home/src/artifact_cards.rs",
-      "writes the synthetic artifact pages of a mock home as test data into its sessions; it renders no page template",
+      "rust/crates/app/mock-home/src/page_fill.rs",
+      "fills a genre template's prose for a mock home's synthetic pages, test data that page_assembly.rs assembles",
     ),
     (
       "rust/crates/features/artifacts/src/artifact_check.rs",

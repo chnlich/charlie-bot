@@ -281,11 +281,13 @@ pub fn serialize_frame(frame: &Value) -> StoreResult<String> {
 /// message delta, and it reads neither of the other two. The match below sets each other raw event: an arm of `true`
 /// sends the raw event whole, and an arm of `false` does not send it.
 /// An empty `uploaded_files` and a null `input_mode` on a user echo are left out, as the page reads them as absent. A
-/// streamed-draft commit folds into the frame that follows it in the same event (see [`fold_commits`]).
+/// message frame's `from_session` is left out, as the page names the sender by `from_session_name`. A streamed-draft
+/// commit folds into the frame that follows it in the same event (see [`fold_commits`]).
 pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
   let mut frames = deltas;
   for frame in &mut frames {
     trim_user_echo(frame);
+    trim_message_provenance(frame);
   }
   let mut unnamed = UnnamedPass::new("socket_frames");
   let passes_payload = match ChatEventType::of(event.get("type").and_then(Value::as_str)) {
@@ -421,6 +423,17 @@ fn is_round_separator(frame: &Value) -> bool {
   frame.get("type").and_then(Value::as_str) == Some("message")
     && frame["message"]["role"] == "separator"
     && frame["message"].get("kind").is_none()
+}
+
+/// Leaves out a message frame's `from_session`. The page names an agent message's sender by `from_session_name`
+/// (web/static/js/chat/rendering.js), and the stored event keeps the id.
+fn trim_message_provenance(frame: &mut Value) {
+  if frame.get("type").and_then(Value::as_str) != Some("message") {
+    return;
+  }
+  if let Some(message) = frame.get_mut("message").and_then(Value::as_object_mut) {
+    message.remove(event_types::FROM_SESSION);
+  }
 }
 
 /// Leaves out a user echo's empty `uploaded_files` and null `input_mode`.
@@ -773,6 +786,21 @@ mod tests {
           "role": "user", "content": "hi", "uploaded_files": ["a.png"], "input_mode": "voice", "event_index": 3,
         }}),
       ]
+    );
+  }
+
+  #[test]
+  fn an_agent_message_frame_keeps_its_sender_name_and_leaves_out_its_session_id() {
+    let event = json!({"type": "agent_message"});
+    let notice = json!({"type": "message", "message": {
+      "role": "agent_message", "content": "notice", "from_session": "source", "from_session_name": "Survey",
+      "event_index": 6,
+    }});
+    assert_eq!(
+      socket_frames(&event, 6, vec![notice]).unwrap(),
+      vec![json!({"type": "message", "message": {
+        "role": "agent_message", "content": "notice", "from_session_name": "Survey", "event_index": 6,
+      }})]
     );
   }
 

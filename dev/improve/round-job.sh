@@ -15,7 +15,8 @@
 # cgroup: the round's own guarded commands read it from CHARLIEBOT_SESSION_CGROUP, and the runner exports it.
 #
 # Start the job in the background and keep its pid; the entry keeps the pid across its exec, so the pid is the job's.
-# landing.md's background-job category rule states the contract, and its "A side past one tool call" recipe shows a side.
+# landing.md's background-job category rule states the contract, and its "A side past one tool call" recipe shows a
+# side.
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve round job:'
@@ -25,7 +26,7 @@ if (( $# == 0 )); then
   exit 2
 fi
 if [[ -z ${CHARLIEBOT_SESSION_CGROUP:-} ]]; then
-  printf '%s CHARLIEBOT_SESSION_CGROUP is unset or empty; a round background job moves into the round cgroup, and this entry starts no job in the call cgroup\n' \
+  printf '%s CHARLIEBOT_SESSION_CGROUP is unset or empty; the job does not start in the call cgroup\n' \
     "$STDERR_PREFIX" >&2
   exit 2
 fi
@@ -44,15 +45,15 @@ if [[ ! -f $cgroup/cgroup.procs ]]; then
 fi
 # Writing 0 moves this process. The exec below then carries the job, and every process it starts, into the same cgroup.
 if ! { printf '0' >"$cgroup/cgroup.procs"; } 2>/dev/null; then
-  printf '%s cannot move this job into CHARLIEBOT_SESSION_CGROUP=%s; this user must be able to write that cgroup cgroup.procs, so the job does not start in the call cgroup\n' \
+  printf '%s this user cannot write the cgroup.procs of CHARLIEBOT_SESSION_CGROUP=%s; the job does not start\n' \
     "$STDERR_PREFIX" "$cgroup" >&2
   exit 2
 fi
 # The move is the contract, so it is checked on the process itself: a call cgroup is never a fallback.
 self=$(sed -n 's/^0:://p' /proc/self/cgroup)
 if [[ -z $self ]] || [[ $(cd -- "$cgroup" && pwd -P) != "/sys/fs/cgroup$self" ]]; then
-  printf '%s the job did not move into CHARLIEBOT_SESSION_CGROUP=%s; it is in %s, and it does not start in the call cgroup\n' \
-    "$STDERR_PREFIX" "$cgroup" "${self:-an unknown cgroup}" >&2
+  printf '%s the job is in %s, not in CHARLIEBOT_SESSION_CGROUP=%s; the job does not start\n' \
+    "$STDERR_PREFIX" "${self:-an unknown cgroup}" "$cgroup" >&2
   exit 2
 fi
 exec "$@"

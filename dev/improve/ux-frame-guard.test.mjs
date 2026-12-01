@@ -61,6 +61,26 @@ test('the guard drops chat input on a session socket and passes the subscribe fr
   assert.deepEqual(plain(context.__uxWriteGuard.dropped), [{ path: '/ws/sessions/2a49cdcf', type: 'message' }]);
 });
 
+test('the guard counts each frame it lets through by path and type, and a dropped frame counts nowhere', () => {
+  const { context, WebSocket } = openPage();
+  const session = new WebSocket('wss://host.example/ws/sessions/2a49cdcf?cursor=0');
+  const terminal = new WebSocket('ws://127.0.0.1:18650/ws/terminal');
+  session.send('{"type":"subscribe","session_id":"2a49cdcf","cursor":0,"subscription":"chat"}');
+  session.send('{"type":"subscribe","session_id":"2a49cdcf","cursor":40,"subscription":"chat"}');
+  assert.deepEqual(plain(context.__uxWriteGuard.passed), { '/ws/sessions/2a49cdcf': { subscribe: 2 } });
+  session.send('{"type":"message","content":"a chat line"}');
+  terminal.send(JSON.stringify({ type: 'pty_input', data: 'bHMK' }));
+  assert.deepEqual(
+    plain(context.__uxWriteGuard.passed),
+    { '/ws/sessions/2a49cdcf': { subscribe: 2 } },
+    'a dropped frame leaves the passed counts unchanged',
+  );
+  assert.deepEqual(plain(context.__uxWriteGuard.dropped), [
+    { path: '/ws/sessions/2a49cdcf', type: 'message' },
+    { path: '/ws/terminal', type: 'pty_input' },
+  ]);
+});
+
 test('the guard drops voice frames, text and binary alike', () => {
   const { context, WebSocket } = openPage();
   const socket = new WebSocket('ws://127.0.0.1:18650/ws/voice/transcribe');

@@ -40,15 +40,18 @@
 #
 # A signal stops the side. The trial runs as a process group of its own, and SIGTERM, SIGINT or SIGHUP goes to that
 # group in one kill: each process of the trial at that moment gets the signal once, and a process that the trial starts
-# after it gets none. The trial's own cleanup is such a process, so it runs to its end and removes the trial tree and
-# temp root. The lock helper, which holds the lock until the trial has ended, gets the signal only while no trial runs.
+# after it gets none. The trial's own cleanup runs to its end and removes the trial tree and temp root: once cleanup
+# starts, trial.sh ignores a further INT, TERM or HUP, and the cleanup's children inherit the ignore, so the side's own
+# TERM does not stop the cleanup. The lock helper, which holds the lock until the trial has ended, gets the signal only
+# while no trial runs.
 # The side waits IMPROVE_TRIAL_STOP_WAIT_SECONDS (default 120) for the trial's processes to end, then SIGKILLs them; the
 # helper ends after its trial and releases the lock. The side records exit_status as 128 plus the signal number, prints
-# one line that names the signal, the trial pid (none when the trial had not started) and each path of a serve trial's
-# tree and temp root that remains, and exits with that status: 143 for SIGTERM. A SIGKILL can end the cleanup before
-# it removes them, and trial.sh then refuses the next side for the same commit until the named paths are gone. SIGKILL
-# cannot be caught, so a SIGKILL to this script leaves its trial running. landing.md's "A side past one tool call"
-# section names the form that runs a side past one tool call.
+# one line that names the signal, the trial pid (none when no pid was recorded) and each path of a serve trial's tree
+# and temp root that remains, and exits with that status: 143 for SIGTERM. A signal that lands between the launcher's
+# fork of the trial and its write of the trial pid still prints "none", since no pid was recorded. A SIGKILL can end
+# the cleanup before it removes the trial paths, and trial.sh then refuses the next side for the same commit until the
+# named paths are gone. SIGKILL cannot be caught, so a SIGKILL to this script leaves its trial running. landing.md's
+# "A side past one tool call" section names the form that runs a side past one tool call.
 #
 # The side's marker lives in /tmp/improve-<IMPROVE_DIRECTION>, the round's own scratch directory, which the round runner
 # exports as IMPROVE_DIRECTION. The marker is not under TMPDIR: the round's TMPDIR lost a side's marker while the side
@@ -76,10 +79,9 @@ SIDE_BINARY=
 SIDE_TREE_ROOT=
 SIDE_RECORD=
 SIDE_OUTPUT=
-# The trial-pid file: the launcher writes the trial's pid in it as TRIAL_PID_FILE, and side_trial_pid reads it as
-# SIDE_TRIAL_PID_FILE. Both are empty until the assignment under the stop traps.
+# The trial-pid file: the launcher writes the trial's pid in the path that its first argument names, and
+# side_trial_pid reads the same file. Empty until the assignment under the stop traps.
 SIDE_TRIAL_PID_FILE=
-TRIAL_PID_FILE=
 # The bench-lock record of a side that runs beside the lock (IMPROVE_TRIAL_USE_LOCK=0). Empty for a locked side.
 SIDE_LOCKLESS_RECORD=
 # SIDE_JOB is the background job that runs the side's command. It heads a session of its own, so its pid is the session
@@ -88,10 +90,11 @@ SIDE_LOCKLESS_RECORD=
 # command, the trial, as a process group of its own in that session, so the stop signals the trial apart from the job.
 SIDE_JOB=
 # The launcher: a shell that starts its command as a process group of its own (job control on for that one start),
-# writes the command's pid in $TRIAL_PID_FILE for the stop to name, waits for it and exits with its status, or with
-# 128 plus the signal number when a signal ended it, as flock reports it. The command keeps the side's stdin, stdout
-# and stderr. The wait's stderr is dropped: the shell reports a job that a signal ended there.
-readonly TRIAL_GROUP_LAUNCH='set -m; "$@" & printf "%s\n" "$!" >"$TRIAL_PID_FILE"; set +m; wait "$!" 2>/dev/null'
+# writes the command's pid in the pid file that its first argument names, waits for it and exits with its status, or
+# with 128 plus the signal number when a signal ended it, as flock reports it. Its remaining arguments are the command,
+# which keeps the side's stdin, stdout and stderr. The wait's stderr is dropped: the shell reports a job that a signal
+# ended there.
+readonly TRIAL_GROUP_LAUNCH='set -m; "${@:2}" & printf "%s\n" "$!" >"$1"; set +m; wait "$!" 2>/dev/null'
 
 if [[ ! $IMPROVE_TRIAL_LOCK_WAIT_SECONDS =~ ^[1-9][0-9]*$ ]]; then
   printf 'improve trial side: IMPROVE_TRIAL_LOCK_WAIT_SECONDS must be a positive number of seconds, got %s\n' \
@@ -157,8 +160,6 @@ fi
 if [[ -n $SIDE_COMMIT ]] && ! side_binary_check "$SIDE_COMMIT" "$SIDE_BINARY"; then
   exit 2
 fi
-# The side's command under its launcher, which every job runs in place of the bare command.
-readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$@")
 
 # bench_lock_record <record file> <point>: append the bench lock's holder at one point of the side, start or end. A
 # failed holder read is recorded as an unreadable holder with the reader's reason, and the side goes on: a side beside
@@ -404,9 +405,11 @@ mkdir -p -- "$MARKER_ROOT" || exit 1
 # the whole tree first, the job and the launcher are gone and the trial's leader is a child of init, so the session
 # scan finds no leader whose parent is a process of the job's group. The scan stays for the moment before the write.
 SIDE_TRIAL_PID_FILE=$MARKER_ROOT/trial-side.$$.pid
-export TRIAL_PID_FILE=$SIDE_TRIAL_PID_FILE
 # The file goes when the side does: cleanup_marker takes the removal over when it replaces this trap.
 trap 'rm -f -- "$SIDE_TRIAL_PID_FILE"' EXIT
+# The side's command under its launcher, which every job runs in place of the bare command. The launcher takes the pid
+# file as its first argument, so the trial and its server keep the side's environment.
+readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$SIDE_TRIAL_PID_FILE" "$@")
 
 if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   if [[ ${IMPROVE_DIRECTION:-} != ux ]]; then

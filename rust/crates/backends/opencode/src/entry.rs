@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use charliebot_core::home;
+use charliebot_core::{home, proc_identity};
 use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeRegistration, ResumeStyle};
 use charliebot_registry::usage::{NativeCacheRead, SNAPSHOT_READING_KIND, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
@@ -32,7 +32,7 @@ fn register_with_host(
   register_source(
     registry,
     home::opencode_db().map_err(|error| RegistryError { package: PACKAGE, message: error.to_string() })?,
-    PathBuf::from("/proc"),
+    PathBuf::from(proc_identity::PROC_ROOT),
   )?;
   registry.reading_limits(SNAPSHOT_READING_KIND, opencode_limits::snapshot_reading_limits)
 }
@@ -65,7 +65,7 @@ pub(crate) fn register_backend_type(
 /// is the profile's `opencode_db()`, resolved once here.
 pub fn register_usage_source(registry: &mut Registry) -> Result<(), RegistryError> {
   let db = home::opencode_db().map_err(|error| RegistryError { package: PACKAGE, message: error.to_string() })?;
-  register_source(registry, db, PathBuf::from("/proc"))
+  register_source(registry, db, PathBuf::from(proc_identity::PROC_ROOT))
 }
 
 /// The usage-source registration that [`register_usage_source`] performs, over an explicit database and process root

@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use charliebot_core::proc_identity::{parse_stat_fields, read_stat_text};
+use charliebot_core::proc_identity::{PROC_ROOT, list_process_dirs, parse_stat_fields, read_stat_text};
 
 pub const SUPERVISOR_ARG: &str = "--host-auth-readback-supervisor";
 pub const ROUTE_ERROR_PREFIX: &str = "\0host-auth-readback-route-error: ";
@@ -105,11 +105,8 @@ fn send_sigkill(target: libc::pid_t, group: bool) -> io::Result<()> {
 /// Every process below `root` by the parent links `/proc` reports, `root` excluded.
 fn descendants(root: u32) -> io::Result<Vec<u32>> {
   let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-  for entry in fs::read_dir("/proc")? {
-    let name = entry?.file_name();
-    let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
-      continue;
-    };
+  for entry in list_process_dirs(Path::new(PROC_ROOT))? {
+    let (pid, _) = entry?;
     if let Some(parent) = parent_of(pid)? {
       children.entry(parent).or_default().push(pid);
     }

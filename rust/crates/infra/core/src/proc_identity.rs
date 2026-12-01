@@ -1,7 +1,8 @@
 //! Process identity reads shared by run stores and task-tree liveness checks, and the `/proc/<pid>/stat` text and its
 //! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline`
 //! file of a process directory and its short command name (`comm`) are read here too: the process scans match a
-//! command line, and the leftover report names each process.
+//! command line, and the leftover report names each process. The process root is listed here as well, by
+//! `list_process_dirs`, so each scan reads the same pid entries.
 
 use std::fmt;
 use std::fs;
@@ -42,6 +43,25 @@ pub const CMDLINE_FIELD: &str = "cmdline";
 /// The `/proc/<pid>` directory of a process.
 pub fn process_dir(pid: u32) -> PathBuf {
   PathBuf::from(format!("/proc/{pid}"))
+}
+
+/// The process root of this host: one directory per process, named by its pid.
+pub const PROC_ROOT: &str = "/proc";
+
+/// The `<pid>` directories of a process root, each as its pid and its path, in the order the root lists them. An entry
+/// whose name is not all digits is left out. The root's read failure is the outer error, and an entry's read failure is
+/// an item of the iterator, so each caller words its own message. `proc_root` is [`PROC_ROOT`] on this host; a test
+/// passes a fake root.
+pub fn list_process_dirs(proc_root: &Path) -> io::Result<impl Iterator<Item = io::Result<(u32, PathBuf)>>> {
+  Ok(fs::read_dir(proc_root)?.filter_map(|entry| {
+    let entry = match entry {
+      Ok(entry) => entry,
+      Err(error) => return Some(Err(error)),
+    };
+    let name = entry.file_name();
+    let pid = name.to_str().filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))?.parse::<u32>().ok()?;
+    Some(Ok((pid, entry.path())))
+  }))
 }
 
 /// The argument bytes of a process, read from the `CMDLINE_FIELD` file in its `/proc/<pid>` directory. A process that
@@ -194,6 +214,17 @@ mod tests {
     let stat = "1234 (chrome (renderer) x) S 4321 1234 1234 0 -1 4194560 1 2 3 4 5 6 7 8 9 10 11 12 98765 0";
     let fields = parse_stat_fields(stat).unwrap();
     assert_eq!(fields, StatFields { state: 'S', parent_pid: 4321, start_tick: 98765 });
+  }
+
+  #[test]
+  fn a_process_root_lists_only_its_pid_entries() {
+    let root = tempfile::TempDir::new().unwrap();
+    for name in ["1", "42", "self", "sys", "4x", "+7"] {
+      fs::create_dir(root.path().join(name)).unwrap();
+    }
+    let mut pids: Vec<u32> = list_process_dirs(root.path()).unwrap().map(|entry| entry.unwrap().0).collect();
+    pids.sort_unstable();
+    assert_eq!(pids, [1, 42]);
   }
 
   #[ignore = "integration"]

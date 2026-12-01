@@ -117,7 +117,8 @@ fn descendants(root: u32) -> io::Result<Vec<u32>> {
   let mut found = Vec::new();
   let mut frontier = vec![root];
   while let Some(parent) = frontier.pop() {
-    for &child in children.get(&parent).into_iter().flatten() {
+    let child_pids = children.get(&parent).into_iter().flatten();
+    for &child in child_pids {
       found.push(child);
       frontier.push(child);
     }

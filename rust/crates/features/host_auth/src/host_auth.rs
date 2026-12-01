@@ -202,7 +202,8 @@ fn due_indices(
     entries.insert(alias_of(entry)?, entry);
   }
   let mut due = Vec::new();
-  for (index, (alias, _)) in host_list.iter().enumerate() {
+  let indexed_hosts = host_list.iter().enumerate();
+  for (index, (alias, _)) in indexed_hosts {
     if force || host_due(entries.get(alias.as_str()).copied(), now)? {
       due.push(index);
     }
@@ -309,7 +310,8 @@ where
   merge_hosts(&mut claim.state, &host_list)?;
   let moment = now;
   let probed = isoformat(moment);
-  for (&index, (returncode, output)) in due.iter().zip(&results) {
+  let due_results = due.iter().zip(&results);
+  for (&index, (returncode, output)) in due_results {
     fold_probe(
       &mut claim.state,
       logins,

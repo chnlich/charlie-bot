@@ -68,7 +68,8 @@ fn validate(settings: &HostAuthConfig) -> Result<(), String> {
   let name_pattern = Regex::new(NAME_PATTERN).expect("the built-in name pattern compiles");
   let mut seen = HashSet::new();
   let mut renewed_hosts = HashSet::new();
-  for (index, login) in settings.browser_logins.iter().enumerate() {
+  let indexed_logins = settings.browser_logins.iter().enumerate();
+  for (index, login) in indexed_logins {
     if !name_pattern.is_match(&login.name) {
       return Err(format!("browser_logins[{index}].name: must match {NAME_PATTERN}"));
     }

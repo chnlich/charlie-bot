@@ -276,7 +276,10 @@ pub fn serialize_frame(frame: &Value) -> StoreResult<String> {
 /// every event through here, so the two paths carry the same fields.
 ///
 /// A `master_done` frame keeps the fields the page reads, and its round separator is not sent: the page draws the
-/// separator from the frame's id, timestamp and index. A `result` frame keeps its index. Other raw events go out whole.
+/// separator from the frame's id, timestamp and index. A `result` frame keeps its index. The raw events
+/// `agent_message`, `turn_hooks` and `session_attached` are not sent: the page reads an agent message's text from its
+/// message delta, and it reads neither of the other two. The match below sets each other raw event: an arm of `true`
+/// sends the raw event whole, and an arm of `false` does not send it.
 /// An empty `uploaded_files` and a null `input_mode` on a user echo are left out, as the page reads them as absent. A
 /// streamed-draft commit folds into the frame that follows it in the same event (see [`fold_commits`]).
 pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
@@ -302,7 +305,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
       frames.push(json!({"type": event_types::RESULT, event_types::EVENT_INDEX: index}));
       false
     }
-    ChatEventType::AgentMessage => true,
+    ChatEventType::AgentMessage => false,
     ChatEventType::AssistantError => true,
     ChatEventType::BackendOverlayInactive => true,
     ChatEventType::BackendOverlayUndeclared => true,
@@ -337,7 +340,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
     ChatEventType::RunStopRequested => true,
     ChatEventType::ScheduledRunSkipped => true,
     ChatEventType::ScheduledTrigger => false,
-    ChatEventType::SessionAttached => true,
+    ChatEventType::SessionAttached => false,
     ChatEventType::SessionRenamed => true,
     ChatEventType::TaskCloseRequested => true,
     ChatEventType::TaskClosed => false,
@@ -355,7 +358,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
     ChatEventType::WebReplyNotice => false,
     ChatEventType::WebReplyCheck => false,
     ChatEventType::WebStatus => false,
-    ChatEventType::TurnHooks => true,
+    ChatEventType::TurnHooks => false,
     ChatEventType::ContinuationRan => true,
     ChatEventType::FeishuAck => true,
     ChatEventType::SlackAck => true,
@@ -707,12 +710,15 @@ mod tests {
   }
 
   #[test]
-  fn a_cold_read_check_is_not_sent_to_the_socket_under_any_of_its_names() {
+  fn an_event_the_match_leaves_out_is_not_sent_under_any_of_its_names() {
     for event in [
       json!({"type": "cold_read_check", "name": "ask", "content": "Cold read of a Waiting on you item"}),
       json!({"type": "cold_read_check", "name": "settle", "content": "Cold read of the kept Waiting on you items"}),
       json!({"type": "web_ask_check", "content": "Cold read of a Waiting on you item"}),
       json!({"type": "web_reply_check", "content": "web reply check"}),
+      json!({"type": "agent_message", "content": "Web reply nudge: the turn ended without a web reply"}),
+      json!({"type": "turn_hooks", "id": "h1", "results": []}),
+      json!({"type": "session_attached", "session_id": "native"}),
     ] {
       assert!(socket_frames(&event, 4, Vec::new()).unwrap().is_empty(), "{}", event["type"]);
     }

@@ -1483,6 +1483,26 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_process_executable`.",
   },
+  OwnerRow {
+    name: "/proc/{pid}/stat",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_pid_stat`, or `read_stat_text` with `parse_stat_fields`.",
+  },
+  OwnerRow {
+    name: "/proc/{pid}/cmdline",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_cmdline` with `process_dir`.",
+  },
+  OwnerRow {
+    name: "/proc/{pid}/comm",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_command_name`.",
+  },
+  OwnerRow {
+    name: "/proc/self/io",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_self_storage_reads`.",
+  },
   OwnerRow { name: "chrome", owner: "infra/core", hint: "Use `charliebot_core::cgroup::CHROME_EXE`." },
   OwnerRow {
     name: "offline-shell-worker.js",

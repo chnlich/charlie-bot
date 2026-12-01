@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use charliebot_core::cgroup::PROCS_FILE_NAME;
+use charliebot_core::proc_identity;
 use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -130,11 +131,14 @@ impl GuardHost for CgroupGuardHost {
   }
 
   fn command_line(&self, pid: i32) -> io::Result<Option<String>> {
-    let path = format!("/proc/{pid}/cmdline");
-    let bytes = match fs::read(&path) {
+    let directory = proc_identity::process_dir(pid.cast_unsigned());
+    let bytes = match proc_identity::read_cmdline(&directory) {
       Ok(bytes) => bytes,
       Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(io::Error::other(format!("cannot read {path}: {error}"))),
+      Err(error) => {
+        let path = directory.join(proc_identity::CMDLINE_FIELD);
+        return Err(io::Error::other(format!("cannot read {}: {error}", path.display())));
+      }
     };
     if bytes.is_empty() {
       return Ok(None);

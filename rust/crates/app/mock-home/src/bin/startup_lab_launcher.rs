@@ -25,6 +25,7 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::proc_identity::read_self_storage_reads;
 use walkdir::WalkDir;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,10 +58,8 @@ fn evict(path: &Path) -> Result<()> {
 
 /// The bytes this process has read from storage, from `/proc/self/io`.
 fn own_read_bytes() -> Result<u64> {
-  let io = std::fs::read_to_string("/proc/self/io").context("cannot read /proc/self/io")?;
-  let value =
-    io.lines().find_map(|line| line.strip_prefix("read_bytes: ")).context("/proc/self/io has no read_bytes")?;
-  Ok(value.trim().parse()?)
+  let (read_bytes, _) = read_self_storage_reads().context("cannot read /proc/self/io")?;
+  Ok(read_bytes)
 }
 
 fn launch() -> Result<std::convert::Infallible> {

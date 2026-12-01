@@ -922,9 +922,8 @@ fn leftovers(args: &[String]) -> Result<i32, String> {
     if skip.contains(&pid) || !environ_has(pid, tree) {
       continue;
     }
-    let command = fs::read_to_string(format!("/proc/{pid}/comm"))
-      .map(|text| text.trim().to_string())
-      .unwrap_or_else(|_| "?".to_string());
+    let command =
+      proc_identity::read_command_name(pid).map(|text| text.trim().to_string()).unwrap_or_else(|_| "?".to_string());
     println!("{pid} {command}");
     found = true;
   }

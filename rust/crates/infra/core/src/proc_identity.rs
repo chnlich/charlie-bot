@@ -1,6 +1,7 @@
 //! Process identity reads shared by run stores and task-tree liveness checks, and the `/proc/<pid>/stat` text and its
 //! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline`
-//! file of a process directory is read here too, for the process scans that match a command line.
+//! file of a process directory and its short command name (`comm`) are read here too: the process scans match a
+//! command line, and the leftover report names each process.
 
 use std::fmt;
 use std::fs;
@@ -52,6 +53,12 @@ pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
 /// The executable link of a process.
 pub fn read_process_executable(pid: u32) -> io::Result<PathBuf> {
   fs::read_link(format!("/proc/{pid}/exe"))
+}
+
+/// The short command name of a process, from `/proc/<pid>/comm`, with its trailing newline. A process that has ended
+/// has no entry, so the read fails with `NotFound`; the caller decides what that absence means.
+pub fn read_command_name(pid: u32) -> io::Result<String> {
+  fs::read_to_string(format!("/proc/{pid}/comm"))
 }
 
 /// The fields of a stat text that follow the command name, or `None` when the text has no `)`. The command name sits

@@ -1494,6 +1494,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::ACCEPTANCE_FIELD`; the retired task-spec list keeps its name there.",
   },
+  OwnerRow { name: "actor", owner: "runtime/store", hint: "Use `charliebot_store::control_events::ACTOR_FIELD`." },
   OwnerRow { name: "credential", owner: "infra/core", hint: "Use `charliebot_core::config::CREDENTIAL_KEY`." },
   OwnerRow { name: "api_key", owner: "infra/core", hint: "Use `charliebot_core::credentials::API_KEY_FIELD`." },
   OwnerRow {

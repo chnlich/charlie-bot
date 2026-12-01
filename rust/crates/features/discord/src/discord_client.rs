@@ -312,7 +312,7 @@ impl DiscordClient {
     content: &str,
     post_key: &str,
   ) -> anyhow::Result<Value> {
-    let nonce = &charliebot_store::control_events::sha256_hex(post_key)[..25];
+    let nonce = &charliebot_core::text_repr::sha256_hex(post_key)[..25];
     let body = json!({
       "content": content,
       "allowed_mentions": {"parse": []},

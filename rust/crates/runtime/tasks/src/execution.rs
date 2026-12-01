@@ -269,7 +269,7 @@ impl TaskExecutionAdapter {
           .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
           .collect::<Vec<_>>();
         input_ids.sort();
-        let request_id = format!("dispatch:{}", control_events::sha256_hex(&input_ids.join("\0")));
+        let request_id = format!("dispatch:{}", text_repr::sha256_hex(&input_ids.join("\0")));
         run_id = control_events::stable_run_id(session_id, &request_id);
         if self.features.store.read_run_sync(session_id, &run_id)?.is_none() {
           let run = if meta.profile == TaskProfile::Manager {

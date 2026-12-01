@@ -17,10 +17,10 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::timefmt;
 
 use crate::boot_proof::{BootLifecyclePass, LifecycleProofRow};
-use crate::control_events::sha256_hex;
 use crate::event_types::FileIdentity;
 use crate::lock::lock;
 use crate::task_tree_state::TaskState;

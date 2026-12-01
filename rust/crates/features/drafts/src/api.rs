@@ -16,11 +16,12 @@ use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_fi
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::event_types;
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::draft::{DraftContext, DraftPlatform, DraftSendFailure, DraftSent};
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
-use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER, sha256_hex};
+use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
 

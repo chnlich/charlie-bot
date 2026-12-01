@@ -2005,7 +2005,7 @@ async fn cold_read_child(
   let text = "<html><body><p>sitrep body</p></body></html>";
   std::fs::write(&page, text)?;
   let worker = stack.node("cold-read", Some(&manager.id), TaskProfile::Worker, Some(cold_read_spec(&page))).await?;
-  Ok((worker, page, charliebot_store::control_events::sha256_hex(text)))
+  Ok((worker, page, charliebot_core::text_repr::sha256_hex(text)))
 }
 
 /// A cold-read run that succeeded and whose delivery a crash cut is replayed: the parent gets the report body and the

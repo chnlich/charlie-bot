@@ -14,7 +14,6 @@ use charliebot_core::timefmt;
 use charliebot_store::ChatEvent;
 use charliebot_store::CompactValue;
 use charliebot_store::aggregator;
-use charliebot_store::control_events;
 use charliebot_store::metadata::{TASK_STATE, UtcDateTime};
 use charliebot_store::projection::MessageProjection;
 use charliebot_store::run_logs;
@@ -555,7 +554,7 @@ fn revision(signature: &[Value], states: &BTreeMap<String, RunDisplayState>, tas
   payload.push(Value::Array(state_pairs));
   payload.push(Value::String(task_state.to_string()));
   let text = text_repr::json_dumps(&Value::Array(payload), &text_repr::DEFAULT_JSON);
-  Ok(control_events::sha256_hex(&text)[..24].to_string())
+  Ok(text_repr::sha256_hex(&text)[..24].to_string())
 }
 
 fn client_revision(
@@ -599,7 +598,7 @@ fn client_revision(
     event_stats,
   ]);
   let text = text_repr::json_dumps(&payload, &text_repr::DEFAULT_JSON);
-  Ok(control_events::sha256_hex(&text)[..24].to_string())
+  Ok(text_repr::sha256_hex(&text)[..24].to_string())
 }
 
 #[cfg(test)]

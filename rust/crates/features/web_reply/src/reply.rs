@@ -294,7 +294,7 @@ pub const REPLY_SHA256: &str = "reply_sha256";
 
 /// The SHA-256 that names a web reply text as it stands.
 pub fn reply_sha256(text: &str) -> String {
-  charliebot_store::control_events::sha256_bytes_hex(text.as_bytes())
+  charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
 }
 
 /// The findings of a recorded reply check for this reply attempt, if any check has been recorded.

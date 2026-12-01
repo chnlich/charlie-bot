@@ -8,11 +8,11 @@ use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
 };
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_registry::Registry;
 use charliebot_registry::RegistryError;
 use charliebot_registry::turn::TurnContribution;
-use charliebot_store::control_events::sha256_hex;
 use charliebot_store::metadata::{ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{
   ChainLink, OverlayError, PromptBlock, PromptEnv, PromptSnapshot, PromptSource, RuleInputs, RuleSegment, SessionGoals,

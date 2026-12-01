@@ -5,7 +5,7 @@
 
 mod names;
 
-use sha2::{Digest, Sha256};
+use charliebot_core::text_repr::sha256_bytes_hex;
 
 pub use names::{COMPRESSED, PASS_THROUGH};
 
@@ -29,5 +29,5 @@ pub fn row(name: &str) -> Option<&'static Row> {
 
 /// The lowercase hex sha256 of `bytes`, the form each row's `sha256` takes.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-  Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+  sha256_bytes_hex(bytes)
 }

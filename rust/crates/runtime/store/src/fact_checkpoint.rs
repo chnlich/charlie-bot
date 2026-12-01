@@ -25,11 +25,10 @@ use std::sync::Arc;
 
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::FileBytes;
-use charliebot_core::text_repr::{self, JsonStyle};
+use charliebot_core::text_repr::{self, JsonStyle, sha256_bytes_hex};
 use serde_json::{Map, Value, json};
 
 use crate::compact::CompactValue;
-use crate::control_events::sha256_bytes_hex;
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
 use crate::metadata::TASK_STATE;
 use crate::run_facts::RunFacts;

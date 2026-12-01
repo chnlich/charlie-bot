@@ -1748,7 +1748,7 @@ mod tests {
       events.iter().filter(|event| event.get("type").and_then(CompactValue::as_str) == Some("agent_message")).collect();
     let expected_request_id = format!(
       "agent-send-{}",
-      &charliebot_store::control_events::sha256_hex("synthetic-run\0session send\0synthetic-target\0same send")[..24]
+      &charliebot_core::text_repr::sha256_hex("synthetic-run\0session send\0synthetic-target\0same send")[..24]
     );
     assert_eq!(agent_sends.len(), 3, "one agent replay and two distinct operator sends: {agent_sends:?}");
     assert_eq!(agent_sends[0]["request_id"], expected_request_id);

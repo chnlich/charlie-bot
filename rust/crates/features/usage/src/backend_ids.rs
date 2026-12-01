@@ -14,7 +14,8 @@ use charliebot_registry::Registry;
 pub fn check_backend_ids(registry: &Registry, cfg: &CharlieBotConfig) -> Result<(), String> {
   let config_file = paths::display(&cfg.config_file());
   let mut problems = Vec::new();
-  for (index, option) in cfg.backends.options.iter().enumerate() {
+  let options = cfg.backends.options.iter().enumerate();
+  for (index, option) in options {
     match registry.usage_source_for(&option.backend_type).map_err(|error| error.to_string())? {
       None => problems.push(format!(
         "{config_file}: backends.options[{index}] id '{}' type '{}' attributes to no usage source",

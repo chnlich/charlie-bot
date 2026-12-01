@@ -52,7 +52,8 @@ fn golden_reference(mode: &str, data: &Value) -> Value {
   assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
   let mut expected = fixture["expected_by_mode"][mode].clone();
   if mode == "read" {
-    for (index, case) in data["cases"].as_array().unwrap().iter().enumerate() {
+    let indexed_cases = data["cases"].as_array().unwrap().iter().enumerate();
+    for (index, case) in indexed_cases {
       let path = Path::new(case["path"].as_str().unwrap());
       let metadata = fs::metadata(path).unwrap();
       let modified_ns = i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
@@ -153,7 +154,8 @@ fn read_matches_the_usage_log_on_synthetic_transcripts() {
 
   assert_ne!(rust_cases[2]["signature"], json!(stored), "the resumed append must move the signature");
   assert_eq!(rust_cases.len(), python["cases"].as_array().unwrap().len());
-  for (index, rust_case) in rust_cases.iter().enumerate() {
+  let indexed_rust_cases = rust_cases.iter().enumerate();
+  for (index, rust_case) in indexed_rust_cases {
     assert_eq!(rust_case, &python["cases"][index], "transcript case {index} differs from the Python read");
   }
   let records: usize = rust_cases.iter().map(|case| case["records"].as_array().unwrap().len()).sum();
@@ -216,7 +218,8 @@ fn transform_matches_the_usage_panel_on_synthetic_responses() {
     .collect();
 
   assert_eq!(rust_cases.len(), python_cases.len());
-  for (index, rust_case) in rust_cases.iter().enumerate() {
+  let indexed_rust_cases = rust_cases.iter().enumerate();
+  for (index, rust_case) in indexed_rust_cases {
     assert_eq!(rust_case, &python_cases[index], "panel case {index} differs from the Python transform");
   }
   eprintln!("claude usage transform matrix: {} responses", cases.len());

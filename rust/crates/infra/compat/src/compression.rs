@@ -18,10 +18,10 @@ use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_core::headers::ACCEPT_ENCODING;
+use charliebot_core::text_repr::sha256_bytes_hex;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, StatusCode, header};
-use sha2::{Digest, Sha256};
 
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
@@ -181,8 +181,7 @@ pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
 pub fn entity_tag(body: &[u8]) -> String {
   #[cfg(feature = "hash-count")]
   ENTITY_TAG_HASHES.fetch_add(1, Ordering::Relaxed);
-  let digest = Sha256::digest(body);
-  let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+  let hex = &sha256_bytes_hex(body)[..32];
   format!("\"{hex}\"")
 }
 

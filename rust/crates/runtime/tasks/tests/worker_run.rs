@@ -3614,7 +3614,7 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
 
-  let digest = charliebot_store::control_events::sha256_hex(&std::fs::read_to_string(&page)?);
+  let digest = charliebot_core::text_repr::sha256_hex(&std::fs::read_to_string(&page)?);
   let report = last_child_report(&stack, &manager.id)?;
   assert_eq!(report["outcome"], "completed");
   assert_eq!(
@@ -3705,7 +3705,7 @@ async fn cold_read_every_backend_failed_reports_and_the_child_is_archived() -> a
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
 
-  let digest = charliebot_store::control_events::sha256_hex(&std::fs::read_to_string(&page)?);
+  let digest = charliebot_core::text_repr::sha256_hex(&std::fs::read_to_string(&page)?);
   let report = last_child_report(&stack, &manager.id)?;
   assert_eq!(report["outcome"], "failed");
   assert_eq!(

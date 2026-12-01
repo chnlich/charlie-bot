@@ -1389,7 +1389,7 @@ mod tests {
     assert_eq!(run.kind, RunKind::ScheduledStep);
     assert_eq!(prompt, "Select candidates.");
     assert_eq!(std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(), "Select candidates.");
-    let expected_hash = charliebot_store::control_events::sha256_hex("Select candidates.");
+    let expected_hash = charliebot_core::text_repr::sha256_hex("Select candidates.");
     assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     assert_eq!(features.store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().task_spec_ref, run.task_spec_ref);
   }

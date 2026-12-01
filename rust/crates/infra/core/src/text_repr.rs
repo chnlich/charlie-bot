@@ -1,15 +1,16 @@
 //! Text renderings the wire formats need: the float text, the quoted text form, the text of a JSON value,
-//! and the JSON styles the server writes.
+//! the SHA-256 digest's lowercase hex, and the JSON styles the server writes.
 //!
 //! The server's wire bytes come from these renderings: the `tojson` filter, the standard JSON responses, the
-//! fence identity record, and the static-file ETag. Each one follows the pinned algorithm it names rather than
-//! serde_json's own formatting.
+//! fence identity record, the static-file ETag, and every record id derived from a digest. Each one follows the
+//! pinned algorithm it names rather than serde_json's own formatting.
 
 use crate::json_loads::{INFINITY, NAN, NEGATIVE_INFINITY};
 use crate::printable_table::NON_PRINTABLE;
 use serde::Serialize;
 use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
+use sha2::{Digest, Sha256};
 use std::io;
 
 /// One JSON rendering option set.
@@ -647,6 +648,17 @@ impl JsonFormatter for StyleFormatter {
     self.has_value = true;
     Ok(())
   }
+}
+
+/// The SHA-256 digest of `bytes` as lowercase hexadecimal. Every record id the server derives from a digest, and
+/// every entity tag, starts from this text.
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
+  format!("{:x}", Sha256::digest(bytes))
+}
+
+/// The SHA-256 digest of `text`'s UTF-8 bytes as lowercase hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+  sha256_bytes_hex(text.as_bytes())
 }
 
 #[cfg(test)]

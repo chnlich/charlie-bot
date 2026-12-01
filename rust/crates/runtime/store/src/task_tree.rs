@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::{event_types, fsutil};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -1626,7 +1627,7 @@ impl Store {
 
   /// Store a prompt body once by its SHA-256 reference.
   pub fn store_prompt_body(&self, body: &str) -> StoreResult<String> {
-    let digest = control_events::sha256_hex(body);
+    let digest = sha256_hex(body);
     let path = self.prompt_bodies_dir().join(format!("{digest}.md"));
     if path.exists() {
       let existing = fs::read_to_string(&path).map_err(|error| path_error(&path, error))?;
@@ -2717,7 +2718,7 @@ fn build_tree_index_until(
   if should_stop() {
     return Ok(None);
   }
-  index.revision = control_events::sha256_hex(&structural.join("\n"));
+  index.revision = sha256_hex(&structural.join("\n"));
   index.derived_archived_ids = Arc::new(derived_archived_ids);
   Ok(Some(BuiltTreeIndex { index, sessions_dir: sessions_dir_identity }))
 }
@@ -3533,7 +3534,7 @@ fn admits_input(event: &ChatEvent) -> bool {
 
 fn task_spec_hash(task: &TaskSpec) -> StoreResult<String> {
   let serialized = serde_json::to_string(task).map_err(|error| StoreError::new(error.to_string()))?;
-  Ok(control_events::sha256_hex(&serialized))
+  Ok(sha256_hex(&serialized))
 }
 
 fn caller_actor(caller: &TaskCaller) -> &'static str {

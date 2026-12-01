@@ -9,7 +9,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::fsutil::{ExclusiveLock, atomic_write_text, lock_exclusive};
 use charliebot_core::home::state_dir;
 use charliebot_core::str_methods::universal_newlines;
-use charliebot_store::control_events::sha256_hex;
+use charliebot_core::text_repr::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

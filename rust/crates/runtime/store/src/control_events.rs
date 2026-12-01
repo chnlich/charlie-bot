@@ -1,8 +1,8 @@
 //! Stable task-tree identifiers and the ordered headers for durable control facts.
 
 use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::text_repr::sha256_hex;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::metadata::UtcDateTime;
@@ -167,16 +167,6 @@ pub fn stable_withheld_event_id(run_id: &str, reason: &str) -> String {
 /// The stable turn-launch notice fact id for one `(run_id, reason)` pair.
 pub fn stable_turn_launch_event_id(run_id: &str, reason: &str) -> String {
   stable_id(&format!("turn-launch:{run_id}:{reason}"))
-}
-
-/// The SHA-256 digest of UTF-8 text as lowercase hexadecimal.
-pub fn sha256_hex(text: &str) -> String {
-  sha256_bytes_hex(text.as_bytes())
-}
-
-/// The SHA-256 digest of bytes as lowercase hexadecimal.
-pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
-  format!("{:x}", Sha256::digest(bytes))
 }
 
 /// The default request id for one delegation description.

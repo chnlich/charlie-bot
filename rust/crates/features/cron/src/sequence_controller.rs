@@ -1546,7 +1546,7 @@ mod tests {
       let task_spec_path = std::path::Path::new(run.task_spec_ref.as_deref().unwrap());
       assert_eq!(task_spec_path.file_name().and_then(|name| name.to_str()), Some("task_spec.md"));
       assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), prompt);
-      let expected_hash = charliebot_store::control_events::sha256_hex(prompt);
+      let expected_hash = charliebot_core::text_repr::sha256_hex(prompt);
       assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     }
   }

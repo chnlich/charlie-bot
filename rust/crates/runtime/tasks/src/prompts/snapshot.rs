@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use charliebot_core::text_repr::{self, JsonStyle, json_dumps, str_repr, type_name};
-use charliebot_store::control_events::{SOURCE_SESSION_ID_FIELD, sha256_hex};
+use charliebot_core::text_repr::{self, JsonStyle, json_dumps, sha256_hex, str_repr, type_name};
+use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use serde_json::{Map, Value, json};
 
 use super::{PromptSource, RuleSegment, TaskPromptError};

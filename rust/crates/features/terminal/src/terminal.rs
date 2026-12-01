@@ -1,9 +1,8 @@
 use axum::extract::ws::WebSocket;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::home;
-use data_encoding::HEXLOWER;
+use charliebot_core::text_repr::sha256_bytes_hex;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::pty::{self, PtyAttachment};
 
@@ -16,8 +15,8 @@ pub(super) fn terminal_session_id() -> Result<String, String> {
   if profile_home == home::default_charliebot_home() {
     return Ok(TERMINAL_SESSION_ID.to_string());
   }
-  let digest = Sha256::digest(profile_home.to_string_lossy().as_bytes());
-  Ok(format!("{TERMINAL_SESSION_ID}-{}", HEXLOWER.encode(&digest[..4])))
+  let digest = sha256_bytes_hex(profile_home.to_string_lossy().as_bytes());
+  Ok(format!("{TERMINAL_SESSION_ID}-{}", &digest[..8]))
 }
 
 pub(super) fn terminal_tmux_name(session_id: &str) -> String {

@@ -21,7 +21,6 @@ use memchr::{memchr, memchr_iter, memchr2, memrchr};
 use serde::Serialize;
 use serde_json::ser::Formatter;
 use serde_json::{Map, Number, Serializer, Value};
-use sha2::{Digest, Sha256};
 use tokio::sync::watch::Receiver;
 use tokio::sync::{Mutex, Semaphore, watch};
 
@@ -230,7 +229,7 @@ fn merge_cache_key(paths: &[PathBuf], shape: ArtifactShape, mode: &str) -> Resul
   let mut encoded = Vec::new();
   let mut serializer = Serializer::with_formatter(&mut encoded, AsciiFormatter);
   payload.serialize(&mut serializer).map_err(|error| BuildFailure::Failed(error.to_string()))?;
-  Ok(format!("{:x}", Sha256::digest(encoded)))
+  Ok(charliebot_core::text_repr::sha256_bytes_hex(&encoded))
 }
 
 struct AsciiFormatter;
@@ -881,6 +880,7 @@ mod differential_tests {
   use serde::{Deserialize, Serialize};
   use serde_json::Value;
   use serde_json::value::RawValue;
+  use sha2::{Digest, Sha256};
   use tempfile::tempdir;
 
   use super::*;

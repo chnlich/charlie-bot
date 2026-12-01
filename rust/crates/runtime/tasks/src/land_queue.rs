@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_value;
 use charliebot_store::trigger_files;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -111,8 +111,8 @@ impl Owner {
 /// bits, keep the entries of distinct sessions apart. An empty id names no session, so it is an error.
 pub fn owner_token(session_id: &str) -> anyhow::Result<String> {
   anyhow::ensure!(!session_id.is_empty(), "the landing queue needs a session id to name its entry; nothing was queued");
-  let digest = Sha256::digest(session_id.as_bytes());
-  Ok(digest[..8].iter().map(|byte| format!("{byte:02x}")).collect())
+  let digest = sha256_bytes_hex(session_id.as_bytes());
+  Ok(digest[..16].to_string())
 }
 
 /// One waiting entry's name: its CI pass time in milliseconds, the PR, and its owner key, which is a session's token

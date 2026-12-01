@@ -17,7 +17,6 @@ use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use charliebot_registry::backend::LaunchArgs;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::spawner_prompt;
 
@@ -148,7 +147,7 @@ pub enum ColdReadOutcome<'a> {
 
 /// The SHA-256 digest of the page bytes a cold read read, as lowercase hexadecimal (`hashlib.sha256(...).hexdigest()`).
 pub fn page_sha256(page_bytes: &[u8]) -> String {
-  format!("{:x}", Sha256::digest(page_bytes))
+  text_repr::sha256_bytes_hex(page_bytes)
 }
 
 /// The system prompt and questions named by one pair of sections, read fresh from `prompts/cold_read.md`. Trailing

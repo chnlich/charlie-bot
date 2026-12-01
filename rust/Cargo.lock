@@ -482,7 +482,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2",
  "tempfile",
  "time",
  "tokio",
@@ -747,7 +746,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "sha2",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -1144,6 +1142,7 @@ dependencies = [
 name = "charliebot-inline-js"
 version = "0.1.0"
 dependencies = [
+ "charliebot-core",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -1510,7 +1509,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2",
  "tempfile",
  "time",
  "tokio",
@@ -1585,7 +1583,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2",
  "tempfile",
  "time",
  "tokio",
@@ -1620,7 +1617,6 @@ dependencies = [
  "charliebot-core",
  "charliebot-registry",
  "charliebot-shell-harness",
- "data-encoding",
  "futures-util",
  "libc",
  "nix",

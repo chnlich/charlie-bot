@@ -358,7 +358,7 @@ const ITEM_DIGEST_JSON: JsonStyle =
 fn waiting_version(items: &[WaitingItem]) -> String {
   let payload = serde_json::to_value(items).expect("waiting items serialize to JSON");
   let encoded = json_dumps(&payload, &ITEM_DIGEST_JSON);
-  charliebot_store::control_events::sha256_bytes_hex(encoded.as_bytes())[..16].to_string()
+  charliebot_core::text_repr::sha256_bytes_hex(encoded.as_bytes())[..16].to_string()
 }
 
 /// Whether `clicked` holds a click on the item at `position` in the list `version`.
@@ -389,7 +389,7 @@ fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
   {
     bytes.extend(fs::read(path).map_err(|error| WebReplyError::Failed(error.into()))?);
   }
-  Ok(charliebot_store::control_events::sha256_bytes_hex(&bytes))
+  Ok(charliebot_core::text_repr::sha256_bytes_hex(&bytes))
 }
 
 /// The item digests that records of the cold-read check `name` wrote, each one a read the set may store the item
@@ -602,7 +602,7 @@ pub async fn record_remaining_check(
   if answer.trim().is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "the cold-read answer is blank".to_string()));
   }
-  let digest = charliebot_store::control_events::sha256_bytes_hex(text.as_bytes());
+  let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
   cold_read_record::record(
     features,
     session_id,

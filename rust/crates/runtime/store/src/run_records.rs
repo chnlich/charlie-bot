@@ -24,7 +24,6 @@ use serde_json::{Map, Value, json};
 
 use crate::chat_event_type::ChatEventType;
 use crate::compact::CompactValue;
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -940,7 +939,7 @@ impl Store {
       let spec_path = self.run_task_spec_path(session_id, &run.id);
       fsutil::atomic_write_text(&spec_path, task_spec).map_err(|error| path_error(&spec_path, error))?;
       run.task_spec_ref = Some(spec_path.to_string_lossy().into_owned());
-      run.task_spec_hash = Some(format!("{:x}", Sha256::digest(task_spec.as_bytes())));
+      run.task_spec_hash = Some(text_repr::sha256_hex(task_spec));
     }
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);

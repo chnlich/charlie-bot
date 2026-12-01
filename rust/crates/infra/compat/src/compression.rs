@@ -21,6 +21,7 @@ use charliebot_core::headers::ACCEPT_ENCODING;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, StatusCode, header};
+use sha2::{Digest, Sha256};
 
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF, APPLICATION_VND_MS_POWERPOINT,
@@ -29,6 +30,10 @@ use crate::mimetypes_table::{
 };
 
 static LEVEL_ONE_BYTES_DEFLATED: AtomicU64 = AtomicU64::new(0);
+
+/// The calls [`entity_tag`] has made, compiled in only for the test that counts an answer path's hashes.
+#[cfg(feature = "hash-count")]
+static ENTITY_TAG_HASHES: AtomicU64 = AtomicU64::new(0);
 
 /// The smallest complete body worth deflating: `GZipMiddleware(minimum_size=1000)` of the transport, and the
 /// smallest body a page compresses itself.
@@ -132,21 +137,35 @@ impl CompressedEncoding {
   }
 }
 
-/// The JSON response of a body: its `Content-Type` and `Content-Length`, with the coding's `Content-Encoding` and
-/// `Vary: Accept-Encoding` when `encoding` names the coding the body is compressed to. A plain body carries neither.
-pub fn json_bytes_response(body: Bytes, encoding: Option<CompressedEncoding>) -> Response {
-  let mut builder = Response::builder()
+/// The JSON response of an identity body: its `Content-Type` and `Content-Length`. The entity-tag layer names its
+/// version.
+pub fn json_bytes_response(body: Bytes) -> Response {
+  Response::builder()
     .status(StatusCode::OK)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::CONTENT_LENGTH, body.len());
-  if let Some(coding) = encoding {
-    builder = builder.header(header::CONTENT_ENCODING, coding.content_encoding()).header(header::VARY, ACCEPT_ENCODING);
-  }
-  builder.body(Body::from(body)).expect("a JSON response builds")
+    .header(header::CONTENT_LENGTH, body.len())
+    .body(Body::from(body))
+    .expect("a JSON response builds")
 }
 
-/// A response extension that marks a response whose handler negotiated its own content coding. The transport passes such
-/// a response through untouched, so a client the handler sent identity still gets identity.
+/// The response of a body a handler compressed to `coding`: its `Content-Type` and `Content-Length`, the coding's
+/// `Content-Encoding`, `Vary: Accept-Encoding`, and `coded_tag`, the form's entity tag from [`coded_entity_tag`]: the
+/// identity body's tag with the coding's name.
+pub fn coded_response(content_type: &str, body: Bytes, coding: CompressedEncoding, coded_tag: &str) -> Response {
+  Response::builder()
+    .status(StatusCode::OK)
+    .header(header::CONTENT_TYPE, content_type)
+    .header(header::CONTENT_LENGTH, body.len())
+    .header(header::CONTENT_ENCODING, coding.content_encoding())
+    .header(header::VARY, ACCEPT_ENCODING)
+    .header(header::ETAG, coded_tag)
+    .body(Body::from(body))
+    .expect("a coded response builds")
+}
+
+/// A response extension that marks a response whose handler negotiated its own content coding. The transport passes
+/// such a response through untouched, so a client the handler sent identity still gets identity. Only a response that
+/// names its coded tag is the exception: the gzip layer's early check can answer it 304 before the pass-through.
 #[derive(Clone, Copy, Debug)]
 pub struct HandlerNegotiated;
 
@@ -157,35 +176,20 @@ pub fn coded_entity_tag(tag: &str, coding: CompressedEncoding) -> String {
   format!("{unquoted}-{}\"", coding.content_encoding())
 }
 
-/// Whether `a` and `b` are one body: the same bytes at the same address. A memo that compressed a body holds a clone of
-/// it, so an equal address names that body alone while the clone lives.
-pub fn is_same_body(a: &Bytes, b: &Bytes) -> bool {
-  a.len() == b.len() && a.as_ptr() == b.as_ptr()
+/// The entity tag of a body: the first 128 bits of its SHA-256, in the quoted form an `ETag` header carries. The
+/// entity-tag layer names an identity answer with this tag, and every coded form of the same body starts from it.
+pub fn entity_tag(body: &[u8]) -> String {
+  #[cfg(feature = "hash-count")]
+  ENTITY_TAG_HASHES.fetch_add(1, Ordering::Relaxed);
+  let digest = Sha256::digest(body);
+  let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+  format!("\"{hex}\"")
 }
 
-/// One cached compressed form of a body, tagged by its coding so switching codings replaces the buffer rather than
-/// retaining multiple compressed copies per version.
-#[derive(Clone)]
-pub struct CachedEncoding {
-  pub encoding: CompressedEncoding,
-  pub bytes: Bytes,
-}
-
-impl CachedEncoding {
-  /// The kept form of `slot` in `encoding`, when the slot holds that coding.
-  pub fn held(slot: &Option<Self>, encoding: CompressedEncoding) -> Option<Bytes> {
-    slot.as_ref().filter(|cached| cached.encoding == encoding).map(|cached| cached.bytes.clone())
-  }
-
-  /// Keeps `bytes`, the `encoding` form of a body, in `slot` and returns the bytes to serve. A slot that already holds
-  /// that coding keeps its own bytes, so the first form stored wins; a slot that holds another coding takes this one.
-  pub fn keep(slot: &mut Option<Self>, encoding: CompressedEncoding, bytes: Bytes) -> Bytes {
-    if let Some(held) = Self::held(slot, encoding) {
-      return held;
-    }
-    *slot = Some(Self { encoding, bytes: bytes.clone() });
-    bytes
-  }
+/// The entity tag of the `coding` form of the body bytes `identity`, the bytes this function receives: the entity tag
+/// of those identity bytes with the coding's name (RFC 9110 section 8.8.3).
+pub fn coded_body_tag(identity: &[u8], coding: CompressedEncoding) -> String {
+  coded_entity_tag(&entity_tag(identity), coding)
 }
 
 /// The encoding a response body travels in: the smallest form the request names as acceptable.
@@ -487,6 +491,13 @@ pub fn level_one_bytes_deflated() -> u64 {
   LEVEL_ONE_BYTES_DEFLATED.load(Ordering::Relaxed)
 }
 
+/// The calls [`entity_tag`] has made since process start, for the test that counts an answer path's hashes.
+#[cfg(feature = "hash-count")]
+#[doc(hidden)]
+pub fn entity_tag_hashes() -> u64 {
+  ENTITY_TAG_HASHES.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
   use std::io::Read;
@@ -577,20 +588,6 @@ mod tests {
     zstd_bytes.extend_from_slice(&zstd.finish());
     let decoded_zstd = zstd::decode_all(zstd_bytes.as_slice()).unwrap();
     assert_eq!(decoded_zstd, b"alpha beta gamma");
-  }
-
-  #[test]
-  fn a_kept_form_serves_its_coding_and_a_switch_replaces_the_slot() {
-    let mut slot = None;
-    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none());
-    let gz = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"gz"));
-    assert_eq!(gz.as_ref(), b"gz");
-    let gz_again = CachedEncoding::keep(&mut slot, CompressedEncoding::Gzip, Bytes::from_static(b"other"));
-    assert_eq!(gz_again, gz, "the first form stored for a coding wins");
-    let zstd = CachedEncoding::keep(&mut slot, CompressedEncoding::Zstd, Bytes::from_static(b"zst"));
-    assert_eq!(zstd.as_ref(), b"zst");
-    assert_eq!(slot.as_ref().unwrap().encoding, CompressedEncoding::Zstd);
-    assert!(CachedEncoding::held(&slot, CompressedEncoding::Gzip).is_none(), "a switch replaces the kept form");
   }
 
   #[test]

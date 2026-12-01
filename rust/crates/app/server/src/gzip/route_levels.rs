@@ -6,12 +6,14 @@
 //! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
 //! level that reproduces the body.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
+use charliebot_compat::compression::entity_tag_hashes;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
@@ -80,6 +82,12 @@ fn app_with_static_mount(features: Arc<FeatureContext>) -> App {
 }
 
 async fn fixture() -> Fixture {
+  fixture_over(SESSIONS, true).await
+}
+
+/// [`fixture`] with `sessions` synthetic sessions, and with the `/static` mount only when `static_mount` asks for it.
+/// The hash-count test needs neither the static mount nor a dozen sessions, so it builds the cheaper fixture.
+async fn fixture_over(sessions: usize, static_mount: bool) -> Fixture {
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials file");
@@ -88,10 +96,10 @@ async fn fixture() -> Fixture {
     "backends:\n  options:\n    - {id: synthetic-claude, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  calls:\n    new_session: synthetic-claude\n",
   )
   .expect("the config file");
-  let (_, features) = composed_app(home.path());
-  let app = app_with_static_mount(Arc::clone(&features));
+  let (composed, features) = composed_app(home.path());
+  let app = if static_mount { app_with_static_mount(Arc::clone(&features)) } else { composed };
   let mut ids = Vec::new();
-  for index in 0..SESSIONS {
+  for index in 0..sessions {
     let meta = features
       .store
       .create_task(
@@ -244,4 +252,187 @@ async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
   let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
+}
+
+/// One answer's status, headers and body through the app, for a request that names `accept` as its `Accept-Encoding`
+/// and `if_none_match` as its `If-None-Match`, when each is given.
+async fn answer_with_headers(
+  app: &App,
+  path: &str,
+  accept: Option<&str>,
+  if_none_match: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+  let mut request = Request::builder().uri(path).header(header::AUTHORIZATION, format!("Bearer {ACCESS_KEY}"));
+  if let Some(accept) = accept {
+    request = request.header(header::ACCEPT_ENCODING, accept);
+  }
+  if let Some(tag) = if_none_match {
+    request = request.header(header::IF_NONE_MATCH, tag);
+  }
+  let response = app.clone().oneshot(request.body(Body::empty()).expect("the request builds")).await;
+  let response = response.expect("the route answers");
+  let status = response.status();
+  let headers = response.headers().clone();
+  let body = response.into_body().collect().await.expect("the body reads").to_bytes().to_vec();
+  (status, headers, body)
+}
+
+/// The ETag a `coding` form of the answer named `identity_tag` takes: the identity tag with the coding's name before
+/// its closing quote (RFC 9110 section 8.8.3).
+fn coded_tag_of(identity_tag: &str, coding: &str) -> String {
+  let unquoted = identity_tag.strip_suffix('"').expect("an identity tag ends with its closing quote");
+  format!("{unquoted}-{coding}\"")
+}
+
+fn tag_text(headers: &HeaderMap, class: &str) -> String {
+  headers
+    .get(header::ETAG)
+    .unwrap_or_else(|| panic!("{class} names its answer's version with an ETag"))
+    .to_str()
+    .expect("an ETag is visible ASCII")
+    .to_string()
+}
+
+/// Asks the route for its identity answer and its gzip answer. The gzip answer names the identity answer's tag with
+/// the gzip coding, and its decoded body is the identity body. A body that moves between two requests (a status token,
+/// a row a background task just wrote) gives the two answers different bodies, so the pair is asked again until both
+/// hold one body.
+/// A stored form that is wrong gives different bodies on every try, so the tenth try panics.
+async fn assert_gzip_answer_names_identity_tag(app: &App, class: &str, path: &str) {
+  const ATTEMPTS: usize = 10;
+  for _ in 0..ATTEMPTS {
+    let (status, identity_headers, identity) = answer_with_headers(app, path, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{class} answers its identity body");
+    let identity_tag = tag_text(&identity_headers, class);
+
+    let (status, headers, body) = answer_with_headers(app, path, Some("gzip"), None).await;
+    assert_eq!(status, StatusCode::OK, "{class} answers its gzip form");
+    assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{class} names its coding");
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut decoded).expect("the gzip form inflates");
+    if decoded != identity {
+      continue;
+    }
+    assert_eq!(
+      tag_text(&headers, class),
+      coded_tag_of(&identity_tag, "gzip"),
+      "{class}: the gzip form names the identity tag {identity_tag} with the coding's name"
+    );
+    return;
+  }
+  panic!("{class}: the identity and gzip answers held different bodies in {ATTEMPTS} attempts");
+}
+
+#[tokio::test]
+async fn the_search_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  assert_gzip_answer_names_identity_tag(&fixture.app, "search", "/api/sessions/search?q=needle").await;
+}
+
+#[tokio::test]
+async fn the_compact_listing_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  assert_gzip_answer_names_identity_tag(&fixture.app, "compact listing", "/api/sessions/?compact=1").await;
+}
+
+#[tokio::test]
+async fn the_bootstrap_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/bootstrap", fixture.session);
+  assert_gzip_answer_names_identity_tag(&fixture.app, "bootstrap", &path).await;
+}
+
+#[tokio::test]
+async fn the_full_events_file_gzip_answer_names_the_identity_tag_with_gzip() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/events.jsonl", fixture.session);
+  assert_gzip_answer_names_identity_tag(&fixture.app, "full events file", &path).await;
+}
+
+/// A request that names a coded tag gets `304` with no body, and the identity tag does not name the gzip form.
+#[tokio::test]
+async fn a_request_naming_the_gzip_tag_gets_304_with_no_body() {
+  let fixture = fixture().await;
+  let path = format!("/api/sessions/{}/events.jsonl", fixture.session);
+  let (_, identity_headers, _) = answer_with_headers(&fixture.app, &path, None, None).await;
+  let identity_tag = tag_text(&identity_headers, "full events file");
+  let (_, gzip_headers, _) = answer_with_headers(&fixture.app, &path, Some("gzip"), None).await;
+  let coded_tag = tag_text(&gzip_headers, "full events file");
+
+  let (status, headers, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&coded_tag)).await;
+  assert_eq!(status, StatusCode::NOT_MODIFIED, "the coded tag answers 304");
+  assert!(body.is_empty(), "a 304 carries no body");
+  assert_eq!(tag_text(&headers, "full events file"), coded_tag);
+
+  let (status, _, body) = answer_with_headers(&fixture.app, &path, Some("gzip"), Some(&identity_tag)).await;
+  assert_eq!(status, StatusCode::OK, "the identity tag does not name the gzip form");
+  assert!(!body.is_empty());
+}
+
+/// The other JSON answers that set their own coding name the identity answer's tag with it too: the status answer, the
+/// session tree and the whole sidebar listing.
+#[tokio::test]
+async fn the_status_tree_and_whole_listing_gzip_answers_name_the_identity_tag() {
+  let fixture = fixture().await;
+  for (class, path) in [
+    ("status answer", "/api/sessions/status?filter=all"),
+    ("session tree", "/api/sessions/tree"),
+    ("whole listing", "/api/sessions/"),
+  ] {
+    assert_gzip_answer_names_identity_tag(&fixture.app, class, path).await;
+  }
+}
+
+/// The entity-tag hash calls one answer path takes on a repeat request: the second of two requests that name the same
+/// body's coding, retried until both answers hold one body. The counter is process-wide, and nextest runs each test in
+/// its own process, so no other test's hashes enter this window.
+async fn repeat_hash_calls(app: &App, path: &str, accept: &str) -> u64 {
+  const ATTEMPTS: usize = 10;
+  for _ in 0..ATTEMPTS {
+    let (status, _, first) = answer_with_headers(app, path, Some(accept), None).await;
+    assert_eq!(status, StatusCode::OK, "{path} answers its body");
+    let before = entity_tag_hashes();
+    let (status, _, second) = answer_with_headers(app, path, Some(accept), None).await;
+    let calls = entity_tag_hashes() - before;
+    assert_eq!(status, StatusCode::OK, "{path} answers its body on the repeat");
+    if first == second {
+      return calls;
+    }
+  }
+  panic!("{path} answered different bodies in {ATTEMPTS} attempts");
+}
+
+/// Every answer path that returns a coded or tagged body hashes no more on a repeat request than the base did, when
+/// the base served the body from its memo. The base hashed each of these coded forms once, when its memo first built
+/// it, and answered every repeat from the memo without hashing. The fixture's first render of the chat page costs
+/// longer than the unit-test time bound, so this test runs in the Integration lane.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_repeat_request_hashes_no_more_bodies_than_the_base_served_from_its_memo() {
+  let fixture = fixture_over(SESSIONS, false).await;
+  let session = &fixture.session;
+  let rows = [
+    ("chat page", format!("/?session={session}")),
+    ("home page", "/home".to_string()),
+    ("events viewer page", format!("/sessions/{session}/events")),
+    ("status", "/api/sessions/status?filter=all".to_string()),
+    ("search", "/api/sessions/search?q=needle".to_string()),
+    ("tree", "/api/sessions/tree".to_string()),
+    ("whole listing", "/api/sessions/".to_string()),
+    ("compact listing", "/api/sessions/?compact=1".to_string()),
+    ("compact move listing", "/api/sessions/?compact=move".to_string()),
+    ("bootstrap", format!("/api/sessions/{session}/bootstrap")),
+    ("events file", format!("/api/sessions/{session}/events.jsonl")),
+    ("history", "/api/concurrency/history?range=7d".to_string()),
+  ];
+  println!("{:<24} {:>12}", "path", "repeat hashes");
+  let mut over = Vec::new();
+  for (class, path) in &rows {
+    let calls = repeat_hash_calls(&fixture.app, path, "gzip").await;
+    println!("{class:<24} {calls:>12}");
+    if calls > 0 {
+      over.push(format!("{class} ({path}) took {calls} hash calls on a repeat request"));
+    }
+  }
+  assert!(over.is_empty(), "a repeat request hashed where the base served from its memo:\n{}", over.join("\n"));
 }

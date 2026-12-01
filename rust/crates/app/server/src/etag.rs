@@ -22,11 +22,11 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use bytes::Bytes;
+use charliebot_compat::compression::entity_tag;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, TEXT_HTML};
 use charliebot_compat::responses;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use sha2::{Digest, Sha256};
 
 /// The largest body the layer reads whole to hash it. Every JSON and page handler builds its body in memory first, so
 /// the bound stops a runaway body rather than shaping a normal response.
@@ -89,18 +89,11 @@ fn not_modified(tag: HeaderValue, headers: &HeaderMap) -> Response {
   response
 }
 
-/// The entity tag of a body: the first 128 bits of its SHA-256, in the quoted form an `ETag` header carries.
-fn entity_tag(body: &[u8]) -> String {
-  let digest = Sha256::digest(body);
-  let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-  format!("\"{hex}\"")
-}
-
 /// The tags of the bodies this layer hashed, keyed by the body's identity: its address and its length.
 ///
-/// The compact listing's gzip form and a session's bootstrap answer every request from the same `Bytes`, and hashing a
-/// body of a few hundred kilobytes costs more than the rest of the request. A handler that builds its body again per
-/// request allocates a new one, so its body hashes again. An entry holds the body it hashed, so the address it keys on
+/// The layer hashes each GET `200` answer that is a page, or JSON under `/api/`, whose handler sets no `ETag`. These
+/// include a session's bootstrap, the status, the whole sidebar listing, the compact listing's identity form, a page.
+/// A body built again per request hashes again. An entry holds the body it hashed, so the address it keys on
 /// stays that body's alone: the allocator cannot hand the same range to another body while the entry lives.
 struct TagMemo {
   entries: VecDeque<TagEntry>,

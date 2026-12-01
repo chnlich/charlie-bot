@@ -6,8 +6,11 @@ use axum::body::{Body, Bytes};
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_memoized_body, json_bytes_response, zstd_dynamic_body,
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
+  json_bytes_response, zstd_dynamic_body,
 };
+use charliebot_compat::kept_form::{self, CachedEncoding};
+use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_store::Store;
 
 use crate::listing::page_rows::{LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text};
@@ -34,6 +37,8 @@ pub struct CompactListingMemo {
 
 pub(super) struct CompactListingBody {
   text: Arc<String>,
+  /// The text's entity tag, hashed once when the text enters the memo.
+  tag: String,
   pub(super) compressed: Option<CachedEncoding>,
 }
 
@@ -80,46 +85,51 @@ impl CompactListingMemo {
       Err(error) => return charliebot_compat::responses::internal_error("RuntimeError", error.to_string()),
     };
     let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
-      return json_bytes_response(Bytes::copy_from_slice(text.as_bytes()), None);
+      return json_bytes_response(Bytes::copy_from_slice(text.as_bytes()));
     };
-    let compressed = kept_listing_form(body_memo, &text, coding, |plain| match coding {
+    let (compressed, tag) = kept_listing_form(body_memo, &text, coding, |plain| match coding {
       CompressedEncoding::Gzip => gzip_memoized_body(plain),
       CompressedEncoding::Zstd => zstd_dynamic_body(plain),
     });
-    json_bytes_response(compressed, Some(coding))
+    coded_response(APPLICATION_JSON, compressed, coding, &tag)
   }
 }
 
-/// The compressed form of one compact listing text: the form `body_memo` holds for it, or `compress`'s output kept
-/// under it. The compression runs with the memo's lock released; the form is kept only while the memo holds this text.
+/// The compressed form of one compact listing text and the form's entity tag: the form `body_memo` holds for it, or
+/// `compress`'s output kept under it. The text's tag is hashed under the memo's lock once, when the text enters the
+/// memo. The compression runs with the memo's lock released; the form is kept only while the memo holds this text.
 fn kept_listing_form(
   body_memo: &Mutex<Option<CompactListingBody>>,
   text: &Arc<String>,
   coding: CompressedEncoding,
   compress: impl FnOnce(&[u8]) -> Vec<u8>,
-) -> Bytes {
-  let mut body = body_memo.lock().expect("the compact listing memo mutex is not poisoned");
-  if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, text)) {
-    *body = Some(CompactListingBody { text: Arc::clone(text), compressed: None });
-  }
-  let cached = body.as_ref().expect("compact listing body was just populated");
-  if let Some(compressed) = CachedEncoding::held(&cached.compressed, coding) {
-    return compressed;
-  }
-  drop(body);
-  let compressed = Bytes::from(compress(text.as_bytes()));
-  let mut body = body_memo.lock().expect("the compact listing memo mutex is not poisoned");
-  match body.as_mut().filter(|cached| Arc::ptr_eq(&cached.text, text)) {
-    Some(cached) => CachedEncoding::keep(&mut cached.compressed, coding, compressed),
-    None => compressed,
-  }
+) -> (Bytes, String) {
+  let mut tag = String::new();
+  let form = kept_form::serve(
+    body_memo,
+    Arc::clone(text),
+    |body, text| {
+      if !body.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.text, text)) {
+        *body = Some(CompactListingBody { text: Arc::clone(text), tag: entity_tag(text.as_bytes()), compressed: None });
+      }
+      let cached = body.as_ref().expect("compact listing body was just populated");
+      tag = coded_entity_tag(&cached.tag, coding);
+      CachedEncoding::held(&cached.compressed, coding)
+    },
+    |text| compress(text.as_bytes()),
+    |body, text, bytes| match body.as_mut().filter(|cached| Arc::ptr_eq(&cached.text, &text)) {
+      Some(cached) => CachedEncoding::keep(&mut cached.compressed, coding, bytes),
+      None => bytes,
+    },
+  );
+  (form, tag)
 }
 
 #[cfg(test)]
 mod tests {
   use std::sync::{Arc, Mutex};
 
-  use charliebot_compat::compression::{CompressedEncoding, gzip_memoized_body};
+  use charliebot_compat::compression::{CompressedEncoding, coded_entity_tag, entity_tag, gzip_memoized_body};
 
   use super::{CompactListingBody, kept_listing_form};
 
@@ -127,14 +137,16 @@ mod tests {
   fn the_compact_form_compresses_with_the_memo_unlocked_and_keeps_it() {
     let body_memo: Mutex<Option<CompactListingBody>> = Mutex::new(None);
     let text = Arc::new("{\"rows\":[1,2,3]}".to_string());
-    let form = kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |plain| {
+    let (form, tag) = kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |plain| {
       assert!(body_memo.try_lock().is_ok(), "the memo lock is free while the form compresses");
       gzip_memoized_body(plain)
     });
     assert_eq!(form.as_ref(), gzip_memoized_body(text.as_bytes()).as_slice());
-    let repeat = kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |_| {
+    assert_eq!(tag, coded_entity_tag(&entity_tag(text.as_bytes()), CompressedEncoding::Gzip));
+    let (repeat, repeat_tag) = kept_listing_form(&body_memo, &text, CompressedEncoding::Gzip, |_| {
       panic!("the kept form answers the repeat without compressing")
     });
     assert_eq!(repeat, form);
+    assert_eq!(repeat_tag, tag);
   }
 }

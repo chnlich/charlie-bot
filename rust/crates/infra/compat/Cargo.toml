@@ -14,6 +14,7 @@ futures-util.workspace = true
 hyper-util.workspace = true
 http.workspace = true
 libc.workspace = true
+lru.workspace = true
 md-5.workspace = true
 minijinja.workspace = true
 minijinja-contrib.workspace = true
@@ -26,12 +27,17 @@ rustls-pki-types.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tokio.workspace = true
 zstd.workspace = true
+
+[features]
+# The hash-call counter that a test outside this crate reads to check each answer path's hash calls.
+hash-count = []
 
 [dev-dependencies]
 sha1.workspace = true

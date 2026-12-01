@@ -20,8 +20,9 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, gzip_level_four, zstd_request_body,
+  CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, gzip_level_four, zstd_request_body,
 };
+use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_registry::{FeatureContext, Registry};
@@ -731,17 +732,20 @@ fn history_answer_with(
   let Some(coding) = encoding.compressed().filter(|_| body.len() >= MINIMUM_DEFLATE_BYTES) else {
     return Ok(HistoryAnswer { body, compressed: None, tag });
   };
-  if let Some(bytes) = CachedEncoding::held(&entry.compressed, coding) {
-    return Ok(HistoryAnswer { body, compressed: Some(CachedEncoding { encoding: coding, bytes }), tag });
-  }
   // The compression runs with the memo's lock released; the form is kept only if the memo still holds this build.
-  drop(memo);
-  let bytes = Bytes::from(compress(coding, &body));
-  let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
-  let bytes = match memo.as_mut().filter(|entry| entry.tag == tag) {
-    Some(entry) => CachedEncoding::keep(&mut entry.compressed, coding, bytes),
-    None => bytes,
-  };
+  let bytes = kept_form::serve_locked(
+    &HISTORY_MEMO,
+    memo,
+    tag.clone(),
+    |memo, tag| {
+      memo.as_ref().filter(|entry| entry.tag == *tag).and_then(|entry| CachedEncoding::held(&entry.compressed, coding))
+    },
+    |_| compress(coding, &body[..]),
+    |memo, tag, bytes| match memo.as_mut().filter(|entry| entry.tag == tag) {
+      Some(entry) => CachedEncoding::keep(&mut entry.compressed, coding, bytes),
+      None => bytes,
+    },
+  );
   Ok(HistoryAnswer { body, compressed: Some(CachedEncoding { encoding: coding, bytes }), tag })
 }
 

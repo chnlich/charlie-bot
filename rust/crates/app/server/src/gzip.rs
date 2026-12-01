@@ -16,8 +16,9 @@
 //! transport would compress, and [`apply`] passes a coded response through.
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
-//! (`coded_entity_tag`). A request that names that tag gets `304` here, since the entity-tag layer inside this one
-//! matches only the identity tag.
+//! (`coded_entity_tag`). A handler that compresses its own body sets that tag, and a request that names the tag of a
+//! 200 response that sets its own `Content-Encoding` gets `304` here. The entity-tag layer inside this one answers
+//! only the tag of a JSON or page answer, so the events file's coded form takes its `304` from this layer.
 
 use std::sync::{LazyLock, Mutex};
 
@@ -32,6 +33,7 @@ use charliebot_compat::compression::{
   gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
 };
 use charliebot_compat::headers::header_text;
+use charliebot_compat::kept_form;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::pages::STATIC_URL_PREFIX;
 use futures_util::{StreamExt, stream};
@@ -92,6 +94,11 @@ fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
 
 async fn apply(encoding: ResponseEncoding, uri: &Uri, if_none_match: &str, response: Response) -> Response {
   let (mut parts, mut body) = response.into_parts();
+  if let Some(tag) = handler_coded_tag(&parts)
+    && etag::names(if_none_match, tag)
+  {
+    return not_modified(tag, &parts.headers);
+  }
   if parts.extensions.get::<HandlerNegotiated>().is_some() || passes_through(encoding, &parts.headers) {
     return Response::from_parts(parts, body);
   }
@@ -157,6 +164,16 @@ fn set_coding(parts: &mut http::response::Parts, coding: CompressedEncoding) {
   }
 }
 
+/// The ETag of a `200` response that its handler compressed itself: the coded tag the handler set. `None` for any other
+/// response.
+fn handler_coded_tag(parts: &http::response::Parts) -> Option<&str> {
+  if parts.status == StatusCode::OK && parts.headers.contains_key(header::CONTENT_ENCODING) {
+    response_etag(&parts.headers)
+  } else {
+    None
+  }
+}
+
 /// The ETag the response names, or `None` when it names none. Every reader of the header goes through here, so the memo
 /// key and the coded tag read one value. A server-set entity tag is visible ASCII, so an unreadable one is a server
 /// defect and stops the request rather than reading as a response with no version.
@@ -169,13 +186,13 @@ fn coded_tag(headers: &HeaderMap, coding: CompressedEncoding) -> Option<String> 
   Some(coded_entity_tag(response_etag(headers)?, coding))
 }
 
-/// The `304` answer to a request that names the form's tag: the form's ETag, and the `Cache-Control` and `Vary` the
+/// The `304` answer to a request that names the response's tag: that ETag, and the `Cache-Control` and `Vary` the
 /// response carries, with no body.
-fn not_modified(coded: &str, headers: &HeaderMap) -> Response {
+fn not_modified(tag: &str, headers: &HeaderMap) -> Response {
   let mut response = Response::new(Body::empty());
   *response.status_mut() = StatusCode::NOT_MODIFIED;
   let out = response.headers_mut();
-  out.insert(header::ETAG, HeaderValue::from_str(coded).expect("a coded entity tag is visible ASCII"));
+  out.insert(header::ETAG, HeaderValue::from_str(tag).expect("an entity tag is visible ASCII"));
   for name in [header::CACHE_CONTROL, header::VARY] {
     if let Some(value) = headers.get(&name) {
       out.insert(name, value.clone());
@@ -281,24 +298,12 @@ fn compressed_body_with_input_limit(
 }
 
 /// The compressed form for one memo key: the bytes `memo` holds under `key`, or `compress`'s output kept under `key`
-/// for the next request. The compression runs with the memo's lock released, and the insert keeps the first form stored
-/// under the key. A response with no key is compressed and not kept.
+/// for the next request. A response with no key is compressed and not kept.
 fn kept_compressed(memo: &Mutex<BodyMemo<BodyKey>>, key: Option<BodyKey>, compress: impl FnOnce() -> Vec<u8>) -> Bytes {
-  if let Some(key) = &key
-    && let Some(cached) = memo.lock().expect("the gzip body memo mutex is not poisoned").get(key)
-  {
-    return cached;
+  match key {
+    None => Bytes::from(compress()),
+    Some(key) => kept_form::serve(memo, key, |memo, key| memo.get(key), |_| compress(), kept_form::memo_keep),
   }
-  let compressed = Bytes::from(compress());
-  let Some(key) = key else {
-    return compressed;
-  };
-  let mut memo = memo.lock().expect("the gzip body memo mutex is not poisoned");
-  if let Some(kept) = memo.get(&key) {
-    return kept;
-  }
-  memo.store(key, compressed.clone());
-  compressed
 }
 
 /// The identity a complete response's bytes answer under, or `None` when the response names no version of them.

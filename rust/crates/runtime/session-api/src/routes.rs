@@ -13,7 +13,12 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use charliebot_cli_common::fields::LIMIT;
-use charliebot_compat::compression::{HandlerNegotiated, ResponseEncoding, gzip_memoized_body, json_bytes_response};
+use charliebot_compat::compression::{
+  HandlerNegotiated, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
+  json_bytes_response,
+};
+use charliebot_compat::kept_form;
+use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::{get_only, post_only, refuse_other_methods};
 use charliebot_compat::{responses, validation};
 use charliebot_core::headers::ACCEPT_ENCODING;
@@ -208,36 +213,29 @@ impl IdSet {
   }
 }
 
-/// One status body: the plain bytes and, on the first request that accepts gzip, their compressed form.
+/// One status body: the plain bytes, their entity tag, and on the first request that accepts gzip, their compressed
+/// form.
 ///
-/// A repeat request shares both allocations instead of copying the body. The response hands the ETag layer the same
-/// `Bytes` every time, so its tag memo answers the repeat without hashing the body again. The memo keeps the body,
+/// A repeat request shares both allocations instead of copying the body. The tag is hashed once per body, when the body
+/// is built, so a repeat gzip answer names its coded tag without hashing the body again. The memo keeps the body,
 /// so its compressed form is paid once per version and takes the smaller of the level-9 and level-8 forms. On the
 /// 14,451-row status body, `gzip_memoized_body` is 308,869 bytes against 322,108 bytes for zstd level 9 (+4.3%) while
 /// zstd level 19 takes over 2 seconds per churn miss, so status responses keep gzip when a client accepts it.
 struct StatusBody {
   plain: Bytes,
+  tag: String,
   gzip: OnceLock<Bytes>,
 }
 
 impl StatusBody {
   fn new(plain: Bytes) -> Self {
-    Self { plain, gzip: OnceLock::new() }
+    let tag = entity_tag(&plain);
+    Self { plain, tag, gzip: OnceLock::new() }
   }
 
-  /// The bytes a request that accepts gzip sends, or plain bytes otherwise. `compress` makes the gzip form, and runs
-  /// with no memo lock held.
-  fn bytes(&self, wants_gzip: bool, compress: impl FnOnce(&[u8]) -> Vec<u8>) -> Bytes {
-    if !wants_gzip {
-      return self.plain.clone();
-    }
-    if let Some(gzip) = self.gzip.get() {
-      return gzip.clone();
-    }
-    // The compression runs before the once-cell is set, so a concurrent first request does not wait on it. The cell
-    // keeps the form that was set first.
-    let gzip = Bytes::from(compress(&self.plain));
-    self.gzip.get_or_init(|| gzip).clone()
+  /// The gzip form of the body, which `compress` makes once and runs with no memo lock held.
+  fn gzip_bytes(&self, compress: impl FnOnce(&[u8]) -> Vec<u8>) -> Bytes {
+    kept_form::serve_once(&self.gzip, || compress(&self.plain[..]))
   }
 }
 
@@ -264,12 +262,19 @@ fn store_status_body(key: StatusKey, body: Arc<StatusBody>) {
 /// form the transport would otherwise give it.
 fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
   let coding = ResponseEncoding::for_gzip_request(request.headers()).compressed();
-  let mut response = json_bytes_response(body.bytes(coding.is_some(), gzip_memoized_body), coding);
-  if coding.is_none() {
-    // The identity answer is a choice Accept-Encoding made too, so a cache keys it on that header, as the coded
-    // answer does.
-    response.headers_mut().insert(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
-  }
+  let mut response = match coding {
+    Some(coding) => {
+      let tag = coded_entity_tag(&body.tag, coding);
+      coded_response(APPLICATION_JSON, body.gzip_bytes(gzip_memoized_body), coding, &tag)
+    }
+    None => {
+      // The identity answer is a choice Accept-Encoding made too, so a cache keys it on that header, as the coded
+      // answer does.
+      let mut response = json_bytes_response(body.plain.clone());
+      response.headers_mut().insert(header::VARY, HeaderValue::from_static(ACCEPT_ENCODING));
+      response
+    }
+  };
   response.extensions_mut().insert(HandlerNegotiated);
   response
 }
@@ -1643,7 +1648,7 @@ mod tests {
     let _gate = crate::test_support::hold_sidebar_gate();
     let memo = status_memo();
     let plain = Bytes::from_static(b"{\"sessions\":[]}");
-    let form = StatusBody::new(plain.clone()).bytes(true, |bytes| {
+    let form = StatusBody::new(plain.clone()).gzip_bytes(|bytes| {
       assert!(memo.try_lock().is_ok(), "the status memo lock is free while the form compresses");
       gzip_memoized_body(bytes)
     });

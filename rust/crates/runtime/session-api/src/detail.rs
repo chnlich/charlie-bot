@@ -17,8 +17,9 @@ use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
 use charliebot_compat::compression::{
-  CachedEncoding, CompressedEncoding, ResponseEncoding, gzip_level_four, json_bytes_response,
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, gzip_level_four, json_bytes_response,
 };
+use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
@@ -42,6 +43,8 @@ use crate::{listing, worker_transcript};
 
 mod bootstrap_body_memo;
 mod bootstrap_payload;
+mod events_file;
+mod events_read;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -57,6 +60,7 @@ use bootstrap_payload::{
 use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
 };
+use events_read::store_error;
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
@@ -206,7 +210,7 @@ async fn session_bootstrap(
   let encoding = ResponseEncoding::for_request(request.headers());
   let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
   match result {
-    Ok(Ok((body, coding, untrimmed))) => bootstrap_response(body, coding, untrimmed),
+    Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -552,8 +556,11 @@ async fn events_jsonl(
   request: Request<Body>,
 ) -> Response {
   let path = features.store.chat_events_path(&session_id);
-  let metadata = match fs::metadata(&path) {
-    Ok(metadata) if metadata.is_file() => metadata,
+  // The file opens once. Its fstat names the size and tag of every answer, and each answer reads its bytes through
+  // this handle, so an append after the fstat reaches neither the bytes nor the tag.
+  let opened = fs::File::open(&path).and_then(|file| file.metadata().map(|metadata| (file, metadata)));
+  let (file, metadata) = match opened {
+    Ok((file, metadata)) if metadata.is_file() => (file, metadata),
     Ok(_) => return events_file_not_found(),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return events_file_not_found(),
     Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
@@ -598,11 +605,12 @@ async fn events_jsonl(
     };
   }
   let Some(coding) = encoding.compressed() else {
-    return static_files::serve_file(&path, "application/x-ndjson", request.method(), request.headers());
+    return events_file::serve_identity(path, file, metadata, request.headers().clone()).await;
   };
-  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, metadata, coding)).await;
+  let identity_tag = static_files::file_identity_etag(&metadata, false);
+  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, &file, &metadata, coding)).await;
   match result {
-    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding),
+    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding, &identity_tag),
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }
@@ -818,10 +826,6 @@ fn listed_session_metadata(store: &Store, meta: &SessionMetadata) -> StoreResult
   listing::metadata_value(store, &response_metadata(store, meta)?)
 }
 
-fn store_error(error: StoreError) -> Response {
-  crate::route_support::store_error(error)
-}
-
 fn is_bad_run_cursor(error: &StoreError) -> bool {
   let detail = error.to_string();
   detail.starts_with("malformed run page cursor") || detail.starts_with("run page cursor was minted")
@@ -832,9 +836,18 @@ fn events_file_not_found() -> Response {
 }
 
 /// The bootstrap route's answer: the payload body, plus the header that names the wire bytes the
-/// untrimmed payload takes, the size a realistic switch target's content is measured against.
-fn bootstrap_response(body: Bytes, encoding: Option<CompressedEncoding>, untrimmed_wire_bytes: usize) -> Response {
-  let mut response = json_bytes_response(body, encoding);
+/// untrimmed payload takes, the size a realistic switch target's content is measured against. A coded body names
+/// the identity payload's tag with its coding's name.
+fn bootstrap_response(
+  body: Bytes,
+  coding: Option<CompressedEncoding>,
+  identity_tag: &str,
+  untrimmed_wire_bytes: usize,
+) -> Response {
+  let mut response = match coding {
+    Some(coding) => coded_response(APPLICATION_JSON, body, coding, &coded_entity_tag(identity_tag, coding)),
+    None => json_bytes_response(body),
+  };
   response.headers_mut().insert(
     BOOTSTRAP_UNTRIMMED_BYTES_HEADER,
     HeaderValue::from_str(&untrimmed_wire_bytes.to_string()).expect("a byte count is a valid header value"),

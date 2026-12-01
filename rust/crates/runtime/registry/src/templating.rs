@@ -20,19 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use axum::body::Body;
 use axum::http::HeaderValue;
-use axum::http::StatusCode;
 use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::Response;
-use charliebot_compat::compression::{MINIMUM_DEFLATE_BYTES, ResponseEncoding};
+use bytes::Bytes;
+use charliebot_compat::compression::{CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, coded_response};
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::{jinja, responses};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
-use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::{git, text_repr, timefmt};
 use ignore::WalkBuilder;
 use minijinja::{Environment, Error, ErrorKind, Value};
@@ -358,7 +356,8 @@ impl Templating {
     // and an unchanged body costs a `304` instead of a transfer.
     let mut response = match coding {
       Some(coding) => {
-        compressed_html(coding.content_encoding(), page_compressed(&self.page_forms, name, html.as_bytes(), coding))
+        let (body, tag) = page_compressed(&self.page_forms, name, html.as_bytes(), coding);
+        compressed_html(coding, body, &tag)
       }
       None => responses::html(html),
     };
@@ -897,17 +896,10 @@ fn request_context(request: &Parts) -> serde_json::Value {
 }
 
 /// The page response carrying a body this layer compressed. The transport compression layer passes a response that
-/// already sets `Content-Encoding` through, so this response names its encoding, its compressed length and the header
-/// its bytes vary on.
-fn compressed_html(encoding: &'static str, body: Vec<u8>) -> Response {
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_HTML))
-    .header(header::CONTENT_LENGTH, body.len())
-    .header(header::CONTENT_ENCODING, encoding)
-    .header(header::VARY, ACCEPT_ENCODING)
-    .body(Body::from(body))
-    .expect("a page response builds")
+/// already sets `Content-Encoding` through, so this response names its encoding, its compressed length, the header its
+/// bytes vary on, and the form's tag: the identity page's tag with the coding's name.
+fn compressed_html(coding: CompressedEncoding, body: Bytes, tag: &str) -> Response {
+  coded_response(&mimetypes::with_utf8_charset(TEXT_HTML), body, coding, tag)
 }
 
 /// A recursive walk that applies no hidden-file or ignore-file filters.
@@ -1045,6 +1037,8 @@ mod tests {
 
   use axum::http::header::CONTENT_TYPE;
   use axum::http::{Request, StatusCode};
+
+  use charliebot_compat::compression::coded_body_tag;
 
   use super::*;
   use crate::context::features_over;
@@ -1413,6 +1407,12 @@ mod tests {
     let first = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip"))).unwrap();
     assert_eq!(first.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(first.headers()[header::VARY], "Accept-Encoding");
+    let gzip_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Gzip);
+    assert_eq!(
+      first.headers()[header::ETAG].to_str().unwrap(),
+      gzip_tag,
+      "the gzip page names its identity tag with gzip"
+    );
     let length: usize = first.headers()[header::CONTENT_LENGTH].to_str().unwrap().parse().unwrap();
     let first_body = axum::body::to_bytes(first.into_body(), usize::MAX).await.unwrap();
     assert_eq!(first_body.len(), length);
@@ -1426,6 +1426,12 @@ mod tests {
     let zstd = templating.render_page(&features, "bulk.html", &json!({}), &parts(Some("gzip, zstd"))).unwrap();
     assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
     assert_eq!(zstd.headers()[header::VARY], "Accept-Encoding");
+    let zstd_tag = coded_body_tag(page.as_bytes(), CompressedEncoding::Zstd);
+    assert_eq!(
+      zstd.headers()[header::ETAG].to_str().unwrap(),
+      zstd_tag,
+      "the zstd page names its identity tag with zstd"
+    );
     let zstd_body = axum::body::to_bytes(zstd.into_body(), usize::MAX).await.unwrap();
     assert!(zstd_body.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd response carries a zstd frame");
     assert!(zstd_body.len() < page.len(), "the zstd page is shorter than identity");

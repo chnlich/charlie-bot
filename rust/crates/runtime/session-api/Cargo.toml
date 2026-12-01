@@ -34,6 +34,8 @@ uuid.workspace = true
 [dev-dependencies]
 anyhow.workspace = true
 flate2.workspace = true
+# The hash-count test reads the entity tag counter, which the feature compiles into the compat crate.
+charliebot-compat = { workspace = true, features = ["hash-count"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
 # The fork pool entry-point test drives the real dispatch path down to the run launch.
 charliebot-tasks = { workspace = true, features = ["test-hooks", "test-fixtures"] }

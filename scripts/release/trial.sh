@@ -357,7 +357,11 @@ remove_trial_paths() {
 
 setup_cleanup_on_exit() {
   local exit_status=$?
-  trap - EXIT INT TERM
+  # The cleanup runs to its end: the shell ignores a further INT, TERM or HUP, and each child the cleanup starts
+  # inherits the ignore, so a stop that signals the whole tree once cannot end the cleanup part way and leave the
+  # trial paths behind. A SIGKILL cannot be caught and can still end the cleanup.
+  trap '' INT TERM HUP
+  trap - EXIT
   if ! remove_trial_paths; then
     exit_status=1
   fi
@@ -934,7 +938,11 @@ cleanup_owned_cgroups() {
 # trial ends.
 cleanup_on_exit() {
   local exit_status=$?
-  trap - EXIT INT TERM
+  # The cleanup runs to its end: the shell ignores a further INT, TERM or HUP, and each child the cleanup starts
+  # inherits the ignore, so a stop that signals the whole tree once cannot end the cleanup part way and leave the
+  # trial tree and temp root behind. A SIGKILL cannot be caught and can still end the cleanup.
+  trap '' INT TERM HUP
+  trap - EXIT
   if (( CLEANUP_DONE == 0 )); then
     if ! stop_current_server 6; then
       exit_status=1

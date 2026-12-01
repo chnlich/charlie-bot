@@ -276,8 +276,9 @@ pub fn serialize_frame(frame: &Value) -> StoreResult<String> {
 /// every event through here, so the two paths carry the same fields.
 ///
 /// A `master_done` frame keeps the fields the page reads, and its round separator is not sent: the page draws the
-/// separator from the frame's id, timestamp and index. A `result` frame keeps its index. A raw event whose text the
-/// page reads from its message deltas, or that the page never reads, is not sent. Other raw events go out whole.
+/// separator from the frame's id, timestamp and index. A `result` frame keeps its index. The raw events
+/// `agent_message`, `turn_hooks` and `session_attached` are not sent. The page reads an agent message's text from its
+/// message delta, and it reads neither of the other two. Other raw events go out whole.
 /// An empty `uploaded_files` and a null `input_mode` on a user echo are left out, as the page reads them as absent. A
 /// streamed-draft commit folds into the frame that follows it in the same event (see [`fold_commits`]).
 pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreResult<Vec<Value>> {

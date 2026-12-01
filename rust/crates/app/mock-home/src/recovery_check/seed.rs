@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::{
   INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
 };
-use charliebot_core::proc_identity::{PID_START_FIELD, read_pid_stat};
+use charliebot_core::proc_identity::{PID_START_FIELD, try_read_pid_stat};
 use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
@@ -367,7 +367,7 @@ fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> std::path::Pa
 /// Writes the process `pid` into the live run's record in `sessions`: its pid, its start time from `/proc` and a fresh
 /// `started_at`, so the startup walk finds the run alive.
 pub fn attach_live_run(sessions: &Path, session_id: &str, run_id: &str, pid: u32) -> Result<()> {
-  let process = read_pid_stat(pid).with_context(|| format!("cannot read the stat of process {pid}"))?;
+  let process = try_read_pid_stat(pid).with_context(|| format!("cannot read the stat of process {pid}"))?;
   let path = record_path(sessions, session_id, run_id);
   let text = fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
   let mut record: Value = serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;

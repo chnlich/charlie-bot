@@ -36,7 +36,7 @@ use super::protocol;
 use super::relay::{self, ServerRecord, TurnRecord};
 use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::identity::{is_same_process, read_pid_stat};
+use charliebot_agents::transport::identity::{is_same_process, try_read_pid_stat};
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{SpawnSetup, SpawnSpec, SpawnedChild, spawn_detached_files};
 use charliebot_store::metadata::MetadataReadError;
@@ -1240,7 +1240,7 @@ impl OpenCodeServer {
     );
     let SpawnedChild { mut child, .. } = spawn_detached_files(&spec, &log_path, &log_path, SpawnSetup::None).await?;
     let pid = child.id().context("opencode serve did not expose its process id")?;
-    let pid_start = read_pid_stat(pid).context("reading opencode serve process start time")?.pid_start;
+    let pid_start = try_read_pid_stat(pid).context("reading opencode serve process start time")?.pid_start;
     let record_directory = pool.host.profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
     let record_path = record_directory.join(format!("server-{pid}-{pid_start}.json"));
     let (exit_tx, exit_rx) = watch::channel(None);

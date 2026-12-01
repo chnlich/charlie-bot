@@ -23,7 +23,8 @@ pub struct ProcessStat {
   pub state: String,
 }
 
-/// Field 22 (start tick) and field 3 (state) of `/proc/<pid>/stat`; `None` when the process cannot be read.
+/// Field 22 (start tick) and field 3 (state) of `/proc/<pid>/stat`; `None` when the process cannot be read, whatever
+/// the reason. A caller that reports the failure uses [`try_read_pid_stat`], which says what failed.
 pub fn read_pid_stat(pid: u32) -> Option<ProcessStat> {
   let stat = Process::new(i32::try_from(pid).ok()?).ok()?.stat().ok()?;
   Some(ProcessStat { pid_start: stat.starttime.to_string(), state: stat.state.to_string() })
@@ -94,7 +95,7 @@ pub enum StatFieldError {
 impl fmt::Display for StatFieldError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      StatFieldError::NoCommandDelimiter => write!(f, "has no command delimiter"),
+      StatFieldError::NoCommandDelimiter => write!(f, "has no command name: no closing parenthesis follows it"),
       StatFieldError::MissingState => write!(f, "has no process state"),
       StatFieldError::MissingParentPid => write!(f, "has no parent pid"),
       StatFieldError::InvalidParentPid(error) => write!(f, "has an invalid parent pid: {error}"),
@@ -115,6 +116,34 @@ pub fn parse_stat_fields(stat: &str) -> Result<StatFields, StatFieldError> {
   let start_tick: u64 =
     fields.get(19).ok_or(StatFieldError::MissingStartTick)?.parse().map_err(StatFieldError::InvalidStartTick)?;
   Ok(StatFields { state, parent_pid, start_tick })
+}
+
+/// Why [`try_read_pid_stat`] gives no [`ProcessStat`]. Each message names the stat file and the part that failed.
+#[derive(Debug)]
+pub enum PidStatError {
+  /// The file cannot be read: the process has ended, or the read failed.
+  Unreadable(io::Error),
+  /// The text lacks a field that the identity needs.
+  Malformed(StatFieldError),
+}
+
+impl fmt::Display for PidStatError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      PidStatError::Unreadable(error) => write!(f, "the stat file cannot be read: {error}"),
+      PidStatError::Malformed(error) => write!(f, "the stat file {error}"),
+    }
+  }
+}
+
+impl std::error::Error for PidStatError {}
+
+/// The [`ProcessStat`] of `/proc/<pid>/stat`, or the reason it gives none. The fields are those that [`read_pid_stat`]
+/// gives, read through [`read_stat_text`] and [`parse_stat_fields`].
+pub fn try_read_pid_stat(pid: u32) -> Result<ProcessStat, PidStatError> {
+  let text = read_stat_text(pid).map_err(PidStatError::Unreadable)?;
+  let fields = parse_stat_fields(&text).map_err(PidStatError::Malformed)?;
+  Ok(ProcessStat { pid_start: fields.start_tick.to_string(), state: fields.state.to_string() })
 }
 
 /// The host boot time from `/proc/stat`'s `btime` line.
@@ -173,6 +202,7 @@ mod tests {
     let stat = read_pid_stat(std::process::id()).expect("the test process has a proc stat");
     assert!(!stat.pid_start.is_empty());
     assert!(!stat.state.is_empty());
+    assert_eq!(try_read_pid_stat(std::process::id()).expect("the test process has a stat text"), stat);
   }
 
   #[ignore = "integration"]
@@ -207,6 +237,7 @@ mod tests {
   #[test]
   fn a_missing_pid_has_no_stat() {
     assert!(read_pid_stat(u32::MAX).is_none());
+    assert!(matches!(try_read_pid_stat(u32::MAX), Err(PidStatError::Unreadable(_))));
   }
 
   #[ignore = "integration"]

@@ -274,7 +274,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let mut page_token = None;
       loop {
         let Page { items, next_page_token } = client.reactions(message_id, ACK_EMOJI, page_token.as_deref()).await?;
-        for item in items.iter().filter(|item| is_own_app_reaction(item, &app_id)) {
+        let own_reactions = items.iter().filter(|item| is_own_app_reaction(item, &app_id));
+        for item in own_reactions {
           client.delete_reaction(message_id, str_field(item, "reaction_id")?).await?;
         }
         match next_page_token {

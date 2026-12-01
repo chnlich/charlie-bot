@@ -5,7 +5,8 @@
 // removes the trial tree after a stop, so the next side for the commit starts, and that the stop line names a tree that
 // a SIGKILL left; one of them signals the whole side tree at once, as a call guard does, and checks that the cleanup
 // still ends and that the stop line still names the trial pid. The bench lock is a scratch file, so no case takes the
-// host's lock.
+// host's lock. Each case removes only the marker roots it names, stop<pid>x<n>; none removes the ux root of a
+// lock-free side.
 // A test file's name ends in .test.mjs, so the bench-lock naming check in
 // dev/poor-network/lock.integration.test.mjs reads it as a test.
 
@@ -27,6 +28,16 @@ const REAL_GREP = execFileSync('bash', ['-c', 'command -v grep'], { encoding: 'u
 
 function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+// The marker root of a stop test's side, /tmp/improve-<direction>. This file names its own directories stop<pid>x<n>.
+// Any other direction, ux included, is a live improve round's root: the helper throws before it touches the filesystem.
+const OWN_DIRECTION = /^stop\d+x\d+$/;
+function removeMarkerRoot(direction) {
+  if (!OWN_DIRECTION.test(direction)) {
+    throw new Error(`refusing to remove /tmp/improve-${direction}: this file removes only its stop<pid>x<n> roots`);
+  }
+  fs.rmSync(path.join('/tmp', `improve-${direction}`), { recursive: true, force: true });
 }
 
 // The environment of a process whose bench lock is the scratch file, so the test never reaches the host's lock.
@@ -315,6 +326,13 @@ function sideRecordLines(evidence) {
   return fs.readFileSync(path.join(evidence, records[0]), 'utf8').trim().split('\n');
 }
 
+// The helper throws before its removal, so this case touches no file.
+test('the marker-root helper refuses ux and each name this file does not create', () => {
+  for (const direction of ['ux', '', 'stop1x', 'stop1x2/../..']) {
+    assert.throws(() => removeMarkerRoot(direction), /refusing to remove \/tmp\/improve-/);
+  }
+});
+
 test('a SIGTERM to a running side stops its trial, frees the lock and records the stop', {
   timeout: 60000,
 }, async () => {
@@ -338,7 +356,7 @@ test('a SIGTERM to a running side stops its trial, frees the lock and records th
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
+    removeMarkerRoot(side.direction);
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -367,7 +385,7 @@ test('a trial that ignores SIGTERM is SIGKILLed at the stop bound, and its side 
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
+    removeMarkerRoot(side.direction);
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -395,7 +413,7 @@ test('a SIGTERM while a side waits for the bench lock starts no trial and leaves
     assert.equal(lockFree(lockFile), false, 'the stop freed the lock the holder keeps');
   } finally {
     if (side !== null) {
-      fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
+      removeMarkerRoot(side.direction);
     }
     fs.writeFileSync(`${marker}.release`, '');
     await holder.exited;
@@ -451,9 +469,9 @@ function trialPaths(tmpdir, commit) {
   };
 }
 
-// A serve side whose trial is the tree stub, with its TMPDIR, its evidence and the stub's pid files in `dir`. useLock is
-// the side's IMPROVE_TRIAL_USE_LOCK: '1' holds the scratch bench lock, and '0' runs beside it, as an improve-ux side
-// does.
+// A serve side whose trial is the tree stub, with its TMPDIR, its evidence and the stub's pid files in `dir`.
+// useLock is the side's IMPROVE_TRIAL_USE_LOCK: '1' holds the scratch bench lock, and '0' runs beside it, as an
+// improve-ux side does.
 function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
   const binary = path.join(dir, 'server');
   fs.writeFileSync(binary, 'server binary');
@@ -496,6 +514,7 @@ for (const useLock of ['1', '0']) {
     const dir = scratch('improve-trial-run-');
     const lockFile = path.join(home, LOCK_FILE);
     const side = startTreeSide(home, dir, useLock, 'evidence-stopped');
+    let next = null;
     try {
       await waitFor(() => fs.existsSync(path.join(dir, 'child.pid')));
       const trialPid = pidFile(dir, 'trial.pid');
@@ -518,13 +537,17 @@ for (const useLock of ['1', '0']) {
       const record = sideRecordLines(path.join(dir, 'evidence-stopped'));
       assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
 
-      const next = treeSideArgs(home, dir, useLock, 'evidence-next', { STUB_QUICK: '1' });
+      next = treeSideArgs(home, dir, useLock, 'evidence-next', { STUB_QUICK: '1' });
       const run = spawnSync('bash', next.args, { env: next.env, encoding: 'utf8', timeout: 30000 });
       assert.equal(run.status, 0, run.stderr);
       assert.doesNotMatch(run.stderr, /preflight failed/);
     } finally {
+      // A lock-free side runs as ux, whose root the round owns, so only a locked side's roots are removed here.
       if (useLock === '1') {
-        fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
+        removeMarkerRoot(side.direction);
+        if (next !== null) {
+          removeMarkerRoot(next.direction);
+        }
       }
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
@@ -622,7 +645,7 @@ test('a TERM to the whole side tree lets the trial\'s cleanup end, and the stop 
     const record = sideRecordLines(path.join(dir, 'evidence-whole-tree'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
-    fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
+    // The side is lock-free, so its root is the ux round's, which this file never removes.
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }

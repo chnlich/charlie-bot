@@ -94,7 +94,8 @@ pub(super) fn entry_body(text: &str) -> Vec<&str> {
   if str_methods::strip(lines[0]) != "---" {
     return lines.into_iter().filter(|line| !str_methods::strip(line).is_empty()).collect();
   }
-  for (index, line) in lines.iter().enumerate().skip(1) {
+  let indexed_lines_after_opener = lines.iter().enumerate().skip(1);
+  for (index, line) in indexed_lines_after_opener {
     if str_methods::strip(line) == "---" {
       return lines[index + 1..].iter().copied().filter(|line| !str_methods::strip(line).is_empty()).collect();
     }

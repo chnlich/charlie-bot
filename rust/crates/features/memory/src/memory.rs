@@ -325,7 +325,8 @@ fn load_topics(memory_dir: &Path) -> anyhow::Result<BTreeMap<String, Topic>> {
 /// violation message, which is the store's format error and the lint's violation text.
 pub(crate) fn parse_topics_text(topics_path: &Path, text: &str) -> Result<BTreeMap<String, Topic>, String> {
   let mut topics = BTreeMap::new();
-  for (index, raw) in text.split('\n').enumerate() {
+  let indexed_lines = text.split('\n').enumerate();
+  for (index, raw) in indexed_lines {
     if raw.is_empty() {
       continue;
     }
@@ -374,7 +375,9 @@ pub(crate) fn validate_entry(entry: &Entry, topics: &BTreeMap<String, Topic>) ->
   if let Some(scope) = entry.scope.as_deref().filter(|scope| !SCOPES.contains(scope)) {
     violations.push(violation(format!("scope {} not in {{user, host}}", str_repr(scope))));
   }
-  for element in entry.audience.iter().flatten().filter(|element| !AUDIENCE_ELEMENTS.contains(&element.as_str())) {
+  let unknown_elements =
+    entry.audience.iter().flatten().filter(|element| !AUDIENCE_ELEMENTS.contains(&element.as_str()));
+  for element in unknown_elements {
     violations.push(violation(format!("audience element {} not in {{master, worker}}", str_repr(element))));
   }
   violations
@@ -447,7 +450,8 @@ pub fn select_master_memory(memory_dir: &Path) -> anyhow::Result<Option<MemorySe
   let residents = resident_topic_names(&store);
   let mut full = Vec::new();
   let mut index = Vec::new();
-  for entry in store.entries.iter().filter(|entry| audience_allows(entry, "master")) {
+  let master_entries = store.entries.iter().filter(|entry| audience_allows(entry, "master"));
+  for entry in master_entries {
     if entry.topic.as_deref().is_some_and(|topic| residents.contains(topic)) {
       full.push(entry);
     } else {
@@ -468,7 +472,8 @@ pub fn select_worker_memory(memory_dir: &Path, repo_basename: &str) -> anyhow::R
   let repo_name = normalized_name(repo_basename);
   let mut full = Vec::new();
   let mut index = Vec::new();
-  for entry in store.entries.iter().filter(|entry| audience_allows(entry, "worker")) {
+  let worker_entries = store.entries.iter().filter(|entry| audience_allows(entry, "worker"));
+  for entry in worker_entries {
     if entry.topic.as_deref().is_some_and(|topic| normalized_name(topic) == repo_name) {
       full.push(entry);
     } else {

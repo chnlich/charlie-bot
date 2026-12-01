@@ -898,7 +898,8 @@ pub async fn post_reply_with_caller_context(
     .map(str::to_string)
     .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
   let created_after = run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
-  for (index, body) in bodies.iter().enumerate() {
+  let numbered_bodies = bodies.iter().enumerate();
+  for (index, body) in numbered_bodies {
     if !post_with_retry(
       adapter.as_ref(),
       &address,
@@ -1833,7 +1834,8 @@ pub async fn backfill_followed_threads(
   })
   .await?;
   let mut armed = 0;
-  for meta in active.iter().chain(archived.iter()) {
+  let active_then_archived = active.iter().chain(archived.iter());
+  for meta in active_then_archived {
     let Some(origin) = origin_of(meta, platform) else {
       continue;
     };

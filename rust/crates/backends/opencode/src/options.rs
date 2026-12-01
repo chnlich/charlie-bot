@@ -70,7 +70,8 @@ pub fn option_model(fields: &Mapping) -> Result<(), String> {
 pub fn model_overrides_config(options: &[BackendOption]) -> anyhow::Result<Map<String, JsonValue>> {
   let mut providers = Map::new();
   let mut declared: HashMap<(String, String, String), (String, JsonValue)> = HashMap::new();
-  for option in options.iter().filter(|option| option.backend_type == "opencode") {
+  let opencode_options = options.iter().filter(|option| option.backend_type == "opencode");
+  for option in opencode_options {
     let fields = OpenCodeOption::from_fields(&option.type_fields).map_err(anyhow::Error::msg)?;
     if fields.context_limit.is_none() && fields.extra_body.is_empty() {
       continue;

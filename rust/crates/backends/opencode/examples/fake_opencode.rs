@@ -119,7 +119,8 @@ async fn run_prompt(fake: Arc<Fake>, session_id: String, body: Value) {
   }));
   fake.lock().active.insert(session_id.clone());
   fake.emit(json!({"type": "session.execution.started", "data": {"sessionID": session_id}}));
-  for _ in step["shells"].as_array().into_iter().flatten() {
+  let shells = step["shells"].as_array().into_iter().flatten();
+  for _ in shells {
     let mut state = fake.lock();
     let shell_id = state.new_id("sh");
     let directory = state.sessions[&session_id].clone();
@@ -130,7 +131,8 @@ async fn run_prompt(fake: Arc<Fake>, session_id: String, body: Value) {
       "directory": directory,
     }));
   }
-  for mut event in step["events"].as_array().into_iter().flatten().cloned() {
+  let events = step["events"].as_array().into_iter().flatten().cloned();
+  for mut event in events {
     event["data"]["sessionID"] = json!(session_id);
     fake.emit(event);
   }
@@ -374,7 +376,8 @@ fn run_once(settings: &Settings) {
     "config": std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
   }));
   let mut stdout = io::stdout().lock();
-  for line in settings.script["run_lines"].as_array().into_iter().flatten() {
+  let run_lines = settings.script["run_lines"].as_array().into_iter().flatten();
+  for line in run_lines {
     writeln!(stdout, "{line}").expect("the run line prints");
   }
   stdout.flush().expect("the run output is flushed");

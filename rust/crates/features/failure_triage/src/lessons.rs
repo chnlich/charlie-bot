@@ -53,7 +53,8 @@ impl LessonIndex {
     let mut entries = Vec::new();
     let mut heading: Option<(usize, String)> = None;
     let mut body = String::new();
-    for (index, line) in text.lines().enumerate() {
+    let numbered_lines = text.lines().enumerate();
+    for (index, line) in numbered_lines {
       let line_number = index + 1;
       if let Some(rest) = line.strip_prefix("## ") {
         if let Some((start_line, heading)) = heading.take() {

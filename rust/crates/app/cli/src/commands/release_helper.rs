@@ -914,11 +914,10 @@ fn leftovers(args: &[String]) -> Result<i32, String> {
   let skip: BTreeSet<u32> =
     [std::process::id(), nix::unistd::getppid().as_raw().cast_unsigned(), self_pid].into_iter().collect();
   let mut found = false;
-  let entries = fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
+  let entries = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT))
+    .map_err(|error| format!("{}: {error}", proc_identity::PROC_ROOT))?;
   for entry in entries {
-    let entry = entry.map_err(|error| error.to_string())?;
-    let name = entry.file_name().to_string_lossy().into_owned();
-    let Ok(pid) = name.parse::<u32>() else { continue };
+    let (pid, _) = entry.map_err(|error| error.to_string())?;
     if skip.contains(&pid) || !environ_has(pid, tree) {
       continue;
     }

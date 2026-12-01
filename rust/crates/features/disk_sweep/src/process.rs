@@ -26,26 +26,15 @@ pub(crate) fn in_use_paths(candidates: &[PathBuf], proc_root: &Path) -> Result<(
 }
 
 fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
-  let mut proc_dirs = fs::read_dir(proc_root)
+  let process_dirs = proc_identity::list_process_dirs(proc_root)
     .with_context(|| format!("reading process root {}", proc_root.display()))?
     .collect::<std::io::Result<Vec<_>>>()
     .with_context(|| format!("reading process entry in {}", proc_root.display()))?;
-  proc_dirs.sort_by_key(|entry| entry.file_name());
   // SAFETY: `getuid` takes no arguments, reads no memory and cannot fail, so no precondition can be violated.
   let own_uid = unsafe { libc::getuid() };
   let mut processes = Vec::new();
   let mut unreadable = HashSet::new();
-  for entry in proc_dirs {
-    let name = entry.file_name();
-    let name = name.to_string_lossy();
-    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
-      continue;
-    }
-    let pid = match name.parse::<u32>() {
-      Ok(pid) => pid,
-      Err(_) => continue,
-    };
-    let process_dir = entry.path();
+  for (pid, process_dir) in process_dirs {
     let process_metadata = match fs::metadata(&process_dir) {
       Ok(metadata) => metadata,
       Err(error) if process_gone(&error) => continue,

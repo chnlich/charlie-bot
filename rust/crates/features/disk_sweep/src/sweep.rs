@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::git::GIT_DIR_NAME;
-use charliebot_core::{event_types, paths};
+use charliebot_core::{event_types, paths, proc_identity};
 use charliebot_registry::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
@@ -40,7 +40,7 @@ impl SweepRoots {
       worktree_root: PathBuf::from(&cfg.paths.worktree_dir),
       scratch_root: PathBuf::from(&cfg.paths.scratch_dir),
       sessions_root: cfg.sessions_dir(),
-      proc_root: PathBuf::from("/proc"),
+      proc_root: PathBuf::from(proc_identity::PROC_ROOT),
       reference_command: cfg.section::<DiskSweepConfig>(config::NAME).reference_command.clone(),
     }
   }

@@ -36,6 +36,7 @@ use charliebot_core::event_types;
 use charliebot_core::git::worktree_add_new_branch_args;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::proc_identity;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_registry::RegisterFn;
@@ -515,10 +516,10 @@ fn track_processes_for_sessions(guard: &process_guard::ProcessGroupGuard, home: 
   let session_environment =
     session_ids.iter().map(|session_id| format!("{SESSION_ID_ENV}={session_id}").into_bytes()).collect::<HashSet<_>>();
   let home_environment = format!("{CHARLIEBOT_HOME_ENV}={}", home.display()).into_bytes();
-  let entries = match std::fs::read_dir("/proc") {
+  let entries = match proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT)) {
     Ok(entries) => entries,
     Err(error) => {
-      let message = format!("test process cleanup could not read /proc: {error}");
+      let message = format!("test process cleanup could not read {}: {error}", proc_identity::PROC_ROOT);
       if std::thread::panicking() {
         eprintln!("{message}");
       } else {
@@ -528,16 +529,15 @@ fn track_processes_for_sessions(guard: &process_guard::ProcessGroupGuard, home: 
     }
   };
   for entry in entries {
-    let entry = match entry {
+    let (pid, process_dir) = match entry {
       Ok(entry) => entry,
       Err(error) => {
         report_process_scan_error(format!("test process cleanup could not read a /proc entry: {error}"));
         return;
       }
     };
-    let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
-    let Some(stat) = charliebot_core::proc_identity::read_pid_stat(pid) else { continue };
-    let environment = match std::fs::read(entry.path().join("environ")) {
+    let Some(stat) = proc_identity::read_pid_stat(pid) else { continue };
+    let environment = match std::fs::read(process_dir.join("environ")) {
       Ok(environment) => environment,
       // Processes can exit during this scan, and other users' /proc entries are not readable.
       Err(error)

@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::proc_identity::{
-  CMDLINE_FIELD, parse_stat_fields, process_dir, read_cmdline, read_process_executable, read_stat_text,
+  CMDLINE_FIELD, PROC_ROOT, list_process_dirs, parse_stat_fields, process_dir, read_cmdline, read_process_executable,
+  read_stat_text,
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
@@ -760,11 +761,10 @@ fn renderer_user_data_dir(argv: &[String]) -> Option<&str> {
 /// One pass over `/proc`. A process that vanishes mid-scan is skipped, a refused field is recorded, and any other read
 /// error stops the scan.
 fn read_process_scan() -> anyhow::Result<ProcessScan> {
-  let entries = fs::read_dir("/proc").context("could not list /proc")?;
+  let entries = list_process_dirs(Path::new(PROC_ROOT)).context("could not list /proc")?;
   let mut scan = ProcessScan { records: Vec::new(), refused: BTreeSet::new() };
   for entry in entries {
-    let entry = entry.context("could not read a /proc directory entry")?;
-    let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+    let (pid, _) = entry.context("could not read a /proc directory entry")?;
     match read_process_record(pid) {
       Ok(ProcessRead::Record(process)) => scan.records.push(process),
       Ok(ProcessRead::Gone) => tracing::debug!(pid, "headless_renderer_process_disappeared_during_scan"),

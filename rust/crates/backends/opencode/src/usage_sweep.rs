@@ -4,7 +4,6 @@
 //! The 2.0 store is never deleted from: its `event` table stays empty in use, and `event_sequence` feeds live writes.
 //! The usage log reads `session_message`, which the sweep never touches.
 
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -94,17 +93,14 @@ fn vacuum_db(connection: &Connection, force: bool) -> rusqlite::Result<()> {
 fn count_writers(proc_root: &Path) -> anyhow::Result<usize> {
   let own_pid = std::process::id();
   let mut count = 0;
-  for entry in fs::read_dir(proc_root).with_context(|| format!("listing {}", proc_root.display()))? {
-    let entry = entry.with_context(|| format!("listing {}", proc_root.display()))?;
-    let name = entry.file_name();
-    let Some(pid) = name.to_str().filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
-    else {
-      continue;
-    };
-    if pid.parse::<u32>() == Ok(own_pid) {
+  let process_dirs =
+    proc_identity::list_process_dirs(proc_root).with_context(|| format!("listing {}", proc_root.display()))?;
+  for entry in process_dirs {
+    let (pid, process_dir) = entry.with_context(|| format!("listing {}", proc_root.display()))?;
+    if pid == own_pid {
       continue;
     }
-    let cmdline = match proc_identity::read_cmdline(&entry.path()) {
+    let cmdline = match proc_identity::read_cmdline(&process_dir) {
       Ok(cmdline) => cmdline,
       Err(error) => {
         // The process vanished, or its cmdline is not readable by this process, so it is no writer this sweep can see.
@@ -159,6 +155,7 @@ fn pragma_value(db: &Path, pragma: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
   use std::collections::HashMap;
+  use std::fs;
   use std::path::PathBuf;
   use std::sync::Arc;
 

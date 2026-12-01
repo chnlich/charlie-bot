@@ -11,8 +11,11 @@
 // harness. The drop path reaps the zombies of the groups it recorded.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use charliebot_core::proc_identity;
 
 const REAP_TIMEOUT: Duration = Duration::from_secs(10);
 const REAP_POLL: Duration = Duration::from_millis(50);
@@ -142,12 +145,13 @@ fn process_is_gone_or_zombie(process: &TrackedProcess) -> bool {
 
 /// Return each member's identity while its process group is still pinned by a tracked process.
 fn processes_in_group(group: i32) -> Vec<TrackedProcess> {
-  let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
-  entries
+  let Ok(process_dirs) = proc_identity::list_process_dirs(Path::new(proc_identity::PROC_ROOT)) else {
+    return Vec::new();
+  };
+  process_dirs
     .flatten()
-    .filter_map(|entry| {
-      let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-      let contents = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+    .filter_map(|(pid, process_dir)| {
+      let contents = std::fs::read_to_string(process_dir.join("stat")).ok()?;
       let (_, rest) = contents.rsplit_once(')')?;
       let fields = rest.split_whitespace().collect::<Vec<_>>();
       if fields.len() < 20 || fields[2].parse::<i32>().ok()? != group {

@@ -55,7 +55,9 @@
 #
 # The side's marker lives in /tmp/improve-<IMPROVE_DIRECTION>, the round's own scratch directory, which the round runner
 # exports as IMPROVE_DIRECTION. The marker is not under TMPDIR: the round's TMPDIR lost a side's marker while the side
-# waited for the lock (improve-ux 20261120T1726Z), and a side outside a round has no direction to name.
+# waited for the lock (improve-ux 20261120T1726Z), and a side outside a round has no direction to name. A lockless side
+# never reaches the marker root: its trial-pid file is a mktemp file under TMPDIR, where its trial tree also goes, and a
+# locked side keeps its trial-pid file in its marker directory.
 set -uo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,7 +82,8 @@ SIDE_TREE_ROOT=
 SIDE_RECORD=
 SIDE_OUTPUT=
 # The trial-pid file: the launcher writes the trial's pid in the path that its first argument names, and
-# side_trial_pid reads the same file. Empty until the assignment under the stop traps.
+# side_trial_pid reads the same file. Empty until the side sets it: a lockless side before its launch, a locked side in
+# its marker directory.
 SIDE_TRIAL_PID_FILE=
 # The bench-lock record of a side that runs beside the lock (IMPROVE_TRIAL_USE_LOCK=0). Empty for a locked side.
 SIDE_LOCKLESS_RECORD=
@@ -395,22 +398,6 @@ trap 'side_stop TERM 15' TERM
 trap 'side_stop INT 2' INT
 trap 'side_stop HUP 1' HUP
 
-if [[ ! ${IMPROVE_DIRECTION:-} =~ ^[a-z][a-z0-9_]*$ ]]; then
-  printf 'improve trial side: IMPROVE_DIRECTION names the round direction, got %s\n' "${IMPROVE_DIRECTION:-}" >&2
-  exit 2
-fi
-readonly MARKER_ROOT="/tmp/improve-$IMPROVE_DIRECTION"
-mkdir -p -- "$MARKER_ROOT" || exit 1
-# The launcher writes the trial's pid in this file as the trial starts, and a stop reads it: once a signal has reached
-# the whole tree first, the job and the launcher are gone and the trial's leader is a child of init, so the session
-# scan finds no leader whose parent is a process of the job's group. The scan stays for the moment before the write.
-SIDE_TRIAL_PID_FILE=$MARKER_ROOT/trial-side.$$.pid
-# The file goes when the side does: cleanup_marker takes the removal over when it replaces this trap.
-trap 'rm -f -- "$SIDE_TRIAL_PID_FILE"' EXIT
-# The side's command under its launcher, which every job runs in place of the bare command. The launcher takes the pid
-# file as its first argument, so the trial and its server keep the side's environment.
-readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$SIDE_TRIAL_PID_FILE" "$@")
-
 if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   if [[ ${IMPROVE_DIRECTION:-} != ux ]]; then
     printf 'improve trial side: IMPROVE_TRIAL_USE_LOCK=0 requires IMPROVE_DIRECTION=ux\n' >&2
@@ -425,6 +412,13 @@ if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   mkdir -p -- "$CHARLIEBOT_RELEASE_RUN_DIR" || exit 1
   SIDE_LOCKLESS_RECORD=$(mktemp "$CHARLIEBOT_RELEASE_RUN_DIR/bench-lock-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX") || exit 1
   bench_lock_record "$SIDE_LOCKLESS_RECORD" start || exit 1
+  # The launcher writes the trial's pid here as the trial starts. The file lives under TMPDIR, not the marker root, and
+  # goes when the side exits.
+  SIDE_TRIAL_PID_FILE=$(mktemp "${TMPDIR:-/tmp}/trial-side.$$.XXXXXX") || exit 1
+  trap 'rm -f -- "$SIDE_TRIAL_PID_FILE"' EXIT
+  # The side's command under its launcher, which every job runs in place of the bare command. The launcher takes the pid
+  # file as its first argument, so the trial and its server keep the side's environment.
+  readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$SIDE_TRIAL_PID_FILE" "$@")
   open_side_record
   status=0
   if [[ -n $SIDE_RECORD ]]; then
@@ -451,15 +445,22 @@ if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   side_finish "$status"
 fi
 
-# A side that ends without its EXIT trap (a SIGKILL, a stopped scope) leaves its marker and trial-pid file behind. The
-# names carry the side's pid, so remains whose pid has no process are a dead side's: the side names them and removes
-# them. Each side reads only its own remains, so a dead side's marker never counts as this side's start.
+if [[ ! ${IMPROVE_DIRECTION:-} =~ ^[a-z][a-z0-9_]*$ ]]; then
+  printf 'improve trial side: IMPROVE_DIRECTION names the round direction, got %s\n' "${IMPROVE_DIRECTION:-}" >&2
+  exit 2
+fi
+readonly MARKER_ROOT="/tmp/improve-$IMPROVE_DIRECTION"
+
+# A side that ends without its EXIT trap (a SIGKILL, a stopped scope) leaves its marker behind. The marker's name
+# carries the side's pid, so a marker whose pid has no process is a dead side's: the side names it and removes it. Each
+# side reads only its own marker, so a dead side's marker never counts as this side's start.
+mkdir -p -- "$MARKER_ROOT" || exit 1
 for stale_marker in "$MARKER_ROOT"/trial-side.*; do
-  [[ -e $stale_marker ]] || continue
+  [[ -d $stale_marker ]] || continue
   stale_pid=${stale_marker##*/trial-side.}
   stale_pid=${stale_pid%%.*}
   [[ $stale_pid =~ ^[0-9]+$ && ! -d /proc/$stale_pid ]] || continue
-  printf 'improve trial side: removed the remains of dead side %s: %s\n' "$stale_pid" "$stale_marker" >&2
+  printf 'improve trial side: removed the marker of dead side %s: %s\n' "$stale_pid" "$stale_marker" >&2
   rm -rf -- "$stale_marker" || exit 1
 done
 
@@ -475,6 +476,10 @@ cleanup_marker() {
   rmdir -- "$marker_dir"
 }
 trap cleanup_marker EXIT
+# A locked side's trial-pid file sits in its marker directory, so cleanup_marker and the dead-side sweep remove it with
+# the marker. The launcher takes the path as its first argument, as the lockless side's does.
+SIDE_TRIAL_PID_FILE=$marker_dir/trial-pid
+readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$SIDE_TRIAL_PID_FILE" "$@")
 
 open_side_record
 

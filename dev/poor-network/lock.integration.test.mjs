@@ -581,7 +581,7 @@ test('a marker that a dead side left is named and removed, and it never counts a
     const side = improveSide(home, ran, 1, 0);
     assert.equal(side.status, Number(lockVariable(home, 'BENCH_LOCK_TIMEOUT_EXIT')), side.stderr);
     assert.match(side.stderr, /improve trial side stopped: the bench lock stayed held for 1 s/);
-    assert.match(side.stderr, new RegExp(`removed the marker of dead side ${deadPid}`));
+    assert.match(side.stderr, new RegExp(`removed the remains of dead side ${deadPid}`));
     assert.equal(fs.existsSync(stale), false, 'the dead side marker was left in place');
     assert.equal(fs.existsSync(ran), false, 'the trial command ran while the bench lock was held');
   } finally {

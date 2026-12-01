@@ -3,7 +3,9 @@
 // and the side's exit code stays its command's. The stop tests send SIGTERM to a side and check that its trial ends,
 // that the lock is free and that the side record shows the stop. The tree tests check that the trial's own cleanup
 // removes the trial tree after a stop, so the next side for the commit starts, and that the stop line names a tree that
-// a SIGKILL left. The bench lock is a scratch file, so no case takes the host's lock.
+// a SIGKILL left; one of them signals the whole side tree at once, as a call guard does, and checks that the cleanup
+// still ends and that the stop line still names the trial pid. The bench lock is a scratch file, so no case takes the
+// host's lock.
 // A test file's name ends in .test.mjs, so the bench-lock naming check in
 // dev/poor-network/lock.integration.test.mjs reads it as a test.
 
@@ -387,9 +389,10 @@ test('a SIGTERM while a side waits for the bench lock starts no trial and leaves
 
 // The tree tests. Their stub stands in for the tree that scripts/release/trial.sh keeps: it refuses, as the trial's
 // preflight does, when the tree path exists; it creates the tree and the temp root, runs one child and, on TERM, exits
-// 143 through its cleanup. The cleanup removes both paths through a child that runs for a second, as rm -rf of a seeded
-// tree does, so a signal that reaches the removal leaves both paths. With STUB_IGNORE_TERM=1 the stub ignores TERM and
-// has no cleanup; with STUB_QUICK=1 it ends through its cleanup at once.
+// 143 through its cleanup, which a further INT, TERM or HUP does not stop, as scripts/release/trial.sh's cleanup
+// does. The cleanup removes both paths through a child that runs for a second, as rm -rf of a seeded tree does, so a
+// stop has a window while the removal runs. With STUB_IGNORE_TERM=1 the stub ignores TERM and has no cleanup; with
+// STUB_QUICK=1 it ends through its cleanup at once.
 const TREE_STUB = [
   '#!/usr/bin/env bash',
   'if [[ -e $STUB_TREE ]]; then',
@@ -402,7 +405,8 @@ const TREE_STUB = [
   'else',
   '  cleanup() {',
   '    local status=$?',
-  '    trap - EXIT TERM',
+  "    trap '' INT TERM HUP",
+  '    trap - EXIT',
   '    bash -c \'sleep 1 && rm -rf -- "$@"\' remove "$STUB_TREE" "$STUB_TEMP_ROOT"',
   '    exit "$status"',
   '  }',
@@ -538,6 +542,70 @@ test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line 
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The pids of a process and of each process it is an ancestor of, from one read of /proc. A process that exited
+// before the read has no stat file left, so the read skips it.
+function treePids(root) {
+  const byParent = new Map();
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) {
+      continue;
+    }
+    try {
+      const stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8');
+      const ppid = Number(stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[1]);
+      if (!byParent.has(ppid)) {
+        byParent.set(ppid, []);
+      }
+      byParent.get(ppid).push(Number(name));
+    } catch {
+      // The process exited between the readdir and the stat read.
+      continue;
+    }
+  }
+  const pids = [];
+  const queue = [root];
+  while (queue.length > 0) {
+    const pid = queue.pop();
+    pids.push(pid);
+    queue.push(...(byParent.get(pid) ?? []));
+  }
+  return pids;
+}
+
+test('a TERM to the whole side tree lets the trial\'s cleanup end, and the stop line names the trial pid', {
+  timeout: 60000,
+}, async () => {
+  const home = scratch('improve-trial-home-');
+  const dir = scratch('improve-trial-run-');
+  const side = startTreeSide(home, dir, '0', 'evidence-whole-tree');
+  try {
+    await waitFor(() => fs.existsSync(path.join(dir, 'child.pid')));
+    const trialPid = pidFile(dir, 'trial.pid');
+    const childPid = pidFile(dir, 'child.pid');
+
+    // One TERM to every process of the side at once, as a call guard that signals the whole tree does: the side, its
+    // job, the launcher, the trial and the trial's child each get it, and the side's own stop then sends its TERM
+    // while the trial's cleanup removes the paths.
+    spawnSync('kill', ['-TERM', ...treePids(side.child.pid).map(String)]);
+    const [code] = await once(side.child, 'close');
+    assert.equal(code, 143, side.stderr());
+    const stopLine = side.stderr().split('\n').find((line) => line.startsWith('improve trial side stopped by TERM:'));
+    assert.match(
+      stopLine,
+      new RegExp(`improve trial side stopped by TERM: trial pid ${trialPid}; the trial ended after the signal`),
+    );
+    assert.equal(fs.existsSync(side.tree), false, `the trial tree remains: ${side.stderr()}`);
+    assert.equal(fs.existsSync(side.tempRoot), false, `the trial temp root remains: ${side.stderr()}`);
+    assert.equal(processAlive(trialPid) || processAlive(childPid), false, 'a trial process outlived the side');
+    const record = sideRecordLines(path.join(dir, 'evidence-whole-tree'));
+    assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
+  } finally {
+    fs.rmSync(path.join('/tmp', `improve-${side.direction}`), { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }

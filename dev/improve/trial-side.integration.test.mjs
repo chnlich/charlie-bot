@@ -215,6 +215,23 @@ test('a holder that becomes unreadable at the side end keeps the command\'s exit
   }
 });
 
+test('the trial and its server do not see a trial-pid variable in their environment', () => {
+  const home = scratch('improve-trial-home-');
+  const dir = scratch('improve-trial-run-');
+  const evidence = path.join(dir, 'evidence');
+  const envFile = path.join(dir, 'trial-env');
+  try {
+    const side = locklessSide(home, evidence, 'env > "$1"', [envFile]);
+    assert.equal(side.status, 0, side.stderr);
+    // The pid file reaches the launcher as an argument, so the trial keeps the side's environment as main has it.
+    const names = fs.readFileSync(envFile, 'utf8').split('\n').map((line) => line.slice(0, line.indexOf('=')));
+    assert.ok(!names.includes('TRIAL_PID_FILE'), 'the trial environment carries TRIAL_PID_FILE');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The stop tests. A serve side runs a stub as its trial: the stub stands in for scripts/release/trial.sh, runs one
 // child process, writes both pids under STUB_DIR, and on TERM ends its child, writes a teardown mark and exits 143, as
 // trial.sh does. With STUB_IGNORE_TERM=1 it ignores TERM, so only a SIGKILL ends it.

@@ -1240,7 +1240,9 @@ impl OpenCodeServer {
     );
     let SpawnedChild { mut child, .. } = spawn_detached_files(&spec, &log_path, &log_path, SpawnSetup::None).await?;
     let pid = child.id().context("opencode serve did not expose its process id")?;
-    let pid_start = try_read_pid_stat(pid).context("reading opencode serve process start time")?.pid_start;
+    let pid_start = try_read_pid_stat(pid)
+      .map_err(|error| anyhow::anyhow!("reading opencode serve process start time: {error}"))?
+      .pid_start;
     let record_directory = pool.host.profile_home.join(home::OPENCODE_DIR_NAME).join(relay::SERVER_DIRECTORY_NAME);
     let record_path = record_directory.join(format!("server-{pid}-{pid_start}.json"));
     let (exit_tx, exit_rx) = watch::channel(None);

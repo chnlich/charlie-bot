@@ -620,6 +620,88 @@ fn sweep_check_reports_each_removed_name_against_the_home(log_text: &str, expect
   }
 }
 
+/// The text of `check_sweep_names` as trial.sh holds it, from its definition to its closing brace. trial.sh runs its
+/// serve trial when it is sourced, so the test runs the function alone.
+fn check_sweep_names_function() -> String {
+  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
+  let start = script.find("check_sweep_names() {\n").expect("trial.sh defines check_sweep_names");
+  let end = start + script[start..].find("\n}\n").expect("check_sweep_names closes at column 0") + "\n}\n".len();
+  script[start..end].to_string()
+}
+
+/// Runs trial.sh's `check_sweep_names` with `cli` as the trial's CLI, over a sessions directory that names the two
+/// sessions of TEXT_LOG. A `log_text` of None leaves the server log absent.
+fn run_check_sweep_names(sandbox: &Sandbox, cli: &Path, log_text: Option<&str>) -> Run {
+  let sessions = sandbox.dir("sessions");
+  fs::create_dir(sessions.join("aaaaaaaa-1111-4111-8111-111111111111")).expect("the first session");
+  fs::create_dir(sessions.join("bbbbbbbb-2222-4222-8222-222222222222")).expect("the second session");
+  let log = sandbox.root().join("server.log");
+  if let Some(text) = log_text {
+    fs::write(&log, text).expect("the server log");
+  }
+  let driver = sandbox.root().join("check-sweep-names.sh");
+  fs::write(&driver, format!("{}check_sweep_names serve\n", check_sweep_names_function())).expect("the driver script");
+
+  let mut env = sandbox.env();
+  env.insert("TRIAL_CLI".to_string(), cli.display().to_string());
+  env.insert("SERVER_LOG".to_string(), log.display().to_string());
+  env.insert("SESSIONS_DIR".to_string(), sessions.display().to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(&driver);
+  harness::run(&mut command)
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_check_sweep_names_passes_a_sweep_that_removed_only_its_own_sessions() {
+  let sandbox = Sandbox::new();
+
+  let run = run_check_sweep_names(&sandbox, &harness::built_binary("charliebot"), Some(TEXT_LOG));
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.starts_with("SWEEP_NAMES PASS serve: "), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_check_sweep_names_fails_a_foreign_removal_with_a_fail_line() {
+  let sandbox = Sandbox::new();
+
+  let run = run_check_sweep_names(&sandbox, &harness::built_binary("charliebot"), Some(JSON_LOG));
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.starts_with("SWEEP_NAMES FAIL serve: "), "{}", run.describe());
+  assert!(run.stdout.contains("foreign=charliebot-sess-cccccccc"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_check_sweep_names_names_an_own_error_of_the_check_as_an_error_and_fails() {
+  // sweep-check exits 1 for its own errors as well as for a foreign removal; an absent server log is one of them.
+  let sandbox = Sandbox::new();
+
+  let run = run_check_sweep_names(&sandbox, &harness::built_binary("charliebot"), None);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.starts_with("SWEEP_NAMES ERROR serve: "), "{}", run.describe());
+  assert!(run.stdout.contains("(exit 1)"), "{}", run.describe());
+  assert!(!run.stdout.contains("SWEEP_NAMES FAIL"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_check_sweep_names_names_a_check_that_cannot_run_as_an_error_and_fails() {
+  let sandbox = Sandbox::new();
+  let missing_cli = sandbox.root().join("charliebot");
+
+  let run = run_check_sweep_names(&sandbox, &missing_cli, Some(TEXT_LOG));
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.starts_with("SWEEP_NAMES ERROR serve: "), "{}", run.describe());
+  assert!(run.stdout.contains("(exit 127)"), "{}", run.describe());
+  assert!(!run.stdout.contains("SWEEP_NAMES FAIL"), "{}", run.describe());
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_release_helper_self_test_passes() {

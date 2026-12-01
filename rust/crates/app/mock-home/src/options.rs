@@ -13,13 +13,14 @@ pub enum Shape {
   Default,
   /// Sessions of the default size curve, written as the task nodes of a production startup (`task_tree`), with the
   /// boot marker and the cron fixture. Each open task's last run is live, and `live-runs.txt` lists it, so a release lab
-  /// reattaches a process to it.
+  /// reattaches a process to it. It needs at least 12 sessions, the first count whose tree has a parent.
   TaskTree,
   /// The task-tree shape with no live run. A serve trial starts no process to reattach, so a live run would drain at its
   /// start and log a node failure. Each run keeps the end its record states. The improve rounds' shared home is this
   /// shape, named by `DATA_VERSION`. It also writes the fixture row that a ux round captures: one sidebar row that
   /// carries six row indicators (the child count, the unread dot, the pending-trigger bell, both waiting boxes and the
-  /// loader) with a long display name and a backend whose label is long (`task_tree::ServeFixture`).
+  /// loader) with a long display name and a backend whose label is long (`task_tree::ServeFixture`). It needs at least
+  /// 43 sessions, the first count whose plan opens the two root tasks the fixture needs.
   ServeTaskTree,
   /// Sessions of the default size curve, each with a synthetic task spec sized so that its session row matches a live
   /// view's rows. The default shape writes no task spec.

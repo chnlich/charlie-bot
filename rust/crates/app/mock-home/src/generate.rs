@@ -27,12 +27,14 @@ use crate::text::{self, SyntheticText};
 use crate::{DATA_VERSION, Language, Shape};
 
 /// Writes a home of `shape` with `sessions` sessions for `seed` into `output`, which must be absent or empty. Every
-/// seeded sentence, title and label reads in `language`.
+/// seeded sentence, title and label reads in `language`. A task-tree shape refuses a count below its minimum before it
+/// writes anything (`task_tree::check_session_count`).
 ///
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
 /// sees a partial home. Two runs that finish together yield the same bytes; the one that comes second keeps the first's
 /// home when the manifest matches its seed, session count, shape and language.
 pub fn generate(output: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<()> {
+  task_tree::check_session_count(shape, sessions)?;
   if output.exists() && fs::read_dir(output)?.next().is_some() {
     bail!("output directory is not empty: {}", output.display());
   }
@@ -396,5 +398,18 @@ mod tests {
     let forty: Vec<SessionMetadata> = (0..40).map(|index| row(&format!("s{index:02}"), index)).collect();
     let forty_bound = cron_bound_sessions(&forty).expect("forty sessions");
     assert_eq!(forty_bound, ["s18", "s19", "s20", "s21"]);
+  }
+
+  /// One session is below the minimum of both task-tree shapes. Each is refused before anything is written, so the
+  /// output path is not created and the directory beside it gains no staging directory.
+  #[test]
+  fn one_session_of_a_task_tree_shape_is_refused_before_any_output() {
+    for shape in [Shape::TaskTree, Shape::ServeTaskTree] {
+      let dir = tempfile::tempdir().expect("a temporary directory");
+      let home = dir.path().join("home");
+      generate(&home, 1, 1, shape, Language::Mixed).expect_err("one session is below the minimum");
+      assert!(!home.exists(), "{shape:?} wrote {}", home.display());
+      assert_eq!(fs::read_dir(dir.path()).expect("the directory").count(), 0, "{shape:?} left a staging directory");
+    }
   }
 }

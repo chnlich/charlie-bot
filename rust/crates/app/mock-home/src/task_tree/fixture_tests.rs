@@ -30,7 +30,7 @@ fn trial_pool_labels() -> Vec<(&'static str, &'static str)> {
 #[test]
 fn the_serve_fixture_backend_resolves_to_a_trial_pool_label() {
   let (_, _, sizes) = session::planned_home(super::tests::SCALED_SESSIONS, 1, Language::Mixed);
-  let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree);
+  let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree).expect("the plan");
   let fixture = plan.serve_fixture.expect("the serve plan holds its fixture row");
   let backend = plan.sessions[fixture.row].backend;
   let label = trial_pool_labels().into_iter().find(|(id, _)| *id == backend).map(|(_, label)| label);

@@ -171,6 +171,13 @@ const OPEN_TASK_LOOKBACK_SECONDS: u64 = 7 * 86_400;
 /// The open tasks whose last run has a live process at a release start. Production's release start resumed 10 runs.
 const LIVE_RUN_SESSIONS: usize = 10;
 
+/// The smallest count of the `TaskTree` shape. At 12 sessions `PARENT_SHARE` rounds to one parent slot, the first the
+/// tree has; below it no session can hold a child.
+const TREE_MIN_SESSIONS: usize = 12;
+/// The smallest count of the `ServeTaskTree` shape. Its fixture row and decoy are two open root tasks, and
+/// `REFERENCE_KEEPS` opens `318 * sessions / 8930` of them, which first reaches two at 43 sessions.
+const SERVE_MIN_SESSIONS: usize = 43;
+
 /// The file that lists each live run as `<session> <run>`, which a release start gives a live process.
 const LIVE_RUNS_NAME: &str = "live-runs.txt";
 
@@ -371,7 +378,7 @@ fn plan_id(rng: &mut Rng) -> String {
 impl HomePlan {
   /// The plan for sessions whose event logs take `sizes` bytes, in session order. Only the `TaskTree` shape plants live
   /// runs, so the other task-tree shape's plan draws the same sessions with each run's end as its record states.
-  fn new(sizes: &[u64], seed: u64, language: Language, shape: Shape) -> Self {
+  fn new(sizes: &[u64], seed: u64, language: Language, shape: Shape) -> Result<Self> {
     let count = sizes.len();
     let mut rng = Rng::new(seed ^ PLAN_STREAM);
     let mut id_rng = Rng::new(seed ^ ID_STREAM);
@@ -399,7 +406,7 @@ impl HomePlan {
     }
     // The tree draws come after every draw above, so the keep reasons, runs and triggers stay those of a plan without
     // the tree.
-    Self::plant_tree(&mut sessions, sizes, &mut rng);
+    Self::plant_tree(&mut sessions, sizes, &mut rng)?;
     Self::type_workers(&mut sessions, &mut rng);
     Self::plan_closes(&mut sessions, &mut rng, language);
     Self::plan_archives(&mut sessions, sizes);
@@ -415,7 +422,7 @@ impl HomePlan {
     }
     // The reports follow the closes above, the fixture's rewrites included.
     let reports = Self::reports(&sessions);
-    Self { sessions, reports, serve_fixture }
+    Ok(Self { sessions, reports, serve_fixture })
   }
 
   /// The serve shape's fixture: its row, that row's worker child, the row's manager child and the decoy root.
@@ -518,8 +525,10 @@ impl HomePlan {
 
   /// Gives the tree its parents and children. The parents are the managers with a task and a finished run whose logs are
   /// the largest, `PARENT_SHARE` of the sessions. Each other task session gets a parent with odds `CHILD_SHARE`, drawn in
-  /// proportion to the parents' log bytes. A parent stays a root.
-  fn plant_tree(sessions: &mut [SessionPlan], sizes: &[u64], rng: &mut Rng) {
+  /// proportion to the parents' log bytes. A parent stays a root. A plan whose parent slots no manager fills refuses
+  /// the child that needs a parent, since the tree has none to give it.
+  fn plant_tree(sessions: &mut [SessionPlan], sizes: &[u64], rng: &mut Rng) -> Result<()> {
+    let count = sessions.len();
     let mut managers: Vec<usize> = (0..sessions.len())
       .filter(|index| {
         let session = &sessions[*index];
@@ -529,7 +538,7 @@ impl HomePlan {
       })
       .collect();
     managers.sort_by_key(|index| (std::cmp::Reverse(sizes[*index]), *index));
-    managers.truncate((PARENT_SHARE * sessions.len() as f64).round() as usize);
+    managers.truncate((PARENT_SHARE * count as f64).round() as usize);
     let parents = managers;
     let mut cumulative = Vec::with_capacity(parents.len());
     let mut total = 0.0;
@@ -543,9 +552,16 @@ impl HomePlan {
         continue;
       }
       let point = rng.unit() * total;
-      let slot = cumulative.partition_point(|bound| *bound <= point).min(parents.len() - 1);
+      let Some(last) = parents.len().checked_sub(1) else {
+        bail!(
+          "no manager with a task and a finished run is a parent in this {count}-session plan, so a child that needs \
+           a parent has none"
+        );
+      };
+      let slot = cumulative.partition_point(|bound| *bound <= point).min(last);
       session.parent = Some(parents[slot]);
     }
+    Ok(())
   }
 
   /// Draws each worker's task type: from `WORKTREE_WORKER_TYPES` for a worker kept for its worktree, else from
@@ -1064,6 +1080,26 @@ fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
     .with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// Refuses a session count below the shape's minimum, before any session is planned. Shapes other than the task-tree
+/// pair have no minimum. The error names the shape by its command-line name and states the minimum.
+pub fn check_session_count(shape: Shape, sessions: usize) -> Result<()> {
+  let (name, minimum, reason) = match shape {
+    Shape::TaskTree => {
+      ("task-tree", TREE_MIN_SESSIONS, "its tree needs a parent, and fewer sessions leave no parent slot to fill")
+    }
+    Shape::ServeTaskTree => (
+      "serve-task-tree",
+      SERVE_MIN_SESSIONS,
+      "its fixture row and decoy are two open tasks, and fewer sessions do not open two",
+    ),
+    Shape::Default | Shape::View | Shape::Search => return Ok(()),
+  };
+  if sessions < minimum {
+    bail!("the {name} shape needs at least {minimum} sessions, so {sessions} is refused: {reason}");
+  }
+  Ok(())
+}
+
 /// Writes a task-tree home of `sessions` sessions for `seed` into `staging`, whose final path is `home`. Returns the
 /// total event-log bytes.
 pub(crate) fn write_home(
@@ -1075,7 +1111,7 @@ pub(crate) fn write_home(
   shape: Shape,
 ) -> Result<u64> {
   let (mut rng, text, sizes) = session::planned_home(sessions, seed, language);
-  let plan = HomePlan::new(&sizes, seed, language, shape);
+  let plan = HomePlan::new(&sizes, seed, language, shape)?;
   if shape == Shape::ServeTaskTree && plan.serve_fixture.is_none() {
     bail!(
       "this {sessions}-session plan holds no open manager task that is a root with both a worker child and a \
@@ -1248,7 +1284,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state to reset", home.display(), manifest.shape);
   }
   let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
-  let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape);
+  let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
   let planned_and_listed = plan.sessions.iter().zip(&manifest.sessions);
@@ -1304,7 +1340,7 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state", home.display(), manifest.shape);
   }
   let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
-  let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape);
+  let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let kept: Vec<(usize, u64)> = plan
     .sessions
     .iter()
@@ -1375,7 +1411,7 @@ mod tests {
   fn every_kept_session_of_the_plan_holds_a_task_or_a_run() {
     let (_, _, sizes) = session::planned_home(SCALED_SESSIONS, 1, Language::Mixed);
     for seed in [1, 2] {
-      let plan = HomePlan::new(&sizes, seed, Language::Mixed, Shape::TaskTree);
+      let plan = HomePlan::new(&sizes, seed, Language::Mixed, Shape::TaskTree).expect("the plan");
       let kept = plan.sessions.iter().filter(|session| session.reason.is_some());
       for session in kept {
         assert!(session.has_task || !session.runs.is_empty(), "{} is kept with neither a task nor a run", session.id);
@@ -1390,6 +1426,7 @@ mod tests {
     let (_, _, sizes) = session::planned_home(SCALED_SESSIONS, 1, Language::Mixed);
     let live_runs = |shape| {
       HomePlan::new(&sizes, 1, Language::Mixed, shape)
+        .expect("the plan")
         .sessions
         .iter()
         .flat_map(|session| &session.runs)
@@ -1408,7 +1445,7 @@ mod tests {
   fn the_serve_shape_marks_one_row_with_every_indicator() {
     let sessions = SCALED_SESSIONS;
     let (_, _, sizes) = session::planned_home(sessions, 1, Language::Mixed);
-    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree);
+    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree).expect("the plan");
     let fixture = plan.serve_fixture.expect("the serve plan holds its fixture row");
     assert_eq!(plan.sessions.len(), sessions, "the fixture adds no session");
     let row = &plan.sessions[fixture.row];
@@ -1451,7 +1488,7 @@ mod tests {
     assert_eq!(order[..2], [fixture.decoy, fixture.row]);
 
     assert!(
-      HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree).serve_fixture.is_none(),
+      HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan").serve_fixture.is_none(),
       "the lab shape writes no fixture"
     );
   }
@@ -1463,7 +1500,7 @@ mod tests {
   fn a_scaled_plan_deals_each_keep_reason_its_scaled_count() {
     let sessions = SCALED_SESSIONS;
     let (_, _, sizes) = session::planned_home(sessions, 1, Language::Mixed);
-    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree);
+    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan");
     for (reason, reference) in REFERENCE_KEEPS {
       let dealt = plan.sessions.iter().filter(|session| session.reason == Some(reason)).count();
       assert_eq!(dealt, scaled(reference, sessions).round() as usize, "{reason:?}");
@@ -1490,7 +1527,7 @@ mod tests {
       assert!(parents.contains(&index) && band.contains(&sizes[index]), "session {index}");
     }
     let band_sizes = vec![30_000_000_u64; 500];
-    let band_plan = HomePlan::new(&band_sizes, 1, Language::Mixed, Shape::TaskTree);
+    let band_plan = HomePlan::new(&band_sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan");
     let band_archived = band_plan.sessions.iter().filter(|session| session.archived).count();
     assert!(band_archived >= 5, "{band_archived} archived sessions");
   }
@@ -1504,7 +1541,7 @@ mod tests {
   fn the_production_plan_follow_up_total_lands_within_the_reference() {
     let sessions = crate::PRODUCTION_SESSIONS;
     let (_, _, sizes) = session::planned_home(sessions, 1, Language::Mixed);
-    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree);
+    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::TaskTree).expect("the plan");
     let followups = plan
       .sessions
       .iter()
@@ -1515,6 +1552,26 @@ mod tests {
     // The 09:06Z start's walk counted 7,938 follow-ups over 8,930 nodes. The run knots spread the finished runs over
     // this home's kept nodes, and the sum lands within a quarter of that reference.
     assert!((followups / scaled(7938.0, sessions) - 1.0).abs() < 0.25, "{followups} follow-ups");
+  }
+
+  /// Each task-tree shape refuses a count below its minimum, and the refusal states that minimum. The minimum itself is
+  /// accepted, and a shape without a minimum accepts any count.
+  #[test]
+  fn the_task_tree_shapes_refuse_counts_below_their_minimum() {
+    for (shape, minimum) in [(Shape::TaskTree, TREE_MIN_SESSIONS), (Shape::ServeTaskTree, SERVE_MIN_SESSIONS)] {
+      let refusal = check_session_count(shape, minimum - 1).expect_err("a count below the minimum is refused");
+      assert!(format!("{refusal:#}").contains(&minimum.to_string()), "{shape:?} refusal states {minimum}");
+      check_session_count(shape, minimum).expect("the minimum is supported");
+    }
+    check_session_count(Shape::Default, 1).expect("the default shape has no minimum");
+  }
+
+  /// A plan whose parent slots no manager fills is refused. At 12 sessions seed 38 has no manager that can be a parent,
+  /// so its children have no parent to draw, and the plan is refused rather than indexing an empty parent list.
+  #[test]
+  fn a_plan_with_no_eligible_parent_is_refused() {
+    let (_, _, sizes) = session::planned_home(TREE_MIN_SESSIONS, 38, Language::Mixed);
+    assert!(HomePlan::new(&sizes, 38, Language::Mixed, Shape::TaskTree).is_err(), "seed 38 has no parent");
   }
 }
 

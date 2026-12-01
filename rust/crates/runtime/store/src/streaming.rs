@@ -277,8 +277,9 @@ pub fn serialize_frame(frame: &Value) -> StoreResult<String> {
 ///
 /// A `master_done` frame keeps the fields the page reads, and its round separator is not sent: the page draws the
 /// separator from the frame's id, timestamp and index. A `result` frame keeps its index. The raw events
-/// `agent_message`, `turn_hooks` and `session_attached` are not sent. The page reads an agent message's text from its
-/// message delta, and it reads neither of the other two. Other raw events go out whole.
+/// `agent_message`, `turn_hooks` and `session_attached` are not sent: the page reads an agent message's text from its
+/// message delta, and it reads neither of the other two. The match below sets each other raw event: an arm of `true`
+/// sends the raw event whole, and an arm of `false` does not send it.
 /// An empty `uploaded_files` and a null `input_mode` on a user echo are left out, as the page reads them as absent. A
 /// streamed-draft commit folds into the frame that follows it in the same event (see [`fold_commits`]).
 pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreResult<Vec<Value>> {
@@ -709,7 +710,7 @@ mod tests {
   }
 
   #[test]
-  fn a_raw_event_the_page_does_not_read_is_not_sent_under_any_of_its_names() {
+  fn an_event_the_match_leaves_out_is_not_sent_under_any_of_its_names() {
     for event in [
       json!({"type": "cold_read_check", "name": "ask", "content": "Cold read of a Waiting on you item"}),
       json!({"type": "cold_read_check", "name": "settle", "content": "Cold read of the kept Waiting on you items"}),

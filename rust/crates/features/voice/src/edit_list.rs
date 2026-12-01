@@ -45,7 +45,8 @@ pub(crate) fn audio_edit(file: &[u8]) -> Result<Option<AudioEdit>, String> {
   let movie = atoms(moov.body)?;
   let mvhd = find(&movie, MVHD).ok_or("MP4 file has no movie header")?;
   let movie_timescale = movie_timescale(mvhd.body)?;
-  for trak in movie.iter().filter(|atom| atom.kind == TRAK) {
+  let traks = movie.iter().filter(|atom| atom.kind == TRAK);
+  for trak in traks {
     let track = atoms(trak.body)?;
     let Some(mdia) = find(&track, MDIA) else {
       continue;

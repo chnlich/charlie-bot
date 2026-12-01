@@ -18,6 +18,12 @@ A round merges only a pull request that is ready for review.
 A draft is left to its runner, and a round does not count a draft as the started topic.
 When a round opens a pull request whose body names pending measurements, the pull request opens as a draft.
 
+Category rule: a background job that must outlive the shell call that starts it — a side, a measurement driver, a build — starts through `$IMPROVE_KIT_DIR/dev/improve/round-job.sh <command> [args...]`.
+The entry moves itself into the round cgroup that `CHARLIEBOT_SESSION_CGROUP` names before it runs the command, so the job and every process it starts sit outside the call cgroup whose guard ends the call's processes at the call deadline.
+The round's end ends every process the round cgroup still holds, so a job started this way never outlives its round.
+An unset, empty, missing or unwritable round cgroup refuses the job by name and starts nothing: the entry never runs a job in the call cgroup.
+The entry keeps the job's pid across its exec, so the caller keeps the pid of the process it started.
+
 Every text the round writes to GitHub — a pull-request title, body, comment, commit message or branch name — goes through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh`, which checks it against the leak rules and the round's credential values before it sends anything.
 Every push and every `gh` call of the round passes the same credential check: the clone's pre-push hook checks each pushed commit's message and diff, and the round's `gh` checks every argument and file argument.
 A credential value never enters any text the round writes, and no write reaches GitHub while the check holds a hit.
@@ -148,10 +154,10 @@ The driver writes each screenshot into the round's evidence directory (Step 5). 
 
 ### A side past one tool call
 
-A side can outlast one foreground tool call, which ends at 15 minutes. Start the side in the background, keep its pid,
-and wait for it in calls that each end before the limit:
+A side can outlast one foreground tool call, which ends at 15 minutes. Start the side through the round-job entry, keep
+its pid, and wait for it in calls that each end before the limit:
 
-    dev/improve/trial-side.sh scripts/release/trial.sh --serve <commit> <server binary> -- <driver command> \
+    dev/improve/round-job.sh dev/improve/trial-side.sh scripts/release/trial.sh --serve <commit> <server binary> -- <driver command> \
       >"$side_out" 2>&1 &
     echo "$!" >"$side_pid"
 

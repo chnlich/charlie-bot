@@ -27,7 +27,7 @@ use super::{OpenCodeBackend, OpenCodeOption, OpenCodeTranslator};
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::runner::{AgentRunner, RunOutcome, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, read_pid_stat};
+use charliebot_agents::transport::identity::{ProcessIdentity, is_same_process, read_pid_stat, try_read_pid_stat};
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::{cursor, follow, recovery};
 
@@ -339,7 +339,7 @@ impl Harness {
       let run_directory = run_directory.clone();
       let process_prompt = process_prompt.clone();
       Box::pin(async move {
-        let current = read_pid_stat(identity.pid).context("reading the turn process stat at spawn notification")?;
+        let current = try_read_pid_stat(identity.pid).context("reading the turn process stat at spawn notification")?;
         anyhow::ensure!(
           identity.pid_start.as_deref() == Some(current.pid_start.as_str()),
           "pid_start changed before callback"

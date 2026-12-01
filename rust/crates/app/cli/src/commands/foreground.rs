@@ -7,12 +7,13 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::exit;
 
-use charliebot_agents::foreground::call::{CallSpec, run_call};
+use charliebot_agents::foreground::call::{CallSpec, call_id_from_cgroup, run_call};
 use charliebot_agents::foreground::guard::{CgroupGuardHost, run_guard};
 use charliebot_agents::foreground::hook::answer;
 use charliebot_agents::foreground::{
   FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV, call_parent_dir, decode_hex,
 };
+use charliebot_core::run_token::SESSION_ID_ENV;
 use clap::Parser;
 
 /// The exit status that tells a `PreToolUse` hook to block the call, with its stderr as the reason.
@@ -38,6 +39,9 @@ struct GuardCli {
   /// The call cgroup directory
   #[arg(long)]
   cgroup: PathBuf,
+  /// The session this call belongs to
+  #[arg(long)]
+  session_id: Option<String>,
   /// Seconds until SIGTERM
   #[arg(long)]
   deadline_secs: u64,
@@ -82,6 +86,12 @@ pub fn call_main(args: &[OsString]) {
     Err(error) => refuse(&format!("foreground-call: {error}")),
   };
   let session_cgroup = std::env::var_os(SESSION_CGROUP_ENV).filter(|value| !value.is_empty()).map(PathBuf::from);
+  let session_id = match std::env::var_os(SESSION_ID_ENV) {
+    Some(value) if !value.is_empty() => {
+      Some(value.into_string().unwrap_or_else(|_| refuse(&format!("{SESSION_ID_ENV} is not valid UTF-8"))))
+    }
+    _ => None,
+  };
   let guard_exe = match std::env::current_exe() {
     Ok(path) => path,
     Err(error) => refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}")),
@@ -89,6 +99,7 @@ pub fn call_main(args: &[OsString]) {
   let spec = CallSpec {
     parent: call_parent_dir(session_cgroup),
     command,
+    session_id,
     deadline_secs: cli.deadline_secs,
     stop_secs: cli.stop_secs,
     guard_exe,
@@ -102,10 +113,11 @@ pub fn call_main(args: &[OsString]) {
 /// `foreground-guard`: hold one call's deadline. Run by the guard unit that `foreground-call` starts.
 pub fn guard_main(args: &[OsString]) {
   let cli = parse::<GuardCli>("foreground-guard", args);
+  let call_id = call_id_from_cgroup(&cli.cgroup).unwrap_or_else(|error| fail(&format!("foreground-guard: {error}")));
   let mut host = CgroupGuardHost::new(&cli.cgroup);
   let deadline = std::time::Duration::from_secs(cli.deadline_secs);
   let stop = std::time::Duration::from_secs(cli.stop_secs);
-  if let Err(error) = run_guard(&mut host, deadline, stop) {
+  if let Err(error) = run_guard(&mut host, call_id, cli.session_id.as_deref(), deadline, stop) {
     fail(&format!("foreground-guard: {error}"));
   }
 }

@@ -52,6 +52,8 @@ pub struct CallSpec {
   pub parent: PathBuf,
   /// The shell command, run as `bash -c`.
   pub command: String,
+  /// The session this call belongs to, when the caller runs in a session.
+  pub session_id: Option<String>,
   /// Seconds until the guard sends SIGTERM.
   pub deadline_secs: u64,
   /// Seconds from SIGTERM to `cgroup.kill`.
@@ -95,6 +97,16 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
   Ok(exit_code(status))
 }
 
+/// Return the call identifier in a call cgroup directory name.
+pub fn call_id_from_cgroup(call_dir: &Path) -> io::Result<&str> {
+  call_dir
+    .file_name()
+    .and_then(|name| name.to_str())
+    .and_then(|name| name.strip_prefix(CALL_DIR_PREFIX))
+    .filter(|call_id| !call_id.is_empty())
+    .ok_or_else(|| io::Error::other(format!("{} does not name a call cgroup", call_dir.display())))
+}
+
 /// A random id for one call, as 16 lowercase hex digits.
 fn call_id() -> io::Result<String> {
   let mut bytes = [0u8; 8];
@@ -122,7 +134,8 @@ fn user_manager_client(program: &str) -> Command {
 /// Start the guard unit that ends the call at its deadline. A unit that does not start is an error, so the command does
 /// not run.
 fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
-  let output = user_manager_client(RUN_BINARY)
+  let mut command = user_manager_client(RUN_BINARY);
+  command
     .args(["--user", "--quiet", "--collect"])
     .arg(format!("--unit={unit}"))
     .arg("--")
@@ -133,8 +146,11 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
     .arg("--deadline-secs")
     .arg(spec.deadline_secs.to_string())
     .arg("--stop-secs")
-    .arg(spec.stop_secs.to_string())
-    .output()?;
+    .arg(spec.stop_secs.to_string());
+  if let Some(session_id) = &spec.session_id {
+    command.arg("--session-id").arg(session_id);
+  }
+  let output = command.output()?;
   if output.status.success() {
     return Ok(());
   }
@@ -202,5 +218,15 @@ fn exit_code(status: ExitStatus) -> i32 {
     (Some(code), _) => code,
     (None, Some(signal)) => 128 + signal,
     (None, None) => 1,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_call_id_comes_from_the_call_cgroup_name() {
+    assert_eq!(call_id_from_cgroup(Path::new("/agents/session/call-621454ff068c8756")).unwrap(), "621454ff068c8756");
   }
 }

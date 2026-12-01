@@ -911,7 +911,8 @@ fn is_cjk(char: char) -> bool {
 fn normalize_transcript(text: String) -> String {
   let source: Vec<char> = text.chars().collect();
   let mut compact = Vec::with_capacity(source.len());
-  for (index, char) in source.iter().copied().enumerate() {
+  let indexed_source = source.iter().copied().enumerate();
+  for (index, char) in indexed_source {
     if char == ' '
       && compact.last().is_some_and(|previous| is_cjk(*previous))
       && source.get(index + 1).is_some_and(|next| is_cjk(*next))
@@ -944,7 +945,8 @@ fn normalize_transcript(text: String) -> String {
   }
 
   let mut out = Vec::with_capacity(before_marks_removed.len());
-  for (index, char) in before_marks_removed.iter().copied().enumerate() {
+  let indexed_before_marks_removed = before_marks_removed.iter().copied().enumerate();
+  for (index, char) in indexed_before_marks_removed {
     if char == ' '
       && index > 0
       && is_ascii_clause_mark(before_marks_removed[index - 1])

@@ -138,7 +138,8 @@ fn cause_material(text: &str) -> Option<String> {
   }
   let mut leveled = false;
   let mut errors = Vec::new();
-  for line in lines.iter().copied() {
+  let copied_lines = lines.iter().copied();
+  for line in copied_lines {
     match line_level(line) {
       Some(LogLevel::Error) => {
         leveled = true;
@@ -451,7 +452,8 @@ fn match_cause(text: &str) -> Option<String> {
   };
   let folded = text.to_ascii_lowercase();
   let mut matched = None;
-  for (index, pattern) in PATTERNS.iter().enumerate() {
+  let indexed_patterns = PATTERNS.iter().enumerate();
+  for (index, pattern) in indexed_patterns {
     if !pattern_may_match(index, text, &folded) {
       continue;
     }
@@ -545,7 +547,8 @@ pub fn extract_run_cause(
   let result_material = result_cleaned.as_deref().and_then(cause_material);
   let stderr_clean = clean(stderr);
   let stderr_material = cause_material(&stderr_clean).unwrap_or_default();
-  for text in result_material.iter().chain(error_materials.iter().rev()) {
+  let cause_candidates = result_material.iter().chain(error_materials.iter().rev());
+  for text in cause_candidates {
     if let Some(line) = match_cause(text) {
       return ExtractedCause::Cause { line, anchor: anchor(text) };
     }

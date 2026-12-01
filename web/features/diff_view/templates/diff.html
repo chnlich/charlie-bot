@@ -119,6 +119,11 @@
     /* Inline, the 9 px disclosure icon uses the text glyph's 16 px line box.
        A block SVG gives the chevron a 9 px box. */
     .diff-file-chevron > svg { display: inline-block; vertical-align: middle; }
+    /* The range line names each side by its ref. A full commit id has no break opportunity, and a flex item's
+       minimum width is its longest unbroken run. break-words does not lower that minimum, so a range of two
+       commit ids is as wide as both ids and pushes the page past a phone's edge. anywhere lets the line wrap
+       inside an id. */
+    #summary .break-words { overflow-wrap: anywhere; }
   </style>
 </head>
 <body class="bg-white text-slate-900 min-h-screen">

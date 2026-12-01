@@ -22,9 +22,14 @@ pub const CONTROL_PERSIST_SECONDS: u32 = 1200;
 /// files in `REMOTE_RUNS_DIR/watch-<trigger id>`.
 pub const REMOTE_RUNS_DIR: &str = "$HOME/charliebot_runs";
 
+/// The process user's ssh directory, `~/.ssh`.
+pub fn ssh_dir() -> PathBuf {
+  PathBuf::from(paths::expanduser("~")).join(".ssh")
+}
+
 /// `~/.ssh/controlmasters` of the process's home.
 pub fn control_dir() -> PathBuf {
-  PathBuf::from(paths::expanduser("~")).join(".ssh").join("controlmasters")
+  ssh_dir().join("controlmasters")
 }
 
 /// `dir` created with mode 0700 when it is absent. Its parents get the default mode,

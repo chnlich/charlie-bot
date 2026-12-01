@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use charliebot_core::{home, paths};
+use charliebot_core::{home, ssh};
 use charliebot_registry::registry::HostLogin;
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
@@ -42,7 +42,7 @@ pub fn default_state_path() -> anyhow::Result<PathBuf> {
 
 /// The operator's ssh config, whose `Host` blocks name the probed aliases.
 pub fn ssh_config_path() -> PathBuf {
-  PathBuf::from(paths::expanduser("~")).join(".ssh").join("config")
+  ssh::ssh_dir().join("config")
 }
 
 /// The verdict that the entry's stored `status` word names, or `None` when the entry holds no probe verdict.

@@ -82,17 +82,7 @@ fn wrap_fragment(
   let fragment_bytes = std::fs::read(fragment).map_err(|error| error.to_string())?;
   let fragment_text = String::from_utf8(fragment_bytes).map_err(|error| format!("fragment is not UTF-8: {error}"))?;
   let body = if math { prerender_math(fragment, vendor, repo_root, node_command)? } else { fragment_text };
-  let assembled = splice(&template, &body)?.into_bytes();
-  let bad: Vec<(usize, u8)> = assembled
-    .iter()
-    .enumerate()
-    .filter_map(|(offset, byte)| (*byte < 0x20 && *byte != b'\n').then_some((offset, *byte)))
-    .collect();
-  if !bad.is_empty() {
-    let named =
-      bad.iter().map(|(offset, byte)| format!("0x{byte:02x} at offset {offset}")).collect::<Vec<_>>().join(", ");
-    return Err(format!("assembled {genre} page has {} non-LF control bytes; write aborted: {named}", bad.len()));
-  }
+  let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
   std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
   std::fs::write(output, assembled).map_err(|error| error.to_string())?;
@@ -150,16 +140,6 @@ fn katex_fetch_error(vendor: &Path, parent: &Path, detail: &str) -> String {
     parent.display(),
     vendor.display()
   )
-}
-
-fn splice(template: &str, fragment: &str) -> Result<String, String> {
-  let body_open = template.find("<body").ok_or_else(|| "genre template has no <body> tag".to_string())?;
-  let open_end = template[body_open..]
-    .find('>')
-    .map(|index| body_open + index + 1)
-    .ok_or_else(|| "genre template has an incomplete <body> tag".to_string())?;
-  let tail_start = template.find("</body>").ok_or_else(|| "genre template has no </body> tag".to_string())?;
-  Ok(format!("{}\n{}\n{}", &template[..open_end], fragment.trim_end_matches('\n'), &template[tail_start..]))
 }
 
 fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {

@@ -52,6 +52,14 @@ pub const HANDOFF_NOTE_FILENAME: &str = "handoff_note.md";
 pub const PROMPTS_DIR_NAME: &str = "prompts";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
 pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
+/// The explain genre's template: the head and style of every explain page, and its body's blocks (`EXPLAIN_TEMPLATE`).
+pub const EXPLAIN_TEMPLATE: &str = include_str!("../../../../../../prompts/explain_template.html");
+/// The debug genre's template (`DEBUG_TEMPLATE`).
+pub const DEBUG_TEMPLATE: &str = include_str!("../../../../../../prompts/debug_template.html");
+/// The sitrep genre's template (`SITREP_TEMPLATE`).
+pub const SITREP_TEMPLATE: &str = include_str!("../../../../../../prompts/sitrep_template.html");
+/// The plan template, which the plan, understanding and waiting genres share (`PLAN_TEMPLATE`).
+pub const PLAN_TEMPLATE: &str = include_str!("../../../../../../prompts/plan_template.html");
 
 /// The path of the prompt doc `file` relative to the checkout (`prompt_doc_path`).
 pub fn prompt_doc_path(file: &str) -> String {

@@ -1055,7 +1055,8 @@ pub async fn reconcile_interrupted_sequences(
   }) else {
     return Ok(repaired);
   };
-  for (session_dir, holds_loops) in session_dirs.into_iter().zip(holds_loops) {
+  let session_dirs_with_holds_loops = session_dirs.into_iter().zip(holds_loops);
+  for (session_dir, holds_loops) in session_dirs_with_holds_loops {
     if stop.is_cancelled() {
       return Ok(repaired);
     }

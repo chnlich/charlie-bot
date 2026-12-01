@@ -356,7 +356,8 @@ pub fn resolve_path(path: &Path) -> anyhow::Result<PathBuf> {
     existing.pop();
   }
   let mut resolved = existing.canonicalize().with_context(|| format!("resolve {}", existing.display()))?;
-  for name in tail.iter().rev() {
+  let missing_root_first = tail.iter().rev();
+  for name in missing_root_first {
     match Path::new(name).components().next() {
       Some(Component::Normal(part)) => resolved.push(part),
       _ => anyhow::bail!("cannot resolve {}", path.display()),

@@ -31,13 +31,15 @@ mod task_spec_headings;
 
 use task_spec_headings::{is_heading, is_next_heading};
 
-const DELEGATE_EPILOG: &str = r#"Task spec (--task-spec-file), six sections:
+const DELEGATE_EPILOG: &str = r#"Task spec (--task-spec-file), seven sections:
 
   ## Goal - one concise deliverable.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
   With --repo, list only paths outside the repository's local copies; name repository files in the
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
+  ## Expected Outputs - one `- <path or glob>` or `- ref:refs/<full git ref>` per line, or only `- (none)`.
+  Paths are relative to the run directory or absolute; refs are checked in the task repository after fetching origin.
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
@@ -223,6 +225,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
+  charliebot_tasks::expected_outputs::validate(&task_spec).map_err(|error| CliExit::usage(error.to_string()))?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }

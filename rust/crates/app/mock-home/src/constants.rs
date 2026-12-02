@@ -3,9 +3,9 @@
 
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
 /// to the bytes that `generate` writes. Version 14 adds each selected manager session's plan registry: `plans.json`,
-/// one to three lineages of one to seven versions, each version a `plan_<slug>_v<n>.html` page of the plan template
-/// (`plan_material`). The registry is written by the server's own writer, and 28 % of the manager sessions hold
-/// one, the live store's share. Version 13 builds each artifact page from its genre's template under
+/// one to three lineages of versions drawn from the live store's histogram, each version a `plan_<slug>_v<n>.html` page
+/// of the plan template (`plan_material`). The registry is written by the server's own writer, and 28 % of the manager
+/// sessions hold one, the live store's share. Version 13 builds each artifact page from its genre's template under
 /// `prompts/`, with synthetic prose filling the template's blocks (`artifact_pages`, `page_fill`). A page's prose draws
 /// from a stream of its own, so the card messages that link the pages change in file names and rows, and no other line
 /// does.

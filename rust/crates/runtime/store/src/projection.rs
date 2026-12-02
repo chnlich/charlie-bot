@@ -11,6 +11,10 @@ use crate::hooks::EventRenderer;
 use crate::message_events;
 use crate::{StoreError, StoreResult};
 
+/// The JSON key of a session's pending draft, the reply a run is still streaming. A caller relies on it to read the
+/// draft from a session bootstrap, a page context or a transcript body, so each of those reads it through this const.
+pub const PENDING_DRAFT_FIELD: &str = "pending_draft";
+
 /// Memoized, turn-aligned message history for one live session.
 pub struct MessageProjection {
   offset: usize,

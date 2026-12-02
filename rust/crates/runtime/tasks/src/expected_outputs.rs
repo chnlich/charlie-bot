@@ -8,6 +8,9 @@ use tokio::process::Command;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
+use charliebot_store::StoreResult;
+
+use crate::completion::{CompletionEvidence, SequenceCloseOutcome};
 
 const FORMAT: &str = "task spec requires ## Expected Outputs with one '- <path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'";
 
@@ -50,8 +53,11 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
 }
 
 /// Require a valid declaration when admitting a new task.
-pub fn validate(spec: &str) -> anyhow::Result<()> {
-  parse(spec)?.context(FORMAT)?;
+pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
+  let entries = parse(spec)?.context(FORMAT)?;
+  if repo.is_none() && entries.iter().any(|entry| entry.starts_with("ref:")) {
+    bail!("expected git references require --repo");
+  }
   Ok(())
 }
 
@@ -79,10 +85,13 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
         _ => bail!("git show-ref failed for {reference}: {output}"),
       }
     } else {
-      let path = run_dir.join(entry);
-      let pattern = path.to_str().context("run path is not UTF-8")?;
+      let pattern = if Path::new(entry).is_absolute() {
+        entry.clone()
+      } else {
+        format!("{}/{}", glob::Pattern::escape(run_dir.to_str().context("run path is not UTF-8")?), entry)
+      };
       let mut found = false;
-      for result in glob::glob(pattern)? {
+      for result in glob::glob(&pattern)? {
         if result?.is_file() {
           found = true;
           break;
@@ -102,6 +111,49 @@ pub struct Assessment {
   pub blockers: Vec<String>,
 }
 
+/// Check the final work run of a successfully completed sequence before closing its child.
+pub async fn assess_sequence(
+  store: &Store,
+  session_id: &str,
+  outcome: SequenceCloseOutcome,
+  evidence: &CompletionEvidence,
+) -> StoreResult<(SequenceCloseOutcome, CompletionEvidence)> {
+  let mut evidence = evidence.clone();
+  if outcome != SequenceCloseOutcome::Completed || evidence.run_ids.is_empty() {
+    return Ok((outcome, evidence));
+  }
+  let run_id = evidence.run_ids.last().expect("the list is nonempty");
+  let meta = store.load_task_meta(session_id).await?;
+  let assessment = match store.read_run_sync(session_id, run_id) {
+    Ok(Some(run)) => assess_delivery(store, &meta, &run).await,
+    Ok(None) => Assessment {
+      summary: format!("checking expected outputs failed: run {run_id} not found"),
+      blockers: vec![format!("run {run_id} not found")],
+    },
+    Err(error) => Assessment {
+      summary: format!("checking expected outputs failed: {error}"),
+      blockers: vec![format!("{error}")],
+    },
+  };
+  evidence.summary = assessment.summary;
+  let outcome = if assessment.blockers.is_empty() { outcome } else { SequenceCloseOutcome::Blocked };
+  Ok((outcome, evidence))
+}
+
+/// Turn a failed inspection into a blocked delivery with its diagnostic.
+pub async fn assess_delivery(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> Assessment {
+  match assess(store, meta, run).await {
+    Ok(assessment) => assessment,
+    Err(error) => {
+      let blocker = format!("checking expected outputs or conclusion failed: {error:#}");
+      Assessment {
+        summary: format!("{blocker}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id),
+        blockers: vec![blocker],
+      }
+    }
+  }
+}
+
 /// Inspect the pinned task spec and the conclusion of the work run.
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
@@ -118,7 +170,7 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   };
   let entries = parse(&spec)?.unwrap_or_default();
   let repo = run.repo_path.as_deref().map(Path::new);
-  let missing = missing(&entries, &run_dir, repo).await?;
+  let checked = missing(&entries, &run_dir, repo).await;
   let mut conclusion = None;
   for name in ["report.md", "findings.md"] {
     let path = run_dir.join(name);
@@ -133,7 +185,10 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   if conclusion.is_none() {
     conclusion = crate::review::read_worker_summary_file(&run_dir.join(RUN_EVENTS_NAME))?;
   }
-  let mut blockers = missing.into_iter().map(|entry| format!("missing expected output: {entry}")).collect::<Vec<_>>();
+  let mut blockers = match checked {
+    Ok(missing) => missing.into_iter().map(|entry| format!("missing expected output: {entry}")).collect::<Vec<_>>(),
+    Err(error) => vec![format!("checking expected outputs failed: {error:#}")],
+  };
   let paragraph = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
     Some(text) => text.split("\n\n").next().unwrap_or(text).chars().take(600).collect::<String>(),
     None => {
@@ -154,11 +209,12 @@ mod tests {
 
   #[test]
   fn declaration_is_required_and_none_cannot_hide_outputs() {
-    assert!(validate("## Goal\nexample").is_err());
-    assert!(validate("## Expected Outputs\n").is_err());
-    assert!(validate("## Expected Outputs\n- (none)\n- x").is_err());
-    assert!(validate("## Expected Outputs\n- ref:refs/heads/invalid name").is_err());
-    assert!(validate("## Expected Outputs\n- (none)\n## Expected Outputs\n- x").is_err());
+    assert!(validate("## Goal\nexample", None).is_err());
+    assert!(validate("## Expected Outputs\n", None).is_err());
+    assert!(validate("## Expected Outputs\n- (none)\n- x", None).is_err());
+    assert!(validate("## Expected Outputs\n- ref:refs/heads/invalid name", None).is_err());
+    assert!(validate("## Expected Outputs\n- ref:refs/tags/v1", None).is_err());
+    assert!(validate("## Expected Outputs\n- (none)\n## Expected Outputs\n- x", None).is_err());
     assert_eq!(parse("## Expected Outputs\n- (none)\n").unwrap(), Some(vec![]));
     assert_eq!(parse("old task").unwrap(), None);
   }

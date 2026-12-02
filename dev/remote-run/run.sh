@@ -3,29 +3,58 @@
 #
 #   run.sh <command> [args...]
 #   run.sh --dry-run
+#   run.sh -h | --help
 #
 # Called from the directory to run in. Inside a git worktree the sync covers the whole worktree;
-# in any other directory it covers the current directory. The command's exit code comes back
-# unchanged once the connectivity check has passed, 255 included. Exit 2 is this script's own
-# argument or configuration check, 86 the check's Tailscale login link, and 87 the check's other
-# failures.
+# in any other directory it covers the current directory. Each command follows a sweep of the build
+# host's trees; --dry-run runs that sweep as a report only. The command's exit code comes back unchanged once the
+# connectivity check has passed, 255 included. Exit 2 is this script's own argument or configuration
+# check, 86 the check's Tailscale login link, and 87 the check's other failures.
+#
+# -h or --help, given alone, prints the usage to stdout and exits 0. Any other first argument that
+# starts with "-" exits 2 with the usage on stderr, except --dry-run given alone. Both checks run
+# before the config read, the sync, the sweep and every ssh call.
 set -euo pipefail
+
+# The usage lists the forms, the sweep before each command, and the exit codes. A refused argument
+# prints it to stderr with `usage >&2`.
+usage() {
+  cat <<EOF
+usage: $0 <command> [args...]
+       $0 --dry-run
+       $0 -h | --help
+
+Syncs the current tree to the build host, runs <command> there, and copies the results back. Before each command the
+run sweeps the build host's trees: it removes a tree unused for longer than the retention age, or whose local
+directory is gone. The retention age is 3 days unless REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use, locked
+or with uncommitted changes is kept. --dry-run reports the trees the sweep would remove and deletes nothing.
+
+Exit codes: the command's own code, unchanged once the connectivity check has passed, 255 included; 2 for this
+script's argument or configuration check; 86 for the check's Tailscale login link; 87 for the check's other failures.
+EOF
+}
+
+# The argument check runs first, so help and a refused argument read no config and make no ssh call.
+if (( $# == 1 )) && [[ "$1" == -h || "$1" == --help ]]; then
+  usage
+  exit 0
+fi
+dry_run=0
+if (( $# == 0 )); then
+  usage >&2
+  exit 2
+fi
+if [[ "$1" == -* ]]; then
+  if (( $# != 1 )) || [[ "$1" != --dry-run ]]; then
+    usage >&2
+    exit 2
+  fi
+  dry_run=1
+  set --
+fi
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
-
-usage() {
-  printf 'usage: %s <command> [args...] | --dry-run\n' "$0" >&2
-}
-
-dry_run=0
-if (( $# == 1 )) && [[ "$1" == --dry-run ]]; then
-  dry_run=1
-  set --
-elif (( $# == 0 )); then
-  usage
-  exit 2
-fi
 
 tree_retention_days=${REMOTE_RUN_TREE_RETENTION_DAYS-3}
 if [[ ! "$tree_retention_days" =~ ^[1-9][0-9]*$ ]]; then

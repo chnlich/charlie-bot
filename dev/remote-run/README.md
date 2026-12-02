@@ -68,6 +68,10 @@ one invocation with `REMOTE_RUN_TREE_RETENTION_DAYS`, for example:
 REMOTE_RUN_TREE_RETENTION_DAYS=45 dev/remote-run/run.sh --dry-run
 ```
 
+Print the usage without touching anything with `dev/remote-run/run.sh --help` (or `-h`). The usage prints before the
+config read, the sync, the sweep and any ssh call. Any other leading `-` argument, and `--dry-run` with more arguments,
+exits 2 with the usage on stderr, also before those steps.
+
 The build host's state layout, under its `$HOME` and the remote base: `trees/<tree name>` for the
 synced trees, `tree-owners/<tree name>` for `host=<caller hostname>` and `root=<local absolute path>`,
 `tree-last-use/<tree name>` for the epoch second of the tree's last sync or run, `tree-owners.lock` for the lock

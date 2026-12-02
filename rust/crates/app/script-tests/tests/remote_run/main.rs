@@ -10,7 +10,8 @@
 //! the tree has `.git`. A pre-sync replacement checks the tree lock and process references. Neither stops a process. For
 //! commands, the runner uses a short TMPDIR on the `/dev/shm` tmpfs, stops descendants on exit or signal, and
 //! detects a closed SSH output channel. The local work guard's refusal names the same host and prints in full
-//! while the host is unset.
+//! while the host is unset. `run.sh -h` and `--help` print the usage with exit 0, and any other first argument that
+//! starts with `-`, except a lone `--dry-run`, exits 2. Both stop before the config read, the sync, the sweep and ssh.
 
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -22,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::Engine as _;
 use charliebot_shell_harness::{self as harness, Env, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -120,6 +122,12 @@ fi
 exit "${FAKE_RSYNC_STATUS:-0}"
 "##;
 
+/// A `charliebot` stand-in for the runs that must read no config: each call is logged to `cli.log`, then fails.
+const CLI_RECORDER: &str = r##"
+printf '%s\n' "$*" >>"${FAKE_CLI_LOG:?}"
+exit 99
+"##;
+
 /// A project directory for the runner to sync: no git, so the run takes the directory mode.
 fn project(sandbox: &Sandbox) -> PathBuf {
   let project = sandbox.dir("project");
@@ -168,6 +176,40 @@ fn host_auth_page_is_not_printed(run: &harness::Run) {
 
 fn ssh_log(sandbox: &Sandbox) -> String {
   fs::read_to_string(sandbox.root().join("ssh.log")).unwrap_or_default()
+}
+
+fn cli_log(sandbox: &Sandbox) -> String {
+  fs::read_to_string(sandbox.root().join("cli.log")).unwrap_or_default()
+}
+
+/// The environment of a run that must make no remote call and read no config: `ssh`, `rsync` and `charliebot` are
+/// stand-ins, and each records its calls under the sandbox root.
+fn recording_env(sandbox: &Sandbox) -> Env {
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  sandbox.stub("charliebot", CLI_RECORDER);
+  let mut env = run_env(sandbox, CONFIG);
+  env.insert("FAKE_CLI_LOG".to_string(), sandbox.root().join("cli.log").display().to_string());
+  env
+}
+
+/// Every path under `root` with its modification time, sorted. A run that creates, removes or rewrites anything under
+/// `root` changes this list.
+fn tree_state(root: &Path) -> Vec<(PathBuf, SystemTime)> {
+  fn collect(path: &Path, state: &mut Vec<(PathBuf, SystemTime)>) {
+    let modified = fs::symlink_metadata(path).expect("stat the entry").modified().expect("read the modification time");
+    state.push((path.to_path_buf(), modified));
+    if path.is_dir() {
+      for entry in fs::read_dir(path).expect("read the directory") {
+        collect(&entry.expect("read the directory entry").path(), state);
+      }
+    }
+  }
+
+  let mut state = Vec::new();
+  collect(root, &mut state);
+  state.sort();
+  state
 }
 
 #[test]
@@ -284,6 +326,70 @@ fn a_passing_check_leaves_a_remote_255_unchanged() {
     "the remote command never ran this checkout's remote-exec copy: {log}"
   );
   assert!(log.lines().any(|line| line.contains(HOST) && line.ends_with(" true")), "the check named no host: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_help_flag_prints_the_usage_and_touches_nothing() {
+  for flag in ["--help", "-h"] {
+    let sandbox = Sandbox::new();
+    let project = project(&sandbox);
+    let env = recording_env(&sandbox);
+    let before = tree_state(sandbox.root());
+    let run = run_runner(&env, &project, &[flag]);
+    assert_eq!(run.code, 0, "{flag}: {}", run.describe());
+    assert!(!run.stdout.is_empty(), "{flag} printed nothing on stdout: {}", run.describe());
+    assert!(run.stderr.is_empty(), "{flag} wrote to stderr: {}", run.describe());
+    assert!(cli_log(&sandbox).is_empty(), "{flag} read the config: {}", run.describe());
+    assert!(ssh_log(&sandbox).is_empty(), "{flag} reached ssh: {}", run.describe());
+    assert_eq!(tree_state(sandbox.root()), before, "{flag} changed the sandbox: {}", run.describe());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unknown_option_is_refused_before_any_remote_call() {
+  let refused: [&[&str]; 5] =
+    [&["--bogus"], &["-x"], &["--dry-run", "extra"], &["--help", "extra"], &["--", "echo", "remote"]];
+  for arguments in refused {
+    let label = arguments.join(" ");
+    let sandbox = Sandbox::new();
+    let project = project(&sandbox);
+    let env = recording_env(&sandbox);
+    let before = tree_state(sandbox.root());
+    let run = run_runner(&env, &project, arguments);
+    assert_eq!(run.code, 2, "{label}: {}", run.describe());
+    assert!(!run.stderr.is_empty(), "{label} printed nothing on stderr: {}", run.describe());
+    assert!(run.stdout.is_empty(), "{label} wrote to stdout: {}", run.describe());
+    assert!(cli_log(&sandbox).is_empty(), "{label} read the config: {}", run.describe());
+    assert!(ssh_log(&sandbox).is_empty(), "{label} reached ssh: {}", run.describe());
+    assert_eq!(tree_state(sandbox.root()), before, "{label} changed the sandbox: {}", run.describe());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_command_keeps_its_dashed_arguments_on_the_build_host() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let env = run_env(&sandbox, CONFIG);
+  let run = run_runner(&env, &project, &["echo", "--help"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let log = ssh_log(&sandbox);
+  let exec_line = log
+    .lines()
+    .find(|line| line.contains(" --run-tree "))
+    .unwrap_or_else(|| panic!("the command never reached the build host: {log}"));
+  // The remote command ends with the base64 payload: the NUL-separated tree root, relative directory, Python version,
+  // then the command and its arguments.
+  let payload = exec_line.rsplit('"').nth(1).expect("the remote command ends with the payload");
+  let decoded = base64::engine::general_purpose::STANDARD.decode(payload).expect("the payload is base64");
+  let text = String::from_utf8(decoded).expect("the payload is UTF-8");
+  let fields: Vec<&str> = text.trim_end_matches('\0').split('\0').collect();
+  assert_eq!(&fields[3..], &["echo", "--help"], "{}", run.describe());
 }
 
 /// The build-host base the fake ssh evaluates the sweep and marker commands against: the tree

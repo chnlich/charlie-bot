@@ -35,9 +35,9 @@ use crate::rng::Rng;
 use crate::text;
 
 /// The prose scales of a lineage's pages, as (scale, cumulative share out of 100) rungs. A page's sentence prose is the
-/// scale times the template's prose length: the template's own prose gives a page of 16.8 KB at scale 1, and each step
-/// adds about 4.5 KB. The rungs follow the live store's version files, the 2,511 that its registries name and that are
-/// on disk, counted on 2026-12-01: median 26.9 KB, p90 60.0 KB, p95 76.6 KB, max 190.0 KB. The live store's version
+/// scale times the template's prose length, so scale 1 gives the shortest pages. The rungs follow the live store's
+/// version files: of the 5,787 version entries in its manager sessions' registries, the 2,508 that name a file on disk,
+/// counted on 2026-12-01, have median 26,904 B, p90 59,988 B, p95 76,859 B and max 189,984 B. The live store's version
 /// files have a long tail, which the top rungs keep.
 const PROSE_SCALES: [(usize, u64); 12] =
   [(1, 10), (2, 30), (3, 56), (4, 64), (5, 70), (7, 78), (9, 85), (11, 93), (15, 96), (22, 98), (26, 99), (40, 100)];
@@ -71,10 +71,11 @@ const APPROVED_BELOW: u64 = 71;
 const AWAITING_BELOW: u64 = 81;
 const SUPERSEDED_BELOW: u64 = 92;
 const ABANDONED_BELOW: u64 = 95;
-/// The share of lineages that record a base, in percent: 1,441 of the live store's 1,514 initial versions do.
+/// The share of lineages that record a base, in percent: 1,440 of the live store's 1,512 lineages record one on their
+/// initial version (95.2 %), counted on 2026-12-01.
 const BASE_PERCENT: u64 = 95;
 /// The share of later versions that a feedback round triggers, in percent. The rest are auto amendments: the live store
-/// holds 2,719 feedback and 1,557 auto-amend later versions.
+/// holds 2,718 feedback and 1,557 auto-amend versions after the first (63.6 % feedback), counted on 2026-12-01.
 const FEEDBACK_PERCENT: u64 = 64;
 /// The base that every lineage records, a synthetic repository on its default branch.
 const BASE_REPO: &str = "workspace/synthetic";

@@ -646,7 +646,7 @@ async fn switch_failed_step(
       )
       .await?;
       let by_position = current_step_runs(tree, leaf_id, task, &firing)?;
-      let prompt = step_prompt(steps, position, &by_position, tree)?;
+      let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
       schedule_settle(tree.executor(), leaf_id.to_string(), retry.id, prompt);
       Ok(Some(BoundaryState::Running))
     }
@@ -723,7 +723,7 @@ async fn reconcile_bound_firing(
         .await
         .map(|()| BoundaryState::Finished);
     }
-    let prompt = step_prompt(steps, position, &by_position, tree)?;
+    let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
     schedule_settle(tree.executor(), leaf_id.to_string(), run.id.clone(), prompt);
     return Ok(BoundaryState::Running);
   }
@@ -766,7 +766,7 @@ async fn reconcile_bound_firing(
       None,
     )
     .await?;
-    let prompt = step_prompt(steps, position, &by_position, tree)?;
+    let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
     schedule_settle(tree.executor(), leaf_id.to_string(), next.id, prompt);
     return Ok(BoundaryState::Running);
   }
@@ -924,6 +924,8 @@ async fn register_step_run(
     .prompt
     .as_deref()
     .expect("validated scheduled steps have prompt text");
+  let task_spec_text = rounds::scheduled_step_prompt(task_spec_text, task.repo.as_deref())
+    .map_err(|error| charliebot_store::StoreError::invalid(error.to_string()))?;
   let run = RunRecord {
     id: run_id,
     session_id: leaf_id.to_string(),
@@ -956,7 +958,7 @@ async fn register_step_run(
     result_ref: None,
   };
   let guard = tree.control_lock().await;
-  let run = tree.register_run_locked(&guard, leaf_id, run, Some(task_spec_text)).await?;
+  let run = tree.register_run_locked(&guard, leaf_id, run, Some(&task_spec_text)).await?;
   // A pool step records the member its run launches on, as every pool-id child does.
   let step_backend = step_backend_id(
     task.steps.as_ref().and_then(|steps| steps.get(position).and_then(|step| step.backend.as_deref())),
@@ -983,8 +985,9 @@ fn step_prompt(
   position: usize,
   by_position: &BTreeMap<usize, RunRecord>,
   tree: &dyn SequenceTree,
+  repo: Option<&str>,
 ) -> anyhow::Result<String> {
-  let prompt = steps[position].prompt.as_deref().unwrap_or_default().to_string();
+  let prompt = rounds::scheduled_step_prompt(steps[position].prompt.as_deref().unwrap_or_default(), repo)?;
   if position == 0 {
     return Ok(prompt);
   }
@@ -1545,8 +1548,9 @@ mod tests {
       .unwrap();
       let task_spec_path = std::path::Path::new(run.task_spec_ref.as_deref().unwrap());
       assert_eq!(task_spec_path.file_name().and_then(|name| name.to_str()), Some("task_spec.md"));
-      assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), prompt);
-      let expected_hash = charliebot_core::text_repr::sha256_hex(prompt);
+      let expected_task_spec = format!("{prompt}\n\n## Expected Outputs\n- (none)\n");
+      assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), expected_task_spec);
+      let expected_hash = charliebot_core::text_repr::sha256_hex(&expected_task_spec);
       assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     }
   }

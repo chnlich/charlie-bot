@@ -293,3 +293,41 @@ test('a reset blackout resets an established tunnel', { timeout: 30000 }, async 
     await closed;
   });
 });
+
+// A body that ends mid-quantum: 5,000 bytes are four full quanta and a 904-byte tail. Its last byte arrives on the
+// link's schedule, 400 ms after the CONNECT answer (5,000 bytes at the link's rate), and the end of the stream follows.
+test('a body ending mid-quantum arrives on schedule, its end after the last byte', { timeout: 30000 }, async () => {
+  const bodyBytes = 5000;
+  const target = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.resume();
+    socket.end(Buffer.alloc(bodyBytes, 0x61));
+  });
+  await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve));
+  const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: target.address().port } });
+  const port = await proxy.start();
+  try {
+    const socket = await tunnelTo(port, `127.0.0.1:${target.address().port}`, 'mid-quantum');
+    const connectedAt = performance.now();
+    const arrivals = [];
+    let endedAt = null;
+    socket.on('data', (chunk) => arrivals.push({ at: performance.now(), bytes: chunk.length }));
+    socket.on('end', () => {
+      endedAt = performance.now();
+    });
+    await once(socket, 'close');
+    const received = arrivals.reduce((sum, arrival) => sum + arrival.bytes, 0);
+    assert.equal(received, bodyBytes, 'the body arrives whole');
+    const lastAt = arrivals[arrivals.length - 1].at;
+    assert.ok(endedAt !== null && endedAt >= lastAt, 'the end of the stream arrived before the body was complete');
+    const scheduleMs = (bodyBytes * 1000) / LINK.bytesPerSecond;
+    const elapsedMs = lastAt - connectedAt;
+    assert.ok(
+      Math.abs(elapsedMs - scheduleMs) <= 30,
+      `the last byte arrived ${elapsedMs.toFixed(0)} ms after the CONNECT answer, not ${scheduleMs.toFixed(0)} ms`,
+    );
+  } finally {
+    await proxy.stop();
+    await new Promise((resolve) => target.close(resolve));
+  }
+});

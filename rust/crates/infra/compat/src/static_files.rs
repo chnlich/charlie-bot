@@ -345,7 +345,7 @@ fn file_response(
     Err(RangeError::NotSatisfiable) => {
       let mut response = Response::builder()
         .status(StatusCode::RANGE_NOT_SATISFIABLE)
-        .header(header::CONTENT_RANGE, format!("bytes */{}", file_headers.size))
+        .header(header::CONTENT_RANGE, unsatisfiable_content_range(file_headers.size))
         .header(header::CONTENT_LENGTH, 0)
         .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_PLAIN))
         .body(Body::empty())
@@ -357,7 +357,7 @@ fn file_response(
   if let [(start, end)] = ranges[..] {
     let builder = file_headers
       .apply(Response::builder().status(StatusCode::PARTIAL_CONTENT))
-      .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{}", end - 1, file_headers.size));
+      .header(header::CONTENT_RANGE, content_range(start, end, file_headers.size));
     let body = if head_only {
       Body::empty()
     } else {
@@ -478,19 +478,59 @@ pub fn parse_range_header(range: &str, file_size: u64) -> Result<Vec<(u64, u64)>
   Ok(ranges.into_iter().map(|(start, end)| (start as u64, end as u64)).collect())
 }
 
+/// The `Content-Range` value of the bytes `start..end` of a file of `size` bytes. `end` is exclusive.
+pub fn content_range(start: u64, end: u64, size: u64) -> String {
+  format!("bytes {start}-{}/{size}", end - 1)
+}
+
+/// The `Content-Range` value of a 416 answer: no byte of the file of `size` bytes satisfies the request.
+pub fn unsatisfiable_content_range(size: u64) -> String {
+  format!("bytes */{size}")
+}
+
+/// The framing of one `multipart/byteranges` body: the boundary that its parts share and the lines that open, separate
+/// and close them.
+pub struct MultipartByteranges {
+  boundary: String,
+}
+
+impl MultipartByteranges {
+  /// A body with a new boundary: thirteen random bytes in hex. A failed read gives the 500 answer.
+  pub fn new() -> Result<Self, Box<Response>> {
+    random_hex(13)
+      .map(|boundary| Self { boundary })
+      .map_err(|error| Box::new(responses::internal_error("OSError", format!("/dev/urandom: {error}"))))
+  }
+
+  /// The `Content-Type` of the response that carries this body.
+  pub fn content_type(&self) -> String {
+    format!("multipart/byteranges; boundary={}", self.boundary)
+  }
+
+  /// The head of one part: its boundary line, its content type and its `Content-Range`, then the blank line before the
+  /// part's bytes. `end` is exclusive, as in `content_range`.
+  pub fn part_head(&self, content_type: &str, start: u64, end: u64, size: u64) -> String {
+    format!(
+      "--{}\r\nContent-Type: {content_type}\r\nContent-Range: {}\r\n\r\n",
+      self.boundary,
+      content_range(start, end, size)
+    )
+  }
+
+  /// The closing delimiter that follows the last part.
+  pub fn close(&self) -> String {
+    format!("--{}--", self.boundary)
+  }
+}
+
 fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u64)], head_only: bool) -> Response {
-  let boundary = match random_hex(13) {
-    Ok(boundary) => boundary,
-    Err(error) => return responses::internal_error("OSError", format!("/dev/urandom: {error}")),
+  let framing = match MultipartByteranges::new() {
+    Ok(framing) => framing,
+    Err(response) => return *response,
   };
   let mut messages: Vec<Bytes> = Vec::new();
   for (start, end) in ranges {
-    messages.push(Bytes::from(format!(
-      "--{boundary}\r\nContent-Type: {}\r\nContent-Range: bytes {start}-{}/{}\r\n\r\n",
-      file_headers.content_type,
-      end - 1,
-      file_headers.size
-    )));
+    messages.push(Bytes::from(framing.part_head(&file_headers.content_type, *start, *end, file_headers.size)));
     let content = match read_file_range(path, *start, *end) {
       Ok(content) => content,
       Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
@@ -500,7 +540,7 @@ fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u
     }
     messages.push(Bytes::from_static(b"\r\n"));
   }
-  messages.push(Bytes::from(format!("--{boundary}--")));
+  messages.push(Bytes::from(framing.close()));
   let length: usize = messages.iter().map(Bytes::len).sum();
   let builder = file_headers.apply(Response::builder().status(StatusCode::PARTIAL_CONTENT));
   let body = if head_only {
@@ -511,8 +551,7 @@ fn multipart_response(path: &Path, file_headers: &FileHeaders, ranges: &[(u64, u
   let mut response = builder.body(body).expect("a multipart response builds");
   response.headers_mut().insert(
     header::CONTENT_TYPE,
-    HeaderValue::from_str(&format!("multipart/byteranges; boundary={boundary}"))
-      .expect("a hex boundary is header-safe"),
+    HeaderValue::from_str(&framing.content_type()).expect("a hex boundary is header-safe"),
   );
   response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
   file_headers.apply_vary(&mut response);

@@ -5,7 +5,7 @@ use std::time::Duration;
 use charliebot_core::config::{CharlieBotConfig, ConfigSection, SectionModel};
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_registry::{FeatureContext, Registry, RegistryError};
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{ControlGuard, Store, StoreError, StoreResult};
@@ -318,6 +318,15 @@ pub fn deadline_after(activity: UtcDateTime, ttl_minutes: u64) -> StoreResult<Ut
     StoreError::new(format!("session_archive.ttl_minutes {ttl_minutes} exceeds the time duration range"))
   })?;
   Ok(UtcDateTime::from(activity.into_inner() + time::Duration::minutes(minutes)))
+}
+
+/// The configured TTL length when the archive is the scanner's, otherwise none.
+pub fn ttl_minutes_for(features: &FeatureContext, scanner: bool) -> StoreResult<Option<u64>> {
+  if !scanner {
+    return Ok(None);
+  }
+  let config = features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+  Ok(Some(ttl_minutes(&config)))
 }
 
 /// The configured TTL length, read from the registered `session_archive` section.

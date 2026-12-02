@@ -18,7 +18,8 @@ use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::static_files::{
-  RangeError, file_identity_etag, parse_http_date, parse_range_header, random_hex,
+  MultipartByteranges, RangeError, content_range, file_identity_etag, parse_http_date, parse_range_header,
+  unsatisfiable_content_range,
 };
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
@@ -164,7 +165,7 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
       Err(RangeError::NotSatisfiable) => {
         let mut response = Response::builder()
           .status(StatusCode::RANGE_NOT_SATISFIABLE)
-          .header(header::CONTENT_RANGE, format!("bytes */{}", source.metadata.size()))
+          .header(header::CONTENT_RANGE, unsatisfiable_content_range(source.metadata.size()))
           .header(header::CONTENT_LENGTH, 0)
           .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
           .body(Body::empty())
@@ -267,31 +268,24 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
     let (start, end) = (*start, *end);
     let builder = identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
       .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
-      .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{}", end - 1, source.metadata.size()));
+      .header(header::CONTENT_RANGE, content_range(start, end, source.metadata.size()));
     return builder.body(Body::from(part.clone())).expect("a 206 response builds");
   }
 
-  let boundary = match random_hex(13) {
-    Ok(boundary) => boundary,
-    Err(error) => return charliebot_compat::responses::internal_error("OSError", format!("/dev/urandom: {error}")),
+  let framing = match MultipartByteranges::new() {
+    Ok(framing) => framing,
+    Err(response) => return *response,
   };
   let mut body = Vec::new();
   for (&(start, end), part) in ranges.iter().zip(parts) {
-    body.extend_from_slice(
-      format!(
-        "--{boundary}\r\nContent-Type: {EVENTS_MEDIA_TYPE}\r\nContent-Range: bytes {start}-{}/{}\r\n\r\n",
-        end - 1,
-        source.metadata.size()
-      )
-      .as_bytes(),
-    );
+    body.extend_from_slice(framing.part_head(EVENTS_MEDIA_TYPE, start, end, source.metadata.size()).as_bytes());
     body.extend_from_slice(part);
     body.extend_from_slice(b"\r\n");
   }
-  body.extend_from_slice(format!("--{boundary}--").as_bytes());
+  body.extend_from_slice(framing.close().as_bytes());
   let length = body.len() as u64;
   let mut response = identity_headers(source, StatusCode::PARTIAL_CONTENT, length, &tag, &last_modified)
-    .header(header::CONTENT_TYPE, format!("multipart/byteranges; boundary={boundary}"))
+    .header(header::CONTENT_TYPE, framing.content_type())
     .body(Body::from(body))
     .expect("a multipart response builds");
   apply_vary(&mut response, source);

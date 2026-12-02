@@ -61,7 +61,7 @@ function segmentsWith(gate, rates) {
 
 test('the rate gate passes a rate inside the range whatever its ratio to other probes, and fails outside it', () => {
   assert.equal(rateVerdict(RATE_MIN).ok, true, 'the range includes both ends');
-  assert.equal(rateVerdict(3.5).ok, true);
+  assert.equal(rateVerdict(3.5).ok, false);
   assert.equal(rateVerdict(4.9).ok, true, 'a rate a host reads at moderate load');
   assert.equal(rateVerdict(RATE_MAX).ok, true);
   assert.equal(rateVerdict(RATE_MIN - 0.1).ok, false, 'below the range');

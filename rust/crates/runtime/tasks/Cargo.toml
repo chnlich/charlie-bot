@@ -6,9 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Test-only hooks over the end-landing retry and the resume follows (`recovery`). Off by default; only the
-# dev-dependency below turns it on, so production builds keep the 30 s retry interval and expose neither set.
-test-hooks = []
+# Test-only hooks over the end-landing retry and the resume follows (`recovery`), and the git program override that
+# `charliebot-core` holds. Off by default; only the dev-dependency below turns it on, so production builds keep the
+# 30 s retry interval and expose neither set.
+test-hooks = ["charliebot-core/test-hooks"]
 # The interleaving seam of the archive race tests (`session_archive::interleave`). Off by default; only test
 # dev-dependencies turn it on, so release builds compile neither the held-action slots nor their callers' hooks.
 test-interleave = []

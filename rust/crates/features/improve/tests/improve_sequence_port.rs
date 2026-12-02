@@ -1049,12 +1049,12 @@ struct GitOverrideGuard;
 
 impl Drop for GitOverrideGuard {
   fn drop(&mut self) {
-    charliebot_tasks::git::clear_git_program_override();
+    charliebot_core::git::clear_git_program_override();
   }
 }
 
 fn install_git_script(script: &str) -> GitOverrideGuard {
-  charliebot_tasks::git::set_git_program_override("/bin/sh", &["-c", script]);
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", script]);
   GitOverrideGuard
 }
 

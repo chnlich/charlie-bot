@@ -24,10 +24,49 @@ pub const TRASH_DIR_NAME: &str = ".trash";
 /// A remote URL's repository name ends with the same spelling.
 pub const GIT_DIR_NAME: &str = ".git";
 
+/// The git executable that every spawn of this module runs unless a test overrides it.
+const GIT_PROGRAM: &str = "git";
+
+// Test hook (`test-hooks` feature, dev-dependency only): the git program override routes every spawn of this module
+// through a test's `/bin/sh` script. Production builds spawn plain `git`.
+#[cfg(feature = "test-hooks")]
+static GIT_PROGRAM_OVERRIDE: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// The git program this module spawns, with the arguments prepended before its own.
+#[cfg(feature = "test-hooks")]
+pub fn set_git_program_override(program: &str, prefix_args: &[&str]) {
+  let mut override_value = GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned");
+  *override_value = Some((program.to_string(), prefix_args.iter().map(|argument| argument.to_string()).collect()));
+}
+
+/// Restores the plain `git` spawn.
+#[cfg(feature = "test-hooks")]
+pub fn clear_git_program_override() {
+  *GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned") = None;
+}
+
+/// The program and the arguments that come before each spawn's own arguments.
+#[cfg(feature = "test-hooks")]
+fn git_program() -> (String, Vec<String>) {
+  GIT_PROGRAM_OVERRIDE
+    .lock()
+    .expect("git program override is not poisoned")
+    .clone()
+    .unwrap_or_else(|| (GIT_PROGRAM.to_string(), Vec::new()))
+}
+
+/// The program and the arguments that come before each spawn's own arguments: plain `git`.
+#[cfg(not(feature = "test-hooks"))]
+fn git_program() -> (String, Vec<String>) {
+  (GIT_PROGRAM.to_string(), Vec::new())
+}
+
 /// The stripped stdout of `git <args>` run in `repo_root`, or `None` when git is missing, exits
 /// non-zero, prints nothing, or outlives `timeout`. Each caller picks its own sentinel for `None`.
 pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-  let mut child = Command::new("git")
+  let (program, prefix_args) = git_program();
+  let mut child = Command::new(program)
+    .args(prefix_args)
     .args(args)
     .current_dir(repo_root)
     .stdin(Stdio::null())
@@ -57,7 +96,8 @@ pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String>
 /// failure is the error. A nonzero exit is not: the caller reads the status and words its own failure. The directory
 /// goes in with `-C`, so a missing directory reaches the caller as a failed status that git reports.
 pub fn output(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
-  Command::new("git").arg("-C").arg(repo_root).args(args).envs(env.iter().copied()).output()
+  let (program, prefix_args) = git_program();
+  Command::new(program).args(prefix_args).arg("-C").arg(repo_root).args(args).envs(env.iter().copied()).output()
 }
 
 /// The output of `git <args>` run in `repo_root`, with `stdin` piped in when it is `Some` and `env` set on the child.
@@ -74,8 +114,10 @@ pub async fn output_within(
   env: &[(&str, &str)],
   timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
-  let mut command = tokio::process::Command::new("git");
+  let (program, prefix_args) = git_program();
+  let mut command = tokio::process::Command::new(program);
   command
+    .args(prefix_args)
     .args(args)
     .current_dir(repo_root)
     .envs(env.iter().copied())

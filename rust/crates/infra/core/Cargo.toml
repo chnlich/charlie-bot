@@ -35,6 +35,10 @@ wait-timeout.workspace = true
 # The shared test log capture in `test_support`. Only test dev-dependencies turn it on, so server and library builds
 # never compile the capture subscriber.
 test-support = []
+# The git program override of `git::set_git_program_override`, which routes every git spawn of this crate's git module
+# through a test script. Off by default; the test crates that install the override enable it through the `test-hooks`
+# feature of `charliebot-tasks`, which forwards to this feature.
+test-hooks = []
 
 [dev-dependencies]
 charliebot-shell-harness.workspace = true

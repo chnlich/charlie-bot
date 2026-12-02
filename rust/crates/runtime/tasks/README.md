@@ -93,8 +93,9 @@ shutdown and re-attachment into server lifespan.
 ## Git worktree and remote helpers
 
 The git helpers task runs and the improve loop call. One subprocess path (`git::git_proc_bytes`) serves the whole
-module; `git_verify_commit_landed` runs on it too. The `test-hooks` feature shrinks the worktree-add and per-attempt
-remote limits and injects a test git program; production builds use the timeout constants listed below.
+module, over the core git owner's timed run (`charliebot_core::git::output_within`); `git_verify_commit_landed` runs on
+it too. The `test-hooks` feature shrinks the worktree-add and per-attempt remote limits; the git program override that
+injects a test git program lives in `charliebot_core::git`. Production builds use the timeout constants listed below.
 
 - `git::git_worktree_dir_name`
 - `git::git_current_branch`

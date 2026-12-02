@@ -249,7 +249,7 @@ exec "$real" "$@"
     file.write_all(script.as_bytes()).expect("fake git script is written");
     drop(file);
     // The script carries no execute bit; the override starts it through /bin/sh.
-    charliebot_tasks::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+    charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
     Self { _dir: dir, calls }
   }
 
@@ -260,7 +260,7 @@ exec "$real" "$@"
 
 impl Drop for FakeGit {
   fn drop(&mut self) {
-    charliebot_tasks::git::clear_git_program_override();
+    charliebot_core::git::clear_git_program_override();
   }
 }
 
@@ -350,9 +350,9 @@ exec "$real" "$@"
   );
   let script_path = repo.tmp().join("interleave-git.sh");
   fs::write(&script_path, script).expect("the git interleaver is written");
-  charliebot_tasks::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+  charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
   let result = Site { worktree: repo.seed.clone() }.read().await;
-  charliebot_tasks::git::clear_git_program_override();
+  charliebot_core::git::clear_git_program_override();
 
   assert!(marker.exists(), "the remote heartbeat moved after ls-remote returned");
   let view = result.expect("the queue retries after its listed heartbeat is missing");

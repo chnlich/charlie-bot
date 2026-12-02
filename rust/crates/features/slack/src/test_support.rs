@@ -147,6 +147,10 @@ impl Home {
     std::fs::create_dir_all(dir.path().join("sessions")).expect("the synthetic sessions directory exists");
 
     let mut registry = charliebot_registry::Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
+    registry
+      .register_package("features.chat_threads", charliebot_chat_threads::register)
+      .expect("the thread archive config registers");
     registry.register_package("features.slack", register_for_test).expect("the Slack package registers");
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("the synthetic Slack config loads");

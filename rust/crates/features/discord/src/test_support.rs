@@ -274,6 +274,10 @@ impl Home {
         .expect("the credentials write");
     }
     let mut registry = Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
+    registry
+      .register_package("features.chat_threads", charliebot_chat_threads::register)
+      .expect("the thread archive config registers");
     registry.register_package("features.discord", crate::register).expect("the discord package registers");
     let registry = Arc::new(registry);
     let config_home = dir.path().to_path_buf();

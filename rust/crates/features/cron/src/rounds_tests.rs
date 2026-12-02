@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
 use crate::firing::round_request_id;
-use crate::rounds::round_task_spec;
+use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
   HELD_ROUND_GOAL, NON_KEYED_BACKEND_ID, archive_task, bound_delegate, bound_round_leaf, feature_context,
@@ -29,6 +29,17 @@ use crate::test_support::{
 const GATED_ALIAS: &str = "synthetic-login-host";
 const KEYED_HOST: &str = "synthetic-keyed-host";
 const FIRING: &str = "2026-11-18T03:00:00+00:00";
+
+#[test]
+fn generated_scheduled_steps_declare_none_and_validate_explicit_outputs() {
+  assert_eq!(
+    scheduled_step_prompt("Run the scheduled step.", None).unwrap(),
+    "Run the scheduled step.\n\n## Expected Outputs\n- (none)\n"
+  );
+  let explicit = "Run the scheduled step.\n\n## Expected Outputs\n- artifacts/result.txt\n";
+  assert_eq!(scheduled_step_prompt(explicit, None).unwrap(), explicit);
+  assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
+}
 
 /// Tick the scheduler two minutes past the start, so a task that runs every minute is due once.
 async fn tick(features: &Arc<FeatureContext>) {
@@ -355,6 +366,38 @@ async fn a_bound_delegation_refuses_a_task_that_names_another_session_or_no_know
   assert_eq!(status, StatusCode::NOT_FOUND);
   let (status, _) = bound_delegate(&features, &node.id, "synthetic-refuse-owner", "").await;
   assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_bound_delegation_requires_expected_outputs_in_the_prompt_or_note() {
+  let (_home, features) = feature_context();
+  install_execution(&features).await;
+  let node = manager(&features, "synthetic-expected-outputs-node").await.unwrap();
+  let home = features.config.get().unwrap().charliebot_home.clone();
+  let prompt = home.join("synthetic-note-only-prompt.md");
+  std::fs::write(&prompt, "Run the scheduled check.").unwrap();
+  write_task(
+    &home,
+    "synthetic-note-only",
+    &json!({
+      "cron": "* * * * *",
+      "enabled": true,
+      "timezone": "UTC",
+      "session_id": node.id,
+      "repo": "/synthetic/repo",
+      "prompt_file": prompt.display().to_string()
+    }),
+  );
+
+  let (status, body) = bound_delegate(&features, &node.id, "synthetic-note-only", "").await;
+  assert_eq!(status, StatusCode::BAD_REQUEST);
+  assert!(body["detail"].as_str().unwrap().contains("declare it in the prompt file or --note"));
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty());
+
+  let note = "## Expected Outputs\n- (none)";
+  let (status, body) = bound_delegate(&features, &node.id, "synthetic-note-only", note).await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert_eq!(features.store.child_ids(&node.id).unwrap().len(), 1);
 }
 
 #[tokio::test]

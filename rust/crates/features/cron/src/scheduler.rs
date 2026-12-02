@@ -596,7 +596,10 @@ impl CronScheduler {
     }
     let first_step =
       task.steps.as_ref().and_then(|steps| steps.first()).expect("a scheduled-step run has a first step");
-    let prompt = first_step.prompt.clone().expect("validated scheduled steps have prompt text");
+    let prompt = rounds::scheduled_step_prompt(
+      first_step.prompt.as_deref().expect("validated scheduled steps have prompt text"),
+      task.repo.as_deref(),
+    )?;
     let leaf = self
       .features
       .store
@@ -606,7 +609,7 @@ impl CronScheduler {
           task_parent_id: Some(parent.id.clone()),
           profile: TaskProfile::Worker,
           task: Some(TaskSpec {
-            goal: format!("{} steps", task.name),
+            goal: format!("{} steps\n\n## Expected Outputs\n- (none)", task.name),
             repo_path: task.repo.clone(),
             base_branch: None,
             task_type: None,
@@ -1387,9 +1390,11 @@ mod tests {
       .unwrap();
 
     assert_eq!(run.kind, RunKind::ScheduledStep);
-    assert_eq!(prompt, "Select candidates.");
-    assert_eq!(std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(), "Select candidates.");
-    let expected_hash = charliebot_core::text_repr::sha256_hex("Select candidates.");
+    let expected_prompt = "Select candidates.\n\n## Expected Outputs\n- (none)\n";
+    assert_eq!(prompt, expected_prompt);
+    assert!(leaf.task.as_ref().unwrap().goal.ends_with("\n\n## Expected Outputs\n- (none)"));
+    assert_eq!(std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(), expected_prompt);
+    let expected_hash = charliebot_core::text_repr::sha256_hex(expected_prompt);
     assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     assert_eq!(features.store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().task_spec_ref, run.task_spec_ref);
   }

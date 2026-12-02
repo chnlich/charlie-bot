@@ -1701,7 +1701,8 @@ impl TaskCompletion {
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
       return Ok(replay);
     }
-    let (outcome, evidence) = crate::expected_outputs::assess_sequence(self.store(), session_id, outcome, evidence).await?;
+    let (outcome, evidence) =
+      crate::expected_outputs::assess_sequence(self.store(), session_id, outcome, evidence).await?;
     let evidence = &evidence;
     let sequence_outcome = outcome.as_str();
     let completing = outcome == SequenceCloseOutcome::Completed && !evidence.run_ids.is_empty();
@@ -2190,7 +2191,9 @@ impl TaskCompletion {
     if facts.task_state != "open" {
       return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
     }
-    let assessment = crate::expected_outputs::assess_delivery(self.store(), &meta, &run).await;
+    let assessment =
+      crate::expected_outputs::assess_automatic_delivery(self.store(), &meta, &run, &effective_evidence.result_refs)
+        .await;
     effective_evidence.summary = assessment.summary;
     if !assessment.blockers.is_empty() {
       return self

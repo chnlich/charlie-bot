@@ -27,7 +27,7 @@
         "parent_session_id": "sess-manager-1",
         "run_id": "run-1",
         "thread_id": "run-1",
-        "description": "cold read of {root}/page.html"
+        "description": "cold read of {root}/page.html\n\n## Expected Outputs\n- (none)\n"
       }
     }
   ],
@@ -47,7 +47,7 @@
         },
         "body": {
           "session_id": "sess-manager-1",
-          "description": "cold read of {root}/page.html",
+          "description": "cold read of {root}/page.html\n\n## Expected Outputs\n- (none)\n",
           "task_type": "cold-read",
           "cold_read": {
             "page_path": "{root}/page.html",

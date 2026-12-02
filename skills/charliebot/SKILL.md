@@ -106,7 +106,7 @@ Never include revert/keep-only-report decision rules in delegate prompts — tho
 ### Delegation spec hard format
 
 `charliebot delegate --help` states the seven sections of a delegation spec and the Source Files and Expected Outputs
-contracts. For a task with
+contracts. Every delegation spec includes `## Expected Outputs`. For a task with
 `--repo`, name repository files in the body by relative path, or by `<branch>:<path>` for another pushed branch, which
 the worker reads with `git show origin/<branch>:<path>`; Source Files lists only paths outside its local copies or
 `- (none)`.
@@ -117,11 +117,12 @@ Specs must not forbid test edits: tests asserting removed behavior get updated o
 Spec precision follows the task kind.
 A judgment task is a task whose deliverable content comes from material that the worker reads, pages and reports
 included. A fixed mechanical contract, whose spec fixes the deliverable in advance, is not a judgment task.
-A judgment task's spec fills the sections of `charliebot delegate --help` with these five items, and each section keeps its heading:
+A judgment task's spec fills the sections of `charliebot delegate --help` with these six items, and each section keeps its heading:
 - the goal, in ## Goal;
 - the reason, in the requester's words, in ## Requester Words (optional: the CLI accepts a spec without it);
 - the judging standard, in ## Acceptance Tests;
 - the invariants, in ## Required Behavior;
+- the required files or git refs, or `- (none)`, in ## Expected Outputs;
 - the scope, in ## Out of Scope.
 An enumerated change list caps the result at what the master already found.
 A fixed mechanical contract keeps its executable contract and acceptance assertions: there the precision is the

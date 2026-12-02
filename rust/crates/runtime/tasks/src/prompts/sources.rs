@@ -13,8 +13,9 @@ use charliebot_registry::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NOD
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType, requester_words_heading_line};
 
 use super::{
-  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MAX_AGENT_MESSAGE_WEIGHTED_CHARS, PromptEnv, PromptSource, RuleSegment,
-  TaskPromptError, WORKER_KINDS,
+  HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE,
+  MAX_AGENT_MESSAGE_WEIGHTED_CHARS, MODEL_OVERLAYS_DIR_NAME, PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment,
+  TASK_MANAGER_PROMPT_FILE, TaskPromptError, VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
 };
 use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
@@ -99,7 +100,7 @@ pub fn build_segments(
     if task_type == TaskType::ColdRead {
       // The cold-read exception: the cold-reader instructions alone. No overlay, contribution or local rule joins it.
       let (system_prompt, _questions) = cold_read::load_texts(repo)?;
-      return Ok((vec![segment(system_prompt, vec![base_source("prompts/cold_read.md")])], None));
+      return Ok((vec![segment(system_prompt, vec![base_source(&prompt_doc_path(cold_read::PROMPT_FILENAME))])], None));
     }
     worker_kind_rule_segments(env, kind, meta.task.as_ref())?
   } else {
@@ -201,7 +202,7 @@ fn host_supplement(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Resul
 /// The joined marker sections of one template, in the order the ids list them.
 fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::Result<String> {
   let sections = spawner_prompt::load_marker_sections(
-    &repo.join("prompts").join(filename),
+    &repo.join(PROMPTS_DIR_NAME).join(filename),
     section_ids,
     &format!("{filename}-sections"),
   )?;
@@ -213,18 +214,19 @@ fn sections_text(repo: &Path, filename: &str, section_ids: &[&str]) -> anyhow::R
 fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow::Result<Vec<RuleSegment>> {
   let repo = env.checkout.path();
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &COMMON_SECTIONS)?;
-  let shared =
-    read_source_file(&repo.join("prompts/master.md"), "shared manager rules")?.replace("{{session_id}}", &meta.id);
-  let workflows = read_source_file(&repo.join("prompts/manager_workflows.md"), "manager workflow rules")?
+  let shared = read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MASTER_PROMPT_FILE), "shared manager rules")?
     .replace("{{session_id}}", &meta.id);
-  let contract = sections_text(repo, "task_manager.md", &["manager_role", "manager_boundaries"])?
+  let workflows =
+    read_source_file(&repo.join(PROMPTS_DIR_NAME).join(MANAGER_WORKFLOWS_PROMPT_FILE), "manager workflow rules")?
+      .replace("{{session_id}}", &meta.id);
+  let contract = sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?
     .replace("{{agent_message_limit}}", &MAX_AGENT_MESSAGE_WEIGHTED_CHARS.to_string())
     .replace("{{archive_mode}}", session_archive::mode_of(meta)?.as_str());
   let mut segments = vec![
     segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),
-    segment(shared, vec![base_source("prompts/master.md")]),
-    segment(workflows, vec![base_source("prompts/manager_workflows.md")]),
-    segment(contract, vec![base_source("prompts/task_manager.md")]),
+    segment(shared, vec![base_source(&prompt_doc_path(MASTER_PROMPT_FILE))]),
+    segment(workflows, vec![base_source(&prompt_doc_path(MANAGER_WORKFLOWS_PROMPT_FILE))]),
+    segment(contract, vec![base_source(&prompt_doc_path(TASK_MANAGER_PROMPT_FILE))]),
   ];
   if let Some(host) = host_supplement(env, meta)? {
     let path = host_supplement_path(env);
@@ -248,21 +250,22 @@ fn worker_kind_rule_segments(
       vec![base_source("rust/crates/runtime/tasks/src/review_text.rs:review_rules_text")],
     ));
   } else if prompt_task_type(task) == TaskType::Verify {
-    let contract = sections_text(repo, "verify.md", &["preamble", "scope"])?;
+    let contract = sections_text(repo, VERIFY_PROMPT_FILE, &["preamble", "scope"])?;
     let contract = spawner_prompt::substitute_tokens(&contract, &spawner_prompt::verify_contract_tokens(repo)?);
-    segments.push(segment(contract, vec![base_source("prompts/verify.md")]));
+    segments.push(segment(contract, vec![base_source(&prompt_doc_path(VERIFY_PROMPT_FILE))]));
   } else {
-    let worker = sections_text(repo, "worker.md", &[spawner_prompt::ROLE_SECTION])?;
+    let worker = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::ROLE_SECTION])?;
     // The repo contract drops the bindings section, which renders per run. A repo-less task selects the repo-less
     // workflow and its source-files rule.
     let repo_less = !task.and_then(|task| task.repo_path.as_deref()).is_some_and(|path| !path.is_empty());
     let ids = spawner_prompt::workflow_rule_section_ids(task, repo_less)?;
-    let workflow = sections_text(repo, "worker.md", &ids)?;
+    let workflow = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &ids)?;
     segments.push(segment(format!("{worker}\n{workflow}"), vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     // A spec that carries Requester Words also gives its worker the decisions rule; every other worker's contract
     // stays as it was.
     if task.is_some_and(|task| requester_words_heading_line(&task.goal).is_some()) {
-      let decisions = sections_text(repo, "worker.md", &[spawner_prompt::USER_DECISIONS_SECTION])?;
+      let decisions =
+        sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::USER_DECISIONS_SECTION])?;
       segments.push(segment(decisions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
   }
@@ -274,9 +277,10 @@ fn overlay_rule_segments(repo: &Path, overlay: Option<&str>) -> (Vec<RuleSegment
   let Some(name) = overlay else {
     return (Vec::new(), None);
   };
-  let path = repo.join("prompts/model_overlays").join(format!("{name}.md"));
+  let path = repo.join(PROMPTS_DIR_NAME).join(MODEL_OVERLAYS_DIR_NAME).join(format!("{name}.md"));
+  let source_ref = prompt_doc_path(&format!("{MODEL_OVERLAYS_DIR_NAME}/{name}.md"));
   match spawner_prompt::read_text(&path) {
-    Ok(text) => (vec![segment(text, vec![base_source(&format!("prompts/model_overlays/{name}.md"))])], None),
+    Ok(text) => (vec![segment(text, vec![base_source(&source_ref)])], None),
     Err(cause) => (Vec::new(), Some(OverlayError { path, cause })),
   }
 }

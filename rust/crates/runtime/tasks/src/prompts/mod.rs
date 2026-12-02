@@ -50,6 +50,16 @@ pub const LAUNCH_TEXT_FILENAME: &str = "launch_prompt.md";
 pub const HANDOFF_NOTE_FILENAME: &str = "handoff_note.md";
 /// The directory of prompt docs, in the checkout and in the profile home (`PROMPTS_DIR_NAME`).
 pub const PROMPTS_DIR_NAME: &str = "prompts";
+/// The shared manager rules doc under `prompts/` (`MASTER_PROMPT_FILE`).
+pub const MASTER_PROMPT_FILE: &str = "master.md";
+/// The manager workflow rules doc under `prompts/` (`MANAGER_WORKFLOWS_PROMPT_FILE`).
+pub const MANAGER_WORKFLOWS_PROMPT_FILE: &str = "manager_workflows.md";
+/// The manager contract template under `prompts/` (`TASK_MANAGER_PROMPT_FILE`).
+pub const TASK_MANAGER_PROMPT_FILE: &str = "task_manager.md";
+/// The verify contract template under `prompts/` (`VERIFY_PROMPT_FILE`).
+pub const VERIFY_PROMPT_FILE: &str = "verify.md";
+/// The directory of model overlay docs under `prompts/` (`MODEL_OVERLAYS_DIR_NAME`).
+pub const MODEL_OVERLAYS_DIR_NAME: &str = "model_overlays";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
 pub const FAILURE_TRIAGE_JUDGE: &str = include_str!("../../../../../../prompts/failure_triage_judge.md");
 /// The explain genre's template: the head and style of every explain page, and its body's blocks (`EXPLAIN_TEMPLATE`).

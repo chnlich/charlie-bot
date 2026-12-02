@@ -889,6 +889,38 @@ const OWNER_TABLE: &[OwnerRow] = &[
            `prompts/`.",
   },
   OwnerRow {
+    name: "worker.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::spawner_prompt::WORKER_PROMPT_FILE`, or `WORKER_PROMPT_PATH` for the path under \
+           `prompts/`.",
+  },
+  OwnerRow {
+    name: "master.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::MASTER_PROMPT_FILE`, or `prompt_doc_path` for the path under `prompts/`.",
+  },
+  OwnerRow {
+    name: "manager_workflows.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::MANAGER_WORKFLOWS_PROMPT_FILE`, or `prompt_doc_path` for the path under \
+           `prompts/`.",
+  },
+  OwnerRow {
+    name: "task_manager.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::TASK_MANAGER_PROMPT_FILE`, or `prompt_doc_path` for the path under `prompts/`.",
+  },
+  OwnerRow {
+    name: "verify.md",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::VERIFY_PROMPT_FILE`, or `prompt_doc_path` for the path under `prompts/`.",
+  },
+  OwnerRow {
+    name: "model_overlays",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::prompts::MODEL_OVERLAYS_DIR_NAME`, or `prompt_doc_path` for a path under it.",
+  },
+  OwnerRow {
     name: "master_cc_resuming",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT`.",

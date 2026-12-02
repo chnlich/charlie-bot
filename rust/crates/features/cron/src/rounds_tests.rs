@@ -40,6 +40,24 @@ fn scheduled_steps_require_and_validate_explicit_outputs() {
   assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
 }
 
+#[test]
+fn repo_owned_default_scheduled_prompts_declare_their_outputs() {
+  let text = std::fs::read_to_string(repo_root().join("configs/cron.default.yaml")).unwrap();
+  let defaults: Value = serde_yaml::from_str(&text).unwrap();
+  for task in defaults[crate::seed::SCHEDULED_TASKS_KEY].as_array().unwrap() {
+    let mut paths: Vec<&str> = task.get("prompt_file").and_then(Value::as_str).into_iter().collect();
+    for step in task.get("steps").and_then(Value::as_array).into_iter().flatten() {
+      paths.extend(step.get("prompt_file").and_then(Value::as_str));
+    }
+    for path in paths {
+      let prompt = std::fs::read_to_string(repo_root().join(path)).unwrap();
+      if let Err(error) = scheduled_step_prompt(&prompt, None) {
+        panic!("{path} refuses to run as a scheduled step: {error}");
+      }
+    }
+  }
+}
+
 /// Tick the scheduler two minutes past the start, so a task that runs every minute is due once.
 async fn tick(features: &Arc<FeatureContext>) {
   tick_minutes_after_start(features, 2).await;

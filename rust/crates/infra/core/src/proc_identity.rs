@@ -1,13 +1,15 @@
 //! Process identity reads shared by run stores and task-tree liveness checks, and the `/proc/<pid>/stat` text and its
 //! fields that the readback and renderer process trees read for their state, parent and start time. The `cmdline` and
 //! `environ` files of a process directory and its short command name (`comm`) are read here too: the process scans
-//! match a command line or an environment entry, and the leftover report names each process. The process root is
-//! listed here as well, by `list_process_dirs`, so each scan reads the same pid entries.
+//! match a command line or an environment entry, and the leftover report names each process. The links and files that
+//! the open-path scans read (`cwd`, `root`, `exe`, the `fd` directory and `maps`) are read here as well. The process
+//! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries.
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::num::ParseIntError;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use procfs::process::Process;
@@ -81,6 +83,53 @@ pub fn read_environ(pid: u32) -> io::Result<Vec<u8>> {
 /// The executable link of a process.
 pub fn read_process_executable(pid: u32) -> io::Result<PathBuf> {
   fs::read_link(format!("/proc/{pid}/exe"))
+}
+
+/// The directory entry of a process directory that names its working directory, read with [`read_link_target`].
+pub const CWD_LINK: &str = "cwd";
+
+/// The directory entry of a process directory that names its root directory, read with [`read_link_target`].
+pub const ROOT_LINK: &str = "root";
+
+/// The directory entry of a process directory that names its executable, read with [`read_link_target`]. By pid,
+/// [`read_process_executable`] reads the same link.
+pub const EXE_LINK: &str = "exe";
+
+/// The directory of a process directory that holds one symbolic link per open file descriptor, read with
+/// [`read_fd_targets`].
+pub const FD_DIR: &str = "fd";
+
+/// The file of a process directory that lists its mapped memory regions, one per line with the pathname last, read
+/// with [`read_maps`].
+pub const MAPS_FILE: &str = "maps";
+
+/// The target of one link of a process directory (`CWD_LINK`, `ROOT_LINK` or `EXE_LINK`), as the kernel reports it. A
+/// target that the kernel has unlinked keeps its ` (deleted)` marker. A process that has ended has no link, so the read
+/// fails with `NotFound`, or with `ESRCH` when the link goes away during the read; each caller decides what that
+/// absence means.
+pub fn read_link_target(process_dir: &Path, link: &str) -> io::Result<PathBuf> {
+  fs::read_link(process_dir.join(link))
+}
+
+/// The target of each open file descriptor of a process, in the order of the descriptor's name. The outer error is the
+/// failure to list `FD_DIR` or to read one of its entries, and each item's error is the failure to read that
+/// descriptor's link. A listing that fails because the process has ended reports `NotFound` or `ESRCH`, as
+/// [`read_link_target`] does.
+pub fn read_fd_targets(process_dir: &Path) -> io::Result<Vec<io::Result<PathBuf>>> {
+  let mut entries = fs::read_dir(process_dir.join(FD_DIR))?.collect::<io::Result<Vec<_>>>()?;
+  entries.sort_by_key(|entry| entry.file_name());
+  Ok(entries.iter().map(|entry| fs::read_link(entry.path())).collect())
+}
+
+/// The bytes of a process's [`MAPS_FILE`]. A process that has ended has no file, so the read fails with `NotFound`, or
+/// with `ESRCH` when the file goes away during the read.
+pub fn read_maps(process_dir: &Path) -> io::Result<Vec<u8>> {
+  fs::read(process_dir.join(MAPS_FILE))
+}
+
+/// The uid that owns a process directory. The kernel gives the directory the uid of the process.
+pub fn process_dir_uid(process_dir: &Path) -> io::Result<u32> {
+  Ok(fs::metadata(process_dir)?.uid())
 }
 
 /// The short command name of a process, from `/proc/<pid>/comm`, with its trailing newline. A process that has ended

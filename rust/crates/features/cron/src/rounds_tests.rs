@@ -625,6 +625,32 @@ fn steps_task(features: &FeatureContext, name: &str, node_id: &str) -> Scheduled
     .expect("the steps task loads")
 }
 
+/// A due fire of a steps task whose step prompt declares no outputs is refused: the bound session is told the task and
+/// the step, and no step starts.
+#[tokio::test]
+async fn a_due_steps_fire_whose_step_declares_no_outputs_is_refused_and_starts_no_step() {
+  let (home, features) = feature_context();
+  install_execution(&features).await;
+  let node = manager(&features, "synthetic-undeclared-node").await.unwrap();
+  let step_prompt = home.path().join("undeclared-step.md");
+  std::fs::write(&step_prompt, "Select candidates.\n").unwrap();
+  write_task(
+    home.path(),
+    "undeclared-steps",
+    &json!({
+      "cron": "* * * * *", "enabled": true, "timezone": "UTC", "session_id": node.id,
+      "steps": [{"name": "select", "prompt_file": step_prompt.display().to_string()}],
+    }),
+  );
+
+  tick(&features).await;
+
+  let expected = "scheduled task 'undeclared-steps' did not run: step 'select': task spec requires ## Expected Outputs";
+  let errors = events_of(&features, &node.id, event_types::ASSISTANT_ERROR);
+  assert!(errors.iter().any(|error| text_of(error, "content").contains(expected)), "{errors:?}");
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "the refused fire started no step");
+}
+
 #[tokio::test]
 async fn a_stale_session_backend_fails_prompt_master_steps_fires_and_bound_rounds_and_runs_handler_fires() {
   let (_home, features) = feature_context();

@@ -1,18 +1,32 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
 
+use super::ci_gate::{
+  CheckRead, PullRequestWorkflow, ci_passed_at, judge_ci, pull_request_trigger, pull_request_workflows, read_check_runs,
+};
 use super::*;
+use crate::github_api::GhOutput;
 use serde_json::json;
 
 fn workflow(path: &str, body: &str) -> (String, String) {
   (path.to_string(), body.to_string())
 }
 
-fn run(path: &str, status: &str, conclusion: Option<&str>) -> Value {
-  let mut run = json!({ "path": path, "event": "pull_request", "status": status, "name": "test" });
-  if let Some(conclusion) = conclusion {
-    run["conclusion"] = json!(conclusion);
+/// The `ci.yml` of the gate tests: an unfiltered `pull_request` workflow whose jobs register as `rust-test` and `Lint`.
+const CI_WORKFLOW: &str = "name: CI\non:\n  pull_request:\n  push:\n    branches:\n      - main\njobs:\n  rust-test: {}\n  lint:\n    name: Lint\n";
+
+fn ci_only() -> Vec<PullRequestWorkflow> {
+  pull_request_workflows(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW)]).expect("the workflow parses")
+}
+
+/// One check run of a job; a check with no conclusion is still running.
+fn check(name: &str, conclusion: Option<&str>) -> Value {
+  match conclusion {
+    Some(conclusion) => json!({
+      "name": name, "status": "completed", "conclusion": conclusion, "completed_at": "2026-11-10T03:00:00Z",
+    }),
+    None => json!({ "name": name, "status": "in_progress" }),
   }
-  run
 }
 
 #[test]
@@ -82,35 +96,23 @@ fn a_missing_commit_title_fails_when_the_range_is_empty() {
 }
 
 #[test]
-fn a_green_sha_passes_when_every_expected_workflow_completed_successfully() {
-  let expected = [".github/workflows/ci.yml".to_string(), ".github/workflows/integration.yml".to_string()];
-  let runs = json!([
-    run(".github/workflows/ci.yml", "completed", Some("success")),
-    run(".github/workflows/integration.yml", "completed", Some("success")),
-  ]);
-  let check_runs = json!([
-    { "name": "rust-test", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z" },
-    { "name": "lint", "status": "completed", "conclusion": "skipped", "completed_at": "2026-11-10T03:01:00Z" },
-  ]);
-  let statuses = json!([{ "context": "docs", "state": "success" }]);
-  let verdict = judge_ci(&expected, &runs, &check_runs, &statuses, 300);
-  assert_eq!(verdict, CiVerdict::Pass);
+fn a_green_head_passes_on_its_check_runs_alone() {
+  // No runs list is read: the check runs of the sha carry the whole verdict.
+  let check_runs = json!([check("rust-test", Some("success")), check("Lint", Some("skipped"))]);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, 300), CiVerdict::Pass);
 }
 
 #[test]
-fn a_failed_check_names_itself_and_its_url() {
-  let expected = [".github/workflows/ci.yml".to_string()];
-  let runs = json!([run(".github/workflows/ci.yml", "completed", Some("success"))]);
+fn a_failed_required_check_names_itself_and_its_url() {
   let check_runs = json!([
-    { "name": "rust-test", "status": "completed", "conclusion": "failure", "html_url": "https://runs/1" },
+    check("rust-test", Some("success")),
+    { "name": "Lint", "status": "completed", "conclusion": "failure", "html_url": "https://runs/1" },
   ]);
-  let statuses = json!([]);
-  let verdict = judge_ci(&expected, &runs, &check_runs, &statuses, 300);
   assert_eq!(
-    verdict,
+    judge_ci(&ci_only(), &check_runs, 300),
     CiVerdict::Failed {
       failing: vec![CheckRow {
-        name: "rust-test".to_string(),
+        name: "Lint".to_string(),
         conclusion: Some("failure".to_string()),
         url: Some("https://runs/1".to_string()),
         completed_at: None,
@@ -120,103 +122,124 @@ fn a_failed_check_names_itself_and_its_url() {
 }
 
 #[test]
-fn a_running_check_waits_and_times_out_after_ninety_minutes() {
-  let expected = [".github/workflows/ci.yml".to_string()];
-  let runs = json!([run(".github/workflows/ci.yml", "in_progress", None)]);
-  let check_runs = json!([]);
-  let statuses = json!([]);
-  assert_eq!(judge_ci(&expected, &runs, &check_runs, &statuses, 60), CiVerdict::Waiting);
-  assert_eq!(judge_ci(&expected, &runs, &check_runs, &statuses, TIMEOUT_SECS + 1), CiVerdict::Timeout);
+fn a_failing_check_outside_the_pull_request_workflows_does_not_decide() {
+  let check_runs =
+    json!([check("rust-test", Some("success")), check("Lint", Some("success")), check("codecov", Some("failure"))]);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, 300), CiVerdict::Pass);
 }
 
 #[test]
-fn no_check_at_all_waits_until_the_not_started_clock_expires() {
-  let expected = [".github/workflows/ci.yml".to_string()];
-  let runs = json!([]);
-  let check_runs = json!([]);
-  let statuses = json!([]);
-  assert_eq!(judge_ci(&expected, &runs, &check_runs, &statuses, 60), CiVerdict::Waiting);
+fn a_failing_job_of_a_filtered_pull_request_workflow_still_decides() {
+  let docs =
+    workflow(".github/workflows/docs.yml", "on:\n  pull_request:\n    paths:\n      - 'docs/**'\njobs:\n  docs: {}\n");
+  let workflows = pull_request_workflows(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW), docs]).unwrap();
+  // A filtered workflow that did not register is not expected: the green jobs pass.
+  let green = json!([check("rust-test", Some("success")), check("Lint", Some("success"))]);
+  assert_eq!(judge_ci(&workflows, &green, 300), CiVerdict::Pass);
+  // Once it registers, its failure decides as it does for an unfiltered workflow.
+  let failed =
+    json!([check("rust-test", Some("success")), check("Lint", Some("success")), check("docs", Some("failure")),]);
+  assert!(matches!(judge_ci(&workflows, &failed, 300), CiVerdict::Failed { .. }));
+}
+
+#[test]
+fn no_check_run_waits_until_the_not_started_clock_expires() {
+  assert_eq!(judge_ci(&ci_only(), &json!([]), 60), CiVerdict::Waiting);
   assert_eq!(
-    judge_ci(&expected, &runs, &check_runs, &statuses, NOT_STARTED_SECS + 1),
+    judge_ci(&ci_only(), &json!([]), NOT_STARTED_SECS + 1),
     CiVerdict::NotStarted { workflow: ".github/workflows/ci.yml".to_string() }
   );
 }
 
 #[test]
 fn one_expected_workflow_not_yet_registered_is_not_started_past_ten_minutes() {
-  let expected = [".github/workflows/ci.yml".to_string(), ".github/workflows/integration.yml".to_string()];
-  let runs = json!([
-    run(".github/workflows/ci.yml", "completed", Some("success")),
-    { "path": ".github/workflows/ci.yml", "event": "push", "status": "completed", "conclusion": "success" },
-  ]);
-  let check_runs = json!([{ "name": "rust-test", "status": "completed", "conclusion": "success" }]);
-  let statuses = json!([]);
-  assert_eq!(judge_ci(&expected, &runs, &check_runs, &statuses, 60), CiVerdict::Waiting);
+  let integration =
+    workflow(".github/workflows/integration.yml", "on:\n  pull_request:\njobs:\n  rust-integration: {}\n");
+  let workflows = pull_request_workflows(&[workflow(".github/workflows/ci.yml", CI_WORKFLOW), integration]).unwrap();
+  let check_runs = json!([check("rust-test", Some("success")), check("Lint", Some("success"))]);
+  assert_eq!(judge_ci(&workflows, &check_runs, 60), CiVerdict::Waiting);
   assert_eq!(
-    judge_ci(&expected, &runs, &check_runs, &statuses, NOT_STARTED_SECS + 1),
+    judge_ci(&workflows, &check_runs, NOT_STARTED_SECS + 1),
     CiVerdict::NotStarted { workflow: ".github/workflows/integration.yml".to_string() }
   );
 }
 
 #[test]
-fn a_failing_commit_status_fails_the_sha() {
-  let expected = [".github/workflows/ci.yml".to_string()];
-  let runs = json!([run(".github/workflows/ci.yml", "completed", Some("success"))]);
-  let check_runs = json!([]);
-  let statuses = json!([{ "context": "coverage", "state": "error", "target_url": "https://ci/coverage" }]);
-  let verdict = judge_ci(&expected, &runs, &check_runs, &statuses, 60);
-  assert_eq!(
-    verdict,
-    CiVerdict::Failed {
-      failing: vec![CheckRow {
-        name: "coverage".to_string(),
-        conclusion: Some("error".to_string()),
-        url: Some("https://ci/coverage".to_string()),
-        completed_at: None,
-      }]
-    }
-  );
+fn a_running_check_waits_and_times_out_after_ninety_minutes() {
+  let check_runs = json!([check("rust-test", None), check("Lint", Some("success"))]);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, 60), CiVerdict::Waiting);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, TIMEOUT_SECS + 1), CiVerdict::Timeout);
 }
 
 #[test]
-fn only_unfiltered_pull_request_workflows_are_expected() {
+fn a_registered_workflow_with_a_job_that_has_not_registered_is_not_green() {
+  let check_runs = json!([check("rust-test", Some("success"))]);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, 60), CiVerdict::Waiting);
+  assert_eq!(judge_ci(&ci_only(), &check_runs, TIMEOUT_SECS + 1), CiVerdict::Timeout);
+}
+
+/// Reads a sha's check runs through a scripted `gh` that answers one page per call. Returns the read and the endpoint
+/// of each call.
+async fn read_pages(pages: Vec<Vec<Value>>) -> (CheckRead, Vec<String>) {
+  let replies = RefCell::new(VecDeque::from(pages));
+  let endpoints = RefCell::new(Vec::new());
+  let run = |args: Vec<String>| {
+    endpoints.borrow_mut().push(args.last().cloned().unwrap_or_default());
+    let page = replies.borrow_mut().pop_front().expect("the script has a page for each call");
+    let total = page.len();
+    let body = json!({ "total_count": total, "check_runs": page }).to_string();
+    let stdout = format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes();
+    std::future::ready(Ok::<GhOutput, anyhow::Error>(GhOutput { success: true, stdout, stderr: String::new() }))
+  };
+  let read = read_check_runs(&run, "acme/widgets", "abc123").await.expect("the pages read");
+  (read, endpoints.into_inner())
+}
+
+#[tokio::test]
+async fn required_checks_on_a_second_page_count() {
+  let full_page: Vec<Value> = (0..100).map(|index| check(&format!("other-{index}"), Some("success"))).collect();
+  let second_page = vec![check("rust-test", Some("success")), check("Lint", Some("failure"))];
+  let (read, endpoints) = read_pages(vec![full_page, second_page]).await;
+  assert_eq!(
+    endpoints,
+    [
+      "repos/acme/widgets/commits/abc123/check-runs?per_page=100&page=1",
+      "repos/acme/widgets/commits/abc123/check-runs?per_page=100&page=2",
+    ]
+  );
+  let CheckRead::Runs(runs) = read else { panic!("no rate limit was answered") };
+  let CiVerdict::Failed { failing } = judge_ci(&ci_only(), &runs, 300) else {
+    panic!("the Lint failure on the second page decides")
+  };
+  assert_eq!(failing.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Lint"]);
+}
+
+#[test]
+fn only_pull_request_workflows_are_read_and_their_filter_is_kept() {
   let workflows = [
-    workflow(
-      ".github/workflows/ci.yml",
-      "name: CI\non:\n  pull_request:\n  push:\n    branches:\n      - main\njobs: {}\n",
-    ),
+    workflow(".github/workflows/ci.yml", CI_WORKFLOW),
     workflow(
       ".github/workflows/docs.yml",
-      "name: Docs\non:\n  pull_request:\n    paths:\n      - 'docs/**'\njobs: {}\n",
+      "name: Docs\non:\n  pull_request:\n    paths:\n      - 'docs/**'\njobs:\n  docs: {}\n",
     ),
-    workflow(".github/workflows/nightly.yml", "name: Nightly\non:\n  schedule:\n    - cron: '0 3 * * *'\njobs: {}\n"),
+    workflow(
+      ".github/workflows/nightly.yml",
+      "name: Nightly\non:\n  schedule:\n    - cron: '0 3 * * *'\njobs:\n  nightly: {}\n",
+    ),
     workflow(".github/workflows/triage.yml", "name: Triage\non: [push, workflow_dispatch]\njobs: {}\n"),
     workflow(".github/workflows/legacy.yml", "name: Legacy\ntriggers: [push]\njobs: {}\n"),
   ];
-  assert_eq!(expected_workflow_paths(&workflows).unwrap(), vec![".github/workflows/ci.yml".to_string()]);
-  // A filtered pull_request trigger still declares the trigger; a workflow without one does not.
-  for (path, content) in &workflows[..2] {
-    assert!(pull_request_trigger_of(path, content).unwrap().is_some());
-  }
-  for (path, content) in &workflows[2..] {
-    assert!(pull_request_trigger_of(path, content).unwrap().is_none());
-  }
+  let found = pull_request_workflows(&workflows).unwrap();
+  let shape: Vec<(&str, bool)> = found.iter().map(|workflow| (workflow.path.as_str(), workflow.filtered)).collect();
+  assert_eq!(shape, [(".github/workflows/ci.yml", false), (".github/workflows/docs.yml", true)]);
+  // A job registers under its `name` when it sets one, and under its key otherwise.
+  assert_eq!(found[0].jobs, ["rust-test", "Lint"]);
 }
 
 #[test]
 fn a_workflow_that_does_not_parse_fails_the_gate_instead_of_dropping_out() {
   let broken = [workflow(".github/workflows/ci.yml", "on: [pull_request\n")];
-  assert!(expected_workflow_paths(&broken).is_err());
-  assert!(pull_request_trigger_of(".github/workflows/ci.yml", "on: [pull_request\n").is_err());
-}
-
-#[test]
-fn a_pending_commit_status_waits_instead_of_failing_the_sha() {
-  let expected = [".github/workflows/ci.yml".to_string()];
-  let runs = json!([run(".github/workflows/ci.yml", "completed", Some("success"))]);
-  let statuses = json!([{ "context": "coverage", "state": "pending" }]);
-  assert_eq!(judge_ci(&expected, &runs, &json!([]), &statuses, 60), CiVerdict::Waiting);
-  assert_eq!(judge_ci(&expected, &runs, &json!([]), &statuses, TIMEOUT_SECS + 1), CiVerdict::Timeout);
+  assert!(pull_request_workflows(&broken).is_err());
 }
 
 #[test]
@@ -408,15 +431,11 @@ fn a_malformed_landing_record_is_an_error_and_a_missing_one_is_none() {
 
 #[test]
 fn the_ci_passed_at_is_the_last_completed_check() {
-  let evaluation = CiEvaluation {
-    runs: Value::Array(Vec::new()),
-    check_runs: json!([
-      { "name": "a", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z" },
-      { "name": "b", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:04:00Z" },
-    ]),
-    statuses: json!([]),
-  };
-  assert_eq!(evaluation.ci_passed_at(), Some("2026-11-10T03:04:00Z".to_string()));
+  let check_runs = json!([
+    { "name": "a", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:00:00Z" },
+    { "name": "b", "status": "completed", "conclusion": "success", "completed_at": "2026-11-10T03:04:00Z" },
+  ]);
+  assert_eq!(ci_passed_at(&check_runs), Some("2026-11-10T03:04:00Z".to_string()));
 }
 
 #[test]

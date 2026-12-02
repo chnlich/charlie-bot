@@ -70,11 +70,13 @@ use time::format_description::well_known::Rfc3339;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::git;
-use crate::github_api::{RestOutcome, rest_get, run_gh};
+use crate::github_api::run_gh;
 use crate::land_queue::{self, Cadence};
 use crate::landing_worktree::{self, LandingWorktree};
 use crate::review_text;
 use crate::web_screenshots;
+
+pub(crate) mod ci_gate;
 
 /// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
 pub const LANDING_FILE_NAME: &str = "landing.json";
@@ -127,7 +129,7 @@ impl LandOptions {
   }
 }
 
-/// One landed commit's check row: a check run or a commit status on the head sha.
+/// One landed commit's check row: a check run on the head sha.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRow {
   pub name: String,
@@ -978,24 +980,8 @@ async fn land_in(
     outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, Some(&pr_text)).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
     let (pr_url, pr_number) = ensure_draft_pr(ctx, &ctx.repo, published, &pr_text).await?;
-    let expected = expected_workflow_paths(&workflow_files_at(&ctx.worktree, &sha).await?)?;
-    let (evaluation, verdict) = match read_ci_state(&ctx.worktree, &ctx.repo, &sha).await? {
-      CiRead::Evaluated(evaluation) => {
-        let elapsed = match &head_pushed_at {
-          Some(pushed_at) => elapsed_secs(pushed_at)?,
-          None => 0,
-        };
-        let verdict = judge_ci(&expected, &evaluation.runs, &evaluation.check_runs, &evaluation.statuses, elapsed);
-        (*evaluation, verdict)
-      }
-      // The queued command reads the head sha again once the quota resets.
-      CiRead::RateLimited { reset } => {
-        tracing::info!(target: "charliebot_tasks", branch = %ctx.branch_name, reset, "land_ci_read_rate_limited");
-        (CiEvaluation::unread(), CiVerdict::Waiting)
-      }
-    };
-    let checks = evaluation.check_rows();
-    let ci_passed_at = evaluation.ci_passed_at();
+    let CiSnapshot { verdict, checks, ci_passed_at } =
+      ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, &sha, head_pushed_at.as_deref()).await?;
     let stop = match verdict {
       CiVerdict::Pass | CiVerdict::Waiting => None,
       CiVerdict::Failed { .. } => Some(STATE_CI_FAILED),
@@ -1096,21 +1082,7 @@ impl LandRemote for GitHub {
     sha: &str,
     head_pushed_at: Option<&str>,
   ) -> anyhow::Result<CiSnapshot> {
-    let expected = expected_workflow_paths(&workflow_files_at(&ctx.worktree, sha).await?)?;
-    match read_ci_state(&ctx.worktree, &ctx.repo, sha).await? {
-      CiRead::Evaluated(evaluation) => {
-        let elapsed = match head_pushed_at {
-          Some(pushed_at) => elapsed_secs(pushed_at)?,
-          None => 0,
-        };
-        let verdict = judge_ci(&expected, &evaluation.runs, &evaluation.check_runs, &evaluation.statuses, elapsed);
-        Ok(CiSnapshot { verdict, checks: evaluation.check_rows(), ci_passed_at: evaluation.ci_passed_at() })
-      }
-      CiRead::RateLimited { reset } => {
-        tracing::info!(target: "charliebot_tasks", branch = %ctx.branch_name, reset, "land_ci_read_rate_limited");
-        Ok(CiSnapshot { verdict: CiVerdict::Waiting, checks: Vec::new(), ci_passed_at: None })
-      }
-    }
+    ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, sha, head_pushed_at).await
   }
 
   async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
@@ -1744,12 +1716,10 @@ async fn gate_applicability(repo_path: &Path, published_base: &str) -> anyhow::R
     return Ok(GateApplicability::NotApplicable);
   }
   let workflows = workflow_files_at(repo_path, &format!("origin/{published_base}")).await?;
-  for (path, content) in &workflows {
-    if pull_request_trigger_of(path, content)?.is_some() {
-      return Ok(GateApplicability::Applies);
-    }
+  if ci_gate::pull_request_workflows(&workflows)?.is_empty() {
+    return Ok(GateApplicability::NotApplicable);
   }
-  Ok(GateApplicability::NotApplicable)
+  Ok(GateApplicability::Applies)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1807,232 +1777,6 @@ async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Result<Vec<(Str
     }
   }
   Ok(files)
-}
-
-/// The `pull_request` trigger's key as YAML 1.1 and 1.2 both spell it: the boolean `true` key when
-/// the parser resolved the bare word `on`, the string key otherwise.
-fn trigger_section(workflow: &serde_yaml::Value) -> Option<&serde_yaml::Value> {
-  let mapping = workflow.as_mapping()?;
-  mapping.get("on").or_else(|| mapping.get(serde_yaml::Value::Bool(true)))
-}
-
-/// Whether the workflow declares a `pull_request` trigger, and whether that trigger carries a path
-/// or branch filter (`Some(true)` means filtered).
-fn pull_request_trigger(workflow: &serde_yaml::Value) -> Option<bool> {
-  let trigger = trigger_section(workflow)?;
-  match trigger {
-    serde_yaml::Value::String(event) if event == "pull_request" => Some(false),
-    serde_yaml::Value::Sequence(events) => {
-      events.iter().any(|event| event.as_str() == Some("pull_request")).then_some(false)
-    }
-    serde_yaml::Value::Mapping(events) => {
-      let pr = events.get("pull_request")?;
-      match pr {
-        serde_yaml::Value::Null => Some(false),
-        serde_yaml::Value::Mapping(filters) => {
-          Some(["paths", "paths-ignore", "branches", "branches-ignore"].iter().any(|key| filters.get(*key).is_some()))
-        }
-        _ => Some(false),
-      }
-    }
-    _ => None,
-  }
-}
-
-/// One workflow file's `pull_request` trigger (`pull_request_trigger`). A file that does not parse is an
-/// error: a broken workflow must not drop out of the gate as if it declared no CI.
-fn pull_request_trigger_of(path: &str, content: &str) -> anyhow::Result<Option<bool>> {
-  let doc = serde_yaml::from_str::<serde_yaml::Value>(content)
-    .map_err(|error| anyhow::anyhow!("{path} is not valid YAML: {error}"))?;
-  Ok(pull_request_trigger(&doc))
-}
-
-/// The expected set: the workflows declared with a `pull_request` trigger and no path or branch
-/// filter. A filtered workflow counts once it registers, so it is not expected to register.
-pub fn expected_workflow_paths(workflows: &[(String, String)]) -> anyhow::Result<Vec<String>> {
-  let mut expected = Vec::new();
-  for (path, content) in workflows {
-    if pull_request_trigger_of(path, content)? == Some(false) {
-      expected.push(path.clone());
-    }
-  }
-  expected.sort();
-  Ok(expected)
-}
-
-/// The GitHub-facing CI state of one head sha, read fresh from the check runs, commit statuses and
-/// workflow runs of that sha.
-struct CiEvaluation {
-  runs: Value,
-  check_runs: Value,
-  statuses: Value,
-}
-
-impl CiEvaluation {
-  /// The evaluation of a read the rate limit refused: no runs, no check runs and no statuses.
-  fn unread() -> Self {
-    Self { runs: Value::Array(Vec::new()), check_runs: Value::Array(Vec::new()), statuses: Value::Array(Vec::new()) }
-  }
-
-  fn check_rows(&self) -> Vec<CheckRow> {
-    let mut rows = Vec::new();
-    if let Some(check_runs) = self.check_runs.as_array() {
-      for check in check_runs {
-        rows.push(CheckRow {
-          name: string_field(check, "name").unwrap_or_default(),
-          conclusion: string_field(check, "conclusion"),
-          url: string_field(check, "html_url"),
-          completed_at: string_field(check, "completed_at"),
-        });
-      }
-    }
-    if let Some(statuses) = self.statuses.as_array() {
-      for status in statuses {
-        rows.push(CheckRow {
-          name: string_field(status, "context").unwrap_or_default(),
-          conclusion: string_field(status, "state"),
-          url: string_field(status, "target_url"),
-          completed_at: None,
-        });
-      }
-    }
-    rows
-  }
-
-  /// The time of the last completed check, the pass evidence the acceptance flow reads back.
-  fn ci_passed_at(&self) -> Option<String> {
-    self
-      .check_rows()
-      .iter()
-      .filter_map(|row| row.completed_at.clone())
-      .filter(|completed_at| !completed_at.is_empty())
-      .max()
-  }
-}
-
-/// One read of a head sha's CI state. A rate-limited read holds no evaluation: the landing waits for the
-/// quota instead of judging a state it did not read.
-enum CiRead {
-  Evaluated(Box<CiEvaluation>),
-  RateLimited { reset: i64 },
-}
-
-async fn read_ci_state(workdir: &Path, repo: &str, sha: &str) -> anyhow::Result<CiRead> {
-  let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
-  let paths = [
-    format!("repos/{repo}/actions/runs?head_sha={sha}&per_page=100"),
-    format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-    format!("repos/{repo}/commits/{sha}/status"),
-  ];
-  let mut bodies = Vec::with_capacity(paths.len());
-  for path in &paths {
-    match rest_get(&run, path, None).await? {
-      RestOutcome::Body { value, .. } => bodies.push(value),
-      RestOutcome::RateLimited { reset } => return Ok(CiRead::RateLimited { reset }),
-      RestOutcome::NotModified => anyhow::bail!("gh api {path} answered 304 to a GET without an ETag"),
-    }
-  }
-  let [runs, check_runs, statuses]: [Value; 3] = bodies.try_into().expect("one body per path");
-  Ok(CiRead::Evaluated(Box::new(CiEvaluation {
-    runs: runs.get("workflow_runs").cloned().unwrap_or(Value::Array(Vec::new())),
-    check_runs: check_runs.get("check_runs").cloned().unwrap_or(Value::Array(Vec::new())),
-    statuses: statuses.get("statuses").cloned().unwrap_or(Value::Array(Vec::new())),
-  })))
-}
-
-/// The one CI verdict over a head sha. Expected workflows are matched by workflow file path;
-/// `event` must name `pull_request`, because only the PR runs sit on the landing sha.
-pub fn judge_ci(
-  expected: &[String],
-  runs: &Value,
-  check_runs: &Value,
-  statuses: &Value,
-  elapsed_secs: i64,
-) -> CiVerdict {
-  let mut failing = Vec::new();
-  let mut incomplete = false;
-  let mut expected_missing = Vec::new();
-  let mut expected_pending = false;
-
-  if let Some(checks) = check_runs.as_array() {
-    for check in checks {
-      match string_field(check, "conclusion") {
-        Some(conclusion) => {
-          if !matches!(conclusion.as_str(), "success" | "skipped" | "neutral") {
-            failing.push(CheckRow {
-              name: string_field(check, "name").unwrap_or_default(),
-              conclusion: Some(conclusion),
-              url: string_field(check, "html_url"),
-              completed_at: string_field(check, "completed_at"),
-            });
-          }
-        }
-        None => incomplete = true,
-      }
-    }
-  }
-  if let Some(list) = statuses.as_array() {
-    for status in list {
-      let Some(state) = string_field(status, "state") else { continue };
-      match state.as_str() {
-        "success" | "expected" | "neutral" => {}
-        "pending" => incomplete = true,
-        _ => failing.push(CheckRow {
-          name: string_field(status, "context").unwrap_or_default(),
-          conclusion: Some(state),
-          url: string_field(status, "target_url"),
-          completed_at: None,
-        }),
-      }
-    }
-  }
-  let runs = runs.as_array().map(Vec::as_slice).unwrap_or(&[]);
-  for path in expected {
-    let sha_runs: Vec<&Value> = runs
-      .iter()
-      .filter(|run| string_field(run, "path").as_deref() == Some(path.as_str()))
-      .filter(|run| string_field(run, "event").as_deref() == Some("pull_request"))
-      .collect();
-    if sha_runs.is_empty() {
-      expected_missing.push(path.clone());
-      continue;
-    }
-    let covered = sha_runs.iter().any(|run| {
-      string_field(run, "status").as_deref() == Some("completed")
-        && matches!(string_field(run, "conclusion").as_deref(), Some("success") | Some("skipped") | Some("neutral"))
-    });
-    if !covered {
-      expected_pending = true;
-    }
-  }
-  let pull_request_runs = runs.iter().filter(|run| string_field(run, "event").as_deref() == Some("pull_request"));
-  for run in pull_request_runs {
-    match string_field(run, "conclusion") {
-      Some(conclusion) if matches!(conclusion.as_str(), "success" | "skipped" | "neutral") => {}
-      Some(conclusion) => failing.push(CheckRow {
-        name: string_field(run, "name").unwrap_or_default(),
-        conclusion: Some(conclusion),
-        url: string_field(run, "html_url"),
-        completed_at: string_field(run, "completed_at"),
-      }),
-      None => incomplete = true,
-    }
-  }
-
-  if !failing.is_empty() {
-    return CiVerdict::Failed { failing };
-  }
-  if !expected_missing.is_empty() {
-    return if elapsed_secs > NOT_STARTED_SECS {
-      CiVerdict::NotStarted { workflow: expected_missing[0].clone() }
-    } else {
-      CiVerdict::Waiting
-    };
-  }
-  if incomplete || expected_pending {
-    return if elapsed_secs > TIMEOUT_SECS { CiVerdict::Timeout } else { CiVerdict::Waiting };
-  }
-  CiVerdict::Pass
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

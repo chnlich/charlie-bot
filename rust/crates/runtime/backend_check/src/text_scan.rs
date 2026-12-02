@@ -126,7 +126,8 @@ pub fn scan_file(vocab: &Vocabulary, text: &str, path: &Path) -> Vec<Found> {
   let code = CODE_EXTENSIONS.iter().find(|(name, _)| *name == ext).map(|(_, syntax)| *syntax);
   let mut found = Vec::new();
   let mut state = LexState::default();
-  for (index, line) in text.lines().enumerate() {
+  let indexed_lines = text.lines().enumerate();
+  for (index, line) in indexed_lines {
     let number = index + 1;
     match code {
       Some(syntax) => {
@@ -219,7 +220,8 @@ fn triple_marker(quote: char) -> &'static str {
 /// Scan a text block whose first line is `first_line`, such as the value of a Rust string literal, as prose.
 pub fn scan_block(vocab: &Vocabulary, text: &str, first_line: usize) -> Vec<Found> {
   let mut found = Vec::new();
-  for (index, line) in text.lines().enumerate() {
+  let indexed_lines = text.lines().enumerate();
+  for (index, line) in indexed_lines {
     scan_line(vocab, line, first_line + index, Mode::Prose, &mut found);
   }
   found
@@ -227,7 +229,8 @@ pub fn scan_block(vocab: &Vocabulary, text: &str, first_line: usize) -> Vec<Foun
 
 fn scan_line(vocab: &Vocabulary, line: &str, number: usize, mode: Mode, found: &mut Vec<Found>) {
   let words = words(line);
-  for (index, word) in words.iter().enumerate() {
+  let indexed_words = words.iter().enumerate();
+  for (index, word) in indexed_words {
     // A shell default glues its operator's dash to the value, as `:-openai/glm` in `${MODEL:-openai/glm}`: the word
     // carries the dash, the value it names does not. A flag keeps its dashes for the positions below.
     let value = word.text.trim_start_matches('-');

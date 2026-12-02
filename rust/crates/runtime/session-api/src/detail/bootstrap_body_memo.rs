@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use bytes::Bytes;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, ResponseEncoding, entity_tag, gzip_level_one, zstd_request_body,
 };
@@ -90,6 +91,7 @@ fn bootstrap_body(
   let bytes = kept_bootstrap_form(memo, entry, &plain, coding, held, |body| match coding {
     CompressedEncoding::Gzip => gzip_level_one(body),
     CompressedEncoding::Zstd => zstd_request_body(body),
+    CompressedEncoding::Brotli => brotli_form::fast_body(body),
   });
   Ok((bytes, Some(coding), untrimmed, tag))
 }

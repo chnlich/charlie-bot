@@ -159,6 +159,9 @@ which = "8"
 # Run logs are stored as zstd frames once a run has ended: `runtime/store` reads them and `features/run_log_compaction`
 # writes them.
 zstd = "0.13"
+# The brotli form of a dynamic response body, for a client that accepts `br`. `infra/compat` compresses a memoized body
+# at quality 10 and a body built per request at quality 6.
+brotli = "9"
 
 charliebot-artifacts = { path = "crates/features/artifacts" }
 charliebot-agents = { path = "crates/runtime/agents" }

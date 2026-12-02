@@ -10,6 +10,7 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use bytes::Bytes;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, ResponseEncoding, coded_body_tag, coded_response, gzip_memoized_body, json_bytes_response,
   zstd_dynamic_body,
@@ -95,6 +96,7 @@ fn compress_dynamic(plain: &[u8], coding: CompressedEncoding) -> Vec<u8> {
   match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(plain),
     CompressedEncoding::Zstd => zstd_dynamic_body(plain),
+    CompressedEncoding::Brotli => brotli_form::memo_body(plain),
   }
 }
 

@@ -13,6 +13,7 @@ use bytes::Bytes;
 use charliebot_agents::model_pool::{MISSING_BACKEND_OPTION, POOL_MEMBER_FIELD};
 use charliebot_agents::pool_display::session_metadata_shown;
 use charliebot_cli_common::route;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, PageTail, ResponseEncoding, coded_entity_tag, entity_tag, gzip_memoized_body, zstd_data_memo_body,
 };
@@ -129,6 +130,7 @@ struct PageBodyEntry {
   tail: Bytes,
   gzip: Option<Bytes>,
   zstd: Option<Bytes>,
+  brotli: Option<Bytes>,
 }
 
 struct PageTailEntry {
@@ -185,9 +187,9 @@ fn common_suffix_len(last: &[u8], new: &[u8]) -> usize {
 
 /// The compressed form of `body`, whose kept tail is `tail`.
 ///
-/// A body without a tail — every page but the chat page, and the first body of each version — deflates whole. A body
+/// A body without a tail — every page but the chat page, and the first body of each version — compresses whole. A body
 /// with one deflates the head a request built and appends the tail's form from the memo, which the first body with
-/// those tail bytes built.
+/// those tail bytes built. A brotli stream cannot be continued after its end, so a brotli body always compresses whole.
 fn compressed_page(
   name: &'static str,
   body: &Bytes,
@@ -195,10 +197,11 @@ fn compressed_page(
   encoding: PageEncoding,
   tails: &mut Vec<PageTailEntry>,
 ) -> Bytes {
-  if tail.is_empty() {
+  if tail.is_empty() || encoding == PageEncoding::Brotli {
     return Bytes::from(match encoding {
       PageEncoding::Gzip => gzip_memoized_body(body),
       PageEncoding::Zstd => zstd_data_memo_body(body),
+      PageEncoding::Brotli => brotli_form::memo_body(body),
       PageEncoding::Identity => unreachable!("an identity page body travels whole"),
     });
   }
@@ -223,6 +226,7 @@ fn compressed_page(
   Bytes::from(match encoding {
     PageEncoding::Gzip => tails[index].tail.gzip(head),
     PageEncoding::Zstd => tails[index].tail.zstd(head),
+    PageEncoding::Brotli => unreachable!("a brotli body compresses whole"),
     PageEncoding::Identity => unreachable!("an identity page body travels whole"),
   })
 }
@@ -277,6 +281,7 @@ impl PageBodyMemo {
           tail,
           gzip: None,
           zstd: None,
+          brotli: None,
         };
         self.entries.push(entry);
         #[cfg(test)]
@@ -308,6 +313,7 @@ impl PageBodyMemo {
       let slot = match encoding {
         PageEncoding::Gzip => &mut entry.gzip,
         PageEncoding::Zstd => &mut entry.zstd,
+        PageEncoding::Brotli => &mut entry.brotli,
         PageEncoding::Identity => unreachable!("an identity page body travels whole"),
       };
       let bytes = slot.get_or_insert_with(|| compressed_page(name, &body, &tail, encoding, tails)).clone();
@@ -1585,7 +1591,7 @@ mod tests {
     };
     assert_eq!(PageEncoding::for_request(&headers("")), PageEncoding::Identity);
     assert_eq!(PageEncoding::for_request(&headers("gzip")), PageEncoding::Gzip);
-    assert_eq!(PageEncoding::for_request(&headers("gzip, deflate, br, zstd")), PageEncoding::Zstd);
+    assert_eq!(PageEncoding::for_request(&headers("gzip, deflate, br, zstd")), PageEncoding::Brotli);
     assert_eq!(PageEncoding::for_request(&headers("zstd;q=0.5, gzip;q=1")), PageEncoding::Gzip);
     assert_eq!(PageEncoding::for_request(&headers("gzip;q=0, zstd")), PageEncoding::Zstd);
     assert_eq!(PageEncoding::for_request(&headers("gzip;q=0")), PageEncoding::Identity);

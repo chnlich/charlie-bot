@@ -28,6 +28,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag, gzip_level_one,
   gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
@@ -61,7 +62,7 @@ pub fn skips_transport_gzip(content_type: &str) -> bool {
 fn passes_through(encoding: ResponseEncoding, headers: &HeaderMap) -> bool {
   let content_type = header_text(headers, &header::CONTENT_TYPE);
   let excluded = match encoding {
-    ResponseEncoding::Gzip | ResponseEncoding::Zstd => skips_transport_gzip(&content_type),
+    ResponseEncoding::Gzip | ResponseEncoding::Zstd | ResponseEncoding::Brotli => skips_transport_gzip(&content_type),
     ResponseEncoding::Identity => content_type.starts_with(IDENTITY_EXCLUDED_PREFIX),
   };
   headers.contains_key(header::CONTENT_ENCODING) || excluded
@@ -294,6 +295,8 @@ fn compressed_body_with_input_limit(
     (CompressedEncoding::Gzip, false) => gzip_level_one(body),
     (CompressedEncoding::Zstd, true) => zstd_data_memo_body(body),
     (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
+    (CompressedEncoding::Brotli, true) => brotli_form::memo_body(body),
+    (CompressedEncoding::Brotli, false) => brotli_form::fast_body(body),
   })
 }
 
@@ -386,7 +389,7 @@ mod tests {
   #[test]
   fn the_responder_reads_every_accept_encoding_line() {
     let mut headers = HeaderMap::new();
-    headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+    headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("deflate"));
     headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Gzip);
     let mut headers = HeaderMap::new();
@@ -394,7 +397,7 @@ mod tests {
     assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Gzip);
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate, br, zstd"));
-    assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Zstd);
+    assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Brotli);
   }
 
   #[test]

@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::sync::Mutex;
 
 use bytes::Bytes;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{CompressedEncoding, coded_body_tag, gzip_memoized_body, zstd_data_memo_body};
 use charliebot_compat::kept_form;
 
@@ -107,6 +108,7 @@ fn compress_page(html: &[u8], coding: CompressedEncoding) -> Vec<u8> {
   match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(html),
     CompressedEncoding::Zstd => zstd_data_memo_body(html),
+    CompressedEncoding::Brotli => brotli_form::memo_body(html),
   }
 }
 

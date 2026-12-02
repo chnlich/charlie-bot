@@ -350,7 +350,7 @@ mod tests {
     append(&path, b"{\"type\":\"assistant\"}\n");
     let identity_tag = file_identity_etag(&metadata, false);
 
-    for coding in [CompressedEncoding::Gzip, CompressedEncoding::Zstd] {
+    for coding in [CompressedEncoding::Gzip, CompressedEncoding::Zstd, CompressedEncoding::Brotli] {
       let body = compress_file(&path, &file, &metadata, coding).expect("the coded form builds");
       let decoded = match coding {
         CompressedEncoding::Gzip => {
@@ -359,6 +359,11 @@ mod tests {
           decoded
         }
         CompressedEncoding::Zstd => zstd::decode_all(&body[..]).expect("the zstd form decodes"),
+        CompressedEncoding::Brotli => {
+          let mut decoded = Vec::new();
+          brotli::BrotliDecompress(&mut &body[..], &mut decoded).expect("the brotli form decodes");
+          decoded
+        }
       };
       assert_eq!(decoded.len() as u64, metadata.size(), "the coded body holds the fstat's size");
       assert_eq!(decoded, text);

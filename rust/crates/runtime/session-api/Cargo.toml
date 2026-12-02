@@ -33,6 +33,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+brotli.workspace = true
 flate2.workspace = true
 # The hash-count test reads the entity tag counter, which the feature compiles into the compat crate.
 charliebot-compat = { workspace = true, features = ["hash-count"] }

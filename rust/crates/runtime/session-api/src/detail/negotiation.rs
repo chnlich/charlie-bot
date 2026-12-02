@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::Response;
 use bytes::Bytes;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, HandlerNegotiated, coded_entity_tag, coded_response, gzip_level_one, zstd_fast_body,
 };
@@ -49,6 +50,7 @@ pub(super) fn compress_file(
   kept_file_form(&EVENTS_FILE_COMPRESSED_MEMO, path, file, metadata, coding, |bytes| match coding {
     CompressedEncoding::Gzip => gzip_level_one(bytes),
     CompressedEncoding::Zstd => zstd_fast_body(bytes),
+    CompressedEncoding::Brotli => brotli_form::fast_body(bytes),
   })
 }
 

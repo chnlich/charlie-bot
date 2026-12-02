@@ -267,7 +267,8 @@ async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment, use_inherite
   clock.segment("home_init");
   match packages::seed_default_cron_tasks(&cfg, repo_root.path()) {
     Ok(seeded) => {
-      for item in seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED) {
+      let created_seeds = seeded.iter().filter(|item| item.status == charliebot_core::home_init::SEED_CREATED);
+      for item in created_seeds {
         tracing::info!(task = %item.name, "cron_default_task_seeded");
       }
     }

@@ -25,6 +25,7 @@ use charliebot_store::trigger_files::PendingTrigger;
 use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreResult, Subscription, TaskCaller};
 use charliebot_tasks::completion::{ArchiveAuthority, TaskCompletion};
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
+use charliebot_tasks::session_archive;
 use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -266,6 +267,8 @@ impl Home {
     registry
       .register_package("src.runtime.backend_pool", backend_pool::register)
       .expect("the backend pool metadata slot registers");
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
+    registry.register_package("features.chat_threads", crate::register).expect("the thread archive config registers");
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");
     // Task creation takes the `backends.calls.new_session` target when a create names none.
@@ -1486,6 +1489,26 @@ async fn consume_mention_advances_the_watermark_by_the_platform_id_key() {
   assert!(home.triggers("s1").await.is_empty());
 }
 
+#[test]
+fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
+  for (body, expected) in [("", "ttl"), ("chat_threads:\n  archive_mode: self\n", "self")] {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.yaml"), body).unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("features.chat_threads", crate::register).unwrap();
+    let config = registry.load_config(home.path()).unwrap();
+    assert_eq!(crate::config::configured_mode(&config).as_str(), expected);
+  }
+
+  for body in ["chat_threads:\n  archive_mode: forever\n", "chat_threads:\n  unknown: 1\n"] {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.yaml"), body).unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("features.chat_threads", crate::register).unwrap();
+    assert!(registry.load_config(home.path()).is_err(), "{body}");
+  }
+}
+
 #[tokio::test]
 async fn follow_message_drops_below_the_watermark_and_arms_above_it() {
   let home = Home::new();
@@ -1576,7 +1599,9 @@ async fn accept_summon_after_a_skipped_archived_follow_up_delivers_the_follow_up
   assert!(content.contains("你能帮我填吗"), "{content}");
   assert!(!content.contains("first question") && !content.contains("later"), "{content}");
   assert!(content.ends_with("fakechat summon"), "{content}");
-  assert_eq!(home.meta("s1").await.extra("fakechat_watermark_id"), Some(&json!("70")));
+  let meta = home.meta("s1").await;
+  assert_eq!(meta.extra("fakechat_watermark_id"), Some(&json!("70")));
+  assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
 }
 
 /// The backlog holds the eligible messages strictly between the watermark and the mention, under each platform's id
@@ -1706,6 +1731,118 @@ async fn accept_summon_reopens_an_archived_ancestor_chain_and_admits_the_mention
 }
 
 #[tokio::test]
+async fn summon_creation_and_replay_keep_one_archive_inbound_time() {
+  let home = Home::new();
+  let adapter = FakeAdapter::with_thread(&[]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  let (origin_value, block) = (origin(), summon_block());
+
+  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+  assert_eq!(sid, "s1");
+  let first =
+    home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().expect("the binding writes the inbound time");
+  assert!(first.is_string(), "{first}");
+
+  let replayed = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+
+  assert_eq!(replayed, "s1");
+  assert_eq!(home.meta("s1").await.extra(session_archive::INBOUND_FIELD), Some(&first));
+}
+
+#[tokio::test]
+async fn summon_existing_open_and_archived_sessions_write_the_configured_archive_policy() {
+  for archived in [false, true] {
+    let home = Home::new();
+    home.thread_session("s1", origin()).await;
+    if archived {
+      home.features.store.archive_session("s1").await.unwrap();
+    }
+    let adapter = FakeAdapter::with_thread(&[]);
+    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+    let (origin_value, block) = (origin(), summon_block());
+
+    accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
+
+    let meta = home.meta("s1").await;
+    assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")), "archived={archived}");
+    assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(Value::is_string), "archived={archived} {meta:?}");
+  }
+}
+
+#[tokio::test]
+async fn follow_and_backfill_record_their_inbound_time() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let expected = origin();
+
+  follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
+  let followed = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
+  assert!(followed.is_string(), "{followed}");
+
+  // Backfill records the same admission path when a restart re-arms an unread thread.
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
+  let backfilled = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
+  assert!(backfilled.is_string(), "{backfilled}");
+}
+
+#[tokio::test]
+async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
+  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  let home = Home::new();
+  home.thread_session("thread-open", origin()).await;
+  home.thread_session("thread-archived", origin()).await;
+  home.features.store.archive_session("thread-archived").await.unwrap();
+  home
+    .features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "web-root".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("web".to_string()),
+        backend: Some("synthetic-fakechat".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+
+  archive_policy::reconcile(&home.features).await.unwrap();
+
+  let mut first_inbound = None;
+  for session_id in ["thread-open", "thread-archived"] {
+    let meta = home.meta(session_id).await;
+    assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")), "{session_id}");
+    let inbound = meta.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
+    assert!(inbound.is_string(), "{session_id}: {inbound}");
+    first_inbound.get_or_insert(inbound);
+  }
+  let web = home
+    .features
+    .store
+    .list_sessions_readonly(SessionStatus::Active)
+    .unwrap()
+    .into_iter()
+    .find(|meta| meta.extra("fakechat_origin").is_none_or(Value::is_null))
+    .expect("the web session exists");
+  assert_eq!(web.extra(session_archive::MODE_FIELD), Some(&json!("self")));
+  assert_eq!(web.extra(session_archive::INBOUND_FIELD), Some(&Value::Null));
+
+  archive_policy::reconcile(&home.features).await.unwrap();
+  let meta = home.meta("thread-open").await;
+  assert_eq!(meta.extra(session_archive::INBOUND_FIELD), first_inbound.as_ref());
+}
+
+#[tokio::test]
 async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   let home = Home::new();
   let adapter = FakeAdapter::with_thread(&[]);
@@ -1719,6 +1856,8 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   assert!(meta.name.starts_with("Fakechat #c1 "), "{}", meta.name);
   assert_eq!(meta.profile, TaskProfile::Manager);
   assert_eq!(meta.extra("fakechat_origin"), Some(&origin()));
+  assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
+  assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(|value| value.is_string()), "{meta:?}");
   assert_eq!(meta.group.as_deref(), Some("Fakechat #c1"));
   let summon_event = home
     .events("s1")

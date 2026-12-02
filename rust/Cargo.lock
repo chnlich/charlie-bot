@@ -556,6 +556,7 @@ dependencies = [
  "chrono-tz",
  "futures-util",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "time",

@@ -20,6 +20,8 @@ mod test_support;
 pub mod tree;
 mod websocket;
 mod worker_transcript;
+#[cfg(test)]
+mod write_route_archive_tests;
 mod write_routes;
 mod writes;
 

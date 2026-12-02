@@ -21,3 +21,5 @@ pub use entry::register;
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod ttl_archive_tests;

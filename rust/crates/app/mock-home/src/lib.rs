@@ -12,6 +12,7 @@
 //! sessions and digests. `replies` adds each manager session's web replies to its event log, in the live server's form.
 //! `artifact_cards` adds the chat messages that link artifact pages, and writes the pages into their sessions.
 //! `artifact_pages` builds each page from a genre template under `prompts/`, its prose filled by `page_fill`.
+//! `plan_material` adds the plan registries of the selected manager sessions, written by the server's own writer.
 
 mod artifact_cards;
 mod artifact_pages;
@@ -22,6 +23,7 @@ pub mod generate;
 mod manifest;
 mod options;
 mod page_fill;
+mod plan_material;
 pub mod recovery_check;
 mod replies;
 mod rng;

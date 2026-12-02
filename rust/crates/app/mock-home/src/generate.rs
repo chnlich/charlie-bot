@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::artifact_cards::{self, CardNode};
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
+use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
 use crate::rng::Rng;
 use crate::session::{
@@ -253,15 +254,17 @@ fn cron_bound_sessions(listed: &[SessionMetadata]) -> Result<[String; BOUND_SESS
 
 /// Writes the sessions and the manifest into `home`, and returns the total event-log bytes, replies included. The view
 /// and search shapes add a task spec to each session; the other shapes write the same bytes. Every shape adds each
-/// manager session's web replies (`crate::replies`) and the artifact cards of every `CARD_SESSION_EVERY`th session
-/// (`crate::artifact_cards`), whose links name `links`, the home's final path. The default shape gives the newest rows
-/// a `web_status` goal and binds its cron fixture to four manager sessions. The search shape adds its match sets after
-/// the view's sessions, which the manifest does not list: the bench counts the active sessions, and these are archived.
+/// manager session's web replies (`crate::replies`), the artifact cards of every `CARD_SESSION_EVERY`th session
+/// (`crate::artifact_cards`), whose links name `links`, the home's final path, and the plan registries of the selected
+/// manager sessions (`crate::plan_material`), which add no event-log bytes. The default shape gives the newest rows a
+/// `web_status` goal and binds its cron fixture to four manager sessions. The search shape adds its match sets after the
+/// view's sessions, which the manifest does not list: the bench counts the active sessions, and these are archived.
 fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<u64> {
   let view = matches!(shape, Shape::View | Shape::Search);
   let (mut rng, text, sizes) = planned_home(sessions, seed, language);
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut listed = Vec::with_capacity(sessions);
+  let mut plan_pass = PlanPass::new(language);
   let mut total = 0;
   let indexed_sizes = sizes.into_iter().enumerate();
   for (index, size) in indexed_sizes {
@@ -284,6 +287,12 @@ fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shap
       log: &log_path,
       staged: &session_dir,
       linked: &links.join(&id),
+    })?;
+    plan_pass.add_to_node(&PlanNode {
+      id: &id,
+      profile: metadata::TaskProfile::Manager,
+      started_at,
+      staged: &session_dir,
     })?;
     let log_bytes = replies.live_bytes + card_bytes;
     let metadata = SessionMetadata {
@@ -331,6 +340,11 @@ fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shap
 
 #[cfg(test)]
 mod tests {
+  use charliebot_artifacts::artifact_check::{Genre, run_assertions_with_chrome};
+  use charliebot_artifacts::plan_diff;
+  use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_user_text_checks::UserTextChecksConfig;
+
   use super::*;
 
   /// A stamp in the form `stamp` writes, `second` seconds into one minute.
@@ -398,6 +412,60 @@ mod tests {
     let forty: Vec<SessionMetadata> = (0..40).map(|index| row(&format!("s{index:02}"), index)).collect();
     let forty_bound = cron_bound_sessions(&forty).expect("forty sessions");
     assert_eq!(forty_bound, ["s18", "s19", "s20", "s21"]);
+  }
+
+  /// The first session of a default home is a plan session. Its registry lists through the server's plan reader with no
+  /// error, each plan's newest version passes the plan assertions that `plan present` runs, and a lineage's newest version
+  /// renders its change against the version before it through the server's diff renderer.
+  #[test]
+  fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_renderer_diffs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
+    let manifest = Manifest::read(&home).expect("the manifest");
+    let id = manifest.sessions[0].id.as_str();
+    let session_dir = home.join(id);
+
+    let read = plans::read_plans_tolerant(&session_dir.join(PLANS_FILE), id).expect("the registry reads");
+    assert!(read.errors.is_empty(), "the server's reader reports no error: {:?}", read.errors);
+    assert!(!read.plans.is_empty(), "the server's reader lists the plans of session 0");
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let repo_root =
+      Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root");
+    let page_of = |version: &Value| session_dir.join(version["file"].as_str().expect("a version's file"));
+    let mut diffed = false;
+    for plan in &read.plans {
+      let versions = plan["versions"].as_array().expect("a plan's versions");
+      let newest = page_of(versions.last().expect("a plan holds a version"));
+      let outcomes = runtime
+        .block_on(run_assertions_with_chrome(
+          Genre::Plan,
+          newest.clone(),
+          String::new(),
+          repo_root.clone(),
+          UserTextChecksConfig::default(),
+          dir.path().to_path_buf(),
+          None,
+        ))
+        .expect("the plan assertions run");
+      let failures: Vec<String> = outcomes
+        .iter()
+        .filter(|outcome| !outcome.passed)
+        .map(|outcome| format!("{}: {}", outcome.name, outcome.detail))
+        .collect();
+      assert!(failures.is_empty(), "{} fails the plan assertions: {failures:#?}", newest.display());
+
+      if !diffed && versions.len() >= 2 {
+        let old = fs::read_to_string(page_of(&versions[versions.len() - 2])).expect("the predecessor page");
+        let new = fs::read_to_string(&newest).expect("the newest page");
+        let diff = plan_diff::diff_text(&old, &new).expect("the diff renders");
+        assert!(diff.starts_with('['), "the diff names each changed section: {diff}");
+        assert!(diff.lines().any(|line| line.starts_with("+ ")), "the diff shows the new text: {diff}");
+        diffed = true;
+      }
+    }
+    assert!(diffed, "a lineage of two versions renders a diff");
   }
 
   /// One session is below the minimum of both task-tree shapes. Each is refused before anything is written, so the

@@ -33,7 +33,7 @@ pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -
   let template = template_of(genre);
   let mut rng = Rng::new(replies::fnv1a(format!("{session}/{name}").as_bytes()));
   let body = template_body(template).map_err(anyhow::Error::msg).with_context(|| format!("the {genre} template"))?;
-  let filled = fill_body(body, &mut rng, language)?;
+  let filled = fill_body(body, &mut rng, language, 1)?;
   assemble_page(genre, template, &filled).map_err(anyhow::Error::msg)
 }
 
@@ -44,10 +44,14 @@ mod tests {
 
   use anyhow::Result;
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
+  use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_user_text_checks::UserTextChecksConfig;
+  use serde_json::Value;
 
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
+  use crate::plan_material;
+  use crate::session::first_session_time;
 
   /// Each genre's template marker: the `<title>` that only its template carries, in the head that the page keeps.
   const MARKERS: [(&str, &str); 4] = [
@@ -143,6 +147,7 @@ mod tests {
     assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
   }
 
+  /// The genre pages, the plan pages and the plan registries of two sessions carry no value of the generating host.
   #[test]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
@@ -152,6 +157,25 @@ mod tests {
         if let Some(kind) = leaked(&html, &values) {
           panic!("{genre} page of {session} carries this host's {kind}");
         }
+      }
+    }
+    let started_at = first_session_time();
+    for session in ["session-privacy-a", "session-privacy-b"] {
+      let lineages = plan_material::lineages(session, started_at, Language::Mixed).unwrap();
+      for lineage in &lineages {
+        for plan_page in &lineage.pages {
+          if let Some(kind) = leaked(&plan_page.html, &values) {
+            panic!("plan page {} of {session} carries this host's {kind}", plan_page.name);
+          }
+        }
+      }
+      let entries: Vec<Value> = lineages.into_iter().map(|lineage| lineage.entry).collect();
+      let dir = tempfile::tempdir().unwrap();
+      let registry = dir.path().join(PLANS_FILE);
+      plans::write_registry(&registry, &entries).unwrap();
+      let text = fs::read_to_string(&registry).unwrap();
+      if let Some(kind) = leaked(&text, &values) {
+        panic!("the plan registry of {session} carries this host's {kind}");
       }
     }
   }

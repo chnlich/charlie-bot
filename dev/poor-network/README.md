@@ -131,7 +131,8 @@ The link is in `LINK` and the targets are in `TARGETS` of `profile.mjs`. No othe
 
 - Round trip 300 ms: each direction adds 150 ms to every byte.
 - 100 kbit/s per direction (12,500 bytes/s), one budget per direction shared by every browser connection. Bytes move in
-  1 KB quanta, round robin across the connections.
+  1 KB quanta, round robin across the connections. A connection's end of stream follows its last byte: each direction
+  hands its deliveries on in the order the link sent them, so a close never overtakes the data before it.
 - A 1 s delay spike once every 60 s, both directions.
 - A scripted 30 s blackout that drops every packet in both directions, a new connection's SYN included. The userland
   shaper stops established tunnel bytes; a loopback firewall rule drops SYNs to the proxy before its listener accepts

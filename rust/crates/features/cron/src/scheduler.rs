@@ -907,6 +907,7 @@ mod tests {
   };
   use charliebot_registry::registry::HostLogin;
   use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
+  use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 
   /// One task's value under `key` in the session's schedule slots.
   fn task_slot(meta: &SessionMetadata, task_name: &str, key: &str) -> Option<Value> {
@@ -1582,7 +1583,7 @@ mod tests {
       allow_failure: false,
       session_id: Some(node_id.to_string()),
       mode: Some(TaskMode::Worker),
-      prompt: Some("Synthetic scheduled work".to_string()),
+      prompt: Some(task_spec_markdown("Synthetic scheduled work")),
       handler: None,
       steps: None,
       improve_host: None,
@@ -1718,7 +1719,7 @@ mod tests {
       allow_failure: false,
       session_id: Some(node.id.clone()),
       mode: Some(TaskMode::Worker),
-      prompt: Some("Summarize the queue.".to_string()),
+      prompt: Some(task_spec_markdown("Summarize the queue.")),
       handler: None,
       steps: None,
       improve_host: None,
@@ -1753,7 +1754,7 @@ mod tests {
       allow_failure: false,
       session_id: Some(node.id.clone()),
       mode: Some(TaskMode::Worker),
-      prompt: Some("Summarize the queue.".to_string()),
+      prompt: Some(task_spec_markdown("Summarize the queue.")),
       handler: None,
       steps: None,
       improve_host: None,

@@ -51,6 +51,7 @@ use charliebot_registry::sequence::{
   QuotaFailure, SequenceBinding, SequenceCompletion, SequenceController, SequenceTree,
 };
 use charliebot_store::ChatEvent;
+use charliebot_store::control_events::REPORT_TO_FIELD;
 use charliebot_store::metadata::{
   COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskProfile, TaskSpec, UtcDateTime,
 };
@@ -889,7 +890,7 @@ impl Stack {
         ("summary".to_string(), json!("synthetic close")),
         (event_types::RESULT_REFS.to_string(), json!([])),
         ("run_ids".to_string(), json!([])),
-        ("report_to".to_string(), Value::Null),
+        (REPORT_TO_FIELD.to_string(), Value::Null),
       ],
     );
     self.store().append_control_fact(&guard, session_id, event).await?;

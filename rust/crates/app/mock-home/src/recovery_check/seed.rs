@@ -11,7 +11,7 @@ use charliebot_core::event_types::{
   INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
 };
 use charliebot_core::proc_identity::{PID_START_FIELD, try_read_pid_stat};
-use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
+use charliebot_store::control_events::{ACTOR_FIELD, REPORT_TO_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   ACCEPTANCE_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, CONTEXT_REFS_FIELD, CREATED_AT_FIELD, EXIT_CODE_FIELD,
@@ -316,7 +316,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
           "summary": "Closed while its run was live.",
           (RESULT_REFS): [],
           "run_ids": [run_id],
-          "report_to": null,
+          (REPORT_TO_FIELD): null,
         }),
       ));
     }

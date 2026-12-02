@@ -2162,11 +2162,11 @@ impl TaskCompletion {
       .store()
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-    let effective_evidence = if let Some(evidence) = evidence {
+    let mut effective_evidence = if let Some(evidence) = evidence {
       evidence.clone()
     } else {
       let mut refs = result_refs.map(<[String]>::to_vec).unwrap_or_else(|| vec![format!("{RUN_REF_PREFIX}{run_id}")]);
-      if let Some(spec_hash) = run.task_spec_hash {
+      if let Some(spec_hash) = &run.task_spec_hash {
         refs.push(format!("{SPEC_REF_PREFIX}{spec_hash}"));
       }
       CompletionEvidence {
@@ -2187,6 +2187,15 @@ impl TaskCompletion {
     // use of the task index reads every session of the home, so a boot replay of a closed task's run must not pay it.
     if facts.task_state != "open" {
       return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
+    }
+    let assessment = crate::expected_outputs::assess(self.store(), &meta, &run)
+      .await
+      .map_err(|error| StoreError::new(format!("checking expected outputs: {error:#}")))?;
+    effective_evidence.summary = assessment.summary;
+    if !assessment.blockers.is_empty() {
+      return self
+        .close_sequence_child(session_id, &effective_request_id, SequenceCloseOutcome::Blocked, &effective_evidence)
+        .await;
     }
     self
       .close_now(

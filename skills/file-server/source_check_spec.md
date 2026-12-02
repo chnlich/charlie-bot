@@ -37,6 +37,10 @@ Check each premise of every proposed option and acceptance criterion:
 - The report lists each matching taste row and whether the page cites it; a page that omits a matching row fails the
   check.
 
+## Expected Outputs
+
+- (none)
+
 ## Reviewer Checklist
 
 - The fact-check report is the final output of this task.

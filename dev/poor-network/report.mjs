@@ -91,7 +91,8 @@ export const METRICS = Object.freeze([
     title: 'held blackout, restore to last switch, over floor',
     unit: 'ms',
     target: TARGETS.heldBlackoutExtraMs,
-    value: (rep) => rep.restoreToRenderedMs - rep.lastFloorMs,
+    // An invalid repetition has no timing, so it has no value.
+    value: (rep) => (rep.invalid ? null : rep.restoreToRenderedMs - rep.lastFloorMs),
     raw: (rep) => rep.restoreToRenderedMs,
   },
   {
@@ -490,7 +491,19 @@ export function formatSide(side) {
       );
     }
   }
-  const heldReps = side.reps?.held ?? [];
+  // A held repetition that a request failed in before its blackout is invalid: it is not timed, and each failed request
+  // is listed with its time, source, URL and error.
+  const heldAll = side.reps?.held ?? [];
+  for (const [index, rep] of heldAll.entries()) {
+    if (!rep.invalid) {
+      continue;
+    }
+    for (const failure of rep.failedRequests) {
+      const named = `${failure.at} ${failure.source} ${failure.error} ${failure.url}`;
+      lines.push(`held repetition ${index + 1} invalid, not timed: ${named}`);
+    }
+  }
+  const heldReps = heldAll.filter((rep) => !rep.invalid);
   if (heldReps.length > 0 && (heldReps[0].shownMs ?? null) !== null) {
     // The held recovery's parts, medians from the restore: the last switch's render, the socket's own return, and the
     // catch-up the metric reads. The clicks were made during the blackout, so the render can precede the restore. A

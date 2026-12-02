@@ -554,7 +554,8 @@ fn replace_fixture_paths(value: &mut Value, replacements: &[(&str, &str)]) {
 fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<String>) {
   let expected = python["argv"].as_array().expect("the argv section");
   expect_eq(failures, "argv case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let case_pairs = cases.iter().zip(expected);
+  for (case, python_case) in case_pairs {
     let backend = build_backend(fx, &option_of(case), launch_of(case));
     let base = env_map(&fx.env_base());
     let prepared = backend.prepare_env(base.clone()).unwrap();
@@ -620,7 +621,8 @@ fn check_env(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<S
   let option = option_of(&json!({"id": "env", "model": TRANSLATE_MODEL, "type_fields": {}}));
   let expected = python["env"].as_array().expect("the env section");
   expect_eq(failures, "env case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let case_pairs = cases.iter().zip(expected);
+  for (case, python_case) in case_pairs {
     let backend = build_backend(fx, &option, LaunchArgs::default());
     let env = backend.prepare_env(env_map(&case["env"])).unwrap();
     let rust = json!({"id": case["id"], "env": env});
@@ -647,7 +649,8 @@ fn check_resolve(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut V
   let host: Arc<dyn CodexSessionHost> = Arc::new(FixedHost { limits, chat_root: fx.chat_root.clone() });
   let expected = python["resolve"].as_array().expect("the resolve section");
   expect_eq(failures, "resolve case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let case_pairs = cases.iter().zip(expected);
+  for (case, python_case) in case_pairs {
     let mut meta = SessionMetadata::new("synthetic-session", "synthetic", TaskProfile::Manager);
     meta.backend = text(&case["backend"]).to_string();
     meta.cc_session_id = opt_text(&case["cc_session_id"]);
@@ -665,7 +668,8 @@ fn check_quota(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec
   let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
   let expected = python["quota"].as_array().expect("the quota section");
   expect_eq(failures, "quota case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let case_pairs = cases.iter().zip(expected);
+  for (case, python_case) in case_pairs {
     let account = CodexQuotaAccount::new(Path::new(text(&case["codex_home"])));
     let fetch = runtime.block_on(account.fetch()).expect("the rollout listing succeeds");
     let marked =
@@ -683,7 +687,8 @@ fn check_quota(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec
 fn check_cost(cases: &[Value], python: &Value, failures: &mut Vec<String>) {
   let expected = python["cost"].as_array().expect("the cost section");
   expect_eq(failures, "cost case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let case_pairs = cases.iter().zip(expected);
+  for (case, python_case) in case_pairs {
     let usage = case["usage"].as_object().unwrap();
     let cost = pricing::calculate_codex_usage_cost_usd(text(&case["model"]), usage).unwrap();
     let rust = json!({"model": case["model"], "usage": case["usage"], "cost": cost});

@@ -10,7 +10,8 @@
 # The rule it enforces is `New code in its own module` in prompts/task_base.md. The guard counts lines, so it cannot
 # tell whether a piece of code could stand as its own module; the reviewer judges that.
 #
-# Test code is out of scope: test directories and files whose names mark them as tests.
+# Test code is out of scope: test directories and files whose names mark them as tests. Upstream release files under
+# web/static/vendor/ are out of scope too: they are kept as published, and the rule covers only code we write.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -28,7 +29,7 @@ check_root() {  # <root> <base>
     [[ -n $path ]] || continue
     case "$path" in
       */test/*|*/tests/*|*_tests.rs|*_test.rs|*/tests.rs|*.test.js|*.test.mjs|\
-        *.test.sh|*_test.sh|*_tests.sh) continue ;;
+        *.test.sh|*_test.sh|*_tests.sh|web/static/vendor/*) continue ;;
       *.rs|*.js|*.mjs|*.sh) ;;
       *) continue ;;
     esac
@@ -80,10 +81,11 @@ self_test() {
   self_test_dir=$(mktemp -d)
   trap 'rm -rf "$self_test_dir"' EXIT
   git init -q "$self_test_dir"
-  mkdir -p "$self_test_dir/rust/src/tests" "$self_test_dir/web/static" "$self_test_dir/scripts" "$self_test_dir/dev"
+  mkdir -p "$self_test_dir/rust/src/tests" "$self_test_dir/web/static/js" "$self_test_dir/web/static/vendor" \
+    "$self_test_dir/scripts" "$self_test_dir/dev"
   seq 1 1000 > "$self_test_dir/rust/src/key.rs"
   seq 1 1000 > "$self_test_dir/rust/src/tests/big.rs"
-  seq 1 1000 > "$self_test_dir/web/static/key.js"
+  seq 1 1000 > "$self_test_dir/web/static/js/key.js"
   seq 1 1000 > "$self_test_dir/scripts/key.sh"
   seq 1 1000 > "$self_test_dir/dev/key.mjs"
   seq 1 1000 > "$self_test_dir/rust/src/data.json"
@@ -118,10 +120,23 @@ self_test() {
   git -C "$self_test_dir" reset -q --hard "$base"
 
   # The same growth in a key file under web/ breaks the rule too.
-  seq 1001 1050 >> "$self_test_dir/web/static/key.js"
+  seq 1001 1050 >> "$self_test_dir/web/static/js/key.js"
   commit_all "$self_test_dir" grow-web
   expect 'a web key file that gains 50 lines fails at its path' "$self_test_dir" "$base" 1 \
-    'web/static/key.js: 50 lines of net growth' || status=1
+    'web/static/js/key.js: 50 lines of net growth' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # A large new upstream release file under web/static/vendor/ is kept as published, so it passes.
+  seq 1 1200 > "$self_test_dir/web/static/vendor/upstream.min.js"
+  commit_all "$self_test_dir" vendor
+  expect 'a large new vendor file passes' "$self_test_dir" "$base" 0 '' || status=1
+  git -C "$self_test_dir" reset -q --hard "$base"
+
+  # The same 1200 lines of net growth in a key file under web/static/js still fails.
+  seq 1001 2200 >> "$self_test_dir/web/static/js/key.js"
+  commit_all "$self_test_dir" grow-web-1200
+  expect 'a web/static/js key file that gains 1200 lines fails at its path' "$self_test_dir" "$base" 1 \
+    'web/static/js/key.js: 1200 lines of net growth' || status=1
   git -C "$self_test_dir" reset -q --hard "$base"
 
   # Maintenance source under dev/ uses the same limit.

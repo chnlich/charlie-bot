@@ -192,7 +192,9 @@ delegations to those backends, attach the verified patch file so the worker can 
   `--host` selects its host; `--cwd` names its working directory, and both require `--cmd`. The `--cmd` and `--watch`
   forms are mutually exclusive. `--max-wait` bounds the wait; it takes at most 14400 seconds, and a longer value
   exits 2 before anything starts.
-  SSH start failure exits 3 without registration; registration rejection exits 2 and kills the started command.
+  The command starts only after the server accepts the registration: a rejected registration exits 2 and starts nothing,
+  and an SSH start failure exits 3 without registration. A failed SSH release after acceptance exits 3 with no command
+  run; its accepted trigger then wakes as `watch failed`.
   A local `--cmd` process starts in the session cgroup, so it lives until its `--max-wait` and outlives the tool call
   that registered it; do not move it by hand. If the CLI cannot place it there, the command exits 1 and nothing starts.
   A `--host` command runs on that host, outside this session's cgroup.

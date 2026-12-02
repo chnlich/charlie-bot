@@ -3,8 +3,9 @@
 //! A class is sent twice: with `Accept-Encoding: zstd` alone, and with the list a browser sends. A zstd body's level is
 //! read from the bytes the client receives, whichever layer compressed them: a level reproduces the body when its zstd
 //! form of the decoded body equals those bytes. A row passes when its table level reproduces the body and, on a
-//! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
-//! level that reproduces the body.
+//! per-request row, level 19 does not. A page row passes when its body is the whole body at level 9 or a head frame at
+//! level 9 followed by the page tail's frame. Levels of one strategy can produce the same bytes, so a mismatch prints
+//! every level that reproduces the body.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
-use charliebot_compat::compression::entity_tag_hashes;
+use charliebot_compat::compression::{ZSTD_TAIL_LEVEL, entity_tag_hashes};
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
 use charliebot_compat::responses::Failure;
@@ -42,11 +43,15 @@ const SESSIONS: usize = 12;
 const EVENT_LINES: usize = 40;
 
 /// The coding a route class answers with: identity, gzip, or zstd at the levels its table names.
+///
+/// `ZstdPage` is a page body that a page's tail may split: the whole body at level 9, or, after the page's first body,
+/// a head frame at level 9 and the page tail's frame at [`ZSTD_TAIL_LEVEL`].
 #[derive(Clone, Copy, Debug)]
 enum Wire {
   Identity,
   Gzip,
   Zstd(i32),
+  ZstdPage,
 }
 
 impl Wire {
@@ -55,6 +60,7 @@ impl Wire {
       Wire::Identity => "identity".to_string(),
       Wire::Gzip => "gzip".to_string(),
       Wire::Zstd(level) => format!("zstd {level}"),
+      Wire::ZstdPage => "zstd page".to_string(),
     }
   }
 }
@@ -175,6 +181,17 @@ fn reproducing_levels(wire: &[u8]) -> Vec<i32> {
   (1..=19).filter(|level| reproduces(wire, *level)).collect()
 }
 
+/// Whether `wire` is a page body in its tail form: a head frame at level 9 and the page tail's frame at its own level,
+/// each frame reproducing the bytes it decodes to.
+fn reproduces_as_page_tail(wire: &[u8]) -> bool {
+  let head_len = zstd::zstd_safe::find_frame_compressed_size(wire).expect("the first zstd frame measures");
+  let (head, tail) = wire.split_at(head_len);
+  let head_plain = zstd::decode_all(head).expect("the head frame decodes");
+  let tail_plain = zstd::decode_all(tail).expect("the tail frame decodes");
+  zstd::encode_all(head_plain.as_slice(), 9).expect("the head compresses") == head
+    && zstd::encode_all(tail_plain.as_slice(), ZSTD_TAIL_LEVEL).expect("the tail compresses") == tail
+}
+
 /// Whether `answer` is the wire `expected` names. A zstd row checks its table level and, on a per-request row, that
 /// level 19 does not reproduce the body: a level-19 body is the form this test exists to exclude.
 fn matches(answer: &Answer, expected: Wire) -> bool {
@@ -183,6 +200,7 @@ fn matches(answer: &Answer, expected: Wire) -> bool {
     (Wire::Zstd(level), Some("zstd")) => {
       reproduces(&answer.body, level) && (level == 19 || !reproduces(&answer.body, 19))
     }
+    (Wire::ZstdPage, Some("zstd")) => reproduces(&answer.body, 9) || reproduces_as_page_tail(&answer.body),
     _ => false,
   }
 }
@@ -241,15 +259,16 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }
 
-/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so both client headers take the data
-/// level, 9. The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane.
-/// The Integration workflow selects it through the `dev/integration-paths.toml` entry for
-/// `rust/crates/app/server/**` that names `charliebot-server::bin/charliebot-server`.
+/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so both client headers take the page
+/// form: the whole body at level 9, or, for a body after the page's first, a level-9 head and the tail frame at its
+/// own level. The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane.
+/// The Integration workflow selects it through the `dev/integration-paths.toml` entry for `rust/crates/app/server/**`
+/// that names `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
+async fn the_chat_page_answers_its_page_zstd_form_through_the_composed_app() {
   let fixture = fixture().await;
-  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
+  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::ZstdPage, Wire::ZstdPage)];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }

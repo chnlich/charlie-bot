@@ -337,8 +337,8 @@ pub fn zstd_request_body(data: &[u8]) -> Vec<u8> {
 }
 
 /// The zstd level for every memoized body whose cache key is session or data: the transport memo's bodies (`gzip.rs`),
-/// whole and tail page bodies (`routes/pages.rs` and [`PageTail`]), and templated page bodies
-/// (`templating/page_compression.rs`). Level 19 is reserved for release-keyed bodies; this code has none.
+/// whole page bodies (`routes/pages.rs`) and templated page bodies (`templating/page_compression.rs`). A page's tail
+/// takes [`ZSTD_TAIL_LEVEL`] instead, because the tail is built once per page version.
 ///
 /// A transport memo body is a complete `200` body that names its ETag and fits the memo's input bound, whatever its
 /// content type. The transport checks neither the method nor the content type. The ETag layer (`etag.rs`) tags only
@@ -353,6 +353,19 @@ pub const DATA_MEMO_LEVEL: i32 = 9;
 /// The [`DATA_MEMO_LEVEL`] zstd form of a memoized body whose cache key is session or data.
 pub fn zstd_data_memo_body(data: &[u8]) -> Vec<u8> {
   zstd::encode_all(data, DATA_MEMO_LEVEL).expect("compressing into a Vec cannot fail")
+}
+
+/// The zstd level of a page tail: the bytes every body of a page version ends with.
+///
+/// The tail's zstd frame is built once per page version and appended to every body that version serves, so it takes
+/// the smallest form, as the gzip tail takes [`GZIP_TAIL_LEVEL`]. On the mock home's chat page a body after the page's
+/// first is 4,232 bytes smaller at this level than at [`DATA_MEMO_LEVEL`] (90,736 against 94,968 bytes on the wire).
+/// Level 19 takes one compression per page version, where a body built per request would pay it again.
+pub const ZSTD_TAIL_LEVEL: i32 = 19;
+
+/// The [`ZSTD_TAIL_LEVEL`] zstd form of a page tail.
+pub fn zstd_tail_body(data: &[u8]) -> Vec<u8> {
+  zstd::encode_all(data, ZSTD_TAIL_LEVEL).expect("compressing into a Vec cannot fail")
 }
 
 /// The zstd level of a page head, the part of a body that changes with the request.
@@ -440,7 +453,7 @@ impl PageTail {
 
   /// The zstd stream carrying `head` in its first frame and this tail in its second.
   pub fn zstd(&mut self, head: &[u8]) -> Vec<u8> {
-    let tail = self.zstd.get_or_insert_with(|| zstd_data_memo_body(&self.tail));
+    let tail = self.zstd.get_or_insert_with(|| zstd_tail_body(&self.tail));
     let mut out = zstd::encode_all(head, ZSTD_HEAD_LEVEL).expect("a zstd frame builds");
     out.extend_from_slice(tail);
     out
@@ -697,5 +710,7 @@ mod tests {
     let stream = tail.zstd(head);
     let decoded = zstd::decode_all(stream.as_slice()).expect("a zstd stream carrying two frames decodes");
     assert_eq!(decoded, [head.as_slice(), PAGE_TAIL.as_bytes()].concat());
+    let tail_frame = zstd::encode_all(PAGE_TAIL.as_bytes(), ZSTD_TAIL_LEVEL).expect("the tail frame builds");
+    assert!(stream.ends_with(&tail_frame), "the tail rides as its own frame at ZSTD_TAIL_LEVEL");
   }
 }

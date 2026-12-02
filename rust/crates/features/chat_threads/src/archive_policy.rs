@@ -6,11 +6,11 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::thread_origin::platform_of;
 use charliebot_registry::{FeatureContext, Registry, RegistryError};
-use charliebot_store::metadata::SessionStatus;
+use charliebot_store::metadata::{SessionMetadata, SessionStatus};
 use charliebot_store::{StoreError, StoreResult};
-use charliebot_tasks::session_archive;
+use charliebot_tasks::session_archive::{self, ArchiveMode};
 use futures_util::future::BoxFuture;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::{configured_mode, section};
 
@@ -75,23 +75,43 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
 
 /// Reconcile every stored thread session, active and archived, to the configured archive mode.
 ///
-/// A session that first becomes `ttl` without an inbound time starts its clock at this reconcile. The step is
-/// permanent rather than a one-time migration: a config edit followed by a restart aligns the stored sessions again.
+/// The step reads each session's stored metadata and rewrites only a session whose archive fields differ from the
+/// configuration. A session that first becomes `ttl` without an inbound time starts its clock at this reconcile. The
+/// step is permanent rather than a one-time migration: a config edit followed by a restart aligns the stored sessions
+/// again.
 pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<()> {
   let config = features.config.get()?;
   let mode = configured_mode(&config);
   let mut aligned = 0usize;
-  for status in [SessionStatus::Active, SessionStatus::Archived] {
-    for meta in features.store.list_sessions_readonly(status)? {
-      if platform_of(&meta).is_none() {
-        continue;
-      }
-      session_archive::write_fields(&features.store, &meta.id, mode.as_str(), None).await?;
-      aligned += 1;
+  let mut rewritten = 0usize;
+  for meta in features.store.load_session_metas(None)? {
+    if platform_of(&meta).is_none() {
+      continue;
     }
+    aligned += 1;
+    if stored_fields_match(&meta, mode)? {
+      continue;
+    }
+    session_archive::write_fields(&features.store, &meta.id, mode.as_str(), None).await?;
+    rewritten += 1;
   }
-  tracing::info!(archive_mode = mode.as_str(), sessions = aligned, "thread_archive_policy_reconciled");
+  tracing::info!(archive_mode = mode.as_str(), sessions = aligned, rewritten, "thread_archive_policy_reconciled");
   Ok(())
+}
+
+/// Whether the stored archive fields already hold the values a write for `mode` would set, so that write would change
+/// no byte. A field the session does not store yet differs from the configuration.
+fn stored_fields_match(meta: &SessionMetadata, mode: ArchiveMode) -> StoreResult<bool> {
+  let inbound = match session_archive::inbound_at_of(meta)? {
+    Some(time) => json!(time.to_str()),
+    // A ttl session without an inbound time starts its clock at this write.
+    None if mode == ArchiveMode::Ttl => return Ok(false),
+    None => Value::Null,
+  };
+  Ok(
+    meta.extra(session_archive::MODE_FIELD) == Some(&json!(mode.as_str()))
+      && meta.extra(session_archive::INBOUND_FIELD) == Some(&inbound),
+  )
 }
 
 /// The registered server-start reconcile step.

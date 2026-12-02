@@ -1,7 +1,8 @@
 //! Git helpers for task runs, the delivery chain and the improve loop.
 //!
 //! Base-branch resolution, worktree creation and removal, and the remote push/fetch probes. One subprocess path
-//! (`git_proc_bytes`) serves the whole module; every caller keeps its own timeout policy and error text.
+//! (`git_proc_bytes`, over `charliebot_core::git::output_within`) serves the whole module; every caller keeps its own
+//! timeout policy and error text.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -18,8 +19,6 @@ use charliebot_core::text_repr;
 use charliebot_registry::worktree_removal::WorktreeRemoval;
 use futures_util::future::BoxFuture;
 use ignore::WalkBuilder;
-use tokio::process::Command;
-use tokio::time::timeout;
 
 /// Timeout for each read-class git subprocess (`SUBPROCESS_GIT_READ_TIMEOUT_ASYNC`).
 const SUBPROCESS_GIT_READ_TIMEOUT_ASYNC: Duration = Duration::from_secs(30);
@@ -45,24 +44,9 @@ const WORKTREE_RETRY_BACKOFF_S: f64 = 0.1;
 const SYMREF_PREFIX: &str = "ref: refs/heads/";
 
 // Test hooks (`test-hooks` feature, dev-dependency only): the hook values keep the
-// hung-git tests under a second, and the git program override routes the module's
-// subprocesses through a test's `/bin/sh` script. Production builds keep the limits
-// above and run plain `git`.
-#[cfg(feature = "test-hooks")]
-static GIT_PROGRAM_OVERRIDE: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
-
-/// The git program the module spawns, with the arguments prepended before its own.
-#[cfg(feature = "test-hooks")]
-pub fn set_git_program_override(program: &str, prefix_args: &[&str]) {
-  let mut override_value = GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned");
-  *override_value = Some((program.to_string(), prefix_args.iter().map(|argument| argument.to_string()).collect()));
-}
-
-/// Restores the plain `git` spawn.
-#[cfg(feature = "test-hooks")]
-pub fn clear_git_program_override() {
-  *GIT_PROGRAM_OVERRIDE.lock().expect("git program override is not poisoned") = None;
-}
+// hung-git tests under a second. Production builds keep the limits above. The git
+// program override that routes these subprocesses through a test's script lives in
+// `charliebot_core::git`, which spawns them.
 
 /// The write-class limit a test set in place of the hook value; `None` keeps the hook value.
 #[cfg(feature = "test-hooks")]
@@ -84,20 +68,6 @@ impl Drop for GitWriteTimeoutOverride {
 pub fn override_git_write_timeout(limit: Duration) -> GitWriteTimeoutOverride {
   *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned") = Some(limit);
   GitWriteTimeoutOverride
-}
-
-#[cfg(feature = "test-hooks")]
-fn git_program() -> (String, Vec<String>) {
-  GIT_PROGRAM_OVERRIDE
-    .lock()
-    .expect("git program override is not poisoned")
-    .clone()
-    .unwrap_or_else(|| ("git".to_string(), Vec::new()))
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn git_program() -> (String, Vec<String>) {
-  ("git".to_string(), Vec::new())
 }
 
 /// The test-build limit for write and remote calls: 300 ms, which keeps the hung-git tests under a second.
@@ -189,46 +159,15 @@ impl GitProcError {
   }
 }
 
-/// Spawn git in *repo_path*, read both pipes under *limit*, and kill the process on timeout
-/// The timeout surfaces as [`GitProcError::TimedOut`] so each caller
-/// keeps its own timeout policy.
+/// Run git in *repo_path* with *args*, reading both pipes under *limit*, through the core git owner's timed run.
+/// The timeout surfaces as [`GitProcError::TimedOut`] so each caller keeps its own timeout policy.
 async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
-  let (program, prefix_args) = git_program();
-  let mut command = Command::new(program);
-  command
-    .args(prefix_args)
-    .args(args)
-    .current_dir(repo_path)
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .kill_on_drop(true);
-  match timeout(limit, command.output()).await {
-    Ok(Ok(output)) => {
+  match charliebot_core::git::output_within(repo_path, args, None, &[], limit).await {
+    Ok(Some(output)) => {
       Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
     }
-    Ok(Err(error)) => Err(GitProcError::Spawn(error.to_string())),
-    Err(_) => Err(GitProcError::TimedOut),
-  }
-}
-
-/// Spawn `git -C <repo> <args>` with piped output under *limit*.
-async fn git_c_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
-  let (program, prefix_args) = git_program();
-  let mut command = Command::new(program);
-  command
-    .args(prefix_args)
-    .arg("-C")
-    .arg(repo_path)
-    .args(args)
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .kill_on_drop(true);
-  match timeout(limit, command.output()).await {
-    Ok(Ok(output)) => {
-      Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
-    }
-    Ok(Err(error)) => Err(GitProcError::Spawn(error.to_string())),
-    Err(_) => Err(GitProcError::TimedOut),
+    Ok(None) => Err(GitProcError::TimedOut),
+    Err(error) => Err(GitProcError::Spawn(error.to_string())),
   }
 }
 
@@ -385,8 +324,7 @@ pub async fn git_current_branch(repo_path: &Path) -> anyhow::Result<String> {
 /// The full commit sha *rev* resolves to, or `None` when it does not exist.
 pub async fn git_rev_parse(repo_path: &Path, rev: &str) -> Option<String> {
   let commit_object = format!("{rev}^{{commit}}");
-  match git_c_proc_bytes(repo_path, &["rev-parse", "--verify", &commit_object], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await
-  {
+  match git_proc_bytes(repo_path, &["rev-parse", "--verify", &commit_object], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
     Ok(proc) if proc.returncode == 0 => {
       let out = trimmed(&proc.stdout);
       (!out.is_empty()).then_some(out)
@@ -1150,7 +1088,7 @@ pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &s
   let checks: [(&str, Vec<&str>); 2] =
     [("existence", object_exists_args(&commit_object).to_vec()), ("ancestry", ancestry_args(commit, branch).to_vec())];
   for (label, args) in checks {
-    match git_c_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+    match git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
       Ok(proc) if proc.returncode == 0 => {}
       Ok(proc) => {
         let detail = trimmed(&proc.stderr);

@@ -403,6 +403,32 @@ remote_run_remote_command() {
     "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
 }
 
+# The origin of this upload: the caller's HEAD commit and its tree, read from the caller's clone. Only a git worktree has
+# one, and an unborn HEAD has none, so both stay empty there. Sets REMOTE_RUN_ORIGIN_COMMIT and REMOTE_RUN_ORIGIN_TREE.
+remote_run_read_origin() {
+  REMOTE_RUN_ORIGIN_COMMIT=
+  REMOTE_RUN_ORIGIN_TREE=
+  if [[ $REMOTE_RUN_SYNC_MODE == worktree ]] \
+    && REMOTE_RUN_ORIGIN_COMMIT=$(git -C "$REMOTE_RUN_WORKTREE_ROOT" rev-parse --verify --quiet 'HEAD^{commit}'); then
+    REMOTE_RUN_ORIGIN_TREE=$(git -C "$REMOTE_RUN_WORKTREE_ROOT" rev-parse 'HEAD^{tree}')
+  fi
+}
+
+# The remote shell command that records this upload's origin in the synced repository's git config, as
+# remote-run.originCommit and remote-run.originTree. An upload with no origin clears both keys, so a record from an
+# earlier sync of the same tree never names a commit that this sync did not come from. The bench host's identity check
+# (dev/poor-network/harness-identity.mjs) reads the two keys.
+remote_run_origin_command() {
+  if [[ -n $REMOTE_RUN_ORIGIN_COMMIT ]]; then
+    printf 'git config remote-run.originCommit %s && git config remote-run.originTree %s' \
+      "$REMOTE_RUN_ORIGIN_COMMIT" "$REMOTE_RUN_ORIGIN_TREE"
+  else
+    printf '%s; %s' \
+      'git config --unset-all remote-run.originCommit || [[ $? -eq 5 ]]' \
+      'git config --unset-all remote-run.originTree || [[ $? -eq 5 ]]'
+  fi
+}
+
 remote_run_owner_record_query() {
   local owner_path=$1
   printf 'if [[ -e "%s" || -L "%s" ]]; then

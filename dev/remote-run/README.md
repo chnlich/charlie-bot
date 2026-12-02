@@ -119,6 +119,10 @@ executes the copy named for its own checkout's content hash.
 6. The remote preparation, before the command:
    - a synthetic git commit with an `origin/main` ref in the synced tree, refreshed after every
      upload, so tests that read git history pass;
+   - the caller's origin, in the synced repository's git config: `remote-run.originCommit` is the caller's HEAD
+     commit and `remote-run.originTree` its tree id, both read from the caller's worktree at upload. A sync from a
+     directory outside git, or from a worktree with no commit, clears both keys. The synthetic commit is not the
+     origin: a consumer that names the synced source reads these keys, not `HEAD`;
    - a short `TMPDIR` on the `/dev/shm` tmpfs, so release trial socket paths fit the trial's
      `sun_path` preflight and a test's fsync does not wait on the build host's disk;
    - `node_modules`, when the tree has a `package-lock.json` and no `node_modules`;

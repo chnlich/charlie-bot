@@ -396,8 +396,11 @@ fi
 # The upload excludes .git, so the remote tree has no history, and release tests that read git
 # history fail with 128. Keep a synthetic commit and an origin/main ref in every synced tree, and
 # refresh them after each upload so HEAD matches the uploaded files. A commit that finds nothing
-# to commit exits 1, which is fine.
-remote_commit_command="cd \"$base/trees/$tree_name\" || exit 2; if [[ ! -e .git ]]; then git init -q -b main || exit 2; fi; git add -A || exit 2; git -c user.name=remote-run -c user.email=remote-run@localhost commit -q -m 'remote-run sync' || [[ \$? -eq 1 ]]; git update-ref refs/remotes/origin/main HEAD"
+# to commit exits 1, which is fine. The same command records the caller's origin commit and its tree in the synced
+# repository's git config (remote_run_origin_command), so the bench host can name the commit this tree came from.
+remote_run_read_origin
+origin_command=$(remote_run_origin_command)
+remote_commit_command="cd \"$base/trees/$tree_name\" || exit 2; if [[ ! -e .git ]]; then git init -q -b main || exit 2; fi; git add -A || exit 2; git -c user.name=remote-run -c user.email=remote-run@localhost commit -q -m 'remote-run sync' || [[ \$? -eq 1 ]]; git update-ref refs/remotes/origin/main HEAD; $origin_command"
 if remote_run_capture "$remote_commit_command"; then
   :
 else

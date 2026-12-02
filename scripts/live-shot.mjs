@@ -144,6 +144,8 @@ async function launch(binary) {
     '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
     `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
   ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  // A browser that exits resets both pipes. The exit reports the failure, so the pipes need no handler of their own.
+  child.stdio[3].on('error', () => {});
   child.stdio[4].on('error', () => {});
   const exited = new Promise((resolve) => {
     child.once('exit', resolve);

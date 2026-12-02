@@ -763,7 +763,8 @@ pub async fn arm_landing(site: &Site, owner: &Owner, pr: u64, sha: &str) -> anyh
   if queued_command_pending(&wakes, sha) {
     return Ok(Armed::Existing);
   }
-  for wake in wakes.iter().filter(|wake| is_landing_wake(&wake.message)) {
+  let landing_wakes = wakes.iter().filter(|wake| is_landing_wake(&wake.message));
+  for wake in landing_wakes {
     owner.cancel(&wake.id).await?;
   }
   let view = site.read().await?;
@@ -889,7 +890,9 @@ pub async fn pr_merge_gate(
     if let Pushed::Refused(err) = site.push(&[change]).await? {
       anyhow::bail!("could not replace the entry of the older head of PR {pr}: {}: {err}", name.refname());
     }
-    for wake in owner.pending().await?.iter().filter(|wake| wake.message == pr_merge_wake(pr)) {
+    let pending_wakes = owner.pending().await?;
+    let pr_merge_wakes = pending_wakes.iter().filter(|wake| wake.message == pr_merge_wake(pr));
+    for wake in pr_merge_wakes {
       owner.cancel(&wake.id).await?;
     }
     replaced = true;

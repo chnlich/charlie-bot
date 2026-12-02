@@ -358,6 +358,7 @@ mod tests {
   }
 
   #[tokio::test]
+  #[ignore = "integration"]
   async fn references_are_checked_after_fetching_the_remote() {
     fn git(dir: &Path, args: &[&str]) {
       let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();

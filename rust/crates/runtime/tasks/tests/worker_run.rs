@@ -1338,7 +1338,8 @@ async fn a_routed_verify_delegation_launches_on_a_light_member() -> anyhow::Resu
   let cfg = home_config(&stack, &options, LIGHT_POOL_BACKENDS)?;
   let router_dir = tempfile::tempdir()?;
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["light"]), &[])?;
-  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body =
+    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, _) = delegate_and_run(&stack, body, &["fake", "fake2"]).await?;
   assert_child_keeps_pool_and_member(&stack, &child_id, "light", &["fake", "fake2"]).await
@@ -1636,7 +1637,7 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
 
   let request: Value = serde_json::from_slice(&std::fs::read(capture)?)?;
   assert_eq!(request["role"], "verify");
-  assert_eq!(request["text"], "confirm the change");
+  assert_eq!(request["text"], task_spec_markdown("confirm the change"));
   assert_eq!(request["session_backend"], "fake", "the manager's backend, which the router sees");
   assert_eq!(
     request["candidates"],
@@ -1656,7 +1657,8 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body = json!({"session_id": manager, "description": task_spec_markdown("implement the change"), "task_type": "implement"});
+  let body =
+    json!({"session_id": manager, "description": task_spec_markdown("implement the change"), "task_type": "implement"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1679,7 +1681,8 @@ async fn a_verify_router_failure_takes_the_verify_selection() -> anyhow::Result<
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body =
+    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1733,7 +1736,8 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
     &[],
   )?;
 
-  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body =
+    json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1969,7 +1973,8 @@ async fn a_verify_from_an_auto_session_selects_another_member() -> anyhow::Resul
     .dispatch
     .admit_input(&manager.id, event_types::USER, "Take off and verify this work.", "user", json!({}))
     .await?;
-  let body = json!({"session_id": manager.id, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
+  let body =
+    json!({"session_id": manager.id, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, run) = delegate_and_run(&stack, body, &["fake", "fake2", "fake3"]).await?;
 
@@ -2063,8 +2068,7 @@ async fn a_priority_pool_delegation_rotates_its_subscription_members() -> anyhow
   let (first_id, first_run) = delegate_and_run(&stack, quick_edit_body(&parent.id), &members).await?;
   assert_eq!(first_run.backend.as_deref(), Some("fake"), "the subscription position starts at the list head");
   // The request id derives from the description, so a second delegation needs its own description.
-  let second_body =
-    json!({"session_id": parent.id, "description": task_spec_markdown("run the second quick edit"), "task_type": "quick-edit"});
+  let second_body = json!({"session_id": parent.id, "description": task_spec_markdown("run the second quick edit"), "task_type": "quick-edit"});
   let (second_id, second_run) = delegate_and_run(&stack, second_body, &members).await?;
   assert_eq!(second_run.backend.as_deref(), Some("fake2"), "the position moved past fake");
 

@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow.workspace = true
 charliebot-cli-common.workspace = true
+charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-html.workspace = true
 charliebot-registry.workspace = true

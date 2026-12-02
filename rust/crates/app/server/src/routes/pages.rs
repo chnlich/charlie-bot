@@ -20,6 +20,7 @@ use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
 use charliebot_compat::routing::get_only;
+use charliebot_compat::session_links::session_page_path;
 use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
@@ -526,7 +527,7 @@ fn chat_page(
     })()
   };
   let initial_sessions_json = match listing_result {
-    Ok(PageListing::Redirect(session_id)) => return Ok(responses::redirect(&format!("/?session={session_id}"))),
+    Ok(PageListing::Redirect(session_id)) => return Ok(responses::redirect(&session_page_path(&session_id))),
     Ok(PageListing::Text(text)) => text,
     Err(error) => {
       tracing::error!(error = %error, "list_sessions_failed");

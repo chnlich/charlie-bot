@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use charliebot_chat_threads::thread_entry::ThreadEventData;
+use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::CallerIdentity;
@@ -177,7 +178,7 @@ async fn session_link(features: &FeatureContext, session_id: &str) -> Option<Str
     .server
     .public_url
     .as_deref()
-    .map(|public_url| format!("{}/?session={session_id}", public_url.trim_end_matches('/')))
+    .map(|public_url| format!("{}{}", public_url.trim_end_matches('/'), session_page_path(session_id)))
 }
 
 async fn notify_read_failure(

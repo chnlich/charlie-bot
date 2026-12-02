@@ -15,6 +15,7 @@ use charliebot_cli_common::draft::REGISTER_PATH;
 use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, text_field};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
+use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_registry::FeatureContext;
@@ -111,7 +112,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   }
   responses::json(
     StatusCode::OK,
-    &json!({(log::DRAFT_ID): draft_id, "card": format!("/?session={session_id}#draft-{draft_id}")}),
+    &json!({(log::DRAFT_ID): draft_id, "card": format!("{}#draft-{draft_id}", session_page_path(&session_id))}),
   )
 }
 

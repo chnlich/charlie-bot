@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::{layout, metadata};
@@ -77,7 +78,7 @@ pub struct Candidate {
 impl Candidate {
   /// The session's link, the form the chat UI opens a session with.
   pub fn url(&self) -> String {
-    session_url(&self.session_id)
+    session_page_path(&self.session_id)
   }
 
   /// The candidate's JSONL object.
@@ -102,11 +103,6 @@ impl Candidate {
     }
     Value::Object(value)
   }
-}
-
-/// The link the chat UI opens a session with.
-pub fn session_url(session_id: &str) -> String {
-  format!("/?session={session_id}")
 }
 
 /// One user message of a session's chat log.

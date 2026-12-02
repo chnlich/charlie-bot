@@ -26,7 +26,7 @@ use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body, init_repo_with_origin, post_delegate,
-  post_delegate_as, post_internal, result_script, settle_until, write_sitrep,
+  post_delegate_as, post_internal, result_script, settle_until, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 
@@ -94,7 +94,7 @@ async fn user_message(stack: &Stack, session_id: &str, content: &str) -> anyhow:
 fn delegate_body(session_id: &str, repo: &Path, task_type: &str) -> Value {
   json!({
     "session_id": session_id,
-    "description": "## Goal\n\nfix the thing\n",
+    "description": task_spec_markdown("## Goal\n\nfix the thing"),
     "task_type": task_type,
     "keep_worktree": false,
     "repo_path": repo.display().to_string(),
@@ -106,7 +106,7 @@ fn delegate_body(session_id: &str, repo: &Path, task_type: &str) -> Value {
 fn verify_body(session_id: &str) -> Value {
   json!({
     "session_id": session_id,
-    "description": "## Goal\n\ncheck the thing\n",
+    "description": task_spec_markdown("## Goal\n\ncheck the thing"),
     "task_type": "verify",
     "keep_worktree": false,
     "repo_path": null,
@@ -530,7 +530,7 @@ async fn delegate_task_verify_rejects_repo_path() -> anyhow::Result<()> {
   let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
   let body = json!({
     "session_id": manager.id,
-    "description": "check",
+    "description": task_spec_markdown("check"),
     "task_type": "verify",
     "repo_path": repo.display().to_string(),
     "base_branch": null,
@@ -559,7 +559,7 @@ async fn repo_scoped_types_take_repo_and_base_together() -> anyhow::Result<()> {
     for half in ["repo", "branch"] {
       let body = json!({
         "session_id": manager.id,
-        "description": "do it",
+        "description": task_spec_markdown("do it"),
         "task_type": task_type,
         "repo_path": (half == "repo").then(|| repo.display().to_string()),
         "base_branch": (half == "branch").then_some("main"),
@@ -586,7 +586,7 @@ async fn repo_less_request_passes_the_schema_gate() -> anyhow::Result<()> {
   for task_type in ["implement", "quick-edit", "script-run"] {
     let body = json!({
       "session_id": manager.id,
-      "description": "do it",
+      "description": task_spec_markdown("do it"),
       "task_type": task_type,
       "repo_path": null,
       "base_branch": null,

@@ -371,6 +371,11 @@ pub fn result_script(text: &str) -> String {
   format!("printf '%s\\n' '{}'", json!({"type": "result", "subtype": "success", "result": text}))
 }
 
+/// A task-spec text whose fixture declares no output files.
+pub fn task_spec_markdown(goal: &str) -> String {
+  format!("{}\n\n## Expected Outputs\n- (none)\n", goal.trim_end())
+}
+
 /// The synthetic option a node runs on: a `/bin/sh` script that prints nothing.
 pub fn script_option(id: &str, script: &str) -> BackendOption {
   let mut type_fields = Mapping::new();
@@ -910,6 +915,14 @@ impl Stack {
 
   /// Persist a run's terminal fact through the dispatcher's finish path.
   pub async fn finish(&self, session_id: &str, run_id: &str, outcome: RunOutcomeKind) -> anyhow::Result<RunRecord> {
+    if outcome == RunOutcomeKind::Success {
+      let run_dir = self.store().run_dir(session_id, run_id);
+      let events = run_dir.join(run_records::RUN_EVENTS_NAME);
+      if !run_dir.join("report.md").is_file() && (!events.is_file() || std::fs::metadata(&events)?.len() == 0) {
+        std::fs::create_dir_all(&run_dir)?;
+        std::fs::write(&events, format!("{}\n", json!({"type": "result", "result": "Synthetic run conclusion."})))?;
+      }
+    }
     Ok(self.dispatch.finish_run(session_id, run_id, RunOutcome::new(outcome)).await?)
   }
 
@@ -1048,7 +1061,7 @@ pub fn write_sitrep(dir: &Path) -> anyhow::Result<PathBuf> {
 pub fn cold_read_body(session_id: &str, page: &Path) -> Value {
   json!({
     "session_id": session_id,
-    "description": format!("cold read of {}", page.display()),
+    "description": task_spec_markdown(&format!("cold read of {}", page.display())),
     (TASK_TYPE_FIELD): "cold-read",
     "cold_read": {
       (COLD_READ_PAGE_PATH_FIELD): page.display().to_string(),
@@ -1066,7 +1079,7 @@ pub fn last_child_report(stack: &Stack, manager_id: &str) -> anyhow::Result<Valu
 /// A cold-read task spec over a page that the replay never reads: the named-error paths stop before the page.
 pub fn cold_read_spec(page: &Path) -> TaskSpec {
   TaskSpec {
-    goal: "synthetic cold read".to_string(),
+    goal: task_spec_markdown("synthetic cold read"),
     task_type: Some(charliebot_store::metadata::TaskType::ColdRead),
     cold_read: Some(charliebot_store::metadata::ColdReadSpec {
       page_path: page.display().to_string(),
@@ -1080,7 +1093,7 @@ pub fn cold_read_spec(page: &Path) -> TaskSpec {
 /// A worker task spec with a repository, as an implement node carries.
 pub fn implement_spec(repo: &Path) -> TaskSpec {
   TaskSpec {
-    goal: "synthetic implement".to_string(),
+    goal: task_spec_markdown("synthetic implement"),
     repo_path: Some(repo.display().to_string()),
     base_branch: Some("main".to_string()),
     task_type: Some(charliebot_store::metadata::TaskType::Implement),

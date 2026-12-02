@@ -19,6 +19,10 @@ import { LIVE_CPU_TAIL, OPEN } from './profile.mjs';
 import { assertSameTargetAsBefore, expectedTargetsFrom, newestRowMessage, targetIdentity } from './newest-row.mjs';
 import { Tabs, waitFor } from './tabs.mjs';
 
+// The suite drives the Chrome that POOR_NETWORK_CHROME names. The check runs at load, so a run without one exits here,
+// before any test starts a server.
+chromeBinary();
+
 const DOC_URL = 'https://localhost:8443/?session=open';
 
 test('the asset version is read from the folded declaration the server serves, and from the spaced one', () => {

@@ -914,7 +914,7 @@ fn write_task_log(
         ("outcome".to_string(), json!(close.outcome)),
         ("summary".to_string(), json!(close.summary)),
         (event_types::RESULT_REFS.to_string(), json!([])),
-        ("run_ids".to_string(), json!(session.runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>())),
+        (event_types::RUN_IDS.to_string(), json!(session.runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>())),
         (
           control_events::REPORT_TO_FIELD.to_string(),
           close.report_to.map_or(Value::Null, |parent| Value::String(plan.sessions[parent].id.clone())),

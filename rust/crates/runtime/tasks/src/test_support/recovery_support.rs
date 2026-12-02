@@ -889,7 +889,7 @@ impl Stack {
         ("outcome".to_string(), json!("completed")),
         ("summary".to_string(), json!("synthetic close")),
         (event_types::RESULT_REFS.to_string(), json!([])),
-        ("run_ids".to_string(), json!([])),
+        (event_types::RUN_IDS.to_string(), json!([])),
         (REPORT_TO_FIELD.to_string(), Value::Null),
       ],
     );
@@ -1156,7 +1156,8 @@ impl SyntheticLoop {
         tree.request_stop(child_id, &run.id, &format!("loop-close:{}", run.id)).await?;
       }
     }
-    let evidence = json!({"summary": close.summary, (event_types::RESULT_REFS): close.result_refs, "run_ids": []});
+    let evidence =
+      json!({"summary": close.summary, (event_types::RESULT_REFS): close.result_refs, (event_types::RUN_IDS): []});
     tree.completion().close_sequence_child(child_id, "synthetic-loop-close", &close.outcome, &evidence).await?;
     Ok(true)
   }

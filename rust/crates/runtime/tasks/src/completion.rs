@@ -917,7 +917,7 @@ impl TaskCompletion {
         (event_types::OWNER_RUN_ID.to_string(), json!(owner_run_id)),
         ("summary".to_string(), json!(evidence.summary)),
         (event_types::RESULT_REFS.to_string(), json!(evidence.result_refs)),
-        ("run_ids".to_string(), json!(evidence.run_ids)),
+        (event_types::RUN_IDS.to_string(), json!(evidence.run_ids)),
       ],
     );
     self.store().append_control_fact(&guard, session_id, event).await?;
@@ -2328,7 +2328,7 @@ fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidenc
   Ok(CompletionEvidence {
     summary: string_field("summary"),
     result_refs: strings_field(event_types::RESULT_REFS)?,
-    run_ids: strings_field("run_ids")?,
+    run_ids: strings_field(event_types::RUN_IDS)?,
     ..CompletionEvidence::default()
   })
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Yields the production code of Rust files: every line outside a test element, as `path:line:text`, the form `grep -n`
-// prints, so a scan's pattern matches production lines only.
+// prints, so a scan's pattern matches production lines only. With `--test`, it yields the other lines instead: the test
+// code that the default leaves out, in the same form.
 //
 // A test element is what an attribute marks as test-only: #[cfg(test)] on an item, a field, a variant, a statement or a
 // match arm, and #[test] or a path ending in ::test (such as #[tokio::test]) on a function. The element runs from its
@@ -13,7 +14,7 @@
 // module file is missing or ambiguous fails with its path and line on stderr and exit 1. Nothing reaches stdout then.
 // The stderr summary line names the tool's revision, a hash of this file's text.
 //
-// Usage: node dev/improve/rust-production-scan.mjs <file-or-directory>...
+// Usage: node dev/improve/rust-production-scan.mjs [--test] <file-or-directory>...
 
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -25,7 +26,7 @@ const REVISION = createHash('sha256')
   .digest('hex')
   .slice(0, 12);
 
-const USAGE = 'usage: node rust-production-scan.mjs <file-or-directory>...\n';
+const USAGE = 'usage: node rust-production-scan.mjs [--test] <file-or-directory>...\n';
 const CLOSE_OF = new Map([
   ['(', ')'],
   ['[', ']'],
@@ -593,26 +594,41 @@ function parseFile(display) {
   return { display, source, ...analyze(source, tokens) };
 }
 
-// The `path:line:text` lines of one file's production code. A masked character prints as a space.
-function productionLines(owner) {
-  const { source, mask } = owner;
+// The `path:line:text` lines of one file in one mode. A line that keeps production code prints in the default mode,
+// with each test character as a space. A line of test code prints in the test mode, as written. A file that is test
+// code as a whole (`wholeTest`) has no production line.
+function codeLines({ display, source, mask }, wholeTest, testMode) {
   const lines = [];
   source.lineStarts.forEach((start, index) => {
     const end = index + 1 < source.lineStarts.length ? source.lineStarts[index + 1] - 1 : source.text.length;
-    let line = '';
-    for (let offset = start; offset < end; offset++) line += mask[offset] ? ' ' : source.text[offset];
-    line = line.replace(/\r$/, '');
-    if (line.trim() !== '') lines.push(`${owner.display}:${index + 1}:${line}`);
+    let written = '';
+    let masked = '';
+    for (let offset = start; offset < end; offset++) {
+      written += source.text[offset];
+      masked += mask[offset] ? ' ' : source.text[offset];
+    }
+    written = written.replace(/\r$/, '');
+    masked = masked.replace(/\r$/, '');
+    if (written.trim() === '') return;
+    const test = wholeTest || masked.trim() === '';
+    if (testMode && test) lines.push(`${display}:${index + 1}:${written}`);
+    else if (!testMode && !test) lines.push(`${display}:${index + 1}:${masked}`);
   });
   return lines;
 }
 
-// Every .rs file under `dir`, sorted, skipping `tests` directories.
-function walk(dir, out) {
+// A file that is test code as a whole, read without parsing: every line of it is test code.
+function readUnit(display) {
+  const source = new Source(display, readFileSync(display, 'utf8'));
+  return { display, source, mask: new Uint8Array(source.text.length) };
+}
+
+// Every .rs file under `dir`, sorted. A `tests` directory is skipped unless `withTests` is set.
+function walk(dir, out, withTests) {
   for (const name of readdirSync(dir).sort()) {
     const entry = path.join(dir, name);
     if (statSync(entry).isDirectory()) {
-      if (name !== 'tests') walk(entry, out);
+      if (withTests || name !== 'tests') walk(entry, out, withTests);
     } else if (name.endsWith('.rs')) {
       out.push(entry);
     }
@@ -624,14 +640,16 @@ function underTests(p) {
   return path.normalize(p).split(path.sep).includes('tests');
 }
 
-function scan(args) {
+// Scans the files that `args` name. The default mode prints the production lines of the production files. The test
+// mode prints the lines that the default leaves out, and reads the files under `tests/` directories too.
+function scan(args, testMode) {
   const files = new Map();
   for (const arg of args) {
-    if (underTests(arg)) {
+    if (!testMode && underTests(arg)) {
       process.stderr.write(`rust-production-scan: skipped ${arg}: under a tests/ directory\n`);
     } else if (statSync(arg).isDirectory()) {
       const found = [];
-      walk(arg, found);
+      walk(arg, found, testMode);
       for (const file of found) files.set(path.resolve(file), file);
     } else {
       files.set(path.resolve(arg), arg);
@@ -644,14 +662,15 @@ function scan(args) {
     if (!analyses.has(key)) analyses.set(key, parseFile(display));
     return analyses.get(key);
   };
-  const scanned = [...files.values()].map(analysisOf);
+  // A file under a tests/ directory is not parsed, so its module declarations leave out no other file.
+  const scanned = [...files.values()].filter((display) => !underTests(display)).map(analysisOf);
 
-  const leftOut = new Set();
+  const leftOut = new Map();
   const pending = [];
   const leaveOut = (display) => {
     const key = path.resolve(display);
     if (!leftOut.has(key)) {
-      leftOut.add(key);
+      leftOut.set(key, display);
       pending.push(display);
     }
   };
@@ -668,20 +687,29 @@ function scan(args) {
     for (const decl of owner.decls) leaveOut(moduleFile(owner, decl));
   }
 
-  const kept = scanned.filter((owner) => !leftOut.has(path.resolve(owner.display)));
-  if (kept.length === 0) {
-    throw new ScanError(`no production Rust file under ${args.join(' ')}`);
+  const units = new Map();
+  for (const [key, display] of files) {
+    units.set(key, underTests(display) ? readUnit(display) : analysisOf(display));
   }
-  const lines = kept.flatMap(productionLines);
+  for (const [key, display] of leftOut) {
+    if (!units.has(key)) units.set(key, analysisOf(display));
+  }
+  const read = [...units].filter(([key]) => testMode || !leftOut.has(key));
+  if (read.length === 0) {
+    throw new ScanError(`no ${testMode ? 'Rust' : 'production Rust'} file under ${args.join(' ')}`);
+  }
+  const lines = read.flatMap(([key, unit]) => codeLines(unit, leftOut.has(key) || underTests(unit.display), testMode));
+  const summary = testMode
+    ? `${read.length} files, ${lines.length} test lines, ${leftOut.size} test-module files included`
+    : `${read.length} files, ${lines.length} production lines, ${leftOut.size} test-module files left out`;
   process.stdout.write(lines.map((line) => `${line}\n`).join(''));
-  process.stderr.write(
-    `rust-production-scan ${REVISION}: ${kept.length} files, ${lines.length} production lines, ` +
-      `${leftOut.size} test-module files left out\n`,
-  );
+  process.stderr.write(`rust-production-scan ${REVISION} ${testMode ? '--test' : 'production'}: ${summary}\n`);
   return 0;
 }
 
-function run(args) {
+function run(argv) {
+  const testMode = argv.includes('--test');
+  const args = argv.filter((arg) => arg !== '--test');
   if (args.length === 0) {
     process.stderr.write(USAGE);
     return 2;
@@ -697,7 +725,7 @@ function run(args) {
     }
   }
   try {
-    return scan(args);
+    return scan(args, testMode);
   } catch (error) {
     if (!(error instanceof ScanError)) throw error;
     process.stderr.write(`rust-production-scan: ${error.message}\n`);

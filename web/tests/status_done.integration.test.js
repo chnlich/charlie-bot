@@ -157,6 +157,8 @@ async function launchChrome(profileDir) {
   return {child, cdp};
 }
 
+// Resolves once the status panel module has wired its open function. shared.js wires window.__status before the
+// module loads and carries no openSessionStatusPanel, so the object alone does not show that the module has run.
 async function openPage(cdp, url) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
@@ -166,8 +168,11 @@ async function openPage(cdp, url) {
   await page.send('Runtime.enable');
   await page.send('Page.navigate', {url});
   const deadline = Date.now() + 15000;
-  while (!(await page.evaluate('typeof window.__status === "object"'))) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the status panel module');
+  const wired = 'typeof window.__status === "object" && typeof window.__status.openSessionStatusPanel === "function"';
+  while (!(await page.evaluate(wired))) {
+    if (Date.now() > deadline) {
+      throw new Error('timed out waiting for the status panel module to wire openSessionStatusPanel');
+    }
     await sleep(50);
   }
   return page;

@@ -413,8 +413,10 @@ A clone holds one checkout, so its claim is the work of the branch that checkout
 A clone or record that cannot be read stops the list with an error naming the condition.
 The runner's own checkout names nothing at all.
 Both computations read `origin/main` from a fetch made before they compare a branch against it, because a stale ref would make merged work look live.
-The launcher fetches it from origin into `refs/improve/inflight/<branch prefix>` in this host's main checkout.
-The runner fetches it once from origin into its direction clone, then copies that commit into `refs/improve/inflight/<direction>` of each other clone by a local fetch, so the scan makes no network call per clone; it reads each clone's origin copy of a branch from that clone's remote-tracking ref, which the clone's own fetches and pushes update.
+The launcher fetches it from origin into `refs/improve/inflight/<branch prefix>` in this host's main checkout, and asks origin for each branch's head.
+The runner reads origin once per round start: it lists origin's heads and fetches `origin/main` and the branches the clones carry into its direction clone, under `refs/improve/round-origin/<launch id>/`. The scan removes those refs when it ends.
+Each other clone takes `origin/main` from that clone by a local fetch into `refs/improve/inflight/<direction>`, and compares each branch with that snapshot by a local fetch too, so the scan contacts no clone's origin, and no remote-tracking ref decides a branch's state.
+A failed origin read or local transfer stops the round and names its clone.
 Neither computation writes `refs/remotes/origin/main` or `FETCH_HEAD`: the directions start in a burst, so concurrent launches, rounds and operators fetch those shared refs themselves.
 The claim rule, stated once here: a claim in the list refuses a diff only when the round's change newly conflicts with the claimant's work on that path, so a claimant that already conflicts with origin/main does not block a round that leaves that conflict as it is.
 The test merges the claimant's commit twice with `git merge-tree --write-tree`, once with the round's head and once with origin/main, and compares the two merges. The commit is the claimant branch's tip on origin, or, for a `local-only` claim that names a commit, that commit (the local-only rule below). It is one function, `check_inflight_claims` in `dev/improve/claim-check.sh`.

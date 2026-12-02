@@ -325,23 +325,23 @@ rewrite_command() {
 # printed in the list's form against the main ref this scan writes into the clone. A branch the checkout does not
 # carry claims no path, and its open pull request, when one exists, is already on the launcher's list.
 #
-# The scan's one network call is the round's own origin/main fetch. Every other clone takes that commit from the
-# round's clone by a local fetch, and each clone's branch state comes from its own remote-tracking refs, so a clone's
-# origin cannot fail the round.
+# The scan reads origin once per round start, in read_round_origin: origin's heads, origin/main and the branches the
+# clones carry, all into the round's own clone. Every other clone takes origin/main from that clone by a local fetch, and
+# compares its branch with the snapshot by a local fetch too. No other clone's origin is contacted, so a clone's origin
+# cannot fail the round. A failed origin read or local transfer stops the round.
 other_inflight_files() {
   source "$LAUNCH_DIR/inflight-files.sh"
-  local clone other merge_base main_ref source_clone origin_url current_branch
+  local clone other merge_base main_ref source_clone origin_url current_branch index
+  local -a clones=() others=() branches=() named=()
   # A clone's local-only commit is in the clone alone, so its objects go to the launch's local-only directory here.
   INFLIGHT_LOCAL_ONLY_DIR="$LAUNCH_DIR/local-only"
   mkdir -p -- "$INFLIGHT_LOCAL_ONLY_DIR"
-  USE_TRACKING_ORIGIN_STATE=1
+  USE_ROUND_ORIGIN_SNAPSHOT=1
   main_ref="refs/improve/inflight/$direction"
-  # The round's own clone is the source of every transfer. The caller has checked its identity before this fetch
-  # writes into it.
+  # The round's own clone holds the snapshot and is the source of every transfer. The caller has checked its identity
+  # before this scan writes into it.
   source_clone="$ROUND_ROOT/charlie-bot"
   origin_url=$(git -C "$source_clone" remote get-url origin) || fail 1 "cannot read the origin of $source_clone"
-  git -C "$source_clone" fetch --quiet --no-tags --no-write-fetch-head "$origin_url" \
-    +refs/heads/main:"$main_ref" || fail 1 "cannot fetch origin/main in $source_clone"
   for clone in "$HOME_DIR"/improve/*/charlie-bot; do
     [[ -d $clone ]] || continue
     [[ $clone == "$RUNNER_ROOT/charlie-bot" ]] && continue
@@ -350,13 +350,24 @@ other_inflight_files() {
     if ! current_branch=$(git -C "$clone" symbolic-ref --quiet --short HEAD); then
       current_branch=detached
     fi
+    clones+=("$clone")
+    others+=("$other")
+    branches+=("$current_branch")
+    [[ $current_branch == detached ]] || named+=("$current_branch")
+  done
+  # The one origin read of the round: every clone's branch is named, so the snapshot holds each one.
+  read_round_origin "$source_clone" "$origin_url" "refs/improve/round-origin/$launch_id" "${named[@]}"
+  for index in "${!clones[@]}"; do
+    clone=${clones[index]}
+    other=${others[index]}
+    current_branch=${branches[index]}
     if round_is_live "$other"; then
       mark_worktree_state "$clone" open
     else
       mark_worktree_state "$clone" closed
     fi
     git -C "$clone" fetch --quiet --no-tags --no-write-fetch-head "$source_clone" \
-      +"$main_ref":"$main_ref" || fail 1 "cannot fetch origin/main in $clone from $source_clone"
+      +"$round_origin_prefix/main:$main_ref" || fail 1 "cannot fetch origin/main in $clone from $source_clone"
     if [[ $current_branch != detached ]]; then
       if merge_base=$(git -C "$clone" merge-base "$main_ref" "$current_branch" 2>/dev/null); then
         if worktree_has_live_claimant "$clone" "$current_branch"; then
@@ -376,6 +387,7 @@ other_inflight_files() {
       printf 'improve runner: skip worktree %s: no merge base with origin/main\n' "$clone" >&2
     fi
   done
+  drop_round_origin
 }
 
 # Whether a live round of one direction runs anywhere on the host. The clone scan calls this for the

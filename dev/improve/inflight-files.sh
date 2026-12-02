@@ -32,9 +32,10 @@
 # belongs to the caller.
 #
 # Sourced, the file defines the same claimant and path functions the improve
-# runner uses for its clone scan. A sourcing caller that sets
-# USE_TRACKING_ORIGIN_STATE=1 reads each branch's origin copy from the
-# checkout's remote-tracking ref, with no network call. Executed, it prints the list.
+# runner uses for its clone scan. The runner reads origin once with
+# read_round_origin and sets USE_ROUND_ORIGIN_SNAPSHOT=1, so each branch is
+# compared with that snapshot and the scan makes no network call per clone.
+# Executed, it prints the list and asks origin for each branch.
 #
 # The branch state is read only after origin/main is fetched, because a stale
 # origin/main would make merge bases stale. The launches that read this list
@@ -84,13 +85,15 @@ readonly LOCAL_ONLY_FIELD=local-only
 
 # bundle_local_tip <root> <tip>: write the objects that origin lacks of one local-only commit into
 # INFLIGHT_LOCAL_ONLY_DIR as <tip>.pack, unless that directory already holds the pack. The pack holds what the commit
-# reaches and origin's refs do not: main's commits and origin's branch copies are its boundary. The claim check fetches
-# every origin head before it imports the pack, so the boundary is present on the improve host. An empty pack is valid.
-# A missing directory or a git failure stops the script.
+# reaches and origin does not: origin/main and the branch's origin head (branch_origin_tip, absent when origin has no
+# such branch) are its boundary. The claim check fetches every origin head before it imports the pack, so the boundary
+# is present on the improve host. The clone's remote-tracking refs are no boundary: a force-push leaves them stale. An
+# empty pack is valid. A missing directory or a git failure stops the script.
 bundle_local_tip() {
   local root=$1
   local tip=$2
   local pack
+  local -a boundary=("$main_ref")
   if [[ -z ${INFLIGHT_LOCAL_ONLY_DIR:-} ]]; then
     printf 'cannot write the objects of local-only commit %s: INFLIGHT_LOCAL_ONLY_DIR is unset\n' "$tip" >&2
     exit 1
@@ -99,7 +102,10 @@ bundle_local_tip() {
   if [[ -e $pack ]]; then
     return 0
   fi
-  if ! git -C "$root" rev-list --objects "$tip" --not "$main_ref" --remotes=origin \
+  if [[ -n $branch_origin_tip ]]; then
+    boundary+=("$branch_origin_tip")
+  fi
+  if ! git -C "$root" rev-list --objects "$tip" --not "${boundary[@]}" \
     | git -C "$root" pack-objects --quiet --stdout > "$pack.tmp"; then
     rm -f -- "$pack.tmp"
     printf 'cannot write the objects of local-only commit %s in %s\n' "$tip" "$root" >&2
@@ -136,36 +142,111 @@ print_claim() {
   fi
 }
 
+# read_round_origin <repo> <origin> <ref prefix> <branch>...: read origin once for one round, and keep the read in <repo>
+# under <ref prefix>. origin/main goes to <ref prefix>/main. Each named branch that origin has goes to
+# <ref prefix>/heads/<branch>, and round_origin_heads maps each such branch to its tip. One ls-remote lists origin's
+# heads and one fetch brings the refs, so the read makes two network calls however many clones and branches it serves.
+# The fetch names the URL, so no remote-tracking ref moves. A branch that origin has but the caller does not name reads
+# as absent, so the caller names every branch it compares. A failed read or fetch stops the script with git's error.
+# The refs stay until drop_round_origin removes them.
+round_origin_repo=
+round_origin_prefix=
+declare -A round_origin_heads=()
+read_round_origin() {
+  local repo=$1
+  local origin=$2
+  local prefix=$3
+  shift 3
+  local listing sha ref branch
+  local -A listed=()
+  local -a refspecs=("+refs/heads/main:$prefix/main")
+  if ! listing=$(git -C "$repo" ls-remote --heads "$origin"); then
+    printf 'cannot read the branch heads of origin %s for %s\n' "$origin" "$repo" >&2
+    exit 1
+  fi
+  while IFS=$'\t' read -r sha ref; do
+    listed["${ref#refs/heads/}"]=1
+  done <<<"$listing"
+  for branch in "$@"; do
+    if [[ -n ${listed[$branch]:-} ]]; then
+      refspecs+=("+refs/heads/$branch:$prefix/heads/$branch")
+    fi
+  done
+  if ! git -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$origin" "${refspecs[@]}"; then
+    printf 'cannot fetch origin/main and the named branch heads of %s into %s\n' "$origin" "$repo" >&2
+    exit 1
+  fi
+  if ! listing=$(git -C "$repo" for-each-ref --format='%(objectname) %(refname)' "$prefix/heads"); then
+    printf 'cannot read the branch snapshot under %s in %s\n' "$prefix" "$repo" >&2
+    exit 1
+  fi
+  round_origin_heads=()
+  while read -r sha ref; do
+    [[ -n $ref ]] || continue
+    round_origin_heads["${ref#"$prefix/heads/"}"]=$sha
+  done <<<"$listing"
+  round_origin_repo=$repo
+  round_origin_prefix=$prefix
+}
+
+# drop_round_origin: remove every ref that read_round_origin wrote, so the round leaves no snapshot behind in its repo.
+drop_round_origin() {
+  local listing ref
+  if ! listing=$(git -C "$round_origin_repo" for-each-ref --format='%(refname)' "$round_origin_prefix"); then
+    printf 'cannot list the round snapshot under %s in %s\n' "$round_origin_prefix" "$round_origin_repo" >&2
+    exit 1
+  fi
+  while read -r ref; do
+    [[ -n $ref ]] || continue
+    if ! git -C "$round_origin_repo" update-ref -d "$ref"; then
+      printf 'cannot remove round snapshot ref %s in %s\n' "$ref" "$round_origin_repo" >&2
+      exit 1
+    fi
+  done <<<"$listing"
+  round_origin_heads=()
+}
+
+# The runner sets USE_ROUND_ORIGIN_SNAPSHOT to 1 after read_round_origin. At 0, the launcher's default, each branch is
+# read from origin itself.
+USE_ROUND_ORIGIN_SNAPSHOT=${USE_ROUND_ORIGIN_SNAPSHOT:-0}
+
 # branch_local_only <root> <branch>: set branch_is_local_only to yes when origin does not contain the commit this
-# checkout holds for the branch, and to no when it does, and set branch_tip to that commit. A remote branch may have
-# advanced while still carrying that commit. A commit origin lacks is merge-tested on its pack
-# (dev/improve/claim-check.sh). An unreadable branch or origin stops the script. The result is a variable, not printed
-# output, so the exit stops the script rather than a subshell. With USE_TRACKING_ORIGIN_STATE set to 1, origin's copy
-# is read from the checkout's remote-tracking ref instead (tracking_branch_local_only), and no network call is made.
+# checkout holds for the branch, and to no when it does. Set branch_tip to that commit and branch_origin_tip to origin's
+# head of the branch, empty when origin has none. A remote branch may have advanced while still carrying that commit.
+# A commit origin lacks is merge-tested on its pack (dev/improve/claim-check.sh). With USE_ROUND_ORIGIN_SNAPSHOT set
+# to 1, origin's head comes from the round snapshot, and the objects come from it by a local fetch, with no network
+# call. An unreadable branch or origin stops the script. The result is a variable, not printed output, so the exit stops
+# the script rather than a subshell.
 branch_is_local_only=no
 branch_tip=
+branch_origin_tip=
 branch_local_only() {
   local root=$1
   local branch=$2
-  local tip listing sha ref remote_tip= remote_ref comparison status
+  local tip listing sha ref remote_tip= fetch_from fetch_ref remote_ref comparison status
   if ! tip=$(git -C "$root" rev-parse --verify --quiet "refs/heads/$branch^{commit}"); then
     printf 'cannot read the commit of branch %s in %s\n' "$branch" "$root" >&2
     exit 1
   fi
   branch_tip=$tip
-  if [[ ${USE_TRACKING_ORIGIN_STATE:-0} == 1 ]]; then
-    tracking_branch_local_only "$root" "$branch" "$tip"
-    return
-  fi
-  if ! listing=$(git -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
-    printf 'cannot read branch %s on origin from %s\n' "$branch" "$root" >&2
-    exit 1
-  fi
-  while IFS=$'\t' read -r sha ref; do
-    if [[ $ref == "refs/heads/$branch" ]]; then
-      remote_tip=$sha
+  if [[ $USE_ROUND_ORIGIN_SNAPSHOT == 1 ]]; then
+    remote_tip=${round_origin_heads[$branch]:-}
+    fetch_from=$round_origin_repo
+    fetch_ref=$round_origin_prefix/heads/$branch
+  else
+    if ! listing=$(git -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
+      printf 'cannot read branch %s on origin from %s\n' "$branch" "$root" >&2
+      exit 1
     fi
-  done <<<"$listing"
+    while IFS=$'\t' read -r sha ref; do
+      if [[ $ref == "refs/heads/$branch" ]]; then
+        remote_tip=$sha
+      fi
+    done <<<"$listing"
+    fetch_from=origin
+    fetch_ref=refs/heads/$branch
+  fi
+  branch_origin_tip=$remote_tip
   if [[ -z $remote_tip ]]; then
     branch_is_local_only=yes
     return
@@ -175,9 +256,9 @@ branch_local_only() {
     return
   fi
   remote_ref="refs/improve/inflight-origin/$BASHPID/$branch"
-  if ! git -C "$root" fetch --quiet --no-tags --no-write-fetch-head origin \
-    "+refs/heads/$branch:$remote_ref"; then
-    printf 'cannot fetch branch %s from origin in %s\n' "$branch" "$root" >&2
+  if ! git -C "$root" fetch --quiet --no-tags --no-write-fetch-head "$fetch_from" \
+    "+$fetch_ref:$remote_ref"; then
+    printf 'cannot fetch branch %s from %s in %s\n' "$branch" "$fetch_from" "$root" >&2
     exit 1
   fi
   if comparison=$(git -C "$root" merge-base --is-ancestor "$tip" "$remote_ref" 2>&1); then
@@ -195,48 +276,6 @@ branch_local_only() {
     branch_is_local_only=yes
   else
     printf 'cannot compare branch %s with origin in %s: git merge-base exited %s: %s\n' \
-      "$branch" "$root" "$status" "$comparison" >&2
-    exit 1
-  fi
-}
-
-# tracking_branch_local_only <root> <branch> <tip>: branch_local_only's answer under USE_TRACKING_ORIGIN_STATE=1.
-# Origin's copy of the branch is the checkout's remote-tracking ref, which the checkout's own fetches and pushes
-# update, so the answer reads no network. A copy the checkout has not fetched or pushed reads as absent, and its
-# commit is local-only, which the claim check merge-tests from the pack. An unreadable ref stops the script.
-tracking_branch_local_only() {
-  local root=$1
-  local branch=$2
-  local tip=$3
-  local listing sha ref remote_tip= comparison status
-  if ! listing=$(git -C "$root" for-each-ref --format='%(objectname) %(refname)' "refs/remotes/origin/$branch"); then
-    printf 'cannot read the remote-tracking ref of branch %s in %s\n' "$branch" "$root" >&2
-    exit 1
-  fi
-  while read -r sha ref; do
-    if [[ $ref == "refs/remotes/origin/$branch" ]]; then
-      remote_tip=$sha
-    fi
-  done <<<"$listing"
-  if [[ -z $remote_tip ]]; then
-    branch_is_local_only=yes
-    return
-  fi
-  if [[ $remote_tip == "$tip" ]]; then
-    branch_is_local_only=no
-    return
-  fi
-  if comparison=$(git -C "$root" merge-base --is-ancestor "$tip" "$remote_tip" 2>&1); then
-    status=0
-  else
-    status=$?
-  fi
-  if (( status == 0 )); then
-    branch_is_local_only=no
-  elif (( status == 1 )); then
-    branch_is_local_only=yes
-  else
-    printf 'cannot compare branch %s with its remote-tracking ref in %s: git merge-base exited %s: %s\n' \
       "$branch" "$root" "$status" "$comparison" >&2
     exit 1
   fi

@@ -7,6 +7,7 @@ pub mod autonamer;
 mod backend_retry;
 pub mod cold_read;
 pub mod completion;
+pub mod completion_evidence;
 pub mod dispatch;
 mod entry;
 pub mod execution;

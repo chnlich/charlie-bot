@@ -4,6 +4,7 @@
 //! status field of each session.
 
 mod api;
+mod approved_plan_excerpts;
 mod approved_plans;
 pub mod audit;
 pub mod cli;

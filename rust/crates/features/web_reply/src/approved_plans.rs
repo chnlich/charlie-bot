@@ -1,6 +1,7 @@
 //! The approved, open plans of the profile home. Their approved version text is settled text for the waiting-item
 //! judge, and their take-off `hosts` drive the judge's deterministic host check.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::reply::{self, WebReplyError};
 pub struct ApprovedPlan {
   pub session_id: String,
   pub plan_id: i64,
+  pub title: String,
   pub file: String,
   pub hosts: Vec<String>,
   pub text: Arc<str>,
@@ -42,26 +44,37 @@ impl ApprovedPlans {
     &self.plans
   }
 
-  /// The deterministic host refusal of `item`: the first approved open plan whose `hosts` the item's text or context
-  /// names as a whole word, unless the item points to that plan. The model takes no part in this comparison.
-  pub fn host_refusal(
+  /// The plan lineages `item` points to through the file links of its text, context or link.
+  pub fn plan_references(
     &self,
     features: &FeatureContext,
     session_id: &str,
     item: &WaitingItem,
-  ) -> Result<Option<String>, WebReplyError> {
+  ) -> Result<HashSet<(String, i64)>, WebReplyError> {
+    let scan_context = reply::file_link_scan_context(features, session_id)?;
+    let mut links = PlanLinks::new(self.sessions_dir.clone(), self.read_plans);
+    Ok(
+      links
+        .item_bindings(item, &scan_context)?
+        .into_iter()
+        .map(|binding| (binding.session_id, binding.plan_id))
+        .collect(),
+    )
+  }
+
+  /// The deterministic host refusal of `item`: the first approved open plan whose `hosts` the item's text or context
+  /// names as a whole word, unless the item points to that plan. The model takes no part in this comparison.
+  pub fn host_refusal(&self, item: &WaitingItem, references: &HashSet<(String, i64)>) -> Option<String> {
     for plan in &self.plans {
       let Some(host) = plan.hosts.iter().find(|host| item_names_host(item, host)) else {
         continue;
       };
-      let scan_context = reply::file_link_scan_context(features, session_id)?;
-      let mut links = PlanLinks::new(self.sessions_dir.clone(), self.read_plans);
-      if links.references_plan(item, &scan_context, &plan.session_id, plan.plan_id)? {
+      if references.contains(&(plan.session_id.clone(), plan.plan_id)) {
         continue;
       }
-      return Ok(Some(format!("{} covers host {host}", plan.label())));
+      return Some(format!("{} covers host {host}", plan.label()));
     }
-    Ok(None)
+    None
   }
 }
 
@@ -95,6 +108,9 @@ fn load_sync(sessions_dir: PathBuf, read_plans: PlanRegistryFn) -> anyhow::Resul
       }
     }
   }
+  plans.sort_by(|left, right| {
+    left.session_id.cmp(&right.session_id).then(left.plan_id.cmp(&right.plan_id)).then(left.file.cmp(&right.file))
+  });
   Ok(ApprovedPlans { sessions_dir, read_plans, plans })
 }
 
@@ -129,6 +145,11 @@ fn approved_plan(session_id: &str, session_dir: &Path, plan: &Value) -> anyhow::
     .and_then(Value::as_str)
     .ok_or_else(|| anyhow!("approved plan {plan_id} of session {session_id} version {approved_v} has no file"))?
     .to_string();
+  let title = plan
+    .get("title")
+    .and_then(Value::as_str)
+    .ok_or_else(|| anyhow!("approved plan {plan_id} of session {session_id} has no title"))?
+    .to_string();
   let hosts = match takeoff.get("hosts") {
     None => Vec::new(),
     Some(Value::Array(hosts)) => hosts
@@ -140,24 +161,24 @@ fn approved_plan(session_id: &str, session_dir: &Path, plan: &Value) -> anyhow::
     Some(_) => return Err(anyhow!("the hosts of approved plan {plan_id} of session {session_id} are not a list")),
   };
   let path = session_dir.join(&file);
-  // A page the registry names but the disk lacks is no settled text; the warning names it so the plan gets closed.
-  let html = match fs::read_to_string(&path) {
-    Ok(html) => html,
+  // A page the registry names but the disk lacks is no settled text. Its take-off hosts still decide the host check,
+  // and the error names the lineage so the plan gets closed.
+  let text = match fs::read_to_string(&path) {
+    Ok(html) => charliebot_html::document_text(&html)
+      .map_err(|error| anyhow!("{} does not parse as HTML: {error}", path.display()))?,
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-      tracing::warn!(
+      tracing::error!(
         target: "charliebot_web_reply",
         session_id,
         plan_id,
         path = %path.display(),
         "approved_plan_page_missing"
       );
-      return Ok(None);
+      String::new()
     }
     Err(error) => return Err(anyhow!("{} is unreadable: {error}", path.display())),
   };
-  let text = charliebot_html::document_text(&html)
-    .map_err(|error| anyhow!("{} does not parse as HTML: {error}", path.display()))?;
-  Ok(Some(ApprovedPlan { session_id: session_id.to_string(), plan_id, file, hosts, text: Arc::from(text) }))
+  Ok(Some(ApprovedPlan { session_id: session_id.to_string(), plan_id, title, file, hosts, text: Arc::from(text) }))
 }
 
 /// Whether `item`'s text or context names `host` as an exact whole name.

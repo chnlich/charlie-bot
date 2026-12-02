@@ -34,6 +34,7 @@ use charliebot_tasks::prompts::{self, PromptBlock, PromptEnv};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::approved_plan_excerpts;
 use crate::approved_plans::{self, ApprovedPlans};
 use crate::metadata::{JudgedKind, WaitingItem};
 use crate::reply::{self, WebReplyError};
@@ -68,10 +69,20 @@ pub enum Judgement {
   },
 }
 
-/// One settled text the judge may cite: its label in a refusal and its text.
+/// One settled text the judge may cite: its label in a refusal, its complete text for the quote check, and the text
+/// the model reads. `input_text` is None when the model reads the complete text; an empty excerpt leaves the source
+/// out of the model input without narrowing the quote check.
 struct Settled {
   label: String,
   text: Arc<str>,
+  input_text: Option<Arc<str>>,
+}
+
+impl Settled {
+  /// A source the model reads in full.
+  fn full(label: String, text: Arc<str>) -> Self {
+    Self { label, text, input_text: None }
+  }
 }
 
 /// The settled text of a session and the user-only kinds that the effective prompt lists.
@@ -118,7 +129,8 @@ pub(crate) async fn judge_item_with_plans(
   context: &[ContextText],
   approved: &ApprovedPlans,
 ) -> Result<Judgement, WebReplyError> {
-  if let Some(rule) = approved.host_refusal(features, session_id, item)? {
+  let plan_references = approved.plan_references(features, session_id, item)?;
+  if let Some(rule) = approved.host_refusal(item, &plan_references) {
     let judgement =
       Judgement::Refused { rule, reason: "the item names a host an approved open plan covers".to_string() };
     tracing::info!(
@@ -136,9 +148,16 @@ pub(crate) async fn judge_item_with_plans(
   let user_messages = user_messages(features, session_id).await?;
   let Settlement { mut settled, kinds } = prompt_settlement(features, &cfg, &meta).await?;
   settled.extend(memory_settled(&cfg.charliebot_home).await?);
-  settled.extend(approved.plans().iter().map(|plan| Settled { label: plan.label(), text: Arc::clone(&plan.text) }));
+  let plan_inputs = approved_plan_excerpts::select(approved.plans(), item, &plan_references);
+  let mut ordered_plans: Vec<_> = approved.plans().iter().zip(plan_inputs.inputs).collect();
+  ordered_plans.sort_by_key(|(plan, _)| !plan_inputs.required.contains(&(plan.session_id.clone(), plan.plan_id)));
+  settled.extend(ordered_plans.into_iter().map(|(plan, input)| Settled {
+    label: plan.label(),
+    text: Arc::clone(&plan.text),
+    input_text: Some(input.unwrap_or_else(|| Arc::from(""))),
+  }));
   if !memo.trim().is_empty() {
-    settled.push(Settled { label: MEMO_LABEL.to_string(), text: Arc::from(memo) });
+    settled.push(Settled::full(MEMO_LABEL.to_string(), Arc::from(memo)));
   }
   let item_block = cold_read::ask_probe_input(
     &serde_json::to_value(item).map_err(|e| WebReplyError::Failed(e.into()))?,
@@ -191,13 +210,7 @@ async fn memory_settled(home: &Path) -> Result<Vec<Settled>, WebReplyError> {
   let memory_dir = home.join("memory");
   let entries = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Settled>> {
     let store = memory::load_store(&memory_dir)?;
-    Ok(
-      store
-        .entries
-        .iter()
-        .map(|entry| Settled { label: entry.id(), text: Arc::from(memory::full_text(entry)) })
-        .collect(),
-    )
+    Ok(store.entries.iter().map(|entry| Settled::full(entry.id(), Arc::from(memory::full_text(entry)))).collect())
   })
   .await
   .map_err(|error| WebReplyError::Failed(error.into()))?;
@@ -239,7 +252,7 @@ fn is_goal_block(block: &PromptBlock) -> bool {
 /// One effective-prompt block as settled text: its label is the source files it merges.
 fn settled_block(block: &PromptBlock) -> Settled {
   let label = block.sources.iter().map(|source| source.source_ref.as_str()).collect::<Vec<_>>().join(", ");
-  Settled { label, text: Arc::from(block.text.clone()) }
+  Settled::full(label, Arc::from(block.text.clone()))
 }
 
 /// The linked host file's text when the item links one; a link to a missing path or a directory has none.
@@ -287,7 +300,12 @@ fn render_prompt(
   };
   sections.push(format!("## Session user messages, oldest first\n{messages}"));
   for source in settled {
-    sections.push(format!("## Settled text: {}\n{}", source.label, source.text));
+    let (heading, text) = match &source.input_text {
+      None => ("Settled text", source.text.as_ref()),
+      Some(input) if input.is_empty() => continue,
+      Some(input) => ("Settled text excerpt", input.as_ref()),
+    };
+    sections.push(format!("## {heading}: {}\n{text}", source.label));
   }
   for source in context {
     sections.push(format!("## Context, never settled text: {}\n{}", source.label, source.text));
@@ -397,9 +415,9 @@ fn judged_kind(name: &str) -> Result<Option<JudgedKind>, String> {
   serde_json::from_value(Value::String(name.to_string())).map(Some).map_err(|_| format!("unknown judged_kind {name:?}"))
 }
 
-/// Text with its whitespace runs collapsed to single spaces, so a quote matches across a line break.
+/// Text with all whitespace removed, so a quote matches its source across a line wrap; layout is not content.
 fn normalize(text: &str) -> String {
-  text.split_whitespace().collect::<Vec<_>>().join(" ")
+  text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 #[cfg(test)]
@@ -413,7 +431,7 @@ mod tests {
   use crate::test_support::Home;
 
   fn source(label: &str, text: &str) -> Settled {
-    Settled { label: label.to_string(), text: Arc::from(text) }
+    Settled::full(label.to_string(), Arc::from(text))
   }
 
   #[test]
@@ -448,17 +466,16 @@ mod tests {
   fn a_refusal_names_the_source_of_its_quote_across_line_breaks() {
     let settled =
       [source("memo.md", "Unrelated."), source("surpass/gpuq", "The queue gate runs the\ntests on the CPU first.")];
-    let verdict = parse_verdict(
-      r#"{"reason":"a step","decision":"refuse","judged_kind":"","cited":"The queue gate runs the tests on the CPU first."}"#,
-      &settled,
-    );
-    assert_eq!(
-      verdict,
-      Ok(Judgement::Refused {
-        rule: "surpass/gpuq: The queue gate runs the tests on the CPU first.".to_string(),
-        reason: "a step".to_string(),
-      })
-    );
+    for cited in ["The queue gate runs the tests on the CPU first.", "The queue gate runs thetests on the CPU first."] {
+      let verdict = parse_verdict(
+        &json!({"reason":"a step","decision":"refuse","judged_kind":"","cited":cited}).to_string(),
+        &settled,
+      );
+      assert_eq!(
+        verdict,
+        Ok(Judgement::Refused { rule: format!("surpass/gpuq: {cited}"), reason: "a step".to_string() })
+      );
+    }
   }
 
   #[test]
@@ -640,7 +657,7 @@ mod tests {
 
   #[test]
   fn the_judge_input_carries_the_goal_the_memo_the_user_messages_and_the_kinds() {
-    let settled = [Settled { label: "memo.md".to_string(), text: Arc::from("MEMO TEXT") }];
+    let settled = [Settled::full("memo.md".to_string(), Arc::from("MEMO TEXT"))];
     let context = [ContextText { label: "repo/gate.sh:1-2".to_string(), text: "CONTEXT TEXT".to_string() }];
     let messages = ["first user message".to_string()];
     let prompt = render_prompt("ITEM BLOCK", Some("GOAL TEXT"), &messages, &settled, &context, "KINDS TEXT");
@@ -650,6 +667,26 @@ mod tests {
     assert!(prompt.contains("## Settled text: memo.md\nMEMO TEXT"));
     assert!(prompt.contains("repo/gate.sh:1-2") && prompt.contains("CONTEXT TEXT"));
     assert!(prompt.contains("## User-only kinds (effective prompt)\nKINDS TEXT"));
+  }
+
+  #[test]
+  fn the_quote_check_reads_the_complete_text_when_the_model_reads_an_excerpt() {
+    let complete = "an unrelated opening\nThe approved plan decides this step.";
+    let settled = [Settled {
+      label: "approved open plan 7 of session plan-session, approved version artifacts/plan.html".to_string(),
+      text: Arc::from(complete),
+      input_text: Some(Arc::from("an unrelated opening")),
+    }];
+    let prompt = render_prompt("ITEM BLOCK", None, &[], &settled, &[], "KINDS");
+    assert!(prompt.contains("## Settled text excerpt:"), "{prompt}");
+    assert!(!prompt.contains("The approved plan decides this step."), "{prompt}");
+
+    let verdict = parse_verdict(&refuse("The approved plan decides this step."), &settled);
+    assert!(matches!(verdict, Ok(Judgement::Refused { .. })), "the complete text verifies the quote: {verdict:?}");
+
+    let omitted =
+      [Settled { label: "omitted plan".to_string(), text: Arc::from(complete), input_text: Some(Arc::from("")) }];
+    assert!(!render_prompt("ITEM BLOCK", None, &[], &omitted, &[], "KINDS").contains("omitted plan"));
   }
 
   #[test]
@@ -702,19 +739,10 @@ mod tests {
     assert!(kinds.starts_with(USER_ONLY_KINDS_LEAD));
   }
 
-  /// Writes one plan registry and approved page in another session of the test home.
-  fn write_plan(home: &Home, session_id: &str, hosts: Value, closed: Value, sentence: &str) -> std::path::PathBuf {
+  /// Writes one plan registry in another session of the test home and returns its approved page's path.
+  fn write_plan_registry(home: &Home, session_id: &str, hosts: Value, closed: Value) -> std::path::PathBuf {
     let dir = home.root().join("sessions").join(session_id);
-    let artifacts = dir.join("artifacts");
-    fs::create_dir_all(&artifacts).expect("the artifact directory writes");
-    let page = artifacts.join("plan_01_v1.html");
-    fs::write(
-      &page,
-      format!(
-        "<html><body><details><summary>Plan</summary><p>{sentence}</p></details><script>not text</script></body></html>"
-      ),
-    )
-    .expect("the plan page writes");
+    fs::create_dir_all(&dir).expect("the session directory writes");
     let mut takeoff = json!({"v": 1, "at": "2026-11-15T00:00:00+00:00"});
     if !hosts.is_null() {
       takeoff["hosts"] = hosts;
@@ -728,6 +756,21 @@ mod tests {
       .to_string(),
     )
     .expect("the plan registry writes");
+    dir.join("artifacts").join("plan_01_v1.html")
+  }
+
+  /// Writes one plan registry and approved page in another session of the test home.
+  fn write_plan(home: &Home, session_id: &str, hosts: Value, closed: Value, sentence: &str) -> std::path::PathBuf {
+    let page = write_plan_registry(home, session_id, hosts, closed);
+    fs::create_dir_all(page.parent().expect("the page has an artifact directory"))
+      .expect("the artifact directory writes");
+    fs::write(
+      &page,
+      format!(
+        "<html><body><details><summary>Plan</summary><p>{sentence}</p></details><script>not text</script></body></html>"
+      ),
+    )
+    .expect("the plan page writes");
     page
   }
 
@@ -777,6 +820,21 @@ mod tests {
     let detail = expect_refused(error, StatusCode::CONFLICT);
     assert!(detail.contains("approved open plan 7 of session plan-session"), "{detail}");
     assert!(detail.contains("approved version artifacts/plan_01_v1.html"), "{detail}");
+    assert!(detail.contains("covers host vert"), "{detail}");
+  }
+
+  #[tokio::test]
+  async fn a_missing_approved_page_keeps_its_hosts_in_the_check_and_adds_no_settled_text() {
+    // The judge stub fails on an empty verdict, so the refusal proves the host check read the missing page's record.
+    let home = Home::judging("");
+    write_plan_registry(&home, "plan-session", json!(["vert"]), Value::Null);
+    let sid = home.manager("session", None).await;
+
+    let error = set_with_cold_reads(&home, &sid, &[production_item("Restart vert after the freeze")])
+      .await
+      .expect_err("the missing page's hosts still refuse the item");
+    let detail = expect_refused(error, StatusCode::CONFLICT);
+    assert!(detail.contains("approved open plan 7 of session plan-session"), "{detail}");
     assert!(detail.contains("covers host vert"), "{detail}");
   }
 

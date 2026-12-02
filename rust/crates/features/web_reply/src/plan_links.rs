@@ -219,20 +219,19 @@ impl PlanLinks {
     Ok(all)
   }
 
-  /// Whether the text, context or link of `item` names any version of the plan lineage `session_id`/`plan_id`.
-  pub fn references_plan(
+  /// Every registered plan binding of a file link in the text, context or link of `item`, in scan order.
+  pub fn item_bindings(
     &mut self,
     item: &WaitingItem,
     scan_context: &ScanContext,
-    session_id: &str,
-    plan_id: i64,
-  ) -> Result<bool, WebReplyError> {
+  ) -> Result<Vec<Binding>, WebReplyError> {
+    let mut bindings = Vec::new();
     for (_, path) in self.item_links(item, scan_context)? {
-      if self.binding(&path)?.is_some_and(|binding| binding.session_id == session_id && binding.plan_id == plan_id) {
-        return Ok(true);
+      if let Some(binding) = self.binding(&path)? {
+        bindings.push(binding);
       }
     }
-    Ok(false)
+    Ok(bindings)
   }
 
   /// Every stale registered-plan link in the text, context and link of `items`.

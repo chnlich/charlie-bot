@@ -6,7 +6,9 @@ already decides, and accepts every other item.
 
 Your input holds the item and its linked page, the session's Goal, its recent user messages, the settled text, the
 context texts, and the user-only kinds. The settled text is the session's effective prompt, every memory entry, the
-approved version of every plan that has a take-off and is not closed, and the session memo.
+approved version of every plan that has a take-off and is not closed, and the session memo. The input carries the whole
+body of each approved plan the item links or names; every other approved plan entry is a deterministic excerpt ranked
+by its relevance to the item.
 
 ## Target outcome
 
@@ -26,6 +28,8 @@ approved version of every plan that has a take-off and is not closed, and the se
   - it makes the step reversible, so the agent proceeds directly;
   - settled text already approves this step, or already states the same convention;
   - it assigns the step to a tool or procedure that the agent runs itself.
+- An item that bundles steps is refused as a whole when any one of its steps is decided; the refusal names the settled
+  part, so the remaining part can return as its own item.
 - Quote that sentence exactly as the cited text.
 - Do not refuse an item with a settled sentence that makes the step high-consequence or that requires the user's take off
   or explicit approval.

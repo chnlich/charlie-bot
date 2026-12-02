@@ -613,10 +613,27 @@ fn a_launch_whose_live_server_cannot_be_read_sends_no_record_and_the_round_still
 #[ignore = "integration"]
 fn the_round_environment_hands_its_browser_to_each_tool_input() {
   let world = World::new();
-  let run = world.run(&world.env());
+  let browser_tmpdir_record = world.sandbox.root().join("browser-tmpdir.txt");
+  let mut run_env = world.env();
+  run_env.insert("FAKE_BROWSER_TMPDIR".to_string(), browser_tmpdir_record.display().to_string());
+  let run = world.run(&run_env);
   assert_eq!(run.code, 0, "{}", run.describe());
   let env = world.claude_environment();
   let browser = world.browser_path().display().to_string();
+  let browser_tmpdir =
+    PathBuf::from(fs::read_to_string(browser_tmpdir_record).expect("the browser recorded its TMPDIR").trim_end());
+  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{DIRECTION}-tmp"));
+  assert_eq!(browser_tmpdir.parent(), Some(session_tmpdir.as_path()), "{}", run.describe());
+  assert!(
+    browser_tmpdir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("scope.")),
+    "the browser check did not use the claimed round TMPDIR: {}",
+    browser_tmpdir.display()
+  );
+  assert_eq!(
+    fs::read_dir(&browser_tmpdir).expect("the round TMPDIR").count(),
+    0,
+    "the browser check left scratch in the round TMPDIR"
+  );
   for input in [
     "IMPROVE_BROWSER",
     "LIVE_SHOT_CHROME",
@@ -1147,9 +1164,23 @@ fn a_codex_member_runs_under_its_round_codex_home_with_the_forwarded_login() {
 
 /// The stub improve-sandbox of the focused export checks: it records the digest of the member's gateway token and the
 /// digest of every variable the scope holds, so the assertion holds no value. It also records the CODEX_HOME it runs
-/// with, the login file under it with that file's mode, and the TMPDIR the scope exports.
+/// with, the login file under it with that file's mode, and the TMPDIR the scope exports. It runs the browser check's
+/// command so the round can test the check inside its claimed scope.
 const SCOPE_ENV_STUB: &str = r#"# Fake improve-sandbox: record the digest of the gateway token, the digest of every variable of the scope, the CODEX_HOME
 # it runs with and the login file under it with that file's mode, then exit.
+command=()
+after_separator=0
+for argument in "$@"; do
+  if (( after_separator )); then
+    command+=("$argument")
+  elif [[ $argument == -- ]]; then
+    after_separator=1
+  fi
+done
+if [[ ${command[0]##*/} == chrome ]]; then
+  "${command[@]}"
+  exit $?
+fi
 {
   printf 'ANTHROPIC_AUTH_TOKEN_SHA256=%s\n' "$(printf '%s' "${ANTHROPIC_AUTH_TOKEN-}" | sha256sum | cut -d' ' -f1)"
   while IFS= read -r name; do
@@ -1161,7 +1192,7 @@ const SCOPE_ENV_STUB: &str = r#"# Fake improve-sandbox: record the digest of the
   printf 'SCOPE_TMPDIR_ENTRIES=%s\n' "$(ls -A -- "$TMPDIR" | paste -sd ' ')"
 } >"$FAKE_SCOPE_ENV"
 # A file that the agent leaves in the session TMPDIR by its path, as an agent can: FAKE_SCOPE_LEFTOVER names it.
-if [[ -n ${FAKE_SCOPE_LEFTOVER:-} ]]; then
+if [[ -n ${FAKE_SCOPE_LEFTOVER:-} && ${command[0]##*/} != chrome ]]; then
   printf 'left by an earlier round\n' >"$FAKE_SCOPE_LEFTOVER"
 fi
 if [[ -n ${CODEX_HOME-} && -f $CODEX_HOME/auth.json ]]; then
@@ -1282,6 +1313,7 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
   let mut env = harness::Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
+  env.insert("IMPROVE_BROWSER".to_string(), world.browser_path().display().to_string());
   env.insert("IMPROVE_SKILLS_DIR".to_string(), round_skills_dir(world).display().to_string());
   env.insert("IMPROVE_KIT_DIR".to_string(), world.repo.display().to_string());
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
@@ -1890,7 +1922,7 @@ fn a_refused_write_boundary_exits_7_and_starts_no_scope() {
 
 #[test]
 #[ignore = "integration"]
-fn a_round_whose_browser_does_not_start_exits_7_naming_its_path_and_starts_no_scope() {
+fn a_round_whose_browser_does_not_start_exits_7_naming_its_path_without_starting_its_agent() {
   let world = World::new();
   let browser = world.browser_path();
   harness::write_executable(
@@ -1898,7 +1930,11 @@ fn a_round_whose_browser_does_not_start_exits_7_naming_its_path_and_starts_no_sc
     "#!/usr/bin/env bash\necho 'snap-confine is packaged without necessary permissions' >&2\nexit 1\n",
   );
   let run = world.run(&world.env());
-  assert_refused_before_start(&world, &run, &browser.display().to_string());
+  assert_eq!(run.code, 7, "{}", run.describe());
+  assert!(stderr(&run).contains(&browser.display().to_string()), "{}", run.describe());
+  assert!(world.scope_started(), "the browser check ran outside the claimed scope:\n{}", run.describe());
+  assert!(!world.claude_ran(), "the refused round started claude");
+  assert!(!world.codex_ran(), "the refused round started codex");
   assert!(
     stderr(&run).contains("snap-confine is packaged without necessary permissions"),
     "the refusal does not carry the browser's error: {}",

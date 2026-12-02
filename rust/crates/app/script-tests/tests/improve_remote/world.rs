@@ -81,7 +81,12 @@ pub const MOCK_HOME_VERSION: &str = "2";
 pub const BROWSER_BUILD: &str = "chromium-1248";
 pub const BROWSER_LAYOUT: &str = "chrome-linux-arm64";
 /// The synthetic Chrome that a round's start check runs: it prints a page and exits 0, so the start check passes.
-const BROWSER_PAGE: &str = "#!/usr/bin/env bash\necho '<html><head></head><body></body></html>'\n";
+const BROWSER_PAGE: &str = r#"#!/usr/bin/env bash
+if [[ -n ${FAKE_BROWSER_TMPDIR:-} ]]; then
+  printf '%s\n' "$TMPDIR" >"$FAKE_BROWSER_TMPDIR"
+fi
+echo '<html><head></head><body></body></html>'
+"#;
 pub const LOCAL_CONFIG_DIR: &str = "/synthetic/local-claude-config";
 pub const INSTRUCTIONS: &str = "Improve one topic.\n";
 /// The rule file that the commit's `skills/` tree holds, and the line that only a later origin/main holds.

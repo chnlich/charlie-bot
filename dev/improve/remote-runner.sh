@@ -18,8 +18,10 @@
 # records from its standard input and stores both logins in the launch's member-credential file (mode 600), which
 # only this launch reads. The first form checks the round's dependencies, prepares the round's environment, then
 # starts the round's scope through systemd-run; the scope runs the `--in-scope` form, which empties the session
-# TMPDIR of what earlier rounds left in it, makes the round's TMPDIR there, runs the member's agent under the Landlock
-# boundary that limits its writes and signals, and records the scope's memory peak. The review's login is written into
+# TMPDIR of what earlier rounds left in it, makes the round's TMPDIR there, checks the browser in that directory, runs
+# the member's agent under the Landlock boundary that limits its writes and signals, and records the scope's memory
+# peak.
+# Preflight scratch stays in this launch's directory. The review's login is written into
 # the launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
 # there. No round environment holds either login. The probe answer that the launcher shipped is the file
 # CHARLIEBOT_TRIAL_PROBE_ANSWER names in the round's environment: a serve trial reads the probe member from it, since
@@ -210,6 +212,11 @@ if [[ $mode == run || $mode == in_scope ]]; then
   readonly ROUND_ROOT="$HOME_DIR/improve/$direction"
   readonly ROUND_TMP="/tmp/improve-$direction"
   readonly ROUND_TMPDIR="/tmp/improve-$direction-tmp"
+  if [[ $mode == run ]]; then
+    TMPDIR=$(mktemp -d -- "$LAUNCH_DIR/preflight-tmp.XXXXXXXX") \
+      || fail 1 "cannot make preflight TMPDIR under the launch directory: $LAUNCH_DIR"
+    export TMPDIR
+  fi
   # The CODEX_HOME of a codex round. It sits under ROUND_TMP, which the write boundary already allows; only its
   # auth.json lives for one round.
   readonly CODEX_HOME_TARGET="$ROUND_TMP/codex-home"
@@ -1060,17 +1067,18 @@ run_in_scope() {
   # The marker tells the heartbeat that this launch owns the scope: a refusal leaves no marker,
   # so a heartbeat that closes cannot stop the previous round's scope.
   : >"$LAUNCH_DIR/started"
+  : >>"$ROUND_EVENTS"
   # The scope admits one round of the direction, so no build of it runs during the trim. The marker comes first, so a
   # signal during the trim ends the scope as it does during the round.
   source "$LAUNCH_DIR/target-cache.sh"
   trim_target_cache "$HOME_DIR" "$direction"
   prepare_scope_tmpdir
+  check_browser_starts "$IMPROVE_BROWSER"
   export_round_credentials
   write_review_login
   local status=0 review
   # The agent's stream goes to the event log as well as to the runner's stdout: pr-merge reads the round's tool calls
   # from it. The log exists even when the agent writes nothing.
-  : >>"$ROUND_EVENTS"
   "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
     -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
   record_memory_peak
@@ -1097,20 +1105,15 @@ if [[ $mode == member_cli ]]; then
   exit 0
 fi
 
-if [[ $mode == in_scope ]]; then
-  rewrite_command
-  source "$LAUNCH_DIR/codex-skill-roots.sh"
-  source "$LAUNCH_DIR/round-cgroup.sh"
-  run_in_scope
-fi
-
 case $mode in
   round_state) print_round_state; exit 0 ;;
   round_output) print_round_output; exit 0 ;;
   round_release) release_round_record; exit 0 ;;
 esac
 
-[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail 1 "not a full commit: $commit"
+if [[ $mode == run ]]; then
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail 1 "not a full commit: $commit"
+fi
 
 # The kit and the skills that the round reads and the charliebot that it calls come from one revision. The launch names
 # the revision that each came from; a launch that names another revision than the commit of its charliebot stops the
@@ -1188,23 +1191,29 @@ resolve_round_browser() {
   esac
 }
 
-# Start the round's browser once under the write boundary, with the round's TMPDIR, and refuse the round when it does
-# not start: stderr names the path and the error. The profile is a directory this check makes and removes, so the check
-# leaves no file behind. A headless launch that prints the page's HTML and exits 0 is a start.
+# Start the round's browser under the write boundary with scratch inside the claimed round TMPDIR. A failed check or
+# cleanup stops the round before its agent starts.
 check_browser_starts() {  # <browser>
   local browser=$1 scratch output status=0 error
-  scratch=$(mktemp -d -- "$ROUND_TMPDIR/browser-check.XXXXXXXX") \
-    || fail 1 "cannot make the browser check's directory under $ROUND_TMPDIR"
+  scratch=$(mktemp -d -- "$TMPDIR/browser-check.XXXXXXXX") \
+    || fail 1 "cannot make the browser check's directory under the round TMPDIR: $TMPDIR"
   output=$(timeout 60 "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
     -- "$browser" --headless=new --no-sandbox \
     --disable-gpu --no-first-run --user-data-dir="$scratch/profile" --dump-dom about:blank 2>"$scratch/stderr") \
     || status=$?
   error=$(tail -n 4 -- "$scratch/stderr" | tr '\n' ' ')
-  rm -rf -- "$scratch"
+  rm -rf -- "$scratch" || fail 1 "cannot remove the browser check's directory: $scratch"
   if (( status != 0 )) || [[ $output != *'<html'* ]]; then
     fail 7 "the round's browser does not start: $browser exited $status: ${error:-no stderr}"
   fi
 }
+
+if [[ $mode == in_scope ]]; then
+  rewrite_command
+  source "$LAUNCH_DIR/codex-skill-roots.sh"
+  source "$LAUNCH_DIR/round-cgroup.sh"
+  run_in_scope
+fi
 
 # End this launch's scope. A round can leave processes behind it -- a test run whose child outlived it, a review
 # that outlived its agent -- and a process left in the scope keeps the unit loaded after the round, so the next
@@ -1318,7 +1327,6 @@ export CHARLIEBOT_HOME="$ROUND_HOME"
 # exist on the improve host.
 export CHARLIEBOT_REPO_ROOT="$ROUND_ROOT/charlie-bot"
 export CLAUDE_CONFIG_DIR="$HOME_DIR/.claude-improve"
-export TMPDIR="$ROUND_TMPDIR"
 export IMPROVE_LAUNCH_DIR="$LAUNCH_DIR"
 # The round's GitHub repository, which every gh call of the round names: the launch's repository fact.
 read_round_repository "$LAUNCH_DIR/repository" \
@@ -1351,7 +1359,6 @@ ensure_member_cli "$review_kind" "$review_version"
 round_cgroup_create "$launch_id"
 check_boundary_starts
 ROUND_BROWSER=$(resolve_round_browser)
-check_browser_starts "$ROUND_BROWSER"
 for browser_input in "${ROUND_BROWSER_INPUTS[@]}"; do
   export "$browser_input=$ROUND_BROWSER"
 done

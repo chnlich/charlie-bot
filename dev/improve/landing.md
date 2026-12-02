@@ -330,7 +330,6 @@ Two rounds of one direction never run together: the runner's scope name, `improv
 The round start is the UTC stamp in `$IMPROVE_ROUND_START`, which the runner sets as the round's agent starts; Step 5 names the evidence directory with it.
 
 The runner makes the round's `TMPDIR` as a new directory under the session TMPDIR, so the round's tool output has its own directory.
-A round deletes a path only when the round created that path with `mktemp -d` during the same round.
 No round removes either scratch directory by name.
 The runner owns `codex-home/` under `/tmp/improve-<direction>/`, and a round leaves it in place.
 The session TMPDIR is empty when a round's agent starts: before the agent starts, the runner removes every entry that earlier rounds left in it, files included, and then makes the round's `TMPDIR` there.

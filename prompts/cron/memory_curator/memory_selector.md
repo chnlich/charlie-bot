@@ -64,3 +64,6 @@ Session mining reads user messages at daily curation, and its findings reach cur
 staging captures judged by the same admission test. The day's canon edits live in the PR
 worktree, and the llm-context-guideline skill's "Proposal review and landing" chapter owns the
 review and landing flow.
+
+## Expected Outputs
+- (none)

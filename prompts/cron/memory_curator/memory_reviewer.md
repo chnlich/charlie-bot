@@ -95,3 +95,6 @@ The user reads this outcome before opening the page.
 Write the diff link in the form that the skill's "Proposal review and landing" chapter states.
 That form sends the user's diff-page comments to this curator session.
 An empty delta ends the step with a one-sentence final message.
+
+## Expected Outputs
+- ../../artifacts/memory_report_*.html

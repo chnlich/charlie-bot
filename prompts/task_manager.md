@@ -68,10 +68,13 @@ inherited rules above define your task.
   The landing then wakes you, as the report of your own child does.
 - Summarize the state of all lines only when the user asks for it.
   Then read each child's session status, and answer with a sitrep.
-- When your own completion conditions hold, archive your own task.
-  When your approver is the user and your session has unread activity, the server completes your archive after the user
-  opens your session; otherwise the server completes the archive when the turn ends.
-  A later run of this session, from any wake, cancels the archive,
+- When your own completion conditions hold, follow your session's archive mode.
+  In self mode, archive your own task.
+  In ttl mode, do not archive your own task; the server archives it after its idle deadline when no unfinished work
+  remains. Your session's archive mode is {{archive_mode}}.
+  In self mode, when your approver is the user and your session has unread activity, the server completes your archive
+  after the user opens your session; otherwise the server completes the archive when the turn ends.
+  In self mode, a later run of this session, from any wake, cancels the archive,
   so a close that completes is one the newest turn decided.
 
 ### Between Agents

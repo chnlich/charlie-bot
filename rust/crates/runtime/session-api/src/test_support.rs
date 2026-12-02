@@ -247,15 +247,20 @@ pub(crate) fn feature_context() -> (GatedHome, Arc<FeatureContext>) {
 
 /// A test home whose `config.yaml` is `config_body`, for the tests that need a section the shared fixture leaves out.
 pub(crate) fn feature_context_with_config(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with(config_body, false)
+  feature_context_with(config_body, false, false)
+}
+
+/// A test home with the runtime task slots registered, for the create-validation cases.
+pub(crate) fn feature_context_with_tasks(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
+  feature_context_with(config_body, false, true)
 }
 
 /// The pool session fixture: `config_body` plus the production `pool_member` slot that `model_pool` registers.
 pub(crate) fn feature_context_with_auto(config_body: &str) -> (GatedHome, Arc<FeatureContext>) {
-  feature_context_with(config_body, true)
+  feature_context_with(config_body, true, false)
 }
 
-fn feature_context_with(config_body: &str, auto_backend: bool) -> (GatedHome, Arc<FeatureContext>) {
+fn feature_context_with(config_body: &str, auto_backend: bool, task_slots: bool) -> (GatedHome, Arc<FeatureContext>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
   let home = tempfile::tempdir().expect("temporary home");
@@ -267,6 +272,9 @@ fn feature_context_with(config_body: &str, auto_backend: bool) -> (GatedHome, Ar
     registry
       .register_package("session_api_test.model_pool", charliebot_agents::model_pool::register)
       .expect("register the pool_member slot");
+  }
+  if task_slots {
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("register the task metadata slots");
   }
   let registry = Arc::new(registry);
   let config_value = registry.load_config(home.path()).expect("test config");

@@ -4,8 +4,10 @@
 //! answer with is in `thread_read`, and the chat line their reply events render is in `reply_event`.
 
 mod api;
+pub mod archive_policy;
 pub mod backfill;
 pub mod channel_service;
+pub mod config;
 mod entry;
 pub mod listener_connection;
 pub mod reply_event;

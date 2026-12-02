@@ -17,7 +17,7 @@ use super::{
   TaskPromptError, WORKER_KINDS,
 };
 use crate::spawner_prompt::{self, TextReadError};
-use crate::{cold_read, review_text};
+use crate::{cold_read, review_text, session_archive};
 
 /// The base sections every managed contract starts from (`prompts/task_base.md`).
 const COMMON_SECTIONS: [&str; 4] = [
@@ -218,7 +218,8 @@ fn manager_rule_segments(env: &PromptEnv<'_>, meta: &SessionMetadata) -> anyhow:
   let workflows = read_source_file(&repo.join("prompts/manager_workflows.md"), "manager workflow rules")?
     .replace("{{session_id}}", &meta.id);
   let contract = sections_text(repo, "task_manager.md", &["manager_role", "manager_boundaries"])?
-    .replace("{{agent_message_limit}}", &MAX_AGENT_MESSAGE_WEIGHTED_CHARS.to_string());
+    .replace("{{agent_message_limit}}", &MAX_AGENT_MESSAGE_WEIGHTED_CHARS.to_string())
+    .replace("{{archive_mode}}", session_archive::mode_of(meta)?.as_str());
   let mut segments = vec![
     segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)]),
     segment(shared, vec![base_source("prompts/master.md")]),

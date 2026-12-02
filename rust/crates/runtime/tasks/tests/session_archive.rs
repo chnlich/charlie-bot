@@ -1,0 +1,345 @@
+//! The TTL archive policy: scanner deadlines, unfinished-work gates, self-archive refusal, and field validation.
+
+use std::fs;
+use std::sync::Arc;
+
+use charliebot_core::credentials::load_credentials;
+use charliebot_core::event_types;
+use charliebot_core::hot_reload::HotReload;
+use charliebot_core::run_token::RunTokenClaims;
+use charliebot_registry::caller::CallerIdentity;
+use charliebot_registry::context::{FeatureContext, StartupState};
+use charliebot_registry::sequence::SequenceCompletion;
+use charliebot_registry::store_hooks::store_hooks;
+use charliebot_registry::{Registry, thread_origin};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
+use charliebot_store::{CreateTask, StoreError, TaskCaller};
+use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
+use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
+use charliebot_tasks::session_archive::{self, ArchiveMode};
+use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+
+/// A runtime stack over one temporary home, with the real metadata slot and config section registered.
+struct Harness {
+  _home: TempDir,
+  features: Arc<FeatureContext>,
+  completion: Arc<TaskCompletion>,
+  dispatcher: Arc<Dispatcher>,
+}
+
+impl Harness {
+  fn new(ttl_minutes: u64) -> Self {
+    let home = tempfile::tempdir().expect("temporary home");
+    let config = format!("session_archive:\n  ttl_minutes: {ttl_minutes}\n");
+    fs::write(home.path().join("config.yaml"), config).expect("config writes");
+    let mut registry = Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("runtime tasks register");
+    registry
+      .register_package("test.thread_origin", |registry| {
+        registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
+          owner: "slack",
+          on: charliebot_core::metadata_slot::MetadataFile::Session,
+          after: None,
+          fields: vec![charliebot_core::metadata_slot::SlotField { name: "slack_origin", default: Value::Null }],
+        })?;
+        registry.thread_origin_field("slack", "slack_origin")
+      })
+      .expect("the test thread origin registers");
+    let registry = Arc::new(registry);
+    let loaded = registry.load_config(home.path()).expect("the config loads");
+    let reload_config = loaded.clone();
+    let config_reload = HotReload::new(
+      loaded.config_file(),
+      "session_archive_test_config_reload_failed",
+      Box::new(move || Ok(reload_config.clone())),
+    );
+    let store = Arc::new(
+      charliebot_store::Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
+        .expect("the store opens"),
+    );
+    let credential_home = home.path().to_path_buf();
+    let credentials = HotReload::new(
+      home.path().join("credentials.yaml"),
+      "session_archive_test_credentials_reload_failed",
+      Box::new(move || load_credentials(&credential_home)),
+    );
+    let startup = Arc::new(StartupState::default());
+    let features = Arc::new(FeatureContext {
+      config: Arc::new(config_reload),
+      credentials: Arc::new(credentials),
+      store,
+      registry,
+      startup: Arc::clone(&startup),
+    });
+    startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("completion inserts once");
+    let completion = startup.require::<TaskCompletion>().expect("completion is present");
+    let sequence: Arc<dyn SequenceCompletion> = completion.clone();
+    let run: Arc<dyn RunFinishedCompletion> = completion.clone();
+    startup
+      .insert(Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run))
+      .expect("dispatcher inserts once");
+    let dispatcher = startup.require::<Dispatcher>().expect("dispatcher is present");
+    Self { _home: home, features, completion, dispatcher }
+  }
+
+  async fn create_manager(&self, request_id: &str, parent: Option<&str>, slots: Map<String, Value>) -> SessionMetadata {
+    self
+      .features
+      .store
+      .create_task(
+        CreateTask {
+          request_id: request_id.to_string(),
+          task_parent_id: parent.map(str::to_string),
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some(request_id.to_string()),
+          backend: Some("synthetic".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::System,
+        slots,
+      )
+      .await
+      .expect("the manager task is created")
+  }
+
+  async fn create_ttl(&self, request_id: &str, inbound_at: UtcDateTime) -> SessionMetadata {
+    self.create_manager(request_id, None, session_archive::create_slot_values("ttl", Some(inbound_at)).unwrap()).await
+  }
+
+  async fn finish_run_at(&self, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
+    let guard = self.features.store.control_lock().await;
+    self
+      .features
+      .store
+      .register_run_locked(&guard, session_id, run_record(session_id, run_id), None)
+      .await
+      .expect("the run registers");
+    let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
+    outcome.ended_at = Some(ended_at);
+    self.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+  }
+
+  async fn state(&self, session_id: &str) -> String {
+    self.features.store.task_state(session_id).expect("the task state reads")
+  }
+}
+
+fn hours_ago(hours: i64) -> UtcDateTime {
+  minutes_ago(hours * 60)
+}
+
+fn minutes_ago(minutes: i64) -> UtcDateTime {
+  UtcDateTime::from(UtcDateTime::now().into_inner() - time::Duration::minutes(minutes))
+}
+
+fn run_record(session_id: &str, run_id: &str) -> RunRecord {
+  serde_json::from_value(json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    "input_event_ids": [],
+    "started_at": UtcDateTime::now().to_str(),
+  }))
+  .expect("the run record deserializes")
+}
+
+fn live_run(session_id: &str, run_id: &str) -> RunRecord {
+  let mut run = run_record(session_id, run_id);
+  run.pid = Some(std::process::id());
+  run.pid_start =
+    Some(charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists").pid_start);
+  run
+}
+
+fn evidence() -> CompletionEvidence {
+  CompletionEvidence {
+    summary: "done".to_string(),
+    result_refs: vec!["run:run-1".to_string()],
+    run_ids: vec!["run-1".to_string()],
+    review_run_ids: vec![],
+    landing: None,
+  }
+}
+
+fn agent(session_id: &str, run_id: &str) -> CallerIdentity {
+  CallerIdentity::Agent {
+    claims: RunTokenClaims {
+      session_id: session_id.to_string(),
+      run_id: run_id.to_string(),
+      agent: "synthetic".into(),
+    },
+  }
+}
+
+#[tokio::test]
+async fn scanner_archives_a_due_idle_ttl_session_as_the_server() {
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-due", hours_ago(2)).await;
+
+  let archived = session_archive::scan_once(&h.features).await.expect("the scanner round completes");
+
+  assert_eq!(archived, 1);
+  assert_eq!(h.state(&session.id).await, "archived");
+  let close = h
+    .features
+    .store
+    .load_all_facts(&session.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| event["type"] == "task_closed")
+    .expect("the close fact exists");
+  assert_eq!(close["actor"], "server");
+  assert!(close["request_id"].as_str().unwrap().starts_with("ttl-archive-"), "{close:?}");
+}
+
+#[tokio::test]
+async fn scanner_reads_the_later_of_inbound_time_and_subtree_run_end() {
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-run-clock", hours_ago(2)).await;
+  h.finish_run_at(&session.id, "run-1", minutes_ago(30)).await;
+
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open");
+
+  let later = h.create_ttl("ttl-trigger-fired-clock", hours_ago(2)).await;
+  h.finish_run_at(&later.id, "run-1", hours_ago(2)).await;
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 1);
+  assert_eq!(h.state(&later.id).await, "archived");
+}
+
+#[tokio::test]
+async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
+  let h = Harness::new(60);
+  let pending_trigger = h.create_ttl("ttl-pending-trigger", hours_ago(2)).await;
+  let trigger = PendingTrigger {
+    id: trigger_files::fresh_uuid(),
+    session_id: pending_trigger.id.clone(),
+    fire_at: UtcDateTime::now(),
+    message: "wait".to_string(),
+    created_at: UtcDateTime::now(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: vec![],
+    fire_reason: None,
+  };
+  trigger_files::write_trigger(&h.features.store.session_dir(&pending_trigger.id), &trigger).unwrap();
+
+  let queued = h.create_ttl("ttl-queued-input", hours_ago(2)).await;
+  h.dispatcher
+    .admit_input(&queued.id, event_types::AGENT_MESSAGE, "queued", "agent", json!({"input_id": "queued-input"}))
+    .await
+    .unwrap();
+
+  let running = h.create_ttl("ttl-running-run", hours_ago(2)).await;
+  let guard = h.features.store.control_lock().await;
+  h.features.store.register_run_locked(&guard, &running.id, live_run(&running.id, "live-run"), None).await.unwrap();
+  drop(guard);
+
+  let parent = h.create_ttl("ttl-open-child", hours_ago(2)).await;
+  h.create_manager("open-child", Some(&parent.id), Map::new()).await;
+
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  for session in [&pending_trigger.id, &queued.id, &running.id, &parent.id] {
+    assert_eq!(h.state(session).await, "open", "{session}");
+  }
+}
+
+#[tokio::test]
+async fn a_ttl_manager_cannot_archive_itself_and_a_saved_close_request_stays_inert() {
+  let h = Harness::new(60);
+  let session = h
+    .create_manager("ttl-self-refusal", None, session_archive::create_slot_values("ttl", Some(hours_ago(2))).unwrap())
+    .await;
+  let guard = h.features.store.control_lock().await;
+  h.features.store.register_run_locked(&guard, &session.id, live_run(&session.id, "run-1"), None).await.unwrap();
+  drop(guard);
+
+  let result =
+    h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
+  assert!(matches!(result, Err(StoreError::Conflict(_))), "{result:?}");
+  assert_eq!(h.state(&session.id).await, "open");
+
+  let saved = h.create_manager("ttl-close-request", None, Map::new()).await;
+  let guard = h.features.store.control_lock().await;
+  h.features.store.register_run_locked(&guard, &saved.id, live_run(&saved.id, "run-1"), None).await.unwrap();
+  drop(guard);
+  let (status, _) = h
+    .completion
+    .archive_task(&saved.id, "self-before-ttl", &evidence(), &agent(&saved.id, "run-1"), false)
+    .await
+    .expect("self mode stores the close request");
+  assert_eq!(status, 202);
+  session_archive::write_fields(&h.features.store, &saved.id, "ttl", Some(hours_ago(2))).await.unwrap();
+  h.dispatcher.finish_run(&saved.id, "run-1", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+
+  assert_eq!(h.state(&saved.id).await, "open", "the ttl mode leaves saved close requests incomplete");
+}
+
+#[tokio::test]
+async fn validation_boundaries_refuse_bad_modes_and_surface_corrupt_reads() {
+  let h = Harness::new(60);
+  assert!(session_archive::create_slot_values("forever", Some(hours_ago(1))).is_err());
+  assert!(session_archive::create_slot_values("ttl", None).is_err());
+
+  let session = h.create_manager("validation-target", None, Map::new()).await;
+  assert!(session_archive::write_fields(&h.features.store, &session.id, "forever", None).await.is_err());
+  let unchanged = h.features.store.load_task_meta(&session.id).await.unwrap();
+  assert_eq!(session_archive::mode_of(&unchanged).unwrap(), ArchiveMode::SelfMode);
+
+  let mut corrupt = unchanged.clone();
+  corrupt.set_extra(session_archive::MODE_FIELD, json!("forever"));
+  assert!(session_archive::mode_of(&corrupt).is_err());
+  corrupt.set_extra(session_archive::MODE_FIELD, json!(7));
+  assert!(session_archive::mode_of(&corrupt).is_err());
+  corrupt.set_extra(session_archive::MODE_FIELD, json!("ttl"));
+  corrupt.set_extra(session_archive::INBOUND_FIELD, json!("not a timestamp"));
+  assert!(session_archive::inbound_at_of(&corrupt).is_err());
+}
+
+#[test]
+fn metadata_without_the_slot_round_trips_the_archive_fields_for_rollback() {
+  let mut meta = SessionMetadata::new("rollback", "rollback", TaskProfile::Manager);
+  meta.set_extra(session_archive::MODE_FIELD, json!("ttl"));
+  meta.set_extra(session_archive::INBOUND_FIELD, json!("2026-01-01T00:00:00Z"));
+
+  let written = meta.to_json_string(&[], true);
+  let read = SessionMetadata::from_json(&written, None).expect("metadata without the slot still reads");
+
+  assert_eq!(read.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
+  assert_eq!(read.extra(session_archive::INBOUND_FIELD), Some(&json!("2026-01-01T00:00:00Z")));
+}
+
+#[test]
+fn the_registered_slot_exposes_self_as_the_default() {
+  let slot = session_archive::metadata_slot();
+  let fields: Map<String, Value> =
+    slot.fields.into_iter().map(|field| (field.name.to_string(), field.default)).collect();
+  assert_eq!(fields[session_archive::MODE_FIELD], json!("self"));
+  assert_eq!(fields[session_archive::INBOUND_FIELD], Value::Null);
+  assert_eq!(thread_origin::platform_of(&SessionMetadata::new("plain", "plain", TaskProfile::Manager)), None);
+}
+
+#[test]
+fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
+  for (body, expected) in [("", 10_080), ("session_archive:\n  ttl_minutes: 5\n", 5)] {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.yaml"), body).unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).unwrap();
+    let config = registry.load_config(home.path()).unwrap();
+    assert_eq!(session_archive::ttl_minutes(&config), expected);
+  }
+
+  for body in ["session_archive:\n  unknown: 1\n", "session_archive:\n  ttl_minutes: seven\n"] {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.yaml"), body).unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).unwrap();
+    assert!(registry.load_config(home.path()).is_err(), "{body}");
+  }
+}

@@ -11,7 +11,7 @@ use charliebot_registry::context::{FeatureContext, StartupStop, StateError};
 use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
+use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
@@ -26,6 +26,7 @@ use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::git;
 use crate::midturn_delivery;
 use crate::review_text;
+use crate::session_archive;
 
 /// Prefix for a run reference in a child report's result_refs.
 pub const RUN_REF_PREFIX: &str = "run:";
@@ -41,12 +42,13 @@ const LANDING_REF_PREFIX: &str = "landed:";
 type DeliveryRunOutcomes = (HashMap<String, RunRecord>, HashMap<String, Option<String>>);
 const RESTORE_CHAIN_HOP_LIMIT: usize = 1000;
 
-/// The archive authority that `archive_task` decided: the operator's credentials, or an agent caller with the task
-/// id its run token binds.
+/// The archive authority that `archive_task` decided: the operator's credentials, an agent caller with the task
+/// id its run token binds, or the server's TTL archive scanner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArchiveAuthority {
   Operator,
   Agent { caller_task_id: String },
+  Ttl,
 }
 
 /// How a run's end reaches the completion owner. `Live` is the finish that just recorded the end, the only path that
@@ -534,6 +536,9 @@ impl TaskCompletion {
     if meta.profile != TaskProfile::Manager {
       return Err(StoreError::forbidden("own-task archive requests come from manager tasks only"));
     }
+    if session_archive::mode_of(&meta)? == session_archive::ArchiveMode::Ttl {
+      return Err(StoreError::conflict(vec!["ttl sessions archive through the server scanner".to_string()]));
+    }
     let run = self
       .store()
       .read_run_sync(session_id, caller_run_id)?
@@ -612,12 +617,14 @@ impl TaskCompletion {
     let (actor, archived_by) = match authority {
       ArchiveAuthority::Operator => (ACTOR_USER, None),
       ArchiveAuthority::Agent { caller_task_id } => (ACTOR_AGENT, Some(caller_task_id.as_str())),
+      ArchiveAuthority::Ttl => (ACTOR_SERVER, None),
     };
     let request_id = match request_id {
       None => format!("archive-{}", Uuid::new_v4()),
       Some("") => return Err(StoreError::invalid("request_id is required for archive")),
       Some(request_id) => request_id.to_string(),
     };
+    let ttl_minutes = session_archive::ttl_minutes_for(&self.features, authority)?;
     let store = self.store();
     let (mut subtree, mut parent_id) = {
       let _guard = store.control_lock().await;
@@ -627,6 +634,7 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
+      session_archive::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes).await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -655,6 +663,7 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       subtree = self.subtree_ids(session_id)?;
+      session_archive::commit_gate_for(store, &self.dispatcher()?, &target_meta, &subtree, ttl_minutes).await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -1824,6 +1833,9 @@ impl TaskCompletion {
       return Ok(Some(Vec::new()));
     }
     let meta = self.store().load_task_meta(session_id).await?;
+    if session_archive::mode_of(&meta)? == session_archive::ArchiveMode::Ttl {
+      return Ok(Some(Vec::new()));
+    }
     // A user-approved session closes after the user opens it. The wait is silent: no blocked notice, which would
     // start a run and void the request.
     if waits_for_user_view(&meta) {

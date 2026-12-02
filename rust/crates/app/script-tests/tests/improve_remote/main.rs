@@ -1136,9 +1136,14 @@ if [[ -n ${CODEX_HOME-} && -f $CODEX_HOME/auth.json ]]; then
   printf 'CODEX_AUTH_MODE=%s\n' "$(stat -c %a -- "$CODEX_HOME/auth.json")" >>"$FAKE_SCOPE_ENV"
 fi
 # A review that the agent left running: a `charliebot backend run` starts in the background and outlives this scope's agent.
+# When FAKE_ROUND_JOB names round-job.sh, the review starts through it, as the launcher starts a review.
 if [[ -n ${FAKE_SCOPE_LEFT_REVIEW:-} ]]; then
-  bash "$FAKE_REVIEW_CHARLIEBOT" backend run --launch "$IMPROVE_LAUNCH_DIR/review" --task-file /dev/null \
-    >/dev/null 2>&1 </dev/null &
+  review_start=()
+  if [[ -n ${FAKE_ROUND_JOB:-} ]]; then
+    review_start=("$FAKE_ROUND_JOB")
+  fi
+  "${review_start[@]}" bash "$FAKE_REVIEW_CHARLIEBOT" backend run --launch "$IMPROVE_LAUNCH_DIR/review" \
+    --task-file /dev/null >/dev/null 2>&1 </dev/null &
   for _ in $(seq 1 600); do
     [[ -e $FAKE_REVIEW_STARTED ]] && break
     sleep 0.1
@@ -1181,6 +1186,46 @@ fn run_in_scope_for(
   kind: &str,
   extra: &[(&str, String)],
 ) -> harness::Run {
+  let env = in_scope_env(world, launch_id, direction, extra);
+  let mut command = harness::command("bash", &env);
+  command.arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
+    "--in-scope",
+    launch_id,
+    direction,
+    kind,
+  ]);
+  harness::run(&mut command)
+}
+
+/// [`run_in_scope_for`] under a real systemd scope, as a round's agent runs. The scope's cgroup sits under the user
+/// manager, which a review's move into the round cgroup needs. The user manager is reached through the session's
+/// runtime directory and bus, which `harness::command` would otherwise clear.
+fn run_in_systemd_scope(
+  world: &World,
+  launch_id: &str,
+  direction: &str,
+  kind: &str,
+  extra: &[(&str, String)],
+) -> harness::Run {
+  let mut env = in_scope_env(world, launch_id, direction, extra);
+  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", own_uid()));
+  env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), format!("unix:path={runtime}/bus"));
+  env.insert("XDG_RUNTIME_DIR".to_string(), runtime);
+  let mut command = harness::command("/usr/bin/systemd-run", &env);
+  command
+    .args(["--user", "--scope", "--quiet", "--collect", "--", "bash"])
+    .arg(harness::repo_root().join("dev/improve/remote-runner.sh"))
+    .args(["--in-scope", launch_id, direction, kind]);
+  harness::run(&mut command)
+}
+
+/// The user id of this test process, read from its own proc entry, which its owner holds.
+fn own_uid() -> u32 {
+  fs::metadata("/proc/self").expect("the test process's proc entry").uid()
+}
+
+/// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
+fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str, String)]) -> harness::Env {
   let launch = world.stage_launch(launch_id);
   // The launcher always sends a review record with the member's, so a launch with no records gets the gateway
   // member's and the gateway review's. A test that stages other records keeps them.
@@ -1212,19 +1257,17 @@ fn run_in_scope_for(
   env.insert("FAKE_DF_CALLS".to_string(), trim.join("df-calls").display().to_string());
   env.insert("FAKE_TRIM_LOG".to_string(), trim.join("log").display().to_string());
   env.insert("FAKE_STARTED_MARKER".to_string(), launch.join("started").display().to_string());
+  // The scope's round cgroup holds no process unless a test names a real one in `extra`, so the review check reads an
+  // empty cgroup.procs here.
+  let round = world.sandbox.dir(&format!("round-cgroup/{launch_id}"));
+  fs::write(round.join("cgroup.procs"), "").expect("the scope's round cgroup");
+  env.insert("CHARLIEBOT_SESSION_CGROUP".to_string(), round.display().to_string());
   for (name, value) in extra {
     env.insert((*name).to_string(), value.clone());
   }
   let path = env.get("PATH").expect("the in-scope PATH").clone();
   env.insert("PATH".to_string(), format!("{}:{path}", world.trim_bin().display()));
-  let mut command = harness::command("bash", &env);
-  command.arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
-    "--in-scope",
-    launch_id,
-    direction,
-    kind,
-  ]);
-  harness::run(&mut command)
+  env
 }
 
 /// The skills directory that the round's runner exports as `IMPROVE_SKILLS_DIR`.
@@ -1511,38 +1554,58 @@ fn process_ended(pid: u32) -> bool {
 #[ignore = "integration"]
 fn a_review_that_outlives_its_agent_fails_the_round_and_names_it() {
   let world = World::new();
-  let launch_id = "20261101T090200Z-1-302";
+  // A review that the agent starts in the scope's own cgroup, and one that round-job.sh moves into the round cgroup, as
+  // the launcher starts a review. The runner's check reads both cgroups.
+  outlived_review_fails_the_round(&world, "20261101T090200Z-1-302", ReviewStart::InScope);
+  outlived_review_fails_the_round(&world, "20261101T090200Z-1-303", ReviewStart::RoundJob);
+}
+
+/// How the agent starts the review that it leaves running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewStart {
+  /// A background child of the agent, in the scope's own cgroup.
+  InScope,
+  /// Through round-job.sh, which moves the review into the round cgroup. The move needs a real scope, which the agent
+  /// runs in.
+  RoundJob,
+}
+
+/// Runs an agent that leaves a review running, and checks that the runner fails the round by naming that review.
+fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: ReviewStart) {
   let launch = world.remote_home.join("improve/launch").join(launch_id);
   fs::create_dir_all(&launch).expect("the launch directory");
   write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", FOCUSED_MEMBER_TOKEN)]);
   // The review is a `charliebot backend run` of the improve host. The leftover check matches a program whose basename is
   // `charliebot`, as the commit's `charliebot` link is in use, so the review runs a copy of the fake under that name.
-  let review_dir = world.sandbox.dir("review-bin");
+  let review_dir = world.sandbox.dir(&format!("review-bin-{launch_id}"));
   let review_charliebot = review_dir.join("charliebot");
   fs::copy(
     world.remote_home.join("improve/runner/bin").join(format!("charliebot-{}", world.commit)),
     &review_charliebot,
   )
   .expect("the review's charliebot");
-  let pid_file = world.sandbox.root().join("review-pid");
-  let started = world.sandbox.root().join("review-started");
-  let release = world.sandbox.root().join("review-release");
-
-  let run = run_in_scope_with(
-    &world,
-    launch_id,
-    "claude",
-    &[
-      ("FAKE_SCOPE_LEFT_REVIEW", "1".to_string()),
-      ("FAKE_REVIEW_CHARLIEBOT", review_charliebot.display().to_string()),
-      ("FAKE_REVIEW_ARGV", world.sandbox.root().join("review-argv.txt").display().to_string()),
-      ("FAKE_REVIEW_CWD", world.sandbox.root().join("review-cwd.txt").display().to_string()),
-      ("FAKE_REVIEW_ENV", world.sandbox.root().join("review-env.txt").display().to_string()),
-      ("FAKE_REVIEW_PID", pid_file.display().to_string()),
-      ("FAKE_REVIEW_STARTED", started.display().to_string()),
-      ("FAKE_REVIEW_RELEASE", release.display().to_string()),
-    ],
-  );
+  let file = |name: &str| world.sandbox.root().join(format!("{name}-{launch_id}"));
+  let pid_file = file("review-pid");
+  let release = file("review-release");
+  let mut extra = vec![
+    ("FAKE_SCOPE_LEFT_REVIEW", "1".to_string()),
+    ("FAKE_REVIEW_CHARLIEBOT", review_charliebot.display().to_string()),
+    ("FAKE_REVIEW_ARGV", file("review-argv").display().to_string()),
+    ("FAKE_REVIEW_CWD", file("review-cwd").display().to_string()),
+    ("FAKE_REVIEW_ENV", file("review-env").display().to_string()),
+    ("FAKE_REVIEW_PID", pid_file.display().to_string()),
+    ("FAKE_REVIEW_STARTED", file("review-started").display().to_string()),
+    ("FAKE_REVIEW_RELEASE", release.display().to_string()),
+  ];
+  let (run, round_cgroup) = match start {
+    ReviewStart::InScope => (run_in_scope_with(world, launch_id, "claude", &extra), None),
+    ReviewStart::RoundJob => {
+      let cgroup = make_round_cgroup(launch_id);
+      extra.push(("CHARLIEBOT_SESSION_CGROUP", cgroup.display().to_string()));
+      extra.push(("FAKE_ROUND_JOB", harness::repo_root().join("dev/improve/round-job.sh").display().to_string()));
+      (run_in_systemd_scope(world, launch_id, FOCUS_DIRECTION, "claude", &extra), Some(cgroup))
+    }
+  };
 
   // The stub ends before this test does, so no later test's scope holds it.
   fs::write(&release, "").expect("the release file");
@@ -1551,9 +1614,43 @@ fn a_review_that_outlives_its_agent_fails_the_round_and_names_it() {
     .trim()
     .parse()
     .expect("a process id");
-  assert!(wait_until(Duration::from_secs(10), || process_ended(pid)), "the stub review {pid} did not end");
-  assert_eq!(run.code, 1, "{}", run.describe());
+  let ended = wait_until(Duration::from_secs(10), || process_ended(pid));
+  if let Some(cgroup) = &round_cgroup {
+    remove_round_cgroup(cgroup);
+  }
+  assert!(ended, "{}: the stub review {pid} did not end", start_name(start));
+  assert_eq!(run.code, 1, "{}: the round did not fail\n{}", start_name(start), run.describe());
   assert!(stderr(&run).contains("charliebot backend run"), "the failure does not name the review: {}", run.describe());
+  assert!(stderr(&run).contains(&format!("pid {pid}")), "the failure does not name pid {pid}: {}", run.describe());
+}
+
+fn start_name(start: ReviewStart) -> &'static str {
+  match start {
+    ReviewStart::InScope => "a review in the scope's cgroup",
+    ReviewStart::RoundJob => "a review started through round-job.sh",
+  }
+}
+
+/// A round cgroup under this user's manager, made as the runner makes one for a round. The name carries this test
+/// process's id, so no earlier run's directory is in the way.
+fn make_round_cgroup(launch_id: &str) -> PathBuf {
+  let path = PathBuf::from(format!(
+    "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/charliebot-test-{pid}-{launch_id}",
+    uid = own_uid(),
+    pid = std::process::id(),
+  ));
+  fs::create_dir(&path).expect("a round cgroup under the user manager, which needs a systemd user session");
+  path
+}
+
+/// Ends what the round cgroup still holds and removes it, as the runner does when a round ends.
+fn remove_round_cgroup(path: &Path) {
+  fs::write(path.join("cgroup.kill"), "1").expect("the round cgroup's cgroup.kill");
+  let emptied = wait_until(Duration::from_secs(10), || {
+    fs::read_to_string(path.join("cgroup.events")).is_ok_and(|events| events.contains("populated 0"))
+  });
+  assert!(emptied, "the round cgroup {} still holds processes", path.display());
+  fs::remove_dir(path).expect("the round cgroup removed");
 }
 
 #[test]

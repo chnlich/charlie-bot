@@ -41,7 +41,7 @@
 # round whose codex would still list another skill path.
 #
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file or a refused
-# scope, or a round whose review still runs in the scope after its agent exited (stderr names the
+# scope, or a round whose review still runs after its agent exited, in the scope or the round cgroup (stderr names the
 # review); 4 the direction's clone is missing, is not this protocol's clone, or holds uncommitted work
 # that blocks its checkout of origin/main; 5 the previous round of this direction still runs; 7 a round
 # dependency is missing (a login, the review's login, the round's home, the write boundary, the browser or a member
@@ -80,7 +80,8 @@
 # round's scope, improve-<direction>.scope, sits under user@<uid>.service/app.slice, so that ancestor is
 # user@<uid>.service, whose cgroup.procs systemd delegates to the user. A process of an ssh session sits outside that
 # subtree and cannot make the move. The wrapper removes the directory on every exit it traps, after its scope ends: it
-# ends the processes under it, stops the guard units of its calls and removes the call cgroups. SIGKILL runs no trap,
+# ends the processes under it, names each one in the round's evidence (round-cleanup.txt), stops the guard units of its
+# calls and removes the call cgroups. SIGKILL runs no trap,
 # so it leaves the directory; the guard units still end each call at its deadline.
 set -euo pipefail
 
@@ -944,28 +945,6 @@ prepare_codex_home() {
   prepare_codex_skill_roots "$CODEX_HOME_TARGET"
 }
 
-# The process ids of this scope that run the round's review: a process whose command line runs `charliebot backend run`,
-# the command that step 6 of the landing protocol starts. The charliebot named is the program, or the script its
-# interpreter runs. Prints one id per line, and fails when the scope's process list cannot be read, because the review's
-# end is then unknown.
-scope_review_pids() {
-  local cgroup procs pid index program
-  local -a arguments=()
-  cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup)
-  procs="/sys/fs/cgroup$cgroup/cgroup.procs"
-  [[ -n $cgroup && -r $procs ]] || return 1
-  while read -r pid; do
-    mapfile -d '' -t arguments <"/proc/$pid/cmdline" 2>/dev/null || continue
-    for index in 0 1; do
-      program=${arguments[index]-}
-      if [[ ${program##*/} == charliebot && ${arguments[index + 1]-} == backend && ${arguments[index + 2]-} == run ]]; then
-        printf '%s\n' "$pid"
-        break
-      fi
-    done
-  done <"$procs"
-}
-
 # Whether this launch's wrapper runs: its run form, or its in-scope form that the wrapper's systemd-run starts. The check
 # reads the command lines, so the state query that names the launch id is not the wrapper.
 launch_wrapper_runs() {
@@ -1077,12 +1056,13 @@ run_in_scope() {
   "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
     -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
   record_memory_peak
-  # A review that outlives its agent never reaches the pull request, so the round fails by name. Other leftovers keep
-  # the handling of a stale scope at the start (above).
-  review=$(scope_review_pids | paste -sd ' ') \
-    || fail 1 "cannot list the processes of the round's scope, so the review's end cannot be checked"
+  # A review that outlives its agent never reaches the pull request, so the round fails by name. round-job.sh moves a
+  # review into the round cgroup, so the check reads that cgroup too. Other leftovers keep the handling of a stale scope
+  # at the start (above).
+  review=$(round_review_pids | paste -sd ' ') \
+    || fail 1 "cannot list the processes of the round's scope and round cgroup, so the review's end cannot be checked"
   if [[ -n $review ]]; then
-    printf '%s the review still runs in the scope after the agent exited: charliebot backend run pid %s; the round fails\n' \
+    printf '%s the review still runs after the agent exited: charliebot backend run pid %s; the round fails\n' \
       "$STDERR_PREFIX" "$review" >&2
     (( status != 0 )) || status=1
   fi
@@ -1102,6 +1082,7 @@ fi
 if [[ $mode == in_scope ]]; then
   rewrite_command
   source "$LAUNCH_DIR/codex-skill-roots.sh"
+  source "$LAUNCH_DIR/round-cgroup.sh"
   run_in_scope
 fi
 
@@ -1234,10 +1215,11 @@ end_round_scope() {
 # the launch directory. A merge outside the round reads these copies: the in-flight list as the round read it, the event
 # log as it stands at the round's end, the kit revision, which names the round's skills, and the repository, which names
 # the GitHub repository that the merge's gh calls act on. The live sessions record is kept when the launch sent one. A
-# launch whose read failed sends none, and a web page PR of the round stops for it.
+# launch whose read failed sends none, and a web page PR of the round stops for it. The cleanup record names each
+# process that the round left in its cgroup and the cleanup ended; it is kept for the reader of the round's evidence.
 keep_round_facts() {
   local fact
-  for fact in inflight-files.txt round-events.ndjson kit-revision repository; do
+  for fact in inflight-files.txt round-events.ndjson kit-revision repository round-cleanup.txt; do
     cp -- "$LAUNCH_DIR/$fact" "$(round_evidence_dir)/$fact" || return 1
   done
   if [[ -e $LAUNCH_DIR/live-sessions.tsv ]]; then
@@ -1253,7 +1235,9 @@ SCOPE_PID=
 cleanup_launch_dir() {
   local exit_status=$?
   end_round_scope
-  round_cgroup_remove
+  # round_cgroup_remove names each process it ends. The names go to the round's evidence through keep_round_facts.
+  round_cgroup_remove 2>"$LAUNCH_DIR/round-cleanup.txt"
+  cat -- "$LAUNCH_DIR/round-cleanup.txt" >&2
   if [[ -n $SCOPE_PID ]]; then
     kill "$SCOPE_PID" 2>/dev/null || true
     wait "$SCOPE_PID" 2>/dev/null || true

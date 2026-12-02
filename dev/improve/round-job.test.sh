@@ -182,8 +182,13 @@ fi
 case_name='round end ends the moved job and removes the round cgroup'
 alive "$moved_pid" || die "the moved job $moved_pid ended before the round end"
 removed=$ROUND_CGROUP
-round_cgroup_remove
+round_cgroup_remove 2>"$TMP/removed.err"
 ROUND_CGROUP=
+# The removal names each process it ends with its command line, which the runner keeps in the round's evidence.
+grep -q "ended the process $moved_pid " "$TMP/removed.err" \
+  || die "the removal names no process $moved_pid: $(cat -- "$TMP/removed.err")"
+grep -q "ended the process $moved_pid .*: sleep 120" "$TMP/removed.err" \
+  || die "the removal does not name the moved job's command line: $(cat -- "$TMP/removed.err")"
 sleep 1
 if alive "$moved_pid"; then
   die "the moved job $moved_pid outlived the round"

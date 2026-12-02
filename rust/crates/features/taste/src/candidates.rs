@@ -238,7 +238,8 @@ fn scan_chat_log(session_dir: &Path, ratings: &[Rating]) -> anyhow::Result<ChatS
     ratings: ratings.iter().map(|rating| Rating { index: usize::MAX, ..rating.clone() }).collect(),
   };
   let mut previous_web_reply: Option<String> = None;
-  for (index, line) in lines.enumerate() {
+  let indexed_lines = lines.enumerate();
+  for (index, line) in indexed_lines {
     let line = line.with_context(|| format!("read {}:{}", path.display(), index + 1))?;
     let Ok(event) = line.decode() else { continue };
     let location = format!("{}:{}", path.display(), index + 1);

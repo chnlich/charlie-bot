@@ -38,7 +38,8 @@ impl Search {
       false => self.queries.join(", "),
     };
     let mut lines = vec![self.answer.clone(), format!("Search queries: {queries}"), "Sources:".to_string()];
-    for (index, source) in self.sources.iter().enumerate() {
+    let indexed_sources = self.sources.iter().enumerate();
+    for (index, source) in indexed_sources {
       let mut line = format!("[{}] {} — {}", index + 1, source.title, source.url);
       if let Some(error) = &source.error {
         line.push_str(&format!(" (redirect resolution failed: {error})"));

@@ -240,7 +240,8 @@ impl Formatter for AsciiFormatter {
     W: ?Sized + Write,
   {
     let mut start = 0;
-    for (index, character) in fragment.char_indices().filter(|(_, character)| !character.is_ascii()) {
+    let non_ascii = fragment.char_indices().filter(|(_, character)| !character.is_ascii());
+    for (index, character) in non_ascii {
       writer.write_all(&fragment.as_bytes()[start..index])?;
       let code = character as u32;
       if code <= 0xffff {
@@ -272,7 +273,8 @@ fn prune_cache(cache_dir: &Path, fresh_path: &Path) -> Result<(), BuildFailure> 
     entries.push((metadata.mtime(), metadata.mtime_nsec(), path));
   }
   entries.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
-  for (_, _, stale_path) in entries.into_iter().skip(MERGE_CACHE_LIMIT - 1) {
+  let stale_entries = entries.into_iter().skip(MERGE_CACHE_LIMIT - 1);
+  for (_, _, stale_path) in stale_entries {
     fs::remove_file(stale_path).map_err(io_failure)?;
   }
   Ok(())
@@ -340,7 +342,8 @@ fn merge_traces(paths: &[PathBuf], shape: ArtifactShape) -> Result<Vec<u8>, Buil
   let mut batcher = EventBatcher::new(&mut output);
   let mut tid_seq = IdSequencer::new(1);
   let mut flow_seq = IdSequencer::new(1);
-  for (file_index, path) in paths.iter().enumerate() {
+  let indexed_paths = paths.iter().enumerate();
+  for (file_index, path) in indexed_paths {
     tid_seq.start_trace();
     flow_seq.start_trace();
     let source = fs::read(path).map_err(io_failure)?;
@@ -356,7 +359,8 @@ fn build_multi_trace_merge(paths: &[PathBuf], shape: ArtifactShape) -> Result<Ve
   output.extend_from_slice(b"{\"traceEvents\":[");
   let mut emitted_any = false;
   let mut skipped = 0;
-  for (file_index, path) in paths.iter().enumerate() {
+  let indexed_paths = paths.iter().enumerate();
+  for (file_index, path) in indexed_paths {
     let mut fragment = Vec::new();
     let mut batcher = EventBatcher::new(&mut fragment);
     let start = 1 + file_index as u64 * MEMBER_ID_STRIDE;

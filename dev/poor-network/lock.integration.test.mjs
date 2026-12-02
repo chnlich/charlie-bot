@@ -703,7 +703,7 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     fs.mkdirSync(path.join(repo, 'rust'), { recursive: true });
     fs.copyFileSync(RUN, path.join(pnDir, 'run.sh'));
     fs.chmodSync(path.join(pnDir, 'run.sh'), 0o755);
-    for (const file of ['lock.sh', 'build-side.sh', 'before-store.mjs', 'report.mjs', 'profile.mjs']) {
+    for (const file of ['lock.sh', 'build-side.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs', 'profile.mjs']) {
       fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
     }
     // build-side.sh sources the round's target-cache.sh, which run.sh reaches through the same relative path.
@@ -722,6 +722,14 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     fs.appendFileSync(path.join(pnDir, 'open.test.mjs'), '// extra\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-q', '-m', 'allowed bench edits');
+
+    // run.sh's identity gate, before it reads the bench diff, needs the tree clean and equal to its recorded origin.
+    // A fixture that stands in for a synced tree names its own HEAD as the origin after each commit.
+    const recordOrigin = () => {
+      git(repo, 'config', 'remote-run.originCommit', git(repo, 'rev-parse', 'HEAD'));
+      git(repo, 'config', 'remote-run.originTree', git(repo, 'rev-parse', 'HEAD^{tree}'));
+    };
+    recordOrigin();
 
     const seedDir = path.join(dir, 'seed');
     fs.mkdirSync(seedDir);
@@ -801,12 +809,17 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     assert.equal(badSeed.status, 2, badSeed.stderr);
     assert.match(badSeed.stderr, /seed checksum mismatch/);
 
-    // 3. Disallowed change to bench.mjs refuses with exit 2.
+    // 3. Disallowed change to bench.mjs refuses with exit 2. The identity gate refuses an uncommitted change before
+    // run.sh reads the bench diff, so the fixture commits the change and names the new HEAD as the origin.
     fs.appendFileSync(path.join(pnDir, 'bench.mjs'), '// changed\n');
+    git(repo, 'add', 'dev/poor-network/bench.mjs');
+    git(repo, 'commit', '-q', '-m', 'disallowed bench edit');
+    recordOrigin();
     const badBench = runWith(chromeGood);
     assert.equal(badBench.status, 2, badBench.stderr);
     assert.match(badBench.stderr, /disallowed path.*bench\.mjs/);
-    git(repo, 'checkout', '--', 'dev/poor-network/bench.mjs');
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+    recordOrigin();
 
     // 4. Matching seed, Chrome, and allowed-only diff passes preflight and records bench-identity.json before cargo.
     const ok = runWith(chromeGood);

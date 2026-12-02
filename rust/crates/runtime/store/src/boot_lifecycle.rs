@@ -33,7 +33,7 @@ use crate::layout;
 use crate::lock::lock;
 use crate::task_tree::{LIFECYCLE_STATE_TYPES, lifecycle_state_of};
 use crate::task_tree_state::TaskState;
-use crate::{Store, StoreResult};
+use crate::{Store, StoreError, StoreResult};
 
 /// A history file modified this recently before a walk is not recorded (2 s, past the coarse clock's tick).
 const RACY_MTIME_SLACK_NS: i128 = 2_000_000_000;
@@ -108,8 +108,9 @@ impl Store {
 
   /// Close the boot pass and return the rows it keeps: one per node it served or walked with settled files, and each
   /// seeded row of a node it did not look up while that node still has a metadata file and the row holds this form's
-  /// fingerprint. A row of an earlier form is dropped, and its node walks again when a pass looks it up.
-  pub fn end_boot_lifecycle_pass(&self) -> Vec<LifecycleProofRow> {
+  /// fingerprint. A row of an earlier form is dropped, and its node walks again when a pass looks it up. A metadata
+  /// read that fails for a reason other than absence fails the close, so no proof is written from it.
+  pub fn end_boot_lifecycle_pass(&self) -> StoreResult<Vec<LifecycleProofRow>> {
     let pass = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").take();
     let pass = pass.expect("a boot lifecycle pass is begun before it ends");
     let BootLifecyclePass { seeded, looked_up, carried, counts } = pass;
@@ -120,7 +121,7 @@ impl Store {
       if looked_up.contains(&session_id) {
         continue;
       }
-      if self.node_has_metadata(&session_id) && HistoryPrint::parse(&row.fingerprint).is_some() {
+      if self.node_has_metadata(&session_id)? && HistoryPrint::parse(&row.fingerprint).is_some() {
         kept.insert(session_id, row);
       } else {
         dropped_unvisited += 1;
@@ -137,7 +138,7 @@ impl Store {
       dropped_unvisited,
       "boot_lifecycle_pass_done"
     );
-    kept.into_values().collect()
+    Ok(kept.into_values().collect())
   }
 
   /// The lifecycle state of the history at `identity`. Inside a pass, the seeded row answers when its fingerprint still
@@ -244,22 +245,14 @@ impl Store {
     }
   }
 
-  /// Whether `session_id` still names a node, by its metadata file. A read error other than absence is logged, and the
-  /// row is dropped, as the proof only saves work.
-  fn node_has_metadata(&self, session_id: &str) -> bool {
+  /// Whether `session_id` still names a node, by its metadata file. Only absence answers no; any other read error is
+  /// returned to the caller.
+  fn node_has_metadata(&self, session_id: &str) -> StoreResult<bool> {
     let path = layout::metadata_path(&self.session_dir(session_id));
     match std::fs::metadata(&path) {
-      Ok(metadata) => metadata.is_file(),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-      Err(error) => {
-        tracing::warn!(
-          target: "charliebot_store",
-          path = %path.display(),
-          error = %error,
-          "boot_lifecycle_node_unreadable"
-        );
-        false
-      }
+      Ok(metadata) => Ok(metadata.is_file()),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+      Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
     }
   }
 
@@ -338,7 +331,7 @@ mod tests {
     store.begin_boot_lifecycle_pass(proof.lifecycle_rows());
     let state = store.task_state_fast(session_id).unwrap();
     let counts = store.boot_lifecycle_counts();
-    boot_proof::BootProof::write(home, &[], &store.end_boot_lifecycle_pass()).unwrap();
+    boot_proof::BootProof::write(home, &[], &store.end_boot_lifecycle_pass().unwrap()).unwrap();
     (state, counts)
   }
 
@@ -534,7 +527,7 @@ mod tests {
     let store = make_store(home.path());
     store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
     assert_eq!(store.task_state_fast("visited").unwrap(), "completed", "the stale row is not served");
-    let kept = store.end_boot_lifecycle_pass();
+    let kept = store.end_boot_lifecycle_pass().unwrap();
 
     let unvisited = LifecycleProofRow {
       session_id: "unvisited".to_string(),
@@ -562,7 +555,8 @@ mod tests {
 
     let store = make_store(home.path());
     store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
-    assert!(store.end_boot_lifecycle_pass().is_empty(), "a row of the earlier digest form keeps no place in the proof");
+    let kept = store.end_boot_lifecycle_pass().unwrap();
+    assert!(kept.is_empty(), "a row of the earlier digest form keeps no place in the proof");
   }
 
   #[test]
@@ -577,7 +571,8 @@ mod tests {
 
     let store = make_store(home.path());
     store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
-    assert!(store.end_boot_lifecycle_pass().is_empty(), "a session without a metadata file keeps no row");
+    let kept = store.end_boot_lifecycle_pass().unwrap();
+    assert!(kept.is_empty(), "a session without a metadata file keeps no row");
   }
 
   #[test]

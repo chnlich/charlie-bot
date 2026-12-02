@@ -625,9 +625,13 @@ pub async fn reconcile_task_tree(
   // boot runs its full pass again while the other nodes keep the marker's rule or the proof's verdict.
   if !stop.is_cancelled() {
     write_boot_recovery_marker(&cfg.charliebot_home, started_at, &failed_sessions)?;
-    let carried = features.store.end_boot_lifecycle_pass();
-    if let Err(error) = BootProof::write(&cfg.charliebot_home, &proven_skips, &carried) {
-      tracing::warn!(target: "charliebot_tasks", error = %error, "skip_proof_write_failed");
+    match features.store.end_boot_lifecycle_pass() {
+      Ok(carried) => {
+        if let Err(error) = BootProof::write(&cfg.charliebot_home, &proven_skips, &carried) {
+          tracing::warn!(target: "charliebot_tasks", error = %error, "skip_proof_write_failed");
+        }
+      }
+      Err(error) => tracing::warn!(target: "charliebot_tasks", error = %error, "skip_proof_close_failed"),
     }
   }
   let marker_ms = phase_ms();

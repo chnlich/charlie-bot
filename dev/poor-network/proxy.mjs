@@ -2,9 +2,9 @@
 //
 // The link has one bandwidth budget per direction, shared by every tunnel. Tunnels take turns one quantum at a time, as
 // TCP flows share a bottleneck, so a background download and a switch split the link. Bytes within one tunnel keep their
-// order, as one TCP stream does, so a switch's response waits behind the bytes its own connection queued before it.
-// Each direction adds half the round trip to every byte. A delay spike holds both directions: the link starts no byte
-// while a hold is on.
+// order, as one TCP stream does, so a switch's response waits behind the bytes its own connection queued before it, and
+// a connection's close arrives after those bytes. Each direction adds half the round trip to every byte. A delay spike
+// holds both directions: the link starts no byte while a hold is on.
 //
 // A blackout drops packets. The userland link stops established tunnel bytes; a loopback firewall rule drops new SYNs
 // before the proxy accepts them, leaving Linux to retry each connection on its TCP timer. A `hold` blackout keeps the
@@ -36,6 +36,8 @@ class Direction {
   nextFreeAt = 0;
   timer = null;
   bytes = 0;
+  // The deliveries the link has sent and not yet handed to their destinations, in the order the link sent them.
+  deliveries = [];
 
   constructor(name) {
     this.name = name;
@@ -383,7 +385,7 @@ export class ShapingProxy {
       const item = queue[0];
       if (item.end) {
         queue.shift();
-        this.#deliverAt(freeAt + this.#oneWayMs, { conn, dirName: dir.name, end: true });
+        this.#deliverAt(dir, freeAt + this.#oneWayMs, { conn, dirName: dir.name, end: true });
         this.#advance(dir, conn, queue);
         continue;
       }
@@ -396,7 +398,7 @@ export class ShapingProxy {
       }
       dir.nextFreeAt = freeAt + (size * 1000) / this.#bytesPerSecond;
       dir.bytes += size;
-      this.#deliverAt(dir.nextFreeAt + this.#oneWayMs, { conn, dirName: dir.name, buf: chunk, connectAnswer });
+      this.#deliverAt(dir, dir.nextFreeAt + this.#oneWayMs, { conn, dirName: dir.name, buf: chunk, connectAnswer });
       this.#advance(dir, conn, queue);
       if (dir.ring.length > 0) {
         this.#arm(dir, dir.nextFreeAt - now);
@@ -422,10 +424,19 @@ export class ShapingProxy {
     }, delayMs);
   }
 
-  #deliverAt(atMs, payload) {
+  // Schedules a delivery of `payload` on `dir` at `atMs` (performance.now() milliseconds), with its own timer. The
+  // timer of a delivery can fire before the timer of an earlier one on the same direction: Node times out in whole
+  // milliseconds, so two deliveries a millisecond apart can swap. A delivery therefore reaches its destination only
+  // after every delivery the link sent before it, so an end marker never overtakes the data before it.
+  #deliverAt(dir, atMs, payload) {
+    const delivery = { payload, fired: false };
+    dir.deliveries.push(delivery);
     const timer = setTimeout(() => {
       this.#timers.delete(timer);
-      this.#deliver(payload);
+      delivery.fired = true;
+      while (dir.deliveries.length > 0 && dir.deliveries[0].fired) {
+        this.#deliver(dir.deliveries.shift().payload);
+      }
     }, Math.max(0, atMs - performance.now()));
     this.#timers.add(timer);
   }
@@ -490,6 +501,7 @@ export class ShapingProxy {
         clearTimeout(dir.timer);
         dir.timer = null;
       }
+      dir.deliveries.length = 0;
     }
     try {
       if (this.#synDropped) {

@@ -250,7 +250,7 @@ pub fn close_event(fact: CloseFact<'_>) -> Value {
     ("outcome".to_string(), json!(fact.outcome)),
     ("summary".to_string(), json!(fact.summary)),
     (event_types::RESULT_REFS.to_string(), json!(fact.result_refs)),
-    ("run_ids".to_string(), json!(fact.run_ids)),
+    (event_types::RUN_IDS.to_string(), json!(fact.run_ids)),
     (REPORT_TO_FIELD.to_string(), fact.report_to.map_or(Value::Null, |parent| json!(parent))),
   ];
   if let Some(archived_with) = fact.archived_with {

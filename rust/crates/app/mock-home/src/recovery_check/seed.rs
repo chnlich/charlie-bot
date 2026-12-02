@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::{
-  INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
+  INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, RUN_IDS, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
 };
 use charliebot_core::proc_identity::{PID_START_FIELD, try_read_pid_stat};
 use charliebot_store::control_events::{ACTOR_FIELD, REPORT_TO_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
@@ -315,7 +315,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
           "outcome": "completed",
           "summary": "Closed while its run was live.",
           (RESULT_REFS): [],
-          "run_ids": [run_id],
+          (RUN_IDS): [run_id],
           (REPORT_TO_FIELD): null,
         }),
       ));

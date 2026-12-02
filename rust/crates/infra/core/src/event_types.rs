@@ -160,6 +160,8 @@ pub const OWNER_RUN_ID: &str = "owner_run_id";
 /// The results a task's work produced, as references such as `run:<id>` or `landed:<branch>@<sha>`. The close request,
 /// the close and child-report facts, and every reader name the field here.
 pub const RESULT_REFS: &str = "result_refs";
+/// The runs whose work a task's close reports. The close request, the close fact and every reader name the field here.
+pub const RUN_IDS: &str = "run_ids";
 /// The outcome a sequence reports for the task it closed. The close fact carries it, and the child report reads it in
 /// place of the close outcome.
 pub const SEQUENCE_OUTCOME: &str = "sequence_outcome";

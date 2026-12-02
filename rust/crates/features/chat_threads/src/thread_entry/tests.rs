@@ -2176,41 +2176,44 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
 #[tokio::test]
 async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
   // Follow first: the follow writes its inbound time and arms its trigger before the gate reads, so the gate defers.
+  // The hold table is process-wide, so each case names a session no other test uses.
+  let sid = "race-follow-first";
   let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  make_due_ttl(&home, "s1").await;
+  home.thread_session(sid, origin()).await;
+  make_due_ttl(&home, sid).await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
   let (features, adapter_for_hold, expected) = (Arc::clone(&home.features), Arc::clone(&adapter), origin());
-  session_archive::interleave::hold(session_archive::point::ARCHIVE_BEFORE_COMMIT, "s1", move || {
+  session_archive::interleave::hold(session_archive::point::ARCHIVE_BEFORE_COMMIT, sid, move || {
     Box::pin(async move {
       let armed =
-        follow_message(&adapter_for_hold, &features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
-      assert_eq!(armed.as_deref(), Some("s1"));
+        follow_message(&adapter_for_hold, &features, sid, "105", |candidate| *candidate == expected).await.unwrap();
+      assert_eq!(armed.as_deref(), Some(sid));
     })
   });
 
   assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
 
-  assert_eq!(home.features.store.task_state("s1").unwrap(), "open");
-  assert_eq!(home.triggers("s1").await.len(), 1);
+  assert_eq!(home.features.store.task_state(sid).unwrap(), "open");
+  assert_eq!(home.triggers(sid).await.len(), 1);
 
   // Archive first: the archive commits, and the follow's admission finds the session archived under the lock.
+  let sid = "race-archive-first";
   let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  make_due_ttl(&home, "s1").await;
+  home.thread_session(sid, origin()).await;
+  make_due_ttl(&home, sid).await;
   let features = Arc::clone(&home.features);
   let expected = origin();
-  session_archive::interleave::hold(session_archive::point::FOLLOW_BEFORE_ADMISSION, "s1", move || {
+  session_archive::interleave::hold(session_archive::point::FOLLOW_BEFORE_ADMISSION, sid, move || {
     Box::pin(async move {
       assert_eq!(session_archive::scan_once(&features).await.unwrap(), 1);
     })
   });
 
-  let armed = follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
+  let armed = follow_message(&adapter, &home.features, sid, "105", |candidate| *candidate == expected).await.unwrap();
 
   assert_eq!(armed, None);
-  assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
-  assert!(home.triggers("s1").await.is_empty());
+  assert_eq!(home.features.store.task_state(sid).unwrap(), "archived");
+  assert!(home.triggers(sid).await.is_empty());
 }
 
 #[tokio::test]

@@ -2140,9 +2140,14 @@ impl TaskCompletion {
     if facts.task_state != "open" {
       return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
     }
-    let assessment =
-      crate::expected_outputs::assess_automatic_delivery(self.store(), &meta, &run, &effective_evidence.result_refs)
-        .await;
+    let assessment = crate::expected_outputs::assess_automatic_delivery(
+      self.store(),
+      &meta,
+      &run,
+      &effective_evidence.result_refs,
+      summary,
+    )
+    .await;
     effective_evidence.summary = assessment.summary;
     if !assessment.blockers.is_empty() {
       return self

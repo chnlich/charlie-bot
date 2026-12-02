@@ -18,7 +18,6 @@ use charliebot_store::session_fork::ReplacedSourceArchive;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{ControlGuard, StoreError, StoreHookFuture, StoreResult, layout};
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -28,8 +27,7 @@ use crate::midturn_delivery;
 use crate::review_text;
 use crate::{archive_gate, session_archive};
 
-/// Prefix for a run reference in a child report's result_refs.
-pub const RUN_REF_PREFIX: &str = "run:";
+pub use crate::completion_evidence::{CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
 /// The task close answer's field names. The completion owner writes them, the routes re-emit them, and the CLI reads
 /// them, so each name is spelled once, here.
@@ -83,55 +81,6 @@ struct CloseAppend<'a> {
   archived_with: Option<&'a str>,
   archived_by: Option<&'a str>,
   sequence_outcome: Option<&'a str>,
-}
-
-/// The target branch and commit offered as landing evidence.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LandingEvidence {
-  pub branch: String,
-  pub commit: String,
-  #[serde(default)]
-  pub repo_path: Option<String>,
-}
-
-/// Evidence supplied for an operator, automatic, or sequence completion.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CompletionEvidence {
-  #[serde(default)]
-  pub summary: String,
-  #[serde(default)]
-  pub result_refs: Vec<String>,
-  #[serde(default)]
-  pub run_ids: Vec<String>,
-  #[serde(default)]
-  pub review_run_ids: Vec<String>,
-  #[serde(default)]
-  pub landing: Option<LandingEvidence>,
-}
-
-/// The sequence outcome written onto its worker child's close fact and report.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SequenceCloseOutcome {
-  Completed,
-  Blocked,
-  Failed,
-  Cancelled,
-}
-
-impl SequenceCloseOutcome {
-  /// The wire spelling of the outcome. The close fact's `sequence_outcome`, the child report's outcome and the
-  /// sequence trait's text carry it. The close fact's `outcome` holds the lifecycle value instead.
-  pub fn as_str(self) -> &'static str {
-    match self {
-      Self::Completed => "completed",
-      Self::Blocked => "blocked",
-      Self::Failed => "failed",
-      Self::Cancelled => "cancelled",
-    }
-  }
 }
 
 /// The trigger owner that a worker's cancel stops. The trigger crate depends on this crate, so the cancel reaches the

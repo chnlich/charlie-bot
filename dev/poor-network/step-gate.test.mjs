@@ -166,18 +166,28 @@ test('nothing queued means no yield, and the gate keeps the lock', async () => {
 
 // Both waiters queue before the yield. The one that takes the lock first makes the marker and holds it past
 // RELEASE_TAKE_MS, so the other stays queued while a holder keeps the lock. This test uses the real RELEASE_TAKE_MS.
+// The holder stamps its release on the shell's clock (ms since the epoch, the clock Date.now reads) before it exits.
+// The takers' wait ends when the second waiter takes the lock, which is after that release, so the wait's end on the
+// gate's record (releasedAt + takersWaitMs) must not come before the stamp. No margin is compared with a wall-clock
+// interval.
 test('a yield waits out a taker that holds past RELEASE_TAKE_MS, then retakes', { timeout: 180000 }, async () => {
   const gate = await openGate(60000, { lockWaitSeconds: 180 });
   await gate.take();
   const marker = path.join(home, 'first-taker');
-  const script = 'if mkdir "$1" 2>/dev/null; then sleep "$2"; else sleep 0.2; fi';
+  const script = 'if mkdir "$1" 2>/dev/null; then sleep "$2"; date +%s%3N > "$1/released-at"; else sleep 0.2; fi';
   const holdSeconds = String(RELEASE_TAKE_MS / 1000 + 2);
   const waiters = [queueWaiter(300, script, [marker, holdSeconds]), queueWaiter(300, script, [marker, holdSeconds])];
   await waitUntil(async () => (await gate.waiters()).length === 2);
   const record = await gate.yieldIfWaited();
   assert.deepEqual(await Promise.all(waiters.map(({ closed }) => closed)), [0, 0]);
   assert.equal(record.waiterPids.length, 2);
-  assert.ok(record.takersWaitMs >= RELEASE_TAKE_MS, `the takers' wait ${record.takersWaitMs} ms covers the first hold`);
+  const holderReleasedAt = Number(fs.readFileSync(path.join(marker, 'released-at'), 'utf8'));
+  const takersEndedAt = Date.parse(record.releasedAt) + record.takersWaitMs;
+  assert.ok(
+    takersEndedAt >= holderReleasedAt,
+    `the takers' wait ended at ${takersEndedAt} ms, before the holder released the lock at ${holderReleasedAt} ms: ` +
+      JSON.stringify(record),
+  );
   assert.equal(gate.held, true, 'the gate queues again after the yield');
 });
 

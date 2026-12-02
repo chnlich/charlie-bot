@@ -586,7 +586,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 5200, "help is {char_count} characters");
+    assert!(char_count <= 5500, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",
@@ -611,6 +611,7 @@ mod tests {
       "## Goal",
       "## Source Files",
       "## Required Behavior",
+      "## Expected Outputs",
       "## Acceptance Tests",
       "## Reviewer Checklist",
       "## Out of Scope",

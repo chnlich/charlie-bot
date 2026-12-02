@@ -15,10 +15,10 @@
   "cwd": "{root}",
   "files": {
     "home/config.yaml": "server:\n  port: {port}\n",
-    "home/sessions/6b6fdb0e-f71a-55c7-be16-5b91cd073f49/metadata.json": "{\"id\":\"6b6fdb0e-f71a-55c7-be16-5b91cd073f49\",\"name\":\"sibling one\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nFix the flaky test the same way twice.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"quick-edit\"}}",
-    "home/sessions/55c36fac-985c-5e7f-8c3c-02cc84552e18/metadata.json": "{\"id\":\"55c36fac-985c-5e7f-8c3c-02cc84552e18\",\"name\":\"sibling two\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nFix the flaky test the same way twice.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"quick-edit\"}}",
+    "home/sessions/6b6fdb0e-f71a-55c7-be16-5b91cd073f49/metadata.json": "{\"id\":\"6b6fdb0e-f71a-55c7-be16-5b91cd073f49\",\"name\":\"sibling one\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nFix the flaky test the same way twice.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Expected Outputs\\n- (none)\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"quick-edit\"}}",
+    "home/sessions/55c36fac-985c-5e7f-8c3c-02cc84552e18/metadata.json": "{\"id\":\"55c36fac-985c-5e7f-8c3c-02cc84552e18\",\"name\":\"sibling two\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nFix the flaky test the same way twice.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Expected Outputs\\n- (none)\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"quick-edit\"}}",
     "home/sessions/55c36fac-985c-5e7f-8c3c-02cc84552e18/data/runs/ca6fad83-7657-55fb-8530-cd0ee3596335/metadata.json": "{}",
-    "task_spec.md": "## Goal\nFix the flaky test the same way twice.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n"
+    "task_spec.md": "## Goal\nFix the flaky test the same way twice.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n"
   },
   "responses": [
     {
@@ -41,7 +41,7 @@
         },
         "body": {
           "session_id": "s1",
-          "description": "## Goal\nFix the flaky test the same way twice.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n",
+          "description": "## Goal\nFix the flaky test the same way twice.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n",
           "keep_worktree": false,
           "task_type": "quick-edit",
           "delegate_invocation": {

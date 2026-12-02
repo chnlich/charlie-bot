@@ -282,7 +282,7 @@ fn delegate_cold_read(
   let digest = text_repr::sha256_bytes_hex(&page_bytes);
   let timestamp = format!("{}Z", timefmt::compact_utc(time::OffsetDateTime::now_utc()));
   let request_id = format!("cold-read:{session_id}:{}:{timestamp}", &digest[..12]);
-  let description = format!("cold read of {}", paths::display(artifact));
+  let description = format!("cold read of {}\n\n## Expected Outputs\n- (none)\n", paths::display(artifact));
   let payload = json!({
     (SESSION_ID): session_id,
     (task_routes::DELEGATE_DESCRIPTION_FIELD): description,

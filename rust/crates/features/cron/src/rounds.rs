@@ -198,6 +198,16 @@ pub(crate) fn round_task_spec(task: &ScheduledTaskConfig, note: Option<&str>) ->
   }
 }
 
+/// The pinned task text and launched prompt of one generated scheduled step.
+pub(crate) fn scheduled_step_prompt(prompt: &str, repo: Option<&str>) -> anyhow::Result<String> {
+  let mut prompt = prompt.to_string();
+  if charliebot_tasks::expected_outputs::parse(&prompt)?.is_none() {
+    prompt.push_str("\n\n## Expected Outputs\n- (none)\n");
+  }
+  charliebot_tasks::expected_outputs::validate(&prompt, repo)?;
+  Ok(prompt)
+}
+
 /// The kind of a scheduled task, from its one source and its mode.
 pub(crate) fn scheduled_kind(task: &ScheduledTaskConfig) -> ScheduledKind {
   if task.handler.is_some() {

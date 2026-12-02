@@ -6,11 +6,11 @@ use anyhow::{Context, bail};
 use tokio::process::Command;
 
 use charliebot_store::Store;
+use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
-use charliebot_store::StoreResult;
 
-use crate::completion::{CompletionEvidence, SequenceCloseOutcome};
+use crate::completion::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
 const FORMAT: &str = "task spec requires ## Expected Outputs with one '- <path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'";
 
@@ -65,7 +65,7 @@ pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
 pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
-    let fetch = Command::new("git").arg("-C").arg(repo).args(["fetch", "--prune", "--tags", "origin"]).output().await?;
+    let fetch = Command::new("git").arg("-C").arg(repo).args(["fetch", "origin"]).output().await?;
     if !fetch.status.success() {
       bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
     }
@@ -73,16 +73,22 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
   let mut missing = Vec::new();
   for entry in entries {
     if let Some(reference) = entry.strip_prefix("ref:") {
+      let repo = repo.expect("reference repository was checked");
       let output = Command::new("git")
         .arg("-C")
-        .arg(repo.expect("reference repository was checked"))
-        .args(["show-ref", "--verify", "--quiet", reference])
-        .status()
+        .arg(repo)
+        .args(["ls-remote", "--exit-code", "--refs", "origin", reference])
+        .output()
         .await?;
-      match output.code() {
-        Some(0) => {}
-        Some(1) => missing.push(entry.clone()),
-        _ => bail!("git show-ref failed for {reference}: {output}"),
+      match output.status.code() {
+        Some(0)
+          if String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, name)| name))
+            .any(|name| name == reference) => {}
+        Some(2) => missing.push(entry.clone()),
+        Some(0) => missing.push(entry.clone()),
+        _ => bail!("git ls-remote failed for {reference}: {}", String::from_utf8_lossy(&output.stderr)),
       }
     } else {
       let pattern = if Path::new(entry).is_absolute() {
@@ -111,7 +117,12 @@ pub struct Assessment {
   pub blockers: Vec<String>,
 }
 
-/// Check the final work run of a successfully completed sequence before closing its child.
+struct OutputCheck {
+  missing: Vec<String>,
+  declaration_missing: bool,
+}
+
+/// Check the work runs of a successfully completed sequence before closing its child.
 pub async fn assess_sequence(
   store: &Store,
   session_id: &str,
@@ -127,17 +138,77 @@ pub async fn assess_sequence(
   let assessment = match store.read_run_sync(session_id, run_id) {
     Ok(Some(run)) => assess_delivery(store, &meta, &run).await,
     Ok(None) => Assessment {
-      summary: format!("checking expected outputs failed: run {run_id} not found"),
+      summary: format!(
+        "checking expected outputs failed: run {run_id} not found\n\ncharliebot session conclusion --session {} --run {run_id}",
+        meta.id
+      ),
       blockers: vec![format!("run {run_id} not found")],
     },
     Err(error) => Assessment {
-      summary: format!("checking expected outputs failed: {error}"),
+      summary: format!(
+        "checking expected outputs failed: {error}\n\ncharliebot session conclusion --session {} --run {run_id}",
+        meta.id
+      ),
       blockers: vec![format!("{error}")],
     },
   };
-  evidence.summary = assessment.summary;
-  let outcome = if assessment.blockers.is_empty() { outcome } else { SequenceCloseOutcome::Blocked };
+  let mut blockers = assessment.blockers;
+  let additional = assess_additional_outputs(store, &meta, &evidence.run_ids, run_id).await;
+  let mut summary = assessment.summary;
+  if !additional.summary.is_empty() {
+    summary.push_str(&format!("\n\n{}", additional.summary));
+  }
+  blockers.extend(additional.blockers);
+  evidence.summary = summary;
+  let outcome = if blockers.is_empty() { outcome } else { SequenceCloseOutcome::Blocked };
   Ok((outcome, evidence))
+}
+
+/// Check the output declarations pinned to other successful runs included in one automatic delivery.
+pub async fn assess_additional_outputs(
+  store: &Store,
+  meta: &SessionMetadata,
+  run_ids: &[String],
+  primary_run_id: &str,
+) -> Assessment {
+  let mut assessment = Assessment { summary: String::new(), blockers: Vec::new() };
+  let mut add_line = |line: String, blocked: bool| {
+    if !assessment.summary.is_empty() {
+      assessment.summary.push('\n');
+    }
+    assessment.summary.push_str(&line);
+    if blocked {
+      assessment.blockers.push(line);
+    }
+  };
+  for run_id in run_ids.iter().filter(|run_id| run_id.as_str() != primary_run_id) {
+    let run = match store.read_run_sync(&meta.id, run_id) {
+      Ok(Some(run)) => run,
+      Ok(None) => {
+        add_line(format!("run {run_id} not found while checking expected outputs"), true);
+        continue;
+      }
+      Err(error) => {
+        add_line(format!("checking expected outputs failed for run {run_id}: {error}"), true);
+        continue;
+      }
+    };
+    match check_expected_outputs(store, meta, &run).await {
+      Ok(check) => {
+        if check.declaration_missing {
+          add_line(
+            format!("run {run_id}: task spec has no ## Expected Outputs section; treated as no declared outputs"),
+            false,
+          );
+        }
+        for entry in check.missing {
+          add_line(format!("run {run_id}: missing expected output: {entry}"), true);
+        }
+      }
+      Err(error) => add_line(format!("checking expected outputs failed for run {run_id}: {error:#}"), true),
+    }
+  }
+  assessment
 }
 
 /// Turn a failed inspection into a blocked delivery with its diagnostic.
@@ -154,23 +225,30 @@ pub async fn assess_delivery(store: &Store, meta: &SessionMetadata, run: &RunRec
   }
 }
 
+/// Inspect the primary run and any other run refs included in an automatic delivery.
+pub async fn assess_automatic_delivery(
+  store: &Store,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+  result_refs: &[String],
+) -> Assessment {
+  let mut assessment = assess_delivery(store, meta, run).await;
+  let run_ids = result_refs
+    .iter()
+    .filter_map(|reference| reference.strip_prefix(RUN_REF_PREFIX).map(str::to_string))
+    .collect::<Vec<_>>();
+  let additional = assess_additional_outputs(store, meta, &run_ids, &run.id).await;
+  if !additional.summary.is_empty() {
+    assessment.summary.push_str(&format!("\n\n{}", additional.summary));
+  }
+  assessment.blockers.extend(additional.blockers);
+  assessment
+}
+
 /// Inspect the pinned task spec and the conclusion of the work run.
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
-  let spec = match &run.task_spec_ref {
-    Some(path) => {
-      let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
-      if text.trim_start().starts_with('{') {
-        serde_json::from_str::<TaskSpec>(&text).with_context(|| format!("parsing task spec {path}"))?.goal
-      } else {
-        text
-      }
-    }
-    None => meta.task.as_ref().map(|task| task.goal.clone()).unwrap_or_default(),
-  };
-  let entries = parse(&spec)?.unwrap_or_default();
-  let repo = run.repo_path.as_deref().map(Path::new);
-  let checked = missing(&entries, &run_dir, repo).await;
+  let checked = check_expected_outputs(store, meta, run).await;
   let mut conclusion = None;
   for name in ["report.md", "findings.md"] {
     let path = run_dir.join(name);
@@ -185,22 +263,59 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
   if conclusion.is_none() {
     conclusion = crate::review::read_worker_summary_file(&run_dir.join(RUN_EVENTS_NAME))?;
   }
+  let mut notes = Vec::new();
   let mut blockers = match checked {
-    Ok(missing) => missing.into_iter().map(|entry| format!("missing expected output: {entry}")).collect::<Vec<_>>(),
+    Ok(check) => {
+      if check.declaration_missing {
+        notes.push("task spec has no ## Expected Outputs section; treated as no declared outputs".to_string());
+      }
+      check.missing.into_iter().map(|entry| format!("missing expected output: {entry}")).collect::<Vec<_>>()
+    }
     Err(error) => vec![format!("checking expected outputs failed: {error:#}")],
   };
   let paragraph = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
-    Some(text) => text.split("\n\n").next().unwrap_or(text).chars().take(600).collect::<String>(),
+    Some(text) => first_paragraph(text).chars().take(600).collect::<String>(),
     None => {
       blockers.push("run conclusion is empty".to_string());
       "Run conclusion is empty.".to_string()
     }
   };
   let mut summary = format!("{paragraph}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id);
+  if !notes.is_empty() {
+    summary.push_str(&format!("\n\n{}", notes.join("\n")));
+  }
   if !blockers.is_empty() {
     summary.push_str(&format!("\n\n{}", blockers.join("\n")));
   }
   Ok(Assessment { summary, blockers })
+}
+
+fn first_paragraph(text: &str) -> String {
+  text
+    .lines()
+    .skip_while(|line| line.trim().is_empty())
+    .take_while(|line| !line.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
+  let spec = match &run.task_spec_ref {
+    Some(path) => {
+      let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
+      if text.trim_start().starts_with('{') {
+        serde_json::from_str::<TaskSpec>(&text).with_context(|| format!("parsing task spec {path}"))?.goal
+      } else {
+        text
+      }
+    }
+    None => meta.task.as_ref().map(|task| task.goal.clone()).unwrap_or_default(),
+  };
+  let parsed = parse(&spec)?;
+  let declaration_missing = parsed.is_none();
+  let entries = parsed.unwrap_or_default();
+  let repo = run.repo_path.as_deref().map(Path::new);
+  Ok(OutputCheck { missing: missing(&entries, &store.run_dir(&meta.id, &run.id), repo).await?, declaration_missing })
 }
 
 #[cfg(test)]
@@ -219,6 +334,11 @@ mod tests {
     assert_eq!(parse("old task").unwrap(), None);
   }
 
+  #[test]
+  fn conclusion_paragraph_stops_on_crlf_and_whitespace_only_lines() {
+    assert_eq!(first_paragraph("First line\r\ncontinued\r\n  \r\nSecond paragraph."), "First line\ncontinued");
+  }
+
   #[tokio::test]
   async fn files_must_match_regular_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,6 +346,15 @@ mod tests {
     std::fs::write(dir.path().join("artifacts/gate.txt"), "evidence").unwrap();
     let entries = vec!["artifacts/*.txt".to_string(), "artifacts/missing*".to_string(), "artifacts".to_string()];
     assert_eq!(missing(&entries, dir.path(), None).await.unwrap(), entries[1..]);
+  }
+
+  #[tokio::test]
+  async fn relative_globs_escape_metacharacters_in_the_run_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("run-[wild]*?");
+    std::fs::create_dir(&run_dir).unwrap();
+    std::fs::write(run_dir.join("result.txt"), "evidence").unwrap();
+    assert!(missing(&["result.txt".to_string()], &run_dir, None).await.unwrap().is_empty());
   }
 
   #[tokio::test]
@@ -248,8 +377,8 @@ mod tests {
     );
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&repo, &["push", "origin", "HEAD:refs/heads/main"]);
-    let output = vec!["ref:refs/tags/release".to_string()];
-    assert_eq!(missing(&output, dir.path(), Some(&repo)).await.unwrap(), output);
+    let output = vec!["ref:refs/heads/main".to_string(), "ref:refs/tags/release".to_string()];
+    assert_eq!(missing(&output, dir.path(), Some(&repo)).await.unwrap(), output[1..]);
     git(&repo, &["tag", "release"]);
     git(&repo, &["push", "origin", "refs/tags/release"]);
     git(&repo, &["tag", "-d", "release"]);

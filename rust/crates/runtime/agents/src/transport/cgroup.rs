@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cgfs::{Cgroup, EntryKind, Hierarchy, LeafSpec};
 use charliebot_core::cgroup::{
-  AGENTS_SLICE, PROCS_FILE_NAME, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT,
+  AGENTS_SLICE, OOM_SCORE_ADJ_FILE_NAME, PROCS_FILE_NAME, SESSION_CGROUP_CREATED_EVENT, SESSION_CGROUP_ENABLED_EVENT,
   SESSION_CGROUP_OOM_SCORE_ADJ, SESSION_CGROUP_SWEEP_REMOVED_EVENT, agents_slice_dir, session_cgroup_name,
   session_cgroup_path, session_slice_dirs,
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
+use charliebot_core::proc_identity;
 use charliebot_registry::StartupStop;
 
 /// The pre-spawn memory counter snapshot for one session cgroup.
@@ -254,7 +255,7 @@ pub fn move_process_to_cgroup(pid: u32, cgroup: &SessionCgroup) {
   if let Err(error) = attach_pid(&cgroup.path, pid) {
     tracing::warn!(target: "charliebot_agents", pid, path = %path.display(), error = %error, "session_cgroup_move_failed");
   }
-  let oom_path = PathBuf::from(format!("/proc/{pid}/oom_score_adj"));
+  let oom_path = proc_identity::process_dir(pid).join(OOM_SCORE_ADJ_FILE_NAME);
   if let Err(error) = fs::write(&oom_path, SESSION_CGROUP_OOM_SCORE_ADJ.to_string()) {
     tracing::warn!(
       target: "charliebot_agents",

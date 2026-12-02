@@ -73,15 +73,8 @@ pub(crate) async fn present(
     let file_relative = validate_new_version_file(features, session_id, file, plans_of(&registry)?, None).await?;
     let plans = plans_of_mut(&mut registry)?;
     let plan_id = next_plan_id(plans)?;
-    let version = json!({
-      "v": 1,
-      "file": file_relative,
-      "created_at": timefmt::utc_now_iso(),
-      "trigger": "initial",
-      "base": base,
-      "note": null,
-    });
-    let plan = json!({"id": plan_id, "title": title, "versions": [version], "takeoff": null, "closed": null});
+    let version = plans::version_entry(json!(1), &file_relative, &timefmt::utc_now_iso(), "initial", base, Value::Null);
+    let plan = plans::lineage_entry(plan_id.clone(), &title, vec![version]);
     let state = plans::derive_state_str(plan_map(&plan)?).map_err(VerbError::Refused)?;
     plans.push(plan);
     write_registry(path, session_id.to_string(), registry).await?;
@@ -118,14 +111,14 @@ pub(crate) async fn amend(
     let plan = plan_map_mut(&mut plans[index])?;
     enforce_section1_freeze(features, session_id, plan, &file_relative).await?;
     let v = next_version_number(versions_of(plan)?)?;
-    let version = json!({
-      "v": v,
-      "file": file_relative,
-      "created_at": timefmt::utc_now_iso(),
-      "trigger": amendment.trigger,
-      "base": amendment.base,
-      "note": amendment.note,
-    });
+    let version = plans::version_entry(
+      v.clone(),
+      &file_relative,
+      &timefmt::utc_now_iso(),
+      &amendment.trigger,
+      amendment.base,
+      Value::String(amendment.note),
+    );
     let Some(Value::Array(versions)) = plan.get_mut("versions") else {
       unreachable!("the versions list was read above");
     };
@@ -483,7 +476,7 @@ fn approve_plan(plans: &mut [Value], plan_id: Option<&Value>) -> Result<Map<Stri
   };
   let plan = plan_map_mut(&mut plans[index])?;
   let v = latest_version_number(plan)?;
-  plan.insert("takeoff".to_string(), json!({"v": v, "at": timefmt::utc_now_iso()}));
+  plan.insert("takeoff".to_string(), plans::takeoff_entry(v, &timefmt::utc_now_iso()));
   Ok(plan.clone())
 }
 
@@ -498,7 +491,7 @@ fn close_plan(plans: &mut [Value], plan_id: &Value, close_as: PlanCloseMode) -> 
       closed_as_repr(plan)?
     )));
   }
-  plan.insert("closed".to_string(), json!({"as": close_as.as_str(), "at": timefmt::utc_now_iso()}));
+  plan.insert("closed".to_string(), plans::closed_entry(close_as, &timefmt::utc_now_iso()));
   Ok(plan.clone())
 }
 

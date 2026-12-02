@@ -24,8 +24,8 @@ impl DispatchExecutor for NoopExecutor {
 
 /// Install the dispatcher a platform test home needs without launching agent processes.
 pub fn install_test_dispatcher(features: &Arc<FeatureContext>) {
-  let completion = Arc::new(TaskCompletion::new(Arc::clone(features)));
-  features.startup.insert(Arc::clone(&completion)).expect("the completion owner inserts once");
+  features.startup.insert(TaskCompletion::new(Arc::clone(features))).expect("the completion owner inserts once");
+  let completion = features.startup.require::<TaskCompletion>().expect("the completion is in startup");
   let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
   let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
   let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(features), sequence, run);

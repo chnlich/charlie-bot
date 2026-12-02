@@ -18,13 +18,15 @@ use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, TaskCaller};
 use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
-use charliebot_tasks::session_archive::{self, ArchiveMode};
+use charliebot_tasks::session_archive::{self, ArchiveMode, interleave, point};
+
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 /// A runtime stack over one temporary home, with the real metadata slot and config section registered.
 struct Harness {
-  _home: TempDir,
+  home: Arc<TempDir>,
+  ttl_minutes: u64,
   features: Arc<FeatureContext>,
   completion: Arc<TaskCompletion>,
   dispatcher: Arc<Dispatcher>,
@@ -32,7 +34,17 @@ struct Harness {
 
 impl Harness {
   fn new(ttl_minutes: u64) -> Self {
-    let home = tempfile::tempdir().expect("temporary home");
+    Self::open(Arc::new(tempfile::tempdir().expect("temporary home")), ttl_minutes)
+  }
+
+  /// The same home opened again, as a server restart does: every fact comes back from the files it left.
+  fn restart(self) -> Self {
+    let Self { home, ttl_minutes, features, completion, dispatcher } = self;
+    drop((features, completion, dispatcher));
+    Self::open(home, ttl_minutes)
+  }
+
+  fn open(home: Arc<TempDir>, ttl_minutes: u64) -> Self {
     let config = format!("session_archive:\n  ttl_minutes: {ttl_minutes}\n");
     fs::write(home.path().join("config.yaml"), config).expect("config writes");
     let mut registry = Registry::new();
@@ -82,7 +94,7 @@ impl Harness {
       .insert(Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run))
       .expect("dispatcher inserts once");
     let dispatcher = startup.require::<Dispatcher>().expect("dispatcher is present");
-    Self { _home: home, features, completion, dispatcher }
+    Self { home, ttl_minutes, features, completion, dispatcher }
   }
 
   async fn create_manager(&self, request_id: &str, parent: Option<&str>, slots: Map<String, Value>) -> SessionMetadata {
@@ -342,4 +354,170 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     registry.register_package("runtime.tasks", charliebot_tasks::register).unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }
+}
+
+/// The change a test makes inside the archive's final control lock, after its pre-check passed.
+#[derive(Clone, Copy, Debug)]
+enum FinalChange {
+  Mode,
+  Deadline,
+  Blocker,
+}
+
+fn ttl_slots(inbound_at: UtcDateTime) -> Map<String, Value> {
+  session_archive::create_slot_values("ttl", Some(inbound_at)).unwrap()
+}
+
+fn task_closed_count(h: &Harness, session_id: &str) -> usize {
+  h.features.store.load_all_facts(session_id).unwrap().iter().filter(|event| event["type"] == "task_closed").count()
+}
+
+async fn register_live(h: &Harness, session_id: &str, run_id: &str) {
+  let guard = h.features.store.control_lock().await;
+  h.features.store.register_run_locked(&guard, session_id, live_run(session_id, run_id), None).await.unwrap();
+}
+
+async fn finish_run_at_locked(h: &Harness, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
+  let guard = h.features.store.control_lock().await;
+  let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
+  outcome.ended_at = Some(ended_at);
+  h.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+}
+
+#[tokio::test]
+async fn a_run_past_the_ttl_keeps_its_session_open_and_its_end_restarts_the_clock() {
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-long-run", hours_ago(3)).await;
+  register_live(&h, &session.id, "long-run").await;
+
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open", "a live run past the ttl blocks the archive");
+
+  finish_run_at_locked(&h, &session.id, "long-run", minutes_ago(30)).await;
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open", "the run end restarts the ttl clock");
+}
+
+#[tokio::test]
+async fn a_change_inside_the_final_lock_writes_no_close_fact() {
+  for change in [FinalChange::Mode, FinalChange::Deadline, FinalChange::Blocker] {
+    let h = Harness::new(60);
+    let session = h.create_ttl(&format!("ttl-final-{change:?}"), hours_ago(2)).await;
+    let (store, id) = (Arc::clone(&h.features.store), session.id.clone());
+    interleave::hold_locked(point::ARCHIVE_IN_COMMIT, &session.id, move |guard| {
+      Box::pin(async move {
+        match change {
+          FinalChange::Mode => {
+            session_archive::write_fields_locked(&store, guard, &id, "self", None).await.unwrap();
+          }
+          FinalChange::Deadline => {
+            session_archive::write_inbound_locked(&store, guard, &id, UtcDateTime::now()).await.unwrap();
+          }
+          FinalChange::Blocker => {
+            store.register_run_locked(guard, &id, live_run(&id, "late-run"), None).await.unwrap();
+          }
+        }
+      })
+    });
+
+    assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0, "{change:?}");
+    assert_eq!(h.state(&session.id).await, "open", "{change:?}");
+    assert_eq!(task_closed_count(&h, &session.id), 0, "{change:?}");
+  }
+}
+
+#[tokio::test]
+async fn a_queued_input_and_the_commit_gate_race_both_ways() {
+  // Input first: the commit gate reads the queued input under the final lock and defers the archive.
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-input-first", hours_ago(2)).await;
+  let (dispatcher, id) = (Arc::clone(&h.dispatcher), session.id.clone());
+  interleave::hold(point::ARCHIVE_BEFORE_COMMIT, &session.id, move || {
+    Box::pin(async move {
+      dispatcher
+        .admit_input(&id, event_types::AGENT_MESSAGE, "queued", "agent", json!({"input_id": "queued-input"}))
+        .await
+        .unwrap();
+    })
+  });
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open");
+  assert_eq!(h.dispatcher.pending_inputs(&session.id).unwrap().len(), 1);
+
+  // Archive first: the archive commits, and the input admission rechecks the archived state under the lock.
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-archive-first", hours_ago(2)).await;
+  let (features, id) = (Arc::clone(&h.features), session.id.clone());
+  interleave::hold(point::INPUT_BEFORE_ADMISSION, &session.id, move || {
+    Box::pin(async move {
+      assert_eq!(session_archive::scan_once(&features).await.unwrap(), 1);
+    })
+  });
+  let result =
+    h.dispatcher.admit_input(&id, event_types::AGENT_MESSAGE, "late", "agent", json!({"input_id": "late-input"})).await;
+  assert!(matches!(result, Err(StoreError::Archived(_))), "{result:?}");
+  assert_eq!(h.state(&session.id).await, "archived");
+  assert!(h.dispatcher.pending_inputs(&session.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline() {
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-restart", hours_ago(3)).await;
+  h.finish_run_at(&session.id, "run-1", minutes_ago(30)).await;
+  let before = h.features.store.load_task_meta(&session.id).await.unwrap();
+  let inbound_before = session_archive::inbound_at_of(&before).unwrap();
+  let activity_before =
+    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap();
+
+  let h = h.restart();
+
+  let after = h.features.store.load_task_meta(&session.id).await.unwrap();
+  assert_eq!(session_archive::mode_of(&after).unwrap(), ArchiveMode::Ttl);
+  assert_eq!(session_archive::inbound_at_of(&after).unwrap(), inbound_before);
+  assert_eq!(
+    session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap(),
+    activity_before
+  );
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open");
+}
+
+#[tokio::test]
+async fn a_crash_after_the_inbound_write_keeps_the_deadline_on_the_persisted_clock() {
+  let h = Harness::new(60);
+  let session = h.create_ttl("ttl-crash-before-rearm", hours_ago(3)).await;
+  // The follow admission wrote its inbound time, then the process died before it armed the trigger.
+  let guard = h.features.store.control_lock().await;
+  session_archive::write_inbound_locked(&h.features.store, &guard, &session.id, UtcDateTime::now()).await.unwrap();
+  drop(guard);
+
+  let h = h.restart();
+
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(h.state(&session.id).await, "open", "the persisted inbound time moves the deadline");
+}
+
+#[tokio::test]
+async fn a_thread_manager_and_a_web_manager_follow_the_same_ttl_policy() {
+  let h = Harness::new(60);
+  let web = h.create_manager("web-ttl", None, ttl_slots(hours_ago(2))).await;
+  let mut thread_slots = ttl_slots(hours_ago(2));
+  thread_slots.insert("slack_origin".to_string(), json!({"channel_id": "c1", "thread_ts": "t1"}));
+  let thread = h.create_manager("thread-ttl", None, thread_slots).await;
+
+  for session in [&web, &thread] {
+    register_live(&h, &session.id, "run-1").await;
+    let result =
+      h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
+    assert!(matches!(result, Err(StoreError::Conflict(_))), "{} {result:?}", session.id);
+  }
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+
+  for session in [&web, &thread] {
+    finish_run_at_locked(&h, &session.id, "run-1", hours_ago(2)).await;
+  }
+  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 2);
+  assert_eq!(h.state(&web.id).await, "archived");
+  assert_eq!(h.state(&thread.id).await, "archived");
 }

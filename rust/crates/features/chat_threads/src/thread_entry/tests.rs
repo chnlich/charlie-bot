@@ -16,14 +16,17 @@ use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::run_token::RunTokenClaims;
+use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::Receipt;
+use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::PendingTrigger;
-use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreResult, Subscription, TaskCaller};
-use charliebot_tasks::completion::{ArchiveAuthority, TaskCompletion};
+use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, StoreResult, Subscription, TaskCaller};
+use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
 use charliebot_tasks::session_archive;
 use charliebot_triggers::triggers::TriggerManager;
@@ -261,7 +264,12 @@ impl Home {
   }
 
   fn build_home(command: Option<Vec<String>>, auto: bool, new_session: bool) -> Self {
-    let dir = tempfile::tempdir().expect("temporary directory exists");
+    Self::open(tempfile::tempdir().expect("temporary directory exists"), "", command, auto, new_session)
+  }
+
+  /// The home at `dir` opened as a server start opens it, with `config_body` as its config.yaml.
+  fn open(dir: TempDir, config_body: &str, command: Option<Vec<String>>, auto: bool, new_session: bool) -> Self {
+    fs::write(dir.path().join("config.yaml"), config_body).expect("the config file writes");
     let mut registry = Registry::new();
     registry.register_package("tests.fakechat", register_fakechat).expect("the fakechat slot registers");
     registry
@@ -372,6 +380,13 @@ impl Home {
       .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
       .expect("the trigger manager inserts once");
     Self { _dir: dir, features, executor }
+  }
+
+  /// The same directory opened again with `config_body`, as a restart opens it. The stored sessions carry across.
+  fn restarted(self, config_body: &str) -> Self {
+    let Self { _dir, features, executor } = self;
+    drop((features, executor));
+    Self::open(_dir, config_body, None, false, true)
   }
 
   /// The thread session `s1` as a child of the manager `p1`, with `p1` and its subtree archived by the operator. The
@@ -2014,4 +2029,203 @@ async fn accept_summon_runs_the_thread_on_the_pool_the_router_names() {
   assert_eq!(meta.backend, "pool");
   assert_eq!(meta.extra("route"), Some(&json!({"backends": ["pool"], "reason": "no preference"})));
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
+}
+
+/// A date far enough in the past that a `ttl` session with it as its only activity is due at once.
+fn long_ago() -> UtcDateTime {
+  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
+}
+
+fn live_run(session_id: &str, run_id: &str) -> RunRecord {
+  let mut run: RunRecord = serde_json::from_value(json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    "input_event_ids": [],
+    "started_at": UtcDateTime::now().to_str(),
+  }))
+  .expect("the run record deserializes");
+  run.pid = Some(std::process::id());
+  run.pid_start =
+    Some(charliebot_core::proc_identity::read_pid_stat(std::process::id()).expect("the test process exists").pid_start);
+  run
+}
+
+fn agent_caller(session_id: &str, run_id: &str) -> CallerIdentity {
+  CallerIdentity::Agent {
+    claims: RunTokenClaims {
+      session_id: session_id.to_string(),
+      run_id: run_id.to_string(),
+      agent: "synthetic".into(),
+    },
+  }
+}
+
+fn completion_evidence() -> CompletionEvidence {
+  CompletionEvidence {
+    summary: "done".to_string(),
+    result_refs: vec!["run:run-1".to_string()],
+    run_ids: vec!["run-1".to_string()],
+    review_run_ids: vec![],
+    landing: None,
+  }
+}
+
+/// Register a live run of `session_id`, the run an agent self-archive names as its caller.
+async fn register_live_run(home: &Home, session_id: &str, run_id: &str) {
+  let guard = home.features.store.control_lock().await;
+  home.features.store.register_run_locked(&guard, session_id, live_run(session_id, run_id), None).await.unwrap();
+}
+
+/// Make `session_id` a due `ttl` session: its only activity is long past its TTL.
+async fn make_due_ttl(home: &Home, session_id: &str) {
+  session_archive::write_fields(&home.features.store, session_id, "ttl", Some(long_ago())).await.unwrap();
+}
+
+/// End the run `run_id` of `session_id` at `ended_at`, as its last activity.
+async fn end_run_at(home: &Home, session_id: &str, run_id: &str, ended_at: UtcDateTime) {
+  let guard = home.features.store.control_lock().await;
+  let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
+  outcome.ended_at = Some(ended_at);
+  home.features.store.record_finish_locked(&guard, session_id, run_id, outcome).await.expect("the run finishes");
+}
+
+#[tokio::test]
+async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_back_to_self() {
+  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  let home = Home::new();
+  home.thread_session("thread-open", origin()).await;
+  home.thread_session("thread-archived", origin()).await;
+  home.features.store.archive_session("thread-archived").await.unwrap();
+  archive_policy::reconcile(&home.features).await.unwrap();
+  for session_id in ["thread-open", "thread-archived"] {
+    assert_eq!(session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(), "ttl", "{session_id}");
+  }
+
+  let home = home.restarted("chat_threads:\n  archive_mode: self\n");
+  archive_policy::reconcile(&home.features).await.unwrap();
+
+  for session_id in ["thread-open", "thread-archived"] {
+    assert_eq!(session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(), "self", "{session_id}");
+  }
+}
+
+#[tokio::test]
+async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds() {
+  let home = Home::open(tempfile::tempdir().unwrap(), "chat_threads:\n  archive_mode: self\n", None, false, true);
+  home.thread_session("s1", origin()).await;
+  assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap(), session_archive::ArchiveMode::SelfMode);
+  register_live_run(&home, "s1", "run-1").await;
+
+  let completion = home.features.startup.require::<TaskCompletion>().unwrap();
+  let (status, _) = completion
+    .archive_task("s1", "self-archive", &completion_evidence(), &agent_caller("s1", "run-1"), false)
+    .await
+    .expect("self mode stores the close request");
+  assert_eq!(status, 202);
+  let dispatcher = home.features.startup.require::<Dispatcher>().unwrap();
+  dispatcher.finish_run("s1", "run-1", RunOutcome::new(RunOutcomeKind::Success)).await.unwrap();
+
+  assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
+}
+
+#[tokio::test]
+async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scanner_archives_both() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  let web = home
+    .features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "web-ttl".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("web".to_string()),
+        backend: Some("synthetic-fakechat".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  for session_id in ["s1", web.id.as_str()] {
+    make_due_ttl(&home, session_id).await;
+    register_live_run(&home, session_id, "run-1").await;
+  }
+  let completion = home.features.startup.require::<TaskCompletion>().unwrap();
+  for session_id in ["s1", web.id.as_str()] {
+    let result = completion
+      .archive_task(session_id, "self-archive", &completion_evidence(), &agent_caller(session_id, "run-1"), false)
+      .await;
+    assert!(matches!(result, Err(StoreError::Conflict(_))), "{session_id} {result:?}");
+  }
+  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+
+  for session_id in ["s1", web.id.as_str()] {
+    end_run_at(&home, session_id, "run-1", long_ago()).await;
+  }
+  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 2);
+  assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
+  assert_eq!(home.features.store.task_state(&web.id).unwrap(), "archived");
+}
+
+#[tokio::test]
+async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
+  // Follow first: the follow writes its inbound time and arms its trigger before the gate reads, so the gate defers.
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  make_due_ttl(&home, "s1").await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let (features, adapter_for_hold, expected) = (Arc::clone(&home.features), Arc::clone(&adapter), origin());
+  session_archive::interleave::hold(session_archive::point::ARCHIVE_BEFORE_COMMIT, "s1", move || {
+    Box::pin(async move {
+      let armed =
+        follow_message(&adapter_for_hold, &features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
+      assert_eq!(armed.as_deref(), Some("s1"));
+    })
+  });
+
+  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+
+  assert_eq!(home.features.store.task_state("s1").unwrap(), "open");
+  assert_eq!(home.triggers("s1").await.len(), 1);
+
+  // Archive first: the archive commits, and the follow's admission finds the session archived under the lock.
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  make_due_ttl(&home, "s1").await;
+  let features = Arc::clone(&home.features);
+  let expected = origin();
+  session_archive::interleave::hold(session_archive::point::FOLLOW_BEFORE_ADMISSION, "s1", move || {
+    Box::pin(async move {
+      assert_eq!(session_archive::scan_once(&features).await.unwrap(), 1);
+    })
+  });
+
+  let armed = follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
+
+  assert_eq!(armed, None);
+  assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
+  assert!(home.triggers("s1").await.is_empty());
+}
+
+#[tokio::test]
+async fn backfill_after_a_crash_between_the_inbound_write_and_the_re_arm_arms_the_follow() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  make_due_ttl(&home, "s1").await;
+  // The admission wrote its inbound time, and the process died before it armed the trigger.
+  assert!(archive_policy::record_inbound(&home.features, "s1").await.unwrap());
+
+  let home = home.restarted("");
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
+
+  assert_eq!(home.triggers("s1").await.len(), 1);
+  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+  assert_eq!(home.meta("s1").await.status, SessionStatus::Active);
 }

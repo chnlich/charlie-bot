@@ -56,6 +56,7 @@ pub async fn write_binding_policy(
 /// The lock first rechecks the persisted open state of the session and its ancestry, so an archive committed first
 /// makes the follow skip rather than writing activity into a closed subtree.
 pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> StoreResult<bool> {
+  session_archive::checkpoint(session_archive::point::FOLLOW_BEFORE_ADMISSION, session_id).await;
   let guard = features.store.control_lock().await;
   features.store.invalidate_tree_index();
   let meta = features

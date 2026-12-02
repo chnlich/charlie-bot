@@ -538,7 +538,7 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("own-task archive requests come from manager tasks only"));
     }
     if session_archive::mode_of(&meta)? == session_archive::ArchiveMode::Ttl {
-      return Err(StoreError::conflict(vec!["ttl sessions archive through the server scanner".to_string()]));
+      return Err(StoreError::conflict(vec!["session archives by ttl; the server archives it".to_string()]));
     }
     let run = self
       .store()
@@ -647,6 +647,7 @@ impl TaskCompletion {
     for sid in &subtree {
       epochs.insert(sid.clone(), store.prime_aggregator(sid).await?);
     }
+    session_archive::checkpoint(session_archive::point::ARCHIVE_BEFORE_COMMIT, session_id).await;
     let mut parent_epoch = match parent_id.as_deref() {
       Some(parent_id) => Some(store.prime_aggregator(parent_id).await?),
       None => None,
@@ -658,6 +659,7 @@ impl TaskCompletion {
     let mut report_created = false;
     {
       let guard = store.control_lock().await;
+      session_archive::checkpoint_locked(session_archive::point::ARCHIVE_IN_COMMIT, session_id, &guard).await;
       store.invalidate_tree_index();
       let target_meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {

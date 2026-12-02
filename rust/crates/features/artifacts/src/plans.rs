@@ -1,8 +1,9 @@
 //! The plan registry's read side holds the derived state of a plan and the projection of a
 //! registry to the schema it persists and emits. It also holds the tolerant read of a session's `plans.json`.
 //!
-//! The tolerant read is the one reader of `plans.json` for the plan listing and the sidebar, and `publish_registry`
-//! is its one writer. A corrupt file becomes error entries. A few failures escape the read as exceptions: a `plans`
+//! The tolerant read is the one reader of `plans.json` for the plan listing and the sidebar. `publish_registry`, reached
+//! through `write_registry`, is its one writer, and the constructors below spell each lineage, version and mark that the
+//! writer persists. A corrupt file becomes error entries. A few failures escape the read as exceptions: a `plans`
 //! value that is not iterable, and a number the JSON reader cannot hold. Those come back as [`EscapedError`], and
 //! each caller fails with them.
 
@@ -11,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use charliebot_core::fsutil;
 use charliebot_core::json_loads;
 use charliebot_core::str_methods;
@@ -46,7 +47,7 @@ impl PlanState {
 
 /// The close modes that `plan close` accepts. A closed plan's state is its mode's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum PlanCloseMode {
+pub enum PlanCloseMode {
   Superseded,
   Abandoned,
   Completed,
@@ -55,7 +56,7 @@ pub(crate) enum PlanCloseMode {
 impl PlanCloseMode {
   pub(crate) const ALL: [Self; 3] = [Self::Superseded, Self::Abandoned, Self::Completed];
 
-  pub(crate) const fn as_str(self) -> &'static str {
+  pub const fn as_str(self) -> &'static str {
     match self {
       Self::Superseded => "superseded",
       Self::Abandoned => "abandoned",
@@ -313,6 +314,35 @@ pub(crate) fn publish_registry(path: &Path, registry: &Value) -> io::Result<()> 
   fsutil::atomic_write_text(path, &registry_text(registry))
 }
 
+/// Writes `plans` as the session's `plans.json` at `path`: each plan is projected to the persisted fields, then the file
+/// is published. The mock home writes its plan registries through this function.
+pub fn write_registry(path: &Path, plans: &[Value]) -> anyhow::Result<()> {
+  let projected = project_registry(plans).map_err(anyhow::Error::msg)?;
+  publish_registry(path, &projected).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// A plan lineage as the registry holds it. Its takeoff and closed marks stay `null` until an approval or a close sets
+/// them with `takeoff_entry` or `closed_entry`.
+pub fn lineage_entry(id: Value, title: &str, versions: Vec<Value>) -> Value {
+  json!({"id": id, "title": title, "versions": versions, "takeoff": null, "closed": null})
+}
+
+/// One version of a lineage as the registry holds it: its number, its session-relative file, the time it was created,
+/// its trigger, the base it records and its note, which is `null` for the initial version.
+pub fn version_entry(v: Value, file: &str, created_at: &str, trigger: &str, base: Value, note: Value) -> Value {
+  json!({"v": v, "file": file, "created_at": created_at, "trigger": trigger, "base": base, "note": note})
+}
+
+/// The takeoff mark of an approved plan: the version that the approval names, and the time of the approval.
+pub fn takeoff_entry(v: Value, at: &str) -> Value {
+  json!({"v": v, "at": at})
+}
+
+/// The closed mark of a closed plan: its close mode, and the time of the close.
+pub fn closed_entry(close_as: PlanCloseMode, at: &str) -> Value {
+  json!({"as": close_as.as_str(), "at": at})
+}
+
 /// The registry's JSON style: non-ASCII text stays literal, keys keep their order, and the output indents by two.
 const REGISTRY_JSON: JsonStyle =
   JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
@@ -519,5 +549,113 @@ mod tests {
         "errors": []
       })
     );
+  }
+
+  /// The registry the verbs published on origin/main before the lineage constructors existed, for the plans that the test
+  /// below builds with the constructors. The writer must publish these bytes unchanged.
+  const PUBLISHED_BEFORE_CONSTRUCTORS: &str = r#"{
+  "plans": [
+    {
+      "id": 1,
+      "title": "Scheduled 清单 listing",
+      "versions": [
+        {
+          "v": 1,
+          "file": "artifacts/plan_queue-render_v1.html",
+          "created_at": "2026-07-20T00:00:00+00:00",
+          "trigger": "initial",
+          "base": {
+            "repo": "workspace/synthetic",
+            "branch": "main",
+            "sha": "0123456789abcdef0123456789abcdef01234567"
+          },
+          "note": null
+        },
+        {
+          "v": 2,
+          "file": "artifacts/plan_queue-render_v2.html",
+          "created_at": "2026-07-20T01:30:00+00:00",
+          "trigger": "feedback",
+          "base": {
+            "repo": "workspace/synthetic",
+            "branch": "main",
+            "sha": "0123456789abcdef0123456789abcdef01234567"
+          },
+          "note": "split the executor"
+        }
+      ],
+      "takeoff": {
+        "v": 2,
+        "at": "2026-07-20T03:00:00+00:00"
+      },
+      "closed": null
+    },
+    {
+      "id": 2,
+      "title": "Closed plan",
+      "versions": [
+        {
+          "v": 1,
+          "file": "artifacts/plan_timing_v1.html",
+          "created_at": "2026-07-21T00:00:00+00:00",
+          "trigger": "initial",
+          "base": null,
+          "note": null
+        }
+      ],
+      "takeoff": null,
+      "closed": {
+        "as": "superseded",
+        "at": "2026-07-21T02:00:00+00:00"
+      }
+    }
+  ]
+}"#;
+
+  #[test]
+  fn the_writer_publishes_the_bytes_the_verbs_published_before_the_constructors() {
+    let dir = tempfile::tempdir().expect("a temporary session directory is available");
+    let path = dir.path().join(PLANS_FILE);
+    let base =
+      json!({"repo": "workspace/synthetic", "branch": "main", "sha": "0123456789abcdef0123456789abcdef01234567"});
+    let mut approved = lineage_entry(
+      json!(1),
+      "Scheduled 清单 listing",
+      vec![
+        version_entry(
+          json!(1),
+          "artifacts/plan_queue-render_v1.html",
+          "2026-07-20T00:00:00+00:00",
+          "initial",
+          base.clone(),
+          Value::Null,
+        ),
+        version_entry(
+          json!(2),
+          "artifacts/plan_queue-render_v2.html",
+          "2026-07-20T01:30:00+00:00",
+          "feedback",
+          base,
+          json!("split the executor"),
+        ),
+      ],
+    );
+    approved["takeoff"] = takeoff_entry(json!(2), "2026-07-20T03:00:00+00:00");
+    approved["unknown"] = json!("dropped");
+    let mut closed = lineage_entry(
+      json!(2),
+      "Closed plan",
+      vec![version_entry(
+        json!(1),
+        "artifacts/plan_timing_v1.html",
+        "2026-07-21T00:00:00+00:00",
+        "initial",
+        Value::Null,
+        Value::Null,
+      )],
+    );
+    closed["closed"] = closed_entry(PlanCloseMode::Superseded, "2026-07-21T02:00:00+00:00");
+    write_registry(&path, &[approved, closed]).expect("the registry is written");
+    assert_eq!(fs::read_to_string(&path).expect("the registry reads"), PUBLISHED_BEFORE_CONSTRUCTORS);
   }
 }

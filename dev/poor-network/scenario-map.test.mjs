@@ -19,6 +19,12 @@ test('a page-load change selects the open scenario with the link condition', () 
   assert.ok(DEFAULT_SCENARIOS.every((name) => selected.scenarios.includes(name)));
 });
 
+test('a compression change selects the link condition, with the default four and the open row only', () => {
+  const selected = autoScenarios(['rust/crates/app/server/src/compression.rs']);
+  assert.ok(selected.openConditions.includes('link'));
+  assert.deepEqual(selected.scenarios.sort(), [...DEFAULT_SCENARIOS, 'open'].sort());
+});
+
 test('a socket change selects the drop conditions, and an offline-shell change the offline ones', () => {
   assert.deepEqual(autoScenarios(['web/static/js/websocket.js']).openConditions.sort(), ['flaps', 'held', 'reset']);
   assert.deepEqual(autoScenarios(['web/static/js/offline-shell.js']).openConditions.sort(), ['offline', 'release']);

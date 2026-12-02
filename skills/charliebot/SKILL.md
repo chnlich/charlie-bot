@@ -105,7 +105,7 @@ Never include revert/keep-only-report decision rules in delegate prompts — tho
 
 ### Delegation spec hard format
 
-`charliebot delegate --help` states the six sections of a delegation spec and the Source Files rule. For a task with
+`charliebot delegate --help` states the seven sections of a delegation spec and the Source Files rule. For a task with
 `--repo`, name repository files in the body by relative path, or by `<branch>:<path>` for another pushed branch, which
 the worker reads with `git show origin/<branch>:<path>`; Source Files lists only paths outside its local copies or
 `- (none)`.

@@ -31,11 +31,10 @@ const KEYED_HOST: &str = "synthetic-keyed-host";
 const FIRING: &str = "2026-11-18T03:00:00+00:00";
 
 #[test]
-fn generated_scheduled_steps_declare_none_and_validate_explicit_outputs() {
-  assert_eq!(
-    scheduled_step_prompt("Run the scheduled step.", None).unwrap(),
-    "Run the scheduled step.\n\n## Expected Outputs\n- (none)\n"
-  );
+fn scheduled_steps_require_and_validate_explicit_outputs() {
+  assert!(scheduled_step_prompt("Run the scheduled step.", None).is_err());
+  let none = "Run the scheduled step.\n\n## Expected Outputs\n- (none)\n";
+  assert_eq!(scheduled_step_prompt(none, None).unwrap(), none);
   let explicit = "Run the scheduled step.\n\n## Expected Outputs\n- artifacts/result.txt\n";
   assert_eq!(scheduled_step_prompt(explicit, None).unwrap(), explicit);
   assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
@@ -608,7 +607,7 @@ async fn a_turn_of_the_bound_session_carries_no_improve_host() {
 fn steps_task(features: &FeatureContext, name: &str, node_id: &str) -> ScheduledTaskConfig {
   let home = features.config.get().unwrap().charliebot_home.clone();
   let step_prompt = home.join(format!("{name}-step.md"));
-  std::fs::write(&step_prompt, "Synthetic step\n").unwrap();
+  std::fs::write(&step_prompt, "Synthetic step\n\n## Expected Outputs\n- (none)\n").unwrap();
   write_task(
     &home,
     name,

@@ -138,8 +138,9 @@ async function drainPausedRequests(pending) {
 
 async function launch(binary) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'live-shot-'));
+  // Chrome keeps the page's scrollbars: a layout that wraps only with a scrollbar shows in the capture.
   const child = spawn(binary, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
     '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
     `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',

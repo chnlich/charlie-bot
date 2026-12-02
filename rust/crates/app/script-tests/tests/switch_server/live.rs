@@ -344,6 +344,44 @@ fn prompt_showing() -> Respond {
   })
 }
 
+/// The arguments `live-shot.mjs` hands Chrome at launch. A stub Chrome records them and exits at once, so the capture
+/// fails at launch: the recorded arguments are the launch's own, and no page loads.
+#[test]
+#[ignore = "integration"]
+fn test_the_capture_launches_chrome_with_its_scrollbars_shown() {
+  let sandbox = Sandbox::new();
+  let chrome = sandbox.dir("chrome").join("chrome");
+  let recorded = sandbox.dir("chrome").join("arguments.txt");
+  harness::write_executable(
+    &chrome,
+    r#"#!/usr/bin/env bash
+[ "$1" = --version ] && exit 0
+printf '%s\n' "$@" > "$LIVE_SHOT_TEST_ARGUMENTS"
+exit 1
+"#,
+  );
+  let mut env = sandbox.env();
+  env.insert("LIVE_SHOT_CHROME".to_string(), chrome.display().to_string());
+  env.insert("LIVE_SHOT_TEST_ARGUMENTS".to_string(), recorded.display().to_string());
+  // A failed launch leaves its profile directory in the temporary directory; the sandbox's own directory holds it.
+  env.insert("TMPDIR".to_string(), sandbox.dir("tmp").display().to_string());
+  env.insert("CHARLIEBOT_ACCESS_KEY".to_string(), LIVE_KEY.to_string());
+  let mut command = harness::command("node", &env);
+  command
+    .arg(harness::repo_root().join("scripts/live-shot.mjs"))
+    .arg("http://127.0.0.1:9")
+    .arg(VIEW)
+    .args(["800", "600"])
+    .arg(sandbox.root().join("view.png"));
+  let run = harness::run(&mut command);
+
+  let arguments = fs::read_to_string(&recorded).expect("the stub Chrome recorded its arguments");
+  let arguments: Vec<&str> = arguments.lines().collect();
+  assert!(arguments.contains(&"--remote-debugging-pipe"), "the stub was not launched: {arguments:?}");
+  assert!(!arguments.contains(&"--hide-scrollbars"), "the capture hides the scrollbars: {arguments:?}");
+  assert_eq!(run.code, 1, "{}", run.describe());
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_the_capture_sends_the_key_to_the_charliebot_origin_only() {

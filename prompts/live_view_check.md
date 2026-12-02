@@ -12,5 +12,7 @@ Classify each View line as one of three verdicts:
 
 If a screenshot shows an unrelated existing defect outside the changed region, report it only in the reason text and keep the verdict based on the commit's own change.
 
+A scrollbar present on one side only of a comparison is neutral: it does not change the verdict.
+
 Emit exactly one line per listed View line and no other text, in this form, where `<view>` is the URL that line names:
 VERDICT <view> <shows|not-visible|broken> <one-sentence reason>

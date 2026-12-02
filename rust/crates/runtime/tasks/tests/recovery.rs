@@ -2018,7 +2018,7 @@ async fn recovery_replays_a_lost_cold_read_delivery() -> anyhow::Result<()> {
   let stack = Stack::start("exit 0").await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let dir = tempfile::tempdir()?;
-  let (worker, _page, _digest) = cold_read_child(&stack, &manager, dir.path()).await?;
+  let (worker, page, digest) = cold_read_child(&stack, &manager, dir.path()).await?;
   stack.queue_run(&worker.id, "run-cold", RunKind::Work).await?;
   write_run_events(&stack, &worker.id, "run-cold", &[json!({"type": "result", "result": "(1) answered."})])?;
   stack.finish(&worker.id, "run-cold", RunOutcomeKind::Success).await?;
@@ -2029,7 +2029,11 @@ async fn recovery_replays_a_lost_cold_read_delivery() -> anyhow::Result<()> {
   assert_eq!(report["outcome"], "completed");
   assert_eq!(
     report["summary"],
-    format!("(1) answered.\n\ncharliebot session conclusion --session {} --run run-cold", worker.id)
+    format!(
+      "cold read of {}\npage sha256 {digest}\nbackend fake\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run run-cold",
+      page.display(),
+      worker.id
+    )
   );
   assert_eq!(stack.store().task_state(&worker.id)?, "completed");
 
@@ -2094,7 +2098,7 @@ async fn recovery_replays_a_lost_cold_read_failure_chain() -> anyhow::Result<()>
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let dir = tempfile::tempdir()?;
-  let (worker, _page, _digest) = cold_read_child(&stack, &manager, dir.path()).await?;
+  let (worker, page, digest) = cold_read_child(&stack, &manager, dir.path()).await?;
   stack.queue_run(&worker.id, "run-cold-1", RunKind::Work).await?;
   stack.finish(&worker.id, "run-cold-1", RunOutcomeKind::Failed).await?;
 
@@ -2105,7 +2109,8 @@ async fn recovery_replays_a_lost_cold_read_failure_chain() -> anyhow::Result<()>
   assert_eq!(
     report["summary"],
     format!(
-      "(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      "cold read of {}\npage sha256 {digest}\nattempt fake failed: run run-cold-1 failed without a reportable output\nbackend fake2\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      page.display(),
       worker.id,
       run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]
     )
@@ -2203,7 +2208,7 @@ async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let dir = tempfile::tempdir()?;
-  let (worker, _page, _digest) = cold_read_child(&stack, &manager, dir.path()).await?;
+  let (worker, page, digest) = cold_read_child(&stack, &manager, dir.path()).await?;
   stack.queue_run(&worker.id, "run-cold-1", RunKind::Work).await?;
   stack.finish(&worker.id, "run-cold-1", RunOutcomeKind::Failed).await?;
   let retry = RunRecord {
@@ -2220,7 +2225,8 @@ async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries
   assert_eq!(
     report["summary"],
     format!(
-      "(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      "cold read of {}\npage sha256 {digest}\nbackend fake2\n(1) answered.\n\n(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      page.display(),
       worker.id,
       run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]
     )

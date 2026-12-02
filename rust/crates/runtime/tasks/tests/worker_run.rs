@@ -3611,8 +3611,8 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
 async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyhow::Result<()> {
   let dir = tempfile::tempdir()?;
   let page = write_sitrep(dir.path())?;
-  let scripts =
-    Scripts::new(vec![error_script("alpha exploded", 1), answer_script("(1) The reader's problem.\n(2) confirmed.")]);
+  let answers = "(1) The reader's problem.\n(2) confirmed.\n(3) third.\n(4) fourth.\n(5) fifth.\n(6) sixth.\n(7) seventh.\n(8) eighth.";
+  let scripts = Scripts::new(vec![error_script("alpha exploded", 1), answer_script(answers)]);
   let stack = cold_read_stack(&scripts, &[BACKEND_ID, "alpha", "beta"], &["alpha", "beta"]).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (child_id, _run_id) = delegate_cold_read(&stack, &manager.id, &page).await?;
@@ -3621,14 +3621,16 @@ async fn cold_read_success_report_carries_attempts_backend_and_answers() -> anyh
   let digest = charliebot_core::text_repr::sha256_hex(&std::fs::read_to_string(&page)?);
   let report = last_child_report(&stack, &manager.id)?;
   assert_eq!(report["outcome"], "completed");
-  assert_eq!(
-    report["summary"],
-    format!(
+  let summary = text(&report, "summary")?;
+  assert!(
+    summary.starts_with(&format!(
       "cold read of {}\npage sha256 {digest}\nattempt alpha failed: alpha exploded\nbackend beta\n\
-       (1) The reader's problem.\n(2) confirmed.",
+       {answers}",
       page.display()
-    )
+    )),
+    "{summary}"
   );
+  assert!(summary.contains(&format!("charliebot session conclusion --session {child_id} --run")), "{summary}");
   assert_eq!(stack.store().task_state(&child_id)?, "completed");
   // The retry took the next pool backend past the tried one.
   assert_eq!(work_backends(&stack, &child_id)?, ["alpha", "beta"]);

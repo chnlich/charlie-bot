@@ -6,7 +6,7 @@
 import http2 from 'node:http2';
 
 // The hosts whose CONNECTs the proxy routes to the stand-in. Every CDN URL of the page names one of them.
-export const CDN_HOSTS = Object.freeze(['cdn.jsdelivr.net', 'cdnjs.cloudflare.com', 'fonts.googleapis.com']);
+export const CDN_HOSTS = Object.freeze(['cdn.jsdelivr.net', 'fonts.googleapis.com']);
 
 // The proxy's routes to a stand-in on `port`: each CDN host's CONNECT target.
 export function cdnRoutes(port) {

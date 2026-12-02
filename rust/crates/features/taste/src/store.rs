@@ -249,7 +249,8 @@ pub fn load_store(taste_dir: &Path) -> anyhow::Result<Store> {
   };
   let mut store = Store::default();
   let mut ids = BTreeSet::new();
-  for (index, line) in BufReader::new(file).lines().enumerate() {
+  let indexed_lines = BufReader::new(file).lines().enumerate();
+  for (index, line) in indexed_lines {
     let number = index + 1;
     let line = line.with_context(|| format!("read {}:{number}", path.display()))?;
     if line.trim().is_empty() {

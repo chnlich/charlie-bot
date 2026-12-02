@@ -1370,14 +1370,14 @@ mod tests {
         StepConfig {
           name: "select".to_string(),
           prompt_file: None,
-          prompt: Some("Select candidates.".to_string()),
+          prompt: Some(task_spec_markdown("Select candidates.")),
           backend: None,
           distinct_backend_from: None,
         },
         StepConfig {
           name: "review".to_string(),
           prompt_file: None,
-          prompt: Some("Review the diff.".to_string()),
+          prompt: Some(task_spec_markdown("Review the diff.")),
           backend: None,
           distinct_backend_from: None,
         },
@@ -1391,11 +1391,11 @@ mod tests {
       .unwrap();
 
     assert_eq!(run.kind, RunKind::ScheduledStep);
-    let expected_prompt = "Select candidates.\n\n## Expected Outputs\n- (none)\n";
+    let expected_prompt = task_spec_markdown("Select candidates.");
     assert_eq!(prompt, expected_prompt);
     assert!(leaf.task.as_ref().unwrap().goal.ends_with("\n\n## Expected Outputs\n- (none)"));
     assert_eq!(std::fs::read_to_string(run.task_spec_ref.as_deref().unwrap()).unwrap(), expected_prompt);
-    let expected_hash = charliebot_core::text_repr::sha256_hex(expected_prompt);
+    let expected_hash = charliebot_core::text_repr::sha256_hex(&expected_prompt);
     assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     assert_eq!(features.store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().task_spec_ref, run.task_spec_ref);
   }
@@ -1851,14 +1851,14 @@ mod tests {
         StepConfig {
           name: "select".to_string(),
           prompt_file: None,
-          prompt: Some("Select candidates.".to_string()),
+          prompt: Some(task_spec_markdown("Select candidates.")),
           backend: None,
           distinct_backend_from: None,
         },
         StepConfig {
           name: "review".to_string(),
           prompt_file: None,
-          prompt: Some("Review the diff.".to_string()),
+          prompt: Some(task_spec_markdown("Review the diff.")),
           backend: None,
           distinct_backend_from: None,
         },
@@ -2156,7 +2156,7 @@ mod tests {
     let node = manager(&features, "synthetic-steps-refuse-node").await.unwrap();
     let home = features.config.get().unwrap().charliebot_home.clone();
     let step_prompt = home.join("code-health-step.md");
-    std::fs::write(&step_prompt, "Run the scheduled step.\n").unwrap();
+    std::fs::write(&step_prompt, task_spec_markdown("Run the scheduled step.")).unwrap();
     write_task(
       &home,
       "code-health",
@@ -2230,14 +2230,14 @@ mod tests {
         StepConfig {
           name: "select".to_string(),
           prompt_file: None,
-          prompt: Some("Select candidates.".to_string()),
+          prompt: Some(task_spec_markdown("Select candidates.")),
           backend: None,
           distinct_backend_from: None,
         },
         StepConfig {
           name: "review".to_string(),
           prompt_file: None,
-          prompt: Some("Review the diff.".to_string()),
+          prompt: Some(task_spec_markdown("Review the diff.")),
           backend: None,
           distinct_backend_from: None,
         },

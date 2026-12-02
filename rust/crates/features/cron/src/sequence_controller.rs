@@ -1085,6 +1085,7 @@ mod tests {
   use crate::boundary::BoundaryState;
   use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
   use crate::test_support::{AUTO_POOL_ID, auto_manager, feature_context, feature_context_with_auto, manager};
+  use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 
   #[tokio::test]
   async fn boundary_receiver_wakes_for_progress_and_terminal_notice() {
@@ -1379,7 +1380,7 @@ mod tests {
     let step = |name: &str, prompt: &str| StepConfig {
       name: name.to_string(),
       prompt_file: None,
-      prompt: Some(prompt.to_string()),
+      prompt: Some(task_spec_markdown(prompt)),
       backend: None,
       distinct_backend_from: None,
     };
@@ -1514,14 +1515,14 @@ mod tests {
         StepConfig {
           name: "select".to_string(),
           prompt_file: None,
-          prompt: Some("Select candidates.".to_string()),
+          prompt: Some(task_spec_markdown("Select candidates.")),
           backend: None,
           distinct_backend_from: None,
         },
         StepConfig {
           name: "review".to_string(),
           prompt_file: None,
-          prompt: Some("Review the diff.".to_string()),
+          prompt: Some(task_spec_markdown("Review the diff.")),
           backend: None,
           distinct_backend_from: None,
         },
@@ -1532,7 +1533,9 @@ mod tests {
     let adapter = features.startup.require::<charliebot_tasks::execution::TaskExecutionAdapter>().unwrap();
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
 
-    for (position, prompt) in ["Select candidates.", "Review the diff."].into_iter().enumerate() {
+    for (position, prompt) in
+      [task_spec_markdown("Select candidates."), task_spec_markdown("Review the diff.")].into_iter().enumerate()
+    {
       let run = register_step_run(
         &tree,
         &leaf.id,
@@ -1548,9 +1551,8 @@ mod tests {
       .unwrap();
       let task_spec_path = std::path::Path::new(run.task_spec_ref.as_deref().unwrap());
       assert_eq!(task_spec_path.file_name().and_then(|name| name.to_str()), Some("task_spec.md"));
-      let expected_task_spec = format!("{prompt}\n\n## Expected Outputs\n- (none)\n");
-      assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), expected_task_spec);
-      let expected_hash = charliebot_core::text_repr::sha256_hex(&expected_task_spec);
+      assert_eq!(std::fs::read_to_string(task_spec_path).unwrap(), prompt);
+      let expected_hash = charliebot_core::text_repr::sha256_hex(&prompt);
       assert_eq!(run.task_spec_hash.as_deref(), Some(expected_hash.as_str()));
     }
   }
@@ -1667,7 +1669,7 @@ mod tests {
       steps: Some(vec![StepConfig {
         name: "select".to_string(),
         prompt_file: None,
-        prompt: Some("Select candidates.".to_string()),
+        prompt: Some(task_spec_markdown("Select candidates.")),
         backend: None,
         distinct_backend_from: None,
       }]),

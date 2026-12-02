@@ -1602,6 +1602,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "charliebot-cli-common",
+ "charliebot-compat",
  "charliebot-core",
  "charliebot-html",
  "charliebot-registry",

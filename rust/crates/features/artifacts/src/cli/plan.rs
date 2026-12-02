@@ -5,7 +5,7 @@
 //! read the registry through `GET /api/sessions/<sid>/plans`. `diff` then compares the two version files on disk.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
@@ -347,21 +347,29 @@ fn readback_close(plans: &[Value], plan_id: i64, close_as: plans::PlanCloseMode)
 /// The registry through the list endpoint, the two version files off disk, the diff local.
 fn build_diff(session_id: &str, args: &DiffArgs, lazy_host: &LazyHost) -> Result<Value, CliExit> {
   let listing = client::get(&route::fill(api::PLANS_PATH, &[session_id]), None)?;
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let session_dir = host.cfg.sessions_dir().join(session_id);
-  diff_listing(&listing, args, &session_dir).map_err(CliExit::error)
+  diff_listing(&listing, args, || {
+    let host = lazy_host.get().map_err(|error| format!("{error:#}"))?;
+    Ok(host.cfg.sessions_dir().join(session_id))
+  })
+  .map_err(CliExit::error)
 }
 
 /// The diff that `charliebot plan diff` prints for `listing`, the body the plan list route returns. The plan and its
-/// two versions are resolved from it, and the two version files are read from `session_dir` and diffed.
-pub fn diff_listing(listing: &Value, args: &DiffArgs, session_dir: &Path) -> Result<Value, String> {
+/// two versions are resolved from it first. `session_dir` runs only after that, so a plan lookup error is reported
+/// before a host configuration error. The two version files are read from the directory it returns and diffed.
+pub fn diff_listing(
+  listing: &Value,
+  args: &DiffArgs,
+  session_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Value, String> {
   let plans: Vec<Value> = match listing.get("plans") {
     Some(Value::Array(plans)) => plans.clone(),
     None | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => Vec::new(),
   };
   let (plan, from_version, to_version) = resolve_diff_plan(&plans, args)?;
-  let old_html = read_version_file(session_dir, from_version)?;
-  let new_html = read_version_file(session_dir, to_version)?;
+  let session_dir = session_dir()?;
+  let old_html = read_version_file(&session_dir, from_version)?;
+  let new_html = read_version_file(&session_dir, to_version)?;
   let text = plan_diff::diff_text(&old_html, &new_html)?;
   Ok(json!({
     "plan": plan["id"],
@@ -460,5 +468,19 @@ mod tests {
     let plans = vec![plan_doc(1, json!([])), plan_doc(2, json!([]))];
     let args = DiffArgs { session: None, plan: None, v: None };
     assert_eq!(resolve_diff_plan(&plans, &args).unwrap_err(), "diff requires --plan (multiple plans: 1, 2)");
+  }
+
+  #[test]
+  fn the_diff_resolves_the_plan_before_the_session_dir_is_read() {
+    let listing = json!({ "plans": [plan_doc(1, json!([{ "v": 1, "file": "a.html" }]))] });
+    let args = DiffArgs { session: None, plan: Some(7), v: None };
+    let mut session_dir_reads = 0;
+    let error = diff_listing(&listing, &args, || {
+      session_dir_reads += 1;
+      Err("the host configuration is missing".to_string())
+    })
+    .unwrap_err();
+    assert_eq!(error, "plan 7 not found in session");
+    assert_eq!(session_dir_reads, 0);
   }
 }

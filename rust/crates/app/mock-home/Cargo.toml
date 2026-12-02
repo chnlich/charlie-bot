@@ -37,7 +37,11 @@ uuid.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+http-body-util.workspace = true
 nix.workspace = true
 charliebot-registry.workspace = true
 charliebot-user-text-checks.workspace = true
+charliebot-voice.workspace = true
 tempfile.workspace = true
+tower.workspace = true

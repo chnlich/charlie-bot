@@ -2,7 +2,12 @@
 //! words.
 
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
-/// to the bytes that `generate` writes. Version 14 adds each selected manager session's plan registry: `plans.json`,
+/// to the bytes that `generate` writes. Version 15 seeds voice recordings into the serve shape (`voice_recordings`):
+/// three manager sessions of the home each hold recording runs under `voice/`, a WAV of synthetic tone, a transcript
+/// or a failure, and the `.json` parts that the voice feature reads, with a relay run's startup report. Only the
+/// content of `/voice-recordings` changes from version 14: every other page renders the same, because the sessions'
+/// event logs, metadata and names keep their bytes. Each shape's manifest also carries the new `data_version`.
+/// Version 14 adds each selected manager session's plan registry: `plans.json`,
 /// one to three lineages of versions drawn from the live store's histogram, each version a `plan_<slug>_v<n>.html` page
 /// of the plan template (`plan_material`). The registry is written by the server's own writer, and 28 % of the manager
 /// sessions hold one, the live store's share. Version 13 builds each artifact page from its genre's template under
@@ -18,7 +23,7 @@
 /// also writes the fixture row that a ux round captures: one sidebar row that carries six row indicators (the child
 /// count, the unread dot, the pending-trigger bell, both waiting boxes and the loader) with a long display name and a
 /// backend whose label is long (`task_tree::ServeFixture`).
-pub const DATA_VERSION: &str = "14";
+pub const DATA_VERSION: &str = "15";
 /// The session count of the production home, and the default of `generate`: the live store's session directories when
 /// it was measured (14,451 at 18:04Z on 2026-11-19).
 pub const PRODUCTION_SESSIONS: usize = 14_451;

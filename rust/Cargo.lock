@@ -1183,6 +1183,7 @@ name = "charliebot-mock-home"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "charliebot-artifacts",
  "charliebot-cli-common",
  "charliebot-compat",
@@ -1194,9 +1195,11 @@ dependencies = [
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-user-text-checks",
+ "charliebot-voice",
  "charliebot-web-reply",
  "chrono",
  "clap",
+ "http-body-util",
  "libc",
  "nix",
  "regex",
@@ -1205,6 +1208,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "uuid",
  "walkdir",
 ]

@@ -22,7 +22,8 @@ pub enum Shape {
   /// carries six row indicators (the child count, the unread dot, the pending-trigger bell, both waiting boxes and the
   /// loader) with a long display name and a backend whose label is long (`task_tree::ServeFixture`). It needs at least
   /// 43 sessions, the first count whose keep plan includes two open tasks; a particular seed can still lack the roots
-  /// and children the fixture needs.
+  /// and children the fixture needs. It also seeds the voice recordings of three manager sessions (`voice_recordings`),
+  /// so it needs three manager sessions with a run and a span of two hours.
   ServeTaskTree,
   /// Sessions of the default size curve, each with a synthetic task spec sized so that its session row matches a live
   /// view's rows. The default shape writes no task spec.

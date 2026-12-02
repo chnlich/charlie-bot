@@ -49,9 +49,11 @@ mod tests {
   use serde_json::Value;
 
   use super::*;
+  use crate::Shape;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
   use crate::plan_material;
   use crate::session::first_session_time;
+  use crate::voice_recordings::{self, Host};
 
   /// Each genre's template marker: the `<title>` that only its template carries, in the head that the page keeps.
   const MARKERS: [(&str, &str); 4] = [
@@ -147,7 +149,8 @@ mod tests {
     assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
   }
 
-  /// The genre pages, the plan pages and the plan registries of two sessions carry no value of the generating host.
+  /// The genre pages, the plan pages, the plan registries of two sessions and the voice recordings of the serve shape
+  /// carry no value of the generating host.
   #[test]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
@@ -176,6 +179,28 @@ mod tests {
       let text = fs::read_to_string(&registry).unwrap();
       if let Some(kind) = leaked(&text, &values) {
         panic!("the plan registry of {session} carries this host's {kind}");
+      }
+    }
+    // The recordings' files and their `.json` parts, as the generator writes them, read back as text.
+    let started_at = first_session_time();
+    let hosts: Vec<Host> = (0..3)
+      .map(|day| Host {
+        manager: true,
+        runs: 1,
+        started_at: started_at + chrono::TimeDelta::days(day),
+        modified_at: started_at + chrono::TimeDelta::days(day + 1),
+      })
+      .collect();
+    let recordings = voice_recordings::plan(Shape::ServeTaskTree, &hosts, 1, Language::Mixed).unwrap();
+    for (index, runs) in recordings.iter().enumerate() {
+      let dir = tempfile::tempdir().unwrap();
+      voice_recordings::write(dir.path(), runs).unwrap();
+      for entry in fs::read_dir(dir.path().join("voice")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+        if let Some(kind) = leaked(&text, &values) {
+          panic!("the voice file {} of host {index} carries this host's {kind}", path.display());
+        }
       }
     }
   }

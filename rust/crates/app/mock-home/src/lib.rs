@@ -13,6 +13,7 @@
 //! `artifact_cards` adds the chat messages that link artifact pages, and writes the pages into their sessions.
 //! `artifact_pages` builds each page from a genre template under `prompts/`, its prose filled by `page_fill`.
 //! `plan_material` adds the plan registries of the selected manager sessions, written by the server's own writer.
+//! `voice_recordings` adds the voice recording runs of the serve shape, in the layout the voice feature stores.
 
 mod artifact_cards;
 mod artifact_pages;
@@ -30,6 +31,7 @@ mod rng;
 mod session;
 pub mod task_tree;
 mod text;
+mod voice_recordings;
 
 pub use constants::{DATA_VERSION, DEFAULT_SEED, PRODUCTION_SESSIONS, SEARCH_WORDS, SearchWords};
 pub use options::{Language, Shape};

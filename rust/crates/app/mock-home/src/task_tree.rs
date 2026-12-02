@@ -60,6 +60,7 @@ use crate::replies;
 use crate::rng::Rng;
 use crate::session::{self, EventLog};
 use crate::text::{self, SyntheticText};
+use crate::voice_recordings::{self, Host};
 use crate::{DATA_VERSION, Language, Shape};
 
 mod session_count;
@@ -1100,6 +1101,17 @@ pub(crate) fn write_home(
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut plan_pass = PlanPass::new(language);
   let mut total = 0;
+  let hosts: Vec<Host> = plan
+    .sessions
+    .iter()
+    .map(|session| Host {
+      manager: session.profile == TaskProfile::Manager,
+      runs: session.runs.len(),
+      started_at: session.started_at,
+      modified_at: session.modified_at,
+    })
+    .collect();
+  let voice = voice_recordings::plan(shape, &hosts, seed, language)?;
   let sized_sessions = plan.sessions.iter().zip(&sizes).enumerate();
   for (index, (session, size)) in sized_sessions {
     let id = session.id.clone();
@@ -1167,6 +1179,7 @@ pub(crate) fn write_home(
     for status in statuses {
       trigger_files::write_trigger(&session_dir, &trigger(&id, session, status, &mut rng, language))?;
     }
+    voice_recordings::write(&session_dir, &voice[index])?;
     set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });

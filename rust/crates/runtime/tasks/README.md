@@ -187,18 +187,6 @@ through `land_launch_failure`: the failed end record, the "Turn failed" notice a
 follow checkpoints a line whose event ended the run as a quota or temporary-unavailable rejection (such as an `is_error`
 result with a 429 or 5xx status), so a later boot does not append that line again.
 
-### Follow-ups that return a named error
-
-The follow-ups that have no replay yet return an error that names the owner and the step. Startup logs each one as
-`task_recovery_node_failed` and continues with the other nodes.
-
-| Owner | Rust call site | Follow-up that is not replayed |
-| --- | --- | --- |
-| cold-read | `replay_followups` for a cold-read run that succeeded, failed without later work, or was interrupted | cold-read delivery, failure chain and interrupted report |
-| improve | `replay_followups` for an improve sequence run, queued, launched or terminal; no terminal fact is written | the loop's close step (the improve sequence controller's `recover_run`) |
-
-`tests/recovery.rs` drives each row through the full execution stack.
-
 ### Sequence runs whose kind no controller claims
 
 A sequence Run whose kind no registered controller claims (its package was deleted) is never launched by the dispatcher
@@ -208,9 +196,8 @@ A sequence Run whose kind no registered controller claims (its package was delet
 | --- | --- | --- |
 | finish | `execution::after_worker_run_inner` | logs `sequence_run_without_controller` with the session, run and owner_ref, then returns |
 | launch | `execution::execute_worker_run` | fails before any process starts; the error event names the owner_ref |
-| recovery | `recovery::replay_followups` | an unlaunched run gets one `interrupted` finish; a terminal or unlaunched run logs the warning; a launched run is followed as any other |
+| recovery | `recovery::replay_followups` | an unlaunched run with no terminal fact gets one `interrupted` finish; a terminal or unlaunched run logs the warning; a launched run with no terminal fact is left unchanged |
 
-For a kind in `UNLANDED_SEQUENCE_KINDS`, each path fails by name instead, because its controller has not landed.
 `tests/dispatch.rs` and `tests/recovery.rs` cover these paths.
 
 ## Task-run worker

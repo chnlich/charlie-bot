@@ -2,8 +2,7 @@
 //!
 //! A node pass runs its steps in this order: an interrupted prompt edit lands its fact; stop requests win; a
 //! launched run re-attaches (live) or drains (dead); the follow-ups of terminal runs replay once; undelivered reports
-//! are recovered; pending inputs dispatch. A replay step whose owning task has not landed fails the pass with an error
-//! that names the owner; the call sites are listed in `README.md`.
+//! are recovered; pending inputs dispatch.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -271,13 +270,9 @@ impl TaskExecutionAdapter {
   }
 
   /// The registered controller that owns a sequence kind, or `None` when no registered controller claims it (its
-  /// package was deleted). A kind in `UNLANDED_SEQUENCE_KINDS` fails by name instead: its controller has not landed.
-  pub(crate) fn owning_controller(
-    &self,
-    kind: &str,
-    step: &str,
-  ) -> anyhow::Result<Option<Arc<dyn SequenceController>>> {
-    owning_controller(&self.features, kind, step)
+  /// package was deleted).
+  pub(crate) fn owning_controller(&self, kind: &str) -> Option<Arc<dyn SequenceController>> {
+    controller_for_sequence(&self.features, kind)
   }
 
   /// The task-tree handle the sequence controllers use: the dispatcher, the completion owner, the store's session
@@ -1164,12 +1159,7 @@ async fn replay_followups_with_records(
     if let Some(sequence) = &run.sequence_ref {
       match controller_for_sequence(features, &sequence.kind) {
         None => {
-          // The owning task's controller has not landed, so no terminal fact is written for this run. The interrupted
-          // finish below is the branch for a package that is gone.
-          if UNLANDED_SEQUENCE_KINDS.contains(&sequence.kind.as_str()) {
-            let step = format!("the recovery of {} sequence run {}", sequence.kind, run.id);
-            bail!(owner_not_landed(&sequence.kind, &step));
-          }
+          // The interrupted finish below handles a package that is gone.
           // A registered-but-unlaunched run would sit queued forever, so it lands an interrupted finish.
           if outcome.is_none() && run.pid.is_none() {
             let guard = store.control_lock().await;
@@ -1730,22 +1720,6 @@ fn controller_for_sequence(features: &FeatureContext, kind: &str) -> Option<Arc<
   features.registry.sequence_controllers().find(|controller| controller.sequence_kind() == kind).cloned()
 }
 
-/// The registered controller that owns a sequence kind, or `None` when no registered controller claims it (its package
-/// was deleted). A kind in `UNLANDED_SEQUENCE_KINDS` fails by name instead: its controller has not landed.
-pub(crate) fn owning_controller(
-  features: &FeatureContext,
-  kind: &str,
-  step: &str,
-) -> anyhow::Result<Option<Arc<dyn SequenceController>>> {
-  if let Some(controller) = controller_for_sequence(features, kind) {
-    return Ok(Some(controller));
-  }
-  if UNLANDED_SEQUENCE_KINDS.contains(&kind) {
-    bail!(owner_not_landed(kind, step));
-  }
-  Ok(None)
-}
-
 /// The task-tree handle the sequence controllers use: the dispatcher, the completion owner, the store's session events,
 /// and the adapter as the launch executor.
 pub fn sequence_tree(
@@ -1784,16 +1758,6 @@ impl SequenceSessionEvents for StoreSessionEvents {
   ) -> BoxFuture<'a, StoreResult<()>> {
     Box::pin(async move { self.0.announce_appended_event(session_id, event, epoch).await })
   }
-}
-
-/// The sequence kinds whose controllers have not landed: a run of one of these kinds fails
-/// the node pass by name. The owning task is named by the kind. Each task deletes its entry when it registers its
-/// controller.
-const UNLANDED_SEQUENCE_KINDS: &[&str] = &["improve"];
-
-/// The error of a replay step whose owning task has not landed: the node pass fails and names the owner.
-pub(crate) fn owner_not_landed(owner: &str, step: &str) -> anyhow::Error {
-  anyhow!("{step} is owned by the {owner} task, which has not landed; the node pass cannot replay it")
 }
 
 /// A file time as the store's UTC timestamp, truncated to microseconds.
@@ -2374,23 +2338,6 @@ mod tests {
     assert_eq!(steps, ["load_meta", "replay_followups", "dispatch_pending"], "{line}");
     assert_eq!(row.field("file_reads"), Some("1"), "{line}");
     assert_eq!(row.field("file_read_bytes"), Some(log_bytes.to_string().as_str()), "{line}");
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
-  async fn a_queued_improve_run_fails_the_node_pass_and_keeps_no_terminal_fact() {
-    let (_home, features) = startup_features().await;
-    let session_id = queue_sequence_run(&features, "improve", RunKind::Iteration).await;
-
-    let error = node_pass(&features, &session_id).await.expect_err("the improve run has no controller to replay it");
-
-    let message = format!("{error:#}");
-    assert!(
-      message.contains(QUEUED_RUN_ID) && message.contains("improve task"),
-      "the error names the owner: {message}"
-    );
-    let events = features.store.load_all_facts(&session_id).expect("the session facts load");
-    assert!(run_records::terminal_outcome(&events, QUEUED_RUN_ID).expect("the terminal fact reads").is_none());
   }
 
   #[tokio::test]

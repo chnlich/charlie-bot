@@ -1,16 +1,18 @@
 //! The detached-process launcher: one wrapper per start, on this host or over ssh.
 //!
-//! Every start runs the wrapper `(CMD); echo $? > EXIT_FILE` under `bash -lc`, with stdin from /dev/null and stdout
-//! and stderr going to the launch's log file. The watched PID is the wrapper itself: the local child's PID, or the
+//! A start holds its wrapper at a gate before the command. The gate script reads one line, then `exec`s
+//! `bash -lc` on the payload `(CMD); echo $? > EXIT_FILE`, with stdout and stderr going to the launch's log file.
+//! The command runs only after `Held::release`, so the caller registers the watched PID first. End of input at the
+//! gate ends the wrapper before the command. The watched PID is the wrapper itself: the local child's PID, or the
 //! remote shell's `$!` over ssh. The wrapper leads its own session on both paths (`setsid`), so its PID is also the
-//! process group that a rejected registration kills. A local wrapper also moves into the session cgroup before exec
-//! (see `session_cgroup`); a remote one runs on its own host. Only this CLI starts detached commands.
+//! process group that `abort_launch` kills. A local wrapper also moves into the session cgroup before exec (see
+//! `session_cgroup`); a remote one runs on its own host. Only this CLI starts detached commands.
 
 use std::fs::OpenOptions;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -26,8 +28,11 @@ use time::OffsetDateTime;
 /// The remote home variable that `REMOTE_RUNS_DIR` starts with.
 const REMOTE_HOME: &str = "$HOME";
 
-/// The bound on one ssh start and on one remote kill.
+/// The bound on one ssh run: a start, a release, or a remote cleanup.
 const SSH_LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The gate script of a local wrapper: one line on stdin releases it, then `exec` runs the payload in `$1`.
+const LOCAL_GATE: &str = "read -r release || exit 1\nexec bash -lc \"$1\"";
 
 /// One started wrapper: the watched PID, its host (None = local), and the two paths its wake reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +41,36 @@ pub struct Launch {
   pub host: Option<String>,
   pub log: String,
   pub exit_file: String,
+}
+
+/// A started wrapper held at its gate, so its command has not begun. The caller registers `launch.pid` first, and
+/// `release` then starts the command inside that same wrapper: the watched process is the one that runs CMD.
+#[derive(Debug)]
+pub struct Held {
+  pub launch: Launch,
+  gate: Gate,
+}
+
+/// How `Held::release` reaches the gate: the write end of a local wrapper's stdin pipe, or the FIFO a remote wrapper
+/// reads, written by one ssh run.
+#[derive(Debug)]
+enum Gate {
+  Pipe(ChildStdin),
+  Fifo { host: String, path: String },
+}
+
+impl Held {
+  /// Start the command by writing one line to the gate. A failed local write means the wrapper is gone. A remote
+  /// release is one bounded ssh run, and its failure is `Ssh`.
+  pub fn release(&mut self) -> Result<(), LaunchError> {
+    match &mut self.gate {
+      Gate::Pipe(stdin) => stdin.write_all(b"go\n").map_err(|error| LaunchError::Io(error.to_string())),
+      Gate::Fifo { host, path } => {
+        let command = format!("echo go > {}", shell_quote(path));
+        ssh_checked(host.as_str(), &[command.as_str()]).map(|_| ())
+      }
+    }
+  }
 }
 
 /// A start that did not produce a registrable wrapper.
@@ -69,18 +104,18 @@ pub fn shell_quote(text: &str) -> String {
 
 /// The `bash -lc` payload: CMD in a subshell, then the exit code written to the exit file.
 ///
-/// `exit_word` is the exit file as a shell word. The echo stays outside the subshell, so an `exit` inside CMD ends only
-/// the subshell and the exit file is still written. The newline before `)` keeps a trailing `# comment` in CMD from
-/// swallowing the closing paren.
+/// `exit_word` is the exit file as a shell word. CMD's stdin is /dev/null: a local wrapper's stdin is the gate pipe.
+/// The echo stays outside the subshell, so an `exit` inside CMD ends only the subshell and the exit file is still
+/// written. The newline before `)` keeps a trailing `# comment` in CMD from swallowing the closing paren.
 fn wrapper_command(cmd: &str, exit_word: &str) -> String {
-  format!("({cmd}\n); echo $? > {exit_word}")
+  format!("({cmd}\n) </dev/null; echo $? > {exit_word}")
 }
 
-/// Start the wrapper on this host in its own session, inside the session cgroup whose `cgroup.procs` is `procs`. The
-/// log is appended to, and its parent directories are created.
+/// Start the wrapper on this host in its own session, inside the session cgroup whose `cgroup.procs` is `procs`, and
+/// hold it at its gate. The log is appended to, and its parent directories are created.
 ///
 /// The child moves itself into `procs` before exec, so the whole tree it starts is in the session cgroup from its
-/// start. A placement that cannot be written, or a readback that does not list the wrapper while it runs, kills the
+/// start. A placement that cannot be written, or a readback that does not list the wrapper while it runs, aborts the
 /// wrapper and fails the start.
 pub fn launch_local(
   cmd: &str,
@@ -88,7 +123,7 @@ pub fn launch_local(
   log_path: &Path,
   exit_file: &Path,
   procs: &Path,
-) -> Result<Launch, LaunchError> {
+) -> Result<Held, LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
   let dirs = [log_path.parent(), exit_file.parent()].into_iter().flatten();
   for dir in dirs {
@@ -97,11 +132,11 @@ pub fn launch_local(
   let log = OpenOptions::new().create(true).append(true).open(log_path).map_err(io)?;
   let payload = wrapper_command(cmd, &shell_quote(&exit_file.display().to_string()));
   let procs_word = session_cgroup::procs_cstring(procs).map_err(io)?;
-  let mut command = Command::new("bash");
+  let mut command = Command::new("sh");
   command
-    .args(["-lc", payload.as_str()])
+    .args(["-c", LOCAL_GATE, "sh", payload.as_str()])
     .current_dir(cwd)
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::from(log.try_clone().map_err(io)?))
     .stderr(Stdio::from(log));
   // SAFETY: the closure runs in the forked child before exec and calls only `setsid`, a `cgroup.procs` write and
@@ -116,24 +151,27 @@ pub fn launch_local(
     LaunchError::Io(format!("cannot start the --cmd wrapper in the session cgroup {}: {error}", procs.display()))
   })?;
   let pid = i32::try_from(child.id()).expect("a pid fits pid_t");
-  let launch =
-    Launch { pid, host: None, log: log_path.display().to_string(), exit_file: exit_file.display().to_string() };
+  let gate = child.stdin.take().expect("the wrapper's stdin is piped");
+  let held = Held {
+    launch: Launch { pid, host: None, log: log_path.display().to_string(), exit_file: exit_file.display().to_string() },
+    gate: Gate::Pipe(gate),
+  };
   // The pre-exec write succeeded, so the wrapper was placed. A wrapper that is still running must be listed; one that
   // has already ended left the cgroup with its last process and needs no listing.
   let listed = session_cgroup::lists_pid(procs, pid).map_err(io);
   let ended = matches!(child.try_wait(), Ok(Some(_)));
   match listed {
-    Ok(true) => Ok(launch),
-    Ok(false) if ended => Ok(launch),
+    Ok(true) => Ok(held),
+    Ok(false) if ended => Ok(held),
     Ok(false) => {
-      kill_launch(&launch)?;
+      abort_launch(&held.launch)?;
       Err(LaunchError::Io(format!(
         "the session cgroup readback does not list the --cmd wrapper {pid} in {}",
         procs.display()
       )))
     }
     Err(error) => {
-      kill_launch(&launch)?;
+      abort_launch(&held.launch)?;
       Err(error)
     }
   }
@@ -162,41 +200,35 @@ fn remote_dir_word(dir: &str) -> String {
   }
 }
 
-/// Start the wrapper on `host` over ssh and `setsid`, and return its remote PID with the absolute paths of its log and
-/// exit file.
+/// Stage the wrapper on `host` over ssh: a FIFO gate, and a `setsid` shell held on it. Returns the held wrapper with its
+/// remote PID and the absolute paths of its log and exit file.
 ///
 /// Without `cwd` the command runs in the ssh login directory. An ssh failure or an unparseable reply is `Ssh`. The
 /// command runs on `host`, so no local cgroup holds it and the local call cgroup's end does not reach it.
-pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) -> Result<Launch, LaunchError> {
-  let io = |error: io::Error| LaunchError::Io(error.to_string());
+pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) -> Result<Held, LaunchError> {
   let remote_dir = format!("{REMOTE_RUNS_DIR}/{launch_id}");
   let remote_log = format!("{remote_dir}/log");
   let remote_exit = format!("{remote_dir}/exit");
+  let remote_gate = format!("{remote_dir}/gate");
   let pid_file = remote_shell_word(&format!("{remote_dir}/pid"));
+  let gate_word = remote_shell_word(&remote_gate);
   let inner = wrapper_command(cmd, &remote_shell_word(&remote_exit));
-  // The redirections sit on the `setsid` command, so the backgrounded bash holds the log and never the ssh channel,
-  // not even while its login profile runs. ssh returns once the shell that printed the PID exits. Any stream of the
-  // started command that stayed on the channel would keep ssh open until the command ends.
+  // The gate's `read` opens the FIFO in the backgrounded `sh`, before the login profile runs, so a release reaches the
+  // wrapper at once. The redirections sit on the `setsid` command, so that shell holds the log and never the ssh
+  // channel. ssh returns once the shell that printed the PID exits. Any stream of the started command that stayed on
+  // the channel would keep ssh open until the command ends.
+  let gated = format!("read -r release < {gate_word} || exit 1\nexec bash -lc {}", shell_quote(&inner));
   let background =
-    format!("setsid bash -lc {} < /dev/null > {} 2>&1 &", shell_quote(&inner), remote_shell_word(&remote_log));
+    format!("setsid sh -c {} < /dev/null > {} 2>&1 &", shell_quote(&gated), remote_shell_word(&remote_log));
   let cd = cwd.map_or(String::new(), |dir| format!("cd {} && ", remote_dir_word(dir)));
   // The remote shell echoes its home before the PID, so the launch can record absolute paths.
   let wrapper = format!(
-    "mkdir -p {} && echo \"{REMOTE_HOME}\" && {cd}{{ {background} echo $! > {pid_file} && cat {pid_file}; }}",
+    "mkdir -p {} && mkfifo {} && echo \"{REMOTE_HOME}\" && {cd}{{ {background} echo $! > {pid_file} && cat {pid_file}; }}",
     remote_shell_word(&remote_dir),
+    gate_word,
   );
   let quoted = shell_quote(&wrapper);
-  let argv = ssh::ssh_cmd(host, &["bash", "-c", quoted.as_str()]).map_err(io)?;
-  let captured = run_bounded(&argv).map_err(io)?;
-  if captured.timed_out {
-    let stderr = captured.stderr.trim();
-    return Err(LaunchError::Ssh(format!("ssh to {host} timed out after {}s: {stderr}", SSH_LAUNCH_TIMEOUT.as_secs())));
-  }
-  if !captured.status.success() {
-    let stderr = captured.stderr.trim();
-    let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
-    return Err(LaunchError::Ssh(format!("ssh to {host} failed (rc={code}): {stderr}")));
-  }
+  let captured = ssh_checked(host, &["bash", "-c", quoted.as_str()])?;
   // The last two non-blank lines are the remote home and the PID from `cat` of the PID file after the `$!` write.
   let lines: Vec<&str> = captured.stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
   let parsed = match lines.as_slice() {
@@ -207,21 +239,26 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
     let stdout = text_repr::str_repr(&captured.stdout);
     return Err(LaunchError::Ssh(format!("failed to parse the remote home and PID from ssh stdout: {stdout}")));
   };
-  Ok(Launch {
-    pid,
-    host: Some(host.to_string()),
-    log: absolute_remote_path(&remote_log, remote_home),
-    exit_file: absolute_remote_path(&remote_exit, remote_home),
+  Ok(Held {
+    launch: Launch {
+      pid,
+      host: Some(host.to_string()),
+      log: absolute_remote_path(&remote_log, remote_home),
+      exit_file: absolute_remote_path(&remote_exit, remote_home),
+    },
+    gate: Gate::Fifo { host: host.to_string(), path: absolute_remote_path(&remote_gate, remote_home) },
   })
 }
 
-/// Kill the wrapper's process group after a rejected or unverified registration.
+/// Kill the wrapper's process group and remove its launch directory, the one that holds the log. This undoes a start
+/// whose registration did not land or whose release failed: no wrapper keeps running and no directory stays.
 ///
 /// The wrapper leads its group on both paths, so one kill by group id takes the whole tree. A local wrapper is reaped
-/// before this returns, so the caller exits only once the PID stops answering. A remote kill that cannot run is
-/// warned about on stderr, and the caller's exit code does not change.
-pub fn kill_launch(launch: &Launch) -> Result<(), LaunchError> {
+/// before this returns, so the caller exits only once the PID stops answering. A remote kill or removal that cannot run
+/// is warned about on stderr, and the caller's exit code does not change.
+pub fn abort_launch(launch: &Launch) -> Result<(), LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
+  let dir = Path::new(&launch.log).parent().expect("a launch log path has a launch directory");
   match &launch.host {
     None => {
       let pid = Pid::from_raw(launch.pid);
@@ -231,27 +268,55 @@ pub fn kill_launch(launch: &Launch) -> Result<(), LaunchError> {
       }
       // The wrapper is this process's child: reap it. ECHILD means it was already reaped.
       match waitpid(pid, None) {
-        Ok(_) | Err(Errno::ECHILD) => Ok(()),
-        Err(error) => Err(LaunchError::Io(error.to_string())),
+        Ok(_) | Err(Errno::ECHILD) => {}
+        Err(error) => return Err(LaunchError::Io(error.to_string())),
       }
+      std::fs::remove_dir_all(dir).map_err(io)
     }
     Some(host) => {
       let kill_command = format!("kill -KILL -- -{}", launch.pid);
-      let argv = ssh::ssh_cmd(host, &[kill_command.as_str()]).map_err(io)?;
-      let captured = run_bounded(&argv).map_err(io)?;
-      if captured.timed_out {
-        eprintln!("warning: remote kill of {host}:{} timed out; the process group may still run", launch.pid);
-      } else if !captured.status.success() && !captured.stderr.to_lowercase().contains("no such process") {
-        let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
-        let stderr = captured.stderr.trim();
-        eprintln!("warning: remote kill of {host}:{} exited {code}: {stderr}", launch.pid);
-      }
-      Ok(())
+      warn_on_cleanup_failure(host, &kill_command, &format!("kill of {host}:{}", launch.pid))?;
+      let remove_command = format!("rm -rf -- {}", shell_quote(&dir.display().to_string()));
+      warn_on_cleanup_failure(host, &remove_command, &format!("removal of {}", dir.display()))
     }
   }
 }
 
-/// What one bounded ssh run produced. `status` is the kill's status when `timed_out` is set.
+/// One bounded remote cleanup run. A timeout or a failed run is a warning on stderr that names `what`; a group that
+/// is already gone is not a failure.
+fn warn_on_cleanup_failure(host: &str, remote_command: &str, what: &str) -> Result<(), LaunchError> {
+  let io = |error: io::Error| LaunchError::Io(error.to_string());
+  let argv = ssh::ssh_cmd(host, &[remote_command]).map_err(io)?;
+  let captured = run_bounded(&argv).map_err(io)?;
+  if captured.timed_out {
+    eprintln!("warning: remote {what} timed out after {}s", SSH_LAUNCH_TIMEOUT.as_secs());
+  } else if !captured.status.success() && !captured.stderr.to_lowercase().contains("no such process") {
+    let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
+    let stderr = captured.stderr.trim();
+    eprintln!("warning: remote {what} exited {code}: {stderr}");
+  }
+  Ok(())
+}
+
+/// One bounded ssh run on `host` that must succeed. A timeout or a non-zero status is `Ssh`; otherwise the captured
+/// output comes back.
+fn ssh_checked(host: &str, args: &[&str]) -> Result<Captured, LaunchError> {
+  let io = |error: io::Error| LaunchError::Io(error.to_string());
+  let argv = ssh::ssh_cmd(host, args).map_err(io)?;
+  let captured = run_bounded(&argv).map_err(io)?;
+  if captured.timed_out {
+    let stderr = captured.stderr.trim();
+    return Err(LaunchError::Ssh(format!("ssh to {host} timed out after {}s: {stderr}", SSH_LAUNCH_TIMEOUT.as_secs())));
+  }
+  if !captured.status.success() {
+    let stderr = captured.stderr.trim();
+    let code = proc_status::code_of(captured.status).expect("an exit status has a code or a signal");
+    return Err(LaunchError::Ssh(format!("ssh to {host} failed (rc={code}): {stderr}")));
+  }
+  Ok(captured)
+}
+
+/// What one bounded ssh run produced. `status` is the run's status when `timed_out` is set.
 struct Captured {
   timed_out: bool,
   status: ExitStatus,
@@ -328,9 +393,13 @@ mod tests {
     procs
   }
 
+  /// Start a local wrapper in `dir/launch` and release it: the command runs as an ordinary launch.
   fn local(dir: &Path, cmd: &str) -> Launch {
-    launch_local(cmd, dir, &dir.join("launch").join("log"), &dir.join("launch").join("exit"), &fake_procs(dir))
-      .expect("the wrapper starts")
+    let mut held =
+      launch_local(cmd, dir, &dir.join("launch").join("log"), &dir.join("launch").join("exit"), &fake_procs(dir))
+        .expect("the wrapper starts");
+    held.release().expect("the release runs");
+    held.launch
   }
 
   #[test]
@@ -342,57 +411,88 @@ mod tests {
     wait_for_exit(&launch);
     assert_eq!(std::fs::read_to_string(&exit_file).expect("the exit file reads").trim(), "3");
     assert_gone(launch.pid);
-    kill_launch(&launch).expect("the cleanup kill runs");
+    abort_launch(&launch).expect("the cleanup abort runs");
   }
 
   #[test]
   #[ignore = "integration"]
   fn test_launch_local_runs_in_cwd_and_logs_output() {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let launch = launch_local(
-      "pwd; echo hello",
-      dir.path(),
-      &dir.path().join("log"),
-      &dir.path().join("exit"),
-      &fake_procs(dir.path()),
-    )
-    .expect("the wrapper starts");
+    let launch = local(dir.path(), "pwd; echo hello");
     wait_for_exit(&launch);
     let out = std::fs::read_to_string(&launch.log).expect("the log reads");
     assert!(out.contains(&dir.path().display().to_string()), "{out}");
     assert!(out.contains("hello"), "{out}");
     assert_eq!(std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(), "0");
-    kill_launch(&launch).expect("the cleanup kill runs");
+    abort_launch(&launch).expect("the cleanup abort runs");
   }
 
   #[test]
   #[ignore = "integration"]
   fn test_launch_local_trailing_comment_in_cmd_still_writes_the_exit_file() {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let launch = launch_local(
-      "echo hi # trailing comment",
-      dir.path(),
-      &dir.path().join("log"),
-      &dir.path().join("exit"),
-      &fake_procs(dir.path()),
-    )
-    .expect("the wrapper starts");
+    let launch = local(dir.path(), "echo hi # trailing comment");
     wait_for_exit(&launch);
     assert_eq!(std::fs::read_to_string(&launch.exit_file).expect("the exit file reads").trim(), "0");
     assert_eq!(std::fs::read_to_string(&launch.log).expect("the log reads").trim(), "hi");
-    kill_launch(&launch).expect("the cleanup kill runs");
+    abort_launch(&launch).expect("the cleanup abort runs");
   }
 
   #[test]
   #[ignore = "integration"]
-  fn test_kill_launch_local_kills_the_process_group() {
+  fn test_launch_local_holds_the_command_until_release() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let marker = dir.path().join("started");
+    let mut held = launch_local(
+      &format!("touch {}", marker.display()),
+      dir.path(),
+      &dir.path().join("launch").join("log"),
+      &dir.path().join("launch").join("exit"),
+      &fake_procs(dir.path()),
+    )
+    .expect("the wrapper starts");
+    thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "the command waits for the release");
+    held.release().expect("the release runs");
+    wait_for_exit(&held.launch);
+    assert!(marker.exists(), "the released command ran");
+    assert_eq!(std::fs::read_to_string(&held.launch.exit_file).expect("the exit file reads").trim(), "0");
+    abort_launch(&held.launch).expect("the cleanup abort runs");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn test_launch_local_end_of_input_before_release_starts_nothing() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let marker = dir.path().join("started");
+    let held = launch_local(
+      &format!("touch {}", marker.display()),
+      dir.path(),
+      &dir.path().join("launch").join("log"),
+      &dir.path().join("launch").join("exit"),
+      &fake_procs(dir.path()),
+    )
+    .expect("the wrapper starts");
+    let launch = held.launch.clone();
+    // The CLI gone before its release closes the gate's write end: the wrapper ends at the gate.
+    drop(held);
+    wait_for_exit(&launch);
+    assert!(!marker.exists(), "the command never ran");
+    assert!(!Path::new(&launch.exit_file).exists(), "no exit file is written");
+    abort_launch(&launch).expect("the cleanup abort runs");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn test_abort_launch_local_kills_the_process_group() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let launch = local(dir.path(), "sleep 600");
-    assert!(kill(Pid::from_raw(launch.pid), None).is_ok(), "the wrapper runs before the kill");
-    kill_launch(&launch).expect("the kill runs");
+    assert!(kill(Pid::from_raw(launch.pid), None).is_ok(), "the wrapper runs before the abort");
+    abort_launch(&launch).expect("the abort runs");
     assert_gone(launch.pid);
-    // The group kill reaches the sleep too: no exit file is ever written.
+    // The group kill reaches the sleep too: no exit file is ever written, and the launch directory is removed.
     assert!(!Path::new(&launch.exit_file).exists());
+    assert!(!dir.path().join("launch").exists());
   }
 
   #[test]
@@ -400,10 +500,17 @@ mod tests {
   fn test_launch_local_lists_the_wrapper_in_the_session_cgroup() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let procs = fake_procs(dir.path());
-    let launch = launch_local("sleep 1", dir.path(), &dir.path().join("log"), &dir.path().join("exit"), &procs)
-      .expect("the wrapper starts");
+    let launch = launch_local(
+      "sleep 1",
+      dir.path(),
+      &dir.path().join("launch").join("log"),
+      &dir.path().join("launch").join("exit"),
+      &procs,
+    )
+    .expect("the wrapper starts")
+    .launch;
     assert!(session_cgroup::lists_pid(&procs, launch.pid).expect("the procs file reads"));
-    kill_launch(&launch).expect("the cleanup kill runs");
+    abort_launch(&launch).expect("the cleanup abort runs");
   }
 
   #[test]

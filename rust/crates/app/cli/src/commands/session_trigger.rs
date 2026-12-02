@@ -2,10 +2,13 @@
 //! targets finish or `--max-wait` elapses, or start `--cmd` detached and register the wake on its wrapper.
 //! `session trigger cancel TRIGGER_ID` cancels one pending trigger of the caller's own session.
 //!
-//! Exit codes: 0 registered or cancelled; 2 usage error, a 422 refusal or a failed readback check; 3 the ssh start
-//! failed or the remote PID did not parse (nothing registered); 1 the client contract, which covers a cancel refusal,
-//! and a local `--cmd` start that cannot be placed in the session cgroup (nothing started).
-//! Under `--cmd` every failed registration exits 2 after the started wrapper is killed.
+//! Under `--cmd` the wrapper starts held at its gate: the server accepts the registration first, and only an accepted
+//! registration releases the command. A refusal or failed readback aborts the held wrapper before any release, so its
+//! command never starts. A failed release aborts the wrapper too, which ends any command that the release started.
+//!
+//! Exit codes: 0 registered or cancelled; 2 usage error, a refused or unverified registration; 3 an ssh start, a remote
+//! PID parse or an ssh release failed; 1 the client contract, which covers a cancel refusal, and a local `--cmd` start
+//! or release that fails. After a failed release the server's accepted trigger fires when its aborted PID ends.
 
 use std::fs;
 use std::io;
@@ -218,13 +221,10 @@ pub fn command() -> Command {
           .overrides_with("watch")
           .help("Targets to watch: PID, HOST:PID, slurm:JOBID or HOST:slurm:JOBID"),
       )
-      .arg(
-        Arg::new("cmd")
-          .long("cmd")
-          .value_name("CMD")
-          .overrides_with("cmd")
-          .help("Start CMD detached and watch the started process. Mutually exclusive with --watch."),
-      )
+      .arg(Arg::new("cmd").long("cmd").value_name("CMD").overrides_with("cmd").help(
+        "Start CMD detached and watch the started process. The server accepts the registration before CMD \
+             runs, so a refused registration starts nothing. Mutually exclusive with --watch.",
+      ))
       .arg(
         Arg::new("host")
           .long("host")
@@ -302,12 +302,14 @@ fn register_watch(sessions_dir: &Path, session_id: &str, args: &Args) -> Result<
   Ok(())
 }
 
-/// Start `--cmd` detached through the launcher and register its wake on the wrapper's PID.
+/// Start `--cmd` held at its gate and register its wake on the held wrapper's PID. The server accepts the registration
+/// before the command runs. A refused or unverified registration aborts the held wrapper before any release. A release
+/// that fails aborts it too, which leaves no command running.
 fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &str) -> Result<(), CliExit> {
   let started_at = OffsetDateTime::now_utc();
   let started_text = timefmt::isoformat(started_at).replace("+00:00", "Z");
   let launch_id = launcher::mint_launch_id(started_at);
-  let (launch, cwd) = match &args.host {
+  let (mut held, cwd) = match &args.host {
     None => {
       // `args.cwd or os.getcwd()`: an empty --cwd names the current directory.
       let cwd = match args.cwd.as_deref().filter(|dir| !dir.is_empty()) {
@@ -317,43 +319,29 @@ fn start_and_register(sessions_dir: &Path, session_id: &str, args: &Args, cmd: &
       let launch_dir = launch_dir(sessions_dir, session_id, &launch_id);
       // Resolved before the start: a session without its cgroup path starts nothing.
       let procs = session_cgroup::procs_from_env().map_err(io_failure)?;
-      let launch =
+      let held =
         launcher::launch_local(cmd, Path::new(&cwd), &launch_dir.join("log"), &launch_dir.join("exit"), &procs)
           .map_err(launch_failure)?;
-      (launch, cwd)
+      (held, cwd)
     }
     Some(host) => {
-      let launch = launcher::launch_remote(host, cmd, args.cwd.as_deref(), &launch_id).map_err(launch_failure)?;
+      let held = launcher::launch_remote(host, cmd, args.cwd.as_deref(), &launch_id).map_err(launch_failure)?;
       // The record's "~" names the ssh login directory: without --cwd no local path describes it.
-      (launch, args.cwd.clone().filter(|dir| !dir.is_empty()).unwrap_or_else(|| "~".to_string()))
+      (held, args.cwd.clone().filter(|dir| !dir.is_empty()).unwrap_or_else(|| "~".to_string()))
     }
   };
 
-  let key = TriggerKey {
-    session_id: session_id.to_string(),
-    message: args.message.clone(),
-    watch_targets: vec![launch_watch(&launch)],
-  };
-  let payload = json!({
-    "session_id": session_id,
-    (triggers::DELAY_SECONDS_FIELD): args.max_wait,
-    "message": args.message,
-    (triggers::WATCH_TARGETS_FIELD): [launch_target(&launch)],
-  });
-  let result = match post_registration(payload, &key, sessions_dir) {
-    Ok(result) => result,
-    Err(failure) => {
-      kill_started(&launch)?;
-      return Err(CliExit::contract(failure.body, EXIT_VERIFY_REJECTED));
+  // The registration binds to the held wrapper's PID, which is the process that the release starts CMD in.
+  let registered = register_held(&held.launch, session_id, args, sessions_dir)
+    .and_then(|ids| held.release().map_err(launch_failure).map(|()| ids));
+  let (trigger_id, fire_at) = match registered {
+    Ok(ids) => ids,
+    Err(error) => {
+      launcher::abort_launch(&held.launch).map_err(launch_failure)?;
+      return Err(error);
     }
   };
-  if key.readback(sessions_dir).is_none() {
-    kill_started(&launch)?;
-    return Err(CliExit::usage("registration rejected: no pending trigger watching the started pid on readback"));
-  }
-
-  let trigger_id = response_field(&result, triggers::TRIGGER_ID_FIELD)?.clone();
-  let fire_at = response_field(&result, FIRE_AT_FIELD)?.clone();
+  let launch = held.launch;
   let record = json!({
     "launch_id": launch_id,
     "session_id": session_id,
@@ -421,9 +409,34 @@ fn post_registration(payload: Value, key: &TriggerKey, sessions_dir: &Path) -> R
   )
 }
 
-/// Kill a started wrapper whose registration did not land. A failed kill exits 1 with its own message.
-fn kill_started(launch: &Launch) -> Result<(), CliExit> {
-  launcher::kill_launch(launch).map_err(launch_failure)
+/// Post the registration that watches the held wrapper, then read back the pending trigger it made. Returns the trigger
+/// id and fire time that the server answered with. A refusal, a failed readback or an answer without those fields is an
+/// error, and the caller aborts the wrapper.
+fn register_held(
+  launch: &Launch,
+  session_id: &str,
+  args: &Args,
+  sessions_dir: &Path,
+) -> Result<(Value, Value), CliExit> {
+  let key = TriggerKey {
+    session_id: session_id.to_string(),
+    message: args.message.clone(),
+    watch_targets: vec![launch_watch(launch)],
+  };
+  let payload = json!({
+    "session_id": session_id,
+    (triggers::DELAY_SECONDS_FIELD): args.max_wait,
+    "message": args.message,
+    (triggers::WATCH_TARGETS_FIELD): [launch_target(launch)],
+  });
+  let result = post_registration(payload, &key, sessions_dir)
+    .map_err(|failure| CliExit::contract(failure.body, EXIT_VERIFY_REJECTED))?;
+  if key.readback(sessions_dir).is_none() {
+    return Err(CliExit::usage("registration rejected: no pending trigger watching the started pid on readback"));
+  }
+  let trigger_id = response_field(&result, triggers::TRIGGER_ID_FIELD)?.clone();
+  let fire_at = response_field(&result, FIRE_AT_FIELD)?.clone();
+  Ok((trigger_id, fire_at))
 }
 
 /// The `watch_targets` entry the POST carries: the target shape plus the two paths its wake reads.

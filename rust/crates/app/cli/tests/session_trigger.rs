@@ -152,6 +152,7 @@ fn write_response(stream: &mut TcpStream, status: u16, answer: &Value) {
   let body = serde_json::to_vec(answer).expect("the answer serializes");
   let reason = match status {
     200 => "OK",
+    400 => "Bad Request",
     404 => "Not Found",
     409 => "Conflict",
     422 => "Unprocessable Entity",
@@ -314,7 +315,9 @@ fn stub_ssh_running_locally(sandbox: &Sandbox) {
 /// What the remote shell prints for a launch that starts: its home, then the wrapper's PID.
 const REMOTE_REPLY: &str = "/home/remote\n24680\n";
 
-/// A stub `ssh` in the sandbox's bin directory: it records its argv NUL-separated, prints `stdout`, and exits `code`.
+/// A stub `ssh` in the sandbox's bin directory: it records its first run's argv NUL-separated, prints `stdout`, and
+/// exits `code`. The first run is the start; a later release of the same launch runs the stub too and leaves that
+/// record in place.
 fn stub_ssh(sandbox: &Sandbox, stdout: &str, stderr: &str, code: i32) -> PathBuf {
   let argv_file = sandbox.root.path().join("ssh-argv");
   let stdout_file = sandbox.root.path().join("ssh-stdout");
@@ -322,7 +325,8 @@ fn stub_ssh(sandbox: &Sandbox, stdout: &str, stderr: &str, code: i32) -> PathBuf
   fs::write(&stdout_file, stdout).expect("the stub's stdout is staged");
   fs::write(&stderr_file, stderr).expect("the stub's stderr is staged");
   let script = format!(
-    "#!/bin/sh\nprintf '%s\\0' \"$@\" > '{}'\ncat '{}'\ncat '{}' >&2\nexit {code}\n",
+    "#!/bin/sh\n[ -e '{}' ] || printf '%s\\0' \"$@\" > '{}'\ncat '{}'\ncat '{}' >&2\nexit {code}\n",
+    argv_file.display(),
     argv_file.display(),
     stdout_file.display(),
     stderr_file.display()
@@ -358,6 +362,15 @@ fn launch_records(sandbox: &Sandbox) -> Vec<Value> {
     }
   }
   records
+}
+
+/// How many launch directories the session has: a refused start leaves none.
+fn launch_dir_count(sandbox: &Sandbox) -> usize {
+  let launches = sandbox.sessions_dir().join("s1").join("launches");
+  if !launches.is_dir() {
+    return 0;
+  }
+  fs::read_dir(&launches).expect("the launches directory reads").count()
 }
 
 fn pid_of(record: &Value) -> i32 {
@@ -620,16 +633,39 @@ fn test_rejected_registration_kills_the_process_group() {
   let sandbox = Sandbox::new();
   let stub = StubApi::start(Box::new(|_| Some((422, json!({ "detail": REJECTION })))));
   sandbox.write_config(stub.port);
+  let marker = sandbox.root.path().join("started");
+  let command = format!("touch {}; sleep 600", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "sleep 600"]);
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains(REJECTION), "stderr: {}", run.stderr);
   let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
   let _group = GroupGuard(pid);
-  assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the started wrapper is killed");
-  // No launch record: the registration never landed.
+  assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
+  assert!(!marker.exists(), "the command never ran");
+  // No launch record: the registration never landed. No launch directory either.
   assert!(launch_records(&sandbox).is_empty());
+  assert_eq!(launch_dir_count(&sandbox), 0, "the launch directory is removed");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_other_server_refusal_starts_nothing() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(Box::new(|_| Some((400, json!({ "detail": "sacct unavailable" })))));
+  sandbox.write_config(stub.port);
+  let marker = sandbox.root.path().join("started");
+  let command = format!("touch {}; sleep 600", marker.display());
+
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+
+  assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let _group = GroupGuard(pid);
+  assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
+  assert!(!marker.exists(), "the command never ran");
+  assert_eq!(launch_dir_count(&sandbox), 0, "the launch directory is removed");
 }
 
 #[test]
@@ -639,14 +675,80 @@ fn test_failed_readback_kills_the_process_group() {
   // The stub answers but persists nothing, so the readback finds no pending trigger.
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
+  let marker = sandbox.root.path().join("started");
+  let command = format!("touch {}; sleep 600", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", "sleep 600"]);
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("readback"), "stderr: {}", run.stderr);
   let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
   let _group = GroupGuard(pid);
-  assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the started wrapper is killed");
+  assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH), "the held wrapper is gone");
+  assert!(!marker.exists(), "the command never ran");
+  assert_eq!(launch_dir_count(&sandbox), 0, "the launch directory is removed");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_cmd_starts_only_after_the_registration_is_accepted() {
+  let sandbox = Sandbox::new();
+  let marker = sandbox.root.path().join("started");
+  let started_at_arrival = Arc::new(AtomicBool::new(false));
+  let seen = Arc::clone(&started_at_arrival);
+  let watched = marker.clone();
+  let register = registering(sandbox.home.clone());
+  let stub = StubApi::start(Box::new(move |body| {
+    if watched.exists() {
+      seen.store(true, Ordering::SeqCst);
+    }
+    register(body)
+  }));
+  sandbox.write_config(stub.port);
+  let command = format!("touch {}", marker.display());
+
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", &command]);
+
+  assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+  let meta = only_launch_record(&sandbox);
+  let _group = GroupGuard(pid_of(&meta));
+  assert_eq!(wait_for_exit_code(Path::new(meta["exit_file"].as_str().expect("exit file"))), "0");
+  assert!(marker.exists(), "the accepted command ran");
+  assert!(!started_at_arrival.load(Ordering::SeqCst), "no command had started when the registration arrived");
+}
+
+/// A stub `ssh` that runs its remote command in this shell, except a release (`echo go > ...`), which it refuses as a
+/// remote end does when the release cannot land.
+fn stub_ssh_refusing_release(sandbox: &Sandbox) {
+  charliebot_shell_harness::write_executable(
+    &sandbox.bin.join("ssh"),
+    "#!/bin/sh\nshift 11\ncase \"$*\" in\n  'echo go >'*) echo 'release refused' >&2; exit 255 ;;\nesac\nout=$(eval \"$*\" 2>&1)\nstatus=$?\nprintf '%s\\n' \"$out\"\nexit $status\n",
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_release_refused_after_accept_aborts_the_wrapper_and_exits_3() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(registering(sandbox.home.clone()));
+  sandbox.write_config(stub.port);
+  stub_ssh_refusing_release(&sandbox);
+  let marker = sandbox.root.path().join("started");
+  let command = format!("touch {}", marker.display());
+
+  let run =
+    sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--host", "neptune", "--cmd", &command]);
+
+  assert_eq!(run.code, Some(3), "stderr: {}", run.stderr);
+  assert!(run.stderr.contains("release refused"), "stderr: {}", run.stderr);
+  assert_eq!(stub.bodies().len(), 1, "the registration was accepted before the release");
+  let pid = i32::try_from(stub.bodies()[0]["watch_targets"][0]["pid"].as_i64().expect("text")).expect("a pid");
+  let _group = GroupGuard(pid);
+  assert!(!marker.exists(), "the command never ran");
+  let runs = sandbox.root.path().join("charliebot_runs");
+  if runs.is_dir() {
+    assert_eq!(fs::read_dir(&runs).expect("the runs directory reads").count(), 0, "the launch directory is removed");
+  }
 }
 
 #[test]
@@ -700,11 +802,16 @@ fn test_max_wait_past_the_cap_exits_2_and_posts_nothing() {
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "43200", "--message", "m", "--cmd", "exit 0"]);
+  let marker = sandbox.root.path().join("started");
+  let command = format!("touch {}", marker.display());
+
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "43200", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
   assert!(run.stderr.contains("14400"), "stderr names the cap: {}", run.stderr);
   assert!(stub.bodies().is_empty(), "a refused wait posts nothing");
+  assert!(!marker.exists(), "the command never ran");
+  assert_eq!(launch_dir_count(&sandbox), 0, "no launch directory is made");
 }
 
 #[test]
@@ -1011,13 +1118,15 @@ fn test_launch_remote_parses_the_wrapper_pid() {
   let argv = recorded_argv(&argv_file);
   let wrapper = argv.last().expect("the ssh argv ends with the wrapper");
   assert_eq!(argv[argv.len() - 3..argv.len() - 1], ["bash", "-c"]);
-  assert!(wrapper.contains("setsid bash -lc"), "{wrapper}");
+  assert!(wrapper.contains("mkfifo "), "{wrapper}");
+  assert!(wrapper.contains("setsid sh -c"), "{wrapper}");
+  assert!(wrapper.contains(&format!("read -r release < \"$HOME\"/charliebot_runs/{launch_id}/gate")), "{wrapper}");
   assert!(wrapper.contains("echo $!"), "{wrapper}");
   assert!(wrapper.contains("cd /data && "), "{wrapper}");
   assert!(wrapper.contains(&format!("< /dev/null > \"$HOME\"/charliebot_runs/{launch_id}/log 2>&1 & ")), "{wrapper}");
   assert!(wrapper.contains("echo \"$HOME\" && "), "{wrapper}");
   assert!(wrapper.contains(&format!("mkdir -p \"$HOME\"/charliebot_runs/{launch_id} && ")), "{wrapper}");
-  let exit_write = format!("(echo hi\n); echo $? > \"$HOME\"/charliebot_runs/{launch_id}/exit");
+  let exit_write = format!("(echo hi\n) </dev/null; echo $? > \"$HOME\"/charliebot_runs/{launch_id}/exit");
   assert!(wrapper.contains(&exit_write), "{wrapper}");
   let bodies = stub.bodies();
   assert_eq!(

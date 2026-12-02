@@ -8,6 +8,7 @@ pub mod cli;
 pub mod command;
 pub mod controller;
 mod entry;
+mod expected_outputs;
 pub mod judgment;
 pub mod landing;
 pub mod sequence;

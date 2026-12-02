@@ -10,7 +10,7 @@ use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
 
-use crate::completion::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
+use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
 const FORMAT: &str = "task spec requires ## Expected Outputs with one '- <output path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'";
 

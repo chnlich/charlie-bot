@@ -640,27 +640,24 @@ export function heldNetLogPath(ctx, repetition) {
   return `${ctx.runDir}/held-netlog-${ctx.side}-${repetition}.json`;
 }
 
-// The record of a held repetition that a request failed in before its blackout, or null when none failed. The blackout
-// has not started, so the page had not settled when the link would drop: the timing would measure that failure, and the
-// repetition is invalid. The record lists each failed request with its UTC time, its source, its URL and its error.
-function invalidHeldRep(tabs) {
-  const failures = tabs.failures();
-  if (failures.length === 0) {
-    return null;
-  }
-  return {
-    invalid: true,
-    failedRequests: failures.map((failure) => ({
-      at: new Date(failure.at).toISOString(),
-      source: failure.source,
-      url: failure.url,
-      error: failure.error,
-    })),
-  };
+// The failed requests of a held repetition so far, each with its UTC time, its source, its URL, its error and whether
+// it invalidates, and whether one of them does. The blackout has not started when these are read, so the page had not
+// settled when the link would drop: a request that invalidates makes the repetition invalid, and an aborted one does
+// not.
+function heldFailures(tabs) {
+  const failedRequests = tabs.failures().map((failure) => ({
+    at: new Date(failure.at).toISOString(),
+    source: failure.source,
+    url: failure.url,
+    error: failure.error,
+    invalidates: failure.invalidates,
+  }));
+  return { failedRequests, invalid: failedRequests.some((failure) => failure.invalidates) };
 }
 
-// The steps of a held repetition inside its link. A failed request before the blackout ends the repetition there: no
-// blackout starts and no click is made.
+// The steps of a held repetition inside its link. A failure that invalidates before the blackout ends the repetition
+// there: no blackout starts and no click is made. A repetition that goes on lists the failures it had before the
+// blackout, the aborted ones included, in its record.
 export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
   const { api, sessions } = ctx;
   await tabs.navigate(tab, `/?session=${sessions.open.id}`);
@@ -669,18 +666,19 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
   await tabs.waitIdle(SETTLE_TIMEOUT_MS, { failFast: true });
 
   // The rows the blackout's clicks need are on screen before the link drops: a Show all inside the blackout would
-  // wait for the link. A failure stops the repetition before the next row is shown, and before the blackout.
+  // wait for the link. An invalidating failure stops the repetition before the next row is shown, and before the
+  // blackout.
   const clicks = sessions.held;
+  let beforeBlackout = heldFailures(tabs);
   for (const target of clicks) {
-    const failedBeforeRow = invalidHeldRep(tabs);
-    if (failedBeforeRow !== null) {
-      return failedBeforeRow;
+    if (beforeBlackout.invalid) {
+      return { invalid: true, failedRequests: beforeBlackout.failedRequests };
     }
     await tab.showRow(target);
+    beforeBlackout = heldFailures(tabs);
   }
-  const failedBeforeBlackout = invalidHeldRep(tabs);
-  if (failedBeforeBlackout !== null) {
-    return failedBeforeBlackout;
+  if (beforeBlackout.invalid) {
+    return { invalid: true, failedRequests: beforeBlackout.failedRequests };
   }
   const restoreAt = Date.now() + LINK.blackoutSeconds * 1000;
   proxy.blackout({ seconds: LINK.blackoutSeconds, mode: 'hold' });
@@ -726,6 +724,8 @@ export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
     blackoutProxyBytes: proxy.counters(),
     // Every request and socket frame of the restore-to-shown window, on the page and on its service worker.
     trace: traceInWindow(tab.traceFrom(restoreAt), tabs.workerTrace(restoreAt), shownAt - restoreAt),
+    // The failed requests before the blackout, none of which invalidates: an aborted one is listed, not counted.
+    failedRequests: beforeBlackout.failedRequests,
   };
 }
 

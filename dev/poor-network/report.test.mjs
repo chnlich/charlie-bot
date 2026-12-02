@@ -219,3 +219,38 @@ test('an invalid held repetition has no value in the held metric, so it moves no
   assert.deepEqual(summary.values, [1000]);
   assert.equal(summary.median, 1000);
 });
+
+test('each held row names the harness commit, and an aborted request is shown as not invalidating', () => {
+  const at = '2026-12-02T01:01:01.431Z';
+  const url = 'https://front.test/api/sessions/';
+  const span = { startedAt: at, finishedAt: at, otherTrials: [] };
+  const held = [
+    {
+      ...span,
+      restoreToRenderedMs: 2000,
+      lastFloorMs: 1000,
+      shownMs: 1000,
+      socketMs: 500,
+      catchupMs: 1500,
+      failedRequests: [{ at, source: 'service worker', url, error: 'net::ERR_ABORTED', invalidates: false }],
+    },
+    {
+      ...span,
+      invalid: true,
+      failedRequests: [{ at, source: 'visible', url, error: 'net::ERR_SSL_PROTOCOL_ERROR', invalidates: true }],
+    },
+  ];
+  const lines = formatSide({ ...side('after', null), harnessCommit: 'abc1234', reps: { held } }).split('\n');
+  const heldLines = lines.filter((line) => line.startsWith('held'));
+  assert.ok(heldLines.length > 0);
+  for (const line of heldLines) {
+    assert.match(line, /abc1234/);
+  }
+  const abortedLine = lines.find((line) => line.includes('net::ERR_ABORTED'));
+  assert.match(abortedLine, /abc1234/);
+  assert.ok(abortedLine.includes(url) && abortedLine.includes(at), abortedLine);
+  assert.match(abortedLine, /invalidates: false$/);
+  const sslLine = lines.find((line) => line.includes('net::ERR_SSL_PROTOCOL_ERROR'));
+  assert.match(sslLine, /abc1234/);
+  assert.match(sslLine, /invalidates: true$/);
+});

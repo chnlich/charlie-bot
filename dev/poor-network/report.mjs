@@ -491,16 +491,23 @@ export function formatSide(side) {
       );
     }
   }
-  // A held repetition that a request failed in before its blackout is invalid: it is not timed, and each failed request
-  // is listed with its time, source, URL and error.
+  // Each held repetition is a row that names the harness commit which ran it. An invalid repetition is not timed. A
+  // valid one may list failed requests that do not invalidate it, each with its time, source, URL and error. A side
+  // recorded before its harness commit was written names none.
   const heldAll = side.reps?.held ?? [];
+  const harness = `harness ${side.harnessCommit ?? 'not recorded'}`;
   for (const [index, rep] of heldAll.entries()) {
-    if (!rep.invalid) {
-      continue;
-    }
-    for (const failure of rep.failedRequests) {
-      const named = `${failure.at} ${failure.source} ${failure.error} ${failure.url}`;
-      lines.push(`held repetition ${index + 1} invalid, not timed: ${named}`);
+    const others = rep.otherTrials.length > 0 ? rep.otherTrials.join(', ') : 'none';
+    const state = rep.invalid ? 'invalid, not timed' : 'timed';
+    lines.push(
+      `held repetition ${index + 1} (${harness}, ${rep.startedAt} to ${rep.finishedAt}), ` +
+        `other trials: ${others}: ${state}`,
+    );
+    for (const failure of rep.failedRequests ?? []) {
+      const verdict = failure.invalidates === undefined ? '' : ` invalidates: ${failure.invalidates}`;
+      lines.push(
+        `  failed request (${harness}): ${failure.at} ${failure.source} ${failure.error} ${failure.url}${verdict}`,
+      );
     }
   }
   const heldReps = heldAll.filter((rep) => !rep.invalid);
@@ -513,12 +520,13 @@ export function formatSide(side) {
       return present.length === 0 ? null : percentile(present, 0.5);
     };
     lines.push(
-      `held recovery, ms from the restore (median): last switch shown ${formatMs(medianOf(heldReps.map((rep) => rep.shownMs)))}, ` +
+      `held recovery (${harness}), ms from the restore (median): ` +
+        `last switch shown ${formatMs(medianOf(heldReps.map((rep) => rep.shownMs)))}, ` +
         `socket ${formatMs(medianOf(heldReps.map((rep) => rep.socketMs)))}, ` +
         `caught up ${formatMs(medianOf(heldReps.map((rep) => rep.restoreToRenderedMs)))}`,
     );
     lines.push(
-      `held recoveries, ms from the restore (per repetition): ${heldReps
+      `held recoveries (${harness}), ms from the restore (per repetition): ${heldReps
         .map((rep, index) => `${index + 1} ${formatMs(rep.restoreToRenderedMs)} (shown ${formatMs(rep.shownMs)}, caught up ${formatMs(rep.catchupMs)})`)
         .join(', ')}`,
     );
@@ -558,6 +566,10 @@ export function formatSide(side) {
     lines.push(...formatBackground(`${name} view`, reps));
   }
   for (const [name, reps] of Object.entries(side.reps ?? {})) {
+    // The held rows print above, each with the harness commit that ran it.
+    if (name === 'held') {
+      continue;
+    }
     reps.forEach((rep, index) => {
       const others = rep.otherTrials.length > 0 ? rep.otherTrials.join(', ') : 'none';
       lines.push(`${name} repetition ${index + 1} (${rep.startedAt} to ${rep.finishedAt}), other trials: ${others}`);

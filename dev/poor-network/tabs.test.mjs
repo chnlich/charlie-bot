@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-import { Tab, Tabs } from './tabs.mjs';
+import { Tab, Tabs, sleep } from './tabs.mjs';
 
 // The toggle's listing fetch: the rows paint this long after its click.
 const FETCH_MS = 30;
@@ -194,15 +194,23 @@ test('waitIdle skips requests matched by ignore while waiting on others', async 
   assert.notEqual(tab.requests.get('asset').finishAt, null);
 });
 
-// Tabs on a browser that answers every call and reports no events: the test feeds each tab's events itself.
+// The session the browser attaches the service worker target under, as quietTabs answers it.
+const WORKER_SESSION = 'worker-session';
+
+// Tabs on a browser that answers every call and reports no events: the test feeds each tab's events itself. `deliver`
+// hands the browser's own messages to the Tabs, such as a service worker target's attach and the worker's events.
 async function quietTabs(name) {
+  let handler = () => {};
   const browser = {
-    send: async () => ({}),
-    onMessage: () => {},
+    send: async (method) => (method === 'Target.attachToTarget' ? {sessionId: WORKER_SESSION} : {}),
+    sendTo: async () => ({}),
+    onMessage: (listener) => {
+      handler = listener;
+    },
     newPage: async () => ({targetId: 'page-1', send: async () => ({})}),
   };
   const tabs = new Tabs({browser, assets: new Map(), accessKey: 'k', origin: 'https://front.test', cdn: 'link'});
-  return {tabs, tab: await tabs.open(name)};
+  return {tabs, tab: await tabs.open(name), deliver: (message) => handler(message)};
 }
 
 const sent = (requestId, url) => ({method: 'Network.requestWillBeSent', params: {requestId, request: {url}}});
@@ -210,8 +218,12 @@ const failed = (requestId) => ({
   method: 'Network.loadingFailed',
   params: {requestId, errorText: 'net::ERR_SSL_PROTOCOL_ERROR'},
 });
+const aborted = (requestId) => ({
+  method: 'Network.loadingFailed',
+  params: {requestId, errorText: 'net::ERR_ABORTED'},
+});
 
-test('a failed request is recorded with its time, its error and the tab it failed on', async () => {
+test('a failed request is recorded with its time, error, tab and whether it invalidates', async () => {
   const {tabs, tab} = await quietTabs('visible');
   tab.handle(sent('api', 'https://front.test/api/sessions/'));
   const before = Date.now();
@@ -219,8 +231,13 @@ test('a failed request is recorded with its time, its error and the tab it faile
   const failures = tabs.failures();
   assert.equal(failures.length, 1);
   assert.deepEqual(
-    {url: failures[0].url, error: failures[0].error, source: failures[0].source},
-    {url: 'https://front.test/api/sessions/', error: 'net::ERR_SSL_PROTOCOL_ERROR', source: 'visible'},
+    {url: failures[0].url, error: failures[0].error, source: failures[0].source, invalidates: failures[0].invalidates},
+    {
+      url: 'https://front.test/api/sessions/',
+      error: 'net::ERR_SSL_PROTOCOL_ERROR',
+      source: 'visible',
+      invalidates: true,
+    },
   );
   assert.ok(failures[0].at >= before && failures[0].at <= Date.now(), 'the failure carries the time it was reported');
 });
@@ -244,6 +261,78 @@ test('an idle wait without failFast counts a failed request as settled, as the o
   await tabs.waitIdle(5000);
   assert.equal(tab.requests.get('failing').finishAt, null);
   assert.equal(tab.requests.get('failing').failed, 'net::ERR_SSL_PROTOCOL_ERROR');
+});
+
+test('a fail-fast wait counts an aborted request as finished, and ends at a failure that is not aborted', async () => {
+  const {tabs, tab} = await quietTabs('visible');
+  tab.handle(sent('cancelled', 'https://front.test/api/a'));
+  tab.handle(sent('failing', 'https://front.test/api/b'));
+  tab.handle(sent('slow', 'https://front.test/api/c'));
+  let ended = false;
+  const waiting = tabs.waitIdle(5000, {failFast: true}).then(() => {
+    ended = true;
+  });
+  setTimeout(() => tab.handle(aborted('cancelled')), 20);
+  await sleep(70);
+  assert.equal(ended, false, 'the wait goes on past the aborted request');
+  tab.handle(failed('failing'));
+  await waiting;
+  assert.equal(tab.requests.get('slow').finishAt, null, 'the wait does not go on for the request still in flight');
+});
+
+test('a fail-fast wait goes on past an aborted service-worker request', async () => {
+  const {tabs, tab, deliver} = await quietTabs('visible');
+  deliver({
+    method: 'Target.targetCreated',
+    params: {targetInfo: {type: 'service_worker', targetId: 'sw-1', url: 'https://front.test/sw.js'}},
+  });
+  await sleep(0);
+  tab.handle(sent('slow', 'https://front.test/api/a'));
+  let ended = false;
+  const waiting = tabs.waitIdle(5000, {failFast: true}).then(() => {
+    ended = true;
+  });
+  deliver({
+    sessionId: WORKER_SESSION,
+    method: 'Network.requestWillBeSent',
+    params: {requestId: 'fetch', request: {url: 'https://front.test/api/sessions/'}},
+  });
+  deliver({
+    sessionId: WORKER_SESSION,
+    method: 'Network.loadingFailed',
+    params: {requestId: 'fetch', errorText: 'net::ERR_ABORTED'},
+  });
+  await sleep(70);
+  assert.equal(ended, false, 'the wait goes on past the aborted worker request');
+  tab.handle({method: 'Network.loadingFinished', params: {requestId: 'slow', encodedDataLength: 10}});
+  await waiting;
+  assert.deepEqual(
+    tabs.failures().map(({source, error, invalidates}) => ({source, error, invalidates})),
+    [{source: 'service worker', error: 'net::ERR_ABORTED', invalidates: false}],
+  );
+});
+
+test('the failure list keeps an aborted request of either form, marked as not invalidating', async () => {
+  const {tabs, tab} = await quietTabs('visible');
+  tab.handle(sent('cancelled', 'https://front.test/api/a'));
+  tab.handle(aborted('cancelled'));
+  tab.handle(sent('replaced', 'https://front.test/api/b'));
+  tab.handle({method: 'Page.frameNavigated', params: {frame: {loaderId: 'new-document', url: 'https://front.test/'}}});
+  tab.handle(sent('failing', 'https://front.test/api/c'));
+  tab.handle(failed('failing'));
+  assert.deepEqual(
+    tabs.failures().map(({url, error, source, invalidates}) => ({url, error, source, invalidates})),
+    [
+      {url: 'https://front.test/api/a', error: 'net::ERR_ABORTED', source: 'visible', invalidates: false},
+      {
+        url: 'https://front.test/api/b',
+        error: 'net::ERR_ABORTED: the document was replaced',
+        source: 'visible',
+        invalidates: false,
+      },
+      {url: 'https://front.test/api/c', error: 'net::ERR_SSL_PROTOCOL_ERROR', source: 'visible', invalidates: true},
+    ],
+  );
 });
 
 // A browser whose tabs report their document's visibility. The activation reaches the other documents after

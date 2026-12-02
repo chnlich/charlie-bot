@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { heldBlackoutBody, heldNetLogPath, statusPollCounts, traceInWindow, withLink } from './scenarios.mjs';
+import { Tab } from './tabs.mjs';
 
 // A tab whose status polls are the given records, oldest first: `{url, status (200 or 304 as the page sees it),
 // wireStatus, body}`.
@@ -142,10 +143,10 @@ const HELD_SESSIONS = {
   held: ['held-1', 'held-2', 'held-3', 'held-4', 'held-5'].map((id) => ({ id })),
 };
 
-// The link of one held repetition's body, on fakes. `failures` is the list of failed requests the browser reports; the
-// body's wait to settle and each row it shows run `settle` and `showRow`, so a test can fail a request at either point.
-// `blackouts` and `rowsShown` record what the body did to the link.
-function heldLink({ failures = [], settle = () => {}, showRow = () => {} } = {}) {
+// The link of one held repetition's body, on fakes. `recorders` are real tabs, so each failure the browser reports
+// carries the flag its tab records. The body's wait to settle and each row it shows run `settle` and `showRow`, so a
+// test can fail a request at either point. `blackouts` and `rowsShown` record what the body did to the link.
+function heldLink({ recorders = [], settle = () => {}, showRow = () => {} } = {}) {
   const blackouts = [];
   const rowsShown = [];
   const frames = [];
@@ -153,7 +154,8 @@ function heldLink({ failures = [], settle = () => {}, showRow = () => {} } = {})
     navigate: async () => {},
     show: async () => {},
     waitIdle: async () => settle(),
-    failures: () => failures,
+    failures: () =>
+      recorders.flatMap((recorder) => recorder.failures.map((failure) => ({ ...failure, source: recorder.name }))),
     workerTrace: () => [],
   };
   const tab = {
@@ -175,33 +177,45 @@ function heldLink({ failures = [], settle = () => {}, showRow = () => {} } = {})
   return { link: { proxy, tabs, tab }, blackouts, rowsShown, frames };
 }
 
-const FAILED_SESSIONS_REQUEST = {
-  at: Date.UTC(2026, 11, 2, 1, 1, 1, 431),
-  url: 'https://front.test/api/sessions/',
-  error: 'net::ERR_SSL_PROTOCOL_ERROR',
-  source: 'visible',
-};
+const FAILED_URL = 'https://front.test/api/sessions/';
+
+// A request that `recorder` sends and that then fails with `error`, as the browser reports it.
+function failRequest(recorder, requestId, url, error) {
+  recorder.handle({ method: 'Network.requestWillBeSent', params: { requestId, request: { url } } });
+  recorder.handle({ method: 'Network.loadingFailed', params: { requestId, errorText: error } });
+}
+
+// The time a failure record carries is the time the tab recorded the failure: between `from` and now.
+function assertRecordedAt(at, from) {
+  const time = Date.parse(at);
+  assert.ok(time >= from && time <= Date.now(), `${at} is not the time of the failure`);
+}
 
 test('a held repetition with a failed request before its blackout is invalid and starts no blackout', async () => {
-  const failures = [];
-  const { link, blackouts, rowsShown } = heldLink({ failures, settle: () => failures.push(FAILED_SESSIONS_REQUEST) });
-  const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
-  assert.deepEqual(record, {
-    invalid: true,
-    failedRequests: [{
-      at: '2026-12-02T01:01:01.431Z',
-      source: 'visible',
-      url: 'https://front.test/api/sessions/',
-      error: 'net::ERR_SSL_PROTOCOL_ERROR',
-    }],
+  const visible = new Tab('visible', null);
+  const before = Date.now();
+  const { link, blackouts, rowsShown } = heldLink({
+    recorders: [visible],
+    settle: () => failRequest(visible, 'api', FAILED_URL, 'net::ERR_SSL_PROTOCOL_ERROR'),
   });
+  const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
+  assert.deepEqual(Object.keys(record), ['invalid', 'failedRequests']);
+  assert.equal(record.invalid, true);
+  assert.deepEqual(
+    record.failedRequests.map(({ source, url, error, invalidates }) => ({ source, url, error, invalidates })),
+    [{ source: 'visible', url: FAILED_URL, error: 'net::ERR_SSL_PROTOCOL_ERROR', invalidates: true }],
+  );
+  assertRecordedAt(record.failedRequests[0].at, before);
   assert.deepEqual(blackouts, []);
   assert.deepEqual(rowsShown, [], 'no row is shown once a request has failed');
 });
 
 test('a request that fails while a row is shown stops the repetition before the next row', async () => {
-  const failures = [];
-  const { link, blackouts, rowsShown } = heldLink({ failures, showRow: () => failures.push(FAILED_SESSIONS_REQUEST) });
+  const visible = new Tab('visible', null);
+  const { link, blackouts, rowsShown } = heldLink({
+    recorders: [visible],
+    showRow: () => failRequest(visible, 'api', FAILED_URL, 'net::ERR_SSL_PROTOCOL_ERROR'),
+  });
   const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
   assert.equal(record.invalid, true);
   assert.equal(record.failedRequests.length, 1);
@@ -209,8 +223,33 @@ test('a request that fails while a row is shown stops the repetition before the 
   assert.deepEqual(rowsShown, ['held-1']);
 });
 
-test('a held repetition with no failed request before its blackout is timed, with the same record keys', async () => {
-  const { link, blackouts, frames } = heldLink();
+test('an ERR_SSL_PROTOCOL_ERROR request invalidates beside an aborted one', async () => {
+  const visible = new Tab('visible', null);
+  const { link, blackouts } = heldLink({
+    recorders: [visible],
+    settle: () => {
+      failRequest(visible, 'cancelled', 'https://front.test/api/a', 'net::ERR_ABORTED');
+      failRequest(visible, 'api', FAILED_URL, 'net::ERR_SSL_PROTOCOL_ERROR');
+    },
+  });
+  const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
+  assert.equal(record.invalid, true);
+  assert.deepEqual(
+    record.failedRequests.map(({ error, invalidates }) => [error, invalidates]),
+    [
+      ['net::ERR_ABORTED', false],
+      ['net::ERR_SSL_PROTOCOL_ERROR', true],
+    ],
+  );
+  assert.deepEqual(blackouts, []);
+});
+
+test('an aborted request before the blackout leaves the held repetition timed', async () => {
+  const worker = new Tab('service worker', null);
+  const { link, blackouts, frames } = heldLink({
+    recorders: [worker],
+    settle: () => failRequest(worker, 'fetch', FAILED_URL, 'net::ERR_ABORTED'),
+  });
   // The last switch's catch-up frame names its session and lands after the restore, which the blackout sets 30 s out.
   frames.push({ type: 'catchup_complete', at: Date.now() + 40000, text: JSON.stringify({ session_id: 'held-5' }) });
   const ctx = { api: { bootstrapWireBytes: async () => ({ wireBytes: 500 }) }, sessions: HELD_SESSIONS };
@@ -226,8 +265,13 @@ test('a held repetition with no failed request before its blackout is timed, wit
     'supersededServerBytes',
     'blackoutProxyBytes',
     'trace',
+    'failedRequests',
   ]);
   assert.equal(record.supersededServerBytes, 4 * 500, 'each of the four superseded bootstraps counts its wire bytes');
+  assert.deepEqual(
+    record.failedRequests.map(({ source, url, error, invalidates }) => ({ source, url, error, invalidates })),
+    [{ source: 'service worker', url: FAILED_URL, error: 'net::ERR_ABORTED', invalidates: false }],
+  );
 });
 
 test('a held repetition writes its Chrome network log into the run\'s evidence directory', async () => {

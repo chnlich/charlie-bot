@@ -234,13 +234,21 @@ server, so the floor still follows the bytes the step needs.
 
 ## Invalid held repetitions
 
-A held repetition (scenario 4) is invalid when a request failed before its blackout starts. The page's requests and its
-service worker's count, and so does a request that a navigation replaced. The wait for the page to settle does not
-count a failed request as finished: it ends at the first failure, and the repetition stops there, before the next row
-is shown and before the blackout. Its record has `invalid: true`, no timing, and `failedRequests`. That list names each
-failed request with its UTC time, its source (`visible` for the page, `service worker` for the worker), its URL and
-Chrome's error. The report prints each one, and it leaves the repetition out of the held metric, so the metric counts
-the timed repetitions only. An invalid repetition is not rerun.
+A held repetition (scenario 4) is invalid when a request failed before its blackout starts with an error other than
+`net::ERR_ABORTED`, `net::ERR_SSL_PROTOCOL_ERROR` included. The page's requests and its service worker's count, and so
+does a request that a navigation replaced. The wait for the page to settle does not count such a failure as finished:
+it ends at the first one, and the repetition stops there, before the next row is shown and before the blackout. Its
+record has `invalid: true`, no timing, and `failedRequests`.
+
+An aborted request (`net::ERR_ABORTED`, or the entry a replaced document leaves, which carries the same error text)
+does not invalidate. The wait counts it as finished, and the repetition goes on. A timed repetition's record lists the
+failed requests it had before its blackout, the aborted ones included, each with `invalidates: false`. Failures during
+the blackout stay in the failure list and in the network log, not in the record.
+
+Each entry of `failedRequests` names one failed request with its UTC time, its source (`visible` for the page,
+`service worker` for the worker), its URL, Chrome's error and whether it `invalidates`. The report prints every held
+repetition as a row that names the harness commit, with each of its failed requests beneath it. It leaves an invalid
+repetition out of the held metric, so the metric counts the timed repetitions only. An invalid repetition is not rerun.
 
 Every held repetition writes Chrome's network log to `held-netlog-<side>-<repetition>.json` in the run's evidence
 directory, timed or not. The other scenarios' waits still count a failed request as settled.

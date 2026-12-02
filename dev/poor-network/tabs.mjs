@@ -81,6 +81,15 @@ const SIDEBAR_PROBE_SOURCE = `(() => {
 // included. A load failure with this error says what the host did, not what the page did.
 export const NETWORK_CHANGED_ERROR = 'net::ERR_NETWORK_CHANGED';
 
+// The error text of a request that was aborted rather than failed: Chrome's ERR_ABORTED, and the entry
+// endReplacedRequests writes for a request its replaced document left, which starts with the same text. An aborted
+// request does not invalidate a held repetition, and a fail-fast wait does not end on it.
+const ABORTED_ERROR = 'net::ERR_ABORTED';
+
+function isAborted(error) {
+  return error.startsWith(ABORTED_ERROR);
+}
+
 // The binding a measured page reports through: `window[PAGE_REPORT_BINDING](json)` hands the tab one JSON report. A
 // binding outlives a reload, so the reports of every document of a tab arrive on the tab.
 export const PAGE_REPORT_BINDING = '__pnReport';
@@ -141,8 +150,8 @@ export class Tab {
   // Every request the host's network change dropped: {at, url}. A document among them means the measurement
   // recorded the host's behaviour, not the page's.
   networkChanged = [];
-  // Every request that failed, as {at, url, error}, oldest first. A failed request is not a finished one: a held
-  // repetition with a failure before its blackout is invalid.
+  // Every request that failed, as {at, url, error, invalidates}, oldest first. `invalidates` is false for an aborted
+  // request: a held repetition with an invalidating failure before its blackout is invalid, and an aborted one is not.
   failures = [];
   // Every report the page sent through PAGE_REPORT_BINDING, oldest first, as the page wrote it.
   reports = [];
@@ -437,7 +446,8 @@ export class Tab {
   }
 
   // Chrome reports no event for a request that a navigation cancels, so the requests of a replaced document end at the
-  // commit of the document that replaces it. A settle that waited on them would wait until its timeout.
+  // commit of the document that replaces it. A settle that waited on them would wait until its timeout. Each one is
+  // recorded as an aborted failure.
   endReplacedRequests(loaderId) {
     const at = Date.now();
     for (const request of this.requests.values()) {
@@ -447,10 +457,10 @@ export class Tab {
     }
   }
 
-  // Marks `request` failed with `error`, and records the failure with its time in `failures`.
+  // Marks `request` failed with `error`, and records the failure in `failures`: its time, and whether it invalidates.
   recordFailure(request, error, at) {
     request.failed = error;
-    this.failures.push({ at, url: request.url, error });
+    this.failures.push({ at, url: request.url, error, invalidates: !isAborted(error) });
   }
 
   // Routes one CDP event of this tab.
@@ -683,8 +693,8 @@ export class Tabs {
     return this.#worker.traceFrom(origin).requests;
   }
 
-  // Every request that failed on a tab or on the service worker, oldest first: {at, url, error, source}, where `source`
-  // is the tab's name, or 'service worker'.
+  // Every request that failed on a tab or on the service worker, oldest first: {at, url, error, invalidates, source},
+  // where `source` is the tab's name, or 'service worker'. Aborted requests are included, with `invalidates` false.
   failures() {
     return [...this.#tabs, this.#worker]
       .flatMap((tab) => tab.failures.map((failure) => ({ ...failure, source: tab.name })))
@@ -759,18 +769,19 @@ export class Tabs {
   // while it runs, and over the shaped link some are always in flight; a request that starts after this call does not
   // hold the settle, so the wait ends with the load that was under way when it began. When `ignore` is passed, requests
   // matching `ignore(request)` are left out of the wait. A failed request counts as settled, unless `failFast` is set:
-  // then a failed request never counts as finished, and the wait ends at the first failure in the browser, which
-  // failures() lists.
+  // then an aborted request still counts as settled, any other failed request never counts as finished, and the wait
+  // ends at the first failure that invalidates, which failures() lists.
   async waitIdle(timeoutMs, { ignore = null, failFast = false } = {}) {
     const pending = this.#tabs.flatMap((tab) =>
       [...tab.requests.entries()]
         .filter(([, request]) => request.finishAt === null && request.failed === null && (!ignore || !ignore(request)))
         .map(([requestId]) => ({ tab, requestId })),
     );
-    const settled = (request) => request.finishAt !== null || (!failFast && request.failed !== null);
+    const settled = (request) =>
+      request.finishAt !== null || (request.failed !== null && (!failFast || isAborted(request.failed)));
     await waitFor(
       () =>
-        (failFast && this.failures().length > 0) ||
+        (failFast && this.failures().some((failure) => failure.invalidates)) ||
         pending.every(({ tab, requestId }) => settled(tab.requests.get(requestId))),
       timeoutMs,
       'the page to settle',

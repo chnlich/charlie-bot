@@ -1042,7 +1042,7 @@
     ],
     "from_json_errors": {
       "hash": "stored prompt snapshot hash mismatch: recorded '0000000000000000000000000000000000000000000000000000000000000000', content hashes to '$DAMAGED_HASH'",
-      "char_count": "stored prompt snapshot char_count mismatch: recorded 69183, content measures 69182",
+      "char_count": "stored prompt snapshot char_count mismatch: recorded 69304, content measures 69303",
       "body_ref": "stored prompt snapshot body_ref mismatch: block hashes to 32f85cf85a0fa7d7305a734676e5da7aea7ea54c38a38a33f3f498edb295db5c, recorded 1111111111111111111111111111111111111111111111111111111111111111"
     }
   }

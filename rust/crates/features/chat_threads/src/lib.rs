@@ -11,6 +11,7 @@ pub mod listener_connection;
 pub mod reply_event;
 mod sidebar;
 pub mod summon;
+pub mod summon_backlog;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod thread_entry;

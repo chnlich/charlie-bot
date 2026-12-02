@@ -634,8 +634,8 @@ mod tests {
     );
     assert_eq!(
       api.calls().iter().filter(|call| call.1 == "/api/conversations.replies").count(),
-      0,
-      "the summon does not read thread content",
+      1,
+      "the summon reads the thread once, for the backlog it carries into its round",
     );
   }
 

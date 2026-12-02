@@ -70,6 +70,8 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
+use crate::summon_backlog::{summon_backlog, with_backlog};
+
 /// The page-delivery sentence every platform's contract line carries: the reply path posts the text as written and
 /// refuses a file-server link (`LINKED_PAGES_LINE`).
 pub const LINKED_PAGES_LINE: &str = concat!(
@@ -759,7 +761,7 @@ fn origin_of<'a>(meta: &'a SessionMetadata, platform: &ThreadPlatform) -> Option
 }
 
 /// The session's newest consumed message id, or None before any consumption.
-fn watermark_of(meta: &SessionMetadata, platform: &ThreadPlatform) -> Option<String> {
+pub(crate) fn watermark_of(meta: &SessionMetadata, platform: &ThreadPlatform) -> Option<String> {
   meta.extra(platform.watermark_field).and_then(Value::as_str).map(str::to_string)
 }
 
@@ -1649,7 +1651,8 @@ fn unrouted_backend(cfg: &CharlieBotConfig) -> Option<String> {
 /// Accept one summon: resolve the session, persist the summon, fire the round, and light the ack (`accept_summon`).
 /// The session is created as a manager root named `<label> <local time>` and born with the origin, or reused. A
 /// session archived by the operator is unarchived and its task-tree change broadcast, and an archived task chain is
-/// reopened before the mention's input is admitted. Returns the session id.
+/// reopened before the mention's input is admitted. The input carries the thread's unread human messages posted before
+/// the mention, and the watermark moves to the mention once that input is admitted. Returns the session id.
 pub async fn accept_summon(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -1741,14 +1744,17 @@ pub async fn accept_summon(
     features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
   // A mention reopens an archived chain, an archived ancestor's included, before its input is admitted. A non-mention
   // message never reaches this path, so an archived session takes no input from one (`follow_message`).
+  // The backlog is read before the watermark moves. The round input carries it, and the mention consumes the watermark
+  // only once that input is admitted.
+  let backlog = summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
+  let content = with_backlog(summon.content, &backlog);
   dispatcher.reopen_chain_for_input(session_id, &request_id, &format!("{} mention", platform.name)).await?;
-  consume_mention(platform, features, session_id, mention_id).await?;
   ensure_group(platform, features, session_id, summon.label).await;
   let stored = dispatcher
     .admit_input(
       session_id,
       event_types::AGENT_MESSAGE,
-      summon.content,
+      &content,
       "agent",
       json!({
         "request_id": request_id,
@@ -1758,6 +1764,7 @@ pub async fn accept_summon(
       }),
     )
     .await?;
+  consume_mention(platform, features, session_id, mention_id).await?;
   let round_event_id =
     stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id").to_string();
   let event = format!("{}_mention_round_started", platform.name);
@@ -1767,7 +1774,7 @@ pub async fn accept_summon(
     features,
     format!("{}-round-{session_id}", platform.name),
     session_id,
-    summon.content,
+    &content,
     &round_event_id,
     platform.display_name,
   );

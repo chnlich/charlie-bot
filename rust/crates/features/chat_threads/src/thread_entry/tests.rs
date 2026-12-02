@@ -31,6 +31,7 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use crate::summon_backlog::summon_backlog;
 
 const SCOPE: &str = "fakechat_reply_scope.md";
 
@@ -52,6 +53,24 @@ const FAKECHAT: ThreadPlatform = ThreadPlatform {
   mention_key: "mention_id",
   block_keys: &["channel_id", "thread_ts", "mention_id"],
   summon_line: "fakechat summon",
+};
+
+/// The synthetic platform with Slack-style text ids, which sort as text rather than as integers.
+const TEXT_ORDERED: ThreadPlatform = ThreadPlatform {
+  name: "textchat",
+  id_key: IdOrdering::Text,
+  watermark_field: "textchat_watermark_ts",
+  id_label: "ts",
+  ..FAKECHAT
+};
+
+/// The synthetic platform with Feishu-style composite ids, which sort by their milliseconds first.
+const TIME_ORDERED: ThreadPlatform = ThreadPlatform {
+  name: "timechat",
+  id_key: IdOrdering::TimeThenId,
+  watermark_field: "timechat_watermark_id",
+  id_label: "id",
+  ..FAKECHAT
 };
 
 /// The summon block every summon-side case sends.
@@ -166,7 +185,16 @@ fn register_fakechat(registry: &mut Registry) -> Result<(), RegistryError> {
       SlotField { name: "fakechat_origin", default: Value::Null },
       SlotField { name: "fakechat_watermark_id", default: Value::Null },
     ],
-  })
+  })?;
+  for platform in [&TEXT_ORDERED, &TIME_ORDERED] {
+    registry.metadata_slot(MetadataSlot {
+      owner: platform.name,
+      on: MetadataFile::Session,
+      after: None,
+      fields: vec![SlotField { name: platform.watermark_field, default: Value::Null }],
+    })?;
+  }
+  Ok(())
 }
 
 /// Records each launch the dispatcher asks for, and launches nothing.
@@ -489,6 +517,7 @@ fn router_command(directory: &TempDir, body: &str, arguments: &[&str]) -> Vec<St
 
 /// The fakechat adapter over an in-memory thread: posts and acks record, and `read_eligible` returns `thread`.
 struct FakeAdapter {
+  platform: &'static ThreadPlatform,
   posts: Mutex<Vec<(Value, String, String)>>,
   post_keys: Mutex<HashSet<String>>,
   yield_before_post: bool,
@@ -506,6 +535,7 @@ impl FakeAdapter {
   /// An adapter whose every post fails: the platform refuses each write.
   fn refusing_posts() -> Arc<Self> {
     Arc::new(Self {
+      platform: &FAKECHAT,
       posts: Mutex::new(Vec::new()),
       post_keys: Mutex::new(HashSet::new()),
       yield_before_post: false,
@@ -517,7 +547,13 @@ impl FakeAdapter {
   }
 
   fn with_thread_yield_before_post(messages: &[(&str, &str)], yield_before_post: bool) -> Arc<Self> {
+    Self::on_platform(&FAKECHAT, messages, yield_before_post)
+  }
+
+  /// An adapter for `platform` over `messages`, which posts and acks like the fakechat one.
+  fn on_platform(platform: &'static ThreadPlatform, messages: &[(&str, &str)], yield_before_post: bool) -> Arc<Self> {
     let adapter = Self {
+      platform,
       posts: Mutex::new(Vec::new()),
       post_keys: Mutex::new(HashSet::new()),
       yield_before_post,
@@ -544,7 +580,7 @@ impl FakeAdapter {
 
 impl ThreadAdapter for FakeAdapter {
   fn platform(&self) -> &ThreadPlatform {
-    &FAKECHAT
+    self.platform
   }
 
   fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
@@ -1507,6 +1543,69 @@ async fn follow_message_skips_a_session_archived_by_an_ancestor() {
   assert_eq!(armed, None);
   assert!(home.features.store.archived_of("s1").unwrap());
   assert!(home.triggers("s1").await.is_empty());
+}
+
+/// The sequence that lost a follow-up: the session is archived, an unmentioned follow-up is skipped, then a bare
+/// mention reopens the session. The round input carries the follow-up, and the watermark moves to the mention.
+#[tokio::test]
+async fn accept_summon_after_a_skipped_archived_follow_up_delivers_the_follow_up() {
+  let home = Home::new();
+  home.thread_session("s1", origin()).await;
+  home
+    .features
+    .store
+    .update_slot_fields("s1", "fakechat", Map::from_iter([("fakechat_watermark_id".to_string(), json!("50"))]))
+    .await
+    .unwrap();
+  home.features.store.archive_session("s1").await.unwrap();
+  let adapter =
+    FakeAdapter::with_thread(&[("50", "first question"), ("60", "你能帮我填吗"), ("70", ""), ("80", "later")]);
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  let expected = origin();
+
+  let skipped =
+    follow_message(&dyn_adapter, &home.features, "s1", "60", |candidate| *candidate == expected).await.unwrap();
+  assert_eq!(skipped, None);
+
+  let block = json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "70"});
+  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin(), &block)).await.unwrap();
+
+  assert_eq!(sid, "s1");
+  settle(|| home.launches().len() == 1).await;
+  let (_, pending) = home.launches().remove(0);
+  let content = pending[0]["content"].as_str().expect("the admitted input carries its content");
+  assert!(content.contains("你能帮我填吗"), "{content}");
+  assert!(!content.contains("first question") && !content.contains("later"), "{content}");
+  assert!(content.ends_with("fakechat summon"), "{content}");
+  assert_eq!(home.meta("s1").await.extra("fakechat_watermark_id"), Some(&json!("70")));
+}
+
+/// The backlog holds the eligible messages strictly between the watermark and the mention, under each platform's id
+/// ordering. Messages at or below the watermark and above the mention stay out.
+#[tokio::test]
+async fn summon_backlog_takes_the_messages_between_the_watermark_and_the_mention_on_each_id_order() {
+  let cases: [(&'static ThreadPlatform, [&str; 5]); 3] = [
+    (&FAKECHAT, ["40", "50", "60", "70", "80"]),
+    (&TEXT_ORDERED, ["1.000040", "1.000050", "1.000060", "1.000070", "1.000080"]),
+    (&TIME_ORDERED, ["1000-a", "2000-b", "3000-c", "4000-d", "5000-e"]),
+  ];
+  for (platform, ids) in cases {
+    let home = Home::new();
+    home.thread_session("s1", origin()).await;
+    home
+      .features
+      .store
+      .update_slot_fields("s1", platform.name, Map::from_iter([(platform.watermark_field.to_string(), json!(ids[1]))]))
+      .await
+      .unwrap();
+    let texts = ["old", "watermark", "backlog", "mention", "later"];
+    let messages: Vec<(&str, &str)> = ids.iter().copied().zip(texts).collect();
+    let adapter = FakeAdapter::on_platform(platform, &messages, false);
+
+    let backlog = summon_backlog(adapter.as_ref(), &home.features, "s1", &origin(), ids[3]).await.unwrap();
+
+    assert_eq!(backlog.iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), [ids[2]], "{}", platform.name);
+  }
 }
 
 /// Whether a sidebar frame is the task-tree change that announces the unarchive of session s1. The frame names only

@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
+use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::registry::{HostLogin, OpenWaitingRow};
 use charliebot_store::metadata::UtcDateTime;
@@ -19,9 +20,6 @@ use futures_util::future::BoxFuture;
 
 use crate::config::ScheduledTaskConfig;
 use crate::loader;
-
-/// The page where the user approves a host's login, which the derived item links to.
-const HOST_AUTH_LINK: &str = "/host-auth";
 
 /// The reason a fire of `task` waits, or `None` when the fire runs. A host that awaits approval holds the fire. A host
 /// that answers ok or is unreachable does not, so an unreachable host fails the round as it does without the gate.
@@ -103,9 +101,9 @@ async fn holder_of(features: &FeatureContext, bound: &str) -> anyhow::Result<Str
 fn wait_row(holder_id: String, login: &HostLogin) -> anyhow::Result<OpenWaitingRow> {
   Ok(OpenWaitingRow {
     session_id: holder_id,
-    text: format!("Approve the ssh login to {} on {HOST_AUTH_LINK}", login.alias),
+    text: format!("Approve the ssh login to {} on {PAGE_PATH}", login.alias),
     context: Some(login.detail.lines().next().unwrap_or_default().to_string()),
-    link: Some(HOST_AUTH_LINK.to_string()),
+    link: Some(PAGE_PATH.to_string()),
     since: UtcDateTime::parse(&login.last_change_at)?,
   })
 }

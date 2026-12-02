@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::request::Parts;
 use axum::response::Response;
+use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_registry::FeatureContext;
@@ -33,7 +34,7 @@ use crate::test_support::bound_probe as host_probe;
 /// The host-auth routes, registered with the application feature context as shared state.
 pub fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
-    .route("/host-auth", get_only(host_auth_page))
+    .route(PAGE_PATH, get_only(host_auth_page))
     .route("/api/host-auth/status", get_only(host_auth_status))
     .route("/api/host-auth/probe", post_only(host_auth_probe))
     .route(ROW_PATH, get_only(host_auth_row))
@@ -45,7 +46,7 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
 
 /// The paths the routes answer, for the trailing-slash redirect: a slashed form of one of them redirects to it.
 pub fn matches(path: &str) -> bool {
-  if matches!(path, "/host-auth" | "/api/host-auth/status" | "/api/host-auth/probe") {
+  if matches!(path, PAGE_PATH | "/api/host-auth/status" | "/api/host-auth/probe") {
     return true;
   }
   login_action_name(path, "start").or_else(|| login_action_name(path, "input")).is_some() || row_id_of(path).is_some()
@@ -225,7 +226,8 @@ const CONCURRENT_WAIT_TEXT: &str = concat!(
 
 /// The 409 answer to a start that met a concurrent wait: the wait's text, and a link back to the page.
 fn concurrent_wait_page() -> Response {
-  let body = format!("<!doctype html>\n<p>{CONCURRENT_WAIT_TEXT}</p>\n<p><a href=\"/host-auth\">/host-auth</a></p>\n");
+  let body =
+    format!("<!doctype html>\n<p>{CONCURRENT_WAIT_TEXT}</p>\n<p><a href=\"{PAGE_PATH}\">{PAGE_PATH}</a></p>\n");
   Response::builder()
     .status(StatusCode::CONFLICT)
     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -301,7 +303,7 @@ fn see_other_to(location: &str) -> Response {
 
 /// The redirect back to the standing page.
 fn see_other() -> Response {
-  see_other_to("/host-auth")
+  see_other_to(PAGE_PATH)
 }
 
 /// `ServerErrorMiddleware`'s answer to a handler that raised.

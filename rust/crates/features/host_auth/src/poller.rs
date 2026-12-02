@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
+use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_core::config::HOST_AUTH_SECTION_KEY;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::context::StartupStop;
@@ -203,7 +204,7 @@ pub async fn dm_step(features: &FeatureContext, state: &State, state_path: &Path
   let items: Vec<String> = awaiting.iter().map(|(alias, status)| format!("{alias} ({status})")).collect();
   let hosts_text = items.join(", ");
   let public_url = cfg.server.public_url.as_deref().unwrap_or("").trim_end_matches('/');
-  let text = format!("<@{user}> SSH login approval needed: {hosts_text}.\nApprove on {public_url}/host-auth");
+  let text = format!("<@{user}> SSH login approval needed: {hosts_text}.\nApprove on {public_url}{PAGE_PATH}");
 
   let host_aliases: Vec<String> = awaiting.iter().map(|(alias, _)| alias.clone()).collect();
   let send_result = match features.registry.user_dm_sender() {

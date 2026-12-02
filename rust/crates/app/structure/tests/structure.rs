@@ -1689,6 +1689,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_cmdline` to read it and `CMDLINE_FIELD` to name it.",
   },
+  OwnerRow { name: "/host-auth", owner: "infra/compat", hint: "Use `charliebot_compat::host_auth_page::PAGE_PATH`." },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

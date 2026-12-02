@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_registry::pages::HomeCard;
 use charliebot_registry::{Registry, RegistryError};
 
@@ -25,7 +26,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.host_probe(readers::probe_alias_now)?;
   registry.home_card(HomeCard {
     name: "Host login authorization",
-    url: "/host-auth",
+    url: PAGE_PATH,
     description: "Per-host ssh login state and the browser logins that renew it.",
   })
 }

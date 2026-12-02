@@ -9,6 +9,7 @@ pub mod file_urls;
 pub mod form_body;
 pub mod forwarded;
 pub mod headers;
+pub mod host_auth_page;
 pub mod http_client;
 pub mod jinja;
 pub mod json;

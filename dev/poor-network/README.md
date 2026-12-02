@@ -231,6 +231,19 @@ state at the cap (the sockets, the frames seen, and whether the target's bootstr
 When the target's bootstrap never finished, the step's bytes are the size of the same body on the wire, read from the
 server, so the floor still follows the bytes the step needs.
 
+## Invalid held repetitions
+
+A held repetition (scenario 4) is invalid when a request failed before its blackout starts. The page's requests and its
+service worker's count, and so does a request that a navigation replaced. The wait for the page to settle does not
+count a failed request as finished: it ends at the first failure, and the repetition stops there, before the next row
+is shown and before the blackout. Its record has `invalid: true`, no timing, and `failedRequests`. That list names each
+failed request with its UTC time, its source (`visible` for the page, `service worker` for the worker), its URL and
+Chrome's error. The report prints each one, and it leaves the repetition out of the held metric, so the metric counts
+the timed repetitions only. An invalid repetition is not rerun.
+
+Every held repetition writes Chrome's network log to `held-netlog-<side>-<repetition>.json` in the run's evidence
+directory, timed or not. The other scenarios' waits still count a failed request as settled.
+
 ## Scenarios 4 to 7 have no background
 
 Scenarios 1 to 3 share one repetition: the background load runs, the proxy counts its bytes, and the switch and the

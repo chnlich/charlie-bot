@@ -146,7 +146,7 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   let positive = tmp.path().join("positive.md");
   fs::write(
     &positive,
-    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh surpass-gpuq submit` and report the job id.\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
+    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh surpass-gpuq submit` and report the job id.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
   )
   .unwrap();
 

@@ -13,6 +13,9 @@ Submit the GPU smoke for the target commit and report the job.
 2. Submit the GPU smoke through `run_tool.sh surpass-gpuq submit` with the task worktree at that commit.
 3. If the submit is accepted, wait on a completion trigger.
 
+## Expected Outputs
+- (none)
+
 ## Acceptance Tests
 - The smoke job id and run directory are reported.
 

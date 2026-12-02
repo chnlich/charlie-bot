@@ -36,8 +36,8 @@ wait-timeout.workspace = true
 # never compile the capture subscriber.
 test-support = []
 # The git program override of `git::set_git_program_override`, which routes every git spawn of this crate's git module
-# through a test script. Off by default; the crates whose tests install the override turn it on through their own
-# `test-hooks` feature.
+# through a test script. Off by default; the test crates that install the override enable it through the `test-hooks`
+# feature of `charliebot-tasks`, which forwards to this feature.
 test-hooks = []
 
 [dev-dependencies]

@@ -420,7 +420,7 @@ fn host_probe_stub<'a>(features: &'a FeatureContext, alias: &'a str) -> BoxFutur
 /// The commit SHA the fake origin's `main` points at.
 const FAKE_TIP: &str = "1111111111111111111111111111111111111111";
 
-/// The lock that serializes the tests depending on the tasks crate's git program override, which is process-global.
+/// The lock that serializes the tests depending on the core git module's program override, which is process-global.
 /// Those are the tests that install a [`FakeGit`] and each test that launches a repo-backed run, whose git calls
 /// must reach real git.
 pub static GIT_PROGRAM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

@@ -222,7 +222,8 @@ pub fn check_view_resolves(view: &str, status_of: &StatusOf) -> anyhow::Result<(
 /// Refuses each `/?session=<id>` view the live server does not resolve. A path the PR adds cannot resolve before the
 /// switch, so the landing checks session ids only (`check_pr_body`).
 fn check_session_views(views: &[String], status_of: &StatusOf) -> anyhow::Result<()> {
-  for view in views.iter().filter(|view| session_of_view(view).is_some()) {
+  let session_views = views.iter().filter(|view| session_of_view(view).is_some());
+  for view in session_views {
     check_view_resolves(view, status_of)?;
   }
   Ok(())
@@ -302,7 +303,8 @@ fn review_read_names(record: &Path) -> anyhow::Result<BTreeSet<String>> {
     std::fs::read_to_string(record).with_context(|| format!("cannot read the review record {}", record.display()))?;
   let mut reads: Vec<(String, String)> = Vec::new();
   let mut succeeded: BTreeSet<String> = BTreeSet::new();
-  for (index, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+  let non_blank_lines = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
+  for (index, line) in non_blank_lines {
     let event: Value = serde_json::from_str(line)
       .with_context(|| format!("line {} of the review record {} is not JSON", index + 1, record.display()))?;
     let Some(blocks) = event.pointer(MESSAGE_CONTENT_POINTER).and_then(Value::as_array) else {

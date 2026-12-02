@@ -227,7 +227,8 @@ fn bound(mut entries: Vec<Entry>) -> Vec<String> {
     entries.remove(index);
   }
   if size > TURN_TEXT_BOUND {
-    for entry in entries.iter_mut().filter(|entry| entry.kind == Kind::Core) {
+    let core_entries = entries.iter_mut().filter(|entry| entry.kind == Kind::Core);
+    for entry in core_entries {
       if entry.body.chars().count() > TURN_TEXT_CUT {
         let (body, content) = cut(&entry.body);
         entry.body = body;

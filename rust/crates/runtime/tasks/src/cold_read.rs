@@ -500,7 +500,8 @@ pub fn parse_reply_findings(answer: &str, question_count: usize) -> anyhow::Resu
   );
 
   let mut findings = Vec::new();
-  for (index, question) in readings.into_iter().enumerate() {
+  let numbered_readings = readings.into_iter().enumerate();
+  for (index, question) in numbered_readings {
     let mut question_findings = Vec::new();
     let mut none_count = 0;
     for reading in question {

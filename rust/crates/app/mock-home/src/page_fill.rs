@@ -1,4 +1,5 @@
-//! The body of a genre template with its prose replaced by synthetic text of the same length. The markup, the figures,
+//! The body of a genre template with its prose replaced by synthetic text. A run of prose takes the length of the
+//! template's run times the caller's prose scale, and a heading keeps its length. The markup, the figures,
 //! the code and identifiers, the section headings and the labels keep their bytes, so a synthetic page has the blocks
 //! of its template, and the checks that read those blocks see the template's shape. A run of prose keeps the
 //! punctuation at its ends and the quoted option names inside it.
@@ -229,7 +230,8 @@ fn joins_run(c: char) -> bool {
   c.is_whitespace() || ".,;:!?。，；：！？".contains(c)
 }
 
-/// A run of prose with its leading and trailing joins kept, replaced by synthetic text of its middle's length.
+/// A run of prose with its leading and trailing joins kept, replaced by synthetic text of its middle's length times
+/// `prose_scale`, or of its middle's length for a heading.
 fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language, prose_scale: usize) -> String {
   let lead = &text[..text.len() - text.trim_start_matches(joins_run).len()];
   let rest = &text[lead.len()..];

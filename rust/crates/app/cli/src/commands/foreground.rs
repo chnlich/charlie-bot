@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::exit;
 
-use charliebot_agents::foreground::call::{CallSpec, call_id_from_cgroup, run_call};
+use charliebot_agents::foreground::call::{CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, run_call};
 use charliebot_agents::foreground::guard::{CgroupGuardHost, run_guard};
 use charliebot_agents::foreground::hook::answer;
 use charliebot_agents::foreground::{
@@ -34,7 +34,7 @@ struct CallCli {
 }
 
 #[derive(Parser)]
-#[command(name = "foreground-guard", about = "Hold one foreground call's deadline")]
+#[command(name = GUARD_SUBCOMMAND, about = "Hold one foreground call's deadline")]
 struct GuardCli {
   /// The call cgroup directory
   #[arg(long)]
@@ -112,7 +112,7 @@ pub fn call_main(args: &[OsString]) {
 
 /// `foreground-guard`: hold one call's deadline. Run by the guard unit that `foreground-call` starts.
 pub fn guard_main(args: &[OsString]) {
-  let cli = parse::<GuardCli>("foreground-guard", args);
+  let cli = parse::<GuardCli>(GUARD_SUBCOMMAND, args);
   let call_id = call_id_from_cgroup(&cli.cgroup).unwrap_or_else(|error| fail(&format!("foreground-guard: {error}")));
   let mut host = CgroupGuardHost::new(&cli.cgroup);
   let deadline = std::time::Duration::from_secs(cli.deadline_secs);

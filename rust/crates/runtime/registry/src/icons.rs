@@ -159,7 +159,8 @@ impl Icons {
       None => self.entries.keys().map(String::as_str).collect(),
     };
     let mut script = String::from("window.CB_ICON_TABLE = {");
-    for (index, key) in selected.iter().enumerate() {
+    let indexed_keys = selected.iter().enumerate();
+    for (index, key) in indexed_keys {
       let icon = self.entry(key)?;
       if index > 0 {
         script.push(',');

@@ -127,7 +127,8 @@ fn html_safe_json(json: String) -> String {
   let Some(first) = bytes.iter().position(|byte| escape(*byte).is_some()) else { return json };
   let mut out = String::with_capacity(json.len() + 16);
   let mut copied = 0;
-  for (index, byte) in bytes.iter().enumerate().skip(first) {
+  let indexed_bytes_from_first = bytes.iter().enumerate().skip(first);
+  for (index, byte) in indexed_bytes_from_first {
     if let Some(replacement) = escape(*byte) {
       out.push_str(&json[copied..index]);
       out.push_str(replacement);

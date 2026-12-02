@@ -116,7 +116,8 @@ impl TreeWatch {
   /// next read resolves. In both cases the link or directory that names the tree changes in its parent, which raises
   /// no event below the target this watch covers. The next read registers the tree as the parent now names it.
   fn add_nearest_existing_ancestor(&self, state: &mut WatchState, tree: &Path) {
-    for ancestor in tree.ancestors().skip(1) {
+    let ancestors = tree.ancestors().skip(1);
+    for ancestor in ancestors {
       if ancestor.is_dir() {
         self.add_directory(state, ancestor);
         return;
@@ -143,7 +144,8 @@ impl TreeWatch {
     self.add_directory(state, directory);
     ancestors.push(identity);
     if let Ok(entries) = fs::read_dir(directory) {
-      for entry in entries.flatten() {
+      let children = entries.flatten();
+      for entry in children {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_symlink() {

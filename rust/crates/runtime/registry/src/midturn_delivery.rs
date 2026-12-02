@@ -287,7 +287,8 @@ impl DeliveryState {
         MidturnSignal::Delivered(keys) => {
           let ledger = self.ledger.lock().expect("mid-turn ledger mutex is not poisoned");
           for key in keys {
-            for input_id in ledger.inputs_by_key.get(&key).into_iter().flatten() {
+            let input_ids = ledger.inputs_by_key.get(&key).into_iter().flatten();
+            for input_id in input_ids {
               events.push(json!({
                 "type": event_types::INPUT_DELIVERED,
                 (event_types::INPUT_EVENT_ID): input_id,

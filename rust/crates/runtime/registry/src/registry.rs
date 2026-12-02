@@ -1603,7 +1603,8 @@ impl Registry {
         return None;
       }
       let mut segments = Vec::new();
-      for (expected, actual) in pattern_segments.iter().zip(&path_segments) {
+      let segment_pairs = pattern_segments.iter().zip(&path_segments);
+      for (expected, actual) in segment_pairs {
         if *expected == "*" {
           if actual.is_empty() {
             return None;

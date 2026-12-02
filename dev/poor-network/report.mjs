@@ -491,11 +491,14 @@ export function formatSide(side) {
       );
     }
   }
-  // Each held repetition is a row that names the harness commit which ran it. An invalid repetition is not timed. A
-  // valid one may list failed requests that do not invalidate it, each with its time, source, URL and error. A side
-  // recorded before its harness commit was written names none.
+  // Each held repetition is a row that names the harness which ran it: the origin commit and the tree that the bench
+  // ran from. An invalid repetition is not timed. A valid one may list failed requests that do not invalidate it, each
+  // with its time, source, URL and error. A side recorded before its harness commit was written names none; one
+  // recorded before its tree was written names the commit alone.
   const heldAll = side.reps?.held ?? [];
-  const harness = `harness ${side.harnessCommit ?? 'not recorded'}`;
+  const harness = side.harnessCommit === undefined
+    ? 'harness not recorded'
+    : `harness ${side.harnessCommit} tree ${side.harnessTree ?? 'not recorded'}`;
   for (const [index, rep] of heldAll.entries()) {
     const others = rep.otherTrials.length > 0 ? rep.otherTrials.join(', ') : 'none';
     const state = rep.invalid ? 'invalid, not timed' : 'timed';
@@ -566,7 +569,7 @@ export function formatSide(side) {
     lines.push(...formatBackground(`${name} view`, reps));
   }
   for (const [name, reps] of Object.entries(side.reps ?? {})) {
-    // The held rows print above, each with the harness commit that ran it.
+    // The held rows print above, each with the harness that ran it.
     if (name === 'held') {
       continue;
     }

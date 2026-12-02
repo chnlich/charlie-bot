@@ -115,9 +115,15 @@ The trial points `TMPDIR` into its tree, and Chrome's process-singleton socket p
 caller's own `TMPDIR` to Chrome as `POOR_NETWORK_CHROME_TMPDIR`.
 
 Output: `DIR/<run id>/before.json` and `after.json`, one per side, with the link, the targets, the Chrome version, the
-harness commit (`harnessCommit`: the commit whose `dev/poor-network` ran the bench), the asset hashes, the session ids,
-the view as measured against the live view, and every repetition's raw numbers. The
-summary table prints to stdout, with the view line and the live readback line.
+harness identity, the asset hashes, the session ids, the view as measured against the live view, and every
+repetition's raw numbers. The harness identity has three fields. `harnessCommit` is the origin commit whose
+`dev/poor-network` ran the bench: the caller's HEAD when it uploaded the tree, recorded by `dev/remote-run/run.sh` in the
+synced repository's git config. `harnessTree` is the synced tree's id, which must equal that commit's tree id.
+`syncCommit` is the synthetic commit that the upload made in the synced tree; it names the sync, not the origin.
+Before any side starts, `harness-identity.mjs` refuses a synced tree that has an uncommitted change, or whose tree id
+differs from the origin's, and the run exits 2. A side recorded before this check names the synthetic commit in
+`harnessCommit` and has neither `harnessTree` nor `syncCommit`. The summary table prints to stdout, with the view line
+and the live readback line.
 
 ## Link profile and targets
 
@@ -247,7 +253,7 @@ the blackout stay in the failure list and in the network log, not in the record.
 
 Each entry of `failedRequests` names one failed request with its UTC time, its source (`visible` for the page,
 `service worker` for the worker), its URL, Chrome's error and whether it `invalidates`. The report prints every held
-repetition as a row that names the harness commit, with each of its failed requests beneath it. It leaves an invalid
+repetition as a row that names the harness (its origin commit and tree), with each of its failed requests beneath it. It leaves an invalid
 repetition out of the held metric, so the metric counts the timed repetitions only. An invalid repetition is not rerun.
 
 Every held repetition writes Chrome's network log to `held-netlog-<side>-<repetition>.json` in the run's evidence

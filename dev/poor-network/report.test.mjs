@@ -254,3 +254,16 @@ test('each held row names the harness commit, and an aborted request is shown as
   assert.match(sslLine, /abc1234/);
   assert.match(sslLine, /invalidates: true$/);
 });
+
+test('a held row names the origin commit and its tree, and says what a side recorded without them lacks', () => {
+  const at = '2026-12-02T01:01:01.431Z';
+  const held = [{
+    startedAt: at, finishedAt: at, otherTrials: [], restoreToRenderedMs: 2000, lastFloorMs: 1000, shownMs: 1000,
+    socketMs: 500, catchupMs: 1500, failedRequests: [],
+  }];
+  const heldRow = (harness) => formatSide({ ...side('after', null), ...harness, reps: { held } })
+    .split('\n').find((line) => line.startsWith('held repetition 1 '));
+  assert.match(heldRow({ harnessCommit: 'a1b2c3d', harnessTree: 'e4f5a6b' }), /\(harness a1b2c3d tree e4f5a6b, /);
+  assert.match(heldRow({ harnessCommit: 'a1b2c3d' }), /\(harness a1b2c3d tree not recorded, /);
+  assert.match(heldRow({}), /\(harness not recorded, /);
+});

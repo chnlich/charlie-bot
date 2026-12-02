@@ -67,6 +67,10 @@
 # Each side's trial tree goes under TMPDIR when the caller sets it, and under /tmp otherwise, so a caller inside a
 # writable sandbox keeps the trees in its scratch.
 #
+# The synced tree must have no uncommitted change, and its tree id must equal the tree of the origin commit that the
+# caller's upload recorded (harness-identity.mjs). Each side's JSON names that origin commit (harnessCommit), the tree
+# (harnessTree) and the synthetic commit of the sync (syncCommit), which is not the origin.
+#
 # Exit: 0 both sides measured; 1 a measurement or build failed; 2 a precondition failed, nothing started, or the change
 # does not apply to R; 3 the baseline calibration did not reproduce, so the after side did not run; 4 a scenario that
 # passed on the before side fails on the after side; 5 a segment's CPU probe failed the rate gate twice; 75 a side's
@@ -243,9 +247,14 @@ chrome_version=$("$chrome" --version 2>/dev/null | head -1)
 [[ -n $chrome_version ]] || die 2 "$chrome --version printed nothing"
 
 bench_tree=$(git -C "$tree" rev-parse 'HEAD:dev/poor-network')
-# The commit whose dev/poor-network ran the bench: every side's JSON names it, whatever server each side measures.
-harness_commit=$(git -C "$tree" rev-parse HEAD)
-after_commit=$(git -C "$tree" rev-parse HEAD)
+# The harness identity: the origin commit that the upload recorded, and the synced tree, which must be clean and equal
+# that commit's tree. A mismatch exits 2 here, before any side starts. Every side's JSON names the three values,
+# whatever server each side measures.
+harness_identity=$(node "$BENCH_DIR/harness-identity.mjs" "$tree") || exit $?
+harness_commit=$(node -p "JSON.parse(process.argv[1]).harnessCommit" "$harness_identity")
+harness_tree=$(node -p "JSON.parse(process.argv[1]).harnessTree" "$harness_identity")
+sync_commit=$(node -p "JSON.parse(process.argv[1]).syncCommit" "$harness_identity")
+after_commit=$sync_commit
 after_src=$tree
 after_label="tree $(git -C "$tree" rev-parse 'HEAD^{tree}')"
 
@@ -562,6 +571,7 @@ run_side() {
     node "$BENCH_DIR/bench.mjs" --side "$name" --out "$run_dir/$name.json" \
       --mock-home "$mock_home" --mock-home-bin "$mock_bin" --reply-dir "$run_dir/replies" \
       --assets "$POOR_NETWORK_ASSETS" --commit "$label" --harness-commit "$harness_commit" \
+      --harness-tree "$harness_tree" --sync-commit "$sync_commit" \
       --repetitions "$repetitions" --scenarios "$side_scenarios" --open-conditions "$side_conditions" \
       --lock-wait "$lock_wait" \
       ${open_rate_args+"${open_rate_args[@]}"} ${expect_args+"${expect_args[@]}"} \

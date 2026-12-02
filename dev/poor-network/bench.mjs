@@ -4,7 +4,8 @@
 // served home against the mock home, runs the chosen scenarios and writes one JSON file for the side.
 //
 //   node bench.mjs --side before|after --out <file.json> --mock-home <dir> --mock-home-bin <path> \
-//     --reply-dir <dir> --assets <dir> --commit <text> --harness-commit <sha> [--repetitions N] \
+//     --reply-dir <dir> --assets <dir> --commit <text> --harness-commit <sha> --harness-tree <id> \
+//     --sync-commit <sha> [--repetitions N] \
 //     [--scenarios background,held,reset,stream,starred,threads] [--open-cpu-rate RATE]
 //
 // Exit: 0 when the scenarios were measured (the verdicts are in the JSON and the table); 1 when a measurement failed.
@@ -119,6 +120,8 @@ function parseArgs(argv) {
     '--assets': 'assets',
     '--commit': 'commit',
     '--harness-commit': 'harnessCommit',
+    '--harness-tree': 'harnessTree',
+    '--sync-commit': 'syncCommit',
     '--repetitions': 'repetitions',
     '--scenario-repetitions': 'scenarioRepetitions',
     '--scenarios': 'scenarios',
@@ -136,7 +139,8 @@ function parseArgs(argv) {
     args[key] = argv[index + 1];
   }
   const requiredFlags = [
-    'side', 'out', 'mockHome', 'mockHomeBin', 'replyDir', 'assets', 'commit', 'harnessCommit', 'lockWait',
+    'side', 'out', 'mockHome', 'mockHomeBin', 'replyDir', 'assets', 'commit', 'harnessCommit', 'harnessTree',
+    'syncCommit', 'lockWait',
   ];
   for (const required of requiredFlags) {
     if (args[required] === undefined) {
@@ -321,10 +325,15 @@ function buildSide({
   args, startedAt, finishedAt, status, error, results, openResult, searchResult, assets, sessions, view, otherViews,
   replyBytes, chromeVersion, units, yields,
 }) {
+  // The harness identity is harness-identity.mjs's: the origin commit whose dev/poor-network ran the bench, the synced
+  // tree's id (equal to the origin's tree id) and the synthetic commit of the sync. The sync commit names the sync,
+  // not the origin.
   const side = {
     side: args.side,
     commit: args.commit,
     harnessCommit: args.harnessCommit,
+    harnessTree: args.harnessTree,
+    syncCommit: args.syncCommit,
     startedAt,
     finishedAt,
     status,

@@ -1,8 +1,6 @@
 //! Startup recovery: the node pass and the boot pass over crash windows.
 //!
-//! A replay step whose owning task has not landed fails the node pass with the named error of `README.md`'s table, and
-//! the boot pass logs it as `task_recovery_node_failed`. Tests without a
-//! store-level write-fault seam exercise the corresponding boot retry at the completion boundary.
+//! Tests without a store-level write-fault seam exercise the boot retry at the completion boundary.
 
 #[allow(dead_code)]
 mod process_guard;
@@ -51,8 +49,7 @@ use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, LOOP_KIND, LogCapture, LoopClose, LoopMarker, PROBE_KIND, ROTATION_POOL_ID, Scripts, Stack,
-  SyntheticRepo, assert_logged_node_failure, cold_read_spec, implement_spec, last_child_report, script_option,
-  scripted_type, synthetic_run,
+  SyntheticRepo, cold_read_spec, implement_spec, last_child_report, script_option, scripted_type, synthetic_run,
 };
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -3629,7 +3626,8 @@ async fn node_with_id(stack: &Stack, session_id: &str, profile: TaskProfile) -> 
 
 /// Boot a home holding a sequence node with one queued run of `sequence_kind` and a manager node with one dead turn.
 /// `sequence_first` gives the sequence node the id the boot pass reaches first, or the one it reaches second.
-async fn boot_past_a_refused_sequence_node(
+/// `register_cron` registers the cron controller; without it no controller claims `sequence_kind`.
+async fn boot_past_a_queued_sequence_run(
   sequence_kind: &str,
   run_kind: RunKind,
   sequence_first: bool,
@@ -3662,23 +3660,21 @@ async fn boot_past_a_refused_sequence_node(
     run_records::terminal_outcome(&manager_events, "run-manager-dead")?.is_some(),
     "the manager node recovers its dead turn while the sequence node is visited"
   );
-  let refused = stack.store().read_run_sync(&sequence.id, "run-sequence")?.expect("the queued run is recorded");
-  assert_eq!(refused.pid, None, "the queued sequence run never launches during recovery");
+  let recorded = stack.store().read_run_sync(&sequence.id, "run-sequence")?.expect("the queued run is recorded");
+  assert_eq!(recorded.pid, None, "the queued sequence run never launches during recovery");
   let sequence_events = stack.run_events(&sequence.id)?;
-  assert!(
-    run_records::terminal_outcome(&sequence_events, "run-sequence")?.is_none(),
-    "the queued sequence run keeps no terminal fact"
-  );
+  let outcome = run_records::terminal_outcome(&sequence_events, "run-sequence")?;
   if register_cron {
     assert_eq!(counters.followups, 1, "the registered cron controller recovers the queued sequence run");
-    assert!(
-      !log.text().contains("task_recovery_node_failed"),
-      "the registered cron node is not refused: {}",
-      log.text()
-    );
+    assert_eq!(outcome, None, "the cron controller leaves the queued sequence run without a terminal fact");
   } else {
-    assert_logged_node_failure(&log, sequence_kind);
+    assert_eq!(
+      outcome,
+      Some(RunOutcomeKind::Interrupted),
+      "no controller claims the kind, so the queued run takes the generic interrupted finish"
+    );
   }
+  assert!(!log.text().contains("task_recovery_node_failed"), "the sequence node fails no node pass: {}", log.text());
   Ok(())
 }
 
@@ -3708,27 +3704,27 @@ async fn a_running_loop_beside_a_dead_manager_turn_leaves_the_turn_to_recover() 
   Ok(())
 }
 
-/// A refused `improve` run stops only its own node: the boot pass logs the named error and the manager node still
-/// recovers its dead turn, with the improve node first and with it second.
-/// This covers the interim refusal of `UNLANDED_SEQUENCE_KINDS`.
+/// A queued run of a kind that no controller claims takes the generic path: the boot pass finishes it as interrupted
+/// and logs no node failure, and the manager node still recovers its dead turn, with the sequence node first and with
+/// it second.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_refused_improve_node_leaves_the_manager_node_to_recover() -> anyhow::Result<()> {
+async fn an_unclaimed_sequence_node_leaves_the_manager_node_to_recover() -> anyhow::Result<()> {
   for sequence_first in [true, false] {
-    boot_past_a_refused_sequence_node("improve", RunKind::Iteration, sequence_first, false)
+    boot_past_a_queued_sequence_run("synthetic-unclaimed", RunKind::Work, sequence_first, false)
       .await
       .with_context(|| format!("with the sequence node first: {sequence_first}"))?;
   }
   Ok(())
 }
 
-/// The same recovery for a `cron` run, in both node orders: the registered cron controller recovers the queued run
-/// without launching it, while the manager node still drains its dead turn.
+/// A cron sequence node in both node orders: the registered cron controller recovers the queued run without launching
+/// it, while the manager node still drains its dead turn.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_refused_cron_node_leaves_the_manager_node_to_recover() -> anyhow::Result<()> {
+async fn a_cron_node_leaves_the_manager_node_to_recover() -> anyhow::Result<()> {
   for sequence_first in [true, false] {
-    boot_past_a_refused_sequence_node("cron", RunKind::ScheduledStep, sequence_first, true)
+    boot_past_a_queued_sequence_run("cron", RunKind::ScheduledStep, sequence_first, true)
       .await
       .with_context(|| format!("with the sequence node first: {sequence_first}"))?;
   }

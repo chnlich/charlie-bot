@@ -1088,18 +1088,6 @@ pub fn implement_spec(repo: &Path) -> TaskSpec {
   }
 }
 
-/// The error text the node pass returns for a replay step its owning task has not landed yet.
-pub fn owner_not_landed_text(owner: &str) -> String {
-  format!("owned by the {owner} task, which has not landed; the node pass cannot replay it")
-}
-
-/// Assert that the startup pass logged its node failure with the named error of `owner`.
-pub fn assert_logged_node_failure(log: &LogCapture, owner: &str) {
-  let logged = log.text();
-  assert!(logged.contains("task_recovery_node_failed"), "the startup pass logged no node failure: {logged}");
-  assert!(logged.contains(&owner_not_landed_text(owner)), "the logged node failure lacks the {owner} error: {logged}");
-}
-
 /// The sequence kind of the synthetic loop controller, and the name of its state marker in the child's session
 /// directory.
 pub const LOOP_KIND: &str = "synthetic-loop";

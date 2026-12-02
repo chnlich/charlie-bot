@@ -842,8 +842,7 @@ impl TaskExecutionAdapter {
         self.build_review_context(session_id, &work_run, &history).await?
       }
     } else if let Some(sequence_ref) = &run.sequence_ref {
-      let step = format!("the launch context of run {run_id}");
-      let Some(controller) = self.owning_controller(&sequence_ref.kind, &step)? else {
+      let Some(controller) = self.owning_controller(&sequence_ref.kind) else {
         // The run fails here, before any process starts.
         return Err(
           SequenceRunWithoutControllerError {
@@ -1754,8 +1753,7 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     if let Some(sequence_ref) = &run.sequence_ref {
-      let step = format!("the after-run duty for run {}", run.id);
-      let Some(controller) = self.owning_controller(&sequence_ref.kind, &step)? else {
+      let Some(controller) = self.owning_controller(&sequence_ref.kind) else {
         // A Run whose owning package is gone only logs its finish.
         tracing::warn!(
           target: "charliebot_tasks",

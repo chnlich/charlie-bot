@@ -90,7 +90,8 @@ fn candidate_tempdir_list(
   cwd: &Path,
 ) -> Vec<PathBuf> {
   let mut candidates = Vec::new();
-  for value in [tmpdir, temp, tmp].into_iter().flatten().filter(|value| !value.is_empty()) {
+  let non_empty_values = [tmpdir, temp, tmp].into_iter().flatten().filter(|value| !value.is_empty());
+  for value in non_empty_values {
     candidates.push(PathBuf::from(value));
   }
   candidates.extend([PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), PathBuf::from("/usr/tmp"), cwd.to_path_buf()]);

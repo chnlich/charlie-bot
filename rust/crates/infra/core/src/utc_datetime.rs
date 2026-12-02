@@ -178,7 +178,8 @@ fn clock(text: &[u8]) -> Option<ClockFields> {
   let mut fields = [0u8; 3];
   let mut pos = 0;
   let mut colon = false;
-  for (index, field) in fields.iter_mut().enumerate() {
+  let indexed_fields = fields.iter_mut().enumerate();
+  for (index, field) in indexed_fields {
     *field = two_digits(text.get(pos..)?)?;
     pos += 2;
     if pos == text.len() || index == 2 {

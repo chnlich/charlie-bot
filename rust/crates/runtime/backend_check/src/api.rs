@@ -32,7 +32,8 @@ pub fn scan(vocab: &Vocabulary, roots: &Roots, paths: &[PathBuf]) -> anyhow::Res
   files.retain(|file| !is_configuration(roots, file) && !is_skipped_path(file));
   let test_only = test_only_files(&files)?;
   let mut hits = Vec::new();
-  for file in files.iter().filter(|file| !test_only.contains(*file)) {
+  let non_test_files = files.iter().filter(|file| !test_only.contains(*file));
+  for file in non_test_files {
     scan_file(vocab, roots, file, &mut hits)?;
   }
   hits.sort_by(|left, right| {

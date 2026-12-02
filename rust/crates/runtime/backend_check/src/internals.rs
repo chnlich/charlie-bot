@@ -127,7 +127,8 @@ pub(crate) fn test_only_files(files: &[PathBuf]) -> anyhow::Result<HashSet<PathB
   let mut pending = gated_roots;
   while let Some(file) = pending.pop() {
     if test_only.insert(file.clone()) {
-      for (child, _) in declared.get(&file).into_iter().flatten() {
+      let declared_children = declared.get(&file).into_iter().flatten();
+      for (child, _) in declared_children {
         pending.push(child.clone());
       }
     }

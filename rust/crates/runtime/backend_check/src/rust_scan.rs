@@ -112,7 +112,8 @@ impl Scanner<'_> {
   fn token_hits(&mut self, tokens: TokenStream) {
     let mut pieces = Vec::new();
     flatten(tokens, &mut pieces);
-    for (index, piece) in pieces.iter().enumerate() {
+    let indexed_pieces = pieces.iter().enumerate();
+    for (index, piece) in indexed_pieces {
       if let Piece::Str(line, text) = piece {
         let found = text_scan::scan_block(self.vocab, text, *line);
         self.found.extend(found);

@@ -733,7 +733,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |
-| `step-gate` (`.test.mjs`) | no CI job; run it by hand with the command above |
+| `step-gate` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser" |
 
 They check the relay's tunnel transfer time at the link, its stop on SIGTERM, and its refusal of a target without a
 port; a blackout drops a connection attempt without answering it at the restore, keeps an established tunnel's bytes for
@@ -771,7 +771,8 @@ The step-gate tests check the yield rule (a process queued behind the lock gets 
 nothing yields when nothing waits), the yield's wait (a holder that keeps the lock past 60 s does not fail the yield, a
 queued process on a free lock fails once 60 s of lock-free time pass, and a yield past its budget throws with the waiting
 pids and the holder), the cap kill (a capped step's browsers and proxies stop, and the step runs once
-more), the descriptor's close-on-exec, and that closing the gate releases the lock. The segment tests check the rate
+more), the descriptor's close-on-exec, that closing the gate releases the lock, and that a test whose assertion fails
+while it holds the gate leaves the gate free for the next test. The segment tests check the rate
 gate: a probe outside 3.0 to 10.0 is discarded and rerun once, and a probe inside the range passes whatever its ratio to
 other probes; a second failure is exit 5 with the discarded segments kept in `units[]`. They also check which reads and
 median each row carries, which unit starts each segment, that a probe runs inside its unit's step so one hold covers

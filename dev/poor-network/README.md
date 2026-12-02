@@ -350,12 +350,14 @@ front writes and checks those sizes.
 
 ## CDN assets
 
-The page loads scripts and styles from CDNs (jsDelivr, cdnjs, Google Fonts). `assets.mjs` downloads a copy of each URL
-once into the assets directory: the raw bytes as the CDN sends them to a browser that accepts brotli, the headers the
-browser's cache and Resource Timing read, and the decoded body's SHA-256, which the JSON records. One URL is unpinned
-(`marked`), so a changed copy shows as a changed hash. The scenarios other than `open` serve those copies from the
-browser's request interception, so the CDN bytes never cross the shaped link and the bench measures the application's
-own traffic. Any other external host fails at once, so nothing outside the trial reaches the link.
+The chat page names no external URL at its first paint. It loads KaTeX from jsDelivr at the first message with math, and
+the terminal tab loads xterm from jsDelivr when it opens. `assets.mjs` downloads a copy of each of those URLs once into
+the assets directory: the raw bytes as the CDN sends them to a browser that accepts brotli, the headers the browser's
+cache and Resource Timing read, and the decoded body's SHA-256, which the JSON records. Every URL pins its version, so a
+changed copy shows as a changed hash. The scenarios other than `open` serve those copies from the browser's request
+interception, so the CDN bytes never cross the shaped link and the bench measures the application's own traffic. The
+Google Fonts stylesheet is still answered empty (`FONT_STYLESHEET_URL`). Any other external host is refused at the
+proxy, so nothing outside the trial reaches the link.
 
 ## For-you scenario (`--scenarios foryou`)
 
@@ -417,7 +419,7 @@ in flight is aborted and runs again after a 1 s quiet gap. Nothing caps that wai
 and a blackout keeps the page's request in flight, so the install waits through the blackout and the restore. The status
 poll and the rest of the API are not reported. A
 same-origin loader file whose only function talks to the server is listed in `ON_DEMAND_EXCLUDED` with its reason. The
-cross-origin files stay out: the KaTeX loader and the terminal's xterm files (jsdelivr), and the diff page's CDN files.
+cross-origin files stay out: the KaTeX loader and the terminal's xterm files (jsdelivr).
 
 A release's page posts its warm to the worker only after the worker update takes over (`whenUpdateTakesOver` in
 `offline-shell.js`), waiting at most `PAGE_UPDATE_CAP_MS` (20 s). On the 100 kbit/s link the takeover, from the page's

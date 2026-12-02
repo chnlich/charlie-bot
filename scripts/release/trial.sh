@@ -1377,27 +1377,29 @@ read_session_runs() {
 
 # serve_home_live_run_sessions prints the id of every trial-home session that holds a run record without an ended_at:
 # the only sessions that can hold a queued or running run. A run record without ended_at is unsettled, and a session
-# whose runs all carry ended_at has no live run, so the wait never reads it. One search of the run records finds the
-# candidates; the wait then asks the server about those sessions alone. A search that fails (grep's status 2) is a
-# read failure, so the caller names it rather than passing the wait.
+# whose runs all carry ended_at has no live run, so the wait never reads it. The search reads the run records at the
+# store's own depth, sessions/<session>/data/runs/<run>/metadata.json, as rust/crates/runtime/store/src/layout.rs
+# (runs_dir) and run_records.rs (Store::run_metadata_path) define them. A run's scratch tree can hold a nested home with
+# the same layout; its records are not this store's, so find never descends below that depth. The wait then asks the
+# server about those sessions alone. A search that fails (find exits non-zero for an unreadable directory or record)
+# is a read failure, so the caller names it rather than passing the wait.
 serve_home_live_run_sessions() {
-  local status record session_dir session_id
+  local status record session_id
   local -A seen=()
   local -a ids=()
-  grep -rlZ --include=metadata.json '"ended_at": null' "$SESSIONS_DIR" \
+  # grep exits 1 for a batch with no unsettled record. The sh wrapper maps that to success, so find's status reports
+  # only the errors.
+  find "$SESSIONS_DIR" -mindepth 5 -maxdepth 5 -path '*/data/runs/*/metadata.json' \
+    -exec sh -c 'pattern=$1; shift; grep -lZ -e "$pattern" -- "$@" || [ $? -eq 1 ]' sh '"ended_at": null' {} + \
     >"$HTTP_ROOT/serve-run-records" 2>/dev/null
   status=$?
-  if (( status > 1 )); then
+  if (( status != 0 )); then
     return 1
   fi
   while IFS= read -r -d '' record; do
-    case $record in
-      */data/runs/*) ;;
-      *) continue ;;
-    esac
-    session_dir=${record%/data/runs/*}
-    session_id=${session_dir##*/}
-    [[ -n $session_id && -z ${seen[$session_id]:-} ]] || continue
+    session_id=${record#"$SESSIONS_DIR"/}
+    session_id=${session_id%%/*}
+    [[ -z ${seen[$session_id]:-} ]] || continue
     seen[$session_id]=1
     ids+=("$session_id")
   done <"$HTTP_ROOT/serve-run-records"

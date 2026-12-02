@@ -620,12 +620,12 @@ fn sweep_check_reports_each_removed_name_against_the_home(log_text: &str, expect
   }
 }
 
-/// The text of `check_sweep_names` as trial.sh holds it, from its definition to its closing brace. trial.sh runs its
+/// The text of the function `name` as trial.sh holds it, from its definition to its closing brace. trial.sh runs its
 /// serve trial when it is sourced, so the test runs the function alone.
-fn check_sweep_names_function() -> String {
+fn trial_function(name: &str) -> String {
   let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
-  let start = script.find("check_sweep_names() {\n").expect("trial.sh defines check_sweep_names");
-  let end = start + script[start..].find("\n}\n").expect("check_sweep_names closes at column 0") + "\n}\n".len();
+  let start = script.find(&format!("{name}() {{\n")).unwrap_or_else(|| panic!("trial.sh defines {name}"));
+  let end = start + script[start..].find("\n}\n").expect("the function closes at column 0") + "\n}\n".len();
   script[start..end].to_string()
 }
 
@@ -640,7 +640,8 @@ fn run_check_sweep_names(sandbox: &Sandbox, cli: &Path, log_text: Option<&str>) 
     fs::write(&log, text).expect("the server log");
   }
   let driver = sandbox.root().join("check-sweep-names.sh");
-  fs::write(&driver, format!("{}check_sweep_names serve\n", check_sweep_names_function())).expect("the driver script");
+  fs::write(&driver, format!("{}check_sweep_names serve\n", trial_function("check_sweep_names")))
+    .expect("the driver script");
 
   let mut env = sandbox.env();
   env.insert("TRIAL_CLI".to_string(), cli.display().to_string());
@@ -700,6 +701,75 @@ fn test_check_sweep_names_names_a_check_that_cannot_run_as_an_error_and_fails() 
   assert!(run.stdout.starts_with("SWEEP_NAMES ERROR serve: "), "{}", run.describe());
   assert!(run.stdout.contains("(exit 127)"), "{}", run.describe());
   assert!(!run.stdout.contains("SWEEP_NAMES FAIL"), "{}", run.describe());
+}
+
+// ---- the run wait's candidate search -------------------------------------------------------------------------------
+
+const LIVE_SESSION: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+const SETTLED_SESSION: &str = "bbbbbbbb-2222-4222-8222-222222222222";
+
+/// Writes the run record `run_dir/metadata.json` with `ended_at` as its value: `null` for an unsettled run.
+fn write_run_record(run_dir: &Path, ended_at: &str) {
+  fs::create_dir_all(run_dir).expect("the run directory");
+  fs::write(run_dir.join("metadata.json"), format!("{{\n  \"ended_at\": {ended_at}\n}}\n")).expect("the run record");
+}
+
+/// Runs trial.sh's `serve_home_live_run_sessions` over `sessions`, a trial home's sessions directory. Its stdout is the
+/// id of each session the run wait reads.
+fn run_serve_home_live_run_sessions(sandbox: &Sandbox, sessions: &Path) -> Run {
+  let http = sandbox.dir("http");
+  let driver = sandbox.root().join("live-run-sessions.sh");
+  fs::write(&driver, format!("{}serve_home_live_run_sessions\n", trial_function("serve_home_live_run_sessions")))
+    .expect("the driver script");
+
+  let mut env = sandbox.env();
+  env.insert("SESSIONS_DIR".to_string(), sessions.display().to_string());
+  env.insert("HTTP_ROOT".to_string(), http.display().to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(&driver);
+  harness::run(&mut command)
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_serve_home_live_run_sessions_reads_no_nested_home_inside_a_run_scratch_tree() {
+  let sandbox = Sandbox::new();
+  let sessions = sandbox.dir("sessions");
+  let session = sessions.join(LIVE_SESSION);
+  write_run_record(&session.join("data/runs/run-1"), "null");
+  // A nested home inside a run's scratch tree: its unsettled record belongs to that home, not to this store.
+  write_run_record(&session.join("data/runs/run-2/scratch/fixtures/a/nested/data/runs/run-3"), "null");
+
+  let run = run_serve_home_live_run_sessions(&sandbox, &sessions);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, format!("{LIVE_SESSION}\n"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_serve_home_live_run_sessions_names_a_session_with_a_top_level_unsettled_record() {
+  let sandbox = Sandbox::new();
+  let sessions = sandbox.dir("sessions");
+  write_run_record(&sessions.join(LIVE_SESSION).join("data/runs/run-1"), "null");
+  write_run_record(&sessions.join(SETTLED_SESSION).join("data/runs/run-1"), "\"2026-11-30T10:00:00Z\"");
+
+  let run = run_serve_home_live_run_sessions(&sandbox, &sessions);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, format!("{LIVE_SESSION}\n"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_serve_home_live_run_sessions_fails_when_the_sessions_directory_cannot_be_searched() {
+  let sandbox = Sandbox::new();
+  let missing = sandbox.root().join("missing-sessions");
+
+  let run = run_serve_home_live_run_sessions(&sandbox, &missing);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.is_empty(), "{}", run.describe());
 }
 
 #[test]

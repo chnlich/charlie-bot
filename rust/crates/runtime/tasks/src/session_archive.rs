@@ -1,25 +1,16 @@
 //! The session archive policy slot, its TTL config, the TTL deadline gate, and the scanner service.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Context;
 use charliebot_core::config::{CharlieBotConfig, ConfigSection, SectionModel};
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::context::StartupStop;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
-use charliebot_registry::{FeatureContext, Registry, RegistryError};
-use charliebot_store::metadata::{SessionMetadata, SessionStatus};
+use charliebot_registry::{Registry, RegistryError};
+use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RunRecord;
-use charliebot_store::{ControlGuard, Store, StoreError, StoreResult, layout};
-use futures_util::future::BoxFuture;
+use charliebot_store::{ControlGuard, Store, StoreError, StoreResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::task::JoinHandle;
-
-use crate::completion::{ArchiveAuthority, TaskCompletion};
-use crate::dispatch::{self, Dispatcher};
 
 /// The owner of the archive-policy fields in session metadata.
 pub const OWNER: &str = "session_archive";
@@ -29,10 +20,10 @@ pub const MODE_FIELD: &str = "archive_mode";
 pub const INBOUND_FIELD: &str = "archive_inbound_at";
 /// The registered config section holding the TTL length.
 pub const CONFIG_SECTION: &str = "session_archive";
-/// The registered default TTL: seven days, in minutes.
-pub const DEFAULT_TTL_MINUTES: u64 = 7 * 24 * 60;
 /// The scanner's standing wake period.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// The registered default TTL: seven days, in minutes.
+pub const DEFAULT_TTL_MINUTES: u64 = 7 * 24 * 60;
 
 /// The interleaving points the archive race tests can hold. Each names one call site in the archive or input path.
 pub mod point {
@@ -329,200 +320,14 @@ pub fn deadline_after(activity: UtcDateTime, ttl_minutes: u64) -> StoreResult<Ut
   Ok(UtcDateTime::from(activity.into_inner() + time::Duration::minutes(minutes)))
 }
 
-/// The unfinished-work blockers of one subtree: a pending trigger, queued input, running run, or open child task.
-///
-/// The caller holds the control lock, so the facts this reads cannot change before its close.
-pub fn unfinished_work_blockers(
-  store: &Store,
-  dispatcher: &Dispatcher,
-  subtree: &[String],
-) -> StoreResult<Vec<String>> {
-  let mut blockers = Vec::new();
-  for session_id in subtree {
-    let triggers_dir = layout::triggers_dir(&store.session_dir(session_id));
-    let (pending_count, _) = charliebot_store::trigger_files::pending_trigger_state(triggers_dir);
-    if pending_count > 0 {
-      blockers.push(format!("task {session_id} has a pending trigger"));
-    }
-    let pending = dispatcher.pending_inputs(session_id)?;
-    if !pending.is_empty() {
-      blockers.push(dispatch::unprocessed_input_blocker(&pending));
-    }
-    blockers.extend(store.run_blockers(session_id)?.into_iter().map(|blocker| blocker.reason));
-  }
-  if subtree.len() > 1 {
-    for descendant in subtree.iter().skip(1) {
-      if store.task_state(descendant)? == "open" {
-        blockers.push(format!("has open descendant task {descendant}"));
-      }
-    }
-  }
-  Ok(blockers)
-}
-
-/// Refuse the TTL close unless the target still names `ttl`, its deadline has passed, and the subtree has no
-/// unfinished work. The caller holds the tree-wide control lock through the close.
-pub async fn commit_gate(
-  store: &Store,
-  dispatcher: &Dispatcher,
-  target: &SessionMetadata,
-  subtree: &[String],
-  ttl_minutes: u64,
-) -> StoreResult<()> {
-  if mode_of(target)? != ArchiveMode::Ttl {
-    return Err(StoreError::conflict(vec![format!("task {} no longer archives by ttl", target.id)]));
-  }
-  let Some(activity) = latest_activity(store, subtree).await? else {
-    return Err(StoreError::new(format!("ttl task {} has no run end or inbound activity", target.id)));
-  };
-  let deadline = deadline_after(activity, ttl_minutes)?;
-  if UtcDateTime::now() <= deadline {
-    return Err(StoreError::conflict(vec![format!("task {} has not reached its ttl archive deadline", target.id)]));
-  }
-  let blockers = unfinished_work_blockers(store, dispatcher, subtree)?;
-  if !blockers.is_empty() {
-    return Err(StoreError::conflict(blockers));
-  }
-  Ok(())
-}
-
-fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
-  let mut subtree = vec![session_id.to_string()];
-  subtree.extend(store.descendant_ids(session_id)?);
-  Ok(subtree)
-}
-
 /// The configured TTL length, read from the registered `session_archive` section.
 pub fn ttl_minutes(config: &CharlieBotConfig) -> u64 {
   config.section::<SessionArchiveConfig>(CONFIG_SECTION).ttl_minutes
-}
-
-/// The configured TTL length when `authority` is the scanner, otherwise none.
-pub fn ttl_minutes_for(features: &FeatureContext, authority: &ArchiveAuthority) -> StoreResult<Option<u64>> {
-  if *authority != ArchiveAuthority::Ttl {
-    return Ok(None);
-  }
-  let config = features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-  Ok(Some(ttl_minutes(&config)))
-}
-
-/// Apply the TTL commit gate when `ttl_minutes` names one; other authorities pass through unchanged.
-pub async fn commit_gate_for(
-  store: &Store,
-  dispatcher: &Arc<Dispatcher>,
-  target: &SessionMetadata,
-  subtree: &[String],
-  ttl_minutes: Option<u64>,
-) -> StoreResult<()> {
-  let Some(ttl_minutes) = ttl_minutes else {
-    return Ok(());
-  };
-  commit_gate(store, dispatcher.as_ref(), target, subtree, ttl_minutes).await
-}
-
-/// One scanner round: archive each due active `ttl` session whose subtree is idle and has no unfinished work.
-///
-/// Deferred archives are expected and logged as `ttl_archive_deferred`; corrupt metadata and store failures stop the
-/// round so the service's log records them.
-pub async fn scan_once(features: &Arc<FeatureContext>) -> StoreResult<usize> {
-  let config = features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-  let ttl_minutes = ttl_minutes(&config);
-  let completion = features.startup.require::<TaskCompletion>().map_err(|error| StoreError::new(error.to_string()))?;
-  let active = features.store.list_sessions_readonly(SessionStatus::Active)?;
-  let mut archived = 0;
-  for meta in active {
-    if mode_of(&meta)? != ArchiveMode::Ttl {
-      continue;
-    }
-    let subtree = subtree_of(&features.store, &meta.id)?;
-    let Some(activity) = latest_activity(&features.store, &subtree).await? else {
-      return Err(StoreError::new(format!("ttl task {} has no run end or inbound activity", meta.id)));
-    };
-    let deadline = deadline_after(activity, ttl_minutes)?;
-    if UtcDateTime::now() <= deadline {
-      continue;
-    }
-    let request_id = format!("ttl-archive-{}-{}", meta.id, deadline.to_str());
-    match completion
-      .archive_subtree(
-        &meta.id,
-        Some(&request_id),
-        "archived after the ttl idle period",
-        &[],
-        &[],
-        &ArchiveAuthority::Ttl,
-      )
-      .await
-    {
-      Ok(ids) if !ids.is_empty() => archived += 1,
-      Ok(_) => {}
-      Err(error @ StoreError::Conflict(_)) => {
-        tracing::info!(session_id = %meta.id, error = %error, "ttl_archive_deferred");
-      }
-      Err(error) => return Err(error),
-    }
-  }
-  Ok(archived)
 }
 
 /// Register the slot, config section, and scanner service with the runtime tasks package.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.metadata_slot_with_validator(metadata_slot(), validate_slot_values)?;
   registry.config_section(section())?;
-  registry.service(Arc::new(SessionArchiveScanner::default()))
-}
-
-/// The service that runs the TTL scanner while the server is ready.
-#[derive(Default)]
-pub struct SessionArchiveScanner {
-  task: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl Service for SessionArchiveScanner {
-  fn name(&self) -> &'static str {
-    "session_archive"
-  }
-
-  fn phase(&self) -> Phase {
-    Phase::Ready
-  }
-
-  fn start<'a>(&'a self, context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let stop = context.features.startup.stop();
-      let features = Arc::clone(&context.features);
-      *self.task.lock().expect("the scanner task lock is never poisoned") =
-        Some(tokio::spawn(scan_loop(stop, features)));
-      tracing::info!("session_archive_scanner_started");
-      Ok(())
-    })
-  }
-
-  fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let task = self.task.lock().expect("the scanner task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
-      tracing::info!("session_archive_scanner_stopped");
-      Ok(())
-    })
-  }
-}
-
-async fn scan_loop(stop: StartupStop, features: Arc<FeatureContext>) {
-  if !stop.ready().await {
-    return;
-  }
-  loop {
-    if let Err(error) = scan_once(&features).await {
-      tracing::error!(error = %error, "session_archive_scan_error");
-    }
-    tokio::time::sleep(SCAN_INTERVAL).await;
-  }
-}
-
-/// The one-shot scanner round a test or another service can call directly, wrapped in anyhow for service loops.
-pub async fn scan_round(features: &Arc<FeatureContext>) -> anyhow::Result<usize> {
-  scan_once(features).await.context("the ttl archive scanner round failed")
+  Ok(())
 }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Map, json};
@@ -34,7 +35,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
     .unwrap()
     .expect("the Slack session remains present");
   session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(long_ago())).await.unwrap();
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let follow = json!({

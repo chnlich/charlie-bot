@@ -26,6 +26,7 @@ use charliebot_store::reply_order::Receipt;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::PendingTrigger;
 use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, StoreError, StoreResult, Subscription, TaskCaller};
+use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
 use charliebot_tasks::session_archive;
@@ -2163,12 +2164,12 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
       .await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{session_id} {result:?}");
   }
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
 
   for session_id in ["s1", web.id.as_str()] {
     end_run_at(&home, session_id, "run-1", long_ago()).await;
   }
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 2);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 2);
   assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
   assert_eq!(home.features.store.task_state(&web.id).unwrap(), "archived");
 }
@@ -2191,7 +2192,7 @@ async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
     })
   });
 
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
 
   assert_eq!(home.features.store.task_state(sid).unwrap(), "open");
   assert_eq!(home.triggers(sid).await.len(), 1);
@@ -2205,7 +2206,7 @@ async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
   let expected = origin();
   session_archive::interleave::hold(session_archive::point::FOLLOW_BEFORE_ADMISSION, sid, move || {
     Box::pin(async move {
-      assert_eq!(session_archive::scan_once(&features).await.unwrap(), 1);
+      assert_eq!(archive_scanner::scan_once(&features).await.unwrap(), 1);
     })
   });
 
@@ -2229,6 +2230,6 @@ async fn backfill_after_a_crash_between_the_inbound_write_and_the_re_arm_arms_th
   assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
 
   assert_eq!(home.triggers("s1").await.len(), 1);
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
   assert_eq!(home.meta("s1").await.status, SessionStatus::Active);
 }

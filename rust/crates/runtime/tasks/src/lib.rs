@@ -1,5 +1,7 @@
 //! Manager turns and task execution adapters.
 
+pub mod archive_gate;
+pub mod archive_scanner;
 pub mod auto_switch;
 pub mod autonamer;
 mod backend_retry;

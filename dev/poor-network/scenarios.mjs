@@ -87,9 +87,9 @@ async function withCleanup(body, cleanup) {
 
 // One repetition's browser, proxy and tabs, torn down on every path. `initScript`, when given, runs in each document of
 // the first tab before the page's own scripts. One fresh browser profile behind one fresh proxy, with the tabs
-// `tabNames` names. Exported for the For-you scenario's first-open cells, which need a fresh profile that has opened no
-// page yet.
-export async function withLink(ctx, label, tabNames, body, initScript = null) {
+// `tabNames` names. `netLogPath`, when given, is the file Chrome writes its network log to. Exported for the For-you
+// scenario's first-open cells, which need a fresh profile that has opened no page yet.
+export async function withLink(ctx, label, tabNames, body, initScript = null, { netLogPath = null } = {}) {
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: ctx.frontPort } });
   const proxyPort = await proxy.start();
   const profile = `${ctx.runDir}/profile-${label}-${randomTag()}`;
@@ -99,6 +99,7 @@ export async function withLink(ctx, label, tabNames, body, initScript = null) {
     userDataDir: profile,
     logPath: `${ctx.runDir}/chrome.log`,
     trustedSpki: ctx.trustedSpki,
+    netLogPath,
   });
   ctx.chromeVersion = browser.version;
   try {
@@ -113,7 +114,14 @@ export async function withLink(ctx, label, tabNames, body, initScript = null) {
     }
     return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
   } finally {
-    await browser.close();
+    // Chrome closes its network log on a shutdown it runs itself. The SIGTERM that close() sends left the log cut short
+    // (the network log test in scenarios.test.mjs parses it back), so a browser that keeps a log shuts down through
+    // the DevTools Browser.close.
+    if (netLogPath === null) {
+      await browser.close();
+    } else {
+      await browser.shutdown();
+    }
     await proxy.stop();
     fs.rmSync(profile, { recursive: true, force: true });
   }
@@ -619,67 +627,106 @@ export function traceInWindow(pageTrace, workerRequests, toMs) {
   };
 }
 
-// Scenario 4: a 30 s held blackout with five switch clicks inside it.
-export async function heldBlackoutRep(ctx) {
-  const { api, sessions } = ctx;
-  return withLink(ctx, 'held', ['visible'], async ({ proxy, tabs, tab }) => {
-    await tabs.navigate(tab, `/?session=${sessions.open.id}`);
-    await tab.ready();
-    await tabs.show(tab);
-    await tabs.waitIdle(SETTLE_TIMEOUT_MS);
-
-    // The rows the blackout's clicks need are on screen before the link drops: a Show all inside the blackout would
-    // wait for the link.
-    const clicks = sessions.held;
-    for (const target of clicks) {
-      await tab.showRow(target);
-    }
-    const restoreAt = Date.now() + LINK.blackoutSeconds * 1000;
-    proxy.blackout({ seconds: LINK.blackoutSeconds, mode: 'hold' });
-    for (const [index, target] of clicks.entries()) {
-      await tab.watchSwitchPhase(`held-${index}`, target.id);
-      await sleep(index === 0 ? 2000 : 3000);
-      await tab.clickSession(target.id);
-    }
-    const last = clicks[clicks.length - 1];
-    const shownAt = await tab.whenShown(`held-${clicks.length - 1}`, SHOW_TIMEOUT_MS);
-    // The last switch's catch-up, on the socket today's page opens for the target or on the kept socket fix F
-    // subscribes; the frame names its session once the server keeps one socket per tab.
-    const catchup = await waitFor(
-      () => catchupFrameFor(tab, last.id, restoreAt),
-      SHOW_TIMEOUT_MS,
-      `catchup_complete for ${last.id}`,
-    );
-    const catchupAt = catchup.at;
-    // A socket the page opened for the target after the restore. Today's page opens one; fix F's kept socket names the
-    // session in its catch-up instead, so none is expected and the recovery is timed from the render.
-    const socket = tab.sockets.filter((entry) => entry.at >= restoreAt && entry.url.includes(last.id)).pop() ?? null;
-    const lastBytes = tab.bytesOf(new RegExp(`/api/sessions/${last.id}/bootstrap$`), 0, Infinity);
-    if (lastBytes === 0) {
-      throw new Error(`no bootstrap bytes recorded for the last switch to ${last.id}`);
-    }
-    // An abort reaches the server only when the link returns, so each superseded bootstrap's
-    // response was written in full during the blackout: its size on the wire, read from the
-    // server. The browser never counts those bytes — an aborted request fails instead of
-    // finishing — so the proxy's counters cannot attribute them either.
-    let supersededServerBytes = 0;
-    for (const target of clicks.slice(0, -1)) {
-      supersededServerBytes += (await api.bootstrapWireBytes(target.id)).wireBytes;
-    }
-    return {
-      restoreToRenderedMs: Math.max(shownAt, catchupAt) - restoreAt,
-      // The two parts of the restore: the last switch's render, and the socket's catch-up.
-      shownMs: shownAt - restoreAt,
-      catchupMs: catchupAt - restoreAt,
-      socketMs: socket === null ? null : socket.at - restoreAt,
-      lastFloorMs: floorMs(lastBytes),
-      lastBootstrapBytes: lastBytes,
-      supersededServerBytes,
-      blackoutProxyBytes: proxy.counters(),
-      // Every request and socket frame of the restore-to-shown window, on the page and on its service worker.
-      trace: traceInWindow(tab.traceFrom(restoreAt), tabs.workerTrace(restoreAt), shownAt - restoreAt),
-    };
+// Scenario 4: a 30 s held blackout with five switch clicks inside it. The repetition's Chrome network log goes to the
+// run's evidence directory, whether or not the repetition is timed.
+export async function heldBlackoutRep(ctx, repetition) {
+  return withLink(ctx, 'held', ['visible'], (link) => heldBlackoutBody(ctx, link), null, {
+    netLogPath: heldNetLogPath(ctx, repetition),
   });
+}
+
+// The Chrome network log of one held repetition. Each side and repetition names its own file.
+export function heldNetLogPath(ctx, repetition) {
+  return `${ctx.runDir}/held-netlog-${ctx.side}-${repetition}.json`;
+}
+
+// The record of a held repetition that a request failed in before its blackout, or null when none failed. The blackout
+// has not started, so the page had not settled when the link would drop: the timing would measure that failure, and the
+// repetition is invalid. The record lists each failed request with its UTC time, its source, its URL and its error.
+function invalidHeldRep(tabs) {
+  const failures = tabs.failures();
+  if (failures.length === 0) {
+    return null;
+  }
+  return {
+    invalid: true,
+    failedRequests: failures.map((failure) => ({
+      at: new Date(failure.at).toISOString(),
+      source: failure.source,
+      url: failure.url,
+      error: failure.error,
+    })),
+  };
+}
+
+// The steps of a held repetition inside its link. A failed request before the blackout ends the repetition there: no
+// blackout starts and no click is made.
+export async function heldBlackoutBody(ctx, { proxy, tabs, tab }) {
+  const { api, sessions } = ctx;
+  await tabs.navigate(tab, `/?session=${sessions.open.id}`);
+  await tab.ready();
+  await tabs.show(tab);
+  await tabs.waitIdle(SETTLE_TIMEOUT_MS, { failFast: true });
+
+  // The rows the blackout's clicks need are on screen before the link drops: a Show all inside the blackout would
+  // wait for the link. A failure stops the repetition before the next row is shown, and before the blackout.
+  const clicks = sessions.held;
+  for (const target of clicks) {
+    const failedBeforeRow = invalidHeldRep(tabs);
+    if (failedBeforeRow !== null) {
+      return failedBeforeRow;
+    }
+    await tab.showRow(target);
+  }
+  const failedBeforeBlackout = invalidHeldRep(tabs);
+  if (failedBeforeBlackout !== null) {
+    return failedBeforeBlackout;
+  }
+  const restoreAt = Date.now() + LINK.blackoutSeconds * 1000;
+  proxy.blackout({ seconds: LINK.blackoutSeconds, mode: 'hold' });
+  for (const [index, target] of clicks.entries()) {
+    await tab.watchSwitchPhase(`held-${index}`, target.id);
+    await sleep(index === 0 ? 2000 : 3000);
+    await tab.clickSession(target.id);
+  }
+  const last = clicks[clicks.length - 1];
+  const shownAt = await tab.whenShown(`held-${clicks.length - 1}`, SHOW_TIMEOUT_MS);
+  // The last switch's catch-up, on the socket today's page opens for the target or on the kept socket fix F
+  // subscribes; the frame names its session once the server keeps one socket per tab.
+  const catchup = await waitFor(
+    () => catchupFrameFor(tab, last.id, restoreAt),
+    SHOW_TIMEOUT_MS,
+    `catchup_complete for ${last.id}`,
+  );
+  const catchupAt = catchup.at;
+  // A socket the page opened for the target after the restore. Today's page opens one; fix F's kept socket names the
+  // session in its catch-up instead, so none is expected and the recovery is timed from the render.
+  const socket = tab.sockets.filter((entry) => entry.at >= restoreAt && entry.url.includes(last.id)).pop() ?? null;
+  const lastBytes = tab.bytesOf(new RegExp(`/api/sessions/${last.id}/bootstrap$`), 0, Infinity);
+  if (lastBytes === 0) {
+    throw new Error(`no bootstrap bytes recorded for the last switch to ${last.id}`);
+  }
+  // An abort reaches the server only when the link returns, so each superseded bootstrap's
+  // response was written in full during the blackout: its size on the wire, read from the
+  // server. The browser never counts those bytes — an aborted request fails instead of
+  // finishing — so the proxy's counters cannot attribute them either.
+  let supersededServerBytes = 0;
+  for (const target of clicks.slice(0, -1)) {
+    supersededServerBytes += (await api.bootstrapWireBytes(target.id)).wireBytes;
+  }
+  return {
+    restoreToRenderedMs: Math.max(shownAt, catchupAt) - restoreAt,
+    // The two parts of the restore: the last switch's render, and the socket's catch-up.
+    shownMs: shownAt - restoreAt,
+    catchupMs: catchupAt - restoreAt,
+    socketMs: socket === null ? null : socket.at - restoreAt,
+    lastFloorMs: floorMs(lastBytes),
+    lastBootstrapBytes: lastBytes,
+    supersededServerBytes,
+    blackoutProxyBytes: proxy.counters(),
+    // Every request and socket frame of the restore-to-shown window, on the page and on its service worker.
+    trace: traceInWindow(tab.traceFrom(restoreAt), tabs.workerTrace(restoreAt), shownAt - restoreAt),
+  };
 }
 
 // Scenario 5: a 30 s blackout that resets every connection when it starts.

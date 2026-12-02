@@ -3,9 +3,12 @@
 // synthetic poll records.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
-import { statusPollCounts, traceInWindow } from './scenarios.mjs';
+import { heldBlackoutBody, heldNetLogPath, statusPollCounts, traceInWindow, withLink } from './scenarios.mjs';
 
 // A tab whose status polls are the given records, oldest first: `{url, status (200 or 304 as the page sees it),
 // wireStatus, body}`.
@@ -131,4 +134,114 @@ test('a request in flight in the window is traced, and one that finished before 
   assert.deepEqual(trace.workers.map((request) => request.url), ['w']);
   assert.deepEqual(trace.frames.map((frame) => frame.type), ['stream']);
   assert.deepEqual(trace.bytes, { requestsLanded: 1000, workersLanded: 300, frames: 40 });
+});
+
+// The sessions a held repetition clicks, and the proxy's blackout it starts.
+const HELD_SESSIONS = {
+  open: { id: 'open-session' },
+  held: ['held-1', 'held-2', 'held-3', 'held-4', 'held-5'].map((id) => ({ id })),
+};
+
+// The link of one held repetition's body, on fakes. `failures` is the list of failed requests the browser reports; the
+// body's wait to settle and each row it shows run `settle` and `showRow`, so a test can fail a request at either point.
+// `blackouts` and `rowsShown` record what the body did to the link.
+function heldLink({ failures = [], settle = () => {}, showRow = () => {} } = {}) {
+  const blackouts = [];
+  const rowsShown = [];
+  const frames = [];
+  const tabs = {
+    navigate: async () => {},
+    show: async () => {},
+    waitIdle: async () => settle(),
+    failures: () => failures,
+    workerTrace: () => [],
+  };
+  const tab = {
+    name: 'visible',
+    frames,
+    sockets: [],
+    ready: async () => {},
+    showRow: async (target) => {
+      rowsShown.push(target.id);
+      showRow(target);
+    },
+    watchSwitchPhase: async () => {},
+    clickSession: async () => {},
+    whenShown: async () => Date.now(),
+    bytesOf: () => 1000,
+    traceFrom: () => ({ requests: [], frames: [] }),
+  };
+  const proxy = { blackout: (options) => blackouts.push(options), counters: () => ({ sent: 1, received: 2 }) };
+  return { link: { proxy, tabs, tab }, blackouts, rowsShown, frames };
+}
+
+const FAILED_SESSIONS_REQUEST = {
+  at: Date.UTC(2026, 11, 2, 1, 1, 1, 431),
+  url: 'https://front.test/api/sessions/',
+  error: 'net::ERR_SSL_PROTOCOL_ERROR',
+  source: 'visible',
+};
+
+test('a held repetition with a failed request before its blackout is invalid and starts no blackout', async () => {
+  const failures = [];
+  const { link, blackouts, rowsShown } = heldLink({ failures, settle: () => failures.push(FAILED_SESSIONS_REQUEST) });
+  const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
+  assert.deepEqual(record, {
+    invalid: true,
+    failedRequests: [{
+      at: '2026-12-02T01:01:01.431Z',
+      source: 'visible',
+      url: 'https://front.test/api/sessions/',
+      error: 'net::ERR_SSL_PROTOCOL_ERROR',
+    }],
+  });
+  assert.deepEqual(blackouts, []);
+  assert.deepEqual(rowsShown, [], 'no row is shown once a request has failed');
+});
+
+test('a request that fails while a row is shown stops the repetition before the next row', async () => {
+  const failures = [];
+  const { link, blackouts, rowsShown } = heldLink({ failures, showRow: () => failures.push(FAILED_SESSIONS_REQUEST) });
+  const record = await heldBlackoutBody({ api: {}, sessions: HELD_SESSIONS }, link);
+  assert.equal(record.invalid, true);
+  assert.equal(record.failedRequests.length, 1);
+  assert.deepEqual(blackouts, []);
+  assert.deepEqual(rowsShown, ['held-1']);
+});
+
+test('a held repetition with no failed request before its blackout is timed, with the same record keys', async () => {
+  const { link, blackouts, frames } = heldLink();
+  // The last switch's catch-up frame names its session and lands after the restore, which the blackout sets 30 s out.
+  frames.push({ type: 'catchup_complete', at: Date.now() + 40000, text: JSON.stringify({ session_id: 'held-5' }) });
+  const ctx = { api: { bootstrapWireBytes: async () => ({ wireBytes: 500 }) }, sessions: HELD_SESSIONS };
+  const record = await heldBlackoutBody(ctx, link);
+  assert.equal(blackouts.length, 1, 'the blackout starts');
+  assert.deepEqual(Object.keys(record), [
+    'restoreToRenderedMs',
+    'shownMs',
+    'catchupMs',
+    'socketMs',
+    'lastFloorMs',
+    'lastBootstrapBytes',
+    'supersededServerBytes',
+    'blackoutProxyBytes',
+    'trace',
+  ]);
+  assert.equal(record.supersededServerBytes, 4 * 500, 'each of the four superseded bootstraps counts its wire bytes');
+});
+
+test('a held repetition writes its Chrome network log into the run\'s evidence directory', async () => {
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-held-netlog-'));
+  try {
+    const ctx = {
+      runDir, side: 'after', trustedSpki: '', frontPort: 9, api: { accessKey: 'test-key' },
+      origin: 'https://front.test', assets: new Map(),
+    };
+    const netLogPath = heldNetLogPath(ctx, 3);
+    await withLink(ctx, 'held', ['visible'], async () => {}, null, { netLogPath });
+    const netLog = JSON.parse(fs.readFileSync(netLogPath, 'utf8'));
+    assert.ok(Array.isArray(netLog.events) && netLog.events.length > 0, 'the log holds Chrome\'s events');
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
 });

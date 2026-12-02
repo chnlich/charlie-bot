@@ -424,6 +424,9 @@ fn parse_verdict(answer: &str, settled: &[Settled]) -> Result<Judgement, String>
         return Err("a refuse verdict cites no text".to_string());
       }
       let quote = match_key(cited);
+      if quote.is_empty() {
+        return Err("a refuse verdict cites no rendered text".to_string());
+      }
       let source = settled
         .iter()
         .find(|source| match_key(&source.text).contains(&quote))
@@ -516,6 +519,13 @@ mod tests {
     }
     let changed = parse_verdict(&refuse("Superseded code: delete it in the next change."), &settled);
     assert!(changed.is_err(), "a changed word is no quote: {changed:?}");
+  }
+
+  #[test]
+  fn a_refusal_with_only_markdown_markers_has_no_rendered_citation() {
+    let settled = [source("prompts/task_base.md", "- **Superseded code**: delete it in the same change.")];
+    let verdict = parse_verdict(&refuse("**"), &settled);
+    assert!(verdict.is_err(), "an empty rendered citation must not match every source: {verdict:?}");
   }
 
   #[test]

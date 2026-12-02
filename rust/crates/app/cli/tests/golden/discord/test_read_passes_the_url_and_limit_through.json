@@ -50,7 +50,8 @@
         "body": {
           "session_id": "abc",
           "url": "https://discord.com/channels/1/2/3",
-          "limit": 5
+          "limit": 5,
+          "before": null
         }
       }
     ]

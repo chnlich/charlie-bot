@@ -271,6 +271,7 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_stale_thread_refusal_exits_non_zero_with_the_detail_on_stderr",
   "test_read_defaults_to_the_session_thread_with_url_null_and_limit_50",
   "test_read_passes_the_url_and_limit_through",
+  "test_read_passes_before_and_limit_through",
   "test_limit_out_of_range_is_a_usage_error",
   "test_check_posts_an_empty_body_prints_the_readback_and_exits_zero_when_ok",
   "test_check_exits_one_after_printing_when_ok_is_false",

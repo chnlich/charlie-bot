@@ -2,45 +2,24 @@
 //! each human message between the old watermark and the mention must reach the round input first. Otherwise the
 //! watermark passes a message that no session has read.
 
-use charliebot_registry::FeatureContext;
-use serde_json::Value;
-
-use crate::thread_entry::{ThreadAdapter, ThreadMessage, ThreadReplyError, unread_after, watermark_of};
+use crate::thread_message::{IdOrdering, ThreadMessage, unread_after};
 
 /// The round input's lead line, which names the backlog it introduces.
 const BACKLOG_LEAD: &str = "Thread messages posted before this mention that no session had read:";
 
-/// The eligible thread messages posted after the session's watermark and before `mention_id`, oldest first. A session
-/// without a watermark takes every eligible message before the mention. A failed thread read is a failure of the summon.
-pub async fn summon_backlog(
-  adapter: &dyn ThreadAdapter,
-  features: &FeatureContext,
-  session_id: &str,
-  origin: &Value,
+/// Eligible thread messages after the session's watermark and before `mention_id`, oldest first. Without a watermark,
+/// every eligible message before the mention is returned.
+pub fn unread_before_mention(
+  messages: &[ThreadMessage],
+  watermark: Option<&str>,
   mention_id: &str,
-) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
-  let platform = adapter.platform();
-  let meta = features
-    .store
-    .get_session(session_id)
-    .await?
-    .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let messages = adapter.read_eligible(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let watermark = watermark_of(&meta, platform);
-  Ok(
-    unread_after(
-      &messages,
-      |message| message.eligible,
-      |message| message.id.as_str(),
-      watermark.as_deref(),
-      platform.id_key,
-    )
+  id_ordering: IdOrdering,
+) -> Vec<ThreadMessage> {
+  unread_after(messages, |message| message.eligible, |message| message.id.as_str(), watermark, id_ordering)
     .into_iter()
-    .filter(|message| platform.id_key.key(&message.id) < platform.id_key.key(mention_id))
+    .filter(|message| id_ordering.key(&message.id) < id_ordering.key(mention_id))
     .cloned()
-    .collect(),
-  )
+    .collect()
 }
 
 /// The round input for a summon: the backlog's messages, oldest first, under their lead line, then the mention's

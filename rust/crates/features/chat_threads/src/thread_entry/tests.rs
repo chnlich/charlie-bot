@@ -31,7 +31,6 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use super::*;
-use crate::summon_backlog::summon_backlog;
 
 const SCOPE: &str = "fakechat_reply_scope.md";
 
@@ -1750,7 +1749,9 @@ async fn accept_summon_routes_the_full_thread_before_creating_the_session() {
   let home = Home::with_router(command);
   let adapter = FakeAdapter::with_thread(&[("100", " first "), ("101", "second\nline")]);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  let (origin_value, block) = (origin(), summon_block());
+  let origin_value = origin();
+  let mut block = summon_block();
+  block["mention_id"] = json!("102");
 
   let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin_value, &block)).await.unwrap();
 

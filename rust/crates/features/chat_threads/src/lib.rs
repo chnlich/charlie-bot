@@ -15,6 +15,7 @@ pub mod summon_backlog;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod thread_entry;
+mod thread_message;
 pub mod thread_read;
 
 pub use entry::register;

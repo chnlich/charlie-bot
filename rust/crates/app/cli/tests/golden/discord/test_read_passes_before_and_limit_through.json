@@ -1,0 +1,49 @@
+{
+  "argv": [
+    "discord",
+    "read",
+    "--before",
+    "1234567890123456789",
+    "--limit",
+    "5",
+    "--session",
+    "abc"
+  ],
+  "cwd": "{root}",
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "messages": [],
+        "watermark_id": null,
+        "more_older": false
+      }
+    }
+  ],
+  "expect": {
+    "stdout": "{\"messages\": [], \"watermark_id\": null, \"more_older\": false}\n",
+    "stderr": "",
+    "exit": 0,
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/internal/discord/read",
+        "query": "",
+        "headers": {
+          "Authorization": null,
+          "X-CharlieBot-Caller-Session": null,
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "session_id": "abc",
+          "url": null,
+          "limit": 5,
+          "before": "1234567890123456789"
+        }
+      }
+    ]
+  }
+}

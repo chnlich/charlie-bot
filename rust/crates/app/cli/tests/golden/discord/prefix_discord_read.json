@@ -38,7 +38,8 @@
         "body": {
           "session_id": "abc",
           "url": null,
-          "limit": 5
+          "limit": 5,
+          "before": null
         }
       }
     ]

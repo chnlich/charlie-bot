@@ -493,6 +493,7 @@ mod tests {
   use super::*;
   use crate::test_support::{Answer, Home, serve};
   use charliebot_compat::http_client;
+  use charliebot_tasks::session_archive;
 
   #[test]
   fn a_composite_id_splits_into_its_message_id() {
@@ -552,6 +553,89 @@ mod tests {
     assert!(error.to_string().contains("oc_synthetic_post"), "the error names the chat: {error}");
     let requests = stub.requests.lock().unwrap();
     assert!(requests.iter().all(|request| !request.target.contains("/reply")), "no reply was posted");
+  }
+
+  fn thread_item(message_id: &str, create_time: &str, text: &str) -> Value {
+    json!({
+      "message_id": message_id,
+      "create_time": create_time,
+      "thread_id": "omt_thread",
+      "chat_id": "oc_chat",
+      "sender": {"id": "ou_synthetic_member", "sender_type": "user"},
+      "msg_type": "text",
+      "body": {"content": json!({"text": text}).to_string()},
+    })
+  }
+
+  fn thread_event(message_id: &str, create_time: &str, text: &str) -> Message {
+    Message {
+      tenant_key: "tk_synthetic".to_string(),
+      chat_id: "oc_chat".to_string(),
+      message_id: message_id.to_string(),
+      root_id: Some("om_root".to_string()),
+      thread_id: Some("omt_thread".to_string()),
+      create_time: create_time.to_string(),
+      sender_open_id: "ou_synthetic_member".to_string(),
+      mentions: Vec::new(),
+      text: Some(text.to_string()),
+    }
+  }
+
+  #[tokio::test]
+  async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
+    let history = json!({
+      "code": 0,
+      "data": {
+        "items": [
+          thread_item("om_root", "1700000000000", "first question"),
+          thread_item("om_follow", "1700000000100", "follow-up without a mention"),
+          thread_item("om_mention", "1700000000300", "please answer"),
+        ],
+        "has_more": false,
+      },
+    });
+    let stub = serve(move |request| {
+      if request.target.contains("/messages") {
+        Answer::json(history.clone())
+      } else {
+        Answer::json(json!({"code": 0, "data": {}}))
+      }
+    })
+    .await;
+    let home = Home::new();
+    let session_id = summon_session_id("tk_synthetic", "oc_chat", "om_root");
+    let origin = json!({
+      "tenant_key": "tk_synthetic", "chat_id": "oc_chat", "root_id": "om_root", "thread_id": "omt_thread",
+    });
+    home.thread_session(&session_id, origin, Some("1700000000000-om_root")).await;
+    let ttl_since = UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses");
+    session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(ttl_since)).await.unwrap();
+    assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 1);
+    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
+    let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
+    let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");
+    let adapter: Arc<dyn ThreadAdapter> =
+      Arc::new(FeishuThreadAdapter::with_client(Bot::new(Arc::clone(&home.features), stub.base_url.clone()), client));
+
+    let follow = Inbound::Follow(thread_event("om_follow", "1700000000100", "follow-up without a mention"));
+    assert_eq!(route_inbound(&adapter, &home.features, follow).await.unwrap(), None);
+    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
+
+    let mention = Inbound::Summon(thread_event("om_mention", "1700000000300", "please answer"));
+    assert_eq!(route_inbound(&adapter, &home.features, mention).await.unwrap(), Some(session_id.clone()));
+
+    assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
+    let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();
+    assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
+    let stored: String = home
+      .features
+      .store
+      .load_chat_events_sync(&session_id)
+      .unwrap()
+      .iter()
+      .map(|event| event.to_value().to_string())
+      .collect();
+    assert!(stored.contains("follow-up without a mention"), "{stored}");
   }
 
   #[test]

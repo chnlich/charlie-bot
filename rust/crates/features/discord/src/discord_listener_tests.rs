@@ -31,6 +31,7 @@ use super::{
 };
 use crate::discord_client::{DiscordClient, message_content_intent_enabled};
 use crate::test_support::{ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN};
+use charliebot_tasks::session_archive;
 
 const GUILD: &str = "900000000000000010";
 const PARENT: &str = "900000000000000020";
@@ -844,6 +845,52 @@ async fn test_archived_session_skips_an_unmentioned_message() {
   assert_eq!(home.features.store.get_session(&sid).await.unwrap().unwrap().status, SessionStatus::Archived);
   let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
+}
+
+/// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
+fn long_ago() -> charliebot_store::metadata::UtcDateTime {
+  charliebot_store::metadata::UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
+}
+
+#[tokio::test]
+async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_reopens_it_with_the_follow_up() {
+  const FOLLOW: &str = "900000000000000035";
+  let home = Home::new(true).await;
+  home
+    .fake()
+    .channel_objects
+    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
+  home.fake().channel_objects.insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = summon_session_id(GUILD, THREAD);
+  home.thread_session(&sid, origin(THREAD), Some("999")).await;
+  session_archive::write_fields(&home.features.store, &sid, "ttl", Some(long_ago())).await.unwrap();
+  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 1);
+  assert_eq!(home.features.store.task_state(&sid).unwrap(), "archived");
+
+  let mut follow = message(FOLLOW, THREAD);
+  follow["mentions"] = json!([]);
+  follow["content"] = json!("the follow-up");
+  assert_eq!(handle_message_create(&follow, &home.features, discord_client(&home), BOT_USER).await.unwrap(), None);
+  let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
+  assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
+
+  home.fake().channels.insert(
+    THREAD.to_string(),
+    vec![
+      thread_message(FOLLOW, ALLOWED_USER, false, "the follow-up"),
+      thread_message(MENTION, ALLOWED_USER, false, "plan the release"),
+    ],
+  );
+  let accepted =
+    handle_message_create(&message(MENTION, THREAD), &home.features, discord_client(&home), BOT_USER).await.unwrap();
+
+  assert_eq!(accepted, Some(sid.clone()));
+  assert_eq!(home.features.store.task_state(&sid).unwrap(), "open");
+  let meta = home.features.store.get_session(&sid).await.unwrap().unwrap();
+  assert_eq!(session_archive::mode_of(&meta).unwrap(), session_archive::ArchiveMode::Ttl);
+  let stored: String =
+    home.features.store.load_chat_events_sync(&sid).unwrap().iter().map(|event| event.to_value().to_string()).collect();
+  assert!(stored.contains("the follow-up"), "{stored}");
 }
 
 #[tokio::test]

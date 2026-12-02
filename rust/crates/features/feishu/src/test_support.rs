@@ -76,6 +76,10 @@ impl Home {
       .expect("the synthetic credentials write");
 
     let mut registry = charliebot_registry::Registry::new();
+    registry.register_package("runtime.tasks", charliebot_tasks::register).expect("the task slots register");
+    registry
+      .register_package("features.chat_threads", charliebot_chat_threads::register)
+      .expect("the thread archive config registers");
     registry.register_package("features.feishu", crate::register).expect("the Feishu package registers");
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("the synthetic Feishu config loads");

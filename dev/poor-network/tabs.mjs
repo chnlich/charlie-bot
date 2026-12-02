@@ -141,6 +141,9 @@ export class Tab {
   // Every request the host's network change dropped: {at, url}. A document among them means the measurement
   // recorded the host's behaviour, not the page's.
   networkChanged = [];
+  // Every request that failed, as {at, url, error}, oldest first. A failed request is not a finished one: a held
+  // repetition with a failure before its blackout is invalid.
+  failures = [];
   // Every report the page sent through PAGE_REPORT_BINDING, oldest first, as the page wrote it.
   reports = [];
   // The URLs whose 200 bodies the tab keeps, as `request.body` text: a request's body reads after it finishes. A
@@ -436,11 +439,18 @@ export class Tab {
   // Chrome reports no event for a request that a navigation cancels, so the requests of a replaced document end at the
   // commit of the document that replaces it. A settle that waited on them would wait until its timeout.
   endReplacedRequests(loaderId) {
+    const at = Date.now();
     for (const request of this.requests.values()) {
       if (request.finishAt === null && request.failed === null && request.loaderId !== loaderId) {
-        request.failed = 'net::ERR_ABORTED: the document was replaced';
+        this.recordFailure(request, 'net::ERR_ABORTED: the document was replaced', at);
       }
     }
+  }
+
+  // Marks `request` failed with `error`, and records the failure with its time in `failures`.
+  recordFailure(request, error, at) {
+    request.failed = error;
+    this.failures.push({ at, url: request.url, error });
   }
 
   // Routes one CDP event of this tab.
@@ -506,7 +516,7 @@ export class Tab {
       case 'Network.loadingFailed': {
         const request = this.requests.get(message.params.requestId);
         if (request) {
-          request.failed = message.params.errorText;
+          this.recordFailure(request, message.params.errorText, at);
           if (message.params.errorText === NETWORK_CHANGED_ERROR) {
             this.networkChanged.push({ at, url: request.url });
           }
@@ -673,6 +683,14 @@ export class Tabs {
     return this.#worker.traceFrom(origin).requests;
   }
 
+  // Every request that failed on a tab or on the service worker, oldest first: {at, url, error, source}, where `source`
+  // is the tab's name, or 'service worker'.
+  failures() {
+    return [...this.#tabs, this.#worker]
+      .flatMap((tab) => tab.failures.map((failure) => ({ ...failure, source: tab.name })))
+      .sort((left, right) => left.at - right.at);
+  }
+
   // Opens a tab, with the access key on every request and, for `local` CDN files, the intercepted CDN patterns.
   // `initScript`, when given, runs in each document of the tab before the page's own scripts. A background tab opens
   // hidden, so a scenario's other tabs never take the active state from the tab it shows.
@@ -740,27 +758,25 @@ export class Tabs {
   // Waits until every request that is in flight now has finished. The page's own polls keep starting and finishing
   // while it runs, and over the shaped link some are always in flight; a request that starts after this call does not
   // hold the settle, so the wait ends with the load that was under way when it began. When `ignore` is passed, requests
-  // matching `ignore(request)` are left out of the wait.
-  async waitIdle(timeoutMs, { ignore = null } = {}) {
+  // matching `ignore(request)` are left out of the wait. A failed request counts as settled, unless `failFast` is set:
+  // then a failed request never counts as finished, and the wait ends at the first failure in the browser, which
+  // failures() lists.
+  async waitIdle(timeoutMs, { ignore = null, failFast = false } = {}) {
     const pending = this.#tabs.flatMap((tab) =>
       [...tab.requests.entries()]
         .filter(([, request]) => request.finishAt === null && request.failed === null && (!ignore || !ignore(request)))
         .map(([requestId]) => ({ tab, requestId })),
     );
+    const settled = (request) => request.finishAt !== null || (!failFast && request.failed !== null);
     await waitFor(
       () =>
-        pending.every(({ tab, requestId }) => {
-          const request = tab.requests.get(requestId);
-          return request.finishAt !== null || request.failed !== null;
-        }),
+        (failFast && this.failures().length > 0) ||
+        pending.every(({ tab, requestId }) => settled(tab.requests.get(requestId))),
       timeoutMs,
       'the page to settle',
     ).catch((caught) => {
       const stuck = pending
-        .filter(({ tab, requestId }) => {
-          const request = tab.requests.get(requestId);
-          return request.finishAt === null && request.failed === null;
-        })
+        .filter(({ tab, requestId }) => !settled(tab.requests.get(requestId)))
         .map(({ tab, requestId }) => `${tab.name} ${tab.requests.get(requestId).url.slice(0, 120)}`);
       throw new Error(`${caught.message}; still in flight: ${stuck.slice(0, 10).join(' | ')}`);
     });

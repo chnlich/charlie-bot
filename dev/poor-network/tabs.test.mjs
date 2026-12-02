@@ -194,6 +194,58 @@ test('waitIdle skips requests matched by ignore while waiting on others', async 
   assert.notEqual(tab.requests.get('asset').finishAt, null);
 });
 
+// Tabs on a browser that answers every call and reports no events: the test feeds each tab's events itself.
+async function quietTabs(name) {
+  const browser = {
+    send: async () => ({}),
+    onMessage: () => {},
+    newPage: async () => ({targetId: 'page-1', send: async () => ({})}),
+  };
+  const tabs = new Tabs({browser, assets: new Map(), accessKey: 'k', origin: 'https://front.test', cdn: 'link'});
+  return {tabs, tab: await tabs.open(name)};
+}
+
+const sent = (requestId, url) => ({method: 'Network.requestWillBeSent', params: {requestId, request: {url}}});
+const failed = (requestId) => ({
+  method: 'Network.loadingFailed',
+  params: {requestId, errorText: 'net::ERR_SSL_PROTOCOL_ERROR'},
+});
+
+test('a failed request is recorded with its time, its error and the tab it failed on', async () => {
+  const {tabs, tab} = await quietTabs('visible');
+  tab.handle(sent('api', 'https://front.test/api/sessions/'));
+  const before = Date.now();
+  tab.handle(failed('api'));
+  const failures = tabs.failures();
+  assert.equal(failures.length, 1);
+  assert.deepEqual(
+    {url: failures[0].url, error: failures[0].error, source: failures[0].source},
+    {url: 'https://front.test/api/sessions/', error: 'net::ERR_SSL_PROTOCOL_ERROR', source: 'visible'},
+  );
+  assert.ok(failures[0].at >= before && failures[0].at <= Date.now(), 'the failure carries the time it was reported');
+});
+
+test('a fail-fast wait ends at a failed request, which it does not count as finished', async () => {
+  const {tabs, tab} = await quietTabs('visible');
+  tab.handle(sent('slow', 'https://front.test/api/a'));
+  tab.handle(sent('failing', 'https://front.test/api/b'));
+  const waiting = tabs.waitIdle(5000, {failFast: true});
+  setTimeout(() => tab.handle(failed('failing')), 40);
+  await waiting;
+  assert.equal(tab.requests.get('failing').finishAt, null, 'the failed request is not counted as finished');
+  assert.equal(tab.requests.get('slow').finishAt, null, 'the wait does not go on for the request still in flight');
+  assert.deepEqual(tabs.failures().map((failure) => failure.url), ['https://front.test/api/b']);
+});
+
+test('an idle wait without failFast counts a failed request as settled, as the other scenarios expect', async () => {
+  const {tabs, tab} = await quietTabs('visible');
+  tab.handle(sent('failing', 'https://front.test/api/b'));
+  setTimeout(() => tab.handle(failed('failing')), 40);
+  await tabs.waitIdle(5000);
+  assert.equal(tab.requests.get('failing').finishAt, null);
+  assert.equal(tab.requests.get('failing').failed, 'net::ERR_SSL_PROTOCOL_ERROR');
+});
+
 // A browser whose tabs report their document's visibility. The activation reaches the other documents after
 // `hideDelayMs`, as Chrome's does: Target.activateTarget returns before the other tabs report hidden.
 function visibilityBrowser(hideDelayMs) {

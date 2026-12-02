@@ -29,6 +29,7 @@ use charliebot_tasks::completion::{
 };
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
 use charliebot_tasks::routes;
+use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 use charliebot_tasks::test_support::{FailingPendingTriggers, NoPendingTriggers};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -666,7 +667,7 @@ async fn implement_completion_requires_review_and_landing_evidence() {
       TaskProfile::Worker,
       "Implement",
       TaskSpec {
-        goal: "synthetic implementation".into(),
+        goal: task_spec_markdown("synthetic implementation"),
         repo_path: Some(repo.to_string_lossy().into_owned()),
         base_branch: Some("main".into()),
         task_type: Some(TaskType::Implement),
@@ -681,6 +682,9 @@ async fn implement_completion_requires_review_and_landing_evidence() {
   work.repo_path = Some(repo.to_string_lossy().into_owned());
   work.base_branch = Some("main".into());
   h.register_record(work).await;
+  let work_dir = h.base.store.run_dir(&task.id, "work-run");
+  fs::create_dir_all(&work_dir).unwrap();
+  fs::write(work_dir.join("report.md"), "Synthetic implementation completed.").unwrap();
   h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;
 
   let meta = h.base.store.load_task_meta(&task.id).await.unwrap();
@@ -734,7 +738,7 @@ async fn worker_automatic_close_with_forged_landing_ref_stays_open() {
       TaskProfile::Worker,
       "Implement",
       TaskSpec {
-        goal: "synthetic implementation".into(),
+        goal: task_spec_markdown("synthetic implementation"),
         repo_path: Some(repo.to_string_lossy().into_owned()),
         base_branch: Some("main".into()),
         task_type: Some(TaskType::Implement),
@@ -749,6 +753,9 @@ async fn worker_automatic_close_with_forged_landing_ref_stays_open() {
   work.repo_path = Some(repo.to_string_lossy().into_owned());
   work.base_branch = Some("main".into());
   h.register_record(work).await;
+  let work_dir = h.base.store.run_dir(&task.id, "work-run");
+  fs::create_dir_all(&work_dir).unwrap();
+  fs::write(work_dir.join("report.md"), "Synthetic implementation completed.").unwrap();
   h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;
   let mut review = new_run(&task.id, "review-run");
   review.kind = RunKind::Review;
@@ -1252,7 +1259,7 @@ async fn open_manager_chain_creates_workers_without_user_input_at_any_depth() {
     Some(&grandchild.id),
     TaskProfile::Worker,
     Some(TaskSpec {
-      goal: "synthetic implementation".into(),
+      goal: task_spec_markdown("synthetic implementation"),
       repo_path: None,
       base_branch: None,
       task_type: Some(TaskType::Implement),
@@ -1287,7 +1294,7 @@ async fn queued_retry_launch_skips_parent_reauthorization_when_root_closes() {
         Some(&root.id),
         TaskProfile::Worker,
         Some(TaskSpec {
-          goal: "synthetic implementation".into(),
+          goal: task_spec_markdown("synthetic implementation"),
           repo_path: None,
           base_branch: None,
           task_type: Some(TaskType::Implement),
@@ -1372,7 +1379,7 @@ async fn queued_retry_launch_skips_parent_reauthorization_when_root_closes() {
         Some(&verify_root.id),
         TaskProfile::Worker,
         Some(TaskSpec {
-          goal: "synthetic verification".into(),
+          goal: task_spec_markdown("synthetic verification"),
           repo_path: None,
           base_branch: None,
           task_type: Some(TaskType::Verify),

@@ -221,7 +221,8 @@ fn main() -> Result<()> {
 
   let mut write_allowed = BTreeSet::new();
   let writable = iter::once(&paths.clone).chain(&paths.owned).chain(iter::once(&round_cgroup)).map(PathBuf::as_path);
-  for path in writable.chain(DEVICE_PATHS.iter().map(Path::new)) {
+  let allowed_paths = writable.chain(DEVICE_PATHS.iter().map(Path::new));
+  for path in allowed_paths {
     write_allowed.insert(fs::canonicalize(path).with_context(|| format!("cannot resolve {}", path.display()))?);
   }
   let abi = restrict(&write_allowed)?;

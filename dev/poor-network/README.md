@@ -732,7 +732,7 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 
 | Files | Runs in |
 |---|---|
-| `aa`, `before-store`, `chrome`, `foryou-shots`, `report`, `scenario-map`, `search`, `segments` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
+| `aa`, `before-store`, `chrome`, `foryou-shots`, `proxy`, `report`, `scenario-map`, `search`, `segments` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.1 s unit gate |
 | `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
 | `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
 | `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |
@@ -769,6 +769,10 @@ check that an improve trial side stops with the bench lock named when the lock s
 lock is free, and passes through a command exit of 75 without reporting a lock timeout. One test runs the bench's lock
 path under a replaced `HOME` and checks that it names the passwd-home file. The search tests check the
 search view's arithmetic (see "Search view").
+
+`proxy.test.mjs` fetches a `Connection: close` body through the proxy ten times, one fetch per test case, on a fast link.
+The mid-quantum case in `proxy.integration.test.mjs` sends a 5,000-byte body over the real link: its last byte arrives
+on the link's schedule, and its end follows that byte.
 
 The step-gate tests check the yield rule (a process queued behind the lock gets it after the step it waits for, and
 nothing yields when nothing waits), the yield's wait (a holder that keeps the lock past 60 s does not fail the yield, a

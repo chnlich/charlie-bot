@@ -39,8 +39,11 @@ while IFS=' ' read -r old_sha new_sha refname; do
   done <<< "$commits"
 done
 
+# The scanner runs with a bare environment. TMPDIR passes through when the caller set it, so the scanner's mktemp
+# creates its directory where this hook's does; when TMPDIR is unset, mktemp uses its default directory.
 env -i \
   PATH="$PATH" \
+  ${TMPDIR:+"TMPDIR=$TMPDIR"} \
   HOME="$home" \
   CHARLIEBOT_HOME="$home" \
   CLAUDE_CONFIG_DIR="$claude" \

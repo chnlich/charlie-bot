@@ -78,14 +78,12 @@ use crate::review_text;
 use crate::web_screenshots;
 
 pub(crate) mod ci_gate;
+pub(crate) use ci_gate::CiSnapshot;
+pub use ci_gate::{CheckRow, CiVerdict, NOT_STARTED_SECS, TIMEOUT_SECS};
 
 /// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
 pub const LANDING_FILE_NAME: &str = "landing.json";
 
-/// An expected workflow still unregistered this many seconds after its head sha was pushed is `ci-not-started`.
-pub const NOT_STARTED_SECS: i64 = 600;
-/// Checks still unfinished this many seconds after their head sha was pushed are `ci-timeout`.
-pub const TIMEOUT_SECS: i64 = 5400;
 /// Rebase rounds one landing call allows before it refuses to keep racing main.
 const MAX_LANDING_ROUNDS: usize = 5;
 /// The longest a turn holder waits for CI on the head it is about to land, in seconds. A test overrides it.
@@ -128,15 +126,6 @@ impl LandOptions {
     }
     Ok(())
   }
-}
-
-/// One landed commit's check row: a check run on the head sha.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckRow {
-  pub name: String,
-  pub conclusion: Option<String>,
-  pub url: Option<String>,
-  pub completed_at: Option<String>,
 }
 
 /// The landing record the plan's schema pins: one JSON object on stdout, the same content in the
@@ -981,8 +970,10 @@ async fn land_in(
     outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, Some(&pr_text)).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
     let (pr_url, pr_number) = ensure_draft_pr(ctx, &ctx.repo, published, &pr_text).await?;
+    let workflows = workflow_files_at(&ctx.worktree, &sha).await?;
     let CiSnapshot { verdict, checks, ci_passed_at } =
-      ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, &sha, head_pushed_at.as_deref()).await?;
+      ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, &sha, &workflows, head_pushed_at.as_deref())
+        .await?;
     let stop = match verdict {
       CiVerdict::Pass | CiVerdict::Waiting => None,
       CiVerdict::Failed { .. } => Some(STATE_CI_FAILED),
@@ -1046,21 +1037,6 @@ async fn has_unlanded_commits(worktree: &Path, base_ref: &str) -> anyhow::Result
   Ok(out.lines().any(|line| line.starts_with('+')))
 }
 
-/// One CI read of a head sha: the verdict, the check rows and the latest completed check time.
-#[derive(Clone, Debug)]
-pub(crate) struct CiSnapshot {
-  pub verdict: CiVerdict,
-  pub checks: Vec<CheckRow>,
-  pub ci_passed_at: Option<String>,
-}
-
-impl CiSnapshot {
-  /// The read of a landing that has no CI read, such as an ungated head or a conflicted rebase.
-  fn unread() -> Self {
-    Self { verdict: CiVerdict::Waiting, checks: Vec::new(), ci_passed_at: None }
-  }
-}
-
 /// The GitHub reads of a queued landing: the CI verdict of a head sha, and the close of a landed branch's PRs. The
 /// queued command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
@@ -1083,7 +1059,8 @@ impl LandRemote for GitHub {
     sha: &str,
     head_pushed_at: Option<&str>,
   ) -> anyhow::Result<CiSnapshot> {
-    ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, sha, head_pushed_at).await
+    let workflows = workflow_files_at(&ctx.worktree, sha).await?;
+    ci_gate::read_snapshot(&ctx.worktree, &ctx.repo, &ctx.branch_name, sha, &workflows, head_pushed_at).await
   }
 
   async fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> anyhow::Result<()> {
@@ -1710,15 +1687,6 @@ async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Result<Vec<(Str
   Ok(files)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CiVerdict {
-  Pass,
-  Waiting,
-  NotStarted { workflow: String },
-  Timeout,
-  Failed { failing: Vec<CheckRow> },
-}
-
 /// Whether a rebase that rewrote the head counts as a retry: the landing's first rebase of a task
 /// without a previous round is the initial base, not a loss against main; every later rewrite —
 /// a push rejection's re-rebase, or a rebase after main moved — counts one.
@@ -1737,12 +1705,6 @@ fn carried_pushed_at(prev: Option<&LandingRecord>, sha: &str, now: &str) -> Opti
 
 fn now_rfc3339() -> String {
   OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
-}
-
-fn elapsed_secs(pushed_at: &str) -> anyhow::Result<i64> {
-  let pushed = OffsetDateTime::parse(pushed_at, &Rfc3339)
-    .map_err(|error| anyhow::anyhow!("landing record's head_pushed_at is not RFC 3339 ({pushed_at}): {error}"))?;
-  Ok((OffsetDateTime::now_utc() - pushed).whole_seconds())
 }
 
 /// Read the task session directory's `landing.json`. A malformed record is an error, never a

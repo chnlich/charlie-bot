@@ -197,7 +197,7 @@ test('a yield waits out a taker that holds past RELEASE_TAKE_MS, then retakes', 
 // point, once the first taker holds the lock, so the early return is forced on every run and no timing window decides
 // it. The first taker keeps the lock 200 ms after the read, so its release stamp comes well after the read at the
 // millisecond resolution of the stamps.
-test('a takers wait ends after the holder releases, even when one queue read lists no taker', { timeout: 60000 }, async () => {
+test('a takers wait ends after the holder releases, though a read lists no taker', { timeout: 60000 }, async () => {
   const gate = await openGate(60000, { lockWaitSeconds: 30 });
   await gate.take();
   const marker = path.join(home, 'omitted-holder');

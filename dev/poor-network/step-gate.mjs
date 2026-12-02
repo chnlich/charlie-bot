@@ -61,6 +61,23 @@ function pidsIn(stdout) {
   return stdout.split('\n').filter((line) => line.length > 0);
 }
 
+// Whether the process at `pid` is still running. A zombie has exited, so it does not count, and a pid with no /proc
+// entry is gone.
+function processLives(pid) {
+  let stat;
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+  // The state is the first field after the command name, which sits in parentheses and may hold ')'.
+  const state = stat.charAt(stat.lastIndexOf(')') + 2);
+  return state !== 'Z' && state !== 'X';
+}
+
 export class BenchGate {
   #lockWaitSeconds;
   #capMs;
@@ -254,21 +271,25 @@ export class BenchGate {
     return record;
   }
 
-  // Waits until each pid in `pids` has taken the lock or left the queue, and returns the wait in ms. A queued pid is a
-  // fault only when the lock has no holder while it stays queued for `takeMs` in total: a stretch in which a holder
-  // keeps the lock does not count. The wait ends at the budget, which throws.
+  // Waits until each pid in `pids` has taken the lock or left the queue, and returns the wait in ms. A pid has taken
+  // the lock when /proc/locks lists it as the holder, and has left when its process is gone. A live pid that is neither
+  // listed as a waiter nor the holder is still on its way to the queue: the kernel takes a waiter off the wait list
+  // when the lock is released, and lists it again only when it runs and finds the lock held. A queued pid is a fault
+  // only when the lock has no holder while it stays queued for `takeMs` in total: a stretch in which a holder keeps the
+  // lock does not count. The wait ends at the budget, which throws.
   async #waitForTakers(pids, releasedAt, budgetEnd) {
     // The lock-free time so far. A stretch counts when two samples in a row found the lock free.
     let freeMs = 0;
     let freeAt = null;
     for (;;) {
-      const held = await this.#lockHeld();
-      const queued = (await this.waiters()).filter((pid) => pids.includes(pid));
+      const holder = await this.#lockHolder();
+      const waiting = await this.waiters();
       const now = Date.now();
-      if (queued.length === 0) {
+      const open = pids.filter((pid) => waiting.includes(pid) || (pid !== holder && processLives(pid)));
+      if (open.length === 0) {
         return now - releasedAt;
       }
-      if (held) {
+      if (holder !== null) {
         freeAt = null;
       } else {
         if (freeAt !== null) {
@@ -277,7 +298,7 @@ export class BenchGate {
         freeAt = now;
         if (freeMs >= this.#takeMs) {
           throw new Error(
-            `queued process ${queued.join(', ')} did not take the bench lock: the lock had no holder ` +
+            `queued process ${open.join(', ')} did not take the bench lock: the lock had no holder ` +
               `for ${this.#takeMs} ms while it stayed queued`,
           );
         }
@@ -297,13 +318,13 @@ export class BenchGate {
     }
   }
 
-  // Whether /proc/locks lists a holder of the bench lock now.
-  async #lockHeld() {
+  // The pid that /proc/locks lists as holding the bench lock now, or null when none does.
+  async #lockHolder() {
     const { code, stdout, stderr } = await lockCall('bench_lock_hold_pid', []);
     if (code !== 0) {
       throw new Error(`bench_lock_hold_pid failed (${code}): ${stderr.trim()}`);
     }
-    return stdout.trim() !== '';
+    return stdout.trim() === '' ? null : Number(stdout.trim());
   }
 
   // The error of a yield that ran past its budget: it names the pids queued now and the lock's holder.

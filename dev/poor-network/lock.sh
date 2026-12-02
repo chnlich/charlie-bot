@@ -83,10 +83,14 @@ _bench_lock_dev_inode() {
 # _bench_lock_entries: print `hold <pid>` and `wait <pid>` for each FLOCK entry on the bench lock's file in /proc/locks.
 # A blocked request is listed with `->` first, so its line names the waiter that has not taken the lock. The lock file is
 # read for its device and inode only; the lock is never taken or released here.
+#
+# /proc/locks is read by one read call, through cat. A seq_file resumes its walk at a record index on each read call, so
+# a read loop over the file drops or repeats records when another process takes or releases a lock while the loop runs.
 _bench_lock_entries() {
   [[ -e $BENCH_LOCK_FILE ]] || return 0
-  local wanted _id kind rest state pid _advisory _mode device_inode
+  local wanted snapshot _id kind rest state pid _advisory _mode device_inode
   wanted=$(_bench_lock_dev_inode) || return $?
+  snapshot=$(cat /proc/locks) || return $?
   while read -r _id kind rest; do
     state=hold
     if [[ $kind == -\> ]]; then
@@ -98,7 +102,7 @@ _bench_lock_entries() {
     if [[ $device_inode == "$wanted" ]]; then
       printf '%s %s\n' "$state" "$pid"
     fi
-  done </proc/locks || return $?
+  done <<<"$snapshot"
   return 0
 }
 

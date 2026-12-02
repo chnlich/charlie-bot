@@ -32,7 +32,9 @@
 # belongs to the caller.
 #
 # Sourced, the file defines the same claimant and path functions the improve
-# runner uses for its clone scan. Executed, it prints the list.
+# runner uses for its clone scan. A sourcing caller that sets
+# USE_TRACKING_ORIGIN_STATE=1 reads each branch's origin copy from the
+# checkout's remote-tracking ref, with no network call. Executed, it prints the list.
 #
 # The branch state is read only after origin/main is fetched, because a stale
 # origin/main would make merge bases stale. The launches that read this list
@@ -138,7 +140,8 @@ print_claim() {
 # checkout holds for the branch, and to no when it does, and set branch_tip to that commit. A remote branch may have
 # advanced while still carrying that commit. A commit origin lacks is merge-tested on its pack
 # (dev/improve/claim-check.sh). An unreadable branch or origin stops the script. The result is a variable, not printed
-# output, so the exit stops the script rather than a subshell.
+# output, so the exit stops the script rather than a subshell. With USE_TRACKING_ORIGIN_STATE set to 1, origin's copy
+# is read from the checkout's remote-tracking ref instead (tracking_branch_local_only), and no network call is made.
 branch_is_local_only=no
 branch_tip=
 branch_local_only() {
@@ -150,6 +153,10 @@ branch_local_only() {
     exit 1
   fi
   branch_tip=$tip
+  if [[ ${USE_TRACKING_ORIGIN_STATE:-0} == 1 ]]; then
+    tracking_branch_local_only "$root" "$branch" "$tip"
+    return
+  fi
   if ! listing=$(git -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
     printf 'cannot read branch %s on origin from %s\n' "$branch" "$root" >&2
     exit 1
@@ -188,6 +195,48 @@ branch_local_only() {
     branch_is_local_only=yes
   else
     printf 'cannot compare branch %s with origin in %s: git merge-base exited %s: %s\n' \
+      "$branch" "$root" "$status" "$comparison" >&2
+    exit 1
+  fi
+}
+
+# tracking_branch_local_only <root> <branch> <tip>: branch_local_only's answer under USE_TRACKING_ORIGIN_STATE=1.
+# Origin's copy of the branch is the checkout's remote-tracking ref, which the checkout's own fetches and pushes
+# update, so the answer reads no network. A copy the checkout has not fetched or pushed reads as absent, and its
+# commit is local-only, which the claim check merge-tests from the pack. An unreadable ref stops the script.
+tracking_branch_local_only() {
+  local root=$1
+  local branch=$2
+  local tip=$3
+  local listing sha ref remote_tip= comparison status
+  if ! listing=$(git -C "$root" for-each-ref --format='%(objectname) %(refname)' "refs/remotes/origin/$branch"); then
+    printf 'cannot read the remote-tracking ref of branch %s in %s\n' "$branch" "$root" >&2
+    exit 1
+  fi
+  while read -r sha ref; do
+    if [[ $ref == "refs/remotes/origin/$branch" ]]; then
+      remote_tip=$sha
+    fi
+  done <<<"$listing"
+  if [[ -z $remote_tip ]]; then
+    branch_is_local_only=yes
+    return
+  fi
+  if [[ $remote_tip == "$tip" ]]; then
+    branch_is_local_only=no
+    return
+  fi
+  if comparison=$(git -C "$root" merge-base --is-ancestor "$tip" "$remote_tip" 2>&1); then
+    status=0
+  else
+    status=$?
+  fi
+  if (( status == 0 )); then
+    branch_is_local_only=no
+  elif (( status == 1 )); then
+    branch_is_local_only=yes
+  else
+    printf 'cannot compare branch %s with its remote-tracking ref in %s: git merge-base exited %s: %s\n' \
       "$branch" "$root" "$status" "$comparison" >&2
     exit 1
   fi

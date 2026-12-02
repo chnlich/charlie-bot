@@ -1161,6 +1161,8 @@ const FOCUS_DIRECTION: &str = "focused";
 const SYMLINK_DIRECTION: &str = "symlink_review";
 const SCOPE_TMPDIR_DIRECTION: &str = "scope_tmpdir";
 const OTHER_DIRECTION: &str = "test_ux";
+/// A file that the launcher's commit carries on origin/main, which the other directions' clone tests change.
+const MAIN_FILE: &str = "dev/leak-patterns.sh";
 /// The direction of the cache trim tests, and a neighbour whose cache the trim must leave alone.
 const TRIM_DIRECTION: &str = "target_trim";
 const NEIGHBOR_DIRECTION: &str = "target_neighbor";
@@ -3231,7 +3233,7 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
   world.git(&clone, &["push", "-q", "origin", "main"]);
   world.git(&clone, &["switch", "-q", &format!("improve/{OTHER_DIRECTION}/topic")]);
   // The uncommitted change sits in the checkout. The untracked file has no git entry at all.
-  fs::write(clone.join("base.md"), "changed\n").expect("the uncommitted change");
+  fs::write(clone.join(MAIN_FILE), "changed\n").expect("the uncommitted change");
   fs::write(clone.join("dropped.md"), "uncommitted\n").expect("the dropped path's uncommitted change");
   fs::write(clone.join("untracked.md"), "new\n").expect("the untracked file");
   // The ux round is running while this perf round builds its list, as a burst's rounds do.
@@ -3245,11 +3247,11 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   // Every path the running ux round's clone holds prints with its branch: the committed paths
   // carry unmerged commits, and the uncommitted and untracked paths are uncommitted work. The paths
-  // that origin/main lacks carry the absent field; base.md is on origin/main, so its uncommitted change
+  // that origin/main lacks carry the absent field; MAIN_FILE is on origin/main, so its uncommitted change
   // carries the local-only field.
   for carried in [
     format!("committed.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
-    format!("base.md\timprove/{OTHER_DIRECTION}/topic\tlocal-only"),
+    format!("{MAIN_FILE}\timprove/{OTHER_DIRECTION}/topic\tlocal-only"),
     format!("dropped.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
     format!("untracked.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
   ] {
@@ -3503,15 +3505,15 @@ fn an_idle_clones_branches_name_no_path_and_the_branch_stays() {
 fn a_running_rounds_clone_keeps_all_changed_paths() {
   let world = World::new();
   let clone = world.other_direction_clone(OTHER_DIRECTION);
-  // The topic adds two files and deletes `base.md`, which origin/main never drops.
+  // The topic adds two files and deletes MAIN_FILE, which origin/main never drops.
   world.git(&clone, &["switch", "-q", "-c", &format!("improve/{OTHER_DIRECTION}/partial")]);
   fs::write(clone.join("landed.md"), "landed\n").expect("the landed topic's file");
   fs::write(clone.join("unlanded.md"), "unlanded\n").expect("the unlanded topic's file");
-  fs::remove_file(clone.join("base.md")).expect("remove the base file");
+  fs::remove_file(clone.join(MAIN_FILE)).expect("remove the main file");
   world.git(&clone, &["add", "-A"]);
   world.git(&clone, &["commit", "-q", "-m", "synthetic partial topic"]);
   // Main later lands the added path, then changes it again.
-  let origin = world.other_direction_origin(OTHER_DIRECTION).display().to_string();
+  let origin = world.round_origin().display().to_string();
   let landing = world.sandbox.dir(&format!("landing/{OTHER_DIRECTION}"));
   world.git(&world.sandbox.dir("landing"), &["clone", "-q", &origin, OTHER_DIRECTION]);
   fs::write(landing.join("landed.md"), "landed\n").expect("the landed version");
@@ -3533,7 +3535,7 @@ fn a_running_rounds_clone_keeps_all_changed_paths() {
   // The other direction's clone holds the branch, so its commit comes from that clone.
   let partial = world.git(&clone, &["rev-parse", "HEAD"]);
   let mut expected = [
-    local_only_line("base.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
+    local_only_line(MAIN_FILE, &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
     local_only_line("landed.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
     format!("unlanded.md\timprove/{OTHER_DIRECTION}/partial\tabsent-on-origin-main"),
   ];
@@ -3580,23 +3582,72 @@ fn a_process_in_another_directions_clone_keeps_its_checked_out_branchs_paths() {
 
 #[test]
 #[ignore = "integration"]
-fn an_other_directions_clone_whose_fetch_fails_stops_the_round_with_exit_1() {
+fn an_other_directions_clone_that_refuses_the_transfer_stops_the_round_with_exit_1() {
   let world = World::new();
   let clone = world.other_direction_clone(OTHER_DIRECTION);
-  // The clone's origin is gone, so the fetch of its origin/main fails. The round must stop rather
-  // than build its in-flight list without the ux clone's files.
-  let gone = world.sandbox.root().join("gone.git").display().to_string();
-  world.git(&clone, &["remote", "set-url", "origin", &gone]);
+  // The clone's inflight ref is locked, so the local transfer of the round's origin/main into it fails. The round must
+  // stop and name that clone rather than build its in-flight list without the ux clone's files.
+  let lock = clone.join(".git/refs/improve/inflight").join(format!("{DIRECTION}.lock"));
+  fs::create_dir_all(lock.parent().expect("the ref directory")).expect("the ref directory");
+  fs::write(&lock, "").expect("the ref lock");
 
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
     stderr(&run).contains(&format!("cannot fetch origin/main in {}", clone.display())),
-    "the round did not name the clone it could not fetch:\n{}",
+    "the round did not name the clone it could not update:\n{}",
     run.describe()
   );
   assert!(!world.claude_ran(), "the round started without the ux clone's in-flight files");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clone_takes_the_round_main() {
+  let world = World::new();
+  let unreachable = world.other_direction_clone(OTHER_DIRECTION);
+  // The clone's origin is gone, and its checkout holds a committed branch that a process works on. The scan reads that
+  // branch's state too, so the round must read it without contacting origin.
+  let gone = world.sandbox.root().join("gone.git").display().to_string();
+  world.git(&unreachable, &["remote", "set-url", "origin", &gone]);
+  world.git(&unreachable, &["switch", "-q", "-c", &format!("improve/{OTHER_DIRECTION}/live")]);
+  fs::write(unreachable.join("committed.md"), "topic\n").expect("the committed file");
+  world.git(&unreachable, &["add", "-A"]);
+  world.git(&unreachable, &["commit", "-q", "-m", "synthetic live topic"]);
+  let mut process = std::process::Command::new("bash")
+    .arg("-c")
+    .arg("exec sleep 30")
+    .current_dir(&unreachable)
+    .spawn()
+    .expect("the clone process");
+  let cwd = format!("/proc/{}/cwd", process.id());
+  assert!(
+    wait_until(Duration::from_secs(5), || fs::read_link(&cwd).is_ok_and(|target| target == unreachable)),
+    "the clone process did not enter the clone"
+  );
+  // A reachable clone of the same origin. Both clones must take the round's one main commit.
+  let reachable = world.other_direction_clone("test_decoupling");
+  let round_main = world.git(&world.round_origin(), &["rev-parse", "main"]);
+
+  let run = world.run(&world.env());
+
+  process.kill().expect("stop the clone process");
+  process.wait().expect("reap the clone process");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for clone in [&unreachable, &reachable] {
+    let inflight = world.git(clone, &["rev-parse", &format!("refs/improve/inflight/{DIRECTION}")]);
+    assert_eq!(
+      inflight,
+      round_main,
+      "the clone {} did not take the round's main:\n{}",
+      clone.display(),
+      run.describe()
+    );
+  }
+  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let named = format!("committed.md\timprove/{OTHER_DIRECTION}/live\tabsent-on-origin-main");
+  assert!(list.lines().any(|line| line == named), "the in-flight list drops the unreachable clone's branch:\n{list}");
 }
 
 #[test]
@@ -3963,7 +4014,7 @@ fn another_clones_locked_origin_main_ref_does_not_stop_the_rounds_in_flight_read
   fs::write(clone.join("committed.md"), "topic\n").expect("the committed fixture file");
   world.git(&clone, &["add", "-A"]);
   world.git(&clone, &["commit", "-q", "-m", "synthetic topic"]);
-  // The origin's main moves ahead, so the runner's fetch has a ref to write, as a live host's does.
+  // The origin's main moves ahead of the clone's checkout, as a live host's does.
   world.git(&clone, &["switch", "-q", "main"]);
   fs::write(clone.join("advanced.md"), "later\n").expect("the main commit's file");
   world.git(&clone, &["add", "-A"]);
@@ -3971,10 +4022,10 @@ fn another_clones_locked_origin_main_ref_does_not_stop_the_rounds_in_flight_read
   world.git(&clone, &["push", "-q", "origin", "main"]);
   world.git(&clone, &["switch", "-q", &format!("improve/{OTHER_DIRECTION}/topic")]);
   // The uncommitted change sits in the checkout. The untracked file has no git entry at all.
-  fs::write(clone.join("base.md"), "changed\n").expect("the uncommitted change");
+  fs::write(clone.join(MAIN_FILE), "changed\n").expect("the uncommitted change");
   fs::write(clone.join("untracked.md"), "new\n").expect("the untracked file");
-  // The clone's own origin/main stays behind, so the fetch updates it, and a concurrent writer
-  // holds the ref lock while it does.
+  // The clone's own origin/main stays behind, and a concurrent writer holds its ref lock. The scan
+  // never writes that ref, so the lock must not stop the read.
   let behind = world.git(&clone, &["rev-parse", "HEAD~1"]);
   world.git(&clone, &["update-ref", "refs/remotes/origin/main", &behind]);
   fs::create_dir_all(clone.join(".git/refs/remotes/origin")).expect("the ref directory");
@@ -3983,8 +4034,8 @@ fn another_clones_locked_origin_main_ref_does_not_stop_the_rounds_in_flight_read
   let run = world.run(&world.env());
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  // The clone's checked-out topic branch claims nothing: no ux round runs, so the read reaches
-  // only the fetch, which the locked ref must not stop.
+  // The clone's checked-out topic branch claims nothing: no ux round runs, so the scan reads only the
+  // transfer of origin/main into the clone, which the locked origin/main ref must not stop.
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   assert!(list.trim().is_empty(), "the locked clone still claimed paths:\n{list}");
   assert!(

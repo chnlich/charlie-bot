@@ -322,15 +322,26 @@ rewrite_command() {
 # whose state the task store cannot name: the scanned direction's own round decides it. A clone holds one
 # checkout, so its claim is the work of the branch that checkout carries — the paths that the checked-out branch's
 # unmerged commits change, and the clone's dirty paths, while that round runs or a process runs in the clone, each
-# printed in the list's form against the main ref this scan fetched into the clone. A branch the checkout does not
+# printed in the list's form against the main ref this scan writes into the clone. A branch the checkout does not
 # carry claims no path, and its open pull request, when one exists, is already on the launcher's list.
+#
+# The scan's one network call is the round's own origin/main fetch. Every other clone takes that commit from the
+# round's clone by a local fetch, and each clone's branch state comes from its own remote-tracking refs, so a clone's
+# origin cannot fail the round.
 other_inflight_files() {
   source "$LAUNCH_DIR/inflight-files.sh"
-  local clone other merge_base main_ref origin_url current_branch
+  local clone other merge_base main_ref source_clone origin_url current_branch
   # A clone's local-only commit is in the clone alone, so its objects go to the launch's local-only directory here.
   INFLIGHT_LOCAL_ONLY_DIR="$LAUNCH_DIR/local-only"
   mkdir -p -- "$INFLIGHT_LOCAL_ONLY_DIR"
+  USE_TRACKING_ORIGIN_STATE=1
   main_ref="refs/improve/inflight/$direction"
+  # The round's own clone is the source of every transfer. The caller has checked its identity before this fetch
+  # writes into it.
+  source_clone="$ROUND_ROOT/charlie-bot"
+  origin_url=$(git -C "$source_clone" remote get-url origin) || fail 1 "cannot read the origin of $source_clone"
+  git -C "$source_clone" fetch --quiet --no-tags --no-write-fetch-head "$origin_url" \
+    +refs/heads/main:"$main_ref" || fail 1 "cannot fetch origin/main in $source_clone"
   for clone in "$HOME_DIR"/improve/*/charlie-bot; do
     [[ -d $clone ]] || continue
     [[ $clone == "$RUNNER_ROOT/charlie-bot" ]] && continue
@@ -344,9 +355,8 @@ other_inflight_files() {
     else
       mark_worktree_state "$clone" closed
     fi
-    origin_url=$(git -C "$clone" remote get-url origin) || fail 1 "cannot read the origin of $clone"
-    git -C "$clone" fetch --quiet --no-tags --no-write-fetch-head "$origin_url" \
-      +refs/heads/main:"$main_ref" || fail 1 "cannot fetch origin/main in $clone"
+    git -C "$clone" fetch --quiet --no-tags --no-write-fetch-head "$source_clone" \
+      +"$main_ref":"$main_ref" || fail 1 "cannot fetch origin/main in $clone from $source_clone"
     if [[ $current_branch != detached ]]; then
       if merge_base=$(git -C "$clone" merge-base "$main_ref" "$current_branch" 2>/dev/null); then
         if worktree_has_live_claimant "$clone" "$current_branch"; then
@@ -1280,6 +1290,9 @@ read_launch_env
 check_round_dependencies
 install_pattern_file
 rewrite_command
+# The round's clone is the source of the scan's transfers, so its identity is checked here, outside the scan's subshell:
+# inside it, the check's exit 4 would reach this shell as the subshell's exit 1.
+check_clone_identity
 # The call runs in a subshell. A function that exits inside a redirection keeps the redirection's saved output open in this
 # shell, so the round record's output would never reach its end and the wrapper would wait on it forever.
 ( other_inflight_files ) >>"$LAUNCH_DIR/inflight-files.txt" || exit 1

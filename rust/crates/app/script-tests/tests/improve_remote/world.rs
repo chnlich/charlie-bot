@@ -1537,23 +1537,21 @@ impl World {
     found
   }
 
-  /// A standalone clone of another direction at `improve/<name>/charlie-bot`. It is cloned from its own bare
-  /// origin at `remotes/<name>.git`, as the host worker's five clones are on the remote host.
+  /// A standalone clone of another direction at `improve/<name>/charlie-bot`, cloned from the round's origin. The
+  /// host's five clones are clones of one repository, so each clone's origin/main is the round's main.
   pub fn other_direction_clone(&self, name: &str) -> PathBuf {
-    let origin = self.sandbox.dir(&format!("remotes/{name}.git"));
-    let origin_text = origin.display().to_string();
-    let seed = self.sandbox.dir(&format!("seeds/{name}"));
-    self.git(&seed, &["init", "-q", "-b", "main"]);
-    fs::write(seed.join("base.md"), "base\n").expect("the seed's base file");
-    self.git(&seed, &["add", "-A"]);
-    self.git(&seed, &["commit", "-q", "-m", "synthetic base"]);
-    self.git(&seed, &["clone", "-q", "--bare", ".", &origin_text]);
+    let origin_text = self.round_origin().display().to_string();
     let root = self.sandbox.dir(&format!("remote/improve/{name}"));
     self.git(&root, &["clone", "-q", &origin_text, "charlie-bot"]);
     root.join("charlie-bot")
   }
 
-  /// The bare origin of an other direction's clone.
+  /// The bare origin that the round's clone and every other direction's clone fetch from.
+  pub fn round_origin(&self) -> PathBuf {
+    self.sandbox.root().join("remotes/charlie-bot.git")
+  }
+
+  /// A bare repository at `remotes/<name>.git`, such as the runtime origin the launcher ships to the runner.
   pub fn other_direction_origin(&self, name: &str) -> PathBuf {
     self.sandbox.root().join("remotes").join(format!("{name}.git"))
   }

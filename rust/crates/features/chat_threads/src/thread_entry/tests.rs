@@ -1832,7 +1832,11 @@ async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
     .await
     .unwrap();
 
+  // The reconcile lists the sessions from the metadata corpus, so it builds no task-tree index.
+  home.features.store.invalidate_tree_index();
+  let index_builds = home.features.store.task_tree_index_build_count();
   archive_policy::reconcile(&home.features).await.unwrap();
+  assert_eq!(home.features.store.task_tree_index_build_count(), index_builds);
 
   let mut first_inbound = None;
   for session_id in ["thread-open", "thread-archived"] {
@@ -1852,10 +1856,61 @@ async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
     .expect("the web session exists");
   assert_eq!(web.extra(session_archive::MODE_FIELD), Some(&json!("self")));
   assert_eq!(web.extra(session_archive::INBOUND_FIELD), Some(&Value::Null));
+  let web_id = web.id.clone();
 
+  // A second start under the same config writes no session: every stored field already holds its value, so each
+  // metadata file keeps its bytes and its mtime, and the inbound time keeps its first backfill.
+  let session_ids = ["thread-open", "thread-archived", web_id.as_str()];
+  let before: Vec<_> = session_ids.iter().map(|session_id| metadata_file(&home, session_id)).collect();
+  std::thread::sleep(Duration::from_millis(20));
   archive_policy::reconcile(&home.features).await.unwrap();
   let meta = home.meta("thread-open").await;
   assert_eq!(meta.extra(session_archive::INBOUND_FIELD), first_inbound.as_ref());
+  for (session_id, before) in session_ids.iter().zip(before) {
+    assert_eq!(metadata_file(&home, session_id), before, "{session_id} was rewritten");
+  }
+}
+
+/// A session's metadata file as its bytes and modification time.
+fn metadata_file(home: &Home, session_id: &str) -> (Vec<u8>, std::time::SystemTime) {
+  let path = home.features.store.metadata_path(session_id);
+  let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+  (fs::read(&path).unwrap(), mtime)
+}
+
+#[tokio::test]
+async fn reconcile_reaches_a_thread_session_archived_through_its_subtree() {
+  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  let home = Home::new();
+  home.archived_ancestor_session().await;
+  assert_eq!(home.meta("s1").await.extra(session_archive::MODE_FIELD), Some(&json!("self")));
+
+  archive_policy::reconcile(&home.features).await.unwrap();
+
+  assert_eq!(home.meta("s1").await.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
+}
+
+#[tokio::test]
+async fn reconcile_writes_the_archive_fields_a_thread_session_does_not_store_yet() {
+  charliebot_registry::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  let home = Home::new();
+  home.thread_session("pre-policy-thread", origin()).await;
+  // A thread session stored before the archive fields existed holds neither field. The file is edited while the store
+  // is closed, so no cached copy of the old metadata survives the restart.
+  let path = home.features.store.metadata_path("pre-policy-thread");
+  let mut stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+  let object = stored.as_object_mut().unwrap();
+  object.remove(session_archive::MODE_FIELD);
+  object.remove(session_archive::INBOUND_FIELD);
+  fs::write(&path, stored.to_string()).unwrap();
+  let home = home.restarted("");
+  assert_eq!(home.meta("pre-policy-thread").await.extra(session_archive::MODE_FIELD), None);
+
+  archive_policy::reconcile(&home.features).await.unwrap();
+
+  let meta = home.meta("pre-policy-thread").await;
+  assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
+  assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(Value::is_string));
 }
 
 #[tokio::test]

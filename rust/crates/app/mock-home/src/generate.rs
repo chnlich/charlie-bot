@@ -341,6 +341,7 @@ fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shap
 #[cfg(test)]
 mod tests {
   use charliebot_artifacts::artifact_check::{Genre, run_assertions_with_chrome};
+  use charliebot_artifacts::cli::plan as plan_cli;
   use charliebot_artifacts::plan_diff;
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_user_text_checks::UserTextChecksConfig;
@@ -418,7 +419,7 @@ mod tests {
   /// error, each plan's newest version passes the plan assertions that `plan present` runs, and a lineage's newest version
   /// renders its change against the version before it through the server's diff renderer.
   #[test]
-  fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_renderer_diffs() {
+  fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_cli_diffs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
@@ -466,6 +467,25 @@ mod tests {
       }
     }
     assert!(diffed, "a lineage of two versions renders a diff");
+
+    // The CLI's own lookup: `charliebot plan diff` resolves the plan and its versions from the listing that the
+    // server's list route returns, reads the two version files and diffs them. The lineage is the first of two versions.
+    let (plan_id, count) = read
+      .plans
+      .iter()
+      .find_map(|plan| {
+        let versions = plan["versions"].as_array()?;
+        (versions.len() >= 2).then(|| (plan["id"].as_i64().expect("a plan id"), versions.len() as i64))
+      })
+      .expect("a lineage of two versions");
+    let args = plan_cli::DiffArgs { session: None, plan: Some(plan_id), v: None };
+    let listing = read.into_json();
+    let diff = plan_cli::diff_listing(&listing, &args, &session_dir).expect("the CLI diffs the lineage");
+    assert_eq!(diff["plan"], json!(plan_id));
+    assert_eq!((diff["from"].as_i64(), diff["to"].as_i64()), (Some(count - 1), Some(count)), "the last two versions");
+    let text = diff["text"].as_str().expect("the diff text");
+    assert!(text.starts_with('['), "the CLI's diff names each changed section: {text}");
+    assert!(text.lines().any(|line| line.starts_with("+ ")), "the CLI's diff shows the new text: {text}");
   }
 
   /// One session is below the minimum of both task-tree shapes. Each is refused before anything is written, so the

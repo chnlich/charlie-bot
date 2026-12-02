@@ -44,12 +44,29 @@ const PROSE_SCALES: [(usize, u64); 12] =
 /// The share of manager sessions that hold plans, in percent: 770 of the 2,738 manager sessions of the live store hold a
 /// `plans.json`, measured on 2026-12-01 (28.1 %).
 const PLAN_SESSION_PERCENT: u64 = 28;
-/// The most lineages a plan session holds, drawn from 1 to 3. The live store's plan sessions average 1.97 lineages.
+/// The most lineages a plan session holds, drawn from 1 to 3. The live store's 770 plan sessions hold 1,512 lineages, 1.96
+/// on average, counted on 2026-12-01.
 const MAX_LINEAGES: u64 = 3;
-/// The most versions a lineage holds, drawn from 1 to 7. The live store's 1,514 lineages average 3.8 versions.
-const MAX_VERSIONS: u64 = 7;
-/// The lineage shares, as cumulative counts out of 100, from the live store's 1,514 lineages: approved 71 %, awaiting
-/// approval 10 %, closed as superseded 11 %, abandoned 3 % and completed 5 %.
+/// The versions a lineage holds, as (versions, cumulative share out of 100) rungs. The rungs follow the lineages of the
+/// live store's manager sessions, 1,512 of them, counted on 2026-12-01: median 3 versions, p90 7, max 33, mean 3.83.
+const VERSION_RUNGS: [(u64, u64); 13] = [
+  (1, 12),
+  (2, 36),
+  (3, 59),
+  (4, 75),
+  (5, 83),
+  (6, 88),
+  (7, 91),
+  (8, 94),
+  (9, 96),
+  (10, 97),
+  (12, 98),
+  (16, 99),
+  (33, 100),
+];
+/// The lineage shares, as cumulative counts out of 100, from the live store's 1,512 manager-session lineages: approved
+/// 71.5 %, awaiting approval 9.7 %, closed as superseded 11.2 %, abandoned 2.5 % and completed 5.2 %, counted on
+/// 2026-12-01.
 const APPROVED_BELOW: u64 = 71;
 const AWAITING_BELOW: u64 = 81;
 const SUPERSEDED_BELOW: u64 = 92;
@@ -166,13 +183,10 @@ fn share_of(draw: u64) -> Share {
   }
 }
 
-/// The prose scale of a lineage's pages: the rung whose cumulative share holds `draw`, out of 100.
-fn prose_scale_of(draw: u64) -> usize {
-  PROSE_SCALES
-    .iter()
-    .find(|(_, below)| draw < *below)
-    .map(|(scale, _)| *scale)
-    .expect("the rungs cover every draw below 100")
+/// The value of the rung whose cumulative share holds `draw`, out of 100. The last rung's share is 100, so every draw
+/// below 100 finds one.
+fn rung_of<T: Copy>(rungs: &[(T, u64)], draw: u64) -> T {
+  rungs.iter().find(|(_, below)| draw < *below).map(|(value, _)| *value).expect("the rungs cover every draw below 100")
 }
 
 /// Lineage `number` of the session: its title, its versions and their pages, and its state. Its versions are written
@@ -185,10 +199,10 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
   // The first lineage names its pages `plan_<slug>`, and each later one `plan<number>_<slug>`, as the live store does, so
   // two lineages of one session never share a file name.
   let prefix = if number == 1 { FILE_GENRE.to_string() } else { format!("{FILE_GENRE}{number}") };
-  let version_count = rng.range(1, MAX_VERSIONS);
+  let version_count = rung_of(&VERSION_RUNGS, rng.below(100));
   let base = if rng.below(100) < BASE_PERCENT { base_of(&mut rng) } else { Value::Null };
   let share = share_of(rng.below(100));
-  let scale = prose_scale_of(Rng::new(fnv1a(format!("{session}/plan/{number}/length").as_bytes())).below(100));
+  let scale = rung_of(&PROSE_SCALES, Rng::new(fnv1a(format!("{session}/plan/{number}/length").as_bytes())).below(100));
   let body = template_body(PLAN_TEMPLATE).map_err(anyhow::Error::msg).context("the plan template")?;
 
   let mut moment = started_at + TimeDelta::minutes(rng.range(0, 3 * 24 * 60) as i64);

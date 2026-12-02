@@ -102,7 +102,8 @@ fn parse_charref(input: &str, amp: usize) -> Option<(usize, String)> {
     return Some((end, value.clone()));
   }
   let without_semicolon = name.strip_suffix(';').unwrap_or(name);
-  for boundary in (2..without_semicolon.len()).rev() {
+  let boundaries = (2..without_semicolon.len()).rev();
+  for boundary in boundaries {
     if !without_semicolon.is_char_boundary(boundary) {
       continue;
     }

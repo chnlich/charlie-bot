@@ -67,6 +67,10 @@ mod harness {
       "fills a genre template's prose for a mock home's synthetic pages, test data that page_assembly.rs assembles",
     ),
     (
+      "rust/crates/app/mock-home/src/plan_material.rs",
+      "builds a mock home's synthetic plan pages from the plan template, test data that page_assembly.rs assembles",
+    ),
+    (
       "rust/crates/features/artifacts/src/artifact_check.rs",
       "its probe page is a temporary file that headless Chrome loads from disk, so no server sends it",
     ),

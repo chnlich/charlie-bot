@@ -100,12 +100,29 @@ const PUSH_PROHIBITIONS: &[&str] = &[
   "勿 push",
 ];
 
+// These complete sentences restrict other branches while leaving the worker's task branch publishable.
+const OTHER_BRANCH_RESTRICTIONS: &[&str] = &[
+  "do not push other branches",
+  "don't push other branches",
+  "no pushing other branches",
+  "no push to other branches",
+  "不要推送其他分支",
+  "不推送其他分支",
+  "禁止推送其他分支",
+  "不 push 其他分支",
+];
+
 fn prohibition_sentence(task_spec: &str) -> Option<&str> {
   task_spec.lines().flat_map(sentence_segments).find(|segment| is_push_prohibition(segment)).map(str::trim)
 }
 
 fn is_push_prohibition(text: &str) -> bool {
   let lowercase = text.to_lowercase();
+  let sentence =
+    lowercase.trim().trim_start_matches(['-', '*', ' ']).trim_end_matches(['.', '!', '?', '。', '！', '？']).trim();
+  if OTHER_BRANCH_RESTRICTIONS.contains(&sentence) {
+    return false;
+  }
   PUSH_PROHIBITIONS.iter().any(|phrase| lowercase.contains(phrase))
 }
 
@@ -189,5 +206,15 @@ mod tests {
       let error = check_entries(&spec, &entries(&["queue submit"])).expect_err("the prohibition is recognized");
       assert!(error.contains("workflow_origin_push"), "{error}");
     }
+  }
+
+  #[test]
+  fn restricting_other_branches_does_not_ban_the_task_branch() {
+    for restriction in ["Do not push other branches.", "- 不要推送其他分支。"] {
+      let spec = format!("Submit through queue submit. {restriction}");
+      check_entries(&spec, &entries(&["queue submit"])).expect("the task branch may still be pushed");
+    }
+    let spec = "Submit through queue submit. Do not push other branches or the task branch.";
+    assert!(check_entries(spec, &entries(&["queue submit"])).is_err());
   }
 }

@@ -15,6 +15,7 @@ use charliebot_core::logline;
 use charliebot_core::text_repr;
 use charliebot_store::layout;
 use charliebot_store::metadata::{BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType};
+use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   EventReadError, RUN_EVENTS_NAME, parse_event_line, read_event_values, read_run_metadata,
@@ -127,7 +128,7 @@ fn assistant_count(bootstrap: &Value) -> Result<usize, CliExit> {
     let role = message.get("role").and_then(Value::as_str).ok_or_else(|| CliExit::error("a message has no role"))?;
     Ok::<_, CliExit>(count + usize::from(role == "assistant"))
   })?;
-  let draft = bootstrap.get("pending_draft").cloned().unwrap_or(Value::Null);
+  let draft = bootstrap.get(PENDING_DRAFT_FIELD).cloned().unwrap_or(Value::Null);
   let draft_counts = if text_repr::is_truthy(&draft) {
     let role = draft.get("role").and_then(Value::as_str).ok_or_else(|| CliExit::error("the draft has no role"))?;
     usize::from(role == "assistant")

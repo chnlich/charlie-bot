@@ -1530,6 +1530,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::metadata::ACCEPTANCE_FIELD`; the retired task-spec list keeps its name there.",
   },
   OwnerRow { name: "actor", owner: "runtime/store", hint: "Use `charliebot_store::control_events::ACTOR_FIELD`." },
+  OwnerRow {
+    name: "pending_draft",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::projection::PENDING_DRAFT_FIELD`; the session bootstrap, the chat page's context and \
+           the switch helper read the key there.",
+  },
   OwnerRow { name: "credential", owner: "infra/core", hint: "Use `charliebot_core::config::CREDENTIAL_KEY`." },
   OwnerRow { name: "api_key", owner: "infra/core", hint: "Use `charliebot_core::credentials::API_KEY_FIELD`." },
   OwnerRow {

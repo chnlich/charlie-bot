@@ -33,6 +33,7 @@ use charliebot_core::timefmt;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, PARENT_SESSION_ID, REPO_PATH_FIELD};
+use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_identity::RUN_IDENTITY_UNKNOWN_DETAIL;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH, RUN_EVENTS_NAME,
@@ -441,7 +442,7 @@ impl Server {
     }
     json!({
       "messages": messages,
-      "pending_draft": draft,
+      (PENDING_DRAFT_FIELD): draft,
       "event_count": messages.len(),
       (session_routes::OLDEST_MESSAGE_ORDINAL_FIELD): 0,
       (session_routes::HAS_MORE_FIELD): false,

@@ -29,6 +29,7 @@ use charliebot_registry::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGl
 use charliebot_session_api::api as session_routes;
 use charliebot_session_api::{detail, listing};
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
+use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::join_all;
 use percent_encoding::percent_decode_str;
@@ -644,7 +645,7 @@ fn index_answer(
     "for_you_rule": charliebot_store::for_you::page_rule(),
     "active_session": active_session,
     "shell": shell,
-    "pending_draft": pending_draft,
+    (PENDING_DRAFT_FIELD): pending_draft,
     "event_count": event_count,
     "web_protocol": session_routes::WEB_PROTOCOL,
     "backend_options": cfg.backends.options

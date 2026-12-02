@@ -45,7 +45,7 @@ use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body, init_repo_with_origin,
   last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git, synthetic_run,
-  write_sitrep,
+  task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -127,7 +127,7 @@ impl Drop for StackProcessGuard<'_> {
 /// The task spec shape: a goal and a task type, no repository.
 fn spec(goal: &str, task_type: Option<TaskType>) -> TaskSpec {
   TaskSpec {
-    goal: goal.to_string(),
+    goal: task_spec_markdown(goal),
     repo_path: None,
     base_branch: None,
     task_type,
@@ -141,7 +141,7 @@ fn spec(goal: &str, task_type: Option<TaskType>) -> TaskSpec {
 /// The implement task of the repository cases: a goal and the repository's base branch.
 fn implement_task(repo: &Path, goal: &str) -> TaskSpec {
   TaskSpec {
-    goal: goal.to_string(),
+    goal: task_spec_markdown(goal),
     repo_path: Some(repo.display().to_string()),
     base_branch: Some("main".to_string()),
     task_type: Some(TaskType::Implement),
@@ -667,7 +667,7 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
   let router = charliebot_tasks::routes::routes(&stack.features);
   let body = json!({
     "session_id": parent.id,
-    "description": "## Goal\n\nsay the phrase\n",
+    "description": task_spec_markdown("## Goal\n\nsay the phrase"),
     "task_type": "quick-edit",
     "keep_worktree": false,
     "repo_path": repo.display().to_string(),
@@ -1165,7 +1165,7 @@ async fn delegating_manager(scripts: &Scripts, pool: &[&str]) -> anyhow::Result<
 
 /// The body of a repo-less quick-edit delegation under `manager_id`.
 fn quick_edit_body(manager_id: &str) -> Value {
-  json!({"session_id": manager_id, "description": "run the quick edit", "task_type": "quick-edit"})
+  json!({"session_id": manager_id, "description": task_spec_markdown("run the quick edit"), "task_type": "quick-edit"})
 }
 
 /// A route that names the pool: the child keeps the pool id, and the node records the route with its pool flag.
@@ -1338,7 +1338,7 @@ async fn a_routed_verify_delegation_launches_on_a_light_member() -> anyhow::Resu
   let cfg = home_config(&stack, &options, LIGHT_POOL_BACKENDS)?;
   let router_dir = tempfile::tempdir()?;
   install_router_on(&stack, cfg, router_dir.path(), &router_order_body(&["light"]), &[])?;
-  let body = json!({"session_id": manager, "description": "confirm the change", "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, _) = delegate_and_run(&stack, body, &["fake", "fake2"]).await?;
   assert_child_keeps_pool_and_member(&stack, &child_id, "light", &["fake", "fake2"]).await
@@ -1359,7 +1359,7 @@ async fn a_routed_pool_work_run_reviews_on_another_member() -> anyhow::Result<()
   let (repo, _origin) = init_repo_with_origin(dir.path())?;
   let body = json!({
     "session_id": manager,
-    "description": "add a marker file",
+    "description": task_spec_markdown("add a marker file"),
     "task_type": "implement",
     "repo_path": repo.display().to_string(),
     "base_branch": "main",
@@ -1397,7 +1397,7 @@ async fn wait_for_review_of(stack: &Stack, session_id: &str, work_run_id: &str) 
 fn implement_body(manager_id: &str, repo: &Path) -> Value {
   json!({
     "session_id": manager_id,
-    "description": "add a marker file",
+    "description": task_spec_markdown("add a marker file"),
     "task_type": "implement",
     "repo_path": repo.display().to_string(),
     "base_branch": "main",
@@ -1619,7 +1619,7 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
 
   let body = json!({
     "session_id": manager.id,
-    "description": "confirm the change",
+    "description": task_spec_markdown("confirm the change"),
     "task_type": "verify",
   });
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
@@ -1656,7 +1656,7 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body = json!({"session_id": manager, "description": "implement the change", "task_type": "implement"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("implement the change"), "task_type": "implement"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1679,7 +1679,7 @@ async fn a_verify_router_failure_takes_the_verify_selection() -> anyhow::Result<
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), FAILING_ROUTER, &[])?;
 
-  let body = json!({"session_id": manager, "description": "confirm the change", "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1733,7 +1733,7 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
     &[],
   )?;
 
-  let body = json!({"session_id": manager, "description": "confirm the change", "task_type": "verify"});
+  let body = json!({"session_id": manager, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
   let (status, delegated) = post_delegate(&routes::routes(&stack.features), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
@@ -1969,7 +1969,7 @@ async fn a_verify_from_an_auto_session_selects_another_member() -> anyhow::Resul
     .dispatch
     .admit_input(&manager.id, event_types::USER, "Take off and verify this work.", "user", json!({}))
     .await?;
-  let body = json!({"session_id": manager.id, "description": "confirm the change", "task_type": "verify"});
+  let body = json!({"session_id": manager.id, "description": task_spec_markdown("confirm the change"), "task_type": "verify"});
 
   let (child_id, run) = delegate_and_run(&stack, body, &["fake", "fake2", "fake3"]).await?;
 
@@ -2064,7 +2064,7 @@ async fn a_priority_pool_delegation_rotates_its_subscription_members() -> anyhow
   assert_eq!(first_run.backend.as_deref(), Some("fake"), "the subscription position starts at the list head");
   // The request id derives from the description, so a second delegation needs its own description.
   let second_body =
-    json!({"session_id": parent.id, "description": "run the second quick edit", "task_type": "quick-edit"});
+    json!({"session_id": parent.id, "description": task_spec_markdown("run the second quick edit"), "task_type": "quick-edit"});
   let (second_id, second_run) = delegate_and_run(&stack, second_body, &members).await?;
   assert_eq!(second_run.backend.as_deref(), Some("fake2"), "the position moved past fake");
 
@@ -2656,7 +2656,7 @@ async fn a_delegation_naming_a_pool_keeps_the_pool_and_runs_on_its_member() -> a
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let body = json!({
     "session_id": manager,
-    "description": "run the quick edit",
+    "description": task_spec_markdown("run the quick edit"),
     "task_type": "quick-edit",
     "backend": ROTATION_POOL_ID,
   });

@@ -13,6 +13,7 @@ use crate::completion::PendingTriggerCancel;
 
 pub mod process_guard;
 pub mod recovery_support;
+mod synthetic_outputs;
 
 /// The pending-trigger owner of a test stack whose workers hold no triggers. The trigger crate depends on this crate,
 /// so a test here cannot register the real owner; the stand-in answers the cancel with no trigger cancelled.

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 use std::thread;
 
-use charliebot_core::cgroup::{PROCS_FILE_NAME, SESSION_CGROUP_OOM_SCORE_ADJ};
+use charliebot_core::cgroup::{PROCS_FILE_NAME, SELF_OOM_SCORE_ADJ_PATH, SESSION_CGROUP_OOM_SCORE_ADJ};
 use charliebot_core::paths::DEFAULT_PATH;
 use nix::sys::signal::Signal;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -1001,10 +1001,10 @@ unsafe fn report_spawn_error(args: &ChildSetupArgs, errno: libc::c_int) -> ! {
 ///
 /// Call only in the vfork child before exec, with `path` a NUL-terminated C string valid for the call.
 unsafe fn move_child_to_cgroup(args: &ChildSetupArgs, path: *const libc::c_char) {
-  // SAFETY: `path` meets this function's NUL-terminated contract, and the `c"..."` literal does too.
+  // SAFETY: `path` meets this function's NUL-terminated contract, and so does `SELF_OOM_SCORE_ADJ_PATH`, a `CStr`.
   unsafe {
     write_decimal_to_file(args, path, libc::getpid() as u32);
-    write_decimal_to_file(args, c"/proc/self/oom_score_adj".as_ptr(), args.cgroup_oom_score_adj as u32);
+    write_decimal_to_file(args, SELF_OOM_SCORE_ADJ_PATH.as_ptr(), args.cgroup_oom_score_adj as u32);
   }
 }
 

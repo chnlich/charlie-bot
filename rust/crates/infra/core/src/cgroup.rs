@@ -1,5 +1,6 @@
 //! Shared names and cleanup for per-session process cgroups.
 
+use std::ffi::CStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,10 @@ pub const SESSION_CGROUP_PREFIX: &str = "charliebot-sess-";
 pub const AGENTS_SLICE: &str = "charliebot-agents.slice";
 /// The control file that lists a cgroup's processes; a write to it moves a pid into the cgroup.
 pub const PROCS_FILE_NAME: &str = "cgroup.procs";
+/// The file under a process's `/proc` directory that sets its OOM priority to `SESSION_CGROUP_OOM_SCORE_ADJ`.
+pub const OOM_SCORE_ADJ_FILE_NAME: &str = "oom_score_adj";
+/// The same file of the calling process, for a child that sets its own priority before it execs.
+pub const SELF_OOM_SCORE_ADJ_PATH: &CStr = c"/proc/self/oom_score_adj";
 /// The launch environment variable naming the session cgroup.
 pub const SESSION_CGROUP_ENV: &str = "CHARLIEBOT_SESSION_CGROUP";
 /// The pre-split parent of the session slices. Nothing is created here; a leftover directory is still swept.

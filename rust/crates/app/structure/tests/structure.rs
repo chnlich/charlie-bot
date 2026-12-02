@@ -1037,6 +1037,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: "cgroup.procs", owner: "infra/core", hint: "Use `charliebot_core::cgroup::PROCS_FILE_NAME`." },
   OwnerRow {
+    name: "oom_score_adj",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::cgroup::OOM_SCORE_ADJ_FILE_NAME` or `SELF_OOM_SCORE_ADJ_PATH`.",
+  },
+  OwnerRow {
     name: "session_cgroup_created",
     owner: "infra/core",
     hint: "Use `charliebot_core::cgroup::SESSION_CGROUP_CREATED_EVENT`.",

@@ -1,11 +1,11 @@
 {% include 'partials/prologue.html' %}
   <title>Diff Viewer — CharlieBot@{{ hostname }}</title>
   <link rel="stylesheet" href="/static/css/diff-tailwind.css?v={{ static_asset_version|urlencode }}">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/diff/dist/diff.min.js"></script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/diff2html/bundles/css/diff2html.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/diff2html/bundles/js/diff2html-ui.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/highlight-github-11.9.0.min.css">
+  <script src="/static/vendor/highlight-11.9.0.min.js"></script>
+  <script src="/static/vendor/diff-9.0.0.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/diff2html-3.5.0.min.css">
+  <script src="/static/vendor/diff2html-ui-3.5.0.min.js"></script>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; }
     .spinner { flex: 0 0 auto; color: #2563eb; animation: spin 0.8s linear infinite; }
@@ -45,7 +45,7 @@
     .d2h-wrapper .d2h-code-side-linenumber,
     .d2h-wrapper .line-num1,
     .d2h-wrapper .line-num2 { color: #475569; }
-    /* The CDN theme paints a keyword and a type at #d73a49 and a comment at #6a737d. Those tones read
+    /* The highlight.js GitHub theme paints a keyword and a type at #d73a49 and a comment at #6a737d. Those tones read
        4.57:1 and 4.82:1 on a white context row. The rows a hunk adds, removes or changes sit on a
        tint instead. There at 13 px the keyword falls to 4.23:1 on an added row and 3.78:1 on the
        changed row of the line-by-line layout. A removed row draws it at 3.91:1. On the
@@ -95,7 +95,7 @@
       .diff-file-row:has(.diff-file-dir):has(.diff-file-rename) .diff-file-chevron,
       .diff-file-row:has(.diff-file-dir):has(.diff-file-rename) .diff-file-badge { grid-row: span 3; }
     }
-    /* The loaded diff2html CDN stylesheet sets code cells to white-space: nowrap.
+    /* The loaded diff2html stylesheet sets code cells to white-space: nowrap.
        The widest line therefore sets the table's minimum width. The file row clips overflow without
        scrolling, cutting long lines at the panel's edge. On phones, this block wraps code tokens
        that contain no spaces.

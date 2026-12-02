@@ -6,9 +6,10 @@
 //! the package templates, web/static and the package static trees. Two packages that hold one name in the same tree
 //! fail the build, because the loader's registration order would decide which of them it serves.
 //!
-//! The minifier removes whitespace and comments and shortens the locals of each function. It keeps every name a script
-//! declares at its top level, because the page's other scripts read those names as globals. The output must parse as a
-//! classic script again and bind the same top-level names, or the build fails and names the file.
+//! The minifier folds constants, removes dead code, removes whitespace and comments, and shortens the locals of each
+//! function. It keeps every name a script declares at its top level, because the page's other scripts read those names
+//! as globals. The output must parse as a classic script again and bind the same top-level names, or the build fails
+//! and names the file.
 
 #[path = "src/names.rs"]
 mod names;

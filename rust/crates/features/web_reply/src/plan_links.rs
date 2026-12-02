@@ -199,6 +199,42 @@ impl PlanLinks {
     Ok(links)
   }
 
+  /// Every file link in the text, context and link of `item`, in scan order.
+  fn item_links(
+    &mut self,
+    item: &WaitingItem,
+    scan_context: &ScanContext,
+  ) -> Result<Vec<(String, PathBuf)>, WebReplyError> {
+    let mut all = Vec::new();
+    for value in [Some(item.text.as_str()), item.context.as_deref(), item.link.as_deref()] {
+      let mut links = self.links(value, scan_context)?;
+      if value == item.link.as_deref()
+        && let Some(path) = host_path(item.link.as_deref())?
+      {
+        let link = item.link.clone().expect("the value equals the link");
+        links.push((link, path));
+      }
+      all.extend(links);
+    }
+    Ok(all)
+  }
+
+  /// Whether the text, context or link of `item` names any version of the plan lineage `session_id`/`plan_id`.
+  pub fn references_plan(
+    &mut self,
+    item: &WaitingItem,
+    scan_context: &ScanContext,
+    session_id: &str,
+    plan_id: i64,
+  ) -> Result<bool, WebReplyError> {
+    for (_, path) in self.item_links(item, scan_context)? {
+      if self.binding(&path)?.is_some_and(|binding| binding.session_id == session_id && binding.plan_id == plan_id) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
   /// Every stale registered-plan link in the text, context and link of `items`.
   pub fn stale_links(
     &mut self,
@@ -208,24 +244,15 @@ impl PlanLinks {
     let mut stale = Vec::new();
     let mut seen: HashSet<(String, String, i64)> = HashSet::new();
     for item in items {
-      for value in [Some(item.text.as_str()), item.context.as_deref(), item.link.as_deref()] {
-        let mut links = self.links(value, scan_context)?;
-        if value == item.link.as_deref()
-          && let Some(path) = host_path(item.link.as_deref())?
-        {
-          let link = item.link.clone().expect("the value equals the link");
-          links.push((link, path));
+      for (link, path) in self.item_links(item, scan_context)? {
+        let Some(binding) = self.binding(&path)? else { continue };
+        if !binding.stale() {
+          continue;
         }
-        for (link, path) in links {
-          let Some(binding) = self.binding(&path)? else { continue };
-          if !binding.stale() {
-            continue;
-          }
-          if !seen.insert((link.clone(), binding.session_id.clone(), binding.plan_id)) {
-            continue;
-          }
-          stale.push(StaleLink { link, binding });
+        if !seen.insert((link.clone(), binding.session_id.clone(), binding.plan_id)) {
+          continue;
         }
+        stale.push(StaleLink { link, binding });
       }
     }
     Ok(stale)

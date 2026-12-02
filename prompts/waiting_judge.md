@@ -5,8 +5,8 @@ a decision or an action that only the user can give. Your verdict removes each i
 already decides, and accepts every other item.
 
 Your input holds the item and its linked page, the session's Goal, its recent user messages, the settled text, the
-context texts, and the user-only kinds. The settled text is the session's effective prompt, every memory entry, and the
-session memo.
+context texts, and the user-only kinds. The settled text is the session's effective prompt, every memory entry, the
+approved version of every plan that has a take-off and is not closed, and the session memo.
 
 ## Target outcome
 
@@ -24,7 +24,7 @@ session memo.
 
 - Refuse an item when one settled sentence decides its step in one of these ways:
   - it makes the step reversible, so the agent proceeds directly;
-  - it approves the step in advance;
+  - settled text already approves this step, or already states the same convention;
   - it assigns the step to a tool or procedure that the agent runs itself.
 - Quote that sentence exactly as the cited text.
 - Do not refuse an item with a settled sentence that makes the step high-consequence or that requires the user's take off

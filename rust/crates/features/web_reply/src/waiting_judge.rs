@@ -2,9 +2,10 @@
 //! question about it: whether a settled sentence already decides the step, which only the user could decide otherwise.
 //! The judge refuses the item only with a quoted settled sentence, and accepts every other item.
 //!
-//! The settled text is the session's effective manager prompt, every memory entry, and the session memo. The call runs
-//! on the `backends.calls` pool of `JUDGE_CALL_CLASS`. A call that fails, or an answer that is not the verdict contract,
-//! is the "判定不可用" error: the set stores nothing, and the error does not turn into an accept or a refusal.
+//! The settled text is the session's effective manager prompt, every memory entry, every approved open plan's approved
+//! version text, and the session memo. The call runs on the `backends.calls` pool of `JUDGE_CALL_CLASS`. A call that
+//! fails, or an answer that is not the verdict contract, is the "判定不可用" error: the set stores nothing, and the error
+//! does not turn into an accept or a refusal.
 
 use std::fs;
 use std::io;
@@ -33,6 +34,7 @@ use charliebot_tasks::prompts::{self, PromptBlock, PromptEnv};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::approved_plans::{self, ApprovedPlans};
 use crate::metadata::{JudgedKind, WaitingItem};
 use crate::reply::{self, WebReplyError};
 
@@ -69,7 +71,7 @@ pub enum Judgement {
 /// One settled text the judge may cite: its label in a refusal and its text.
 struct Settled {
   label: String,
-  text: String,
+  text: Arc<str>,
 }
 
 /// The settled text of a session and the user-only kinds that the effective prompt lists.
@@ -103,14 +105,40 @@ pub async fn judge_item(
   item: &WaitingItem,
   context: &[ContextText],
 ) -> Result<Judgement, WebReplyError> {
+  let approved = approved_plans::load(features).await?;
+  judge_item_with_plans(features, session_id, goal, item, context, &approved).await
+}
+
+/// `judge_item` over approved plans already loaded for one status set.
+pub(crate) async fn judge_item_with_plans(
+  features: &FeatureContext,
+  session_id: &str,
+  goal: Option<&str>,
+  item: &WaitingItem,
+  context: &[ContextText],
+  approved: &ApprovedPlans,
+) -> Result<Judgement, WebReplyError> {
+  if let Some(rule) = approved.host_refusal(features, session_id, item)? {
+    let judgement =
+      Judgement::Refused { rule, reason: "the item names a host an approved open plan covers".to_string() };
+    tracing::info!(
+      target: "charliebot_web_reply",
+      session_id,
+      item = %item.text,
+      verdict = ?judgement,
+      "waiting_judge_verdict"
+    );
+    return Ok(judgement);
+  }
   let cfg = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
   let meta = reply::require_web_session(features, session_id).await?;
   let memo = read_memo(&features.store.session_dir(session_id))?;
   let user_messages = user_messages(features, session_id).await?;
   let Settlement { mut settled, kinds } = prompt_settlement(features, &cfg, &meta).await?;
   settled.extend(memory_settled(&cfg.charliebot_home).await?);
+  settled.extend(approved.plans().iter().map(|plan| Settled { label: plan.label(), text: Arc::clone(&plan.text) }));
   if !memo.trim().is_empty() {
-    settled.push(Settled { label: MEMO_LABEL.to_string(), text: memo });
+    settled.push(Settled { label: MEMO_LABEL.to_string(), text: Arc::from(memo) });
   }
   let item_block = cold_read::ask_probe_input(
     &serde_json::to_value(item).map_err(|e| WebReplyError::Failed(e.into()))?,
@@ -163,7 +191,13 @@ async fn memory_settled(home: &Path) -> Result<Vec<Settled>, WebReplyError> {
   let memory_dir = home.join("memory");
   let entries = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Settled>> {
     let store = memory::load_store(&memory_dir)?;
-    Ok(store.entries.iter().map(|entry| Settled { label: entry.id(), text: memory::full_text(entry) }).collect())
+    Ok(
+      store
+        .entries
+        .iter()
+        .map(|entry| Settled { label: entry.id(), text: Arc::from(memory::full_text(entry)) })
+        .collect(),
+    )
   })
   .await
   .map_err(|error| WebReplyError::Failed(error.into()))?;
@@ -205,7 +239,7 @@ fn is_goal_block(block: &PromptBlock) -> bool {
 /// One effective-prompt block as settled text: its label is the source files it merges.
 fn settled_block(block: &PromptBlock) -> Settled {
   let label = block.sources.iter().map(|source| source.source_ref.as_str()).collect::<Vec<_>>().join(", ");
-  Settled { label, text: block.text.clone() }
+  Settled { label, text: Arc::from(block.text.clone()) }
 }
 
 /// The linked host file's text when the item links one; a link to a missing path or a directory has none.
@@ -379,7 +413,7 @@ mod tests {
   use crate::test_support::Home;
 
   fn source(label: &str, text: &str) -> Settled {
-    Settled { label: label.to_string(), text: text.to_string() }
+    Settled { label: label.to_string(), text: Arc::from(text) }
   }
 
   #[test]
@@ -606,7 +640,7 @@ mod tests {
 
   #[test]
   fn the_judge_input_carries_the_goal_the_memo_the_user_messages_and_the_kinds() {
-    let settled = [Settled { label: "memo.md".to_string(), text: "MEMO TEXT".to_string() }];
+    let settled = [Settled { label: "memo.md".to_string(), text: Arc::from("MEMO TEXT") }];
     let context = [ContextText { label: "repo/gate.sh:1-2".to_string(), text: "CONTEXT TEXT".to_string() }];
     let messages = ["first user message".to_string()];
     let prompt = render_prompt("ITEM BLOCK", Some("GOAL TEXT"), &messages, &settled, &context, "KINDS TEXT");
@@ -666,5 +700,117 @@ mod tests {
     assert!(settled.iter().any(|source| source.label == "prompts/master.md"), "the master prompt is settled text");
     assert!(settled.iter().all(|source| !source.text.contains("GOAL SENTENCE ONLY")));
     assert!(kinds.starts_with(USER_ONLY_KINDS_LEAD));
+  }
+
+  /// Writes one plan registry and approved page in another session of the test home.
+  fn write_plan(home: &Home, session_id: &str, hosts: Value, closed: Value, sentence: &str) -> std::path::PathBuf {
+    let dir = home.root().join("sessions").join(session_id);
+    let artifacts = dir.join("artifacts");
+    fs::create_dir_all(&artifacts).expect("the artifact directory writes");
+    let page = artifacts.join("plan_01_v1.html");
+    fs::write(
+      &page,
+      format!(
+        "<html><body><details><summary>Plan</summary><p>{sentence}</p></details><script>not text</script></body></html>"
+      ),
+    )
+    .expect("the plan page writes");
+    let mut takeoff = json!({"v": 1, "at": "2026-11-15T00:00:00+00:00"});
+    if !hosts.is_null() {
+      takeoff["hosts"] = hosts;
+    }
+    fs::write(
+      dir.join("plans.json"),
+      json!({"plans": [{
+        "id": 7, "title": "P", "versions": [{"v": 1, "file": "artifacts/plan_01_v1.html"}],
+        "takeoff": takeoff, "closed": closed
+      }]})
+      .to_string(),
+    )
+    .expect("the plan registry writes");
+    page
+  }
+
+  const PLAN_SETTLED: &str = "The approved plan lets the agent restart the host without asking again.";
+
+  #[tokio::test]
+  async fn an_approved_open_plan_body_is_settled_text_across_sessions() {
+    let home = Home::judging(&refuse(PLAN_SETTLED));
+    write_plan(&home, "plan-session", Value::Null, Value::Null, PLAN_SETTLED);
+    let sid = home.manager("session", None).await;
+
+    let error = set_with_cold_reads(&home, &sid, &[production_item("Approve the host restart")])
+      .await
+      .expect_err("the approved plan's sentence refuses the item");
+    let detail = expect_refused(error, StatusCode::CONFLICT);
+    assert!(
+      detail.contains(&format!(
+        "approved open plan 7 of session plan-session, approved version artifacts/plan_01_v1.html: {PLAN_SETTLED}"
+      )),
+      "{detail}"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_closed_plans_body_is_not_settled_text() {
+    let home = Home::judging(&refuse(PLAN_SETTLED));
+    write_plan(&home, "plan-session", Value::Null, json!({"as": "completed"}), PLAN_SETTLED);
+    let sid = home.manager("session", None).await;
+
+    let error = set_with_cold_reads(&home, &sid, &[production_item("Approve the host restart")])
+      .await
+      .expect_err("a quote outside settled text reaches no verdict");
+    let detail = expect_refused(error, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(detail.contains("the cited text is in no settled source"), "{detail}");
+  }
+
+  #[tokio::test]
+  async fn a_whole_host_named_in_an_approved_open_plans_hosts_is_refused_before_the_model_call() {
+    // The judge stub fails on an empty verdict, so reaching the refusal proves the deterministic check ran first.
+    let home = Home::judging("");
+    write_plan(&home, "plan-session", json!(["vert"]), Value::Null, "The plan covers vert.");
+    let sid = home.manager("session", None).await;
+
+    let error = set_with_cold_reads(&home, &sid, &[production_item("Restart vert after the freeze")])
+      .await
+      .expect_err("the host check refuses the item");
+    let detail = expect_refused(error, StatusCode::CONFLICT);
+    assert!(detail.contains("approved open plan 7 of session plan-session"), "{detail}");
+    assert!(detail.contains("approved version artifacts/plan_01_v1.html"), "{detail}");
+    assert!(detail.contains("covers host vert"), "{detail}");
+  }
+
+  #[tokio::test]
+  async fn a_takeoff_without_hosts_skips_the_host_check() {
+    let home = Home::judging(TAKE_OFF_ACCEPT);
+    write_plan(&home, "plan-session", Value::Null, Value::Null, "The plan covers vert.");
+    let sid = home.manager("session", None).await;
+
+    set_with_cold_reads(&home, &sid, &[production_item("Restart vert after the freeze")])
+      .await
+      .expect("an old record without hosts does not refuse the item");
+    assert_eq!(stored_status(&home, &sid).await["waiting"][0]["judgement_basis"], "");
+  }
+
+  #[tokio::test]
+  async fn an_item_pointing_to_the_approved_plan_is_accepted() {
+    for point_in_text in [false, true] {
+      let home = Home::judging(TAKE_OFF_ACCEPT);
+      let page = write_plan(&home, "plan-session", json!(["vert"]), Value::Null, "The plan covers vert.");
+      let sid = home.manager("session", None).await;
+      let link =
+        format!("https://charliebot.example{}{}", charliebot_compat::file_urls::FILE_SERVER_MOUNT, page.display());
+      let mut item = production_item("Restart vert after the freeze");
+      if point_in_text {
+        item["text"] = json!(format!("Restart vert under the approved plan at {link}"));
+      } else {
+        item["link"] = json!(link);
+      }
+
+      set_with_cold_reads(&home, &sid, &[item])
+        .await
+        .expect("an item pointing to the covering plan is outside the host refusal");
+      assert_eq!(stored_status(&home, &sid).await["waiting"][0]["judgement_basis"], "");
+    }
   }
 }

@@ -793,9 +793,18 @@ async fn judged_waiting(
       }
     }
   }
-  let verdicts = futures_util::future::join_all(
-    fresh.iter().map(|item| waiting_judge::judge_item(features, session_id, goal, item, &[])),
-  )
+  let approved = if fresh.is_empty() { None } else { Some(crate::approved_plans::load(features).await?) };
+  let approved = approved.as_ref();
+  let verdicts = futures_util::future::join_all(fresh.iter().map(|item| {
+    waiting_judge::judge_item_with_plans(
+      features,
+      session_id,
+      goal,
+      item,
+      &[],
+      approved.expect("fresh items have approved plans"),
+    )
+  }))
   .await
   .into_iter()
   .collect::<Result<Vec<Judgement>, WebReplyError>>()?;

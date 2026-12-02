@@ -552,44 +552,42 @@ The freshness step has three parts:
   with the comment `improve-abandoned: <topic> — duplicate of #<N>`, naming the landed pull request.
 
 The review is an independent check that the topic is complete and correct.
-The review runs on the backend that `backends.calls.improve_review` selects in the host's `config.yaml`.
-The round runs the review through `charliebot backend run`, and names no model, option or agent CLI for the review.
-`option.json` in the review launch directory already holds the resolved backend for `backends.calls.improve_review`; its
-`login` variables carry that backend's login.
-Pass `--launch "$IMPROVE_LAUNCH_DIR/review"` without `--call` or `--backend`.
+The review runs on the backend that `backends.calls.improve_review` selects in the host's `config.yaml`, and the round names no model, option or agent CLI for it.
+`$IMPROVE_KIT_DIR/dev/improve/review-run.sh` is the only way a round starts a review; its header states its arguments.
+Its `start` mode builds the review input through `review-task.sh`, including a rerun, and starts the review as a round job, so the review runs in the round cgroup and outlives the call that starts it.
+Its `wait` mode returns within one tool call's limit: exit 0 when the review wrote a verdict and exited 0, exit 1 when it ended with no verdict or a non-zero status, and exit 3 while the review still runs, when the round calls it again.
 The line's dispatch note may hold one section headed `### Settled items`, which lists items the line has settled.
 Every review input includes that section verbatim, and the review treats each item as a decision, not a finding.
 When the section is absent, the review input stays unchanged.
 A note with two such sections or a section with no item stops the launch with exit 1.
-The kit builds each review input through `$IMPROVE_KIT_DIR/dev/improve/review-task.sh`, including a rerun.
-When the pull request names screenshots, the round passes its evidence directory to `review-task.sh`, whatever the
-round's direction, so the review reads the screenshots the body names.
+The round passes its evidence directory to the launcher for every review, whatever the round's direction, so the review reads the screenshots that the pull request body names, if it names any.
 The review's credential reaches only the review process.
 The review's working directory is a scratch directory outside the clone, and it is not a git checkout.
 The review prompt has the reviewer clone the repository into that directory, and the reviewer's git commands run only in that clone.
 The review's `gh` calls name the repository, because gh cannot resolve it from the scratch directory.
-The round makes the scratch directory with `mktemp -d` under its TMPDIR.
-The write boundary allows the scratch directory and the session directory, and denies every other write.
-The verdict is the review's final text on stdout.
+The round makes the scratch directory with `mktemp -d` under its TMPDIR, before it starts the review.
+The write boundary allows the scratch directory, the session directory and the evidence directory, and denies every other write.
+The review's git transport has connect and keepalive timeouts, so a stalled fetch ends the review instead of hanging it.
+The verdict is the review's final text, which the launcher keeps as `verdict.txt` in the scratch directory.
 The raw event stream stays in the review's working directory as `events.ndjson`.
-When each review ends, whether it passed or failed, the round copies that `events.ndjson` to `review-events.ndjson` in the round's evidence directory.
-A later review of the same round replaces that copy, so the kept copy is the record of the round's last review.
+When each review ends, whether it passed or failed, the launcher records it in the round's evidence directory: `review.status` holds two lines, `exit_status=<n>` and `cause=<one line>`, and `review-events.ndjson` holds a copy of the event stream.
+The cause names the backend's error line, the signal that stopped the review, an OOM kill, or an empty verdict.
+A later review of the same round replaces both files, so they are the record of the round's last review.
 The kept copy stays with the evidence directory after the round, and Step 7 reads it at the merge.
-A review that fails names its reason and its resume handle on stderr, and the round quotes that reason verbatim in the final message.
+A review that fails names its cause in `review.status`, and the round quotes `review.status` in its final message.
 Each review's scratch directory and its `events.ndjson` stay on disk until the next round's start (Step 1), whether the review passed or failed.
-A failed review's scratch directory and its `events.ndjson` are named in the round's final message.
+A failed review's scratch directory is named in the round's final message.
 
 The round posts each verdict as one pull-request comment through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-comment --body-file <review file> --verdict-head <sha> <PR>`, with `--verdict-head` naming the full head sha that the review read and `<PR>` naming the pull request's number. The script refuses a call that names no pull request.
 The script refuses a head that is not the pull request's full current head sha, and posts nothing on a refusal.
-The verdict text ends with one line, `Round start: <the round's start stamp>`, which names the round's evidence directory.
+The review file is the verdict text with one line at its end, `Round start: <the round's start stamp>`, which names the round's evidence directory.
 That comment is the verdict comment: it carries the verdict without the event stream, and `pr-merge` reads its head sha.
 A verdict is clean when it reports no issues; otherwise it reports findings.
-A verdict with findings is acted on: the round fixes every finding on the same branch, pushes the fix, runs the freshness step on the fixed head, and reruns this same review, with the same launch, once on that head.
+A verdict with findings is acted on: the round fixes every finding on the same branch, pushes the fix, runs the freshness step on the fixed head, and reruns this same review, with the same launch and a new scratch directory, once on that head.
 A round runs at most two reviews, so that rerun is its last review.
 When the rerun reports findings, the round leaves the pull request open.
 Its verdict comment names the head and the open findings, and Step 2 adopts the pull request in the next round.
 A review that cannot run or fails leaves the pull request open, and the round reports the reason in its final message.
-One foreground tool call ends at 15 minutes. A review of any length completes: the round waits past that limit and reads back its outcome.
 Every wait of a round stays inside the round's run until the verdict is posted and the merge or no-PR outcome is reached.
 The round has no wake: no trigger registers for it.
 A silent skip breaks the protocol.

@@ -25,8 +25,8 @@
 # whose evidence directory fails the screenshot check, whose body lacks a full-URL View line, or whose View value
 # does not start with `/`, and carries the View lines into the squash commit message. A web page change whose View line
 # names a session that the round's live sessions record does not list is refused too (dev/improve/live-sessions.sh).
-# For a web page change, the review record (--review-record: the review's events.ndjson, kept by landing.md Step 6
-# as review-events.ndjson in the round's evidence directory) must show a read of each screenshot the body names. A
+# For a web page change, the review record (--review-record: the review's events.ndjson, kept by review-run.sh as
+# review-events.ndjson in the round's evidence directory) must show a read of each screenshot the body names. A
 # pre-review record that pr-create wrote for its own check is refused, and a web page change's evidence layout is
 # checked again (dev/improve/web-evidence.sh). It also refuses a merge unless the newest verdict comment names the
 # pull request's head sha and reports no issues. pr-comment --verdict-head writes that comment: its first line names

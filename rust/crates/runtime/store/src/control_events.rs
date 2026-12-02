@@ -12,7 +12,9 @@ const TASK_ID_NAMESPACE_NAME: &str = "charliebot/session-task-tree";
 pub const ACTOR_USER: &str = "user";
 pub const ACTOR_AGENT: &str = "agent";
 pub const ACTOR_SYSTEM: &str = "system";
-/// The request event's header field naming who made the event: one of `ACTOR_USER`, `ACTOR_AGENT` or `ACTOR_SYSTEM`.
+pub const ACTOR_SERVER: &str = "server";
+/// The request event's header field naming who made the event: one of `ACTOR_USER`, `ACTOR_AGENT`, `ACTOR_SYSTEM` or
+/// `ACTOR_SERVER`.
 pub const ACTOR_FIELD: &str = "actor";
 /// The prefix of the request id of every round that a scheduled task starts: `cron:<task>:<time>:leaf`. A delegation
 /// outside a bound task may not carry it, so a round in flight is only ever a scheduled task's.

@@ -70,6 +70,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
+use crate::archive_policy;
 use crate::summon_backlog::{unread_before_mention, with_backlog};
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
@@ -1664,7 +1665,7 @@ pub async fn accept_summon(
             session_id: Some(session_id.to_string()),
           },
           TaskCaller::System,
-          Map::from_iter([(platform.origin_field.to_string(), summon.origin.clone())]),
+          archive_policy::creation_slot_values(features, platform.origin_field, summon.origin.clone())?,
         )
         .await?;
       if let Some(route) = route {
@@ -1682,12 +1683,14 @@ pub async fn accept_summon(
     }
     Some(meta) if meta.status == SessionStatus::Archived => {
       features.store.unarchive_session(session_id).await?;
+      archive_policy::write_binding_policy(features, session_id).await?;
       let event = format!("{}_mention_session_unarchived", platform.name);
       tracing::info!(%event, thread = %thread, session = session_id);
       // The unarchive write alone notifies nobody: an open sidebar refetches only on a task-tree notification.
       features.store.broadcast_task_tree_changed(session_id).await?;
     }
     Some(_) => {
+      archive_policy::write_binding_policy(features, session_id).await?;
       let event = format!("{}_mention_session_existing", platform.name);
       tracing::info!(%event, thread = %thread, session = session_id);
     }
@@ -1777,6 +1780,9 @@ pub async fn follow_message(
     tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(None);
   }
+  if !archive_policy::record_inbound(features, session_id).await? {
+    return Ok(None);
+  }
   let trigger = arm_follow_trigger(platform, features, session_id, message_id, &log_fields).await?;
   Ok(trigger.map(|_| session_id.to_string()))
 }
@@ -1815,6 +1821,9 @@ pub async fn backfill_followed_threads(
       {
         let event = format!("{}_follow_backfill_not_admitted", platform.name);
         tracing::info!(%event, session = %meta.id, thread = %log_fields);
+        return Ok(None);
+      }
+      if !archive_policy::record_inbound(features, &meta.id).await? {
         return Ok(None);
       }
       arm_follow_trigger(platform, features, &meta.id, &first.id, &log_fields).await

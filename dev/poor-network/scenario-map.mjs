@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_SCENARIOS = Object.freeze(['background', 'held', 'reset', 'stream']);
 
 // Each rule names files or directories by prefix or exact path, and the rows and open conditions those paths add.
-const RULES = Object.freeze([
+export const RULES = Object.freeze([
   {
     // Sidebar search: the search row (search.mjs), at the sidebar's own files.
     files: [
@@ -31,7 +31,7 @@ const RULES = Object.freeze([
       'web/templates/partials/chat_scripts.html',
       'web/static/js/app.js',
       'rust/crates/app/server/src/routes/pages.rs',
-      'rust/crates/app/server/src/compression.rs',
+      'rust/crates/infra/compat/src/compression.rs',
     ],
     prefixes: ['web/static/css/'],
     openConditions: ['link'],

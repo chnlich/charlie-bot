@@ -22,7 +22,8 @@ pub fn write(path: &Path, version: u64, rows: &[Vec<String>]) -> io::Result<()> 
   body.push_str(&text_repr::json_dumps(&json!({"version": version}), &DEFAULT_JSON));
   body.push('\n');
   for row in rows {
-    for (index, field) in row.iter().enumerate() {
+    let indexed_fields = row.iter().enumerate();
+    for (index, field) in indexed_fields {
       if index > 0 {
         body.push(FIELD_SEPARATOR);
       }

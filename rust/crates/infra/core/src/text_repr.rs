@@ -436,7 +436,8 @@ fn write_json(out: &mut String, value: &Value, style: &JsonStyle, floats: FloatF
         return;
       }
       out.push('[');
-      for (index, item) in items.iter().enumerate() {
+      let indexed_items = items.iter().enumerate();
+      for (index, item) in indexed_items {
         write_separator(out, style, level + 1, index == 0);
         write_json(out, item, style, floats, level + 1);
       }
@@ -453,7 +454,8 @@ fn write_json(out: &mut String, value: &Value, style: &JsonStyle, floats: FloatF
         entries.sort_by(|left, right| left.0.cmp(right.0));
       }
       out.push('{');
-      for (index, (key, item)) in entries.into_iter().enumerate() {
+      let indexed_entries = entries.into_iter().enumerate();
+      for (index, (key, item)) in indexed_entries {
         write_separator(out, style, level + 1, index == 0);
         write_ascii_json_str(out, key);
         out.push_str(style.key_separator);

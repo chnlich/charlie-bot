@@ -643,7 +643,8 @@ fn decode_utf32(body: &[u8], skip: usize, endian: Endian) -> Result<Vec<u32>, Lo
     return Err(codec_error(codec, body, body.len() - remainder, body.len(), "truncated data"));
   }
   let mut out = Vec::with_capacity((body.len() - skip) / 4);
-  for at in (skip..body.len()).step_by(4) {
+  let quad_starts = (skip..body.len()).step_by(4);
+  for at in quad_starts {
     let quad = [body[at], body[at + 1], body[at + 2], body[at + 3]];
     let code = match endian {
       Endian::Little => u32::from_le_bytes(quad),

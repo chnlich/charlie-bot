@@ -1419,7 +1419,8 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
 /// across them. The error names the entry.
 fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption]) -> Result<(), ConfigError> {
   let mut names = HashSet::new();
-  for (index, option) in options.iter().enumerate() {
+  let indexed_options = options.iter().enumerate();
+  for (index, option) in indexed_options {
     if option.id == SESSION_CALL_TARGET {
       return Err(ConfigError(format!(
         "{config_path}: backends.options[{index}] uses the reserved id '{SESSION_CALL_TARGET}'; it names the session \
@@ -1430,7 +1431,8 @@ fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption
       return Err(ConfigError(format!("{config_path}: backends.options[{index}] repeats id '{}'", option.id)));
     }
   }
-  for (index, pool) in pools.iter().enumerate() {
+  let indexed_pools = pools.iter().enumerate();
+  for (index, pool) in indexed_pools {
     let location = format!("{config_path}: backends.pools[{index}]");
     if pool.id == SESSION_CALL_TARGET {
       return Err(ConfigError(format!(
@@ -1446,7 +1448,8 @@ fn check_pools(config_path: &str, pools: &[PoolConfig], options: &[BackendOption
       return Err(ConfigError(format!("{location}.members lists no member")));
     }
     let mut seen = HashSet::new();
-    for (member_index, member) in pool.members.iter().enumerate() {
+    let indexed_members = pool.members.iter().enumerate();
+    for (member_index, member) in indexed_members {
       let member_location = format!("{location}.members[{member_index}]");
       if pools.iter().any(|other| other.id == member.backend) {
         return Err(ConfigError(format!(

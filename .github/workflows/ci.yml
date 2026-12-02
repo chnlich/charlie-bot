@@ -81,7 +81,11 @@ jobs:
             --test-reporter=junit --test-reporter-destination=target/node-test/junit.xml \
             --test-reporter=spec --test-reporter-destination=stdout \
             $suites ../dev/integration-selection/select.test.mjs ../dev/week-review/test/review.test.mjs \
-            ../dev/remote-wake/plan.test.mjs
+            ../dev/remote-wake/plan.test.mjs \
+            ../dev/poor-network/aa.test.mjs ../dev/poor-network/before-store.test.mjs \
+            ../dev/poor-network/chrome.test.mjs ../dev/poor-network/foryou-shots.test.mjs \
+            ../dev/poor-network/report.test.mjs ../dev/poor-network/scenario-map.test.mjs \
+            ../dev/poor-network/search.test.mjs ../dev/poor-network/segments.test.mjs
 
       # If a parallel over-limit test's first alone run exceeds 0.1 s, two more alone runs decide by the shortest.
       - name: Unit tests over 0.1 s

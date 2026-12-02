@@ -25,7 +25,7 @@ use charliebot_tasks::completion::pause_reason;
 use charliebot_tasks::land::{LANDING_FILE_NAME, LandingRecord, STATE_LANDED};
 use charliebot_tasks::review;
 use process_guard::ProcessGroupGuard;
-use recovery_support::{Stack, SyntheticRepo, script_option, synthetic_run};
+use recovery_support::{Stack, SyntheticRepo, script_option, synthetic_run, task_spec_markdown};
 use serde_json::{Value, json};
 
 const ACCESS_KEY: &str = "synthetic-access-key";
@@ -1739,7 +1739,7 @@ async fn commit_published_only_on_origin_base_closes_the_reviewed_task() -> anyh
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(&worker.id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, "add marker").await?;
+  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),
@@ -1791,7 +1791,7 @@ async fn commit_on_neither_base_ref_reports_blocked_with_the_git_reason() -> any
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(&worker.id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, "add marker").await?;
+  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),
@@ -1867,7 +1867,7 @@ async fn register_work_and_review(
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(worker_id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, "add marker").await?;
+  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
   stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),
@@ -2155,7 +2155,7 @@ async fn review_without_closing_words_reports_its_verdict_unknown() -> anyhow::R
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(&worker.id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, "add marker").await?;
+  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),
@@ -2206,7 +2206,7 @@ async fn blocked_child_report_carries_landing_summary_to_parent_history() -> any
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(&child.id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, "add marker").await?;
+  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
   stack.record_terminal(&child.id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),

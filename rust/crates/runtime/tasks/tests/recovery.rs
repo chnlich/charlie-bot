@@ -49,7 +49,8 @@ use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, LOOP_KIND, LogCapture, LoopClose, LoopMarker, PROBE_KIND, ROTATION_POOL_ID, Scripts, Stack,
-  SyntheticRepo, cold_read_spec, implement_spec, last_child_report, script_option, scripted_type, synthetic_run, task_spec_markdown,
+  SyntheticRepo, cold_read_spec, implement_spec, last_child_report, script_option, scripted_type, synthetic_run,
+  task_spec_markdown,
 };
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -65,7 +66,11 @@ fn closed_task_stop(run_id: &str) -> String {
 }
 
 fn script_run_spec() -> TaskSpec {
-  TaskSpec { goal: task_spec_markdown("synthetic worker task"), task_type: Some(TaskType::ScriptRun), ..TaskSpec::default() }
+  TaskSpec {
+    goal: task_spec_markdown("synthetic worker task"),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  }
 }
 
 #[test]
@@ -2099,7 +2104,11 @@ async fn recovery_replays_a_lost_cold_read_failure_chain() -> anyhow::Result<()>
   assert_eq!(report["outcome"], "completed");
   assert_eq!(
     report["summary"],
-    format!("(1) answered.\n\ncharliebot session conclusion --session {} --run {}", worker.id, run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1])
+    format!(
+      "(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      worker.id,
+      run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]
+    )
   );
   assert_eq!(stack.store().task_state(&worker.id)?, "completed");
 
@@ -2210,7 +2219,11 @@ async fn recovery_cold_read_failure_with_a_registered_retry_never_double_retries
   assert_eq!(report["outcome"], "completed");
   assert_eq!(
     report["summary"],
-    format!("(1) answered.\n\ncharliebot session conclusion --session {} --run {}", worker.id, run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1])
+    format!(
+      "(1) answered.\n\ncharliebot session conclusion --session {} --run {}",
+      worker.id,
+      run_ids_of_kind(&stack, &worker.id, RunKind::Work)?[1]
+    )
   );
   assert_eq!(stack.store().task_state(&worker.id)?, "completed");
   assert_eq!(run_ids_of_kind(&stack, &worker.id, RunKind::Work)?, ["run-cold-1", "run-cold-2"]);

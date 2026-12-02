@@ -392,6 +392,9 @@ async fn run_delegation(
     };
   }
   let task_spec = delegate_task_spec(&request);
+  if let Err(error) = crate::expected_outputs::validate(&task_spec.goal, task_spec.repo_path.as_deref()) {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, error.to_string()));
+  }
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -565,6 +568,9 @@ async fn delegate_bound_round(
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => return Err(DelegateError::Refused(StatusCode::CONFLICT, message)),
   };
+  crate::expected_outputs::validate(&round.task_spec.goal, round.task_spec.repo_path.as_deref()).map_err(|error| {
+    DelegateError::Refused(StatusCode::BAD_REQUEST, format!("{error}; declare it in the prompt file or --note"))
+  })?;
   let guard = features.store.control_lock().await;
   if let Some(worker) = (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
     return Err(round_in_flight_refusal(bound_task, &worker));

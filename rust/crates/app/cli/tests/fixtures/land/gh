@@ -4,8 +4,8 @@
 # Each PR is a directory $GH_STUB_STATE/prs/<number> holding its head branch, its state and its closing
 # comment. A PR reads MERGED once the tip of its head branch on the bare origin at $GH_STUB_ORIGIN is an
 # ancestor of main, the way GitHub marks a PR merged when its head sha reaches the base branch. Every
-# workflow run and check run reads green. When $GH_STUB_STATE/advance-main holds a sha, the first
-# workflow-run read moves origin's main there, so main moves between the branch push and the base push.
+# check run reads green. When $GH_STUB_STATE/advance-main holds a sha, the first check-run read moves
+# origin's main there, so main moves between the branch push and the base push.
 # Every call is appended to $GH_STUB_STATE/calls.
 set -euo pipefail
 shopt -s nullglob
@@ -134,10 +134,6 @@ case "$group $action" in
     printf '%s' "${option[comment]}" >"$state_dir/prs/$number/comment"
     ;;
   api\ repos/*/actions/runs\?head_sha=*)
-    if [[ -f $state_dir/advance-main ]]; then
-      git --git-dir="$origin" update-ref refs/heads/main "$(cat "$state_dir/advance-main")"
-      rm "$state_dir/advance-main"
-    fi
     respond '{"workflow_runs":[{"name":"CI","path":".github/workflows/ci.yml","event":"pull_request","status":"completed","conclusion":"success"}]}'
     ;;
   api\ repos/*/pulls/*)
@@ -150,7 +146,11 @@ case "$group $action" in
     done
     printf '{"number":%s}\n' "$number"
     ;;
-  api\ repos/*/commits/*/check-runs\?per_page=100)
+  api\ repos/*/commits/*/check-runs\?*)
+    if [[ -f $state_dir/advance-main ]]; then
+      git --git-dir="$origin" update-ref refs/heads/main "$(cat "$state_dir/advance-main")"
+      rm "$state_dir/advance-main"
+    fi
     respond '{"check_runs":[{"name":"rust-test","conclusion":"success","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1"}]}'
     ;;
   api\ repos/*/commits/*/status)

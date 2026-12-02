@@ -132,7 +132,7 @@ impl Venue {
     git(&repo, &["config", "user.email", "synthetic@example.test"]);
     if with_ci {
       fs::create_dir_all(repo.join(".github/workflows")).expect("the workflows directory is created");
-      fs::write(repo.join(".github/workflows/ci.yml"), "on:\n  pull_request:\njobs: {}\n")
+      fs::write(repo.join(".github/workflows/ci.yml"), "on:\n  pull_request:\njobs:\n  rust-test: {}\n")
         .expect("the workflow is written");
       git(&repo, &["add", ".github"]);
     }

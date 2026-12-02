@@ -9,10 +9,50 @@ use std::path::Path;
 
 use anyhow::Context as _;
 use charliebot_core::text_repr::string_field;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
-use super::{CheckRow, CiSnapshot, CiVerdict, NOT_STARTED_SECS, TIMEOUT_SECS, elapsed_secs, workflow_files_at};
 use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
+
+/// An expected workflow still unregistered this many seconds after its head sha was pushed is `ci-not-started`.
+pub const NOT_STARTED_SECS: i64 = 600;
+/// Checks still unfinished this many seconds after their head sha was pushed are `ci-timeout`.
+pub const TIMEOUT_SECS: i64 = 5400;
+
+/// One landed commit's check row: a check run on the head sha.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRow {
+  pub name: String,
+  pub conclusion: Option<String>,
+  pub url: Option<String>,
+  pub completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CiVerdict {
+  Pass,
+  Waiting,
+  NotStarted { workflow: String },
+  Timeout,
+  Failed { failing: Vec<CheckRow> },
+}
+
+/// One CI read of a head sha: the verdict, the check rows and the latest completed check time.
+#[derive(Clone, Debug)]
+pub(crate) struct CiSnapshot {
+  pub verdict: CiVerdict,
+  pub checks: Vec<CheckRow>,
+  pub ci_passed_at: Option<String>,
+}
+
+impl CiSnapshot {
+  /// The read of a landing that has no CI read, such as an ungated head or a conflicted rebase.
+  pub(crate) fn unread() -> Self {
+    Self { verdict: CiVerdict::Waiting, checks: Vec::new(), ci_passed_at: None }
+  }
+}
 
 /// The check runs one page of the check-runs list holds at most.
 const PER_PAGE: usize = 100;
@@ -38,17 +78,18 @@ pub(super) struct PullRequestWorkflow {
   pub jobs: Vec<String>,
 }
 
-/// One CI read of a head sha: its check runs, judged against the workflow files at the sha. A rate-limited read holds
-/// no verdict: the landing waits for the quota instead of judging a state it did not read, and the queued command
-/// reads the head sha again once the quota resets.
+/// One CI read of a head sha: its check runs, judged against the workflow files at the sha. The caller passes the
+/// workflow files it read at the sha. A rate-limited read holds no verdict: the landing waits for the quota instead of
+/// judging a state it did not read, and the queued command reads the head sha again once the quota resets.
 pub(crate) async fn read_snapshot(
   workdir: &Path,
   repo: &str,
   branch: &str,
   sha: &str,
+  workflows: &[(String, String)],
   head_pushed_at: Option<&str>,
 ) -> anyhow::Result<CiSnapshot> {
-  let workflows = pull_request_workflows(&workflow_files_at(workdir, sha).await?)?;
+  let workflows = pull_request_workflows(workflows)?;
   let run = |args: Vec<String>| async move { run_gh(workdir, &args).await };
   let check_runs = match read_check_runs(&run, repo, sha).await? {
     CheckRead::Runs(runs) => runs,
@@ -136,6 +177,13 @@ pub(super) fn judge_ci(workflows: &[PullRequestWorkflow], check_runs: &Value, el
     return if elapsed_secs > TIMEOUT_SECS { CiVerdict::Timeout } else { CiVerdict::Waiting };
   }
   CiVerdict::Pass
+}
+
+/// The seconds since the head sha was pushed.
+fn elapsed_secs(pushed_at: &str) -> anyhow::Result<i64> {
+  let pushed = OffsetDateTime::parse(pushed_at, &Rfc3339)
+    .map_err(|error| anyhow::anyhow!("landing record's head_pushed_at is not RFC 3339 ({pushed_at}): {error}"))?;
+  Ok((OffsetDateTime::now_utc() - pushed).whole_seconds())
 }
 
 /// The check rows of a sha's check runs, in the order GitHub lists them.

@@ -34,6 +34,44 @@ pub const DEFAULT_TTL_MINUTES: u64 = 7 * 24 * 60;
 /// The scanner's standing wake period.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// The interleaving points the archive race tests can hold. Each names one call site in the archive or input path.
+pub mod point {
+  /// The archive path between its pre-check and its final control lock, with no lock held.
+  pub const ARCHIVE_BEFORE_COMMIT: &str = "archive.before_commit";
+  /// The archive path inside its final control lock, before the commit gate reads the facts.
+  pub const ARCHIVE_IN_COMMIT: &str = "archive.in_commit";
+  /// The task input path before its control-lock admission, with no lock held.
+  pub const INPUT_BEFORE_ADMISSION: &str = "input.before_admission";
+  /// The thread follow path before its control-lock inbound admission, with no lock held.
+  pub const FOLLOW_BEFORE_ADMISSION: &str = "follow.before_admission";
+}
+
+#[cfg(any(test, feature = "test-interleave"))]
+pub mod interleave;
+
+/// Run the test-only action held at `point` for `session_id`. Builds without the seam compile this to nothing.
+#[cfg(any(test, feature = "test-interleave"))]
+pub async fn checkpoint(point: &'static str, session_id: &str) {
+  interleave::run(point, session_id).await;
+}
+
+/// Run the test-only action held at `point` for `session_id` inside the control lock.
+#[cfg(any(test, feature = "test-interleave"))]
+pub async fn checkpoint_locked(point: &'static str, session_id: &str, guard: &ControlGuard) {
+  interleave::run_locked(point, session_id, guard).await;
+}
+
+/// Run the test-only action held at `point` for `session_id`. Builds without the seam compile this to nothing.
+#[cfg(not(any(test, feature = "test-interleave")))]
+#[inline(always)]
+pub async fn checkpoint(_point: &'static str, _session_id: &str) {}
+
+/// Run the test-only action held at `point` for `session_id` inside the control lock. Builds without the seam compile
+/// this to nothing.
+#[cfg(not(any(test, feature = "test-interleave")))]
+#[inline(always)]
+pub async fn checkpoint_locked(_point: &'static str, _session_id: &str, _guard: &ControlGuard) {}
+
 /// The session archive behavior the metadata names.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ArchiveMode {

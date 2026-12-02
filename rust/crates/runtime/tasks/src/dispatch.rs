@@ -112,6 +112,7 @@ impl Dispatcher {
     }
 
     let epoch = self.store.prime_aggregator(session_id).await?;
+    crate::session_archive::checkpoint(crate::session_archive::point::INPUT_BEFORE_ADMISSION, session_id).await;
     let mut restore_announcements = Vec::new();
     let event = {
       let guard = self.store.control_lock().await;

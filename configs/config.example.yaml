@@ -58,6 +58,12 @@ remote_run:
   # The runner's state directory on the build host, relative to its home.
   # remote_base: scripts/remote-run
 
+# Delegate: command texts that read the worker's task branch from origin, such as a queue submission entry. A repo
+# task whose spec mentions one of these entries and also forbids the worker push is refused before dispatch. Empty =
+# the check is off.
+delegate:
+  origin_reading_entries: []
+
 # Paths: repos to scan and where worker worktrees live.
 paths:
   workspace_dirs:

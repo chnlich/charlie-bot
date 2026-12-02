@@ -22,6 +22,8 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde_json::{Map, Value, json};
 
+#[path = "delegate_origin_check.rs"]
+mod delegate_origin_check;
 #[path = "delegate_sources.rs"]
 mod delegate_sources;
 #[path = "task_spec_headings.rs"]
@@ -225,6 +227,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }
   let home = charliebot_home_or_exit()?;
+  if cli.repo.is_some() {
+    delegate_origin_check::check_task_spec(&task_spec, &home)?;
+  }
   validate_requester_words(&task_spec, &home)?;
 
   let keep_worktree = cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;

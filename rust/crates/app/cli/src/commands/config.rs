@@ -11,7 +11,8 @@
 //! Stdout carries exactly the value — a scalar as its plain text, lists, mappings and models as compact JSON — so a
 //! caller can substitute `$(charliebot config get <key>)` into a command. Diagnostics go to stderr: an unknown key
 //! exits 2, an unset (null) value exits 1. The nested keys the command reads are `server.public_url`, the local work
-//! guard's `server.enable_local_work_guard`, and the runner's `remote_run.host` and `remote_run.remote_base`.
+//! guard's `server.enable_local_work_guard`, the runner's `remote_run.host` and `remote_run.remote_base`, and the
+//! delegate preflight's `delegate.origin_reading_entries`.
 
 use std::ffi::OsString;
 
@@ -22,6 +23,9 @@ use charliebot_core::config::{self, BackendOption, CharlieBotConfig, OptionField
 use charliebot_core::home;
 use charliebot_core::paths;
 use charliebot_registry::Registry;
+use charliebot_tasks::delegate_origin::{
+  CONFIG_SECTION as DELEGATE_CONFIG_SECTION, DelegateConfig, ORIGIN_READING_ENTRIES_KEY,
+};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -106,8 +110,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 /// `charliebot_home`.
 const DEFAULT_HOME_KEY: &str = "default_charliebot_home";
 
-/// The nested keys the command reads: the address a person reaches the server at, the local work guard's switch, and
-/// the build-host keys the runner reads. The unset optionals are null.
+/// The nested keys the command reads: the address a person reaches the server at, the local work guard's switch,
+/// the build-host keys the runner reads, and the delegate preflight's entry list. The unset optionals are null.
 const PUBLIC_URL_KEY: &str = "server.public_url";
 const GUARD_SWITCH_KEY: &str = "server.enable_local_work_guard";
 const RUNNER_HOST_KEY: &str = "remote_run.host";
@@ -120,6 +124,7 @@ fn known_key(key: &str, registry: &Registry) -> bool {
     || key == GUARD_SWITCH_KEY
     || key == RUNNER_HOST_KEY
     || key == RUNNER_BASE_KEY
+    || key == ORIGIN_READING_ENTRIES_KEY
     || config::TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&key)
     || registry.config_sections().any(|section| section.key == key)
 }
@@ -156,6 +161,9 @@ fn value(key: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<Optio
     config::REMOTE_RUN_KEY => Rendered::Json(serialize_section(&cfg.remote_run)?),
     RUNNER_HOST_KEY => optional_text(&cfg.remote_run.host),
     RUNNER_BASE_KEY => Rendered::Scalar(cfg.remote_run.remote_base.clone()),
+    ORIGIN_READING_ENTRIES_KEY => {
+      Rendered::Json(json!(cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries))
+    }
     config::PATHS_KEY => Rendered::Json(serialize_section(&cfg.paths)?),
     config::BACKENDS_KEY => Rendered::Json(backends_json(cfg, registry).map_err(Failure::value)?),
     config::UI_KEY => Rendered::Json(serialize_section(&cfg.ui)?),
@@ -363,6 +371,20 @@ mod tests {
     let failure = get("remote_run.host", &unset_cfg, &unset_registry).expect_err("an unset host is null");
     assert_eq!(failure.code, 1);
     assert_eq!(failure.message, "error: config key remote_run.host is unset");
+  }
+
+  #[test]
+  fn delegate_origin_reading_entries_print_their_list() {
+    let yaml = "delegate:\n  origin_reading_entries: [queue submit, record review]\n";
+    let stdout = run_yaml(yaml, ORIGIN_READING_ENTRIES_KEY).expect("the entry list prints");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim_end()).unwrap(), json!(["queue submit", "record review"]));
+    let section = run_yaml(yaml, "delegate").expect("the section prints");
+    assert_eq!(
+      serde_json::from_str::<Value>(section.trim_end()).unwrap(),
+      json!({"origin_reading_entries": ["queue submit", "record review"]})
+    );
+    let empty = run_yaml("", ORIGIN_READING_ENTRIES_KEY).expect("the default entry list prints");
+    assert_eq!(serde_json::from_str::<Value>(empty.trim_end()).unwrap(), json!([]));
   }
 
   #[test]

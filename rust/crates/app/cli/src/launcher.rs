@@ -2,11 +2,12 @@
 //!
 //! A start holds its wrapper at a gate before the command. The gate script reads one line, then `exec`s
 //! `bash -lc` on the payload `(CMD); echo $? > EXIT_FILE`, with stdout and stderr going to the launch's log file.
-//! The command runs only after `Held::release`, so the caller registers the watched PID first. End of input at the
-//! gate ends the wrapper before the command. The watched PID is the wrapper itself: the local child's PID, or the
-//! remote shell's `$!` over ssh. The wrapper leads its own session on both paths (`setsid`), so its PID is also the
-//! process group that `abort_launch` kills. A local wrapper also moves into the session cgroup before exec (see
-//! `session_cgroup`); a remote one runs on its own host. Only this CLI starts detached commands.
+//! The command runs only after `Held::release`, so the caller registers the watched PID first. A local gate ends on
+//! end of input; a remote gate exits after the SSH timeout if no release arrives. Either path ends before the command.
+//! The watched PID is the local child's PID or the remote shell's `$!` over ssh. The wrapper leads its own session on
+//! both paths (`setsid`), so its PID is also the process group that `abort_launch` kills. A local wrapper moves into
+//! the session cgroup before exec (see `session_cgroup`); a remote one runs on its own host. Only this CLI starts
+//! detached commands.
 
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
@@ -29,7 +30,8 @@ use time::OffsetDateTime;
 const REMOTE_HOME: &str = "$HOME";
 
 /// The bound on one ssh run: a start, a release, or a remote cleanup.
-const SSH_LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const SSH_LAUNCH_TIMEOUT_SECONDS: u64 = 30;
+const SSH_LAUNCH_TIMEOUT: Duration = Duration::from_secs(SSH_LAUNCH_TIMEOUT_SECONDS);
 
 /// The gate script of a local wrapper: one line on stdin releases it, then `exec` runs the payload in `$1`.
 const LOCAL_GATE: &str = "read -r release || exit 1\nexec bash -lc \"$1\"";
@@ -213,13 +215,16 @@ pub fn launch_remote(host: &str, cmd: &str, cwd: Option<&str>, launch_id: &str) 
   let pid_file = remote_shell_word(&format!("{remote_dir}/pid"));
   let gate_word = remote_shell_word(&remote_gate);
   let inner = wrapper_command(cmd, &remote_shell_word(&remote_exit));
-  // The gate's `read` opens the FIFO in the backgrounded `sh`, before the login profile runs, so a release reaches the
-  // wrapper at once. The redirections sit on the `setsid` command, so that shell holds the log and never the ssh
+  // Opening the FIFO read/write lets Bash start its timed read before a release writer connects. The redirections sit
+  // on the `setsid` command, so that shell holds the log and never the ssh
   // channel. ssh returns once the shell that printed the PID exits. Any stream of the started command that stayed on
   // the channel would keep ssh open until the command ends.
-  let gated = format!("read -r release < {gate_word} || exit 1\nexec bash -lc {}", shell_quote(&inner));
+  let gated = format!(
+    "exec 3<> {gate_word}\nread -r -t {SSH_LAUNCH_TIMEOUT_SECONDS} release <&3 || exit 1\nexec 3>&-\nexec bash -lc {}",
+    shell_quote(&inner)
+  );
   let background =
-    format!("setsid sh -c {} < /dev/null > {} 2>&1 &", shell_quote(&gated), remote_shell_word(&remote_log));
+    format!("setsid bash -c {} < /dev/null > {} 2>&1 &", shell_quote(&gated), remote_shell_word(&remote_log));
   let cd = cwd.map_or(String::new(), |dir| format!("cd {} && ", remote_dir_word(dir)));
   // The remote shell echoes its home before the PID, so the launch can record absolute paths.
   let wrapper = format!(

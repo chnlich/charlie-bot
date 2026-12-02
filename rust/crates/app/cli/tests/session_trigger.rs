@@ -1119,8 +1119,9 @@ fn test_launch_remote_parses_the_wrapper_pid() {
   let wrapper = argv.last().expect("the ssh argv ends with the wrapper");
   assert_eq!(argv[argv.len() - 3..argv.len() - 1], ["bash", "-c"]);
   assert!(wrapper.contains("mkfifo "), "{wrapper}");
-  assert!(wrapper.contains("setsid sh -c"), "{wrapper}");
-  assert!(wrapper.contains(&format!("read -r release < \"$HOME\"/charliebot_runs/{launch_id}/gate")), "{wrapper}");
+  assert!(wrapper.contains("setsid bash -c"), "{wrapper}");
+  assert!(wrapper.contains(&format!("exec 3<> \"$HOME\"/charliebot_runs/{launch_id}/gate")), "{wrapper}");
+  assert!(wrapper.contains("read -r -t 30 release <&3"), "{wrapper}");
   assert!(wrapper.contains("echo $!"), "{wrapper}");
   assert!(wrapper.contains("cd /data && "), "{wrapper}");
   assert!(wrapper.contains(&format!("< /dev/null > \"$HOME\"/charliebot_runs/{launch_id}/log 2>&1 & ")), "{wrapper}");

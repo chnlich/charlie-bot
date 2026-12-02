@@ -321,7 +321,8 @@ fn crate_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
 /// skipped: an older build has no shared names file, and its registrations spell their names directly.
 fn read_sources(repo: &Path, sha: &str, paths: &[String]) -> Result<Vec<String>> {
   let mut texts = Vec::new();
-  for path in paths.iter().map(String::as_str).chain(std::iter::once(SHARED_NAMES_FILE)) {
+  let source_paths = paths.iter().map(String::as_str).chain(std::iter::once(SHARED_NAMES_FILE));
+  for path in source_paths {
     let shown = git(repo, &["show", &format!("{sha}:{path}")])?;
     if shown.status.success() {
       texts.push(String::from_utf8_lossy(&shown.stdout).into_owned());

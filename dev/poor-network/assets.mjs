@@ -13,17 +13,16 @@ import zlib from 'node:zlib';
 const JS = 'application/javascript';
 const CSS = 'text/css';
 
-// The external URLs of web/templates/index.html, as the browser requests them.
+// The chat page's external URLs, as the browser requests them. The page loads none at its first paint: the KaTeX files
+// come at the first message with math (markdown-renderer.js), the xterm files when the terminal tab opens
+// (features/terminal/templates/terminal/page_scripts.html).
 export const ASSET_URLS = Object.freeze([
-  ['https://cdn.jsdelivr.net/npm/marked/marked.min.js', JS],
   ['https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css', CSS],
   ['https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js', JS],
   ['https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js', JS],
   ['https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css', CSS],
   ['https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js', JS],
   ['https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js', JS],
-  ['https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js', JS],
-  ['https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css', CSS],
 ]);
 
 // The webfont stylesheet is answered empty: the bench measures the chat, not the fonts.
@@ -32,12 +31,11 @@ const FONT_STYLESHEET_URL = 'https://fonts.googleapis.com/css2?family=Fira+Code:
 // The request patterns the browser intercepts. Anything else on these hosts is not in the page.
 export const INTERCEPT_PATTERNS = Object.freeze([
   'https://cdn.jsdelivr.net/*',
-  'https://cdnjs.cloudflare.com/*',
   'https://fonts.googleapis.com/*',
 ]);
 
 // The headers a copy keeps: the ones that decide a browser's cache, its encoding and its Resource Timing. jsDelivr
-// and cdnjs send Timing-Allow-Origin, so a browser reports the transferred size of their files.
+// sends Timing-Allow-Origin, so a browser reports the transferred size of its files.
 const REPLAYED_HEADERS = ['cache-control', 'content-type', 'content-encoding', 'etag', 'last-modified',
   'timing-allow-origin'];
 

@@ -21,10 +21,7 @@ pub(crate) async fn push_task_branch(
   let (dry_ok, dry_stdout, dry_stderr) =
     git::git_output(worktree, &["push", "--dry-run", lease, remote, refspec], timeout, "git push --dry-run").await;
   let (kind, detail) = if dry_ok {
-    match push_rejection_kind(&stderr) {
-      PushRejection::Refused => (PushRejection::Refused, "server-side refusal; not NonFastForward, Transport, or Auth"),
-      kind => (kind, "the dry run with the same lease passed"),
-    }
+    (PushRejection::Refused, "server-side refusal; not NonFastForward, Transport, or Auth")
   } else {
     (push_rejection_kind(&format!("{stderr}\n{dry_stderr}")), "push and dry-run both failed")
   };
@@ -156,16 +153,17 @@ mod tests {
   async fn server_hook_refusal_is_reported_when_dry_run_succeeds() {
     let root = tempfile::tempdir().unwrap();
     let (origin, work) = fixture(root.path());
-    hook(&origin.join("hooks/pre-receive"), "#!/bin/sh\necho server-refused\nexit 1\n");
+    hook(&origin.join("hooks/pre-receive"), "#!/bin/sh\necho 'authentication failed: server policy refusal'\nexit 1\n");
     hook(&work.join(".git/hooks/pre-push"), "#!/bin/sh\necho client-ok\necho client-note >&2\n");
     let error =
       push_task_branch(&work, "origin", "task", "task", "--force-with-lease=refs/heads/task:", Duration::from_secs(30))
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("Refused") && error.contains("server-side refusal"), "{error}");
+    assert!(error.contains("(Refused): server-side refusal"), "{error}");
+    assert!(!error.contains("(Auth)"), "{error}");
     assert!(error.contains("not NonFastForward, Transport, or Auth"), "{error}");
-    assert!(error.contains("server-refused"), "{error}");
+    assert!(error.contains("authentication failed: server policy refusal"), "{error}");
     assert_eq!(error.matches("client-ok\n").count(), 2, "{error}");
     assert_eq!(error.matches("client-note\n").count(), 2, "{error}");
   }

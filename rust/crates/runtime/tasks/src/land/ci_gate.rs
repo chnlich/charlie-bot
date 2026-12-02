@@ -146,7 +146,8 @@ pub(super) fn judge_ci(workflows: &[PullRequestWorkflow], check_runs: &Value, el
   let checks = check_runs.as_array().map(Vec::as_slice).unwrap_or_default();
   let mut failing = Vec::new();
   let mut incomplete = false;
-  for check in checks.iter().filter(|check| is_counted(check, workflows)) {
+  let counted_checks = checks.iter().filter(|check| is_counted(check, workflows));
+  for check in counted_checks {
     match string_field(check, "conclusion") {
       Some(conclusion) if !GREEN.contains(&conclusion.as_str()) => failing.push(check_row(check)),
       Some(_) => {}
@@ -159,7 +160,8 @@ pub(super) fn judge_ci(workflows: &[PullRequestWorkflow], check_runs: &Value, el
 
   let mut expected_missing = Vec::new();
   let mut expected_pending = false;
-  for workflow in workflows.iter().filter(|workflow| !workflow.filtered) {
+  let unfiltered_workflows = workflows.iter().filter(|workflow| !workflow.filtered);
+  for workflow in unfiltered_workflows {
     if !checks.iter().any(|check| workflow.jobs.contains(&check_name(check))) {
       expected_missing.push(workflow.path.clone());
     } else if !workflow.jobs.iter().all(|job| checks.iter().any(|check| check_name(check) == *job && is_green(check))) {

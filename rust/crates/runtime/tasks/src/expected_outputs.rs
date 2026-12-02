@@ -12,7 +12,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
 
 use crate::completion::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
-const FORMAT: &str = "task spec requires ## Expected Outputs with one '- <path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'";
+const FORMAT: &str = "task spec requires ## Expected Outputs with one '- <output path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'";
 
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight.
 pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {

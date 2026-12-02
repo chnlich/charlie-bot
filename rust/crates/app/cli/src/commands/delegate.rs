@@ -36,7 +36,7 @@ const DELEGATE_EPILOG: &str = r#"Task spec (--task-spec-file), seven sections:
   With --repo, list only paths outside the repository's local copies; name repository files in the
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
-  ## Expected Outputs - one `- <path or glob>` or `- ref:refs/<full git ref>` per line, or only `- (none)`.
+  ## Expected Outputs - one `- <output path or glob>` or `- ref:refs/<full git ref>` per line, or only `- (none)`.
   Paths are relative to the run directory or absolute; refs are checked in the task repository after fetching origin.
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".

@@ -31,6 +31,7 @@ const RULES = Object.freeze([
       'web/templates/partials/chat_scripts.html',
       'web/static/js/app.js',
       'rust/crates/app/server/src/routes/pages.rs',
+      'rust/crates/app/server/src/compression.rs',
     ],
     prefixes: ['web/static/css/'],
     openConditions: ['link'],

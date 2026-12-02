@@ -1781,6 +1781,8 @@ pub async fn follow_message(
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, session_id).await? {
+    let event = format!("{}_follow_skipped_archived", platform.name);
+    tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(None);
   }
   let trigger = arm_follow_trigger(platform, features, session_id, message_id, &log_fields).await?;
@@ -1824,6 +1826,8 @@ pub async fn backfill_followed_threads(
         return Ok(None);
       }
       if !archive_policy::record_inbound(features, &meta.id).await? {
+        let event = format!("{}_follow_skipped_archived", platform.name);
+        tracing::info!(%event, session = %meta.id, thread = %log_fields);
         return Ok(None);
       }
       arm_follow_trigger(platform, features, &meta.id, &first.id, &log_fields).await

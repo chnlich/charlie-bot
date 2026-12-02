@@ -191,6 +191,43 @@ test('a yield waits out a taker that holds past RELEASE_TAKE_MS, then retakes', 
   assert.equal(gate.held, true, 'the gate queues again after the yield');
 });
 
+// The first queue read after the release lists no taker while the first taker holds the lock. A queue read can list
+// nothing that still waits: the kernel takes a woken waiter off the wait list until it runs and finds the lock held, and
+// a read of /proc/locks can drop entries. The takers' wait must not end on that read. The test makes the read at a fixed
+// point, once the first taker holds the lock, so the early return is forced on every run and no timing window decides
+// it. The first taker keeps the lock 200 ms after the read, so its release stamp comes well after the read at the
+// millisecond resolution of the stamps.
+test('a takers wait ends after the holder releases, even when one queue read lists no taker', { timeout: 60000 }, async () => {
+  const gate = await openGate(60000, { lockWaitSeconds: 30 });
+  await gate.take();
+  const marker = path.join(home, 'omitted-holder');
+  const readMade = path.join(home, 'omitted-read');
+  const script =
+    'if mkdir "$1" 2>/dev/null; then while [ ! -e "$2" ]; do sleep 0.05; done; sleep 0.2; ' +
+    'date +%s%3N > "$1/released-at"; else sleep 0.2; fi';
+  const waiters = [queueWaiter(300, script, [marker, readMade]), queueWaiter(300, script, [marker, readMade])];
+  await waitUntil(async () => (await gate.waiters()).length === 2);
+  const queueRead = gate.waiters.bind(gate);
+  gate.waiters = async () => {
+    if (gate.held || fs.existsSync(readMade)) {
+      return queueRead();
+    }
+    await waitUntil(() => fs.existsSync(marker));
+    fs.writeFileSync(readMade, '');
+    return [];
+  };
+  const record = await gate.yieldIfWaited();
+  const holderReleasedAt = Number(fs.readFileSync(path.join(marker, 'released-at'), 'utf8'));
+  const takersEndedAt = Date.parse(record.releasedAt) + record.takersWaitMs;
+  assert.ok(
+    takersEndedAt >= holderReleasedAt,
+    `the takers' wait ended at ${takersEndedAt} ms, before the holder released the lock at ${holderReleasedAt} ms: ` +
+      JSON.stringify(record),
+  );
+  assert.deepEqual(await Promise.all(waiters.map(({ closed }) => closed)), [0, 0]);
+  assert.equal(gate.held, true, 'the gate queues again after the yield');
+});
+
 test('a free lock with a queued pid that never takes it fails the yield after takeMs of lock-free time', async () => {
   // The queue reading names a pid that never takes the lock, so the lock stays free while that pid is queued. A real
   // waiter on a free lock is granted it at once, and a stopped one leaves the queue, so the test supplies the queue.

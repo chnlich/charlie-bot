@@ -688,7 +688,7 @@ fn the_review_runs_with_the_round_clone_as_its_repo_root() {
 /// the round's TMPDIR and no exported target directory, so a build it runs in its scratch clone defaults into that
 /// clone. `round-cargo.sh` refuses a build from that clone before cargo runs. From the round clone it builds into the
 /// direction's pinned target, which the refused build never reached. The round agent makes the review scratch with
-/// `mktemp` under its TMPDIR; this test makes it in the same directory.
+/// `mktemp` under its TMPDIR, which the stub does for the scratch that `FAKE_CLAUDE_REVIEW_SCRATCH` names.
 #[test]
 #[ignore = "integration"]
 fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outside_the_clone() {
@@ -697,30 +697,27 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
   let round_tmpdir = PathBuf::from(format!("/tmp/improve-{DIRECTION}-tmp"));
   let sandbox_name = world.sandbox.root().file_name().expect("the sandbox directory's name");
-  let scratch = round_tmpdir.join(format!("review-{}", sandbox_name.to_string_lossy()));
-  fs::create_dir_all(&scratch).expect("the review's scratch directory");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
-  env.insert("FAKE_CLAUDE_REVIEW_DIR".to_string(), scratch.display().to_string());
+  env.insert("FAKE_CLAUDE_REVIEW_SCRATCH".to_string(), format!("review-{}", sandbox_name.to_string_lossy()));
   let run = world.run(&env);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.review_ran(), "the round's review did not run backend run:\n{}", run.describe());
-  assert_eq!(world.review_directory_received(), scratch.display().to_string(), "{}", run.describe());
+  let scratch = PathBuf::from(world.review_directory_received());
 
-  // The review's TMPDIR is the scope directory that the round made under its scratch, and no target directory is
-  // exported to the review.
+  // The review's TMPDIR is the scope directory that the round made, and the review's scratch sits under it. No target
+  // directory is exported to the review.
   let review_env = world.review_environment();
   let review_tmpdir = review_env.get("TMPDIR").expect("the review's environment holds TMPDIR");
   let scope_tmpdir = fs::read_dir(&round_tmpdir)
     .expect("the round's scratch directory")
     .map(|entry| entry.expect("an entry of the round's scratch directory").path())
     .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("scope.")))
-    .find(|path| &digest(&path.display().to_string()) == review_tmpdir);
-  assert!(
-    scope_tmpdir.is_some(),
-    "the review's TMPDIR is not a scope directory under the round's scratch: {}",
-    run.describe()
-  );
+    .find(|path| &digest(&path.display().to_string()) == review_tmpdir)
+    .unwrap_or_else(|| {
+      panic!("the review's TMPDIR is not a scope directory under the round's scratch: {}", run.describe())
+    });
+  assert!(scratch.starts_with(&scope_tmpdir), "the review's scratch is not under its TMPDIR: {}", scratch.display());
   assert!(
     !review_env.contains_key("CARGO_TARGET_DIR"),
     "the review's environment exports a target directory: {}",
@@ -1160,7 +1157,13 @@ const SCOPE_ENV_STUB: &str = r#"# Fake improve-sandbox: record the digest of the
   done < <(compgen -e)
   printf 'CODEX_HOME=%s\n' "${CODEX_HOME-unset}"
   printf 'SCOPE_TMPDIR=%s\n' "${TMPDIR-unset}"
+  printf 'SESSION_TMPDIR_ENTRIES=%s\n' "$(ls -A -- "$(dirname -- "$TMPDIR")" | paste -sd ' ')"
+  printf 'SCOPE_TMPDIR_ENTRIES=%s\n' "$(ls -A -- "$TMPDIR" | paste -sd ' ')"
 } >"$FAKE_SCOPE_ENV"
+# A file that the agent leaves in the session TMPDIR by its path, as an agent can: FAKE_SCOPE_LEFTOVER names it.
+if [[ -n ${FAKE_SCOPE_LEFTOVER:-} ]]; then
+  printf 'left by an earlier round\n' >"$FAKE_SCOPE_LEFTOVER"
+fi
 if [[ -n ${CODEX_HOME-} && -f $CODEX_HOME/auth.json ]]; then
   cp -- "$CODEX_HOME/auth.json" "$FAKE_SCOPE_AUTH"
   printf 'CODEX_AUTH_MODE=%s\n' "$(stat -c %a -- "$CODEX_HOME/auth.json")" >>"$FAKE_SCOPE_ENV"
@@ -1189,7 +1192,12 @@ exit 0
 /// The direction of the focused export checks. Its TMPDIR name no real direction's round shares.
 const FOCUS_DIRECTION: &str = "focused";
 const SYMLINK_DIRECTION: &str = "symlink_review";
-const SCOPE_TMPDIR_DIRECTION: &str = "scope_tmpdir";
+/// The directions of the session TMPDIR tests. Each names a session TMPDIR that no real direction's round shares.
+/// `TMPDIR_DIRECTION` is the round that starts after an earlier one, `LIVE_DIRECTION` the one a live round holds, and
+/// `REFUSAL_DIRECTION` the one whose session TMPDIR a failed removal or a symlink refuses.
+const TMPDIR_DIRECTION: &str = "tmpdir_round";
+const LIVE_DIRECTION: &str = "tmpdir_live";
+const REFUSAL_DIRECTION: &str = "tmpdir_refusal";
 const OTHER_DIRECTION: &str = "test_ux";
 /// A file that the launcher's commit carries on origin/main, which the other directions' clone tests change.
 const MAIN_FILE: &str = "dev/leak-patterns.sh";
@@ -1532,45 +1540,135 @@ fn the_in_scope_runner_exports_the_member_token_and_no_review_key() {
   assert_eq!(fs::metadata(&login).expect("the review's login file").permissions().mode() & 0o777, 0o600);
 }
 
+/// The value of the `KEY=` line that the stub improve-sandbox of the last [`run_in_scope`] call recorded.
+fn scope_record(world: &World, key: &str) -> String {
+  let text = fs::read_to_string(world.sandbox.root().join("scope-env.txt")).expect("the stub recorded its environment");
+  let prefix = format!("{key}=");
+  let value = text.lines().find_map(|line| line.strip_prefix(prefix.as_str()));
+  value.unwrap_or_else(|| panic!("the stub recorded no {key}")).to_string()
+}
+
 /// The TMPDIR that the stub improve-sandbox of the last [`run_in_scope`] call recorded. The record is
 /// `SCOPE_TMPDIR=` because the stub's digest dump already holds a `TMPDIR=` line for the variable's digest.
 fn scope_tmpdir(world: &World) -> PathBuf {
-  let text = fs::read_to_string(world.sandbox.root().join("scope-env.txt")).expect("the stub recorded its environment");
-  let tmpdir = text.lines().find_map(|line| line.strip_prefix("SCOPE_TMPDIR=")).expect("the stub recorded TMPDIR");
-  PathBuf::from(tmpdir)
+  PathBuf::from(scope_record(world, "SCOPE_TMPDIR"))
+}
+
+/// Removes a session TMPDIR that a test made, whatever it holds: a symlink goes as a link, not with what it points to.
+fn remove_session_tmpdir(path: &Path) {
+  let _ = fs::remove_file(path);
+  let _ = fs::remove_dir_all(path);
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_scope_removes_the_directories_earlier_scopes_made_and_keeps_the_session_tmpdir() {
+fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_file() {
   let world = World::new();
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{SCOPE_TMPDIR_DIRECTION}-tmp"));
-  let _ = fs::remove_dir_all(&session_tmpdir);
-  fs::create_dir_all(session_tmpdir.join("session-copy")).expect("a directory that no runner made");
-  fs::write(session_tmpdir.join("session-copy/data.txt"), "session data").expect("the session copy");
-  fs::write(session_tmpdir.join("loose.txt"), "loose").expect("a loose file in the session TMPDIR");
+  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{TMPDIR_DIRECTION}-tmp"));
+  remove_session_tmpdir(&session_tmpdir);
+  let leftover = session_tmpdir.join("commit-msg.txt");
 
-  let first = run_in_scope_for(&world, "20261101T090000Z-1-310", SCOPE_TMPDIR_DIRECTION, "claude", &[]);
+  // The earlier round's agent writes a file into the session TMPDIR by its path, which the agent can name.
+  let extra = [("FAKE_SCOPE_LEFTOVER", leftover.display().to_string())];
+  let first = run_in_scope_for(&world, "20261202T090000Z-1-320", TMPDIR_DIRECTION, "claude", &extra);
   assert_eq!(first.code, 0, "{}", first.describe());
   let first_tmpdir = scope_tmpdir(&world);
-  assert_eq!(first_tmpdir.parent(), Some(session_tmpdir.as_path()), "{}", first_tmpdir.display());
-  fs::write(first_tmpdir.join("killed-copy.bin"), "copy").expect("the first scope's copy");
+  assert!(leftover.is_file(), "the earlier round's file is not in the session TMPDIR: {}", leftover.display());
 
-  let second = run_in_scope_for(&world, "20261101T090000Z-1-311", SCOPE_TMPDIR_DIRECTION, "claude", &[]);
+  let second = run_in_scope_for(&world, "20261202T090000Z-1-321", TMPDIR_DIRECTION, "claude", &[]);
   let second_tmpdir = scope_tmpdir(&world);
+  let session_entries = scope_record(&world, "SESSION_TMPDIR_ENTRIES");
+  let scope_entries = scope_record(&world, "SCOPE_TMPDIR_ENTRIES");
+  let leftover_exists = leftover.exists();
   let first_exists = first_tmpdir.exists();
-  let second_is_dir = second_tmpdir.is_dir();
-  let session_copy =
-    fs::read_to_string(session_tmpdir.join("session-copy/data.txt")).expect("the session copy survived");
-  let loose = fs::read_to_string(session_tmpdir.join("loose.txt")).expect("the loose file survived");
-  let _ = fs::remove_dir_all(&session_tmpdir);
+  remove_session_tmpdir(&session_tmpdir);
 
   assert_eq!(second.code, 0, "{}", second.describe());
-  assert!(!first_exists, "the earlier scope's directory survived: {}", first_tmpdir.display());
-  assert!(second_is_dir, "the second scope made no TMPDIR: {}", second_tmpdir.display());
+  assert!(!leftover_exists, "the earlier round's file reached the next round: {}", leftover.display());
+  assert!(!first_exists, "the earlier round's scope directory survived: {}", first_tmpdir.display());
+  let second_name = second_tmpdir.file_name().expect("the scope directory's name").to_string_lossy().into_owned();
+  assert_eq!(
+    session_entries, second_name,
+    "the session TMPDIR held more than this round's scope when its agent started"
+  );
+  assert_eq!(scope_entries, "", "the round's TMPDIR was not empty when its agent started");
   assert_eq!(second_tmpdir.parent(), Some(session_tmpdir.as_path()), "{}", second_tmpdir.display());
-  assert_eq!(session_copy, "session data");
-  assert_eq!(loose, "loose");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_concurrent_launch_leaves_a_live_rounds_tmpdir_alone() {
+  let world = World::new_with_direction(LIVE_DIRECTION);
+  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{LIVE_DIRECTION}-tmp"));
+  remove_session_tmpdir(&session_tmpdir);
+  // The live round's TMPDIR, with the file its agent is writing.
+  let live_tmpdir = session_tmpdir.join("scope.live-round");
+  fs::create_dir_all(&live_tmpdir).expect("the live round's TMPDIR");
+  fs::write(live_tmpdir.join("working.txt"), "live round data").expect("the live round's file");
+
+  let mut leader = spawn_live_round(&world, LIVE_DIRECTION);
+  let cgroup = world.scope_cgroup("live-round");
+  fs::create_dir_all(&cgroup).expect("the stand-in cgroup's directory");
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", leader.id())).expect("the stand-in cgroup's process list");
+  let mut env = world.env();
+  env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
+  let run = world.run(&env);
+  stop_live_round(&mut leader);
+  let data = fs::read_to_string(live_tmpdir.join("working.txt"));
+  remove_session_tmpdir(&session_tmpdir);
+
+  assert_eq!(run.code, 5, "{}", run.describe());
+  assert!(stderr(&run).contains("previous round"), "{}", run.describe());
+  assert_eq!(data.expect("the concurrent launch removed the live round's file"), "live round data");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_removal_of_an_earlier_round_entry_stops_the_round_with_its_path() {
+  let world = World::new();
+  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{REFUSAL_DIRECTION}-tmp"));
+  let locked = session_tmpdir.join("locked");
+  // A directory without write permission keeps its file: no removal can unlink it, so the earlier round's entry stays.
+  let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+  remove_session_tmpdir(&session_tmpdir);
+  fs::create_dir_all(&locked).expect("an earlier round's directory");
+  fs::write(locked.join("held.txt"), "held").expect("an earlier round's file");
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("the directory's write permission goes");
+
+  let run = run_in_scope_for(&world, "20261202T090000Z-1-330", REFUSAL_DIRECTION, "claude", &[]);
+  let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
+  let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+  remove_session_tmpdir(&session_tmpdir);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stderr(&run).contains(&locked.display().to_string()),
+    "the failure does not name the entry:\n{}",
+    run.describe()
+  );
+  assert!(!agent_ran, "the round's agent started after a failed removal:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_session_tmpdir_that_is_a_symlink_stops_the_round_and_keeps_what_it_points_to() {
+  let world = World::new();
+  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{REFUSAL_DIRECTION}-tmp"));
+  // The runner empties the session TMPDIR, so a link in its place must not send the removal to the directory it names.
+  let target = world.sandbox.dir("session-target");
+  fs::write(target.join("precious.txt"), "precious").expect("a file outside the session TMPDIR");
+  remove_session_tmpdir(&session_tmpdir);
+  std::os::unix::fs::symlink(&target, &session_tmpdir).expect("the session TMPDIR as a symbolic link");
+
+  let run = run_in_scope_for(&world, "20261202T090000Z-1-340", REFUSAL_DIRECTION, "claude", &[]);
+  let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
+  let precious = fs::read_to_string(target.join("precious.txt"));
+  remove_session_tmpdir(&session_tmpdir);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(stderr(&run).contains("is not a plain directory"), "{}", run.describe());
+  assert_eq!(precious.expect("the file the link names was removed"), "precious");
+  assert!(!agent_ran, "the round's agent started over a symbolic link:\n{}", run.describe());
 }
 
 /// Whether process `pid` has ended: its entry is gone, or it is a zombie that its parent has not reaped.

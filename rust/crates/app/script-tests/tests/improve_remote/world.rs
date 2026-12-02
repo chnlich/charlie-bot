@@ -276,9 +276,14 @@ if [[ -n ${FAKE_CLAUDE_DROP:-} ]]; then
   printf 'the round result\n' >evidence/round-result.txt
 fi
 # The round's review: the command the round's agent runs, from the review's scratch directory, with the launch's review
-# directory and no model, option or key.
+# directory and no model, option or key. FAKE_CLAUDE_REVIEW_SCRATCH names a scratch that the agent makes with
+# mktemp under its TMPDIR, as a round does; otherwise FAKE_CLAUDE_REVIEW_DIR is the scratch.
 if [[ -n ${FAKE_CLAUDE_REVIEW_TASK:-} ]]; then
-  (cd "$FAKE_CLAUDE_REVIEW_DIR" && charliebot backend run --launch "$IMPROVE_LAUNCH_DIR/review" \
+  review_scratch=${FAKE_CLAUDE_REVIEW_DIR-}
+  if [[ -n ${FAKE_CLAUDE_REVIEW_SCRATCH:-} ]]; then
+    review_scratch=$(mktemp -d "$TMPDIR/${FAKE_CLAUDE_REVIEW_SCRATCH}-XXXXXXXX")
+  fi
+  (cd "$review_scratch" && charliebot backend run --launch "$IMPROVE_LAUNCH_DIR/review" \
     --task-file "$FAKE_CLAUDE_REVIEW_TASK")
 fi
 # One write of the round: the gh command a test sets, run in the round's environment, so the round's write checks

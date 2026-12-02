@@ -17,10 +17,10 @@
 # ~/improve/launch/<launch id>/ and runs the remaining forms over ssh. `--prepare` reads the round's
 # records from its standard input and stores both logins in the launch's member-credential file (mode 600), which
 # only this launch reads. The first form checks the round's dependencies, prepares the round's environment, then
-# starts the round's scope through systemd-run; the scope runs the `--in-scope` form, which makes the round's TMPDIR
-# and removes the TMPDIR directories that earlier scopes made, runs the member's agent under the Landlock boundary
-# that limits its writes and signals, and records the scope's memory peak. The review's login is written into the
-# launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
+# starts the round's scope through systemd-run; the scope runs the `--in-scope` form, which empties the session
+# TMPDIR of what earlier rounds left in it, makes the round's TMPDIR there, runs the member's agent under the Landlock
+# boundary that limits its writes and signals, and records the scope's memory peak. The review's login is written into
+# the launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
 # there. No round environment holds either login. The probe answer that the launcher shipped is the file
 # CHARLIEBOT_TRIAL_PROBE_ANSWER names in the round's environment: a serve trial reads the probe member from it, since
 # this host runs no server.
@@ -837,14 +837,21 @@ ensure_mock_home() {
   flock -u "$lock_fd" || fail 1 "cannot unlock the shared mock home: $RUNNER_ROOT/mock-home.lock"
 }
 
-# Make this scope's TMPDIR: a directory that mktemp creates under the session TMPDIR. A killed round leaves its
-# copies in the directories that earlier scopes made, so those directories go, and nothing else in the session
-# TMPDIR is removed. The scope name keeps another round of this direction out, so no live round uses them.
+# Make this scope's TMPDIR in an empty session TMPDIR. The session TMPDIR outlives the rounds of its direction, and an
+# earlier round can leave a file in it by its path, so every entry there goes: the directories of earlier scopes, the
+# files, and a browser check that a killed launch did not finish. Only the scope that holds the round's unit runs this,
+# and the unit admits one round of the direction, so no live round has an entry in the session TMPDIR. A failed removal
+# stops the round and names the entry. A symbolic link in place of the session TMPDIR stops it too, since the removal
+# would otherwise reach the directory the link names.
 prepare_scope_tmpdir() {
-  local earlier tmpdir
-  for earlier in "$ROUND_TMPDIR"/scope.*; do
-    [[ -d $earlier && ! -L $earlier ]] || continue
-    rm -rf -- "$earlier" || fail 1 "cannot remove the earlier scope's TMPDIR: $earlier"
+  local entry tmpdir
+  local -a entries=()
+  [[ -d $ROUND_TMPDIR && ! -L $ROUND_TMPDIR ]] || fail 1 "the round's TMPDIR is not a plain directory: $ROUND_TMPDIR"
+  shopt -s dotglob nullglob
+  entries=("$ROUND_TMPDIR"/*)
+  shopt -u dotglob nullglob
+  for entry in "${entries[@]}"; do
+    rm -rf -- "$entry" || fail 1 "cannot remove an earlier round's entry from the round's TMPDIR: $entry"
   done
   tmpdir=$(mktemp -d "$ROUND_TMPDIR/scope.XXXXXXXX") || fail 1 "cannot make this scope's TMPDIR under $ROUND_TMPDIR"
   export TMPDIR=$tmpdir

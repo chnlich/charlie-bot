@@ -333,7 +333,8 @@ The runner makes the round's `TMPDIR` as a new directory under the session TMPDI
 A round deletes a path only when the round created that path with `mktemp -d` during the same round.
 No round removes either scratch directory by name.
 The runner owns `codex-home/` under `/tmp/improve-<direction>/`, and a round leaves it in place.
-Each round's `TMPDIR` goes when the next round of its direction starts: before the round's agent starts, the runner removes the `TMPDIR` directories that earlier rounds made.
+The session TMPDIR is empty when a round's agent starts: before the agent starts, the runner removes every entry that earlier rounds left in it, files included, and then makes the round's `TMPDIR` there.
+A file that a later round needs belongs in the evidence directory, since the next round's start removes the session TMPDIR's entries.
 Each review's scratch directory sits under one of those `TMPDIR` directories.
 The kept review record (Step 6) lives in the evidence directory, which this removal never touches.
 

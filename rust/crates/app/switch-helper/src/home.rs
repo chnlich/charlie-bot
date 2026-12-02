@@ -175,7 +175,8 @@ fn quota_rejected(session: &Path, run_id: &str) -> Result<bool, CliExit> {
   };
   let needle = event_types::RATE_LIMIT_EVENT.as_bytes();
   let mut last_status = None;
-  for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+  let numbered_lines = bytes.split(|byte| *byte == b'\n').enumerate();
+  for (index, line) in numbered_lines {
     if !line.windows(needle.len()).any(|window| window == needle) {
       continue;
     }

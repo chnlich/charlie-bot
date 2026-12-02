@@ -403,7 +403,8 @@ struct CheckedText {
 /// Writes each text into the stage and returns its `field<TAB>path` list file there.
 fn write_check_list(stage: &LeakStage, name: &str, texts: &[CheckedText]) -> anyhow::Result<PathBuf> {
   let mut list = String::new();
-  for (index, checked) in texts.iter().enumerate() {
+  let indexed_texts = texts.iter().enumerate();
+  for (index, checked) in indexed_texts {
     let path = stage.dir.join(format!("{name}-text-{index}"));
     std::fs::write(&path, &checked.text)
       .map_err(|error| anyhow::anyhow!("cannot write the text for the leak check {}: {error}", path.display()))?;
@@ -576,7 +577,8 @@ async fn outbound_checks(
   if !ok {
     anyhow::bail!("git rev-list {range} failed in {}: {err}", worktree.display());
   }
-  for sha in shas.lines().filter(|line| !line.is_empty()) {
+  let sha_lines = shas.lines().filter(|line| !line.is_empty());
+  for sha in sha_lines {
     let (ok, message, err) =
       git::git_stdout(worktree, &["show", "-s", "--format=%B", sha], GIT_READ_TIMEOUT, "git show").await;
     if !ok {
@@ -626,7 +628,8 @@ async fn outbound_checks(
       if !ok {
         anyhow::bail!("git ls-tree {sha} failed in {}: {err}", worktree.display());
       }
-      for manifest in manifests.lines().filter(|line| !line.is_empty()) {
+      let manifest_lines = manifests.lines().filter(|line| !line.is_empty());
+      for manifest in manifest_lines {
         let text = String::from_utf8(blob_at(worktree, sha, manifest).await?)
           .map_err(|_| anyhow::anyhow!("the doc manifest {sha}:{manifest} is not UTF-8"))?;
         manifest_paths.extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string));
@@ -643,7 +646,8 @@ async fn outbound_checks(
     if !ok {
       anyhow::bail!("git diff-tree {sha} failed in {}: {err}", worktree.display());
     }
-    for path in touched.lines().filter(|line| !line.is_empty()) {
+    let touched_lines = touched.lines().filter(|line| !line.is_empty());
+    for path in touched_lines {
       if path.ends_with(".gz") {
         let blob = blob_at(worktree, sha, path).await?;
         let plain = gunzip(&format!("{sha}:{path}"), &blob)?;
@@ -706,7 +710,8 @@ fn literal_check_paths(worktree: &Path, changed: &[String]) -> anyhow::Result<Ve
 
 /// The directory of the nearest crate above `file` inside `worktree`: the first ancestor that holds a `Cargo.toml`.
 fn crate_of(file: &Path, worktree: &Path) -> anyhow::Result<Option<PathBuf>> {
-  for dir in file.ancestors().skip(1).take_while(|dir| dir.starts_with(worktree)) {
+  let ancestors = file.ancestors().skip(1).take_while(|dir| dir.starts_with(worktree));
+  for dir in ancestors {
     let manifest = dir.join("Cargo.toml");
     if manifest.try_exists().with_context(|| format!("cannot read {}", manifest.display()))? {
       return Ok(Some(dir.to_path_buf()));
@@ -1789,7 +1794,8 @@ async fn workflow_files_at(workdir: &Path, rev: &str) -> anyhow::Result<Vec<(Str
     return Ok(Vec::new());
   }
   let mut files = Vec::new();
-  for name in out.lines().map(str::trim).filter(|name| !name.is_empty()) {
+  let names = out.lines().map(str::trim).filter(|name| !name.is_empty());
+  for name in names {
     if !(name.ends_with(".yml") || name.ends_with(".yaml")) {
       continue;
     }
@@ -1999,7 +2005,8 @@ pub fn judge_ci(
       expected_pending = true;
     }
   }
-  for run in runs.iter().filter(|run| string_field(run, "event").as_deref() == Some("pull_request")) {
+  let pull_request_runs = runs.iter().filter(|run| string_field(run, "event").as_deref() == Some("pull_request"));
+  for run in pull_request_runs {
     match string_field(run, "conclusion") {
       Some(conclusion) if matches!(conclusion.as_str(), "success" | "skipped" | "neutral") => {}
       Some(conclusion) => failing.push(CheckRow {

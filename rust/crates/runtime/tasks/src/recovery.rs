@@ -528,7 +528,8 @@ pub async fn reconcile_task_tree(
   let mut recipients = BTreeSet::new();
   let mut fact_scan_bytes = 0u64;
   let mut fact_scan_checkpoint_bytes = 0u64;
-  for (candidate, scan) in candidates.iter().zip(scans) {
+  let candidate_scan_pairs = candidates.iter().zip(scans);
+  for (candidate, scan) in candidate_scan_pairs {
     let sealed = scan.map(|scan| match scan? {
       Some(scan) => {
         fact_scan_bytes += scan.read_bytes();
@@ -559,7 +560,8 @@ pub async fn reconcile_task_tree(
   let Some(recipient_scans) = recipient_scans else {
     return Ok(counters);
   };
-  for (recipient, scan) in recipients.iter().zip(recipient_scans) {
+  let recipient_scan_pairs = recipients.iter().zip(recipient_scans);
+  for (recipient, scan) in recipient_scan_pairs {
     let sealed = scan.and_then(|scan| {
       scan.map_or(Ok(false), |scan| {
         fact_scan_bytes += scan.read_bytes();
@@ -576,7 +578,8 @@ pub async fn reconcile_task_tree(
   let file_reads_before_passes = features.store.history_work().file_reads;
   let run_record_reads_before_passes = features.store.run_record_read_count();
   let mut step_totals = StepTotals::default();
-  for (candidate, no_node) in candidates.into_iter().zip(no_nodes) {
+  let candidate_no_node_pairs = candidates.into_iter().zip(no_nodes);
+  for (candidate, no_node) in candidate_no_node_pairs {
     if stop.is_cancelled() {
       return Ok(counters);
     }
@@ -1146,7 +1149,8 @@ async fn replay_followups_with_records(
   else {
     return Ok(());
   };
-  for (run_index, run) in run_records.iter().enumerate() {
+  let indexed_runs = run_records.iter().enumerate();
+  for (run_index, run) in indexed_runs {
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(());
     }

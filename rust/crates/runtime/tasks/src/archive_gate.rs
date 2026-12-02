@@ -34,7 +34,8 @@ pub fn unfinished_work_blockers(
     blockers.extend(store.run_blockers(session_id)?.into_iter().map(|blocker| blocker.reason));
   }
   if subtree.len() > 1 {
-    for descendant in subtree.iter().skip(1) {
+    let descendants = subtree.iter().skip(1);
+    for descendant in descendants {
       if store.task_state(descendant)? == "open" {
         blockers.push(format!("has open descendant task {descendant}"));
       }

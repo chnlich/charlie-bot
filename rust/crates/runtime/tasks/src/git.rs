@@ -875,7 +875,8 @@ fn collect_local_worktree_artifacts(wt_path: &Path, artifacts: &mut Vec<PathBuf>
     }
     !(entry.path().parent() != Some(root.as_path()) && entry.path().join(GIT_DIR_NAME).symlink_metadata().is_ok())
   });
-  for _entry in walker.build().flatten() {}
+  let walk = walker.build().flatten();
+  for _entry in walk {}
   let mut found_artifacts = found_artifacts.lock().expect("artifact-walk capture is not poisoned");
   artifacts.extend(std::mem::take(&mut *found_artifacts));
 }

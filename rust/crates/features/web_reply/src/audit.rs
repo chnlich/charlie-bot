@@ -622,7 +622,7 @@ mod tests {
     }
   }
 
-  /// The Waiting on you requirement still applies to an agent-message turn, with or without Remaining.
+  /// The Waiting on you requirement still applies to an agent-message turn that also holds Remaining items.
   #[test]
   fn an_agent_message_only_turn_still_needs_waiting_on_you() {
     let waiting = stored_lists(&["Choose the title"], &["Land the list"]);

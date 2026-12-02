@@ -1123,6 +1123,7 @@ dependencies = [
  "charliebot-tasks",
  "clap",
  "futures-util",
+ "glob",
  "regex",
  "serde",
  "serde_json",

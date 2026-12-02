@@ -224,7 +224,18 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let manager = h.base.create_task("manager", Some(&root.id), TaskProfile::Manager, "Manager").await;
-  let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
+  let worker = h
+    .create_with_task(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      "Worker",
+      TaskSpec { goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+    )
+    .await;
+  let worker_run_dir = h.base.store.run_dir(&worker.id, "worker-run");
+  fs::create_dir_all(&worker_run_dir).unwrap();
+  fs::write(worker_run_dir.join("report.md"), "Worker completed.").unwrap();
   register_run(&h.base, &worker.id, "worker-run").await;
   h.finish(&worker.id, "worker-run", RunOutcomeKind::Success).await;
   h.completion.after_run_finished(&worker.id, "worker-run").await.unwrap();
@@ -293,6 +304,191 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
     .collect::<Vec<_>>();
   assert_eq!(payload_again["closed_event_id"], closes[0]["id"].to_value());
   assert_eq!(closes.len(), 1);
+}
+
+#[tokio::test]
+async fn expected_output_incident_replays_gate_automatic_close() {
+  let fixture: Value = serde_json::from_str(include_str!("fixtures/expected_outputs_replay.json")).unwrap();
+  let h = CompletionHarness::new();
+  let parent = h.base.create_task("expected-output-replays", None, TaskProfile::Manager, "Replay parent").await;
+
+  for case in fixture["cases"].as_array().unwrap() {
+    let name = case["name"].as_str().unwrap();
+    let spec = case["task_spec"].as_str().unwrap();
+    let repo_refs =
+      spec.lines().filter_map(|line| line.trim().strip_prefix("- ref:")).map(str::trim).collect::<Vec<_>>();
+    let repo = (!repo_refs.is_empty()).then(|| {
+      let path = h.base._home.path().join(format!("repo-{name}"));
+      let remote = h.base._home.path().join(format!("remote-{name}.git"));
+      fs::create_dir(&remote).unwrap();
+      fs::create_dir(&path).unwrap();
+      assert!(git(&remote, &["init", "--bare", "-q"]).status.success());
+      assert!(git(&path, &["init", "--quiet", "-b", "main"]).status.success());
+      assert!(git(&path, &["config", "user.email", "synthetic@example.test"]).status.success());
+      assert!(git(&path, &["config", "user.name", "Synthetic"]).status.success());
+      fs::write(path.join("result.txt"), "synthetic result\n").unwrap();
+      assert!(git(&path, &["add", "."]).status.success());
+      assert!(git(&path, &["commit", "--quiet", "-m", "synthetic result"]).status.success());
+      assert!(git(&path, &["remote", "add", "origin", remote.to_str().unwrap()]).status.success());
+      assert!(git(&path, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]).status.success());
+      if case["remote_ref_present"].as_bool().unwrap() {
+        for reference in &repo_refs {
+          assert!(git(&path, &["push", "--quiet", "origin", &format!("HEAD:{reference}")]).status.success());
+        }
+      }
+      if case["remote_unavailable"].as_bool().unwrap() {
+        fs::remove_dir_all(&remote).unwrap();
+      }
+      path
+    });
+    let task = h
+      .create_with_task(
+        &format!("expected-output-{name}"),
+        Some(&parent.id),
+        TaskProfile::Worker,
+        name,
+        TaskSpec {
+          goal: spec.to_string(),
+          repo_path: repo.as_ref().map(|path| path.to_string_lossy().into_owned()),
+          task_type: (case["task_type"].as_str() == Some("script-run")).then_some(TaskType::ScriptRun),
+          ..TaskSpec::default()
+        },
+      )
+      .await;
+    let run_id = format!("run-{name}");
+    let run_dir = h.base.store.run_dir(&task.id, &run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let task_spec_path = run_dir.join("task_spec.md");
+    fs::write(&task_spec_path, spec).unwrap();
+    if let Some(conclusion) = case["conclusion"].as_str() {
+      fs::write(run_dir.join("report.md"), conclusion).unwrap();
+    } else {
+      fs::write(run_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME), "").unwrap();
+    }
+    let mut run = new_run(&task.id, &run_id);
+    run.task_spec_ref = Some(task_spec_path.to_string_lossy().into_owned());
+    run.repo_path = repo.as_ref().map(|path| path.to_string_lossy().into_owned());
+    h.register_record(run).await;
+    h.finish(&task.id, &run_id, RunOutcomeKind::Success).await;
+    h.completion.after_run_finished(&task.id, &run_id).await.unwrap();
+
+    let report = h
+      .base
+      .store
+      .load_all_facts(&parent.id)
+      .unwrap()
+      .into_iter()
+      .find(|event| {
+        event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+      })
+      .unwrap();
+    assert_eq!(report["outcome"].to_value(), case["expected_outcome"]);
+    let summary = report["summary"].to_value();
+    let summary = summary.as_str().unwrap();
+    assert!(summary.starts_with(case["expected_summary_prefix"].as_str().unwrap()), "{name}: {summary}");
+    if case["expected_outcome"] == "completed" {
+      let expected_summary = format!(
+        "{}\n\ncharliebot session conclusion --session {} --run {run_id}",
+        case["expected_summary_prefix"].as_str().unwrap(),
+        task.id
+      );
+      assert_eq!(summary, expected_summary, "{name}");
+    }
+    if let Some(expected) = case["expected_summary_contains"].as_str() {
+      assert!(summary.contains(expected), "{name}: {summary}");
+    }
+    assert!(summary.contains(&format!("charliebot session conclusion --session {} --run {run_id}", task.id)));
+  }
+}
+
+#[tokio::test]
+async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
+  let h = CompletionHarness::new();
+  let parent = h.base.create_task("sequence-output-parent", None, TaskProfile::Manager, "Sequence parent").await;
+  let task = h
+    .create_with_task(
+      "sequence-output-child",
+      Some(&parent.id),
+      TaskProfile::Worker,
+      "Sequence child",
+      TaskSpec { goal: "## Goal\nRun both steps.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+    )
+    .await;
+
+  for (run_id, output_spec, conclusion) in [
+    ("first-step", "## Goal\nFirst step.\n\n## Expected Outputs\n- artifacts/result.txt\n", None),
+    ("last-step", "## Goal\nLast step.\n\n## Expected Outputs\n- (none)\n", Some("Sequence completed.")),
+  ] {
+    let run_dir = h.base.store.run_dir(&task.id, run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let task_spec_path = run_dir.join("task_spec.md");
+    fs::write(&task_spec_path, output_spec).unwrap();
+    if let Some(conclusion) = conclusion {
+      fs::write(run_dir.join("report.md"), conclusion).unwrap();
+    }
+    let mut run = new_run(&task.id, run_id);
+    run.kind = RunKind::Iteration;
+    run.task_spec_ref = Some(task_spec_path.to_string_lossy().into_owned());
+    h.register_record(run).await;
+    h.finish(&task.id, run_id, RunOutcomeKind::Success).await;
+  }
+
+  let complete = evidence("sequence completed", &["run:first-step", "run:last-step"], &["last-step"]);
+  h.completion
+    .evaluate_automatic_completion(&task.id, "last-step", None, None, Some("sequence-close"), Some(&complete))
+    .await
+    .unwrap();
+
+  let report = h
+    .base
+    .store
+    .load_all_facts(&parent.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+    })
+    .unwrap();
+  assert_eq!(report["outcome"], "blocked");
+  assert!(
+    report["summary"].as_str().unwrap().contains("run first-step: missing expected output: artifacts/result.txt")
+  );
+}
+
+#[tokio::test]
+async fn automatic_close_reports_legacy_task_without_expected_outputs_section() {
+  let h = CompletionHarness::new();
+  let parent = h.base.create_task("legacy-output-parent", None, TaskProfile::Manager, "Legacy parent").await;
+  let task = h
+    .create_with_task(
+      "legacy-output-child",
+      Some(&parent.id),
+      TaskProfile::Worker,
+      "Legacy child",
+      TaskSpec { goal: "Legacy task without an output declaration.".into(), ..TaskSpec::default() },
+    )
+    .await;
+  let run_id = "legacy-output-run";
+  let run_dir = h.base.store.run_dir(&task.id, run_id);
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("report.md"), "Worker completed.\n\nExtra detail.").unwrap();
+  h.register_record(new_run(&task.id, run_id)).await;
+  h.finish(&task.id, run_id, RunOutcomeKind::Success).await;
+
+  let report = h
+    .base
+    .store
+    .load_all_facts(&parent.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+    })
+    .unwrap();
+  assert_eq!(report["outcome"], "completed");
+  let summary = report["summary"].as_str().unwrap();
+  assert!(summary.starts_with("Worker completed."), "{summary}");
+  assert!(summary.contains("task spec has no ## Expected Outputs section; treated as no declared outputs"));
 }
 
 #[tokio::test]
@@ -1303,7 +1499,18 @@ async fn acknowledgement_replays_and_refuses_unknown_inputs() {
 async fn sequence_completion_requires_proven_run_and_empty_delivery_is_cancelled() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let proven = h.base.create_task("proven", Some(&root.id), TaskProfile::Worker, "Proven").await;
+  let proven = h
+    .create_with_task(
+      "proven",
+      Some(&root.id),
+      TaskProfile::Worker,
+      "Proven",
+      TaskSpec { goal: "Proven sequence.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() },
+    )
+    .await;
+  let run_dir = h.base.store.run_dir(&proven.id, "run-iter-1");
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("report.md"), "Iteration completed.").unwrap();
   h.register_record(iteration_run(&proven.id, "run-iter-1")).await;
   h.finish(&proven.id, "run-iter-1", RunOutcomeKind::Success).await;
   let result = h
@@ -2279,7 +2486,7 @@ async fn parent_approved_and_clean_thread_sessions_close_at_run_end_without_a_vi
       TaskProfile::Manager,
       "Parent approved",
       TaskSpec {
-        goal: String::new(),
+        goal: "\n## Expected Outputs\n- (none)\n".to_string(),
         repo_path: None,
         base_branch: None,
         task_type: None,
@@ -2366,6 +2573,9 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
       },
     )
     .await;
+  let run_dir = h.base.store.run_dir(&task.id, "work-run");
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("report.md"), "Worker completed.").unwrap();
   h.register_record(new_run(&task.id, "work-run")).await;
   // The finish closes the worker task through the automatic path, as a boot replay then finds it closed.
   h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;

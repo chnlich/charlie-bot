@@ -49,7 +49,7 @@
         },
         "body": {
           "session_id": "sess-manager-2",
-          "description": "cold read of {root}/page.html",
+          "description": "cold read of {root}/page.html\n\n## Expected Outputs\n- (none)\n",
           "task_type": "cold-read",
           "cold_read": {
             "page_path": "{root}/page.html",

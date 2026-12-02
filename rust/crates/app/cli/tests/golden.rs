@@ -75,7 +75,7 @@ fn delegate_refuses_repository_sources_before_posting() {
   let spec = tmp.path().join("task.md");
   for (source, copy) in [(tree.join("code.rs"), &tree), (clone.join("code.rs"), &clone), (link.join("code.rs"), &clone)]
   {
-    fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {}\n## Required Behavior\nTest\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n", source.display())).unwrap();
+    fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {}\n## Required Behavior\nTest\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n", source.display())).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .args([
         "delegate",
@@ -111,7 +111,7 @@ fn delegate_refuses_repository_sources_before_posting() {
     ("(none)".to_string(), clone.join("code.rs").display().to_string(), true),
     (clone.join("code.rs").display().to_string(), String::new(), false),
   ] {
-    fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {source}\n## Required Behavior\n{body}\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n")).unwrap();
+    fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {source}\n## Required Behavior\n{body}\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
     command.args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"]);
     if with_repo {
@@ -216,6 +216,7 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_print_spawned_rejects_null_run_id",
   "test_main_prints_readback_ids_when_the_response_is_lost",
   "test_main_posts_task_spec_file_to_delegate_endpoint",
+  "test_main_rejects_task_spec_missing_expected_outputs",
   "test_main_verify_posts_repoless_payload",
   "test_main_repo_less_delegation_posts_no_repo_fields",
   "test_main_uses_error_detail_from_response",

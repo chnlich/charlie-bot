@@ -443,7 +443,7 @@ mod tests {
       .expect("a lineage of two versions");
     let args = plan_cli::DiffArgs { session: None, plan: Some(plan_id), v: None };
     let listing = read.into_json();
-    let diff = plan_cli::diff_listing(&listing, &args, &session_dir).expect("the CLI diffs the lineage");
+    let diff = plan_cli::diff_listing(&listing, &args, || Ok(session_dir)).expect("the CLI diffs the lineage");
     assert_eq!(diff["plan"], json!(plan_id));
     assert_eq!((diff["from"].as_i64(), diff["to"].as_i64()), (Some(count - 1), Some(count)), "the last two versions");
     let text = diff["text"].as_str().expect("the diff text");

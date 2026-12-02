@@ -1049,7 +1049,8 @@ fn probe_home_service(url: &str) -> bool {
 
 fn session_query(request: &Parts) -> Option<String> {
   let mut session = None;
-  for part in request.uri.query().unwrap_or_default().split('&').filter(|part| !part.is_empty()) {
+  let non_empty_query_parts = request.uri.query().unwrap_or_default().split('&').filter(|part| !part.is_empty());
+  for part in non_empty_query_parts {
     let (name, value) = part.split_once('=').unwrap_or((part, ""));
     if decode_query_component(name) == "session" {
       session = Some(decode_query_component(value));

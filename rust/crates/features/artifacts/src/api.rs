@@ -117,7 +117,7 @@ async fn plan_approve(State(state): State<PlanRoutes>, request: Request<Body>) -
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
-  answer(plan_verbs::approve(&state.features, &state.locks, &model.session_id, model.plan_id).await)
+  answer(plan_verbs::approve(&state.features, &state.locks, &model.session_id, model.plan_id, model.hosts).await)
 }
 
 /// `POST /api/internal/plan/close`: the body, then the session check, then the close.
@@ -226,8 +226,11 @@ fn build_base(fields: &mut Map<String, Value>) -> Value {
 }
 
 /// The fields of `PlanApproveRequest`, in the model's order. `plan_id` defaults to `None`.
-const APPROVE_FIELDS: &[Field] =
-  &[Field::required("session_id", FieldType::String), Field::optional("plan_id", FieldType::NullableInteger)];
+const APPROVE_FIELDS: &[Field] = &[
+  Field::required("session_id", FieldType::String),
+  Field::optional("plan_id", FieldType::NullableInteger),
+  Field::optional("hosts", FieldType::StringList),
+];
 const APPROVE_BODY: BodyModel = BodyModel::required(APPROVE_FIELDS).forbid_extra();
 
 /// The close modes of `PlanCloseMode`, and the fields of `PlanCloseRequest` in the model's order.
@@ -243,6 +246,7 @@ const CLOSE_BODY: BodyModel = BodyModel::required(CLOSE_FIELDS).forbid_extra();
 struct ApproveRequest {
   session_id: String,
   plan_id: Option<Value>,
+  hosts: Vec<String>,
 }
 
 impl ApproveRequest {
@@ -254,7 +258,14 @@ impl ApproveRequest {
       None | Some(Value::Null) => None,
       Some(plan_id) => Some(plan_id),
     };
-    Ok(Self { session_id: text_field(&fields, "session_id"), plan_id })
+    let hosts = match fields.remove("hosts") {
+      None => Vec::new(),
+      Some(Value::Array(hosts)) => {
+        hosts.into_iter().map(|host| host.as_str().expect("a validated host is text").to_string()).collect()
+      }
+      Some(_) => unreachable!("a validated hosts field is a string list"),
+    };
+    Ok(Self { session_id: text_field(&fields, "session_id"), plan_id, hosts })
   }
 }
 

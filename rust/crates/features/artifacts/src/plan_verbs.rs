@@ -147,8 +147,9 @@ pub(crate) async fn approve(
   locks: &SessionLocks,
   session_id: &str,
   plan_id: Option<Value>,
+  hosts: Vec<String>,
 ) -> Result<Value, VerbError> {
-  let plan = mutate(features, locks, session_id, move |plans| approve_plan(plans, plan_id.as_ref())).await?;
+  let plan = mutate(features, locks, session_id, move |plans| approve_plan(plans, plan_id.as_ref(), &hosts)).await?;
   let plan_id = id_of(&plan)?.clone();
   broadcast(features, session_id, &plan_id).await?;
   let v = plan["takeoff"]["v"].clone();
@@ -455,7 +456,11 @@ fn resolve_target_plan_for_amend(plans: &[Value], plan_id: Option<&Value>) -> Re
 }
 
 /// The change of `approve`: the named plan, or the one open plan, gains a takeoff at its latest version.
-fn approve_plan(plans: &mut [Value], plan_id: Option<&Value>) -> Result<Map<String, Value>, VerbError> {
+fn approve_plan(
+  plans: &mut [Value],
+  plan_id: Option<&Value>,
+  hosts: &[String],
+) -> Result<Map<String, Value>, VerbError> {
   let index = match plan_id {
     Some(plan_id) => {
       let index = require_open_plan(plans, plan_id)?;
@@ -477,7 +482,14 @@ fn approve_plan(plans: &mut [Value], plan_id: Option<&Value>) -> Result<Map<Stri
   };
   let plan = plan_map_mut(&mut plans[index])?;
   let v = latest_version_number(plan)?;
-  plan.insert("takeoff".to_string(), json!({"v": v, "at": timefmt::utc_now_iso()}));
+  let mut takeoff = json!({"v": v, "at": timefmt::utc_now_iso()});
+  if !hosts.is_empty() {
+    if let Some(host) = hosts.iter().find(|host| host.trim().is_empty() || host.chars().any(char::is_whitespace)) {
+      return Err(VerbError::Refused(format!("host {host:?} is not a host name: use one nonblank word")));
+    }
+    takeoff["hosts"] = json!(hosts);
+  }
+  plan.insert("takeoff".to_string(), takeoff);
   Ok(plan.clone())
 }
 
@@ -903,7 +915,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn amend_appends_a_version_and_clears_the_takeoff() {
-    let (_home, features) = plan_session("sess", Some(APPROVED_REGISTRY));
+    let approved_with_hosts = APPROVED_REGISTRY
+      .replace("\"at\": \"2026-07-20T01:00:00+00:00\"", "\"at\": \"2026-07-20T01:00:00+00:00\", \"hosts\": [\"a\"]");
+    let (_home, features) = plan_session("sess", Some(&approved_with_hosts));
     // The section 1 freeze reads the lineage's most recent registered version, so its page is on disk.
     write_plan_artifact(&features, "sess", "plan_01.html", &plan_page("Ship the fix."));
     let f2 = write_plan_artifact(&features, "sess", "plan_02.html", &plan_page("Ship the fix."));
@@ -1005,11 +1019,40 @@ mod tests {
     assert!(detail.starts_with("plan amend refuses a section 1 change"), "{detail}");
   }
 
+  #[test]
+  fn approve_plan_writes_hosts_only_when_they_are_given() {
+    let plan = || {
+      json!({
+        "id": 1, "title": "P1", "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
+        "takeoff": null, "closed": null
+      })
+    };
+    let mut plans = vec![plan()];
+    approve_plan(&mut plans, None, &["a".to_string(), "b".to_string()]).expect("the approval succeeds");
+    assert_eq!(plans[0]["takeoff"]["hosts"], json!(["a", "b"]));
+
+    let mut plans = vec![plan()];
+    approve_plan(&mut plans, None, &[]).expect("the approval succeeds");
+    assert!(plans[0]["takeoff"].get("hosts").is_none(), "no flag writes no hosts field");
+  }
+
+  #[test]
+  fn approve_plan_refuses_a_blank_or_whitespace_host_before_writing() {
+    let mut plans = vec![json!({
+      "id": 1, "title": "P1", "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
+      "takeoff": null, "closed": null
+    })];
+    let error = approve_plan(&mut plans, None, &["two words".to_string()]).unwrap_err();
+    assert!(matches!(error, VerbError::Refused(_)));
+    assert_eq!(plans[0]["takeoff"], Value::Null);
+  }
+
   #[tokio::test]
   #[ignore = "integration"]
   async fn approve_returns_approved() {
     let (_home, features) = session_with_registry("sess", AWAITING_REGISTRY);
-    let result = approve(&features, &SessionLocks::default(), "sess", None).await.expect("the approval succeeds");
+    let result =
+      approve(&features, &SessionLocks::default(), "sess", None, Vec::new()).await.expect("the approval succeeds");
     assert_eq!(result, json!({"plan": 1, "v": 1, "state": "approved"}));
   }
 
@@ -1048,7 +1091,7 @@ mod tests {
       let session_id = format!("refusal-{index}");
       let (_home, features) = session_with_registry(&session_id, text);
       let before = registry_bytes(&features, &session_id);
-      let error = approve(&features, &SessionLocks::default(), &session_id, plan_id).await.unwrap_err();
+      let error = approve(&features, &SessionLocks::default(), &session_id, plan_id, Vec::new()).await.unwrap_err();
       assert!(matches!(&error, VerbError::Refused(detail) if detail == message), "{error:?}");
       assert_eq!(registry_bytes(&features, &session_id), before, "a refused approval writes nothing");
       assert!(!sidebar_state::is_dirty(&session_id), "a refused approval marks nothing");
@@ -1061,7 +1104,9 @@ mod tests {
     let (_home, features) = session_with_registry("frames-approve", AWAITING_REGISTRY);
     let mut frames = features.store.subscribe(&session_channel("frames-approve"));
     assert!(!sidebar_state::is_dirty("frames-approve"));
-    approve(&features, &SessionLocks::default(), "frames-approve", None).await.expect("the approval succeeds");
+    approve(&features, &SessionLocks::default(), "frames-approve", None, Vec::new())
+      .await
+      .expect("the approval succeeds");
     assert_eq!(
       next_frame(&mut frames).await,
       json!({"type": "plan_updated", "session_id": "frames-approve", "plan_id": 1})

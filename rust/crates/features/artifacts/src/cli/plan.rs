@@ -117,6 +117,9 @@ struct ApproveArgs {
   /// Target plan id (required when ambiguous)
   #[arg(long)]
   plan: Option<i64>,
+  /// Host whose action this approval covers; repeat for each host
+  #[arg(long)]
+  host: Vec<String>,
 }
 
 #[derive(Args)]
@@ -230,7 +233,11 @@ fn amend_payload(session_id: &str, args: &AmendArgs) -> Value {
 }
 
 fn approve_payload(session_id: &str, args: &ApproveArgs) -> Value {
-  json!({ "session_id": session_id, "plan_id": args.plan })
+  let mut payload = json!({ "session_id": session_id, "plan_id": args.plan });
+  if !args.host.is_empty() {
+    payload["hosts"] = json!(args.host);
+  }
+  payload
 }
 
 fn close_payload(session_id: &str, args: &CloseArgs) -> Value {
@@ -427,6 +434,14 @@ mod tests {
       Some(json!({ "plan": 1, "v": 1, "state": "awaiting approval" }))
     );
     assert_eq!(readback_present(&plans, "P2", "artifacts/plan_01.html"), None);
+  }
+
+  #[test]
+  fn the_approve_payload_carries_each_host_and_omits_the_field_without_one() {
+    let args = ApproveArgs { session: None, plan: Some(1), host: vec!["a".to_string(), "b".to_string()] };
+    assert_eq!(approve_payload("sess", &args), json!({"session_id": "sess", "plan_id": 1, "hosts": ["a", "b"]}));
+    let args = ApproveArgs { session: None, plan: Some(1), host: Vec::new() };
+    assert_eq!(approve_payload("sess", &args), json!({"session_id": "sess", "plan_id": 1}));
   }
 
   #[test]

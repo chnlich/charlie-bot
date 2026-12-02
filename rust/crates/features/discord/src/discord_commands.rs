@@ -2,7 +2,8 @@
 //! `charliebot discord check`. A read pages the thread through the bot client. It prepends the
 //! thread's starter when it lives in the parent channel. It acks the unread messages it returns:
 //! Discord has no separate ack verb, so the read is the ack. It flags the pending summon's mention
-//! with `summon: true`. A linked channel is read without any mark.
+//! with `summon: true`. A linked channel is read without any mark. `before` pages earlier history of the session's
+//! thread: it marks nothing read and leaves the watermark where it stands.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -119,6 +120,35 @@ impl Bot {
     }))
   }
 
+  /// The readback of the `limit` thread messages posted before `before`, oldest first, from the thread's full history.
+  /// Nothing is marked read and the watermark is reported as it stands. `more_older` counts the older messages the page
+  /// leaves out. A `before` that is not a message id refuses with 422.
+  async fn read_older(&self, session_id: &str, before: &str, limit: usize) -> Result<Value, ThreadReplyError> {
+    before
+      .parse::<u64>()
+      .map_err(|_| ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "before is a Discord message id"))?;
+    let session = thread_entry::require_thread_session(&DISCORD, &self.features, session_id).await?;
+    let origin: DiscordOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
+    let config = self.config().map_err(ThreadReplyError::failure)?;
+    let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
+    let client = self.client().map_err(ThreadReplyError::failure)?;
+    let thread_messages = client.all_messages(&origin.thread_id).await.map_err(discord_failure)?;
+    let before_key = IdOrdering::Snowflake.key(before);
+    let older: Vec<&Message> =
+      thread_messages.iter().filter(|message| IdOrdering::Snowflake.key(&message.id) < before_key).collect();
+    let page_start = older.len().saturating_sub(limit);
+    let pending = self.pending_summon_ids(session_id).await?;
+    let messages: Vec<Value> = older[page_start..]
+      .iter()
+      .map(|message| message_view(message, false, pending.contains(&message.id), allowed_users))
+      .collect();
+    Ok(json!({
+      (thread_read::MESSAGES): messages,
+      (DISCORD.watermark_key()): session.meta.extra(DISCORD.watermark_field).cloned().unwrap_or(Value::Null),
+      (thread_read::MORE_OLDER): page_start,
+    }))
+  }
+
   /// The readback of the newest `limit` messages of the channel a discord.com link names. Nothing is marked read.
   /// A link that is not one refuses with 422, a channel the bot cannot see with 404.
   async fn read_linked_channel(&self, url: &str, limit: usize) -> Result<Value, ThreadReplyError> {
@@ -139,18 +169,25 @@ impl Bot {
     Ok(json!({(thread_read::MESSAGES): messages, (DISCORD.watermark_key()): null, (thread_read::MORE_UNREAD): 0}))
   }
 
-  /// The readback of `charliebot discord read`: the session's own thread (`url` None), or the newest messages of the
-  /// channel a link names. Refusals: 404 unknown session, 409 no Discord thread, 422 a link that is not discord.com,
-  /// 404 a channel the bot cannot see, 502 Discord refused the read.
+  /// The readback of `charliebot discord read`: the session's own thread (`url` None and `before` None), the earlier
+  /// history before `before`, or the newest messages of the channel a link names. `before` and `url` do not combine.
+  /// Refusals: 404 unknown session, 409 no Discord thread, 422 a link that is not discord.com, a `before` that is not a
+  /// message id, or a `before` with a link, 404 a channel the bot cannot see, 502 Discord refused the read.
   pub async fn read_thread(
     &self,
     session_id: &str,
     url: Option<&str>,
+    before: Option<&str>,
     limit: usize,
   ) -> Result<Value, ThreadReplyError> {
-    match url {
-      Some(url) => self.read_linked_channel(url, limit).await,
-      None => self.read_own_thread(session_id, limit).await,
+    match (url, before) {
+      (Some(_), Some(_)) => Err(ThreadReplyError::refused(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "before reads the session's own thread and does not combine with a link",
+      )),
+      (Some(url), None) => self.read_linked_channel(url, limit).await,
+      (None, Some(before)) => self.read_older(session_id, before, limit).await,
+      (None, None) => self.read_own_thread(session_id, limit).await,
     }
   }
 

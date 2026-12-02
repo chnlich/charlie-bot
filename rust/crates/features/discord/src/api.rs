@@ -21,10 +21,12 @@ use serde_json::Value;
 use crate::discord_client::BASE_URL;
 use crate::discord_listener::Bot;
 
-/// `DiscordReadRequest`: the calling session's id, an optional channel link, and the window size.
+/// `DiscordReadRequest`: the calling session's id, an optional channel link, an optional earlier-history cursor, and
+/// the window size.
 const READ_FIELDS: &[Field] = &[
   Field::required(SESSION_ID, FieldType::String),
   Field::optional("url", FieldType::NullableString),
+  Field::optional("before", FieldType::NullableString),
   Field::optional(LIMIT, FieldType::Integer).ge(Bound::Int(READ_LIMIT_MIN)).le(Bound::Int(READ_LIMIT_MAX)),
 ];
 const READ_BODY: BodyModel = BodyModel::required(READ_FIELDS).forbid_extra();
@@ -81,8 +83,9 @@ async fn post_read(State(bot): State<Bot>, request: Request<Body>) -> Response {
   };
   let session_id = text_field(&fields, SESSION_ID);
   let url = fields.get("url").and_then(Value::as_str).map(str::to_string);
+  let before = fields.get("before").and_then(Value::as_str).map(str::to_string);
   let limit = fields.get(LIMIT).and_then(Value::as_u64).unwrap_or(READ_LIMIT_DEFAULT as u64) as usize;
-  reply_response(bot.read_thread(&session_id, url.as_deref(), limit).await)
+  reply_response(bot.read_thread(&session_id, url.as_deref(), before.as_deref(), limit).await)
 }
 
 /// `POST /api/internal/discord/check`: the bot token's setup.

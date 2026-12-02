@@ -2,8 +2,9 @@
 //! and check the bot's setup.
 //!
 //! `reply` posts the file's text to the thread the session was summoned from and prints the server's readback. `read`
-//! reads the session's own thread and marks the unread messages it returned as read, or with `--url` reads the linked
-//! channel or thread and marks nothing. `check` prints the setup readback and exits 1 when `ok` is false.
+//! reads the session's own thread and marks the unread messages it returned as read. With `--url` it reads the linked
+//! channel or thread and marks nothing, and with `--before` it pages the thread's earlier history and marks nothing.
+//! `check` prints the setup readback and exits 1 when `ok` is false.
 
 use std::ffi::OsString;
 
@@ -26,7 +27,7 @@ struct DiscordCli {
 enum DiscordCommand {
   /// Post a reply to this session's Discord thread
   Reply(ReplyArgs),
-  /// Read thread messages, marking the returned unread ones read
+  /// Read the unread thread messages, marking them read. `--before` reads earlier history instead
   Read(ReadArgs),
   /// Verify the Discord bot setup. Exits 1 when ok is false
   Check,
@@ -37,6 +38,10 @@ struct ReadArgs {
   /// Discord link to read instead of this session's own thread. Marks nothing read
   #[arg(long)]
   url: Option<String>,
+  /// Earlier thread history: the `--limit` messages posted before MESSAGE_ID, oldest first. Marks nothing read. Page
+  /// back by passing the oldest id of each page until `more_older` is 0. The thread's starter is not in these pages
+  #[arg(long, value_name = "MESSAGE_ID", conflicts_with = "url")]
+  before: Option<String>,
   /// Messages per page, 1..100 (default 50)
   #[arg(long, default_value_t = READ_LIMIT_DEFAULT, value_name = "N")]
   limit: i64,
@@ -63,6 +68,7 @@ fn reply(args: &ReplyArgs) -> Result<(), CliExit> {
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
   let mut extra = Map::new();
   extra.insert("url".to_string(), json!(args.url));
+  extra.insert("before".to_string(), json!(args.before));
   post_read(READ_PATH, args.session.as_deref(), args.limit, Some(extra))
 }
 

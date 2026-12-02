@@ -34,6 +34,9 @@ pub const TIMESTAMP: &str = "timestamp";
 /// The reply field that holds the message's text.
 pub const CONTENT: &str = "content";
 
+/// The reply field that counts the messages older than an earlier-history page, which that page leaves out.
+pub const MORE_OLDER: &str = "more_older";
+
 /// The reply field that marks a message the watermark still counts as unread.
 pub const UNREAD: &str = "unread";
 

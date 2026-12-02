@@ -141,7 +141,7 @@ async fn read_continues_after_the_previous_window() {
   );
   let session_id = make_session(&home, Some(snowflake(7))).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 4).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 4).await.unwrap();
 
   assert_eq!(ids(&result), [8, 9, 10].map(snowflake));
   assert_eq!(fields(&result, "unread"), [true, true, true].map(Value::Bool));
@@ -156,7 +156,7 @@ async fn read_without_unread_returns_the_newest_limit() {
   thread_messages(&home, &(1..=8).map(|i| Msg::new(i, &format!("m{i}"))).collect::<Vec<_>>());
   let session_id = make_session(&home, Some(snowflake(8))).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 3).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 3).await.unwrap();
 
   assert_eq!(ids(&result), [6, 7, 8].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false, false].map(Value::Bool));
@@ -174,7 +174,7 @@ async fn read_succeeds_when_a_message_lands_after_the_full_read() {
   // The new message lands right after the first full read, so the readback already taken does not hold it.
   home.fake().landing = Some((THREAD.to_string(), Msg::new(3, "arrived in between").value()));
 
-  let result = bot(&home).read_thread(&session_id, None, 50).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 50).await.unwrap();
 
   assert_eq!(ids(&result), [1, 2].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false].map(Value::Bool));
@@ -193,7 +193,7 @@ async fn read_flags_the_pending_summon_and_starts_the_window_at_it() {
   let session_id = make_session(&home, Some(snowflake(1))).await;
   home.append(&session_id, summon_event(&snowflake(1))).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&result), [1, 2].map(snowflake));
   assert_eq!(fields(&result, "summon"), [true, false].map(Value::Bool));
@@ -227,7 +227,7 @@ async fn read_does_not_flag_a_summon_a_master_done_names() {
     )
     .await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   // Not pending: the window keeps its old start (the oldest unread), so the answered mention stays out entirely.
   assert_eq!(
@@ -270,7 +270,7 @@ async fn read_does_not_flag_a_summon_a_resumed_turn_received() {
     )
     .await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&result), [snowflake(2)]);
   assert_eq!(fields(&result, "summon"), [json!(false)]);
@@ -298,7 +298,7 @@ async fn read_does_not_flag_a_summon_whose_manager_turn_failed_before_launch() {
     )
     .await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&result), [snowflake(2)]);
   assert_eq!(fields(&result, "summon"), [json!(false)]);
@@ -313,9 +313,9 @@ async fn read_pages_past_a_pending_summon_until_no_unread_remains() {
   let session_id = make_session(&home, Some(snowflake(1))).await;
   home.append(&session_id, summon_event(&snowflake(1))).await;
 
-  let first = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
-  let second = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
-  let third = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let first = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
+  let second = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
+  let third = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&first), [1, 2].map(snowflake));
   assert_eq!(first["more_unread"], 4);
@@ -346,7 +346,7 @@ async fn read_does_not_flag_a_summon_a_backfill_marker_names() {
     )
     .await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   // Not pending: the window starts at the oldest unread, so the lost mention stays out and nothing carries the flag.
   assert_eq!(ids(&result), [snowflake(2)]);
@@ -365,7 +365,7 @@ async fn read_flags_a_starter_message_mention() {
   let session_id = make_session(&home, Some(THREAD.to_string())).await;
   home.append(&session_id, summon_event(THREAD)).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 5).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 5).await.unwrap();
 
   assert_eq!(ids(&result), [THREAD.to_string(), snowflake(1)]);
   assert_eq!(fields(&result, "summon"), [true, false].map(Value::Bool));
@@ -382,7 +382,7 @@ async fn read_flags_a_nudge_neither() {
   nudge["discord"]["nudge_of"] = json!("s0");
   home.append(&session_id, nudge).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 5).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 5).await.unwrap();
 
   assert_eq!(fields(&result, "summon"), [json!(false)]);
 }
@@ -398,7 +398,7 @@ async fn read_prepends_the_parent_starter_outside_the_limit() {
   thread_messages(&home, &[Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   let session_id = make_session(&home, None).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&result), [THREAD.to_string(), snowflake(1), snowflake(2)]);
   // The starter rides first, unread false and not a summon. Limit=2 still delivered both unread.
@@ -440,7 +440,7 @@ async fn read_skips_a_404_starter() {
   thread_messages(&home, &[Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   let session_id = make_session(&home, None).await;
 
-  let result = bot(&home).read_thread(&session_id, None, 2).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, None, None, 2).await.unwrap();
 
   assert_eq!(ids(&result), [snowflake(1), snowflake(2)]);
   assert_eq!(fields(&result, "unread"), [json!(true), json!(true)]);
@@ -453,7 +453,7 @@ async fn read_names_the_author_person_for_listed_and_unlisted_authors() {
   thread_messages(&home, &[Msg::new(1, "mine"), Msg::new(2, "unlisted").by(UNLISTED)]);
   let session_id = make_session(&home, None).await;
 
-  let own = bot(&home).read_thread(&session_id, None, 5).await.unwrap();
+  let own = bot(&home).read_thread(&session_id, None, None, 5).await.unwrap();
 
   assert_eq!(fields(&own, "person"), [json!(ALLOWED_PERSON), Value::Null]);
 }
@@ -474,7 +474,7 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
   let session_id = make_session(&home, None).await;
   let url = format!("https://discord.com/channels/{GUILD}/{OTHER_CHANNEL}");
 
-  let result = bot(&home).read_thread(&session_id, Some(url.as_str()), 3).await.unwrap();
+  let result = bot(&home).read_thread(&session_id, Some(url.as_str()), None, 3).await.unwrap();
 
   assert_eq!(ids(&result), [3, 4, 5].map(snowflake));
   assert_eq!(fields(&result, "unread"), [false, false, false].map(Value::Bool));
@@ -486,6 +486,55 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
   assert!(acks(&home, &session_id).is_empty());
   // Only the linked channel was read, newest-three shape (no `after`).
   assert_eq!(home.fake().calls, [format!("GET /api/v10/channels/{OTHER_CHANNEL}/messages?limit=3")]);
+}
+
+/// `before` pages the thread's earlier history: the page is the messages before the cursor, oldest first. It marks
+/// nothing read and leaves the watermark where it stands.
+#[tokio::test]
+async fn read_before_pages_earlier_history_and_marks_nothing() {
+  let home = Home::new_without_thread_runtime(true).await;
+  thread_messages(&home, &[Msg::new(1, "a"), Msg::new(2, "b"), Msg::new(3, "c"), Msg::new(4, "d"), Msg::new(5, "e")]);
+  let session_id = make_session(&home, Some(snowflake(5))).await;
+
+  let (status, result) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "before": snowflake(4), "limit": 2}),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(ids(&result), [2, 3].map(snowflake));
+  assert_eq!(fields(&result, "unread"), [false, false].map(Value::Bool));
+  assert_eq!(result["more_older"], 1);
+  assert_eq!(result["watermark_id"], snowflake(5));
+  assert!(acks(&home, &session_id).is_empty());
+  assert_eq!(home.meta(&session_id).await.extra("discord_watermark_id"), Some(&json!(snowflake(5))));
+}
+
+/// The cursor must be a message id, and it reads the session's own thread, so a link with it refuses with 422.
+#[tokio::test]
+async fn read_before_refuses_a_non_id_cursor_and_a_link() {
+  let home = Home::new_without_thread_runtime(true).await;
+  thread_messages(&home, &[Msg::new(1, "a")]);
+  let session_id = make_session(&home, None).await;
+  let url = format!("https://discord.com/channels/{GUILD}/{THREAD}");
+
+  let (status, _) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "before": "not-an-id", "limit": 2}),
+  )
+  .await;
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+  let (status, _) = send(
+    home.router(),
+    "/api/internal/discord/read",
+    json!({"session_id": session_id, "before": snowflake(1), "url": url, "limit": 2}),
+  )
+  .await;
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// A 403 from Discord answers 404 "cannot see". A non-discord.com link answers 422.

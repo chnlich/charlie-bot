@@ -1514,6 +1514,22 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::proc_identity::read_command_name`.",
   },
   OwnerRow {
+    name: "/proc/{pid}/cwd",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_link_target` with `CWD_LINK`.",
+  },
+  OwnerRow {
+    name: "/proc/{pid}/root",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_link_target` with `ROOT_LINK`.",
+  },
+  OwnerRow {
+    name: "/proc/{pid}/fd",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_fd_targets`.",
+  },
+  OwnerRow { name: "/proc/{pid}/maps", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::read_maps`." },
+  OwnerRow {
     name: "/proc/self/io",
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_self_storage_reads`.",

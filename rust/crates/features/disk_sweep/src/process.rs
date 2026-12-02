@@ -1,7 +1,6 @@
 use std::collections::HashSet;
-use std::fs;
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -35,25 +34,25 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
   let mut processes = Vec::new();
   let mut unreadable = HashSet::new();
   for (pid, process_dir) in process_dirs {
-    let process_metadata = match fs::metadata(&process_dir) {
-      Ok(metadata) => metadata,
+    let process_uid = match proc_identity::process_dir_uid(&process_dir) {
+      Ok(uid) => uid,
       Err(error) if process_gone(&error) => continue,
       Err(_) => {
         unreadable.insert(pid);
         continue;
       }
     };
-    if process_metadata.uid() != own_uid {
+    if process_uid != own_uid {
       unreadable.insert(pid);
       continue;
     }
     let mut process_unreadable = false;
     let mut resolved = Vec::new();
     let mut cwd = None;
-    for link in ["cwd", "root", "exe"] {
-      match read_link(&process_dir.join(link)) {
+    for link in [proc_identity::CWD_LINK, proc_identity::ROOT_LINK, proc_identity::EXE_LINK] {
+      match link_path(proc_identity::read_link_target(&process_dir, link)) {
         Ok(Some(target)) => {
-          if link == "cwd" {
+          if link == proc_identity::CWD_LINK {
             cwd = Some(target.clone());
           }
           resolved.push(target);
@@ -62,32 +61,22 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
         Err(_) => process_unreadable = true,
       }
     }
-    let fd_dir = process_dir.join("fd");
-    let fd_entries = match fs::read_dir(&fd_dir) {
-      Ok(entries) => match entries.collect::<std::io::Result<Vec<_>>>() {
-        Ok(mut entries) => {
-          entries.sort_by_key(|entry| entry.file_name());
-          entries
-        }
-        Err(_) => {
-          process_unreadable = true;
-          Vec::new()
-        }
-      },
+    let fd_targets = match proc_identity::read_fd_targets(&process_dir) {
+      Ok(targets) => targets,
       Err(error) if process_gone(&error) => Vec::new(),
       Err(_) => {
         process_unreadable = true;
         Vec::new()
       }
     };
-    for fd in fd_entries {
-      match read_link(&fd.path()) {
-        Ok(Some(target)) => resolved.push(target),
+    for target in fd_targets {
+      match link_path(target) {
+        Ok(Some(path)) => resolved.push(path),
         Ok(None) => {}
         Err(_) => process_unreadable = true,
       }
     }
-    match maps_paths(&process_dir.join("maps")) {
+    match maps_paths(proc_identity::read_maps(&process_dir)) {
       Ok(paths) => resolved.extend(paths),
       Err(_) => process_unreadable = true,
     }
@@ -121,20 +110,21 @@ fn strip_deleted(target: &[u8]) -> &[u8] {
   target.strip_suffix(b" (deleted)").unwrap_or(target)
 }
 
-fn read_link(path: &Path) -> Result<Option<PathBuf>> {
-  let target = match fs::read_link(path) {
-    Ok(target) => target,
-    Err(error) if process_gone(&error) => return Ok(None),
-    Err(error) => return Err(error).with_context(|| format!("reading process link {}", path.display())),
-  };
-  Ok(reported_path(target.as_os_str().as_bytes()))
+/// The path that a link's kernel-reported target names, or `None` once the process has ended or the target names no
+/// path. Any other read failure is returned, and the caller counts it as an unreadable process.
+fn link_path(target: io::Result<PathBuf>) -> io::Result<Option<PathBuf>> {
+  match target {
+    Ok(target) => Ok(reported_path(target.as_os_str().as_bytes())),
+    Err(error) if process_gone(&error) => Ok(None),
+    Err(error) => Err(error),
+  }
 }
 
-fn maps_paths(path: &Path) -> Result<Vec<PathBuf>> {
-  let contents = match fs::read(path) {
+fn maps_paths(contents: io::Result<Vec<u8>>) -> io::Result<Vec<PathBuf>> {
+  let contents = match contents {
     Ok(contents) => contents,
     Err(error) if process_gone(&error) => return Ok(Vec::new()),
-    Err(error) => return Err(error).with_context(|| format!("reading process maps {}", path.display())),
+    Err(error) => return Err(error),
   };
   let mut result = Vec::new();
   for line in String::from_utf8_lossy(&contents).lines() {

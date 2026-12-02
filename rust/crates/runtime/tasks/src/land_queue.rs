@@ -396,22 +396,24 @@ impl Site {
   async fn commit_beat(&self, parent: &str, holder: &str) -> anyhow::Result<String> {
     self.ensure_commit(parent).await?;
     let stamp = format!("@{} +0000", now_secs());
-    let mut command = tokio::process::Command::new("git");
-    command
-      .arg("-C")
-      .arg(&self.worktree)
-      .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", EMPTY_TREE, "-p", parent, "-m", holder])
-      .env("GIT_AUTHOR_NAME", "charliebot land queue")
-      .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
-      .env("GIT_COMMITTER_NAME", "charliebot land queue")
-      .env("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid")
-      .env("GIT_AUTHOR_DATE", &stamp)
-      .env("GIT_COMMITTER_DATE", &stamp)
-      .kill_on_drop(true);
-    let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
-      .await
-      .map_err(|_| anyhow::anyhow!("git commit-tree timed out in {}", self.worktree.display()))?
-      .with_context(|| format!("git commit-tree failed to start in {}", self.worktree.display()))?;
+    let identity = [
+      ("GIT_AUTHOR_NAME", "charliebot land queue"),
+      ("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid"),
+      ("GIT_COMMITTER_NAME", "charliebot land queue"),
+      ("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid"),
+      ("GIT_AUTHOR_DATE", stamp.as_str()),
+      ("GIT_COMMITTER_DATE", stamp.as_str()),
+    ];
+    let output = charliebot_core::git::output_within(
+      &self.worktree,
+      &["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", EMPTY_TREE, "-p", parent, "-m", holder],
+      None,
+      &identity,
+      GIT_TIMEOUT,
+    )
+    .await
+    .with_context(|| format!("git commit-tree failed to start in {}", self.worktree.display()))?
+    .ok_or_else(|| anyhow::anyhow!("git commit-tree timed out in {}", self.worktree.display()))?;
     if !output.status.success() {
       anyhow::bail!(
         "git commit-tree failed in {}: {}",

@@ -19,7 +19,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- <path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'\"}\n",
+    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- <output path or glob>' or '- ref:refs/<full git ref>' per line, or only '- (none)'\"}\n",
     "exit": 2,
     "requests": []
   }

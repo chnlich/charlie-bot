@@ -37,6 +37,7 @@ use serde_json::Value;
 use crate::approved_plan_excerpts;
 use crate::approved_plans::{self, ApprovedPlans};
 use crate::metadata::{JudgedKind, WaitingItem};
+use crate::rendered_text::match_key;
 use crate::reply::{self, WebReplyError};
 
 /// The judge contract under `prompts/`, sent as the system prompt of every judge call.
@@ -396,10 +397,10 @@ fn parse_verdict(answer: &str, settled: &[Settled]) -> Result<Judgement, String>
       if cited.is_empty() {
         return Err("a refuse verdict cites no text".to_string());
       }
-      let quote = normalize(cited);
+      let quote = match_key(cited);
       let source = settled
         .iter()
-        .find(|source| normalize(&source.text).contains(&quote))
+        .find(|source| match_key(&source.text).contains(&quote))
         .ok_or_else(|| format!("the cited text is in no settled source: {cited}"))?;
       Ok(Judgement::Refused { rule: format!("{}: {cited}", source.label), reason })
     }
@@ -413,11 +414,6 @@ fn judged_kind(name: &str) -> Result<Option<JudgedKind>, String> {
     return Ok(None);
   }
   serde_json::from_value(Value::String(name.to_string())).map(Some).map_err(|_| format!("unknown judged_kind {name:?}"))
-}
-
-/// Text with all whitespace removed, so a quote matches its source across a line wrap; layout is not content.
-fn normalize(text: &str) -> String {
-  text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 #[cfg(test)]
@@ -476,6 +472,24 @@ mod tests {
         Ok(Judgement::Refused { rule: format!("surpass/gpuq: {cited}"), reason: "a step".to_string() })
       );
     }
+  }
+
+  #[test]
+  fn a_refusal_matches_the_rendered_text_of_a_markdown_source() {
+    let settled = [
+      source("prompts/task_base.md", "- **Superseded code**: delete it in the same change."),
+      source("prompts/repo.md", "Run `cargo test` first, then read the [gate notes](docs/gate.md)."),
+    ];
+    for cited in [
+      "Superseded code: delete it in the same change.",
+      "Run cargo test first, then read the gate notes.",
+      "Run `cargo test` first, then read the [gate notes](docs/gate.md).",
+    ] {
+      let verdict = parse_verdict(&refuse(cited), &settled);
+      assert!(matches!(verdict, Ok(Judgement::Refused { .. })), "{cited} matches its source: {verdict:?}");
+    }
+    let changed = parse_verdict(&refuse("Superseded code: delete it in the next change."), &settled);
+    assert!(changed.is_err(), "a changed word is no quote: {changed:?}");
   }
 
   #[test]

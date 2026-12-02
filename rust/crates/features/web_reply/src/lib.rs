@@ -11,6 +11,7 @@ pub mod cli;
 mod json_input;
 pub mod metadata;
 mod plan_links;
+mod rendered_text;
 mod reply;
 mod sidebar;
 pub mod status;

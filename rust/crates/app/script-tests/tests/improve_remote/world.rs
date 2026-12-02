@@ -239,6 +239,10 @@ fi
 if [[ -n ${FAKE_CLAUDE_INFLIGHT:-} && -e $IMPROVE_LAUNCH_DIR/inflight-files.txt ]]; then
   cp -- "$IMPROVE_LAUNCH_DIR/inflight-files.txt" "$FAKE_CLAUDE_INFLIGHT"
 fi
+# The local-only packs of the launch, copied while the round runs: the launch directory is gone once the round ends.
+if [[ -n ${FAKE_CLAUDE_LOCAL_ONLY:-} && -d $IMPROVE_LAUNCH_DIR/local-only ]]; then
+  cp -R -- "$IMPROVE_LAUNCH_DIR/local-only" "$FAKE_CLAUDE_LOCAL_ONLY"
+fi
 # The in-flight notice the round's final report must carry.
 if [[ -n ${FAKE_CLAUDE_INFLIGHT_NOTICES:-} && -e $IMPROVE_LAUNCH_DIR/inflight-files-notices.txt ]]; then
   cp -- "$IMPROVE_LAUNCH_DIR/inflight-files-notices.txt" "$FAKE_CLAUDE_INFLIGHT_NOTICES"
@@ -341,6 +345,19 @@ exit 1
 
 /// Fake curl: serves a URL from the fake vendor root as `curl -f` does, so a URL the vendor does not publish fails with
 /// 22. Every URL is recorded, and FAKE_CURL_SLEEP holds each call, so two installs can overlap.
+const GIT: &str = r#"# Fake git on the remote PATH: record each call that names the round's origin, then run the real git. The real git is
+# the one after this directory on the PATH, so the directory is dropped from it first.
+for argument in "$@"; do
+  if [[ $argument == "$FAKE_GIT_ORIGIN" ]]; then
+    printf '%s\n' "$*" >>"$FAKE_GIT_ORIGIN_CALLS"
+    break
+  fi
+done
+directory=${0%/*}
+PATH=${PATH//"$directory:"/}
+exec git "$@"
+"#;
+
 const CURL: &str = r#"# Fake curl: serve the URL from the fake vendor root, as curl -f does.
 url=${@: -1}
 output=
@@ -817,6 +834,10 @@ pub struct World {
   pub vendor_root: PathBuf,
   /// Where the fake curl records each URL it serves.
   pub curl_log: PathBuf,
+  /// Where the fake git on the remote PATH records each call that names the round's origin.
+  pub origin_call_log: PathBuf,
+  /// Where the fake claude copies the launch's local-only packs as they stand while the round runs.
+  pub claude_local_only: PathBuf,
   /// Where each fake member CLI records its own path when it runs, so a test sees which copy a round ran.
   pub cli_runs: PathBuf,
   /// Where the fake improve-sandbox records the round cgroup of each start, and whether that directory exists then.
@@ -975,8 +996,12 @@ impl World {
     write_executable(&trim_bin.join("df"), format!("#!/usr/bin/env bash\n{DF_STUB}"));
     let vendor_root = sandbox.dir("vendor");
     let curl_log = sandbox.root().join("curl.log");
+    let origin_call_log = sandbox.root().join("origin-calls.log");
+    let claude_local_only = evidence.join("claude-local-only");
     let cli_runs = sandbox.root().join("cli-runs.log");
-    for (name, body) in [("curl", CURL), ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL), ("cargo", CARGO)] {
+    for (name, body) in
+      [("curl", CURL), ("git", GIT), ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL), ("cargo", CARGO)]
+    {
       write_executable(&remote_bin.join(name), format!("#!/usr/bin/env bash\n{body}"));
     }
     // The round tools of this commit are already built, so the runner skips its build for them.
@@ -1026,6 +1051,8 @@ impl World {
       local_config_dir: LOCAL_CONFIG_DIR,
       vendor_root,
       curl_log,
+      origin_call_log,
+      claude_local_only,
       cli_runs,
     };
     // The vendor publishes the defaults that the launcher's CLIs report, so a round installs them as the host would.
@@ -1191,6 +1218,11 @@ impl World {
     lines_or_empty(&self.curl_log)
   }
 
+  /// Each `git` call that named the round's origin, as its arguments, in the order the round made them.
+  pub fn origin_calls(&self) -> Vec<String> {
+    lines_or_empty(&self.origin_call_log)
+  }
+
   pub fn launcher(&self) -> PathBuf {
     self.repo.join("dev/improve/remote-launch.sh")
   }
@@ -1259,6 +1291,9 @@ impl World {
     env.insert("FAKE_MOCK_HOME_FIXTURE".to_string(), self.mock_home_fixture.display().to_string());
     env.insert("FAKE_VENDOR_ROOT".to_string(), self.vendor_root.display().to_string());
     env.insert("FAKE_CURL_LOG".to_string(), self.curl_log.display().to_string());
+    env.insert("FAKE_GIT_ORIGIN".to_string(), self.round_origin().display().to_string());
+    env.insert("FAKE_GIT_ORIGIN_CALLS".to_string(), self.origin_call_log.display().to_string());
+    env.insert("FAKE_CLAUDE_LOCAL_ONLY".to_string(), self.claude_local_only.display().to_string());
     env.insert("FAKE_CLI_RUNS".to_string(), self.cli_runs.display().to_string());
     env.insert("FAKE_LOCAL_CLAUDE_LINE".to_string(), LOCAL_CLAUDE_LINE.to_string());
     env.insert("FAKE_LOCAL_CODEX_LINE".to_string(), LOCAL_CODEX_LINE.to_string());

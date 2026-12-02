@@ -46,6 +46,36 @@ fn branch_tip(world: &World, repo: &Path, branch: &str) -> String {
   world.git(repo, &["rev-parse", &format!("refs/heads/{branch}")])
 }
 
+/// A process that works in `clone`, as a round's worker does, so the clone's checked-out branch is live.
+fn clone_process(clone: &Path) -> std::process::Child {
+  let process = std::process::Command::new("bash")
+    .arg("-c")
+    .arg("exec sleep 30")
+    .current_dir(clone)
+    .spawn()
+    .expect("the clone process");
+  let cwd = format!("/proc/{}/cwd", process.id());
+  assert!(
+    wait_until(Duration::from_secs(5), || fs::read_link(&cwd).is_ok_and(|target| target == clone)),
+    "the clone process did not enter the clone"
+  );
+  process
+}
+
+/// A clone of another direction on its own topic branch, one commit ahead of origin/main, which origin does not have.
+/// It returns the clone and the in-flight line that the scan names for the topic's change.
+fn topic_clone(world: &World, name: &str) -> (PathBuf, String) {
+  let clone = world.other_direction_clone(name);
+  let branch = format!("improve/{name}/topic");
+  world.git(&clone, &["switch", "-q", "-c", &branch]);
+  fs::write(clone.join(MAIN_FILE), "changed\n").expect("the topic's change");
+  world.git(&clone, &["add", "-A"]);
+  world.git(&clone, &["commit", "-q", "-m", "synthetic topic"]);
+  let tip = world.git(&clone, &["rev-parse", "HEAD"]);
+  let line = local_only_line(MAIN_FILE, &branch, &tip);
+  (clone, line)
+}
+
 /// Whether `condition` holds within `limit`, polled until it does.
 fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
   let start = Instant::now();
@@ -3648,6 +3678,107 @@ fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clon
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
   let named = format!("committed.md\timprove/{OTHER_DIRECTION}/live\tabsent-on-origin-main");
   assert!(list.lines().any(|line| line == named), "the in-flight list drops the unreachable clone's branch:\n{list}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip() {
+  let world = World::new();
+  let clone = world.other_direction_clone(OTHER_DIRECTION);
+  let branch = format!("improve/{OTHER_DIRECTION}/topic");
+  world.git(&clone, &["switch", "-q", "-c", &branch]);
+  fs::write(clone.join(MAIN_FILE), "changed\n").expect("the topic's change");
+  world.git(&clone, &["add", "-A"]);
+  world.git(&clone, &["commit", "-q", "-m", "synthetic topic"]);
+  // The clone pushes its topic, so its remote-tracking ref names the clone's tip.
+  world.git(&clone, &["push", "-q", "origin", &branch]);
+  let tip = world.git(&clone, &["rev-parse", "HEAD"]);
+  // Another checkout force-pushes a different commit to origin's topic. This clone never fetches it.
+  let elsewhere = world.sandbox.dir("elsewhere");
+  world.git(&elsewhere, &["clone", "-q", &world.round_origin().display().to_string(), "charlie-bot"]);
+  let rewriter = elsewhere.join("charlie-bot");
+  world.git(&rewriter, &["switch", "-q", "-c", "rewritten"]);
+  fs::write(rewriter.join("rewritten.md"), "other history\n").expect("the rewritten topic's file");
+  world.git(&rewriter, &["add", "-A"]);
+  world.git(&rewriter, &["commit", "-q", "-m", "synthetic rewrite"]);
+  world.git(&rewriter, &["push", "-q", "-f", "origin", &format!("HEAD:refs/heads/{branch}")]);
+  assert_eq!(
+    world.git(&clone, &["rev-parse", &format!("refs/remotes/origin/{branch}")]),
+    tip,
+    "the clone's remote-tracking ref must still name its tip for this test"
+  );
+  // No ux round runs, but a process works in the clone, so its checked-out branch is live.
+  let mut process = clone_process(&clone);
+
+  let run = world.run(&world.env());
+
+  process.kill().expect("stop the clone process");
+  process.wait().expect("reap the clone process");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let named = local_only_line(MAIN_FILE, &branch, &tip);
+  assert!(list.lines().any(|line| line == named), "the scan took the stale tracking ref for origin's state:\n{list}");
+  // The pack must hold the commit's own objects: origin's rewritten topic does not reach them, so the claim check
+  // could not read them from origin.
+  let pack = fs::File::open(world.claude_local_only.join(format!("{tip}.pack")))
+    .expect("the local-only pack of the stale branch");
+  let scratch = world.sandbox.dir("pack-check");
+  world.git(&scratch, &["init", "-q", "--bare"]);
+  let status = std::process::Command::new("git")
+    .arg("-C")
+    .arg(&scratch)
+    .args(["index-pack", "--stdin"])
+    .stdin(pack)
+    .status()
+    .expect("git index-pack");
+  assert!(status.success(), "the local-only pack does not read as a git pack");
+  world.git(&scratch, &["cat-file", "-e", &format!("{tip}^{{commit}}")]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_scan_calls_origin_as_often_with_three_clones_as_with_one() {
+  let world = World::new();
+  let (first, first_line) = topic_clone(&world, OTHER_DIRECTION);
+  let mut process = clone_process(&first);
+  let run = world.run(&world.env());
+  process.kill().expect("stop the clone process");
+  process.wait().expect("reap the clone process");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let with_one = world.origin_calls();
+  assert!(!with_one.is_empty(), "the scan read origin not at all");
+
+  // Two more clones with their own branches. The scan's origin calls must not grow with them. The first round's
+  // evidence directory is named by its start minute, which the second round would reuse, so it goes first.
+  remove_newest_round_evidence(&world);
+  fs::write(&world.origin_call_log, "").expect("clear the origin call log");
+  let mut lines = vec![first_line];
+  let mut processes = vec![clone_process(&first)];
+  for name in ["test_decoupling", "test_dead_code"] {
+    let (clone, line) = topic_clone(&world, name);
+    lines.push(line);
+    processes.push(clone_process(&clone));
+  }
+
+  let run = world.run(&world.env());
+
+  for process in &mut processes {
+    process.kill().expect("stop the clone process");
+    process.wait().expect("reap the clone process");
+  }
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  for line in &lines {
+    assert!(list.lines().any(|found| found == line), "the scan did not compare a clone's branch: {line}\n{list}");
+  }
+  let with_three = world.origin_calls();
+  assert_eq!(
+    with_three.len(),
+    with_one.len(),
+    "the scan's origin calls grew with the clones:\none clone:\n{}\nthree clones:\n{}",
+    with_one.join("\n"),
+    with_three.join("\n")
+  );
 }
 
 #[test]

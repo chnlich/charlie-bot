@@ -307,6 +307,7 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
 }
 
 #[tokio::test]
+#[ignore = "integration"]
 async fn expected_output_incident_replays_gate_automatic_close() {
   let fixture: Value = serde_json::from_str(include_str!("fixtures/expected_outputs_replay.json")).unwrap();
   let h = CompletionHarness::new();

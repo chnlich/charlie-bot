@@ -33,6 +33,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::git;
 use crate::github_api::run_gh;
+use crate::land::ci_gate::{CheckRead, ci_passed_at, read_check_runs};
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";
@@ -1063,22 +1064,12 @@ pub async fn wait_for_turn(claim: &mut Claim, cadence: Cadence) -> anyhow::Resul
 
 /// The CI pass time of a head sha in milliseconds: the latest completed check run on it, or `now` when none completed.
 pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::Result<u64> {
-  let args = vec!["api".to_string(), format!("repos/{repo}/commits/{sha}/check-runs?per_page=100")];
-  let output = run_gh(worktree, &args).await?;
-  if !output.success {
-    anyhow::bail!("gh api check runs of {sha} failed: {}", output.stderr.trim());
-  }
-  let listed: Value =
-    serde_json::from_slice(&output.stdout).with_context(|| format!("gh api check runs of {sha} printed no JSON"))?;
-  let latest = listed
-    .get("check_runs")
-    .and_then(Value::as_array)
-    .into_iter()
-    .flatten()
-    .filter_map(|run| run.get("completed_at").and_then(Value::as_str))
-    .max()
-    .map(str::to_string);
-  match latest {
+  let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
+  let listed = match read_check_runs(&run, repo, sha).await? {
+    CheckRead::Runs(runs) => runs,
+    CheckRead::RateLimited { reset } => anyhow::bail!("gh api check runs of {sha} is rate limited until {reset}"),
+  };
+  match ci_passed_at(&listed) {
     Some(completed_at) => {
       let at = OffsetDateTime::parse(&completed_at, &Rfc3339)
         .with_context(|| format!("a check run of {sha} has a bad completed_at {completed_at}"))?;

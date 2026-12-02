@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::prompts::HANDOFF_NOTE_FILENAME;
 use crate::session_anchors;
+use crate::session_turn::values_from;
 use crate::tool_line::tool_input_first_line;
 
 /// The `quota_failover` summary value of a run whose summary was assembled.
@@ -292,7 +293,7 @@ fn previous_events(
             .is_some_and(|id| run.input_event_ids.iter().any(|input| input == id))
         })
         .ok_or_else(|| format!("run {}'s input events are not in the session chat log", run.id))?;
-      Ok(events[start + 1..].iter().map(|event| event.to_value()).collect())
+      Ok(values_from(events.as_slice(), start + 1))
     }
     HandoffSource::WorkerRun { run } => {
       let path = features.store.run_dir(&meta.id, &run.id).join(RUN_EVENTS_NAME);

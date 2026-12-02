@@ -10,9 +10,9 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_registry::FeatureContext;
-use charliebot_store::SharedChatEvent;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::reply_order;
+use charliebot_store::{CompactValue, SharedChatEvent};
 use serde_json::{Value, json};
 
 /// The content characters one tool call or tool result keeps before it is cut.
@@ -38,16 +38,19 @@ pub fn current_turn(features: &FeatureContext, session_id: &str) -> anyhow::Resu
   split_turn(features, session_id, loaded.as_slice())
 }
 
-/// [`current_turn`] over a log the caller already loaded.
+/// [`current_turn`] over a log the caller already loaded. Only the events after the last `master_done` are converted
+/// to values; the events before it stay in their compact form.
 pub fn split_turn(
   features: &FeatureContext,
   session_id: &str,
   loaded: &[SharedChatEvent],
 ) -> anyhow::Result<Vec<Value>> {
   let receipts = reply_order::running_receipts(&features.store, session_id, loaded)?;
-  let mut events: Vec<Value> = loaded.iter().map(|event| event.as_ref().to_value()).collect();
-  let start = events.iter().rposition(|event| event["type"] == MASTER_DONE).map_or(0, |index| index + 1);
-  let mut turn = events.split_off(start);
+  let start = loaded
+    .iter()
+    .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
+    .map_or(0, |index| index + 1);
+  let mut turn = values_from(loaded, start);
   for event in &mut turn {
     let Some(id) = event["id"].as_str() else { continue };
     if let Some(receipt) = receipts.iter().find(|receipt| receipt.input_event_id == id) {
@@ -55,6 +58,12 @@ pub fn split_turn(
     }
   }
   Ok(turn)
+}
+
+/// The events from `start` on, each converted to a value. A reader that needs only a log's tail converts that tail and
+/// leaves the events before it in their compact form.
+pub fn values_from(loaded: &[SharedChatEvent], start: usize) -> Vec<Value> {
+  loaded[start..].iter().map(|event| event.as_ref().to_value()).collect()
 }
 
 /// The moment of the turn's last input: the last event `received_at` the running run stamped. A turn with no input
@@ -249,6 +258,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::test_fixtures;
 
   fn turn(events: Vec<Value>) -> Vec<Value> {
     events
@@ -354,5 +364,62 @@ mod tests {
     ]);
     assert_eq!(last_input_at(&events).unwrap().to_str(), "2026-01-01T00:00:05Z");
     assert!(last_input_at(&[json!({"type": "assistant", "id": "a1"})]).is_none());
+  }
+
+  async fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
+    for event in events {
+      features.store.append_chat_event(session_id, event).await.unwrap();
+    }
+  }
+
+  async fn turn_now(features: &FeatureContext, session_id: &str) -> Vec<Value> {
+    let loaded = features.store.load_chat_events_shared_sync(session_id).unwrap();
+    split_turn(features, session_id, loaded.as_slice()).unwrap()
+  }
+
+  /// The turn is the events after the last `master_done`, as the log holds them. The fixture events carry their
+  /// timestamps, so the expected values are exact; the session's creation event is the first event of each log.
+  #[tokio::test]
+  async fn split_turn_returns_the_events_after_the_last_master_done() {
+    let home = tempfile::tempdir().unwrap();
+    let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+    let turns = test_fixtures::manager_session(&features, "split-turn-turns", "fable", None, "cc-split-turns").await;
+    let plain = test_fixtures::manager_session(&features, "split-turn-plain", "fable", None, "cc-split-plain").await;
+
+    // A log with no master_done: the turn is the whole log, which holds the session's creation event and the events
+    // appended after it.
+    let mut expected = turn_now(&features, &plain.id).await;
+    let p1 = json!({"type": "user", "id": "p1", "timestamp": "2026-01-01T00:00:01Z", "content": "start"});
+    let p2 = json!({"type": "assistant", "id": "p2", "timestamp": "2026-01-01T00:00:02Z",
+      "message": {"content": [{"type": "text", "text": "reply"}]}});
+    append_all(&features, &plain.id, vec![p1.clone(), p2.clone()]).await;
+    expected.extend([p1, p2]);
+    assert_eq!(turn_now(&features, &plain.id).await, expected);
+
+    // Several master_done events: the turn is the events after the last one. A tool round and an event without a
+    // type sit inside the earlier turns.
+    let t1 = json!({"type": "user", "id": "t1", "timestamp": "2026-01-01T00:01:01Z", "content": "first"});
+    let m1 = json!({"type": MASTER_DONE, "id": "m1", "timestamp": "2026-01-01T00:01:02Z"});
+    let t2 = json!({"type": "user", "id": "t2", "timestamp": "2026-01-01T00:01:03Z", "content": "second"});
+    let bare = json!({"id": "bare", "timestamp": "2026-01-01T00:01:04Z"});
+    let t3 = json!({"type": "assistant", "id": "t3", "timestamp": "2026-01-01T00:01:05Z", "message": {"content": [
+      {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
+    ]}});
+    let m2 = json!({"type": MASTER_DONE, "id": "m2", "timestamp": "2026-01-01T00:01:06Z"});
+    let t4 = json!({"type": "user", "id": "t4", "timestamp": "2026-01-01T00:01:07Z", "content": "third"});
+    let t5 = json!({"type": "assistant", "id": "t5", "timestamp": "2026-01-01T00:01:08Z",
+      "message": {"content": [{"type": "text", "text": "answer"}]}});
+    append_all(&features, &turns.id, vec![t1, m1, t2, bare, t3, m2, t4.clone(), t5.clone()]).await;
+    assert_eq!(turn_now(&features, &turns.id).await, [t4, t5]);
+
+    // A log that ends in master_done: the turn is empty.
+    let m3 = json!({"type": MASTER_DONE, "id": "m3", "timestamp": "2026-01-01T00:01:09Z"});
+    append_all(&features, &turns.id, vec![m3]).await;
+    assert!(turn_now(&features, &turns.id).await.is_empty());
+
+    // Only the event type ends a turn: an input whose text reads master_done stays in the turn.
+    let t6 = json!({"type": "user", "id": "t6", "timestamp": "2026-01-01T00:01:10Z", "content": MASTER_DONE});
+    append_all(&features, &turns.id, vec![t6.clone()]).await;
+    assert_eq!(turn_now(&features, &turns.id).await, [t6]);
   }
 }

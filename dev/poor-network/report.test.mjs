@@ -210,3 +210,12 @@ test('the restart gate reads the catch-up wait, and the probe row is reported wi
   assert.equal(probe.target, null);
   assert.equal(probe.pass, null);
 });
+
+test('an invalid held repetition has no value in the held metric, so it moves no median or value', () => {
+  const held = METRICS.find((candidate) => candidate.id === 'held-blackout');
+  const timed = { restoreToRenderedMs: 2000, lastFloorMs: 1000 };
+  const invalid = { invalid: true, failedRequests: [] };
+  const summary = summarize([timed, invalid], held);
+  assert.deepEqual(summary.values, [1000]);
+  assert.equal(summary.median, 1000);
+});

@@ -178,13 +178,15 @@ pub(crate) fn resolve_sidebar_state(
   });
   let mut selected = Vec::new();
   let mut signatures = HashMap::new();
-  for (session_id, signature) in checked.into_iter().flatten() {
+  let changed_sessions = checked.into_iter().flatten();
+  for (session_id, signature) in changed_sessions {
     signatures.insert(session_id.clone(), signature);
     selected.push(session_id);
   }
   charliebot_store::sidebar_state::discard_dirty(&selected);
   let probed = spread_across_threads(&selected, |session_id| probe_session(store, registry, session_id));
-  for (index, result) in probed.into_iter().enumerate() {
+  let indexed_probes = probed.into_iter().enumerate();
+  for (index, result) in indexed_probes {
     let session_id = &selected[index];
     match result {
       Ok(snapshot) => {

@@ -564,7 +564,8 @@ fn client_revision(
   task_state: &str,
 ) -> StoreResult<String> {
   let mut stats = HashMap::new();
-  for part in signature.iter().take(signature.len() - 1) {
+  let all_but_last = signature.iter().take(signature.len() - 1);
+  for part in all_but_last {
     let Some(values) = part.as_array() else { continue };
     let Some(run_id) = values.first().and_then(Value::as_str) else { continue };
     let metadata = values.get(1).cloned().unwrap_or(Value::Null);

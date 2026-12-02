@@ -35,7 +35,8 @@ pub const SESSION_WEBSOCKET_PATH: &str = "/ws/sessions/{session_id}";
 pub fn parse_session_ids(raw: &str) -> Vec<String> {
   let mut seen = std::collections::HashSet::new();
   let mut ids = Vec::new();
-  for id in raw.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+  let non_empty_ids = raw.split(',').map(str::trim).filter(|id| !id.is_empty());
+  for id in non_empty_ids {
     if seen.insert(id) {
       ids.push(id.to_string());
     }

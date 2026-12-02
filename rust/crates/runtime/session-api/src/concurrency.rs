@@ -349,7 +349,8 @@ impl History {
       None => body.extend_from_slice(b"null"),
     }
     body.extend_from_slice(b",\"points\":[");
-    for (index, point) in self.points.iter().enumerate() {
+    let indexed_points = self.points.iter().enumerate();
+    for (index, point) in indexed_points {
       if index > 0 {
         body.push(b',');
       }

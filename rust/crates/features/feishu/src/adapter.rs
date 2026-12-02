@@ -493,6 +493,7 @@ mod tests {
   use super::*;
   use crate::test_support::{Answer, Home, serve};
   use charliebot_compat::http_client;
+  use charliebot_tasks::archive_scanner;
   use charliebot_tasks::session_archive;
 
   #[test]
@@ -610,7 +611,7 @@ mod tests {
     home.thread_session(&session_id, origin, Some("1700000000000-om_root")).await;
     let ttl_since = UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses");
     session_archive::write_fields(&home.features.store, &session_id, "ttl", Some(ttl_since)).await.unwrap();
-    assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 1);
+    assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
     let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");

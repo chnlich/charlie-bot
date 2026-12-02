@@ -26,7 +26,7 @@ use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::git;
 use crate::midturn_delivery;
 use crate::review_text;
-use crate::session_archive;
+use crate::{archive_gate, session_archive};
 
 /// Prefix for a run reference in a child report's result_refs.
 pub const RUN_REF_PREFIX: &str = "run:";
@@ -625,7 +625,7 @@ impl TaskCompletion {
       Some("") => return Err(StoreError::invalid("request_id is required for archive")),
       Some(request_id) => request_id.to_string(),
     };
-    let ttl_minutes = session_archive::ttl_minutes_for(&self.features, authority)?;
+    let ttl_minutes = ttl_minutes_for(&self.features, authority)?;
     let store = self.store();
     let (mut subtree, mut parent_id) = {
       let _guard = store.control_lock().await;
@@ -635,7 +635,7 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
-      session_archive::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes).await?;
+      archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes).await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -666,7 +666,7 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       subtree = self.subtree_ids(session_id)?;
-      session_archive::commit_gate_for(store, &self.dispatcher()?, &target_meta, &subtree, ttl_minutes).await?;
+      archive_gate::commit_gate_for(store, &self.dispatcher()?, &target_meta, &subtree, ttl_minutes).await?;
       let blockers = self.archive_run_blockers(&subtree)?;
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
@@ -2370,6 +2370,15 @@ fn sorted_unique(mut values: Vec<String>) -> Vec<String> {
   values.sort();
   values.dedup();
   values
+}
+
+/// The configured TTL length when `authority` is the scanner, otherwise none.
+fn ttl_minutes_for(features: &FeatureContext, authority: &ArchiveAuthority) -> StoreResult<Option<u64>> {
+  if *authority != ArchiveAuthority::Ttl {
+    return Ok(None);
+  }
+  let config = features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+  Ok(Some(session_archive::ttl_minutes(&config)))
 }
 
 #[cfg(test)]

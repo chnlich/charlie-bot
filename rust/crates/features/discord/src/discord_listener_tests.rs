@@ -31,6 +31,7 @@ use super::{
 };
 use crate::discord_client::{DiscordClient, message_content_intent_enabled};
 use crate::test_support::{ALLOWED_USER, Home, OTHER_USER, TEST_TOKEN};
+use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive;
 
 const GUILD: &str = "900000000000000010";
@@ -864,7 +865,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
   session_archive::write_fields(&home.features.store, &sid, "ttl", Some(long_ago())).await.unwrap();
-  assert_eq!(session_archive::scan_once(&home.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "archived");
 
   let mut follow = message(FOLLOW, THREAD);

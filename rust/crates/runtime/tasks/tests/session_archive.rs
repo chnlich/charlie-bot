@@ -16,6 +16,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, TaskCaller};
+use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
 use charliebot_tasks::session_archive::{self, ArchiveMode, interleave, point};
@@ -193,7 +194,7 @@ async fn scanner_archives_a_due_idle_ttl_session_as_the_server() {
   let h = Harness::new(60);
   let session = h.create_ttl("ttl-due", hours_ago(2)).await;
 
-  let archived = session_archive::scan_once(&h.features).await.expect("the scanner round completes");
+  let archived = archive_scanner::scan_once(&h.features).await.expect("the scanner round completes");
 
   assert_eq!(archived, 1);
   assert_eq!(h.state(&session.id).await, "archived");
@@ -215,12 +216,12 @@ async fn scanner_reads_the_later_of_inbound_time_and_subtree_run_end() {
   let session = h.create_ttl("ttl-run-clock", hours_ago(2)).await;
   h.finish_run_at(&session.id, "run-1", minutes_ago(30)).await;
 
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
 
   let later = h.create_ttl("ttl-trigger-fired-clock", hours_ago(2)).await;
   h.finish_run_at(&later.id, "run-1", hours_ago(2)).await;
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 1);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 1);
   assert_eq!(h.state(&later.id).await, "archived");
 }
 
@@ -255,7 +256,7 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
   let parent = h.create_ttl("ttl-open-child", hours_ago(2)).await;
   h.create_manager("open-child", Some(&parent.id), Map::new()).await;
 
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   for session in [&pending_trigger.id, &queued.id, &running.id, &parent.id] {
     assert_eq!(h.state(session).await, "open", "{session}");
   }
@@ -390,11 +391,11 @@ async fn a_run_past_the_ttl_keeps_its_session_open_and_its_end_restarts_the_cloc
   let session = h.create_ttl("ttl-long-run", hours_ago(3)).await;
   register_live(&h, &session.id, "long-run").await;
 
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "a live run past the ttl blocks the archive");
 
   finish_run_at_locked(&h, &session.id, "long-run", minutes_ago(30)).await;
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "the run end restarts the ttl clock");
 }
 
@@ -420,7 +421,7 @@ async fn a_change_inside_the_final_lock_writes_no_close_fact() {
       })
     });
 
-    assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0, "{change:?}");
+    assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0, "{change:?}");
     assert_eq!(h.state(&session.id).await, "open", "{change:?}");
     assert_eq!(task_closed_count(&h, &session.id), 0, "{change:?}");
   }
@@ -440,7 +441,7 @@ async fn a_queued_input_and_the_commit_gate_race_both_ways() {
         .unwrap();
     })
   });
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
   assert_eq!(h.dispatcher.pending_inputs(&session.id).unwrap().len(), 1);
 
@@ -450,7 +451,7 @@ async fn a_queued_input_and_the_commit_gate_race_both_ways() {
   let (features, id) = (Arc::clone(&h.features), session.id.clone());
   interleave::hold(point::INPUT_BEFORE_ADMISSION, &session.id, move || {
     Box::pin(async move {
-      assert_eq!(session_archive::scan_once(&features).await.unwrap(), 1);
+      assert_eq!(archive_scanner::scan_once(&features).await.unwrap(), 1);
     })
   });
   let result =
@@ -479,7 +480,7 @@ async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline()
     session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id)).await.unwrap(),
     activity_before
   );
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open");
 }
 
@@ -494,7 +495,7 @@ async fn a_crash_after_the_inbound_write_keeps_the_deadline_on_the_persisted_clo
 
   let h = h.restart();
 
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
   assert_eq!(h.state(&session.id).await, "open", "the persisted inbound time moves the deadline");
 }
 
@@ -512,12 +513,12 @@ async fn a_thread_manager_and_a_web_manager_follow_the_same_ttl_policy() {
       h.completion.archive_task(&session.id, "self-archive", &evidence(), &agent(&session.id, "run-1"), false).await;
     assert!(matches!(result, Err(StoreError::Conflict(_))), "{} {result:?}", session.id);
   }
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 0);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 0);
 
   for session in [&web, &thread] {
     finish_run_at_locked(&h, &session.id, "run-1", hours_ago(2)).await;
   }
-  assert_eq!(session_archive::scan_once(&h.features).await.unwrap(), 2);
+  assert_eq!(archive_scanner::scan_once(&h.features).await.unwrap(), 2);
   assert_eq!(h.state(&web.id).await, "archived");
   assert_eq!(h.state(&thread.id).await, "archived");
 }

@@ -2,7 +2,7 @@
 
 use charliebot_registry::{Registry, RegistryError};
 
-use crate::{execution, git, recovery, routes, session_archive};
+use crate::{archive_scanner, execution, git, recovery, routes, session_archive};
 
 /// Register task orchestration routes and the execution startup step.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
@@ -11,5 +11,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.recovery_step("task_recovery", recovery::recovery_step)?;
   registry.worktree_removal(git::remove_worktree_hook)?;
   session_archive::register(registry)?;
+  archive_scanner::register(registry)?;
   registry.let_go_step("task_execution", recovery::let_go_step)
 }

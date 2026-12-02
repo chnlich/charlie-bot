@@ -217,7 +217,8 @@ pub fn transport_failure(cause: &str, redactions: &[&str]) -> CliExit {
 /// The redacted `text`: every non-empty secret replaced, so a credential never reaches a log or a transcript.
 pub fn redact(text: &str, redactions: &[&str]) -> String {
   let mut text = text.to_string();
-  for secret in redactions.iter().filter(|secret| !secret.is_empty()) {
+  let non_empty_secrets = redactions.iter().filter(|secret| !secret.is_empty());
+  for secret in non_empty_secrets {
     text = text.replace(secret, REDACTED);
   }
   text
@@ -226,7 +227,8 @@ pub fn redact(text: &str, redactions: &[&str]) -> String {
 /// A response body with every non-empty secret replaced, preserving bytes that are not a secret.
 pub fn redact_bytes(body: &[u8], redactions: &[&str]) -> Vec<u8> {
   let mut body = body.to_vec();
-  for secret in redactions.iter().filter(|secret| !secret.is_empty()) {
+  let non_empty_secrets = redactions.iter().filter(|secret| !secret.is_empty());
+  for secret in non_empty_secrets {
     let secret = secret.as_bytes();
     let mut redacted = Vec::with_capacity(body.len());
     let mut position = 0;

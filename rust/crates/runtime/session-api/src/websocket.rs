@@ -243,7 +243,8 @@ async fn replay_events<E: CatchupEvent + Send + Sync>(
   // The replay sends no stream frames. The draft it ends with goes out as one frame, and a page replaces its
   // own draft with it. A page that joins mid-reply therefore renders the text it missed.
   let mut walk = CatchupWalk::new(store.new_message_aggregator(event_index_offset, false), cursor, event_index_offset);
-  for start in (0..events.len()).step_by(CATCHUP_SLICE_EVENTS) {
+  let slice_starts = (0..events.len()).step_by(CATCHUP_SLICE_EVENTS);
+  for start in slice_starts {
     let end = (start + CATCHUP_SLICE_EVENTS).min(events.len());
     walk.feed_slice(events.as_slice(), start, end)?;
     tokio::task::yield_now().await;
@@ -264,7 +265,8 @@ impl CatchupWalk {
   }
 
   fn feed_slice<E: CatchupEvent>(&mut self, events: &[E], start: usize, end: usize) -> StoreResult<()> {
-    for (index, event) in events.iter().enumerate().take(end).skip(start) {
+    let indexed_window = events.iter().enumerate().take(end).skip(start);
+    for (index, event) in indexed_window {
       let global_index = self.event_index_offset + index;
       let event = event.event();
       let deltas = self.aggregator.feed(&event)?;

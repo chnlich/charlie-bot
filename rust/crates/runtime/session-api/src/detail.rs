@@ -519,7 +519,8 @@ struct TranscriptJson<'a> {
 fn transcript_json_body(transcript: TranscriptJson<'_>) -> Vec<u8> {
   let mut body = Vec::new();
   body.extend_from_slice(b"{\"messages\":[");
-  for (index, message) in transcript.messages.iter().enumerate() {
+  let indexed_messages = transcript.messages.iter().enumerate();
+  for (index, message) in indexed_messages {
     if index > 0 {
       body.push(b',');
     }
@@ -637,7 +638,8 @@ fn events_window(path: &Path, size: u64, tail: usize, before: Option<u64>) -> St
   loop {
     let from = cursor.saturating_sub(EVENTS_WINDOW_CHUNK);
     let chunk = read_at(&mut file, from, cursor - from)?;
-    for index in (0..chunk.len()).rev() {
+    let backward_indexes = (0..chunk.len()).rev();
+    for index in backward_indexes {
       if chunk[index] == b'\n' {
         lines += 1;
         if lines > tail {

@@ -138,7 +138,8 @@ fn path_key(path: &Path) -> u64 {
 /// uppercase letter, and [`CONTENT_NONE`] for every byte the symbols do not hold.
 static CONTENT_CODES: LazyLock<[u8; 256]> = LazyLock::new(|| {
   let mut codes = [CONTENT_NONE; 256];
-  for (code, symbol) in BIGRAM_SYMBOLS.iter().enumerate() {
+  let indexed_symbols = BIGRAM_SYMBOLS.iter().enumerate();
+  for (code, symbol) in indexed_symbols {
     let code = code as u8;
     codes[*symbol as usize] = code;
     if symbol.is_ascii_lowercase() {
@@ -348,7 +349,8 @@ impl SearchMemos {
     let mut lowered_names = Vec::with_capacity(all.len());
     let mut candidates = Vec::new();
     let mut candidate_rows = Vec::new();
-    for (row, meta) in all.iter().enumerate() {
+    let indexed_all = all.iter().enumerate();
+    for (row, meta) in indexed_all {
       lowered_names.push(meta.name.to_lowercase());
       if meta.status == SessionStatus::Active {
         candidates.push(watched_file(sessions_dir, store.chat_events_path(&meta.id)));
@@ -550,7 +552,8 @@ fn search_sessions_with_limit(
   let work = memos.lock().expect("session search memo mutex is not poisoned").corpus_work(&all, &sessions_dir, store);
   let mut names = Vec::new();
   let mut name_hits = vec![false; all.len()];
-  for (row, meta) in all.iter().enumerate() {
+  let indexed_all = all.iter().enumerate();
+  for (row, meta) in indexed_all {
     if work.lowered_names[row].contains(&needle) {
       name_hits[row] = true;
       names.push(meta);
@@ -637,7 +640,8 @@ fn search_sessions_with_limit(
     {
       memos.lock().expect("session search memo mutex is not poisoned").swept_candidates += unread.len();
     }
-    for (index, answer) in unread.iter().zip(file_signatures(&work.candidates, &unread, sessions_handle.as_ref())) {
+    let unread_answers = unread.iter().zip(file_signatures(&work.candidates, &unread, sessions_handle.as_ref()));
+    for (index, answer) in unread_answers {
       signatures[*index] = match answer {
         Ok(signature) => Some(signature),
         Err(error) => {
@@ -653,7 +657,8 @@ fn search_sessions_with_limit(
     let mut unindexed: Vec<usize> = Vec::new();
     {
       let mut guard = memos.lock().expect("session search memo mutex is not poisoned");
-      for index in positions.iter().copied() {
+      let copied_positions = positions.iter().copied();
+      for index in copied_positions {
         if name_hits[work.candidate_rows[index]] || content_absent[index] {
           continue;
         }
@@ -733,7 +738,8 @@ fn search_sessions_with_limit(
       {
         memos.lock().expect("session search memo mutex is not poisoned").scanned_candidates += scans.len();
       }
-      for ((index, _), answer) in scans.iter().zip(scan_contents(&work.candidates, &scans, &signatures, &needle)) {
+      let scan_answers = scans.iter().zip(scan_contents(&work.candidates, &scans, &signatures, &needle));
+      for ((index, _), answer) in scan_answers {
         let path = &work.candidates[*index].path;
         let signature = signatures[*index].expect("a scanned candidate holds its signature");
         match answer {
@@ -779,7 +785,8 @@ fn search_sessions_with_limit(
     let cutoff = names.get(result_limit - 1).map(|meta| meta.updated_at);
     let mut watched = Vec::new();
     let mut watched_signatures = Vec::new();
-    for (index, (row, signature)) in work.candidate_rows.iter().zip(signatures).enumerate() {
+    let indexed_candidates = work.candidate_rows.iter().zip(signatures).enumerate();
+    for (index, (row, signature)) in indexed_candidates {
       if name_hits[*row] {
         continue;
       }
@@ -827,7 +834,8 @@ fn file_signatures(
   let chunk = selection.len().div_ceil(pool.senders.len()).max(SIGNATURE_BATCH_CHUNK_FLOOR);
   let mut chunks: Vec<Option<Vec<io::Result<FileSignature>>>> = selection.chunks(chunk).map(|_| None).collect();
   let (reply, answers) = mpsc::channel();
-  for (index, _) in chunks.iter().enumerate() {
+  let indexed_chunks = chunks.iter().enumerate();
+  for (index, _) in indexed_chunks {
     let start = index * chunk;
     let end = (start + chunk).min(selection.len());
     pool.dispatch(SignatureJob {

@@ -336,7 +336,8 @@ fn create_fields(
     };
     return Err(validation::response(&[error]));
   }
-  for slot in slots.iter().filter(|slot| slot.on == MetadataFile::Session) {
+  let session_slots = slots.iter().filter(|slot| slot.on == MetadataFile::Session);
+  for slot in session_slots {
     let mut owner_values: Map<String, Value> = slot
       .fields
       .iter()

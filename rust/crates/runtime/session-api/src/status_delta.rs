@@ -68,7 +68,8 @@ impl Snapshot {
     since: Option<u64>,
   ) -> Answer {
     let full = since.is_none_or(|since| since > self.sequence || since < self.horizon);
-    for (id, payload) in ids.iter().zip(payloads) {
+    let id_payloads = ids.iter().zip(payloads);
+    for (id, payload) in id_payloads {
       match self.rows.get(id) {
         Some(row) if row.payload == payload => {}
         None | Some(_) => {

@@ -482,7 +482,8 @@ impl FirstScreenShape {
       })
       .collect();
     let mut children: Vec<Vec<u32>> = vec![Vec::new(); rows.len()];
-    for (index, parent) in parent.iter().enumerate() {
+    let indexed_parents = parent.iter().enumerate();
+    for (index, parent) in indexed_parents {
       if let Some(parent) = parent {
         children[*parent as usize].push(index as u32);
       }
@@ -596,7 +597,8 @@ pub(super) fn page_columns_text(
 
 /// One column's cells as their field's JSON text, with `null` where a row leaves the field out.
 fn write_plain_column(text: &mut String, rows: &[Arc<PageRowText>], field: &str) {
-  for (index, row) in rows.iter().enumerate() {
+  let indexed_rows = rows.iter().enumerate();
+  for (index, row) in indexed_rows {
     if index > 0 {
       text.push(',');
     }
@@ -631,7 +633,8 @@ fn write_id_column(text: &mut String, rows: &[Arc<PageRowText>]) {
 /// and its text. A row that leaves the field out writes `null`.
 fn write_id_cells(text: &mut String, rows: &[Arc<PageRowText>]) {
   text.push('[');
-  for (index, row) in rows.iter().enumerate() {
+  let indexed_rows = rows.iter().enumerate();
+  for (index, row) in indexed_rows {
     if index > 0 {
       text.push(',');
     }
@@ -667,7 +670,8 @@ fn canonical_uuid(id: &str) -> Option<[u8; 16]> {
 /// The `updated_at` column in [`DELTA_ENCODING`]: the first value as it stands, then each difference.
 fn write_updated_at_column(text: &mut String, rows: &[Arc<PageRowText>]) {
   let mut previous: Option<i64> = None;
-  for (index, row) in rows.iter().enumerate() {
+  let indexed_rows = rows.iter().enumerate();
+  for (index, row) in indexed_rows {
     if index > 0 {
       text.push(',');
     }

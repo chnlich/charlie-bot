@@ -277,7 +277,8 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
     Err(response) => return *response,
   };
   let mut body = Vec::new();
-  for (&(start, end), part) in ranges.iter().zip(parts) {
+  let range_parts = ranges.iter().zip(parts);
+  for (&(start, end), part) in range_parts {
     body.extend_from_slice(framing.part_head(EVENTS_MEDIA_TYPE, start, end, source.metadata.size()).as_bytes());
     body.extend_from_slice(part);
     body.extend_from_slice(b"\r\n");

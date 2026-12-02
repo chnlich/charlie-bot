@@ -43,9 +43,9 @@ pub(crate) const CARD_SESSION_EVERY: usize = 200;
 /// measured on 2026-11-28, reach 63 characters. A card's title is its file name, so this is the longest title in use.
 pub(crate) const LONGEST_TITLE_CHARS: usize = 63;
 /// The directory of a session's artifact pages, beside its `data/` directory.
-const ARTIFACTS_DIR: &str = "artifacts";
+pub(crate) const ARTIFACTS_DIR: &str = "artifacts";
 /// The words that the synthetic topic slugs repeat.
-const SLUG_WORDS: [&str; 10] =
+pub(crate) const SLUG_WORDS: [&str; 10] =
   ["queue", "render", "timing", "review", "rollout", "batch", "sidebar", "retry", "digest", "replay"];
 /// The lengths of the other pages' names, in characters. The live names run from under 10 to 63 characters, with a
 /// mean of 28.

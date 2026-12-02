@@ -42,8 +42,9 @@ struct Open {
   lead: Option<char>,
 }
 
-/// The body with its prose filled. Comments are dropped, as the page never carries them.
-pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language) -> Result<String> {
+/// The body with its prose filled. Comments are dropped, as the page never carries them. Each run of sentence prose
+/// takes `prose_scale` times its template length; headings and labels keep their length.
+pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language, prose_scale: usize) -> Result<String> {
   let mut out = String::with_capacity(body.len());
   let mut open: Vec<Open> = Vec::new();
   let mut rest = body;
@@ -77,7 +78,7 @@ pub(crate) fn fill_body(body: &str, rng: &mut Rng, language: Language) -> Result
       let end = rest[skip..].find('<').map_or(rest.len(), |index| index + skip);
       let run = &rest[..end];
       rest = &rest[end..];
-      out.push_str(&fill_run(run, &mut open, rng, language));
+      out.push_str(&fill_run(run, &mut open, rng, language, prose_scale));
     }
   }
   Ok(out)
@@ -162,7 +163,7 @@ fn close(open: &mut Vec<Open>, name: &str) -> Result<()> {
 }
 
 /// One run of text, filled by the policy of the innermost open element.
-fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language) -> String {
+fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language, prose_scale: usize) -> String {
   if run.trim().is_empty() || open.iter().any(|element| element.fill == Fill::Kept) {
     return run.to_string();
   }
@@ -190,7 +191,7 @@ fn fill_run(run: &str, open: &mut [Open], rng: &mut Rng, language: Language) -> 
   for piece in option_pieces(body) {
     match piece {
       Piece::Option(text) => out.push_str(text),
-      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, rng, language)),
+      Piece::Prose(text) => out.push_str(&fill_prose(text, fill, rng, language, prose_scale)),
     }
   }
   out.push_str(tail);
@@ -229,7 +230,7 @@ fn joins_run(c: char) -> bool {
 }
 
 /// A run of prose with its leading and trailing joins kept, replaced by synthetic text of its middle's length.
-fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language) -> String {
+fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language, prose_scale: usize) -> String {
   let lead = &text[..text.len() - text.trim_start_matches(joins_run).len()];
   let rest = &text[lead.len()..];
   let middle = rest.trim_end_matches(joins_run);
@@ -240,7 +241,7 @@ fn fill_prose(text: &str, fill: Fill, rng: &mut Rng, language: Language) -> Stri
   }
   let generated = match fill {
     Fill::Heading => heading(rng, language, chars),
-    _ => sentences(rng, language, chars),
+    _ => sentences(rng, language, chars * prose_scale),
   };
   format!("{lead}{generated}{trail}")
 }

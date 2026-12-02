@@ -55,6 +55,7 @@ use serde_json::{Map, Value, json};
 use crate::artifact_cards::{self, CardNode};
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
+use crate::plan_material::{PlanNode, PlanPass};
 use crate::replies;
 use crate::rng::Rng;
 use crate::session::{self, EventLog};
@@ -1097,6 +1098,7 @@ pub(crate) fn write_home(
   let worktrees = home.join(WORKTREES_DIR);
   fs::create_dir(staging.join(WORKTREES_DIR)).context("cannot create the worktree directory")?;
   let mut manifest_sessions = Vec::with_capacity(sessions);
+  let mut plan_pass = PlanPass::new(language);
   let mut total = 0;
   let sized_sessions = plan.sessions.iter().zip(&sizes).enumerate();
   for (index, (session, size)) in sized_sessions {
@@ -1120,6 +1122,12 @@ pub(crate) fn write_home(
       log: &log_path,
       staged: &session_dir,
       linked: &home.join(&id),
+    })?;
+    plan_pass.add_to_node(&PlanNode {
+      id: &id,
+      profile: session.profile,
+      started_at: session.started_at,
+      staged: &session_dir,
     })?;
     let log_bytes = replies.live_bytes + card_bytes;
     let metadata = NodeMetadata {

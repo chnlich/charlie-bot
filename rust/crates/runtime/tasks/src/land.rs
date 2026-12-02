@@ -287,7 +287,7 @@ impl TaskLanding {
       .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no base branch"))?;
     let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
     let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
-    let (repo, origin_on_github) = origin_repo_info(Path::new(&repo_path)).await?;
+    let (repo, origin_on_github) = git::origin_repo_info(Path::new(&repo_path)).await?;
     Ok(Self {
       session_id: task_session_id.to_string(),
       repo,
@@ -300,27 +300,6 @@ impl TaskLanding {
       queue_program: PathBuf::from("charliebot"),
     })
   }
-}
-
-/// The `owner/repo` path and whether `origin` is on GitHub, read from the configured `remote.origin.url` rather than
-/// `insteadOf`-rewritten `get-url`: a rewrite changes where git connects, while the configured URL names the host the
-/// repository lives on.
-async fn origin_repo_info(repo_path: &Path) -> anyhow::Result<(String, bool)> {
-  let (ok, configured, err) = git::git_stdout(
-    repo_path,
-    &["config", "--get-all", "remote.origin.url"],
-    GIT_READ_TIMEOUT,
-    "git config remote.origin.url",
-  )
-  .await;
-  if !ok {
-    anyhow::bail!("git config remote.origin.url failed in {}: {err}", repo_path.display());
-  }
-  let url =
-    configured.lines().next().ok_or_else(|| anyhow::anyhow!("origin of {} names no URL", repo_path.display()))?;
-  let repo = git::repo_from_remote_url(url)
-    .ok_or_else(|| anyhow::anyhow!("origin's URL {url} in {} names no owner/repo path", repo_path.display()))?;
-  Ok((repo, git::remote_url_is_github(url)))
 }
 
 /// The scanner that the credential check runs: the same file the improve round's writes run

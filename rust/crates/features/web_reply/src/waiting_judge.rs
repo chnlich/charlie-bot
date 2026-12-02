@@ -109,6 +109,14 @@ struct Answer {
   cited: String,
 }
 
+/// One judge run: its verdict, or the 判定不可用 error, and the backend member that answered its model call. The
+/// member is `None` when no model call answered: the host check refused the item, or every member failed.
+#[derive(Debug)]
+pub struct JudgeOutcome {
+  pub member: Option<String>,
+  pub verdict: Result<Judgement, WebReplyError>,
+}
+
 /// Judge one item of a status set using the session's `goal` and the `context` texts, which never decide a refusal.
 pub async fn judge_item(
   features: &FeatureContext,
@@ -116,9 +124,11 @@ pub async fn judge_item(
   goal: Option<&str>,
   item: &WaitingItem,
   context: &[ContextText],
-) -> Result<Judgement, WebReplyError> {
-  let approved = approved_plans::load(features).await?;
-  judge_item_with_plans(features, session_id, goal, item, context, &approved).await
+) -> JudgeOutcome {
+  match approved_plans::load(features).await {
+    Ok(approved) => judge_item_with_plans(features, session_id, goal, item, context, &approved).await,
+    Err(error) => JudgeOutcome { member: None, verdict: Err(error) },
+  }
 }
 
 /// `judge_item` over approved plans already loaded for one status set.
@@ -129,6 +139,21 @@ pub(crate) async fn judge_item_with_plans(
   item: &WaitingItem,
   context: &[ContextText],
   approved: &ApprovedPlans,
+) -> JudgeOutcome {
+  let mut member = None;
+  let verdict = judge_verdict(features, session_id, goal, item, context, approved, &mut member).await;
+  JudgeOutcome { member, verdict }
+}
+
+/// The verdict of one judge run. `member` receives the backend member that answered the model call, once one did.
+async fn judge_verdict(
+  features: &FeatureContext,
+  session_id: &str,
+  goal: Option<&str>,
+  item: &WaitingItem,
+  context: &[ContextText],
+  approved: &ApprovedPlans,
+  member: &mut Option<String>,
 ) -> Result<Judgement, WebReplyError> {
   let plan_references = approved.plan_references(features, session_id, item)?;
   if let Some(rule) = approved.host_refusal(item, &plan_references) {
@@ -167,10 +192,11 @@ pub(crate) async fn judge_item_with_plans(
   )
   .map_err(WebReplyError::Failed)?;
   let prompt = render_prompt(&item_block, goal, &user_messages, &settled, context, &kinds);
-  let answer = match light_answer(features, session_id, &prompt).await {
-    Ok(answer) => answer,
+  let (answered_by, answer) = match light_answer(features, session_id, &prompt).await {
+    Ok(answered) => answered,
     Err(error) => return Err(unavailable(&item.text, &format!("the model call failed: {error:#}"))),
   };
+  *member = Some(answered_by);
   let judgement = parse_verdict(&answer, &settled).map_err(|reason| unavailable(&item.text, &reason))?;
   tracing::info!(target: "charliebot_web_reply", session_id, item = %item.text, verdict = ?judgement, "waiting_judge_verdict");
   Ok(judgement)
@@ -316,8 +342,8 @@ fn render_prompt(
 }
 
 /// One call to the `JUDGE_CALL_CLASS` pool in pool rotation. A member that fails is recorded out and the next member is
-/// tried; when none answers, the call fails with each member's failure.
-async fn light_answer(features: &FeatureContext, session_id: &str, prompt: &str) -> anyhow::Result<String> {
+/// tried; when none answers, the call fails with each member's failure. The answer comes with the member that gave it.
+async fn light_answer(features: &FeatureContext, session_id: &str, prompt: &str) -> anyhow::Result<(String, String)> {
   let cfg = features.config.get()?;
   let class = JUDGE_CALL_CLASS.key();
   let target = cfg.backends.calls.get(JUDGE_CALL_CLASS);
@@ -335,7 +361,7 @@ async fn light_answer(features: &FeatureContext, session_id: &str, prompt: &str)
       Err(error) => Err(error),
     };
     match outcome {
-      Ok(answer) => return Ok(answer),
+      Ok(answer) => return Ok((option.id.clone(), answer)),
       Err(error) => {
         let detail = format!("{error:#}");
         tracing::warn!(target: "charliebot_web_reply", session_id, backend = %option.id, error = %detail, "waiting_judge_member_failed");

@@ -807,6 +807,7 @@ async fn judged_waiting(
   }))
   .await
   .into_iter()
+  .map(|outcome| outcome.verdict)
   .collect::<Result<Vec<Judgement>, WebReplyError>>()?;
   let mut verdicts = verdicts.into_iter();
   let mut judged = Vec::with_capacity(items.len());

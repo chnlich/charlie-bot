@@ -179,9 +179,10 @@ async fn replay(fixture: &PathBuf, judge: Option<&str>) -> Result<()> {
   println!("memo: {}", if memo.is_some() { "recovered" } else { "empty" });
   println!("context texts: {}", contexts.iter().map(|context| context.label.as_str()).collect::<Vec<_>>().join(", "));
   let started = Instant::now();
-  let verdict = waiting_judge::judge_item(&features, &session_id, Some(goal), &item, &contexts).await;
+  let outcome = waiting_judge::judge_item(&features, &session_id, Some(goal), &item, &contexts).await;
   println!("judge call time: {:.1}s", started.elapsed().as_secs_f64());
-  match verdict {
+  println!("member: {}", outcome.member.as_deref().unwrap_or("none (no model call answered)"));
+  match outcome.verdict {
     Ok(Judgement::Refused { rule, reason }) => println!("verdict: refuse\nreason: {reason}\ncited: {rule}"),
     Ok(Judgement::Accepted { judged_kind, reason }) => {
       let kind = judged_kind.map_or_else(|| "none".to_string(), |kind| format!("{kind:?}"));

@@ -64,7 +64,8 @@ pub async fn extract_review_context(session_id: &str, run_id: &str, worker_log_p
 
 /// Return the newest non-empty result or assistant text from parsed worker events.
 pub fn worker_summary_from_events_log(events: &[Value]) -> Option<String> {
-  for event in events.iter().rev() {
+  let newest_first = events.iter().rev();
+  for event in newest_first {
     match event.get("type").and_then(Value::as_str) {
       Some(RESULT) => {
         if let Some(result) = event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())

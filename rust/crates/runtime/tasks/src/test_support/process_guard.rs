@@ -166,7 +166,8 @@ fn processes_in_group(group: i32) -> Vec<TrackedProcess> {
 fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
   // SAFETY: `getpid` takes no arguments and cannot fail, so no precondition can be violated.
   let self_pid = unsafe { libc::getpid() };
-  for process in groups.values().flatten() {
+  let tracked_processes = groups.values().flatten();
+  for process in tracked_processes {
     let Some(stat) = charliebot_core::proc_identity::read_pid_stat(process.pid) else { continue };
     if stat.pid_start != process.pid_start || stat.state != "Z" {
       continue;

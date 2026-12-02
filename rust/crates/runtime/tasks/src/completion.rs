@@ -286,7 +286,8 @@ impl TaskCompletion {
       blockers.push("completion requires result evidence (result_refs)".to_string());
     }
     let (records, mut outcomes) = self.delivery_run_outcomes(meta)?;
-    for run_id in succeeding_run_ids.into_iter().flatten() {
+    let judged_success_run_ids = succeeding_run_ids.into_iter().flatten();
+    for run_id in judged_success_run_ids {
       outcomes.insert(run_id.clone(), Some(RunOutcomeKind::Success.as_str().to_string()));
     }
     let some_run_judged_success = succeeding_run_ids.is_some_and(|run_ids| !run_ids.is_empty());
@@ -1528,11 +1529,13 @@ impl TaskCompletion {
     }
     let mut restored = Vec::new();
     let mut announcements = Vec::new();
-    for node_id in chain.into_iter().rev() {
+    let root_first = chain.into_iter().rev();
+    for node_id in root_first {
       let history = self.store().load_all_facts_view_sync(&node_id)?;
       let mut latest_lifecycle = None;
       let mut last_close = None;
-      for event in history.iter().rev() {
+      let newest_first = history.iter().rev();
+      for event in newest_first {
         let event_type = event.get("type").and_then(CompactValue::as_str);
         if latest_lifecycle.is_none()
           && matches!(event_type, Some(event_types::TASK_CLOSED | event_types::TASK_REOPENED))

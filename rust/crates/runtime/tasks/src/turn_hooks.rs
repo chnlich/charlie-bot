@@ -363,7 +363,8 @@ async fn resume_block(
 async fn show_reasons(features: &FeatureContext, session_id: &str, record: &Value, skip: usize) -> anyhow::Result<()> {
   let record_id = record["id"].as_str().context("a turn_hooks record carries its id")?;
   let blocks = record["results"].as_array().into_iter().flatten().filter(|result| result["result"] == "block");
-  for result in blocks.skip(skip) {
+  let shown_blocks = blocks.skip(skip);
+  for result in shown_blocks {
     let name = result["name"].as_str().context("a turn_hooks block carries its entry name")?;
     show_message(features, session_id, name, result["reason"].as_str().unwrap_or_default(), Some(record_id)).await?;
   }

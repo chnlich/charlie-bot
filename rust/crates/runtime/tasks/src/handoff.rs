@@ -474,7 +474,8 @@ impl RunWork {
 fn oldest_kept(entries: &[String], budget: usize, separator: usize) -> usize {
   let mut used = 0;
   let mut oldest = entries.len();
-  for entry in entries.iter().rev() {
+  let newest_first = entries.iter().rev();
+  for entry in newest_first {
     used += separator + entry.len();
     if used > budget {
       break;
@@ -494,7 +495,8 @@ fn collect_files(input: &Value, files: &mut Vec<String>) {
   }
   for key in ["files", "paths", "file_paths"] {
     if let Some(paths) = object.get(key).and_then(Value::as_array) {
-      for path in paths.iter().filter_map(Value::as_str).filter(|path| !path.is_empty()) {
+      let non_empty_paths = paths.iter().filter_map(Value::as_str).filter(|path| !path.is_empty());
+      for path in non_empty_paths {
         push_once(files, path);
       }
     }

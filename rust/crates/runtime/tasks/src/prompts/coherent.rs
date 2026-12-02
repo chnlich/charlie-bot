@@ -59,7 +59,9 @@ pub async fn capture_prompt_chain(
 ) -> anyhow::Result<(Vec<ChainLink>, Option<String>)> {
   let mut chain = Vec::new();
   // `ancestor_ids` lists the nearest ancestor first; the chain starts at the root.
-  for ancestor_id in store.ancestor_ids(&meta.id)?.iter().rev() {
+  let ancestor_ids = store.ancestor_ids(&meta.id)?;
+  let root_first = ancestor_ids.iter().rev();
+  for ancestor_id in root_first {
     let ancestor = store
       .load_meta(ancestor_id)
       .await?

@@ -2645,6 +2645,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     file: "rust/crates/runtime/user_text_checks/src/api.rs",
     reason: "Rule-defined terms a user may write in a reply; the checker reports them to the agent, not the browser.",
   },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/delegate_origin.rs",
+    reason: "The preflight reads these Chinese task-spec terms but never displays them.",
+  },
 ];
 
 /// One line of a surface that holds a Han, kana or Hangul letter.

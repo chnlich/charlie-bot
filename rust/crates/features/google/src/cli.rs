@@ -371,7 +371,8 @@ fn drop_repeated_google_keys(raw_text: &str) -> String {
   let mut seen: HashMap<String, usize> = HashMap::new();
   let mut section_is_google = false;
   let mut inner_indent: Option<usize> = None;
-  for (index, line) in lines.iter().enumerate() {
+  let indexed_lines = lines.iter().enumerate();
+  for (index, line) in indexed_lines {
     if is_blank_line(line.text) || is_comment_line(line.text) {
       continue;
     }
@@ -762,7 +763,8 @@ fn updated_content(
       if plan.insert_line >= lines.len() && !lines[last].1.ends_with(['\n', '\r']) {
         lines[last].1.push('\n');
       }
-      for (offset, (key, value)) in inserted.iter().enumerate() {
+      let inserted_entries = inserted.iter().enumerate();
+      for (offset, (key, value)) in inserted_entries {
         let start_column = plan.indentation.chars().count() + key.chars().count() + 2;
         lines.insert(
           plan.insert_line + offset,
@@ -999,7 +1001,8 @@ fn analyze_scalar(value: &str, allow_unicode: bool) -> AnalyzedScalar {
   analyzed.block_indicators = value.starts_with("---") || value.starts_with("...");
   let chars: Vec<char> = value.chars().collect();
   let whitespace_like = |ch: char| matches!(ch, '\0' | ' ' | '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
-  for (index, &ch) in chars.iter().enumerate() {
+  let indexed_chars = chars.iter().enumerate();
+  for (index, &ch) in indexed_chars {
     let followed_by_whitespace = index + 1 >= chars.len() || whitespace_like(chars[index + 1]);
     let preceded_by_whitespace = index == 0 || whitespace_like(chars[index - 1]);
     if index == 0 {

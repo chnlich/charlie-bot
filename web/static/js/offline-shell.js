@@ -170,6 +170,7 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/features/terminal/terminal_panel.js': 'terminal: a shell session on the server, no stored content',
   '/static/js/file-upload.js': 'file upload: sends the file to the server',
   '/static/css/file-upload.css': 'file upload: the stylesheet of the upload control',
+  '/static/features/voice/voice-backend-menu.js': 'voice backend menu: part of voice input, which sends audio to the server',
   '/static/features/voice/voice-input.js': 'voice input: records and sends audio to the server',
   '/static/features/voice/voice-overlay.css': 'voice input: the stylesheet of the voice control',
   '/static/features/cron/cron.js': 'cron tasks: lists and edits the server tasks',

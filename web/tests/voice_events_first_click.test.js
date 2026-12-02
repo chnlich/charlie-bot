@@ -37,6 +37,7 @@ function buildHarness() {
   const calls = [];
   const toasts = [];
   const loads = [];
+  const scriptLoads = [];
   const idleCallbacks = [];
   const documentListeners = new Map();
   const overflow = makeEl('overflow-menu');
@@ -80,8 +81,9 @@ function buildHarness() {
     },
     showToast: (message, isError) => toasts.push({message, isError}),
     loadPageStyles: () => { calls.push('styles'); return Promise.resolve(); },
-    // The module lands after a delay and defines its functions on the global scope.
-    loadPageScripts: () => new Promise((resolve) => setTimeout(() => {
+    // The modules land after a delay and define their functions on the global scope.
+    loadPageScripts: (key, files) => new Promise((resolve) => setTimeout(() => {
+      scriptLoads.push({key, files: [...files]});
       calls.push('module-loaded');
       sandbox.toggleVoice = (request) => {
         ran.push('toggleVoice');
@@ -103,6 +105,7 @@ function buildHarness() {
     calls,
     toasts,
     loads,
+    scriptLoads,
     idleCallbacks,
     stream,
     audioContexts,
@@ -160,14 +163,18 @@ test('session teardown cancels a first click while the voice module is loading',
   assert.equal(audioContexts[0].closed, true);
 });
 
-test('first click on the backend caret defers module functions until voice-input.js lands', async () => {
-  const {sandbox, ran} = buildHarness();
+test('first click on the backend caret loads the menu before the recording module', async () => {
+  const {sandbox, ran, scriptLoads} = buildHarness();
   assert.doesNotThrow(() => sandbox.toggleVoiceBackend());
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.deepEqual(ran, ['toggleVoiceBackendMenu']);
+  assert.deepEqual(scriptLoads, [{
+    key: 'voice',
+    files: ['/static/features/voice/voice-backend-menu.js', '/static/features/voice/voice-input.js'],
+  }]);
 });
 
-test('first click on the overflow entry defers module functions until voice-input.js lands', async () => {
+test('first click on the overflow entry defers module functions until the voice modules land', async () => {
   const {overflow, ran} = buildHarness();
   const entry = overflow.children.find((child) => child.id === 'voice-backend-menu-entry');
   assert.ok(entry, 'voice-backend-menu-entry was not added to the overflow menu');

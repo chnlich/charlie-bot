@@ -131,6 +131,8 @@ function buildLockHarness() {
   vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
   vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
   vm.runInContext(VOICE_EVENTS_JS, context, {filename: 'voice-events.js'});
+  vm.runInContext(readPackageStatic('features', 'voice', 'voice-backend-menu.js'), context,
+      {filename: 'voice-backend-menu.js'});
   vm.runInContext(VOICE_INPUT_JS, context, {filename: 'voice-input.js'});
   // The voice slot and the echo count are the modules' top-level lets: their
   // lexical bindings shadow any context property, so tests claim and read them

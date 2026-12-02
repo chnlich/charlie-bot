@@ -2841,7 +2841,7 @@ mod tests {
       WalkEntry::Skipped { .. } => {}
       _ => panic!("a node without a proof keeps the walk's own verdict"),
     }
-    std::fs::write(charliebot_core::home::boot_skip_proof_path(home.path()), b"{\"version\": 2}\nnode\t1\t2")
+    std::fs::write(charliebot_core::home::boot_skip_proof_path(home.path()), b"{\"version\": 1}\nnode\t1\t2")
       .expect("the torn proof writes");
     let torn = BootProof::read(home.path());
     assert!(torn.served(&session_id, &source).is_none(), "a torn row serves nothing");

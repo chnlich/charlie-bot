@@ -4,13 +4,12 @@
 //! that fact: the live log from its end, then every archive. A node with no lifecycle fact is open, and its walk reads
 //! the whole history.
 //!
-//! A proof row records the history's fingerprint: the live log's inode, size and mtime, and a digest of the archive set
-//! (each archive's name, size and mtime). A boot pass serves the verdict while the history keeps that fingerprint. When
-//! the live log has only grown, with the same inode and the same archive set, the bytes from the recorded size to the end
-//! are the only bytes that can hold a new fact. The pass scans those bytes, and keeps the recorded verdict when they hold
-//! no lifecycle fact. The inode is in the fingerprint because the store publishes a rewritten log by rename: a rewrite
-//! can grow the log without changing the archive set, and only the inode shows that the bytes before the recorded size
-//! are not the ones the verdict read. Any other change walks the history in full.
+//! A proof row records the history's fingerprint: the live log's size and mtime, and a digest of the archive set (each
+//! archive's name, size and mtime). A boot pass serves the verdict while the history keeps that fingerprint. When the
+//! live log has only grown and the archive set is unchanged, the bytes from the recorded size to the end are the only
+//! bytes that can hold a new fact. The pass scans those bytes, and keeps the recorded verdict when they hold no
+//! lifecycle fact. The server rewrites a live log only when it moves lines into an archive, which changes the archive
+//! digest; its other writes append. Any other change walks the history in full.
 //!
 //! A walk's verdict is recorded only when every file in its fingerprint was last modified at least
 //! [`RACY_MTIME_SLACK_NS`] before the walk. A change in the same coarse clock tick as the recorded mtime would otherwise
@@ -45,10 +44,12 @@ struct LifecycleKey {
   settled: bool,
 }
 
-/// A history's fingerprint as a proof row holds it: the live log's identity, or its absence, and the archive digest.
+/// A history's fingerprint as a proof row holds it: the live log's size and mtime, or its absence, and the archive
+/// digest.
 ///
-/// The row's fingerprint text is `live <inode> <size> <mtime_ns> <archives>` or `absent <archives>`. The live size is
-/// in the text, so a boot reads the size that a row saved without a field of its own.
+/// The row's fingerprint text is `live <size> <mtime_ns> <archives>` or `absent <archives>`. The live size is in the
+/// text, so a boot reads the size that a row saved without a field of its own. A row written before this form holds a
+/// bare digest, which [`Self::parse`] rejects.
 #[derive(Debug, PartialEq, Eq)]
 struct HistoryPrint {
   live: Option<LivePrint>,
@@ -56,10 +57,9 @@ struct HistoryPrint {
   archives: String,
 }
 
-/// The identity of a live log: its inode, size and mtime.
+/// The size and mtime of a live log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LivePrint {
-  inode: u64,
   size: u64,
   mtime_ns: i128,
 }
@@ -68,7 +68,7 @@ impl HistoryPrint {
   /// The row's fingerprint text.
   fn encode(&self) -> String {
     match self.live {
-      Some(live) => format!("live {} {} {} {}", live.inode, live.size, live.mtime_ns, self.archives),
+      Some(live) => format!("live {} {} {}", live.size, live.mtime_ns, self.archives),
       None => format!("absent {}", self.archives),
     }
   }
@@ -77,12 +77,8 @@ impl HistoryPrint {
   fn parse(text: &str) -> Option<Self> {
     let fields = text.split(' ').collect::<Vec<_>>();
     match fields.as_slice() {
-      ["live", inode, size, mtime_ns, archives] => Some(Self {
-        live: Some(LivePrint {
-          inode: inode.parse().ok()?,
-          size: size.parse().ok()?,
-          mtime_ns: mtime_ns.parse().ok()?,
-        }),
+      ["live", size, mtime_ns, archives] => Some(Self {
+        live: Some(LivePrint { size: size.parse().ok()?, mtime_ns: mtime_ns.parse().ok()? }),
         archives: archives.to_string(),
       }),
       ["absent", archives] => Some(Self { live: None, archives: archives.to_string() }),
@@ -91,11 +87,11 @@ impl HistoryPrint {
   }
 }
 
-/// The bytes of the live log that `now` adds to `saved`, when `now` is `saved` with its live log grown: the same inode,
-/// the same archive digest and a larger size. Any other change returns `None`, and the history walks in full.
+/// The bytes of the live log that `now` adds to `saved`, when `now` is `saved` with its live log grown and its archive
+/// digest unchanged. Any other change returns `None`, and the history walks in full.
 fn appended_range(saved: &HistoryPrint, now: &HistoryPrint) -> Option<Range<u64>> {
   let (Some(old), Some(new)) = (saved.live, now.live) else { return None };
-  (old.inode == new.inode && old.size < new.size && saved.archives == now.archives).then_some(old.size..new.size)
+  (old.size < new.size && saved.archives == now.archives).then_some(old.size..new.size)
 }
 
 impl Store {
@@ -111,7 +107,8 @@ impl Store {
   }
 
   /// Close the boot pass and return the rows it keeps: one per node it served or walked with settled files, and each
-  /// seeded row of a node it did not look up while that node still has a metadata file.
+  /// seeded row of a node it did not look up while that node still has a metadata file and the row holds this form's
+  /// fingerprint. A row of an earlier form is dropped, and its node walks again when a pass looks it up.
   pub fn end_boot_lifecycle_pass(&self) -> Vec<LifecycleProofRow> {
     let pass = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").take();
     let pass = pass.expect("a boot lifecycle pass is begun before it ends");
@@ -123,7 +120,7 @@ impl Store {
       if looked_up.contains(&session_id) {
         continue;
       }
-      if self.node_has_metadata(&session_id) {
+      if self.node_has_metadata(&session_id) && HistoryPrint::parse(&row.fingerprint).is_some() {
         kept.insert(session_id, row);
       } else {
         dropped_unvisited += 1;
@@ -278,7 +275,7 @@ impl Store {
       archives.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));
       newest = newest.max(Some(file.mtime_ns));
     }
-    let live = identity.map(|live| LivePrint { inode: live.inode, size: live.size, mtime_ns: live.mtime_ns });
+    let live = identity.map(|live| LivePrint { size: live.size, mtime_ns: live.mtime_ns });
     let settled = newest.is_none_or(|mtime| mtime < now_ns() - RACY_MTIME_SLACK_NS);
     Ok(LifecycleKey { print: HistoryPrint { live, archives: sha256_hex(&archives) }, settled })
   }
@@ -445,25 +442,6 @@ mod tests {
   }
 
   #[test]
-  fn a_grown_rewrite_by_rename_walks_in_full_and_gives_the_rewritten_verdict() {
-    let home = tempfile::tempdir().unwrap();
-    let events = write_history(home.path(), "regrown", &format!("{OPEN_TASK}{CLOSE_FACT}"));
-    assert_eq!(boot_read(home.path(), "regrown").0, "completed");
-
-    // The rewrite is longer than the recorded size, and its bytes past that size hold no fact. Only the inode tells
-    // that its earlier bytes differ, so an appended scan would keep the recorded "completed" for it.
-    let staged = events.with_extension("staged");
-    fs::write(&staged, format!("{OPEN_TASK}{ABANDON_FACT}{PLAIN_EVENT}")).unwrap();
-    settle(&staged, 7200);
-    fs::rename(&staged, &events).unwrap();
-
-    let (state, counts) = boot_read(home.path(), "regrown");
-    assert_eq!(state, "abandoned", "the rewritten fact is found");
-    assert_eq!(counts.walked, 1, "a grown rewrite walks in full");
-    assert_eq!(counts.appended, 0, "no appended scan reads the rewritten log");
-  }
-
-  #[test]
   fn a_truncated_history_is_walked_again_and_gives_the_new_verdict() {
     let home = tempfile::tempdir().unwrap();
     let events = write_history(home.path(), "truncated", &format!("{OPEN_TASK}{CLOSE_FACT}"));
@@ -547,7 +525,7 @@ mod tests {
       },
       LifecycleProofRow {
         session_id: "unvisited".to_string(),
-        fingerprint: "fp-unvisited".to_string(),
+        fingerprint: "live 12 34 unvisited-archives".to_string(),
         state: "completed".to_string(),
       },
     ];
@@ -560,13 +538,31 @@ mod tests {
 
     let unvisited = LifecycleProofRow {
       session_id: "unvisited".to_string(),
-      fingerprint: "fp-unvisited".to_string(),
+      fingerprint: "live 12 34 unvisited-archives".to_string(),
       state: "completed".to_string(),
     };
     assert!(kept.contains(&unvisited), "a row the pass did not look up survives as the proof wrote it");
     let visited: Vec<&LifecycleProofRow> = kept.iter().filter(|row| row.session_id == "visited").collect();
     assert_eq!(visited.len(), 1, "the looked-up row is carried once, with its new fingerprint");
     assert_ne!(visited[0].fingerprint, "stale", "the looked-up row takes the history's current fingerprint");
+  }
+
+  #[test]
+  fn a_pass_drops_an_unvisited_row_of_the_earlier_digest_form() {
+    let home = tempfile::tempdir().unwrap();
+    let node = make_store(home.path()).session_dir("earlier");
+    fs::create_dir_all(&node).unwrap();
+    fs::write(layout::metadata_path(&node), "{}").unwrap();
+    let rows = [LifecycleProofRow {
+      session_id: "earlier".to_string(),
+      fingerprint: sha256_hex("live 12 34 archives"),
+      state: "completed".to_string(),
+    }];
+    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+
+    let store = make_store(home.path());
+    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    assert!(store.end_boot_lifecycle_pass().is_empty(), "a row of the earlier digest form keeps no place in the proof");
   }
 
   #[test]

@@ -29,9 +29,10 @@ use std::path::Path;
 use charliebot_core::home::boot_skip_proof_path;
 use charliebot_core::home::startup_rows;
 
-/// The format version of the proof file. A file of another version serves no node. Version 2 added the live log's inode
-/// to each lifecycle fingerprint, which a version 1 file does not carry.
-const SKIP_PROOF_VERSION: u64 = 2;
+/// The format version of the proof file. A file of another version serves no node. Lifecycle rows joined this version
+/// without a bump: a reader of the earlier form drops them, and a file the earlier form wrote still serves its skip
+/// rows. The lifecycle fingerprint's text form changed the same way, so a row of the earlier digest form is dropped.
+const SKIP_PROOF_VERSION: u64 = 1;
 
 /// The identities of the two durable files a node's skip verdict was proven from: its chat-event log and its metadata.
 ///

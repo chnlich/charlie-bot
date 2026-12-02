@@ -126,6 +126,70 @@ fn delegate_refuses_repository_sources_before_posting() {
 
 #[test]
 #[ignore = "integration"]
+fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
+  use std::fs;
+
+  let tmp = tempfile::tempdir().unwrap();
+  let repo = tmp.path().join("repo");
+  fs::create_dir(&repo).unwrap();
+  let home = tmp.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let responses: [Value; 3] =
+    std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
+  let stub = start_stub(&responses);
+  let configured =
+    format!("server:\n  port: {}\ndelegate:\n  origin_reading_entries: [surpass-gpuq submit]\n", stub.port);
+  fs::write(home.join("config.yaml"), &configured).unwrap();
+
+  let incident = tmp.path().join("incident.md");
+  fs::write(&incident, include_str!("fixtures/delegate_origin/incident_23568_task_spec.md")).unwrap();
+  let positive = tmp.path().join("positive.md");
+  fs::write(
+    &positive,
+    "## Goal\nSubmit the smoke job.\n\n## Source Files\n- (none)\n\n## Required Behavior\nSubmit the smoke job through `run_tool.sh surpass-gpuq submit` and report the job id.\n\n## Acceptance Tests\nThe job id is reported.\n\n## Reviewer Checklist\nThe job was submitted.\n\n## Out of Scope\nFormal runs.\n",
+  )
+  .unwrap();
+
+  let run_delegate = |spec: &Path, with_repo: bool| {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+    command.args(["delegate", "--session", "test", "--task-spec-file", spec.to_str().unwrap(), "--keep-worktree", "0"]);
+    if with_repo {
+      command.args(["--repo", repo.to_str().unwrap(), "--base-branch", "main"]);
+    }
+    command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap()
+  };
+
+  let output = run_delegate(&incident, true);
+  assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+  let stderr = String::from_utf8(output.stderr).unwrap();
+  for needle in [
+    "surpass-gpuq submit",
+    "Do not change any repository content and do not push.",
+    "delegate.origin_reading_entries",
+    "remove the prohibition sentence",
+    "workflow_origin_push",
+  ] {
+    assert!(stderr.contains(needle), "missing {needle}: {stderr}");
+  }
+  assert!(stub.requests.lock().unwrap().is_empty());
+
+  let output = run_delegate(&positive, true);
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+  fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
+  let output = run_delegate(&incident, true);
+  assert!(output.status.success(), "empty config: {}", String::from_utf8_lossy(&output.stderr));
+
+  fs::write(home.join("config.yaml"), configured).unwrap();
+  let output = run_delegate(&incident, false);
+  assert!(output.status.success(), "repo-less: {}", String::from_utf8_lossy(&output.stderr));
+
+  assert_eq!(stub.requests.lock().unwrap().len(), 3);
+  stub.stop();
+}
+
+#[test]
+#[ignore = "integration"]
 fn golden_cases() {
   let mut failures = Vec::new();
   let mut cases = 0;

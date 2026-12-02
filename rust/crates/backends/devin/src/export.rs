@@ -136,7 +136,8 @@ pub fn turn_events(export_text: &str, answer: &str) -> anyhow::Result<Vec<Value>
 
   let mut events = vec![json!({"type": event_types::SESSION_ATTACHED, "session_id": session_id})];
   let mut tool_names: HashMap<String, String> = HashMap::new();
-  for (index, step) in steps.iter().enumerate() {
+  let indexed_steps = steps.iter().enumerate();
+  for (index, step) in indexed_steps {
     if step.source == AGENT_SOURCE && final_message != Some(index) && !step.message.is_empty() {
       events.push(make_text_event(&step.message));
     }
@@ -144,7 +145,8 @@ pub fn turn_events(export_text: &str, answer: &str) -> anyhow::Result<Vec<Value>
       tool_names.insert(call.tool_call_id.clone(), call.function_name.clone());
       events.push(make_tool_use_event(&call.function_name, call.arguments.clone()));
     }
-    for result in step.observation.iter().flat_map(|observation| &observation.results) {
+    let observation_results = step.observation.iter().flat_map(|observation| &observation.results);
+    for result in observation_results {
       let Some(call_id) = &result.source_call_id else {
         bail!("devin export observation result has no source_call_id, so its tool name is unknown");
       };

@@ -130,16 +130,16 @@ struct CloseArgs {
 }
 
 #[derive(Args)]
-struct DiffArgs {
+pub struct DiffArgs {
   /// Session ID (optional). Taken from the CHARLIEBOT_SESSION_ID the server writes.
   #[arg(long)]
-  session: Option<String>,
+  pub session: Option<String>,
   /// Target plan id (required when the session holds several)
   #[arg(long)]
-  plan: Option<i64>,
+  pub plan: Option<i64>,
   /// Version to diff against its predecessor (default: latest)
   #[arg(long)]
-  v: Option<i64>,
+  pub v: Option<i64>,
 }
 
 #[derive(Args)]
@@ -347,16 +347,22 @@ fn readback_close(plans: &[Value], plan_id: i64, close_as: plans::PlanCloseMode)
 /// The registry through the list endpoint, the two version files off disk, the diff local.
 fn build_diff(session_id: &str, args: &DiffArgs, lazy_host: &LazyHost) -> Result<Value, CliExit> {
   let listing = client::get(&route::fill(api::PLANS_PATH, &[session_id]), None)?;
+  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let session_dir = host.cfg.sessions_dir().join(session_id);
+  diff_listing(&listing, args, &session_dir).map_err(CliExit::error)
+}
+
+/// The diff that `charliebot plan diff` prints for `listing`, the body the plan list route returns. The plan and its
+/// two versions are resolved from it, and the two version files are read from `session_dir` and diffed.
+pub fn diff_listing(listing: &Value, args: &DiffArgs, session_dir: &Path) -> Result<Value, String> {
   let plans: Vec<Value> = match listing.get("plans") {
     Some(Value::Array(plans)) => plans.clone(),
     None | Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_)) => Vec::new(),
   };
-  let (plan, from_version, to_version) = resolve_diff_plan(&plans, args).map_err(CliExit::error)?;
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let session_dir = host.cfg.sessions_dir().join(session_id);
-  let old_html = read_version_file(&session_dir, from_version).map_err(CliExit::error)?;
-  let new_html = read_version_file(&session_dir, to_version).map_err(CliExit::error)?;
-  let text = plan_diff::diff_text(&old_html, &new_html).map_err(CliExit::error)?;
+  let (plan, from_version, to_version) = resolve_diff_plan(&plans, args)?;
+  let old_html = read_version_file(session_dir, from_version)?;
+  let new_html = read_version_file(session_dir, to_version)?;
+  let text = plan_diff::diff_text(&old_html, &new_html)?;
   Ok(json!({
     "plan": plan["id"],
     "from": from_version["v"],

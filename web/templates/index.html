@@ -52,10 +52,9 @@
     const AUTH_ENABLED = {{ auth_enabled|tojson }};
   </script>
   <script>window.SESSIONS_ROOT = {{ sessions_root|tojson }};</script>
-  <script src="/static/vendor/marked-15.0.12.min.js"></script>
+  <script src="/static/vendor/marked-15.0.12-highlight-11.9.0.min.js"></script>
   <link href="/static/vendor/fira-code-v27.css" rel="stylesheet">
   <link rel="stylesheet" href="/static/vendor/highlight-github-dark-11.9.0.min.css">
-  <script src="/static/vendor/highlight-11.9.0.min.js"></script>
   {# KaTeX is not here: markdown-renderer.js downloads it at the first message that carries math. #}
   <style>{% include 'css/styles.css' %}</style>
   {% for part in page_parts('head') %}{% include part %}{% endfor %}

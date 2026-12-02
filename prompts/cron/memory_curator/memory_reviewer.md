@@ -97,4 +97,4 @@ That form sends the user's diff-page comments to this curator session.
 An empty delta ends the step with a one-sentence final message.
 
 ## Expected Outputs
-- ../../artifacts/memory_report_*.html
+- (none)

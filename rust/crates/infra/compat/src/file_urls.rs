@@ -566,7 +566,8 @@ pub fn scan_file_link_target(link: &str, context: Option<&ScanContext>) -> io::R
 /// The HTTP 422 detail for the dead findings in `findings` (`dead_links_detail`).
 pub fn dead_links_detail(findings: &[FileLink]) -> String {
   let mut lines = vec!["Dead file links; nothing was recorded.".to_string()];
-  for finding in findings.iter().filter(|finding| finding.dead()) {
+  let dead_findings = findings.iter().filter(|finding| finding.dead());
+  for finding in dead_findings {
     let reason = match finding.form {
       FileLinkForm::RetiredPrefix => "/files/ is a retired prefix.".to_string(),
       FileLinkForm::LocalPath => "a local path opens nothing on the web page.".to_string(),

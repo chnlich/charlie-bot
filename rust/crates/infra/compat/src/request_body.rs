@@ -603,7 +603,8 @@ fn list_field(
   }
   let mut values = Vec::with_capacity(items.len());
   let mut errors = Vec::new();
-  for (index, child) in items.iter().enumerate() {
+  let indexed_items = items.iter().enumerate();
+  for (index, child) in indexed_items {
     let mut item_loc = loc.to_vec();
     item_loc.push(validation::Loc::Index(index));
     match item(child, &item_loc) {

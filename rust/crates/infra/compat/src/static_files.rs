@@ -465,7 +465,8 @@ pub fn parse_range_header(range: &str, file_size: u64) -> Result<Vec<(u64, u64)>
   if ranges.len() > 1 {
     ranges.sort();
     let mut merged: Vec<(i128, i128)> = vec![ranges[0]];
-    for (start, end) in ranges.into_iter().skip(1) {
+    let ranges_after_first = ranges.into_iter().skip(1);
+    for (start, end) in ranges_after_first {
       let last = merged.last_mut().expect("merged starts non-empty");
       if start <= last.1 {
         last.1 = last.1.max(end);

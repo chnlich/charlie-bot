@@ -66,10 +66,11 @@ A dedicated git worktree is provided as your isolated sandbox.
 
 <!-- section: workflow_script_run -->
 This is a script-run task. Your sandbox (the assigned worktree for a repo task, the Run directory you started in otherwise) exists only to run commands, submit jobs, or inspect state.
-- Do NOT modify tracked files.
+- Keep tracked files unchanged in your assigned sandbox and in every persistent repository checkout.
+- When the task spec directs you to run a repository preparation script inside a disposable remote worktree created for this run, execute that script as directed, keep the checkout uncommitted and unpushed, and follow the task spec's cleanup boundary.
 - Do NOT commit.
 - For a repo task, finish with `git status --short` showing a clean tree.
-- If you discover that a repo change is actually required to complete the task, STOP and report back instead of making the change.
+- When completing the task requires a persistent repository change, STOP and report back instead of making the change.
 <!-- section: workflow_repo_less -->
 ## Repo-less Workflow
 This task carries no repository: your working directory is the Run directory you started in,
@@ -82,13 +83,15 @@ and your changes land directly on the host paths the task names.
 <!-- section: task_spec_source_files_repo_less -->
 ## Task Spec Source Files
 - If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
-- If the task spec and source files conflict, stop and report the conflict instead of inventing a merged requirement.
+- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersession of historical or reference material over general role cards, historical or reference source files, and skills.
+- When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 - Source Files entries name the host paths this task works on; there is no repository checkout and no worktree.
 
 <!-- section: task_spec_source_files -->
 ## Task Spec Source Files
 - If the task text below is a structured task spec or contains a `## Source Files` section, read every listed source file before editing.
-- If the task spec and source files conflict, stop and report the conflict instead of inventing a merged requirement.
+- Within harness hard boundaries (Coding Principles, loaded memory approval rulings, sandbox, commit, credential, and deletion rules) and active project rules (including active project approval boundaries), the task spec governs this run's scope, division of labor, and supersession of historical or reference material over general role cards, historical or reference source files, and skills.
+- When the task spec contradicts a harness hard boundary, contradicts an active project rule without a rule-owner ruling, or pairs two co-equal active rules that govern the same step in opposite ways without a rule-owner ruling, stop and report the conflict instead of inventing a merged requirement.
 - Source Files entries are read-only references to host paths outside the task repository's local copies. Read repository files named in the task body relative to your worktree; read `<branch>:<path>` from another pushed branch with `git show origin/<branch>:<path>`. Make every edit inside your assigned worktree via repo-relative paths; writing to any path outside your worktree is forbidden.
 
 <!-- section: user_decisions -->

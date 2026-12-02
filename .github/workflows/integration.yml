@@ -159,3 +159,11 @@ jobs:
         run: |
           read -r -a files <<< "$NODE_INTEGRATION_FILES"
           timeout 780 node --test "${files[@]}"
+
+      # The poor-network suites that drive Chrome are not integration files, so the selection does not name them. Each
+      # stops at load when POOR_NETWORK_CHROME names no binary, so the step ends at once and does not hang.
+      - name: Run poor-network browser suites
+        if: steps.selection.outputs.node_files != ''
+        env:
+          POOR_NETWORK_CHROME: ${{ steps.chrome.outputs.path }}
+        run: timeout 780 node --test dev/poor-network/open.test.mjs dev/poor-network/scenarios.test.mjs

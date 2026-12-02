@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::exit;
 
 use charliebot_agents::cli_host::LazyHost;
+use charliebot_agents::foreground::call::GUARD_SUBCOMMAND;
 use charliebot_cli_common::json_out;
 
 /// The subcommand vocabulary, sorted: every registered command with a
@@ -31,7 +32,7 @@ const COMMANDS: [&str; 40] = [
   "files",
   "foreground-call",
   "foreground-cap",
-  "foreground-guard",
+  GUARD_SUBCOMMAND,
   "gc-trash",
   "github",
   "google",
@@ -62,7 +63,7 @@ const COMMANDS: [&str; 40] = [
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 3] = ["foreground-call", "foreground-cap", "foreground-guard"];
+const INTERNAL_COMMANDS: [&str; 3] = ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND];
 
 fn public_commands() -> impl Iterator<Item = &'static str> {
   COMMANDS.iter().copied().filter(|command| !INTERNAL_COMMANDS.contains(command))
@@ -135,7 +136,7 @@ fn run_subcommand(
       commands::foreground::cap_main();
       Ok(())
     }
-    "foreground-guard" => {
+    GUARD_SUBCOMMAND => {
       commands::foreground::guard_main(args);
       Ok(())
     }

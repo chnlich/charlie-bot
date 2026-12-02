@@ -24,6 +24,10 @@ use super::guard::{CgroupGuardHost, GuardHost};
 /// result that carries this text names a command that never ran.
 pub const REFUSAL_MARKER: &str = "charliebot foreground refused: ";
 
+/// The subcommand of the charliebot executable that the guard unit runs: `<executable> foreground-guard --cgroup ...`.
+/// The CLI dispatches this name to the guard, so both sides read it from here.
+pub const GUARD_SUBCOMMAND: &str = "foreground-guard";
+
 /// The name prefix of each call's cgroup under the session cgroup. Not `charliebot-sess-`, so the session sweep never
 /// reads a call directory as a session.
 const CALL_DIR_PREFIX: &str = "call-";
@@ -140,7 +144,7 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
     .arg(format!("--unit={unit}"))
     .arg("--")
     .arg(&spec.guard_exe)
-    .arg("foreground-guard")
+    .arg(GUARD_SUBCOMMAND)
     .arg("--cgroup")
     .arg(call_dir)
     .arg("--deadline-secs")

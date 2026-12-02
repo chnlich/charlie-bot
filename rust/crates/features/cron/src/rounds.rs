@@ -204,6 +204,16 @@ pub(crate) fn scheduled_step_prompt(prompt: &str, repo: Option<&str>) -> anyhow:
   Ok(prompt.to_string())
 }
 
+/// The reason a steps task is refused because one of its step prompts does not declare its outputs, naming the step.
+/// Every step is checked before the fire starts, so a refused task starts no step and the bound session reads why.
+pub(crate) fn undeclared_step_refusal(task: &ScheduledTaskConfig) -> Option<String> {
+  task.steps.as_ref()?.iter().find_map(|step| {
+    scheduled_step_prompt(step.prompt.as_deref().unwrap_or_default(), task.repo.as_deref())
+      .err()
+      .map(|error| format!("step '{}': {error:#}", step.name))
+  })
+}
+
 /// The kind of a scheduled task, from its one source and its mode.
 pub(crate) fn scheduled_kind(task: &ScheduledTaskConfig) -> ScheduledKind {
   if task.handler.is_some() {

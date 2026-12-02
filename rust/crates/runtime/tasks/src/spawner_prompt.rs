@@ -23,6 +23,8 @@ const SECTION_MARKER_SUFFIX: &str = " -->";
 
 /// The worker contract under the checkout's `prompts/`: the file every worker-template reader loads.
 pub const WORKER_PROMPT_PATH: &str = "prompts/worker.md";
+/// The file name of the worker contract: `WORKER_PROMPT_PATH` is `prompts/` followed by this name.
+pub const WORKER_PROMPT_FILE: &str = "worker.md";
 
 /// The canonical plan template under the checkout's `prompts/`: the template the verify contract names, and the
 /// template a plan page carries flattened into its own `<style>` block.

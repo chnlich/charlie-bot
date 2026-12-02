@@ -7,6 +7,7 @@
 //! An account records its panel reading in the shared [`ClaudeAccountState`], keeps the User-Agent probe's result there
 //! too, and marks its cached entry with `login_required` and the expired windows.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -243,7 +244,7 @@ impl ClaudeQuotaAccount {
         self.set_error("auth rejected");
         self.arm_backoff();
         tracing::warn!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           account = %self.label,
           backoff_seconds = self.backoff_seconds(),
           "ext_usage_auth_rejected_after_renewal"
@@ -255,7 +256,7 @@ impl ClaudeQuotaAccount {
       self.set_error("rate limited");
       self.arm_backoff();
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         account = %self.label,
         backoff_seconds = self.backoff_seconds(),
         "ext_usage_rate_limited"
@@ -297,7 +298,7 @@ impl ClaudeQuotaAccount {
       return Ok(Some(credentials.access_token));
     }
     let Some(refresh_token) = credentials.refresh_token else {
-      tracing::warn!(target: "charliebot_agents", account = %self.label, "ext_usage_no_refresh_token");
+      tracing::warn!(target: AGENTS_LOG_TARGET, account = %self.label, "ext_usage_no_refresh_token");
       self.set_error("token refresh failed");
       return Ok(None);
     };
@@ -332,7 +333,7 @@ impl ClaudeQuotaAccount {
       Ok(response) => response,
       Err(error) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           path = %path.display(),
           error = %error,
           "ext_usage_token_refresh_failed"
@@ -344,7 +345,7 @@ impl ClaudeQuotaAccount {
     if status.is_client_error() || status.is_server_error() {
       let body = response.text().await.context("reading the token refusal")?;
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         status_code = status.as_u16(),
         body = %body.chars().take(200).collect::<String>(),
@@ -365,7 +366,7 @@ impl ClaudeQuotaAccount {
     };
     let new_expires = expires_at_ms(token);
     if new_expires.is_none() {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), "ext_usage_renewal_without_expiry");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_renewal_without_expiry");
     }
     let credentials_path = self.credentials_path.clone();
     let access = new_access.clone();
@@ -374,7 +375,7 @@ impl ClaudeQuotaAccount {
     })
     .await
     .context("the credentials write task failed")??;
-    tracing::info!(target: "charliebot_agents", path = %path.display(), "ext_usage_token_refreshed");
+    tracing::info!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_token_refreshed");
     Ok(Some(new_access))
   }
 }
@@ -433,7 +434,7 @@ fn derive_login_dirs(host: &ClaudeHost, pool: &[(String, String)]) -> anyhow::Re
     }
     if labels.contains(label) {
       tracing::error!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         provider = PROVIDER,
         dir = %expanded.display(),
         label = label.as_str(),
@@ -541,10 +542,10 @@ fn warn_credentials_once(quota: &QuotaState, event: &'static str, path: &Path) {
   }
   match event {
     "ext_usage_credentials_not_found" => {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), "ext_usage_credentials_not_found");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_credentials_not_found");
     }
     "ext_usage_no_access_token" => {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), "ext_usage_no_access_token");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), "ext_usage_no_access_token");
     }
     _ => unreachable!("warn_credentials_once has no warning for the event {event:?}"),
   }
@@ -563,9 +564,9 @@ async fn probe_user_agent() -> String {
   };
   let version = user_agent.strip_prefix("claude-code/").unwrap_or(&user_agent).to_string();
   if source == "fallback" {
-    tracing::warn!(target: "charliebot_agents", version = %version, source, "ext_usage_user_agent_resolved");
+    tracing::warn!(target: AGENTS_LOG_TARGET, version = %version, source, "ext_usage_user_agent_resolved");
   } else {
-    tracing::info!(target: "charliebot_agents", version = %version, source, "ext_usage_user_agent_resolved");
+    tracing::info!(target: AGENTS_LOG_TARGET, version = %version, source, "ext_usage_user_agent_resolved");
   }
   user_agent
 }
@@ -582,18 +583,18 @@ async fn probe_cli_version() -> Option<String> {
   {
     Ok(child) => child,
     Err(error) => {
-      tracing::debug!(target: "charliebot_agents", error = %error, "ext_usage_version_probe_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "ext_usage_version_probe_failed");
       return None;
     }
   };
   let output = match tokio::time::timeout(EXT_USAGE_VERSION_PROBE_TIMEOUT, child.wait_with_output()).await {
     Ok(Ok(output)) => output,
     Ok(Err(error)) => {
-      tracing::debug!(target: "charliebot_agents", error = %error, "ext_usage_version_probe_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "ext_usage_version_probe_failed");
       return None;
     }
     Err(_) => {
-      tracing::debug!(target: "charliebot_agents", "ext_usage_version_probe_timed_out");
+      tracing::debug!(target: AGENTS_LOG_TARGET, "ext_usage_version_probe_timed_out");
       return None;
     }
   };
@@ -774,7 +775,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
   if fresh {
     match slot {
       LimitSlot::Name(slot) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         provider = PROVIDER,
         account = account,
         slot = slot,
@@ -783,7 +784,7 @@ fn warn_limit_shape(quota: &QuotaState, account: &str, slot: LimitSlot<'_>, reas
         UNKNOWN_LIMIT_SHAPE_EVENT
       ),
       LimitSlot::Index(slot) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         provider = PROVIDER,
         account = account,
         slot = slot,

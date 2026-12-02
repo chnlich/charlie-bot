@@ -17,6 +17,10 @@ use tracing_subscriber::{Layer, Registry};
 
 use crate::{logline, timefmt};
 
+/// The tracing target of agent-side events. The agent runtime, the agent backends and the usage sweeps log under it, so
+/// one rename here changes every agent-side log line.
+pub const AGENTS_LOG_TARGET: &str = "charliebot_agents";
+
 /// Install the line layer as the process's global subscriber: CharlieBot's own events from INFO, library events (axum,
 /// hyper, tower) from WARN.
 pub fn init() {

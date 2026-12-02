@@ -14,6 +14,7 @@
 //! The pick overflows to the login whose reservations overshoot least.
 //! The probes (`select`, `cool_destination`, `unreserved_cool_destination`) stay read-only.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -291,7 +292,7 @@ pub fn short_token_logins(
       Err(reason) => ShortTokenLogin { label: account.label, reason, expires_at: None },
     };
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       account = %login.label,
       reason = login.reason,
       minimum_seconds = IMPROVE_TOKEN_MIN_SECONDS,
@@ -787,7 +788,7 @@ pub fn reserve_pick(
   let handles = counts.get(&account.label).copied().unwrap_or(0);
   let handle = register_reservation(&mut table, run_id, &account.label, moment);
   tracing::info!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     account = %account.label,
     run_id,
     outcome,
@@ -808,7 +809,7 @@ pub fn reserve_on(
   let moment = now_or(now);
   let mut table = state.reservations.lock().expect("Claude account reservation table is not poisoned");
   let handle = register_reservation(&mut table, run_id, label, moment);
-  tracing::info!(target: "charliebot_agents", account = label, run_id, outcome, "claude_login_reserved");
+  tracing::info!(target: AGENTS_LOG_TARGET, account = label, run_id, outcome, "claude_login_reserved");
   handle
 }
 
@@ -1316,7 +1317,7 @@ fn move_sidecar(src: &Path, dst: &Path) -> anyhow::Result<Option<(usize, usize, 
     if let Err(error) = fs::remove_file(&temporary)
       && error.kind() != std::io::ErrorKind::NotFound
     {
-      tracing::warn!(target: "charliebot_agents", path = %temporary.display(), error = %error, "claude_account_transcript_staging_remove_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %temporary.display(), error = %error, "claude_account_transcript_staging_remove_failed");
     }
   }
   if let Err(error) = result {
@@ -1350,7 +1351,7 @@ pub fn move_transcript(session_id: &str, src_dir: &Path, dst_dir: &Path) -> anyh
   fs::create_dir_all(dst.parent().expect("transcript has parent"))?;
   if dst_holds_newer_transcript(&src, &dst)? {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       cc_session_id = session_id,
       src = %src.display(),
       dst = %dst.display(),
@@ -1375,13 +1376,13 @@ pub fn move_transcript(session_id: &str, src_dir: &Path, dst_dir: &Path) -> anyh
     if let Err(remove_error) = fs::remove_file(&staged)
       && remove_error.kind() != std::io::ErrorKind::NotFound
     {
-      tracing::warn!(target: "charliebot_agents", path = %staged.display(), error = %remove_error, "claude_account_transcript_staging_remove_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %staged.display(), error = %remove_error, "claude_account_transcript_staging_remove_failed");
     }
     return Err(error);
   }
   let sidecar_report = move_sidecar(&src.with_extension(""), &dst.with_extension(""))?;
   tracing::info!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     cc_session_id = session_id,
     src = %src.display(),
     dst = %dst.display(),
@@ -1450,10 +1451,10 @@ pub fn retire_transcript_copies(cfg: &CharlieBotConfig, session_id: &str, keep: 
       Ok(())
     })();
     if let Err(error) = result {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), error = %error, "claude_account_transcript_retire_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), error = %error, "claude_account_transcript_retire_failed");
       continue;
     }
-    tracing::info!(target: "charliebot_agents", cc_session_id = session_id, path = %path.display(), "claude_account_transcript_retired");
+    tracing::info!(target: AGENTS_LOG_TARGET, cc_session_id = session_id, path = %path.display(), "claude_account_transcript_retired");
   }
   Ok(())
 }

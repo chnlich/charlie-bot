@@ -2,6 +2,7 @@
 //!
 //! A rollout's file name embeds the Codex thread id, which is the backend session id CharlieBot metadata references.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -38,7 +39,7 @@ pub fn sweep(codex_home: &Path, scope: &SweepScope) -> anyhow::Result<SourceSwee
         }
       }
       Err(error) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         dir = %sessions.display(),
         error = %error,
         "{}",
@@ -78,7 +79,7 @@ fn sweep_rollout(
         }
       }
       Err(error) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         error = %error,
         "{}",

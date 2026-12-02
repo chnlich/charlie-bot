@@ -1,5 +1,6 @@
 //! Tail-follow reads complete raw NDJSON lines and checkpoints after handling their events.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
 use std::future::Future;
 use std::io;
@@ -134,7 +135,7 @@ where
           let line_end = chunk_offset + index as u64;
           if line_length > buffer_limit as u64 {
             tracing::debug!(
-              target: "charliebot_agents",
+              target: AGENTS_LOG_TARGET,
               bytes = line_length,
               limit = buffer_limit,
               "backend_line_over_limit"
@@ -164,7 +165,7 @@ where
                     && let Some(writer) = cursor_writer.as_mut()
                     && let Err(checkpoint_error) = writer.write(line_end + 1)
                   {
-                    tracing::error!(target: "charliebot_agents", error = %checkpoint_error, "raw_cursor_checkpoint_failed");
+                    tracing::error!(target: AGENTS_LOG_TARGET, error = %checkpoint_error, "raw_cursor_checkpoint_failed");
                   }
                   return Err(error.into());
                 }
@@ -177,7 +178,7 @@ where
                     last_growth = Instant::now();
                   } else {
                     tracing::debug!(
-                      target: "charliebot_agents",
+                      target: AGENTS_LOG_TARGET,
                       pending = pending_tool_calls.len(),
                       tool_ids = ?pending_tool_calls,
                       "backend_result_suppressed_pending_tools"
@@ -211,7 +212,7 @@ where
     }
 
     if saw_result && Instant::now().duration_since(last_growth) > post_result_timeout {
-      tracing::warn!(target: "charliebot_agents", timeout = post_result_timeout.as_secs_f64(), "backend_post_result_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, timeout = post_result_timeout.as_secs_f64(), "backend_post_result_timeout");
       break;
     }
     if !is_alive() {
@@ -234,7 +235,7 @@ where
   }
 
   if line_length > 0 && partial_has_content {
-    tracing::warn!(target: "charliebot_agents", bytes = line_length, "raw_trailing_torn_line_dropped");
+    tracing::warn!(target: AGENTS_LOG_TARGET, bytes = line_length, "raw_trailing_torn_line_dropped");
   }
   if let Some(writer) = cursor_writer.as_mut() {
     writer.close()?;

@@ -3,6 +3,7 @@
 //! credits and plan type. The 24-hour and 7-day spend is priced from every recent rollout's per-request token counts.
 //! Nothing is written, and no network call is made.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
@@ -122,7 +123,7 @@ impl Inner {
     let mut usage = match usage {
       Err(error) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           account = DEFAULT_ACCOUNT_LABEL,
           error = %error,
           "ext_usage_codex_usage_error"
@@ -134,7 +135,7 @@ impl Inner {
       Ok(Ok(None)) => return Ok(None),
       Ok(Err(error)) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           account = DEFAULT_ACCOUNT_LABEL,
           error = %format!("{error:#}"),
           "ext_usage_codex_usage_error"
@@ -147,7 +148,7 @@ impl Inner {
       Ok(Ok(totals)) => json!({"last_24h_usd": totals.last_24h_usd, "last_7d_usd": totals.last_7d_usd}),
       Ok(Err(error)) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           account = DEFAULT_ACCOUNT_LABEL,
           error = %format!("{error:#}"),
           "ext_usage_codex_spend_failed"
@@ -156,7 +157,7 @@ impl Inner {
       }
       Err(error) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           account = DEFAULT_ACCOUNT_LABEL,
           error = %error,
           "ext_usage_codex_spend_failed"
@@ -197,7 +198,7 @@ impl Inner {
         Ok(metadata) => metadata,
         Err(error) => {
           tracing::warn!(
-            target: "charliebot_agents",
+            target: AGENTS_LOG_TARGET,
             path = %path.display(),
             error = %error,
             "ext_usage_codex_spend_file_skip"
@@ -241,7 +242,7 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
     match fs::metadata(path) {
       Ok(metadata) => stats.push((path, metadata)),
       Err(error) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         error = %error,
         "ext_usage_codex_rollout_stat_failed"
@@ -362,7 +363,7 @@ fn latest_token_count(
       Ok(Value::Object(event)) => event,
       Ok(other) => bail!("rollout line is not a JSON object: {other}"),
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", error = %error, "codex_rollout_parse_skip");
+        tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "codex_rollout_parse_skip");
         continue;
       }
     };
@@ -504,7 +505,7 @@ fn warn_unknown_limit_shape(account: &str, slot: &str, reason: &str) {
   let key = format!("{account}\u{0}{slot}\u{0}{reason}");
   if SEEN.lock().expect("the limit-shape log set is not poisoned").insert(key) {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       provider = PROVIDER,
       account,
       slot,
@@ -587,7 +588,7 @@ fn extract_spend_events(path: &Path) -> anyhow::Result<Option<Vec<SpendEvent>>> 
     Ok(bytes) => bytes,
     Err(error) => {
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         error = %error,
         "ext_usage_codex_spend_file_skip"
@@ -608,7 +609,7 @@ fn extract_spend_events(path: &Path) -> anyhow::Result<Option<Vec<SpendEvent>>> 
       Ok(Some(event)) => events.push(event),
       Ok(None) => {}
       Err(error) => tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         line_number = index + 1,
         error = %format!("{error:#}"),

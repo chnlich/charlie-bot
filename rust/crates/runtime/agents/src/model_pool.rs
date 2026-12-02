@@ -13,6 +13,7 @@
 //! keeps per member. A *lane* is one track of a pool's turns: a rotate pool has one, and a priority pool has one per
 //! billing tier. A *position* is a lane's place in its pool member list, kept in memory per pool id and lane.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -277,12 +278,12 @@ fn candidate(
   now: UtcDateTime,
 ) -> anyhow::Result<Option<Candidate>> {
   if excluded.iter().any(|backend_id| backend_id == &member.backend) {
-    tracing::info!(target: "charliebot_agents", member = %member.backend, reason = "excluded by caller", "model_pool_skipped");
+    tracing::info!(target: AGENTS_LOG_TARGET, member = %member.backend, reason = "excluded by caller", "model_pool_skipped");
     return Ok(None);
   }
   if is_out(availability, &member.backend, now) {
     tracing::info!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       member = %member.backend,
       reason = %format!("cooling until {}", availability.out_until_minutes(&member.backend).unwrap_or_default()),
       "model_pool_skipped"
@@ -291,7 +292,7 @@ fn candidate(
   }
   let reading = member_reading(cfg, registry, &member.backend, now)?;
   if reading.as_ref().is_some_and(|reading| reading.exhausted) {
-    tracing::info!(target: "charliebot_agents", member = %member.backend, reason = "usage reading exhausted", "model_pool_skipped");
+    tracing::info!(target: AGENTS_LOG_TARGET, member = %member.backend, reason = "usage reading exhausted", "model_pool_skipped");
     return Ok(None);
   }
   Ok(Some(Candidate { member: member.clone(), reading }))
@@ -335,7 +336,7 @@ fn select_priority(
     (payg, Lane::Payg)
   } else if !reserved.is_empty() && !payg.is_empty() {
     for index in &reserved {
-      tracing::info!(target: "charliebot_agents", member = %pool.members[*index].backend, reason = "headroom reserved", "model_pool_skipped");
+      tracing::info!(target: AGENTS_LOG_TARGET, member = %pool.members[*index].backend, reason = "headroom reserved", "model_pool_skipped");
     }
     let open = subscriptions.iter().copied().filter(|index| !reserved.contains(index)).collect::<Vec<_>>();
     if open.is_empty() {
@@ -773,7 +774,7 @@ pub async fn set_current_member(features: &FeatureContext, session_id: &str, mem
   if updated.is_none() {
     return Err(anyhow!("session '{session_id}' disappeared while recording {POOL_MEMBER_FIELD}"));
   }
-  tracing::info!(target: "charliebot_agents", session_id, member, "pool_member_recorded");
+  tracing::info!(target: AGENTS_LOG_TARGET, session_id, member, "pool_member_recorded");
   Ok(())
 }
 

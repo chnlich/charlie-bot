@@ -1,6 +1,7 @@
 //! Codex rollout records and the readers they share. Codex writes one JSON line per record into
 //! `<codex home>/sessions/**/rollout-*.jsonl`.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -133,7 +134,7 @@ pub fn parse_event_line(line: &[u8], path: &Path, log_event: &str) -> anyhow::Re
     Ok(Value::Object(event)) => Ok(Some(event)),
     Ok(other) => bail!("{}: rollout line is not a JSON object: {other}", path.display()),
     Err(error) => {
-      tracing::debug!(target: "charliebot_agents", path = %path.display(), error = %error, "{log_event}");
+      tracing::debug!(target: AGENTS_LOG_TARGET, path = %path.display(), error = %error, "{log_event}");
       Ok(None)
     }
   }

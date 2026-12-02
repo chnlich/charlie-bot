@@ -10,6 +10,7 @@
 //!
 //! The registry passes the loaded config to `logs`, so this source reads `accounts.claude` through that config.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -202,7 +203,7 @@ fn parse_marker_line(raw: &[u8], path: &Path) -> anyhow::Result<Option<Map<Strin
     Ok(other) => bail!("{}: a marker line is not a JSON object: {other}", path.display()),
     Err(error) => {
       tracing::debug!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         error = %error,
         "claude_transcript_parse_skip"

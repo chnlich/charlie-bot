@@ -1,5 +1,6 @@
 //! The codex command, child environment, and CLI-native one-shot text.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -399,7 +400,7 @@ struct DeveloperInstructionsProfileFile {
 impl Drop for DeveloperInstructionsProfileFile {
   fn drop(&mut self) {
     if let Err(error) = fs::remove_file(&self.path) {
-      tracing::warn!(target: "charliebot_agents", path = %self.path.display(), error = %error, "codex_profile_remove_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %self.path.display(), error = %error, "codex_profile_remove_failed");
     }
   }
 }

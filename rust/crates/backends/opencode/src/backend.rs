@@ -1,5 +1,6 @@
 //! The opencode session protocol.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -352,7 +353,7 @@ pub(crate) async fn run_turn(plan: Arc<OpenCodeRunPlan>, mut args: ServeTurnArgs
   let claim_release =
     if let Some(directory) = unregistered_claim { server.release_claim(&directory).await } else { Ok(()) };
   if let Err(error) = turn_end.and(claim_release) {
-    tracing::error!(target: "charliebot_agents", error = %error, "opencode_turn_end_failed");
+    tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_turn_end_failed");
     failed = true;
     if let Err(event_error) =
       emit(&args.on_event, event_builders::make_error_event(&format!("OpenCode backend failed: {error}"))).await
@@ -392,7 +393,7 @@ async fn run_turn_body(
   let model_limit = match await_or_exit(fetch_model_limit(plan, server, &args.cwd), &mut args.exit).await? {
     Ok(limit) => limit,
     Err(error) => {
-      tracing::warn!(target: "charliebot_agents", model = %plan.model, error = %error, "opencode_context_catalog_unavailable");
+      tracing::warn!(target: AGENTS_LOG_TARGET, model = %plan.model, error = %error, "opencode_context_catalog_unavailable");
       None
     }
   };
@@ -618,13 +619,13 @@ async fn fetch_model_limit(
     .await?;
   let payload = response.error_for_status()?.json::<Value>().await?;
   if payload.get("data").and_then(Value::as_array).is_none() {
-    tracing::warn!(target: "charliebot_agents", provider_id, model_id, "opencode_context_catalog_unavailable");
+    tracing::warn!(target: AGENTS_LOG_TARGET, provider_id, model_id, "opencode_context_catalog_unavailable");
     return Ok(None);
   };
   if let Some(limit) = extract_model_limit(&payload, provider_id, model_id) {
     return Ok(Some(limit));
   }
-  tracing::warn!(target: "charliebot_agents", provider_id, model_id, "opencode_context_catalog_unavailable");
+  tracing::warn!(target: AGENTS_LOG_TARGET, provider_id, model_id, "opencode_context_catalog_unavailable");
   Ok(None)
 }
 
@@ -712,7 +713,7 @@ pub(super) fn image_file_attachments(uploaded_files: &[Value]) -> Vec<Value> {
     let data = match fs::read(&path) {
       Ok(data) => data,
       Err(error) => {
-        tracing::warn!(target: "charliebot_agents", path, filename, error = %error, "opencode_attachment_unreadable");
+        tracing::warn!(target: AGENTS_LOG_TARGET, path, filename, error = %error, "opencode_attachment_unreadable");
         continue;
       }
     };
@@ -960,7 +961,7 @@ impl OpenCodeTranslator {
           .expect("opencode event registry is not poisoned");
         if unhandled.insert(event_type.to_string()) {
           tracing::error!(
-            target: "charliebot_agents",
+            target: AGENTS_LOG_TARGET,
             event_type,
             session_id = ?session_id,
             "opencode_session_event_unhandled"

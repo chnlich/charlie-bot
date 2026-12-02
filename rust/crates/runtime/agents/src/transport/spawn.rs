@@ -8,6 +8,7 @@
 //! Parent-side turn-tree setup sets nice to 10 after exec. Child-side turn-tree setup raises nice by 10 before exec.
 //! Child-side cgroup setup moves the child before exec without changing nice.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -268,7 +269,7 @@ async fn spawn_prepared(
         }
         Err(error) => {
           if let Err(Err(error)) = response.send(Err(error)) {
-            tracing::warn!(target: "charliebot_agents", error = %error, "parent_death_spawn_error_owner_gone");
+            tracing::warn!(target: AGENTS_LOG_TARGET, error = %error, "parent_death_spawn_error_owner_gone");
           }
         }
       }
@@ -287,13 +288,13 @@ fn report_unclaimed_parent_death_spawn(result: io::Result<VforkOutcome>) {
       // SAFETY: `kill` reads no memory of ours; `pid` names the child this thread spawned.
       if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
-        tracing::warn!(target: "charliebot_agents", pid, error = %error, "unclaimed_spawn_kill_failed");
+        tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "unclaimed_spawn_kill_failed");
       }
       reap_pid(pid);
-      tracing::warn!(target: "charliebot_agents", pid, "parent_death_spawn_owner_gone");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "parent_death_spawn_owner_gone");
     }
     Err(error) => {
-      tracing::warn!(target: "charliebot_agents", error = %error, "parent_death_spawn_error_owner_gone");
+      tracing::warn!(target: AGENTS_LOG_TARGET, error = %error, "parent_death_spawn_error_owner_gone");
     }
   }
 }
@@ -540,7 +541,7 @@ pub async fn terminate_child(child: &mut AgentChild) -> std::io::Result<()> {
     Ok(Err(error)) if is_already_reaped(&error) => return Ok(()),
     Ok(Err(error)) => return Err(error),
     Err(_) => {
-      tracing::warn!(target: "charliebot_agents", pid, "backend_terminate_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout");
       super::kill::kill_process_group(pid, Signal::SIGKILL);
       kill_child_and_reap(child).await?;
     }
@@ -1069,7 +1070,7 @@ fn reap_process(pid: u32, sender: watch::Sender<Option<Result<libc::c_int, libc:
       continue;
     }
     let errno = error.raw_os_error().expect("waitpid errors have an OS errno");
-    tracing::error!(target: "charliebot_agents", pid, error = %error, "agent_child_wait_failed");
+    tracing::error!(target: AGENTS_LOG_TARGET, pid, error = %error, "agent_child_wait_failed");
     sender.send_replace(Some(Err(errno)));
     return;
   }
@@ -1087,7 +1088,7 @@ fn reap_pid(pid: u32) {
     if error.kind() == io::ErrorKind::Interrupted {
       continue;
     }
-    tracing::warn!(target: "charliebot_agents", pid, error = %error, "agent_child_reap_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "agent_child_reap_failed");
     return;
   }
 }
@@ -1100,7 +1101,7 @@ fn apply_turn_tree_limits(pid: u32, cgroup: Option<&SessionCgroup>) {
   let result = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, TURN_TREE_NICE) };
   if result == -1 {
     let error = io::Error::last_os_error();
-    tracing::warn!(target: "charliebot_agents", pid, error = %error, "turn_tree_nice_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "turn_tree_nice_failed");
   }
 }
 
@@ -1117,7 +1118,7 @@ where
   let identity = identity::pin_process_identity(pid);
   if let Err(error) = on_spawn(identity.clone()).await {
     if let Err(terminate_error) = terminate_child(&mut spawned.child).await {
-      tracing::warn!(target: "charliebot_agents", pid, error = %terminate_error, "backend_terminate_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %terminate_error, "backend_terminate_timeout");
     }
     return Err(error);
   }
@@ -1200,8 +1201,8 @@ fn parse_ndjson_line(line: &[u8], stream: LineStream) -> Option<Value> {
 
 fn log_not_json(stream: LineStream, error: &serde_json::Error) {
   match stream {
-    LineStream::Backend => tracing::debug!(target: "charliebot_agents", error = %error, "backend_line_not_json"),
-    LineStream::RawLog => tracing::debug!(target: "charliebot_agents", error = %error, "raw_line_not_json"),
+    LineStream::Backend => tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "backend_line_not_json"),
+    LineStream::RawLog => tracing::debug!(target: AGENTS_LOG_TARGET, error = %error, "raw_line_not_json"),
   }
 }
 

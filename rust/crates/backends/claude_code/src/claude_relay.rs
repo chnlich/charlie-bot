@@ -1,5 +1,6 @@
 //! Event decisions and transcript movement for Claude account relays.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -161,7 +162,7 @@ impl LaunchWatchTrait for RelayWatch {
           if !self.held_logged {
             self.held_logged = true;
             tracing::warn!(
-              target: "charliebot_agents",
+              target: AGENTS_LOG_TARGET,
               account = %self.label,
               outcome = "relay_held",
               "claude_login_reserved"

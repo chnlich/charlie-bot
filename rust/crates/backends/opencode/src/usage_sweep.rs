@@ -4,6 +4,7 @@
 //! The 2.0 store is never deleted from: its `event` table stays empty in use, and `event_sequence` feeds live writes.
 //! The usage log reads `session_message`, which the sweep never touches.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::path::Path;
 use std::time::Duration;
 
@@ -53,7 +54,7 @@ fn vacuum_store(db: &Path, proc_root: &Path, force: bool) -> anyhow::Result<()> 
     Ok(connection) => connection,
     Err(error) => {
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         db = %db.display(),
         error = %error,
         "storage_cool_opencode_connect_failed"
@@ -63,7 +64,7 @@ fn vacuum_store(db: &Path, proc_root: &Path, force: bool) -> anyhow::Result<()> 
   };
   if let Err(error) = vacuum_db(&connection, force) {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       db = %db.display(),
       error = %error,
       "storage_cool_opencode_vacuum_failed"
@@ -104,7 +105,7 @@ fn count_writers(proc_root: &Path) -> anyhow::Result<usize> {
       Ok(cmdline) => cmdline,
       Err(error) => {
         // The process vanished, or its cmdline is not readable by this process, so it is no writer this sweep can see.
-        tracing::debug!(target: "charliebot_agents", pid, error = %error, "storage_cool_opencode_cmdline_unreadable");
+        tracing::debug!(target: AGENTS_LOG_TARGET, pid, error = %error, "storage_cool_opencode_cmdline_unreadable");
         continue;
       }
     };
@@ -142,7 +143,7 @@ fn pragma_value(db: &Path, pragma: &str) -> Option<i64> {
     Ok(value) => Some(value),
     Err(error) => {
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         db = %db.display(),
         error = %error,
         "storage_cool_opencode_scan_failed"

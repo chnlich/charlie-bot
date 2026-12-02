@@ -1,6 +1,7 @@
 //! The charlie-code NDJSON translator. Each event maps to its CC event. The translator keeps each command's text by
 //! id, so a progress ping can name the command it reports on.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 
 use anyhow::{Context, bail};
@@ -78,7 +79,7 @@ impl CharlieCodeTranslator {
       )]),
       Some("context") => Ok(vec![context_reading(event)?]),
       other => {
-        tracing::debug!(target: "charliebot_agents", event_type = ?other, "charlie_code_unknown_event");
+        tracing::debug!(target: AGENTS_LOG_TARGET, event_type = ?other, "charlie_code_unknown_event");
         Ok(Vec::new())
       }
     }
@@ -102,7 +103,7 @@ impl CharlieCodeTranslator {
       Some(raw) => format!(": {}", command_note(raw)),
       None => {
         // A progress ping replayed after a server restart finds no registered command. Its note names no command.
-        tracing::debug!(target: "charliebot_agents", id, "charlie_code_progress_unknown_command");
+        tracing::debug!(target: AGENTS_LOG_TARGET, id, "charlie_code_progress_unknown_command");
         String::new()
       }
     };
@@ -149,7 +150,7 @@ fn context_reading_int(field: &str, value: Option<&Value>) -> Option<i64> {
     Some(value) => match value.as_i64() {
       Some(number) => Some(number),
       None => {
-        tracing::warn!(target: "charliebot_agents", field, value = %value, "charlie_code_context_reading_bad_field");
+        tracing::warn!(target: AGENTS_LOG_TARGET, field, value = %value, "charlie_code_context_reading_bad_field");
         None
       }
     },

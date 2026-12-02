@@ -1,5 +1,6 @@
 //! The cc-claude command, environment, translator, and context reading.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
@@ -160,7 +161,7 @@ fn warn_unparseable_window(window: &str) {
   let key = format!("window:{window}");
   if remember_warning(key) {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       variable = claude_launch::AUTO_COMPACT_WINDOW_ENV,
       window,
       "claude_declared_window_unparseable_window"
@@ -172,7 +173,7 @@ fn warn_degraded_window(variable: &str, value: &str) {
   let key = format!("degraded:{variable}:{value}");
   if remember_warning(key) {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       variable,
       value,
       reason = "forwarded but semantics not modelled; returning declared window without compaction point",

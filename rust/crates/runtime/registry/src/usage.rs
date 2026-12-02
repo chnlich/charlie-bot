@@ -183,7 +183,8 @@ pub fn member_reading_from_windows(
   let now_inner = now.into_inner();
   let near_horizon = now_inner + NEAR_EXHAUSTION_RESET_HORIZON;
   let mut member_windows = Vec::new();
-  for window in windows.iter().filter(|window| !panel_window_expired(window, sampled, now)) {
+  let open_windows = windows.iter().filter(|window| !panel_window_expired(window, sampled, now));
+  for window in open_windows {
     let object = window.as_object().ok_or_else(|| anyhow::anyhow!("a quota panel window is not an object"))?;
     let utilization = object
       .get(PANEL_UTILIZATION)

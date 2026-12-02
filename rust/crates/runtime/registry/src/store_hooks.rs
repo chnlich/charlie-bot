@@ -205,7 +205,8 @@ fn subtree_roots(
     }
     if let Some(root_id) = root {
       let root_owned = root_id.to_string();
-      for member in chain.into_iter().chain(std::iter::once(start.id.as_str())) {
+      let members = chain.into_iter().chain(std::iter::once(start.id.as_str()));
+      for member in members {
         roots.insert(member.to_string(), root_owned.clone());
       }
       if include_root {

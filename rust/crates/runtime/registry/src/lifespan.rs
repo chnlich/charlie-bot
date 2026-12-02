@@ -200,7 +200,8 @@ impl Lifespan {
     let mut step_closes = Vec::new();
     let started_services = std::mem::take(&mut self.started);
     for phase in [Phase::Ready, Phase::Early] {
-      for (_, service) in started_services.iter().rev().filter(|(started, _)| *started == phase) {
+      let services_in_phase = started_services.iter().rev().filter(|(started, _)| *started == phase);
+      for (_, service) in services_in_phase {
         let name = service.name();
         let started = Instant::now();
         if let Err(error) = service.stop().await.with_context(|| format!("service {name:?} failed to stop")) {

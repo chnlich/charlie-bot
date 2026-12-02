@@ -4,7 +4,7 @@
 // served home against the mock home, runs the chosen scenarios and writes one JSON file for the side.
 //
 //   node bench.mjs --side before|after --out <file.json> --mock-home <dir> --mock-home-bin <path> \
-//     --reply-dir <dir> --assets <dir> --commit <text> [--repetitions N] \
+//     --reply-dir <dir> --assets <dir> --commit <text> --harness-commit <sha> [--repetitions N] \
 //     [--scenarios background,held,reset,stream,starred,threads] [--open-cpu-rate RATE]
 //
 // Exit: 0 when the scenarios were measured (the verdicts are in the JSON and the table); 1 when a measurement failed.
@@ -118,6 +118,7 @@ function parseArgs(argv) {
     '--reply-dir': 'replyDir',
     '--assets': 'assets',
     '--commit': 'commit',
+    '--harness-commit': 'harnessCommit',
     '--repetitions': 'repetitions',
     '--scenario-repetitions': 'scenarioRepetitions',
     '--scenarios': 'scenarios',
@@ -134,7 +135,10 @@ function parseArgs(argv) {
     }
     args[key] = argv[index + 1];
   }
-  for (const required of ['side', 'out', 'mockHome', 'mockHomeBin', 'replyDir', 'assets', 'commit', 'lockWait']) {
+  const requiredFlags = [
+    'side', 'out', 'mockHome', 'mockHomeBin', 'replyDir', 'assets', 'commit', 'harnessCommit', 'lockWait',
+  ];
+  for (const required of requiredFlags) {
     if (args[required] === undefined) {
       throw new Error(`--${required.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)} is required`);
     }
@@ -320,6 +324,7 @@ function buildSide({
   const side = {
     side: args.side,
     commit: args.commit,
+    harnessCommit: args.harnessCommit,
     startedAt,
     finishedAt,
     status,

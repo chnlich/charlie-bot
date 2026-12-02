@@ -115,7 +115,8 @@ The trial points `TMPDIR` into its tree, and Chrome's process-singleton socket p
 caller's own `TMPDIR` to Chrome as `POOR_NETWORK_CHROME_TMPDIR`.
 
 Output: `DIR/<run id>/before.json` and `after.json`, one per side, with the link, the targets, the Chrome version, the
-asset hashes, the session ids, the view as measured against the live view, and every repetition's raw numbers. The
+harness commit (`harnessCommit`: the commit whose `dev/poor-network` ran the bench), the asset hashes, the session ids,
+the view as measured against the live view, and every repetition's raw numbers. The
 summary table prints to stdout, with the view line and the live readback line.
 
 ## Link profile and targets

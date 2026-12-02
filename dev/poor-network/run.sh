@@ -243,6 +243,8 @@ chrome_version=$("$chrome" --version 2>/dev/null | head -1)
 [[ -n $chrome_version ]] || die 2 "$chrome --version printed nothing"
 
 bench_tree=$(git -C "$tree" rev-parse 'HEAD:dev/poor-network')
+# The commit whose dev/poor-network ran the bench: every side's JSON names it, whatever server each side measures.
+harness_commit=$(git -C "$tree" rev-parse HEAD)
 after_commit=$(git -C "$tree" rev-parse HEAD)
 after_src=$tree
 after_label="tree $(git -C "$tree" rev-parse 'HEAD^{tree}')"
@@ -559,7 +561,7 @@ run_side() {
     "$commit" "$server_bin" -- \
     node "$BENCH_DIR/bench.mjs" --side "$name" --out "$run_dir/$name.json" \
       --mock-home "$mock_home" --mock-home-bin "$mock_bin" --reply-dir "$run_dir/replies" \
-      --assets "$POOR_NETWORK_ASSETS" --commit "$label" \
+      --assets "$POOR_NETWORK_ASSETS" --commit "$label" --harness-commit "$harness_commit" \
       --repetitions "$repetitions" --scenarios "$side_scenarios" --open-conditions "$side_conditions" \
       --lock-wait "$lock_wait" \
       ${open_rate_args+"${open_rate_args[@]}"} ${expect_args+"${expect_args[@]}"} \

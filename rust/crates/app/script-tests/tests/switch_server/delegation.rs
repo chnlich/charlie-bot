@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
 use serde_json::{Value, json};
 
-use super::world::{World, fake_charliebot, replace_charliebot, write_behavior};
+use super::world::{World, fake_charliebot, replace_charliebot, repo_switch, step_target_sha, write_behavior};
 
 const DELEGATE: &str = "POST /api/internal/delegate";
 const DELEGATION_CANCEL: &str = "POST /api/sessions/delegation-child/runs/task-run/cancel";
@@ -44,6 +44,32 @@ fn release_calls(world: &World, sha: &str) -> Vec<String> {
     .lines()
     .map(String::from)
     .collect()
+}
+
+/// The exact task spec in the switch's delegate body, through the validator the server's delegate route applies.
+#[test]
+#[ignore = "integration"]
+fn test_delegation_task_spec_passes_the_delegate_validator() {
+  let sandbox = Sandbox::new();
+  let env = sandbox.env();
+  let repo = harness::repo_root();
+  let snippet = r#"source "$1" rust "$2" &&
+HELPER_BIN="$3" &&
+CHECK_SESSION=spec-session &&
+CHECK_BACKEND=spec-backend &&
+REPO_ROOT="$4" &&
+delegation_body"#;
+  let mut command = harness::command("bash", &env);
+  command.args(["-c", snippet, "bash"]).arg(repo_switch()).arg(step_target_sha()).arg(fake_charliebot()).arg(&repo);
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let body: Value = serde_json::from_str(&run.stdout).expect("the delegation body is JSON");
+  let spec = body
+    .get(charliebot_tasks::routes::DELEGATE_DESCRIPTION_FIELD)
+    .and_then(Value::as_str)
+    .expect("the delegation body carries its task spec");
+  charliebot_tasks::expected_outputs::validate(spec, repo.to_str()).unwrap();
 }
 
 #[test]

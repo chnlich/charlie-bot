@@ -880,6 +880,8 @@ probe_turn() {
 DELEGATION_TASK='Run `git rev-parse --short HEAD` once in your worktree and reply with its output. This reads the '\
 'checked-out commit and changes no file. Do not change or commit any file. The check needs the worktree as the server '\
 'created it.'
+# The server's delegate route refuses a spec without this section; `- (none)` declares that the check produces no file.
+DELEGATION_TASK+=$'\n\n## Expected Outputs\n- (none)'
 
 # delegation_fail STEP MESSAGE: logs the step of the check that failed, with the server's words. The caller returns 1
 # after it.

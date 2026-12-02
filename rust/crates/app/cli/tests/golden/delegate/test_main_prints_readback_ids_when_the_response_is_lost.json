@@ -11,9 +11,9 @@
   "cwd": "{root}",
   "files": {
     "home/config.yaml": "server:\n  port: {port}\n",
-    "home/sessions/ed36ecfa-7dd4-540f-b8e1-b75a2b385ecd/metadata.json": "{\"id\":\"ed36ecfa-7dd4-540f-b8e1-b75a2b385ecd\",\"name\":\"worker\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nDo work.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"implement\"}}",
-    "home/sessions/ed36ecfa-7dd4-540f-b8e1-b75a2b385ecd/data/runs/2c5ba421-3853-5c7a-a7d3-d2384fd94a2f/metadata.json": "{}",
-    "task_spec.md": "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n"
+    "home/sessions/220b465d-1cbf-57ff-952e-06b7414a0664/metadata.json": "{\"id\":\"220b465d-1cbf-57ff-952e-06b7414a0664\",\"name\":\"worker\",\"profile\":\"worker\",\"task_parent_id\":\"s1\",\"task\":{\"goal\":\"## Goal\\nDo work.\\n\\n## Source Files\\n- (none)\\n\\n## Required Behavior\\nImplement the requested behavior.\\n\\n## Expected Outputs\\n- (none)\\n\\n## Acceptance Tests\\nRun focused tests.\\n\\n## Reviewer Checklist\\nCheck the contract.\\n\\n## Out of Scope\\nDo not change unrelated files.\\n\",\"task_type\":\"implement\"}}",
+    "home/sessions/220b465d-1cbf-57ff-952e-06b7414a0664/data/runs/077a93b6-3305-5688-a3ca-b686a7f9a50e/metadata.json": "{}",
+    "task_spec.md": "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n"
   },
   "responses": [
     {
@@ -21,7 +21,7 @@
     }
   ],
   "expect": {
-    "stdout": "{\n  \"session_id\": \"ed36ecfa-7dd4-540f-b8e1-b75a2b385ecd\",\n  \"run_id\": \"2c5ba421-3853-5c7a-a7d3-d2384fd94a2f\"\n}\n",
+    "stdout": "{\n  \"session_id\": \"220b465d-1cbf-57ff-952e-06b7414a0664\",\n  \"run_id\": \"077a93b6-3305-5688-a3ca-b686a7f9a50e\"\n}\n",
     "stderr": "Worker spawned in the background; the completion summary arrives as an async wake-up.\n",
     "exit": 0,
     "requests": [
@@ -36,7 +36,7 @@
         },
         "body": {
           "session_id": "s1",
-          "description": "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n",
+          "description": "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Expected Outputs\n- (none)\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n",
           "keep_worktree": false,
           "task_type": "implement",
           "delegate_invocation": {

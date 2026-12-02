@@ -256,7 +256,7 @@ fn register_test_handler(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// The goal of a task whose rounds stay running until the test ends them. The synthetic backend holds a launch that
 /// carries this text open with `sleep`; every other launch prints a result and exits.
-pub const HELD_ROUND_GOAL: &str = "Synthetic held round";
+pub const HELD_ROUND_GOAL: &str = "Synthetic held round\n\n## Expected Outputs\n- (none)";
 
 struct TestBackendFactory;
 

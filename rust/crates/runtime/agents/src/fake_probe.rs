@@ -76,7 +76,8 @@ fn run_step(step: Step) {
   match step {
     Step::RecordArgv(path) => {
       let mut text = Vec::new();
-      for arg in env::args_os().skip(1) {
+      let arguments = env::args_os().skip(1);
+      for arg in arguments {
         text.extend_from_slice(arg.as_encoded_bytes());
         text.push(b'\n');
       }

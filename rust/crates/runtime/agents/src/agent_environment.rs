@@ -45,7 +45,8 @@ pub fn agent_environment(
     bail!("PATH is not set in the server environment; the agent environment places the server binary directory on it");
   };
   let mut values = inherited.clone();
-  for name in ACTIVATION_VARIABLES.into_iter().chain(GITHUB_ENVIRONMENT_VARIABLES) {
+  let names_to_remove = ACTIVATION_VARIABLES.into_iter().chain(GITHUB_ENVIRONMENT_VARIABLES);
+  for name in names_to_remove {
     values.remove(name);
   }
   let leading = [gh_wrapper_dir, ssh_guard_dir, server_bin_dir];

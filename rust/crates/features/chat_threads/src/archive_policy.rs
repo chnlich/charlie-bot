@@ -35,15 +35,17 @@ fn config_error(error: charliebot_core::config::ConfigError) -> StoreError {
   StoreError::new(error.to_string())
 }
 
-/// Write the configured archive policy onto one existing thread session, with this binding observation as its inbound
-/// time. A session that already carries an inbound time keeps that earlier start.
+/// Write the configured archive policy onto one existing thread session under the archive commit lock. This binding
+/// observation becomes its latest inbound time.
 pub async fn write_binding_policy(
   features: &FeatureContext,
   session_id: &str,
 ) -> StoreResult<Option<charliebot_store::metadata::SessionMetadata>> {
   let config = features.config.get().map_err(config_error)?;
-  session_archive::write_fields(
+  let guard = features.store.control_lock().await;
+  session_archive::write_fields_locked(
     &features.store,
+    &guard,
     session_id,
     configured_mode(&config).as_str(),
     Some(UtcDateTime::now()),

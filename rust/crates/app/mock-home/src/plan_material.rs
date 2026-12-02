@@ -34,10 +34,13 @@ use crate::replies::fnv1a;
 use crate::rng::Rng;
 use crate::text;
 
-/// The sentence prose of each plan page is this many times the template's length. The template's own prose gives a
-/// median page of 16.8 KB, and each step of the scale adds about 4.5 KB to it; the live store's median version file is
-/// 26.9 KB (2,511 files, counted on 2026-12-01).
-const PROSE_SCALE: usize = 3;
+/// The prose scales of a lineage's pages, as (scale, cumulative share out of 100) rungs. A page's sentence prose is the
+/// scale times the template's prose length: the template's own prose gives a page of 16.8 KB at scale 1, and each step
+/// adds about 4.5 KB. The rungs follow the live store's version files, the 2,511 that its registries name and that are
+/// on disk, counted on 2026-12-01: median 26.9 KB, p90 60.0 KB, p95 76.6 KB, max 190.0 KB. The live store's version
+/// files have a long tail, which the top rungs keep.
+const PROSE_SCALES: [(usize, u64); 12] =
+  [(1, 10), (2, 30), (3, 56), (4, 64), (5, 70), (7, 78), (9, 85), (11, 93), (15, 96), (22, 98), (26, 99), (40, 100)];
 /// The share of manager sessions that hold plans, in percent: 770 of the 2,738 manager sessions of the live store hold a
 /// `plans.json`, measured on 2026-12-01 (28.1 %).
 const PLAN_SESSION_PERCENT: u64 = 28;
@@ -163,8 +166,18 @@ fn share_of(draw: u64) -> Share {
   }
 }
 
+/// The prose scale of a lineage's pages: the rung whose cumulative share holds `draw`, out of 100.
+fn prose_scale_of(draw: u64) -> usize {
+  PROSE_SCALES
+    .iter()
+    .find(|(_, below)| draw < *below)
+    .map(|(scale, _)| *scale)
+    .expect("the rungs cover every draw below 100")
+}
+
 /// Lineage `number` of the session: its title, its versions and their pages, and its state. Its versions are written
-/// one after another, each a little later than the one before.
+/// one after another, each a little later than the one before. Its pages share one prose scale, drawn from a stream of
+/// its own, so the lineage's counts, states and triggers draw as they did before the scales.
 fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Language) -> Result<Lineage> {
   let mut rng = Rng::new(fnv1a(format!("{session}/plan/{number}").as_bytes()));
   let title = text::title(&mut rng, language);
@@ -175,6 +188,7 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
   let version_count = rng.range(1, MAX_VERSIONS);
   let base = if rng.below(100) < BASE_PERCENT { base_of(&mut rng) } else { Value::Null };
   let share = share_of(rng.below(100));
+  let scale = prose_scale_of(Rng::new(fnv1a(format!("{session}/plan/{number}/length").as_bytes())).below(100));
   let body = template_body(PLAN_TEMPLATE).map_err(anyhow::Error::msg).context("the plan template")?;
 
   let mut moment = started_at + TimeDelta::minutes(rng.range(0, 3 * 24 * 60) as i64);
@@ -186,7 +200,7 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
   let mut sections: Vec<String> = Vec::new();
   for version in 1..=version_count {
     let mut fill_rng = Rng::new(fnv1a(format!("{session}/plan/{number}/v{version}").as_bytes()));
-    let filled = fill_body(body, &mut fill_rng, language, PROSE_SCALE)?;
+    let filled = fill_body(body, &mut fill_rng, language, scale)?;
     let fresh = section_spans(&filled)?;
     if version == 1 {
       sections = fresh.iter().map(|span| filled[span.clone()].to_string()).collect();

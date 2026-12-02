@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
 
 import { closeAllLive, trackLive } from './live.mjs';
 import { BenchGate, LockWaitTimeout, RELEASE_TAKE_MS } from './step-gate.mjs';
@@ -21,12 +21,17 @@ process.env.HOME = home;
 // The gates take the scratch lock: lock.sh names the user's own lock otherwise, and a test must not wait on a real run.
 const lockFile = path.join(home, 'pn-runs', '.bench.lock');
 process.env.BENCH_LOCK_FILE = lockFile;
-// Every gate a test opens, closed at the end, so a failed assertion cannot leave the lock held for the next test.
+// Every gate a test opens is closed when that test ends, a failed assertion included: afterEach runs after each test
+// whether it passed or failed. after() closes any gate still open at the end of the file.
 const gates = [];
-after(async () => {
-  for (const gate of gates) {
+async function closeGates() {
+  for (const gate of gates.splice(0)) {
     await gate.close();
   }
+}
+afterEach(closeGates);
+after(async () => {
+  await closeGates();
   process.env.HOME = savedHome;
   if (savedLockFile === undefined) {
     delete process.env.BENCH_LOCK_FILE;
@@ -74,22 +79,63 @@ function queueWaiter(wait, script, args) {
   return { child, closed };
 }
 
+// The message for a waiter list: a heading with the count, then one line per pid with its command line (NUL bytes
+// shown as spaces) and its start time in clock ticks. A pid whose /proc entry is gone is named as gone; any other read
+// error is named with its code and message. The function does not throw.
+function describeWaiterPids(pids, heading) {
+  const lines = [`${heading} lists ${pids.length} pid(s):`];
+  for (const pid of pids) {
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // The command name sits in parentheses and may hold ')', so the fields start after the last ')'. Index 0 of
+      // those fields is field 3, so starttime (field 22) is index 19.
+      const starttime = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      lines.push(`  pid ${pid}: cmdline "${cmdline}", starttime ${starttime} ticks`);
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        lines.push(`  pid ${pid}: gone`);
+      } else {
+        lines.push(`  pid ${pid}: read failed: ${error.code} ${error.message}`);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
 test('a yield hands the lock to a process queued during the step, and the gate queues again', async () => {
   const gate = await openGate();
   await gate.take();
+  let captureYieldWaiters = false;
+  let yieldWaiterDetails = '';
+  const waiters = gate.waiters.bind(gate);
+  gate.waiters = async () => {
+    const pids = await waiters();
+    if (captureYieldWaiters) {
+      captureYieldWaiters = false;
+      yieldWaiterDetails = describeWaiterPids(pids, 'queued waiters before release');
+    }
+    return pids;
+  };
   const done = path.join(home, 'waiter-done');
   const { closed } = queueOutsideWaiter(done);
   await waitUntil(async () => (await gate.waiters()).length > 0);
+  captureYieldWaiters = true;
   const record = await gate.yieldIfWaited();
   assert.equal(await closed, 0);
   assert.ok(fs.existsSync(done), 'the queued process ran once the gate released the lock');
   assert.ok(record !== null, 'a queued process means a yield');
-  assert.equal(record.waiterPids.length, 1);
+  if (record.waiterPids.length !== 1) {
+    const description = [
+      yieldWaiterDetails,
+      describeWaiterPids(record.waiterPids, 'record.waiterPids after yield'),
+    ].join('\n');
+    assert.equal(record.waiterPids.length, 1, description);
+  }
   assert.ok(record.seenToReleaseMs >= 0);
   assert.ok(record.takersWaitMs >= 0);
   assert.equal(gate.held, true, 'the gate queues again after the yield');
   assert.equal(gate.yields.length, 1);
-  await gate.close();
 });
 
 test('a step ends with the yield rule: a process queued during the step gets the lock when the step returns', async () => {
@@ -109,7 +155,6 @@ test('a step ends with the yield rule: a process queued during the step gets the
   assert.equal(gate.held, true, 'the gate queues again after the yield');
   const quiet = await gate.step('measure', 'nothing queued', () => 'value');
   assert.equal(quiet.yielded, false);
-  await gate.close();
 });
 
 test('nothing queued means no yield, and the gate keeps the lock', async () => {
@@ -117,7 +162,6 @@ test('nothing queued means no yield, and the gate keeps the lock', async () => {
   await gate.take();
   assert.equal(await gate.yieldIfWaited(), null);
   assert.equal(gate.held, true);
-  await gate.close();
 });
 
 // Both waiters queue before the yield. The one that takes the lock first makes the marker and holds it past
@@ -135,7 +179,6 @@ test('a yield waits out a taker that holds past RELEASE_TAKE_MS, then retakes', 
   assert.equal(record.waiterPids.length, 2);
   assert.ok(record.takersWaitMs >= RELEASE_TAKE_MS, `the takers' wait ${record.takersWaitMs} ms covers the first hold`);
   assert.equal(gate.held, true, 'the gate queues again after the yield');
-  await gate.close();
 });
 
 test('a free lock with a queued pid that never takes it fails the yield after takeMs of lock-free time', async () => {
@@ -151,7 +194,6 @@ test('a free lock with a queued pid that never takes it fails the yield after ta
   await gate.open();
   await gate.take();
   await assert.rejects(gate.yieldIfWaited(), /queued process 424242 did not take the bench lock/);
-  await gate.close();
 });
 
 test('a yield whose takers outlast the budget throws with the waiting pid and holder', { timeout: 30000 }, async () => {
@@ -169,7 +211,6 @@ test('a yield whose takers outlast the budget throws with the waiting pid and ho
   const waitingPid = waiters.map(({ child }) => child.pid).find((pid) => pid !== holderPid);
   assert.match(error.message, new RegExp(`waiting pids ${waitingPid}; holder ${holderPid} start=`));
   assert.deepEqual(await Promise.all(waiters.map(({ closed }) => closed)), [0, 0]);
-  await gate.close();
 });
 
 test('a yield whose retake outlasts the lock-wait budget throws with the holder', { timeout: 30000 }, async () => {
@@ -182,7 +223,6 @@ test('a yield whose retake outlasts the lock-wait budget throws with the holder'
   assert.ok(error instanceof LockWaitTimeout, `the yield throws a LockWaitTimeout, got ${error}`);
   assert.match(error.message, new RegExp(`waiting pids none; holder ${waiter.child.pid} start=`));
   assert.equal(await waiter.closed, 0);
-  await gate.close();
 });
 
 test('a step past its cap is stopped and runs once more; a second pass past the cap ends it as capped', async () => {
@@ -208,7 +248,6 @@ test('a step past its cap is stopped and runs once more; a second pass past the 
   assert.equal(after2.status, 'ok');
   assert.equal(after2.value, 'value');
   assert.equal(gate.held, true);
-  await gate.close();
 });
 
 test('a step that passes its cap once and then finishes is kept as ok on its second pass', async () => {
@@ -223,7 +262,6 @@ test('a step that passes its cap once and then finishes is kept as ok on its sec
   assert.equal(result.value, 'second');
   assert.equal(result.unit.attempt, 2);
   assert.deepEqual(gate.units.map((unit) => unit.status), ['capped', 'ok']);
-  await gate.close();
 });
 
 test('a step that throws fails the caller, and the cap does not hide the error', async () => {
@@ -235,7 +273,6 @@ test('a step that throws fails the caller, and the cap does not hide the error',
     }),
     /the stage broke/,
   );
-  await gate.close();
 });
 
 test('a capped step leaves no child holding the lock: its child is stopped, and a queued process gets the lock', async () => {
@@ -260,7 +297,6 @@ test('a capped step leaves no child holding the lock: its child is stopped, and 
   assert.equal(await closed, 0);
   assert.ok(fs.existsSync(done));
   assert.ok(record !== null);
-  await gate.close();
 });
 
 // The file each descriptor of a child process names, as the child lists them.
@@ -275,7 +311,6 @@ test('the lock descriptor is close-on-exec: no child of the bench holds the lock
   // The control: a child given the descriptor on purpose lists the lock file, so the check above can see one.
   const given = spawnSync('bash', ['-c', LIST_FDS], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', gate.descriptor] });
   assert.ok(given.stdout.split('\n').includes(lockFile), 'the control child lists the lock file');
-  await gate.close();
 });
 
 test('closing the gate releases a lock it still holds', async () => {
@@ -287,6 +322,25 @@ test('closing the gate releases a lock it still holds', async () => {
   await gate.close();
   assert.equal(await closed, 0);
   assert.ok(fs.existsSync(done), 'the queued process got the lock once the gate closed');
+});
+
+// The holder: its assertion fails while it holds the gate. assert.throws catches that failure, so this test passes and
+// ends with the gate held, as a test whose assertion fails there does. afterEach releases the gate once it ends.
+test('a test whose assertion fails while it holds the gate ends with the gate held', async () => {
+  const gate = await openGate();
+  await gate.take();
+  assert.throws(
+    () => assert.equal(gate.held, false, 'the holder fails while it holds the gate'),
+    assert.AssertionError,
+  );
+});
+
+// The proof: the next test takes the gate within the normal 30 s budget. Without the release, take() waits out the
+// budget and throws LockWaitTimeout.
+test('the test after a failed holder takes the gate within its 30 s budget', async () => {
+  const gate = await openGate();
+  await gate.take();
+  assert.equal(gate.held, true, 'the gate is taken within the 30 s budget after a failed holder held it');
 });
 
 test('closeAllLive stops every resource it can and names the one it cannot', async () => {

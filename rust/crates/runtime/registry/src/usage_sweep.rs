@@ -1,6 +1,7 @@
 //! The cold-storage sweep's per-category counter: the files one source deletes, their bytes, and the
 //! [`CategoryResult`] the source reports.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::fs;
 use std::path::Path;
 
@@ -24,7 +25,7 @@ impl SweepCounter {
       Ok(metadata) => metadata.len(),
       Err(error) => {
         tracing::warn!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           path = %path.display(),
           error = %error,
           "{}",
@@ -35,7 +36,7 @@ impl SweepCounter {
     };
     if !dry_run && let Err(error) = fs::remove_file(path) {
       tracing::warn!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         path = %path.display(),
         error = %error,
         "{}",

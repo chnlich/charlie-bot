@@ -1,5 +1,6 @@
 //! The shared opencode server and its turn ownership.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
@@ -473,7 +474,7 @@ impl Turn {
       return Ok(());
     };
     let turn_steps = if !server.process_alive() {
-      tracing::info!(target: "charliebot_agents", session_id = %self.session_id, "opencode_turn_end_steps_skipped");
+      tracing::info!(target: AGENTS_LOG_TARGET, session_id = %self.session_id, "opencode_turn_end_steps_skipped");
       Ok(())
     } else {
       async {
@@ -492,7 +493,7 @@ impl Turn {
     match (turn_steps, release) {
       (Err(error), Err(release_error)) => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           directory = %self.directory,
           error = %release_error,
           "opencode_release_failed_during_turn_cleanup"
@@ -532,25 +533,25 @@ impl ServerProcess {
     let mut file = match File::open(&self.log_path) {
       Ok(file) => file,
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", path = %self.log_path.display(), error = %error, "opencode_log_tail_unavailable");
+        tracing::debug!(target: AGENTS_LOG_TARGET, path = %self.log_path.display(), error = %error, "opencode_log_tail_unavailable");
         return String::new();
       }
     };
     let length = match file.metadata() {
       Ok(metadata) => metadata.len(),
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", path = %self.log_path.display(), error = %error, "opencode_log_tail_unavailable");
+        tracing::debug!(target: AGENTS_LOG_TARGET, path = %self.log_path.display(), error = %error, "opencode_log_tail_unavailable");
         return String::new();
       }
     };
     let start = length.saturating_sub(OUTPUT_TAIL_BYTES as u64);
     if file.seek(SeekFrom::Start(start)).is_err() {
-      tracing::debug!(target: "charliebot_agents", path = %self.log_path.display(), "opencode_log_tail_seek_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, path = %self.log_path.display(), "opencode_log_tail_seek_failed");
       return String::new();
     }
     let mut bytes = Vec::with_capacity((length - start) as usize);
     if file.read_to_end(&mut bytes).is_err() {
-      tracing::debug!(target: "charliebot_agents", path = %self.log_path.display(), "opencode_log_tail_read_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, path = %self.log_path.display(), "opencode_log_tail_read_failed");
       return String::new();
     }
     String::from_utf8_lossy(&bytes).trim().to_string()
@@ -682,7 +683,7 @@ impl OpenCodeServer {
       match tokio::time::timeout(Duration::from_secs(1), reader_done.changed()).await {
         Ok(Ok(())) | Err(_) => {}
         Ok(Err(error)) => {
-          tracing::warn!(target: "charliebot_agents", error = %error, "opencode_reader_done_wait_failed");
+          tracing::warn!(target: AGENTS_LOG_TARGET, error = %error, "opencode_reader_done_wait_failed");
         }
       }
     }
@@ -759,7 +760,7 @@ impl OpenCodeServer {
           tokio::time::sleep(Duration::from_millis(25)).await;
         }
         if let Err(error) = turn.finish().await {
-          tracing::error!(target: "charliebot_agents", session_id = %turn.session_id, error = %error, "opencode_adopted_turn_end_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, session_id = %turn.session_id, error = %error, "opencode_adopted_turn_end_failed");
         }
       }));
     }
@@ -767,7 +768,7 @@ impl OpenCodeServer {
       let server = Arc::clone(self);
       self.track(tokio::spawn(async move {
         if let Err(error) = server.stop().await {
-          tracing::error!(target: "charliebot_agents", error = %error, "opencode_orphan_server_stop_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_orphan_server_stop_failed");
         }
       }));
     }
@@ -954,7 +955,7 @@ impl OpenCodeServer {
     self.observe_start_claims_test();
     if let Err(error) = self.start_locked().await {
       if let Err(cleanup_error) = self.shutdown_locked(false).await {
-        tracing::error!(target: "charliebot_agents", error = %cleanup_error, "opencode_start_cleanup_failed");
+        tracing::error!(target: AGENTS_LOG_TARGET, error = %cleanup_error, "opencode_start_cleanup_failed");
       }
       return Err(error);
     }
@@ -1108,7 +1109,7 @@ impl OpenCodeServer {
       let server = Arc::clone(self);
       self.track(tokio::spawn(async move {
         if let Err(error) = server.stop().await {
-          tracing::error!(target: "charliebot_agents", error = %error, "opencode_adopted_server_stop_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_adopted_server_stop_failed");
         }
       }));
     }
@@ -1278,7 +1279,7 @@ impl OpenCodeServer {
         Err(error) => Err(error.to_string()),
       };
       if exit_tx.send(Some(code)).is_err() {
-        tracing::debug!(target: "charliebot_agents", pid, "opencode_exit_receiver_dropped");
+        tracing::debug!(target: AGENTS_LOG_TARGET, pid, "opencode_exit_receiver_dropped");
       }
     });
     let url = self.read_listening_url(&process).await?;
@@ -1310,7 +1311,7 @@ impl OpenCodeServer {
     self.start_exit_watcher();
     self.await_connected().await?;
     self.arm_idle();
-    tracing::info!(target: "charliebot_agents", pid, url, version, "opencode_server_started");
+    tracing::info!(target: AGENTS_LOG_TARGET, pid, url, version, "opencode_server_started");
     Ok(())
   }
 
@@ -1390,11 +1391,11 @@ impl OpenCodeServer {
         turn.push(TurnEvent::Event(event));
       }
     } else if event_type == protocol::EXECUTION_STARTED {
-      tracing::warn!(target: "charliebot_agents", session_id, "opencode_unclaimed_execution_interrupted");
+      tracing::warn!(target: AGENTS_LOG_TARGET, session_id, "opencode_unclaimed_execution_interrupted");
       let server = Arc::clone(self);
       self.track(tokio::spawn(async move {
         if let Err(error) = server.interrupt(&session_id).await {
-          tracing::error!(target: "charliebot_agents", session_id, error = %error, "opencode_unclaimed_interrupt_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, session_id, error = %error, "opencode_unclaimed_interrupt_failed");
         }
       }));
     }
@@ -1406,7 +1407,7 @@ impl OpenCodeServer {
     if let Some(process) = process
       && let Err(error) = relay::write_server_exit_reason(&process.record_path, reason.clone())
     {
-      tracing::error!(target: "charliebot_agents", path = %process.record_path.display(), error = %error, "opencode_server_exit_record_failed");
+      tracing::error!(target: AGENTS_LOG_TARGET, path = %process.record_path.display(), error = %error, "opencode_server_exit_record_failed");
     }
     let turns = {
       let mut state = self.state.lock().expect("opencode server state mutex is not poisoned");
@@ -1418,13 +1419,13 @@ impl OpenCodeServer {
     };
     for turn in &turns {
       if let Err(error) = turn.finish().await {
-        tracing::error!(target: "charliebot_agents", session_id = %turn.session_id, error = %error, "opencode_turn_end_failed");
+        tracing::error!(target: AGENTS_LOG_TARGET, session_id = %turn.session_id, error = %error, "opencode_turn_end_failed");
       }
     }
     if let Err(error) = self.shutdown_locked(true).await {
-      tracing::error!(target: "charliebot_agents", error = %error, "opencode_server_shutdown_failed");
+      tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_server_shutdown_failed");
     }
-    tracing::error!(target: "charliebot_agents", reason, turns = turns.len(), "opencode_server_lost");
+    tracing::error!(target: AGENTS_LOG_TARGET, reason, turns = turns.len(), "opencode_server_lost");
   }
 
   fn arm_idle(self: &Arc<Self>) {
@@ -1448,7 +1449,7 @@ impl OpenCodeServer {
       if let Some(server) = weak.upgrade()
         && let Err(error) = server.stop_when_idle(timeouts).await
       {
-        tracing::error!(target: "charliebot_agents", error = %error, "opencode_server_idle_check_failed");
+        tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_server_idle_check_failed");
       }
     }));
   }
@@ -1488,7 +1489,7 @@ impl OpenCodeServer {
       }
     };
     if let Some((pid, rss_mb)) = heavy_shutdown {
-      tracing::info!(target: "charliebot_agents", pid, rss_mb = round_rss(rss_mb), "opencode_server_heavy_exit");
+      tracing::info!(target: AGENTS_LOG_TARGET, pid, rss_mb = round_rss(rss_mb), "opencode_server_heavy_exit");
       #[cfg(test)]
       self.wait_heavy_shutdown_gate_test().await;
       self.shutdown_locked(false).await?;
@@ -1513,10 +1514,10 @@ impl OpenCodeServer {
       state.process.as_ref().map(|process| process.pid)
     };
     if let Some(pid) = idle {
-      tracing::info!(target: "charliebot_agents", pid, "opencode_server_idle_exit");
+      tracing::info!(target: AGENTS_LOG_TARGET, pid, "opencode_server_idle_exit");
     }
     if let Err(error) = self.shutdown_locked(false).await {
-      tracing::error!(target: "charliebot_agents", error = %error, "opencode_server_idle_shutdown_failed");
+      tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "opencode_server_idle_shutdown_failed");
     }
     Ok(())
   }
@@ -1532,7 +1533,7 @@ impl OpenCodeServer {
     {
       kill_process_group(process.pid, Signal::SIGTERM);
       if tokio::time::timeout(self.timeouts()?.stop, wait_exit(process)).await.is_err() {
-        tracing::warn!(target: "charliebot_agents", pid = process.pid, "opencode_server_stop_timeout");
+        tracing::warn!(target: AGENTS_LOG_TARGET, pid = process.pid, "opencode_server_stop_timeout");
         kill_process_group(process.pid, Signal::SIGKILL);
         wait_exit(process).await?;
       }
@@ -1735,7 +1736,7 @@ async fn abort_and_join(task: JoinHandle<()>, current: Option<Id>) {
   if let Err(error) = task.await
     && !error.is_cancelled()
   {
-    tracing::warn!(target: "charliebot_agents", error = %error, "opencode_server_task_join_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, error = %error, "opencode_server_task_join_failed");
   }
 }
 

@@ -1,5 +1,6 @@
 //! Cold-cache compaction of an account's Claude transcript, on the model of the `backends.calls.compaction` option.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::BufRead;
@@ -443,7 +444,7 @@ async fn compact_with_sonnet_inner(
   })
   .await?;
   if !outcome.ok {
-    tracing::warn!(target: "charliebot_agents", session = %session_id, account = account_label, trigger, "claude_compaction_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, session = %session_id, account = account_label, trigger, "claude_compaction_failed");
   }
   Ok(outcome.ok)
 }
@@ -483,7 +484,7 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   };
   let before = count_compact_boundaries(&transcript)?;
   let baseline = newest_cost_state_model_usage(&transcript)?;
-  tracing::info!(target: "charliebot_agents", cc_session_id = session_id, pre_tokens, session = %log_session_id, account = account_label, trigger, "claude_compaction_starting");
+  tracing::info!(target: AGENTS_LOG_TARGET, cc_session_id = session_id, pre_tokens, session = %log_session_id, account = account_label, trigger, "claude_compaction_starting");
   let spec = SpawnSpec::new(
     program,
     argv.iter().skip(1).map(OsString::from).collect(),
@@ -537,7 +538,7 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
     let stderr_tail = stderr.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>();
     let error = outcome.error.as_deref().expect("failed compaction has an error");
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       cc_session_id = session_id,
       error,
       models = ?outcome.models,
@@ -564,7 +565,7 @@ async fn run_compaction_inner(run: CompactionRun<'_>) -> anyhow::Result<Compacti
   outcome.post_tokens =
     metadata.as_ref().and_then(|metadata| metadata.get(COMPACT_POST_TOKENS)).and_then(Value::as_i64);
   tracing::info!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     cc_session_id = session_id,
     pre_tokens = ?metadata.as_ref().and_then(|value| value.get(COMPACT_PRE_TOKENS)),
     post_tokens = ?outcome.post_tokens,
@@ -587,7 +588,7 @@ async fn fail(
   model: &str,
   trigger: Option<&str>,
 ) -> anyhow::Result<CompactionOutcome> {
-  tracing::warn!(target: "charliebot_agents", error, session = %log_session_id, account = account_label, trigger, "claude_compaction_failed");
+  tracing::warn!(target: AGENTS_LOG_TARGET, error, session = %log_session_id, account = account_label, trigger, "claude_compaction_failed");
   emit(charliebot_agents::event_builders::make_context_compact_failed_event(Some(error), Some(model), trigger)).await?;
   Ok(CompactionOutcome {
     ok: false,

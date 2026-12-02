@@ -3,6 +3,7 @@
 
 use anyhow::bail;
 use charliebot_core::event_types;
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::text_repr::{is_truthy, value_str};
 use charliebot_registry::backend::Translate;
 use serde_json::{Map, Value, json};
@@ -84,7 +85,7 @@ impl GeminiTranslator {
         Ok(events)
       }
       other => {
-        tracing::debug!(target: "charliebot_agents", r#type = ?other, "gemini_event_unhandled");
+        tracing::debug!(target: AGENTS_LOG_TARGET, r#type = ?other, "gemini_event_unhandled");
         Ok(self.flush())
       }
     }

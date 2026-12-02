@@ -1,5 +1,6 @@
 //! Timed, same-model compaction for idle Claude master sessions.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,12 +132,12 @@ impl IdleCompaction {
       match manager.fire_at_inner(&task_session_id, UtcDateTime::now(), true) {
         Ok(Some(compaction)) => {
           if let Err(error) = compaction.await {
-            tracing::error!(target: "charliebot_agents", session = %task_session_id, error = %error, "claude_idle_compaction_task_join_failed");
+            tracing::error!(target: AGENTS_LOG_TARGET, session = %task_session_id, error = %error, "claude_idle_compaction_task_join_failed");
           }
         }
         Ok(None) => {}
         Err(error) => {
-          tracing::error!(target: "charliebot_agents", session = %task_session_id, error = %error, "claude_idle_compaction_trigger_failed");
+          tracing::error!(target: AGENTS_LOG_TARGET, session = %task_session_id, error = %error, "claude_idle_compaction_trigger_failed");
         }
       }
     });
@@ -213,7 +214,7 @@ impl IdleCompaction {
         Err(error) => Err(format!("idle compaction task failed: {error}")),
       };
       if let Err(message) = &outcome {
-        tracing::error!(target: "charliebot_agents", session = %session_id, error = %message, "claude_idle_compaction_run_failed");
+        tracing::error!(target: AGENTS_LOG_TARGET, session = %session_id, error = %message, "claude_idle_compaction_run_failed");
       }
       // The entry goes before the outcome is sent, so a turn that starts next finds no running compaction.
       {
@@ -545,7 +546,7 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
           .await?;
           if outcome.ok {
             tracing::info!(
-              target: "charliebot_agents",
+              target: AGENTS_LOG_TARGET,
               session = %session_id,
               pre_tokens,
               post_tokens = ?outcome.post_tokens,

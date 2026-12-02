@@ -1,5 +1,6 @@
 //! Process-group shutdown follows a TERM-then-KILL grace period.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::future::Future;
 use std::time::Duration;
 
@@ -18,22 +19,22 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   let group = match unistd::getpgid(Some(process)) {
     Ok(group) => group,
     Err(nix::errno::Errno::ESRCH | nix::errno::Errno::EPERM) => {
-      tracing::debug!(target: "charliebot_agents", pid, sig = ?sig, "kill_pg_gone");
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       return false;
     }
     Err(error) => {
-      tracing::debug!(target: "charliebot_agents", pid, sig = ?sig, error = %error, "kill_pg_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, error = %error, "kill_pg_failed");
       return false;
     }
   };
   match signal::killpg(group, sig) {
     Ok(()) => true,
     Err(nix::errno::Errno::ESRCH | nix::errno::Errno::EPERM) => {
-      tracing::debug!(target: "charliebot_agents", pid, sig = ?sig, "kill_pg_gone");
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, "kill_pg_gone");
       false
     }
     Err(error) => {
-      tracing::debug!(target: "charliebot_agents", pid, sig = ?sig, error = %error, "kill_pg_failed");
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid, sig = ?sig, error = %error, "kill_pg_failed");
       false
     }
   }
@@ -78,7 +79,7 @@ where
   if let Err(error) = stderr_task.await
     && !error.is_cancelled()
   {
-    tracing::warn!(target: "charliebot_agents", pid, error = %error, "backend_stderr_stream_cancel_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "backend_stderr_stream_cancel_failed");
   }
   result
 }

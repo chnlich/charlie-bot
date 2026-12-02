@@ -4,6 +4,7 @@
 //! become hyphens) leaves a session id in its name. Any other name encodes a cwd that CharlieBot never handed a claude
 //! process, and the sweep never touches it.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -90,7 +91,7 @@ fn newest_mtime(root: &Path) -> Option<f64> {
     let entry = match entry {
       Ok(entry) => entry,
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", path = %error_path(&error), error = %error, "storage_cool_mtime_skip");
+        tracing::debug!(target: AGENTS_LOG_TARGET, path = %error_path(&error), error = %error, "storage_cool_mtime_skip");
         continue;
       }
     };
@@ -103,7 +104,7 @@ fn newest_mtime(root: &Path) -> Option<f64> {
         newest = Some(newest.map_or(mtime, |best| best.max(mtime)));
       }
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", path = %entry.path().display(), error = %error, "storage_cool_mtime_skip");
+        tracing::debug!(target: AGENTS_LOG_TARGET, path = %entry.path().display(), error = %error, "storage_cool_mtime_skip");
       }
     }
   }
@@ -122,7 +123,7 @@ fn idle_past_window(path: &Path, scope: &SweepScope) -> bool {
   match newest_mtime(path) {
     Some(newest) => scope.idle_past(newest),
     None => {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), "storage_cool_idle_probe_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), "storage_cool_idle_probe_failed");
       false
     }
   }
@@ -136,7 +137,7 @@ fn project_files(root: &Path) -> Vec<PathBuf> {
       Ok(entry) => entry,
       Err(error) => {
         tracing::warn!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           path = %error_path(&error),
           error = %error,
           "{}",
@@ -166,7 +167,7 @@ fn root_entries(roots: &[PathBuf]) -> Vec<PathBuf> {
       Ok(children) => entries.extend(children),
       Err(error) => {
         tracing::warn!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           dir = %root.display(),
           error = %error,
           "{}",
@@ -197,7 +198,7 @@ fn delete_project_dir(counter: &mut SweepCounter, path: &Path, dry_run: bool) {
   match fs::remove_dir_all(path) {
     Ok(()) => counter.count_one(),
     Err(error) => {
-      tracing::warn!(target: "charliebot_agents", path = %path.display(), error = %error, "storage_cool_dir_delete_failed");
+      tracing::warn!(target: AGENTS_LOG_TARGET, path = %path.display(), error = %error, "storage_cool_dir_delete_failed");
     }
   }
 }

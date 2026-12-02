@@ -5,6 +5,7 @@
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
 use charliebot_core::web_search::TOOL_NAME;
@@ -88,7 +89,7 @@ impl CodexTranslator {
       // names the type and the thread the run has reached.
       _ => {
         tracing::error!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           r#type = event_type,
           thread_id = ?self.thread_id,
           "codex_event_unhandled"
@@ -358,7 +359,7 @@ fn mcp_tool_call(event: &Map<String, Value>, item: &Map<String, Value>) -> Vec<V
         Value::String(raw) => match serde_json::from_str::<Value>(&raw) {
           Ok(parsed) => parsed,
           Err(_) => {
-            tracing::warn!(target: "charliebot_agents", raw_arguments = %raw, "codex_malformed_tool_args");
+            tracing::warn!(target: AGENTS_LOG_TARGET, raw_arguments = %raw, "codex_malformed_tool_args");
             json!({"raw": raw})
           }
         },

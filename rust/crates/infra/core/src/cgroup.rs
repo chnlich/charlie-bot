@@ -1,5 +1,6 @@
 //! Shared names and cleanup for per-session process cgroups.
 
+use crate::logging::AGENTS_LOG_TARGET;
 use std::ffi::CStr;
 use std::fs;
 use std::io;
@@ -182,7 +183,7 @@ fn end_session_browsers_with_wait(base_dir: &Path, session_id: &str, wait: Durat
     match kill_browser(pid) {
       Ok(()) => killed.push(pid),
       Err(error) => {
-        tracing::warn!(target: "charliebot_agents", session_id, pid, error = %error, "session_browser_kill_failed")
+        tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_browser_kill_failed")
       }
     }
   }
@@ -190,7 +191,7 @@ fn end_session_browsers_with_wait(base_dir: &Path, session_id: &str, wait: Durat
   while Instant::now() < deadline && browsers_still_listed(base_dir, session_id, &killed) {
     thread::sleep(Duration::from_millis(50));
   }
-  tracing::info!(target: "charliebot_agents", session_id, count = killed.len(), "session_browsers_ended");
+  tracing::info!(target: AGENTS_LOG_TARGET, session_id, count = killed.len(), "session_browsers_ended");
   killed.len()
 }
 
@@ -205,7 +206,7 @@ fn session_procs(base_dir: &Path, session_id: &str) -> Vec<u32> {
       Err(error) if error.kind() == io::ErrorKind::NotFound => {}
       Err(error) => {
         let path = procs_path.display();
-        tracing::warn!(target: "charliebot_agents", session_id, %path, error = %error, "session_procs_read_failed")
+        tracing::warn!(target: AGENTS_LOG_TARGET, session_id, %path, error = %error, "session_procs_read_failed")
       }
     }
   }
@@ -255,12 +256,12 @@ pub fn cleanup_session_cgroup(base_dir: &Path, session_id: &str) -> bool {
     let path = session_cgroup_path(&slice, session_id);
     match fs::remove_dir(&path) {
       Ok(()) => {
-        tracing::info!(target: "charliebot_agents", path = %path.display(), "session_cgroup_removed");
+        tracing::info!(target: AGENTS_LOG_TARGET, path = %path.display(), "session_cgroup_removed");
         removed = true;
       }
       Err(error) if error.kind() == io::ErrorKind::NotFound => {}
       Err(error) => {
-        tracing::debug!(target: "charliebot_agents", path = %path.display(), error = %error, "session_cgroup_cleanup_retained");
+        tracing::debug!(target: AGENTS_LOG_TARGET, path = %path.display(), error = %error, "session_cgroup_cleanup_retained");
       }
     }
   }

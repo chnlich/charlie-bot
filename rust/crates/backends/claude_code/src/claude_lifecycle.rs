@@ -1,5 +1,6 @@
 //! Process placement and account relay lifecycle for Claude CLI backends.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
 use std::collections::HashSet;
 use std::path::Path;
@@ -42,7 +43,7 @@ impl ClaudeCliLifecycle {
       return Ok(Some(session_id.to_string()));
     }
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       session = %ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id,
       cc_session_id = session_id,
       config_dir = %config_dir.display(),
@@ -217,7 +218,7 @@ impl ClaudeCodeLifecycle {
       .map(|(account, _path)| account);
     if let Some(found) = found {
       tracing::info!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         session = %meta.id,
         cc_session_id = session_id,
         account = found.label.as_str(),
@@ -233,7 +234,7 @@ impl ClaudeCodeLifecycle {
       return Ok(Some(session_id.to_string()));
     }
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       session = %meta.id,
       cc_session_id = session_id,
       config_dir = current.as_ref().map(|account| account.config_dir.as_str()),
@@ -488,12 +489,12 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       Ok(Some(handle)) => ReattachHold { private: Some(Arc::new(handle) as Arc<dyn Any + Send + Sync>) },
       Ok(None) => {
         if claude_accounts::pool(cfg).is_ok_and(|pool| !pool.is_empty()) {
-          tracing::error!(target: "charliebot_agents", pid, run_id, "claude_reattach_login_unknown");
+          tracing::error!(target: AGENTS_LOG_TARGET, pid, run_id, "claude_reattach_login_unknown");
         }
         ReattachHold::none()
       }
       Err(error) => {
-        tracing::error!(target: "charliebot_agents", pid, run_id, error = %error, "claude_reattach_login_unknown");
+        tracing::error!(target: AGENTS_LOG_TARGET, pid, run_id, error = %error, "claude_reattach_login_unknown");
         ReattachHold::none()
       }
     }

@@ -1,5 +1,6 @@
 //! Process-local backend rotation for unpinned work, reading "out until" from the shared availability owner.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::fmt::{Display, Formatter};
 use std::io::ErrorKind;
 use std::process::{ExitStatus, Stdio};
@@ -545,7 +546,7 @@ struct RouterProcessGroupGuard {
 impl Drop for RouterProcessGroupGuard {
   fn drop(&mut self) {
     if let Err(error) = kill_router_group(self.pid) {
-      tracing::error!(target: "charliebot_agents", pid = self.pid, error = %error, "backend_router_group_cleanup_failed");
+      tracing::error!(target: AGENTS_LOG_TARGET, pid = self.pid, error = %error, "backend_router_group_cleanup_failed");
     }
   }
 }

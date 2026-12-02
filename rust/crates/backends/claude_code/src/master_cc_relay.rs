@@ -1,5 +1,6 @@
 //! Account placement and transcript adoption for Claude manager turns.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::path::Path;
@@ -118,7 +119,7 @@ pub async fn adopt_transcript_holder(
     Some(&holder.label),
   );
   tracing::warn!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     session = %session_metadata(ctx).id,
     cc_session_id = session_id,
     adopted = holder.label,
@@ -225,7 +226,7 @@ where
       Some(&chosen.label),
     );
     tracing::info!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       session = %meta.id,
       account = chosen.label,
       previous = previous.as_ref().map(|account| account.label.as_str()),
@@ -268,7 +269,7 @@ async fn report_login_required(
   reason: &str,
 ) -> anyhow::Result<()> {
   tracing::error!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     session = %session_metadata(ctx).id,
     account = account.label,
     config_dir = account.config_dir,
@@ -350,7 +351,7 @@ pub async fn prepare_relay(
   let meta = session_metadata(ctx);
   match ctx.kind {
     LaunchKind::Turn => tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       session = %meta.id,
       cc_session_id = session_id,
       reason,
@@ -359,7 +360,7 @@ pub async fn prepare_relay(
       "master_cc_account_relay"
     ),
     LaunchKind::Task => tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       session = %meta.id,
       reason,
       from_account = current.label,

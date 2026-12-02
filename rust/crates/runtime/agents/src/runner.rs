@@ -1,5 +1,6 @@
 //! The raw-log `AgentBackend.run` template method.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -430,7 +431,7 @@ impl AgentRunner {
       match wait_for_exit(&active, request.cleanup_timeout).await? {
         Some(code) => Some(code),
         None => {
-          tracing::warn!(target: "charliebot_agents", pid, "backend_wait_timeout_after_result");
+          tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_wait_timeout_after_result");
           hang_diagnostics = Some(capture_process_diagnostics(pid).await);
           self.graceful_shutdown(&active, request.cleanup_timeout, "backend_sigkill_after_result").await?;
           stopped_after_turn = true;
@@ -776,7 +777,7 @@ impl Drop for SpawnGate {
     if identity::read_pid_stat(*pid).is_some_and(|stat| Some(&stat.pid_start) == pid_start.as_ref()) {
       let process = nix::unistd::Pid::from_raw(i32::try_from(*pid).expect("process id fits pid_t"));
       if let Err(error) = nix::sys::signal::kill(process, nix::sys::signal::Signal::SIGKILL) {
-        tracing::warn!(target: "charliebot_agents", pid, error = %error, "spawn_gate_kill_failed");
+        tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "spawn_gate_kill_failed");
       }
     }
   }
@@ -803,8 +804,8 @@ async fn reap_child(mut child: AgentChild, sender: watch::Sender<Option<Result<i
 
 fn log_timeout(event: &str, pid: u32) {
   match event {
-    "backend_terminate_timeout" => tracing::warn!(target: "charliebot_agents", pid, "backend_terminate_timeout"),
-    "backend_sigkill_after_result" => tracing::warn!(target: "charliebot_agents", pid, "backend_sigkill_after_result"),
+    "backend_terminate_timeout" => tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_terminate_timeout"),
+    "backend_sigkill_after_result" => tracing::warn!(target: AGENTS_LOG_TARGET, pid, "backend_sigkill_after_result"),
     _ => unreachable!("runner only uses named timeout events"),
   }
 }
@@ -838,12 +839,12 @@ async fn finish_stdin(
   match tokio::time::timeout(timeout, &mut task).await {
     Ok(joined) => Ok(joined.context("waiting for agent stdin writer failed")??),
     Err(error) => {
-      tracing::warn!(target: "charliebot_agents", pid, timeout = timeout.as_secs_f64(), "backend_stdin_write_timeout");
+      tracing::warn!(target: AGENTS_LOG_TARGET, pid, timeout = timeout.as_secs_f64(), "backend_stdin_write_timeout");
       task.abort();
       if let Err(error) = task.await
         && !error.is_cancelled()
       {
-        tracing::debug!(target: "charliebot_agents", pid, error = %error, "backend_stdin_write_cancelled");
+        tracing::debug!(target: AGENTS_LOG_TARGET, pid, error = %error, "backend_stdin_write_cancelled");
       }
       Err(error.into())
     }
@@ -857,7 +858,7 @@ pub async fn capture_process_diagnostics(pid: u32) -> Value {
   let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
   let pgid_field = if pgid < 0 {
     let error = std::io::Error::last_os_error();
-    tracing::warn!(target: "charliebot_agents", pid, error = %error, "hang_diagnostics_pgid_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "hang_diagnostics_pgid_failed");
     Value::String(format!("<error: {error}>"))
   } else {
     Value::from(pgid)
@@ -893,7 +894,7 @@ async fn capture_command(pid: u32, key: &str, program: &str, args: &[String]) ->
     // A timeout carries no text, and the field records that empty text.
     Err(_) => String::new(),
   };
-  tracing::warn!(target: "charliebot_agents", pid, key, error = %error, "hang_diagnostics_capture_failed");
+  tracing::warn!(target: AGENTS_LOG_TARGET, pid, key, error = %error, "hang_diagnostics_capture_failed");
   Value::String(format!("<capture failed: {error}>"))
 }
 
@@ -930,7 +931,7 @@ async fn prepare_cwd(
     && !content.is_empty()
   {
     tokio::fs::write(&path, content).await?;
-    tracing::debug!(target: "charliebot_agents", path = %path.display(), "{event}");
+    tracing::debug!(target: AGENTS_LOG_TARGET, path = %path.display(), "{event}");
   }
   Ok(())
 }

@@ -1,5 +1,6 @@
 //! Session cgroups: one delegated directory per session, under the agents' leaf slice.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -106,7 +107,7 @@ pub fn ensure_session_cgroup(config: &SessionCgroupConfig, session_id: &str) -> 
   }
   if created {
     tracing::info!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       path = %path.display(),
       memory_max_mb = config.memory_max_mb,
       swap_max_mb = config.swap_max_mb,
@@ -253,12 +254,12 @@ pub fn prepare_session_cgroup(
 pub fn move_process_to_cgroup(pid: u32, cgroup: &SessionCgroup) {
   let path = cgroup.path.join(PROCS_FILE_NAME);
   if let Err(error) = attach_pid(&cgroup.path, pid) {
-    tracing::warn!(target: "charliebot_agents", pid, path = %path.display(), error = %error, "session_cgroup_move_failed");
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, path = %path.display(), error = %error, "session_cgroup_move_failed");
   }
   let oom_path = proc_identity::process_dir(pid).join(OOM_SCORE_ADJ_FILE_NAME);
   if let Err(error) = fs::write(&oom_path, SESSION_CGROUP_OOM_SCORE_ADJ.to_string()) {
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       pid,
       path = %oom_path.display(),
       error = %error,
@@ -291,7 +292,7 @@ pub fn sweep_stale_session_cgroups_until_stopped(
   let hierarchy = match open_hierarchy(base_dir) {
     Ok(hierarchy) => hierarchy,
     Err(error) => {
-      tracing::info!(target: "charliebot_agents", base = %base_dir.display(), error = %error, "session_cgroup_sweep_unavailable");
+      tracing::info!(target: AGENTS_LOG_TARGET, base = %base_dir.display(), error = %error, "session_cgroup_sweep_unavailable");
       return Ok(0);
     }
   };
@@ -300,14 +301,14 @@ pub fn sweep_stale_session_cgroups_until_stopped(
     let slice_cgroup = match relative(base_dir, &slice).and_then(|path| hierarchy.at_path(path)) {
       Ok(cgroup) => cgroup,
       Err(error) => {
-        tracing::info!(target: "charliebot_agents", base = %slice.display(), error = %error, "session_cgroup_sweep_unavailable");
+        tracing::info!(target: AGENTS_LOG_TARGET, base = %slice.display(), error = %error, "session_cgroup_sweep_unavailable");
         continue;
       }
     };
     let entries = match slice_cgroup.entries() {
       Ok(entries) => entries,
       Err(error) => {
-        tracing::info!(target: "charliebot_agents", base = %slice.display(), error = %error, "session_cgroup_sweep_unavailable");
+        tracing::info!(target: AGENTS_LOG_TARGET, base = %slice.display(), error = %error, "session_cgroup_sweep_unavailable");
         continue;
       }
     };
@@ -321,14 +322,14 @@ pub fn sweep_stale_session_cgroups_until_stopped(
       let leaf = match slice_cgroup.child(&entry.name) {
         Ok(leaf) => leaf,
         Err(error) => {
-          tracing::warn!(target: "charliebot_agents", path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained");
+          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained");
           continue;
         }
       };
       match leaf.delete_leaf() {
         Ok(()) => removed.push(entry.name.to_string_lossy().into_owned()),
         Err(error) => {
-          tracing::warn!(target: "charliebot_agents", path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained")
+          tracing::warn!(target: AGENTS_LOG_TARGET, path = %slice.join(&entry.name).display(), error = %error, "session_cgroup_sweep_retained")
         }
       }
     }
@@ -336,7 +337,7 @@ pub fn sweep_stale_session_cgroups_until_stopped(
   removed.sort();
   if !removed.is_empty() {
     tracing::info!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       count = removed.len(),
       names = ?removed,
       message = %SESSION_CGROUP_SWEEP_REMOVED_EVENT
@@ -374,20 +375,20 @@ pub fn log_session_cgroup_startup(
   enable_io_weight: bool,
 ) {
   if memory_max_mb <= 0 {
-    tracing::info!(target: "charliebot_agents", reason = "server.session_memory_max_mb is 0", "session_cgroup_disabled");
+    tracing::info!(target: AGENTS_LOG_TARGET, reason = "server.session_memory_max_mb is 0", "session_cgroup_disabled");
     return;
   }
   let slice = agents_slice_dir(base_dir);
   if !slice.is_dir() {
-    tracing::warn!(target: "charliebot_agents", reason = %format!("{} not present on this host; spawns with a session fail", slice.display()), "session_cgroup_unavailable");
+    tracing::warn!(target: AGENTS_LOG_TARGET, reason = %format!("{} not present on this host; spawns with a session fail", slice.display()), "session_cgroup_unavailable");
     return;
   }
   if !is_writable(&slice) {
-    tracing::warn!(target: "charliebot_agents", reason = %format!("{} not writable by this user; spawns with a session fail", slice.display()), "session_cgroup_unavailable");
+    tracing::warn!(target: AGENTS_LOG_TARGET, reason = %format!("{} not writable by this user; spawns with a session fail", slice.display()), "session_cgroup_unavailable");
     return;
   }
   tracing::info!(
-    target: "charliebot_agents",
+    target: AGENTS_LOG_TARGET,
     memory_max_mb,
     swap_max_mb,
     tasks_max,

@@ -5,6 +5,7 @@
 //! (the server and each CLI host) reads the file at each call and merges its writes under a file lock. A record one
 //! process writes is visible to the next read of every other process. No write drops another process's row.
 
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ impl BackendAvailability {
     let stated = match pooled {
       Some((option, QuotaOutlook { can_run: true, .. })) => {
         tracing::info!(
-          target: "charliebot_agents",
+          target: AGENTS_LOG_TARGET,
           member = backend_id,
           model = %option.model,
           reason,
@@ -176,7 +177,7 @@ impl BackendAvailability {
     {
       let stored_until = stored.out_until.into_inner();
       tracing::info!(
-        target: "charliebot_agents",
+        target: AGENTS_LOG_TARGET,
         member = backend_id,
         stored_until = %format_minutes(stored_until),
         new_until = %format_minutes(out_until),
@@ -189,7 +190,7 @@ impl BackendAvailability {
     self.persist(&rows)?;
     drop(_lock);
     tracing::warn!(
-      target: "charliebot_agents",
+      target: AGENTS_LOG_TARGET,
       member = backend_id,
       until = %format_minutes(out_until),
       reason,
@@ -203,7 +204,7 @@ impl BackendAvailability {
   pub fn row(&self, backend_id: &str) -> Option<AvailabilityRow> {
     Self::read_rows(&self.path)
       .unwrap_or_else(|error| {
-        tracing::error!(target: "charliebot_agents", error = %error, "backend_availability_read_failed");
+        tracing::error!(target: AGENTS_LOG_TARGET, error = %error, "backend_availability_read_failed");
         HashMap::new()
       })
       .remove(backend_id)

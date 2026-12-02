@@ -94,7 +94,8 @@ fn is_tag_start(rest: &str) -> bool {
 /// does not end it.
 fn tag_end(text: &str) -> Result<usize> {
   let mut quote: Option<u8> = None;
-  for (index, byte) in text.bytes().enumerate().skip(1) {
+  let indexed_bytes_after_first = text.bytes().enumerate().skip(1);
+  for (index, byte) in indexed_bytes_after_first {
     match (quote, byte) {
       (None, b'"' | b'\'') => quote = Some(byte),
       (Some(open), byte) if byte == open => quote = None,

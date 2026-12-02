@@ -222,7 +222,8 @@ fn lineage(session: &str, number: u64, started_at: NaiveDateTime, language: Lang
       spans = fresh;
       frame = filled;
     } else {
-      for (index, span) in fresh.iter().enumerate() {
+      let indexed_fresh_spans = fresh.iter().enumerate();
+      for (index, span) in indexed_fresh_spans {
         if refills(index, version, &mut rng) {
           sections[index] = filled[span.clone()].to_string();
         }
@@ -308,7 +309,8 @@ fn section_spans(filled: &str) -> Result<Vec<Range<usize>>> {
 fn assemble_body(frame: &str, spans: &[Range<usize>], sections: &[String]) -> String {
   let mut body = String::with_capacity(frame.len());
   let mut cursor = 0;
-  for (span, section) in spans.iter().zip(sections) {
+  let span_sections = spans.iter().zip(sections);
+  for (span, section) in span_sections {
     body.push_str(&frame[cursor..span.start]);
     body.push_str(section);
     cursor = span.end;

@@ -122,7 +122,7 @@ A judgment task's spec fills the sections of `charliebot delegate --help` with t
 - the reason, in the requester's words, in ## Requester Words (optional: the CLI accepts a spec without it);
 - the judging standard, in ## Acceptance Tests;
 - the invariants, in ## Required Behavior;
-- the required files or git refs, or `- (none)`, in ## Expected Outputs;
+- the required file paths or globs and git refs, or `- (none)`, in ## Expected Outputs;
 - the scope, in ## Out of Scope.
 An enumerated change list caps the result at what the master already found.
 A fixed mechanical contract keeps its executable contract and acceptance assertions: there the precision is the

@@ -4,6 +4,8 @@
 
 use super::NoPendingTriggers;
 use super::process_guard;
+pub use super::synthetic_outputs::task_spec_markdown;
+use super::synthetic_outputs::write_synthetic_conclusion;
 
 pub use charliebot_core::test_support::LogCapture;
 
@@ -369,11 +371,6 @@ pub fn scripted_type(
 /// A script that prints one successful result event carrying `text`.
 pub fn result_script(text: &str) -> String {
   format!("printf '%s\\n' '{}'", json!({"type": "result", "subtype": "success", "result": text}))
-}
-
-/// A task-spec text whose fixture declares no output files.
-pub fn task_spec_markdown(goal: &str) -> String {
-  format!("{}\n\n## Expected Outputs\n- (none)\n", goal.trim_end())
 }
 
 /// The synthetic option a node runs on: a `/bin/sh` script that prints nothing.
@@ -916,21 +913,9 @@ impl Stack {
   /// Persist a run's terminal fact through the dispatcher's finish path.
   pub async fn finish(&self, session_id: &str, run_id: &str, outcome: RunOutcomeKind) -> anyhow::Result<RunRecord> {
     if outcome == RunOutcomeKind::Success {
-      self.write_synthetic_conclusion(session_id, run_id)?;
+      write_synthetic_conclusion(self.store(), session_id, run_id)?;
     }
     Ok(self.dispatch.finish_run(session_id, run_id, RunOutcome::new(outcome)).await?)
-  }
-
-  /// A successful run carries a conclusion for its close to read: a synthetic result, unless the run already has a
-  /// report or events.
-  fn write_synthetic_conclusion(&self, session_id: &str, run_id: &str) -> anyhow::Result<()> {
-    let run_dir = self.store().run_dir(session_id, run_id);
-    let events = run_dir.join(run_records::RUN_EVENTS_NAME);
-    if !run_dir.join("report.md").is_file() && (!events.is_file() || std::fs::metadata(&events)?.len() == 0) {
-      std::fs::create_dir_all(&run_dir)?;
-      std::fs::write(&events, format!("{}\n", json!({"type": "result", "result": "Synthetic run conclusion."})))?;
-    }
-    Ok(())
   }
 
   /// A run's terminal fact as a crash leaves it: the store's finish, with no dispatcher follow-up behind it.
@@ -941,7 +926,7 @@ impl Stack {
     outcome: RunOutcomeKind,
   ) -> anyhow::Result<RunRecord> {
     if outcome == RunOutcomeKind::Success {
-      self.write_synthetic_conclusion(session_id, run_id)?;
+      write_synthetic_conclusion(self.store(), session_id, run_id)?;
     }
     let guard = self.store().control_lock().await;
     Ok(self.store().record_finish_locked(&guard, session_id, run_id, RunOutcome::new(outcome)).await?)

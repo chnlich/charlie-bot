@@ -231,8 +231,12 @@ pub async fn assess_automatic_delivery(
   meta: &SessionMetadata,
   run: &RunRecord,
   result_refs: &[String],
+  report: Option<&str>,
 ) -> Assessment {
   let mut assessment = assess_delivery(store, meta, run).await;
+  if let Some(report) = report.filter(|report| !report.is_empty()) {
+    assessment.summary = format!("{report}\n\n{}", assessment.summary);
+  }
   let run_ids = result_refs
     .iter()
     .filter_map(|reference| reference.strip_prefix(RUN_REF_PREFIX).map(str::to_string))

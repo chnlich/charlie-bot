@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_codegen::{Codegen, CodegenOptions, CommentOptions};
-use oxc_minifier::{MangleOptions, Minifier, MinifierOptions};
+use oxc_minifier::{CompressOptions, MangleOptions, Minifier, MinifierOptions};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
@@ -125,7 +125,7 @@ fn minify(path: &Path, source: &str) -> String {
   let options = MinifierOptions {
     mangle: Some(MangleOptions { top_level: Some(false), ..MangleOptions::default() }),
     mangle_properties: None,
-    compress: None,
+    compress: Some(CompressOptions::default()),
   };
   let minified = Minifier::new(options).minify(&allocator, &mut program);
   let code = Codegen::new()

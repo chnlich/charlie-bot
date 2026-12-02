@@ -142,13 +142,30 @@ print_claim() {
   fi
 }
 
-# read_round_origin <repo> <origin> <ref prefix> <branch>...: read origin once for one round, and keep the read in <repo>
-# under <ref prefix>. origin/main goes to <ref prefix>/main. Each named branch that origin has goes to
-# <ref prefix>/heads/<branch>, and round_origin_heads maps each such branch to its tip. One ls-remote lists origin's
-# heads and one fetch brings the refs, so the read makes two network calls however many clones and branches it serves.
-# The fetch names the URL, so no remote-tracking ref moves. A branch that origin has but the caller does not name reads
-# as absent, so the caller names every branch it compares. A failed read or fetch stops the script with git's error.
-# The refs stay until drop_round_origin removes them.
+# other_direction_clones <home> <direction> <runner clone>: print the clone of each other direction under <home>/improve,
+# one path per line. The runner's own clone and the round's own direction are skipped, and a clone path that is not a
+# directory is skipped.
+other_direction_clones() {
+  local home=$1
+  local direction=$2
+  local runner_clone=$3
+  local clone other
+  for clone in "$home"/improve/*/charlie-bot; do
+    [[ -d $clone ]] || continue
+    [[ $clone == "$runner_clone" ]] && continue
+    other=$(basename -- "$(dirname -- "$clone")")
+    [[ $other == "$direction" ]] && continue
+    printf '%s\n' "$clone"
+  done
+}
+
+# read_round_origin <repo> <origin> <ref prefix> <clone>...: read origin once for one round, and keep the read in <repo>
+# under <ref prefix>. origin/main goes to <ref prefix>/main. Each branch that a clone has checked out, and that origin
+# has, goes to <ref prefix>/heads/<branch>, and round_origin_heads maps each such branch to its tip. A clone with a
+# detached HEAD names no branch. One ls-remote lists origin's heads and one fetch brings the refs, so the read makes two
+# network calls however many clones and branches it serves. The fetch names the URL, so no remote-tracking ref moves.
+# A branch that origin has but no clone checks out reads as absent, and branch_local_only reads only checked-out
+# branches. A failed read or fetch stops the script with git's error. The refs stay until drop_round_origin removes them.
 round_origin_repo=
 round_origin_prefix=
 declare -A round_origin_heads=()
@@ -157,9 +174,14 @@ read_round_origin() {
   local origin=$2
   local prefix=$3
   shift 3
-  local listing sha ref branch
+  local clone branch listing sha ref
   local -A listed=()
-  local -a refspecs=("+refs/heads/main:$prefix/main")
+  local -a named=() refspecs=("+refs/heads/main:$prefix/main")
+  for clone in "$@"; do
+    if branch=$(git -C "$clone" symbolic-ref --quiet --short HEAD); then
+      named+=("$branch")
+    fi
+  done
   if ! listing=$(git -C "$repo" ls-remote --heads "$origin"); then
     printf 'cannot read the branch heads of origin %s for %s\n' "$origin" "$repo" >&2
     exit 1
@@ -167,7 +189,7 @@ read_round_origin() {
   while IFS=$'\t' read -r sha ref; do
     listed["${ref#refs/heads/}"]=1
   done <<<"$listing"
-  for branch in "$@"; do
+  for branch in "${named[@]}"; do
     if [[ -n ${listed[$branch]:-} ]]; then
       refspecs+=("+refs/heads/$branch:$prefix/heads/$branch")
     fi

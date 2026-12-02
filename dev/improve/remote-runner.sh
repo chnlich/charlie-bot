@@ -331,8 +331,8 @@ rewrite_command() {
 # cannot fail the round. A failed origin read or local transfer stops the round.
 other_inflight_files() {
   source "$LAUNCH_DIR/inflight-files.sh"
-  local clone other merge_base main_ref source_clone origin_url current_branch index
-  local -a clones=() others=() branches=() named=()
+  local clone other merge_base main_ref source_clone origin_url current_branch
+  local -a clones=()
   # A clone's local-only commit is in the clone alone, so its objects go to the launch's local-only directory here.
   INFLIGHT_LOCAL_ONLY_DIR="$LAUNCH_DIR/local-only"
   mkdir -p -- "$INFLIGHT_LOCAL_ONLY_DIR"
@@ -342,25 +342,14 @@ other_inflight_files() {
   # before this scan writes into it.
   source_clone="$ROUND_ROOT/charlie-bot"
   origin_url=$(git -C "$source_clone" remote get-url origin) || fail 1 "cannot read the origin of $source_clone"
-  for clone in "$HOME_DIR"/improve/*/charlie-bot; do
-    [[ -d $clone ]] || continue
-    [[ $clone == "$RUNNER_ROOT/charlie-bot" ]] && continue
+  mapfile -t clones < <(other_direction_clones "$HOME_DIR" "$direction" "$RUNNER_ROOT/charlie-bot")
+  # The one origin read of the round, before any clone is compared: the snapshot holds the branch of each clone.
+  read_round_origin "$source_clone" "$origin_url" "refs/improve/round-origin/$launch_id" "${clones[@]}"
+  for clone in "${clones[@]}"; do
     other=$(basename -- "$(dirname -- "$clone")")
-    [[ $other == "$direction" ]] && continue
     if ! current_branch=$(git -C "$clone" symbolic-ref --quiet --short HEAD); then
       current_branch=detached
     fi
-    clones+=("$clone")
-    others+=("$other")
-    branches+=("$current_branch")
-    [[ $current_branch == detached ]] || named+=("$current_branch")
-  done
-  # The one origin read of the round: every clone's branch is named, so the snapshot holds each one.
-  read_round_origin "$source_clone" "$origin_url" "refs/improve/round-origin/$launch_id" "${named[@]}"
-  for index in "${!clones[@]}"; do
-    clone=${clones[index]}
-    other=${others[index]}
-    current_branch=${branches[index]}
     if round_is_live "$other"; then
       mark_worktree_state "$clone" open
     else

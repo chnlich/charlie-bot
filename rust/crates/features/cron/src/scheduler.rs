@@ -439,7 +439,7 @@ impl CronScheduler {
         Some(format!("the backend check could not run: {error:#}"))
       }
     };
-    if let Some(reason) = refusal {
+    if let Some(reason) = refusal.or_else(|| rounds::undeclared_step_refusal(&task)) {
       self.refuse_fire(&session, &task, now, &reason).await?;
       return Ok(TaskRunResult { session_id: session.id, thread_id: None });
     }

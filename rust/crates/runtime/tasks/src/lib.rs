@@ -10,6 +10,7 @@ pub mod completion;
 pub mod dispatch;
 mod entry;
 pub mod execution;
+pub mod expected_outputs;
 pub mod git;
 pub mod github_api;
 pub mod handoff;

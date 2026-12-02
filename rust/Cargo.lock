@@ -1584,6 +1584,7 @@ dependencies = [
  "charliebot-web-reply",
  "flate2",
  "futures-util",
+ "glob",
  "ignore",
  "libc",
  "nix",

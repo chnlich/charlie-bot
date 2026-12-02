@@ -10,7 +10,8 @@
 //! A boot's skip check answers a skipped node from its skip row when both files still carry the recorded identities. A
 //! steady-state boot's skip checks therefore cost one stat of each node's log and metadata plus one lookup, and only a
 //! node whose files changed since the proof run its own check. A lifecycle row serves its verdict the same way: while the
-//! history keeps its fingerprint, the boot reads no history for that verdict.
+//! history keeps its fingerprint, the boot reads no history for that verdict. A history whose live log only grew is read
+//! from the bytes appended since the row was written; [`crate::boot_lifecycle`] owns that rule.
 //!
 //! Only skip verdicts are recorded as skip rows. A node the pass kept has no skip row, so the next boot runs its own
 //! check, and a node whose files changed after its row was written fails the identity comparison and runs its own check
@@ -21,16 +22,16 @@
 //! A marker whose `pass_started_at` is later than the proof's is not a case the proof has to reject: the row's
 //! identities, not a timestamp, decide whether a node is served.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
 use charliebot_core::home::boot_skip_proof_path;
 use charliebot_core::home::startup_rows;
 
-/// The format version of the proof file. A file of another version serves no node. Lifecycle rows joined this version
-/// without a bump: a reader of the earlier form drops them, and a file the earlier form wrote still serves its skip rows.
-const SKIP_PROOF_VERSION: u64 = 1;
+/// The format version of the proof file. A file of another version serves no node. Version 2 added the live log's inode
+/// to each lifecycle fingerprint, which a version 1 file does not carry.
+const SKIP_PROOF_VERSION: u64 = 2;
 
 /// The identities of the two durable files a node's skip verdict was proven from: its chat-event log and its metadata.
 ///
@@ -92,13 +93,30 @@ pub struct LifecycleProofRow {
   pub state: String,
 }
 
-/// The verdicts of one boot pass: the rows the proof named, and the rows this pass served or walked with settled files.
+/// The verdicts of one boot pass: the rows the proof named, the sessions the pass looked up, and the rows this pass
+/// served or walked with settled files.
 ///
 /// [`crate::boot_lifecycle`] fills and reads it; it lives here so the store's own state names a leaf type, not that
 /// module.
 pub(crate) struct BootLifecyclePass {
   pub(crate) seeded: HashMap<String, LifecycleProofRow>,
+  /// The sessions the pass looked up. A seeded row the pass did not look up is kept as the proof wrote it.
+  pub(crate) looked_up: HashSet<String>,
   pub(crate) carried: BTreeMap<String, LifecycleProofRow>,
+  pub(crate) counts: LifecycleCounts,
+}
+
+/// How a boot pass answered its lifecycle lookups, and the history bytes that its walks and appended scans examined.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LifecycleCounts {
+  /// Lookups answered by a matching proof row, which read no history.
+  pub(crate) served: u64,
+  /// Lookups that walked the whole history.
+  pub(crate) walked: u64,
+  /// Lookups that scanned only the bytes appended since the row was written.
+  pub(crate) appended: u64,
+  /// Bytes examined by the walks and the appended scans together.
+  pub(crate) scanned_bytes: u64,
 }
 
 /// The rows a boot can serve, keyed by session id for the skip rows.
@@ -272,10 +290,12 @@ mod tests {
 
     let path = boot_skip_proof_path(home.path());
     std::fs::create_dir_all(path.parent().expect("the proof path has a parent")).expect("the state directory exists");
-    std::fs::write(&path, b"{\"version\": 1}\nopen-none\t12\t34\t56\n").expect("the torn proof writes");
+    std::fs::write(&path, format!("{{\"version\": {SKIP_PROOF_VERSION}}}\nopen-none\t12\t34\t56\n"))
+      .expect("the torn proof writes");
     assert_eq!(BootProof::read(home.path()).served("open-none", &source), None, "a torn row serves nothing");
 
-    std::fs::write(&path, b"{\"version\": 2}\nopen-none\t12\t34\t56\t78\t\n").expect("the foreign proof writes");
+    let foreign = format!("{{\"version\": {}}}\nopen-none\t12\t34\t56\t78\t\n", SKIP_PROOF_VERSION + 1);
+    std::fs::write(&path, foreign).expect("the foreign proof writes");
     assert_eq!(BootProof::read(home.path()).served("open-none", &source), None, "a foreign version serves nothing");
   }
 
@@ -296,8 +316,9 @@ mod tests {
     let home = tempfile::tempdir().expect("temporary directory exists");
     let path = boot_skip_proof_path(home.path());
     std::fs::create_dir_all(path.parent().expect("the proof path has a parent")).expect("the state directory exists");
-    std::fs::write(&path, b"{\"version\": 1}\nfour\tfields\tare\tnot\ta\tshape\tnor\tthis\nnode-a\tfp\topen\n")
-      .expect("the proof writes");
+    let text =
+      format!("{{\"version\": {SKIP_PROOF_VERSION}}}\nfour\tfields\tare\tnot\ta\tshape\tnor\tthis\nnode-a\tfp\topen\n");
+    std::fs::write(&path, text).expect("the proof writes");
 
     let proof = BootProof::read(home.path());
     let kept =

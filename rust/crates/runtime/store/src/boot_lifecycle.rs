@@ -2,10 +2,15 @@
 //!
 //! A node's lifecycle verdict is the newest lifecycle fact of its history, and a walk for it reads the history back to
 //! that fact: the live log from its end, then every archive. A node with no lifecycle fact is open, and its walk reads
-//! the whole history. A boot pass serves such a verdict from its proof row while the history keeps the fingerprint the
-//! row recorded: the live log's size and mtime and, for each archive, its name, size and mtime. An append, a rewrite, a
-//! truncation or a replacement that changes any of these moves the fingerprint, and that node walks in full again. The
-//! identity is the size and mtime that the skip proof keys on too, so a copy of a home keeps its verdicts.
+//! the whole history.
+//!
+//! A proof row records the history's fingerprint: the live log's inode, size and mtime, and a digest of the archive set
+//! (each archive's name, size and mtime). A boot pass serves the verdict while the history keeps that fingerprint. When
+//! the live log has only grown, with the same inode and the same archive set, the bytes from the recorded size to the end
+//! are the only bytes that can hold a new fact. The pass scans those bytes, and keeps the recorded verdict when they hold
+//! no lifecycle fact. The inode is in the fingerprint because the store publishes a rewritten log by rename: a rewrite
+//! can grow the log without changing the archive set, and only the inode shows that the bytes before the recorded size
+//! are not the ones the verdict read. Any other change walks the history in full.
 //!
 //! A walk's verdict is recorded only when every file in its fingerprint was last modified at least
 //! [`RACY_MTIME_SLACK_NS`] before the walk. A change in the same coarse clock tick as the recorded mtime would otherwise
@@ -13,44 +18,133 @@
 //!
 //! The verdicts apply only inside a pass, between [`Store::begin_boot_lifecycle_pass`] and
 //! [`Store::end_boot_lifecycle_pass`]. Outside a pass a lookup walks the history as it always has and records nothing.
+//! A pass keeps each row it did not look up while the row's session still has a metadata file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::timefmt;
 
-use crate::boot_proof::{BootLifecyclePass, LifecycleProofRow};
+use crate::boot_proof::{BootLifecyclePass, LifecycleCounts, LifecycleProofRow};
 use crate::event_types::FileIdentity;
+use crate::events::{ends_with_newline, visit_file_facts_between};
+use crate::layout;
 use crate::lock::lock;
+use crate::task_tree::{LIFECYCLE_STATE_TYPES, lifecycle_state_of};
 use crate::task_tree_state::TaskState;
 use crate::{Store, StoreResult};
 
 /// A history file modified this recently before a walk is not recorded (2 s, past the coarse clock's tick).
 const RACY_MTIME_SLACK_NS: i128 = 2_000_000_000;
 
-/// A history's fingerprint, and whether each of its files is settled enough to record.
+/// A history's fingerprint now, and whether each of its files is settled enough to record.
 struct LifecycleKey {
-  fingerprint: String,
+  print: HistoryPrint,
   settled: bool,
+}
+
+/// A history's fingerprint as a proof row holds it: the live log's identity, or its absence, and the archive digest.
+///
+/// The row's fingerprint text is `live <inode> <size> <mtime_ns> <archives>` or `absent <archives>`. The live size is
+/// in the text, so a boot reads the size that a row saved without a field of its own.
+#[derive(Debug, PartialEq, Eq)]
+struct HistoryPrint {
+  live: Option<LivePrint>,
+  /// A digest of the archive set: each archive's name, size and mtime, in archive order.
+  archives: String,
+}
+
+/// The identity of a live log: its inode, size and mtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LivePrint {
+  inode: u64,
+  size: u64,
+  mtime_ns: i128,
+}
+
+impl HistoryPrint {
+  /// The row's fingerprint text.
+  fn encode(&self) -> String {
+    match self.live {
+      Some(live) => format!("live {} {} {} {}", live.inode, live.size, live.mtime_ns, self.archives),
+      None => format!("absent {}", self.archives),
+    }
+  }
+
+  /// The fingerprint that a row's text holds, or `None` for text of no shape that [`Self::encode`] writes.
+  fn parse(text: &str) -> Option<Self> {
+    let fields = text.split(' ').collect::<Vec<_>>();
+    match fields.as_slice() {
+      ["live", inode, size, mtime_ns, archives] => Some(Self {
+        live: Some(LivePrint {
+          inode: inode.parse().ok()?,
+          size: size.parse().ok()?,
+          mtime_ns: mtime_ns.parse().ok()?,
+        }),
+        archives: archives.to_string(),
+      }),
+      ["absent", archives] => Some(Self { live: None, archives: archives.to_string() }),
+      _ => None,
+    }
+  }
+}
+
+/// The bytes of the live log that `now` adds to `saved`, when `now` is `saved` with its live log grown: the same inode,
+/// the same archive digest and a larger size. Any other change returns `None`, and the history walks in full.
+fn appended_range(saved: &HistoryPrint, now: &HistoryPrint) -> Option<Range<u64>> {
+  let (Some(old), Some(new)) = (saved.live, now.live) else { return None };
+  (old.inode == new.inode && old.size < new.size && saved.archives == now.archives).then_some(old.size..new.size)
 }
 
 impl Store {
   /// Open a boot pass seeded with the proof's lifecycle rows.
   pub fn begin_boot_lifecycle_pass(&self, seeded: &[LifecycleProofRow]) {
     let seeded = seeded.iter().map(|row| (row.session_id.clone(), row.clone())).collect();
-    *lock(&self.boot_lifecycle, "boot lifecycle pass mutex") =
-      Some(BootLifecyclePass { seeded, carried: BTreeMap::new() });
+    *lock(&self.boot_lifecycle, "boot lifecycle pass mutex") = Some(BootLifecyclePass {
+      seeded,
+      looked_up: HashSet::new(),
+      carried: BTreeMap::new(),
+      counts: LifecycleCounts::default(),
+    });
   }
 
-  /// Close the boot pass and return the rows it carries: one per node it served or walked with settled files.
+  /// Close the boot pass and return the rows it keeps: one per node it served or walked with settled files, and each
+  /// seeded row of a node it did not look up while that node still has a metadata file.
   pub fn end_boot_lifecycle_pass(&self) -> Vec<LifecycleProofRow> {
     let pass = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").take();
     let pass = pass.expect("a boot lifecycle pass is begun before it ends");
-    pass.carried.into_values().collect()
+    let BootLifecyclePass { seeded, looked_up, carried, counts } = pass;
+    let carried_rows = carried.len();
+    let mut kept = carried;
+    let mut dropped_unvisited = 0;
+    for (session_id, row) in seeded {
+      if looked_up.contains(&session_id) {
+        continue;
+      }
+      if self.node_has_metadata(&session_id) {
+        kept.insert(session_id, row);
+      } else {
+        dropped_unvisited += 1;
+      }
+    }
+    tracing::info!(
+      target: "charliebot_store",
+      served = counts.served,
+      walked = counts.walked,
+      appended = counts.appended,
+      scanned_bytes = counts.scanned_bytes,
+      carried = carried_rows,
+      kept_unvisited = kept.len() - carried_rows,
+      dropped_unvisited,
+      "boot_lifecycle_pass_done"
+    );
+    kept.into_values().collect()
   }
 
-  /// The lifecycle state of the history at `identity`: the pass's row when its fingerprint still matches, else a walk.
+  /// The lifecycle state of the history at `identity`. Inside a pass, the seeded row answers when its fingerprint still
+  /// matches; a row whose live log only grew is answered from the appended bytes; any other case walks the history.
   /// Outside a pass this is the walk.
   pub(crate) fn lifecycle_state_for_boot(
     &self,
@@ -58,33 +152,85 @@ impl Store {
     identity: Option<FileIdentity>,
   ) -> StoreResult<TaskState> {
     if lock(&self.boot_lifecycle, "boot lifecycle pass mutex").is_none() {
-      return self.lifecycle_state_at(session_id, identity);
+      return Ok(self.lifecycle_state_at(session_id, identity)?.0);
     }
     let key = self.lifecycle_key(session_id, identity)?;
-    let seeded = lock(&self.boot_lifecycle, "boot lifecycle pass mutex")
-      .as_ref()
-      .and_then(|pass| pass.seeded.get(session_id))
-      .cloned();
-    let reason = match &seeded {
-      Some(row) if row.fingerprint == key.fingerprint => {
-        self.carry_boot_lifecycle(row.clone());
-        return Ok(row.state.clone());
-      }
-      _ if !key.settled => "racy",
-      Some(_) => "changed",
-      None => "missing",
+    let seeded = self.seeded_row(session_id);
+    let saved = seeded.as_ref().and_then(|row| HistoryPrint::parse(&row.fingerprint));
+    if let (Some(row), Some(print)) = (&seeded, &saved)
+      && *print == key.print
+    {
+      self.count_lookup(|counts| counts.served += 1);
+      self.carry_boot_lifecycle(row.clone());
+      return Ok(row.state.clone());
+    }
+    let appended = match saved.as_ref().and_then(|print| appended_range(print, &key.print)) {
+      Some(range) => ends_with_newline(&self.chat_events_path(session_id), range.start)?.then_some(range),
+      None => None,
     };
-    tracing::info!(target: "charliebot_store", session_id, reason, "boot_lifecycle_walk");
-    let state = self.lifecycle_state_at(session_id, identity)?;
+    let state = match (&seeded, appended) {
+      (Some(row), Some(range)) => {
+        let (appended_state, examined) = self.lifecycle_state_appended(session_id, &range)?;
+        tracing::info!(
+          target: "charliebot_store",
+          session_id,
+          bytes = examined,
+          found = appended_state.is_some(),
+          "boot_lifecycle_append_scan"
+        );
+        self.count_lookup(|counts| {
+          counts.appended += 1;
+          counts.scanned_bytes += examined;
+        });
+        appended_state.unwrap_or_else(|| row.state.clone())
+      }
+      _ => {
+        let reason = if !key.settled {
+          "racy"
+        } else if seeded.is_some() {
+          "changed"
+        } else {
+          "missing"
+        };
+        tracing::info!(target: "charliebot_store", session_id, reason, "boot_lifecycle_walk");
+        let (state, examined) = self.lifecycle_state_at(session_id, identity)?;
+        self.count_lookup(|counts| {
+          counts.walked += 1;
+          counts.scanned_bytes += examined;
+        });
+        state
+      }
+    };
     // A state with a separator cannot be a proof row, so such a verdict walks again at each boot.
     if key.settled && !state.contains(['\t', '\n']) {
       self.carry_boot_lifecycle(LifecycleProofRow {
         session_id: session_id.to_string(),
-        fingerprint: key.fingerprint,
+        fingerprint: key.print.encode(),
         state: state.clone(),
       });
     }
     Ok(state)
+  }
+
+  /// The newest lifecycle fact in the live log's bytes `range`, and the bytes the scan examined. The range starts on a
+  /// line boundary, so every line it holds is whole.
+  fn lifecycle_state_appended(&self, session_id: &str, range: &Range<u64>) -> StoreResult<(Option<TaskState>, u64)> {
+    visit_file_facts_between(
+      &self.chat_events_path(session_id),
+      range.start,
+      range.end,
+      LIFECYCLE_STATE_TYPES,
+      &mut |event| lifecycle_state_of(&event),
+    )
+  }
+
+  /// The seeded row for `session_id`. The lookup also marks the session as looked up, so the pass's end keeps no
+  /// seeded row for it that the pass did not answer.
+  fn seeded_row(&self, session_id: &str) -> Option<LifecycleProofRow> {
+    let mut guard = lock(&self.boot_lifecycle, "boot lifecycle pass mutex");
+    let pass = guard.as_mut()?;
+    pass.looked_up.insert(session_id.to_string());
+    pass.seeded.get(session_id).cloned()
   }
 
   /// Keep a verdict for the pass's end. A pass that ended meanwhile keeps nothing, as no boot will read it.
@@ -94,22 +240,55 @@ impl Store {
     }
   }
 
-  /// The fingerprint of a history: the live log's identity, then each archive's name and identity in archive order.
+  /// Apply `update` to the open pass's counts. Outside a pass nothing is counted.
+  fn count_lookup(&self, update: impl FnOnce(&mut LifecycleCounts)) {
+    if let Some(pass) = lock(&self.boot_lifecycle, "boot lifecycle pass mutex").as_mut() {
+      update(&mut pass.counts);
+    }
+  }
+
+  /// Whether `session_id` still names a node, by its metadata file. A read error other than absence is logged, and the
+  /// row is dropped, as the proof only saves work.
+  fn node_has_metadata(&self, session_id: &str) -> bool {
+    let path = layout::metadata_path(&self.session_dir(session_id));
+    match std::fs::metadata(&path) {
+      Ok(metadata) => metadata.is_file(),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+      Err(error) => {
+        tracing::warn!(
+          target: "charliebot_store",
+          path = %path.display(),
+          error = %error,
+          "boot_lifecycle_node_unreadable"
+        );
+        false
+      }
+    }
+  }
+
+  /// The fingerprint of a history: the live log's identity, then a digest of each archive's name and identity in
+  /// archive order.
   fn lifecycle_key(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<LifecycleKey> {
-    let mut text = match identity {
-      Some(live) => format!("live {} {}\n", live.size, live.mtime_ns),
-      None => "live absent\n".to_string(),
-    };
+    let mut archives = String::new();
     let mut newest = identity.map(|live| live.mtime_ns);
     for archive in self.archive_paths(session_id)?.iter() {
       // An archive that vanished since the listing holds no fact the walk can read.
       let Some(file) = FileIdentity::read(archive)? else { continue };
       let name = archive.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-      text.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));
+      archives.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));
       newest = newest.max(Some(file.mtime_ns));
     }
+    let live = identity.map(|live| LivePrint { inode: live.inode, size: live.size, mtime_ns: live.mtime_ns });
     let settled = newest.is_none_or(|mtime| mtime < now_ns() - RACY_MTIME_SLACK_NS);
-    Ok(LifecycleKey { fingerprint: sha256_hex(&text), settled })
+    Ok(LifecycleKey { print: HistoryPrint { live, archives: sha256_hex(&archives) }, settled })
+  }
+
+  /// The counts of the open pass, for the tests. Outside a pass, none.
+  #[cfg(test)]
+  pub(crate) fn boot_lifecycle_counts(&self) -> LifecycleCounts {
+    lock(&self.boot_lifecycle, "boot lifecycle pass mutex")
+      .as_ref()
+      .map_or_else(LifecycleCounts::default, |pass| pass.counts)
   }
 }
 
@@ -136,6 +315,8 @@ mod tests {
   const OPEN_TASK: &str = "{\"id\": \"e1\", \"type\": \"task_created\"}\n";
   const CLOSE_FACT: &str = "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"completed\"}\n";
   const ABANDON_FACT: &str = "{\"id\": \"e2\", \"type\": \"task_closed\", \"outcome\": \"abandoned\"}\n";
+  const REOPEN_FACT: &str = "{\"id\": \"e3\", \"type\": \"task_reopened\"}\n";
+  const PLAIN_EVENT: &str = "{\"id\": \"e4\", \"type\": \"assistant\", \"content\": \"x\"}\n";
 
   /// Set a file's mtime to `seconds_ago` before now, so a later boot sees it settled and of its own identity.
   fn settle(path: &Path, seconds_ago: u64) {
@@ -153,16 +334,15 @@ mod tests {
   }
 
   /// One boot over the home: the store begins a pass seeded by the proof file, reads the node's verdict, and writes the
-  /// proof the pass carries. Returns the verdict and the number of history walks the read made.
-  fn boot_read(home: &Path, session_id: &str) -> (TaskState, u64) {
+  /// proof the pass carries. Returns the verdict and what the pass's lookups did.
+  fn boot_read(home: &Path, session_id: &str) -> (TaskState, LifecycleCounts) {
     let store = make_store(home);
     let proof = boot_proof::BootProof::read(home);
     store.begin_boot_lifecycle_pass(proof.lifecycle_rows());
-    let walks_before = store.history_fact_walk_count();
     let state = store.task_state_fast(session_id).unwrap();
-    let walks = store.history_fact_walk_count() - walks_before;
+    let counts = store.boot_lifecycle_counts();
     boot_proof::BootProof::write(home, &[], &store.end_boot_lifecycle_pass()).unwrap();
-    (state, walks)
+    (state, counts)
   }
 
   fn append(path: &Path, line: &str) {
@@ -172,28 +352,77 @@ mod tests {
   #[test]
   fn an_unchanged_history_is_served_from_the_proof_without_a_walk() {
     let home = tempfile::tempdir().unwrap();
-    write_history(home.path(), "closed", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    let events = write_history(home.path(), "closed", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    assert_eq!(fs::metadata(&events).unwrap().len(), (OPEN_TASK.len() + CLOSE_FACT.len()) as u64);
 
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), 1), "the first boot walks the history");
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), 0), "the next boot reads no history");
-    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), 0), "a served verdict carries forward");
+    // The walk reads back from the end to the newline before the closing fact, one byte past the fact's own line.
+    let walked = LifecycleCounts { walked: 1, scanned_bytes: CLOSE_FACT.len() as u64 + 1, ..Default::default() };
+    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), walked), "the first boot walks the history");
+    let served = LifecycleCounts { served: 1, ..Default::default() };
+    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), served), "the next boot reads no history");
+    assert_eq!(boot_read(home.path(), "closed"), ("completed".to_string(), served), "a served verdict carries forward");
   }
 
   #[test]
-  fn an_appended_history_is_walked_again_and_gives_the_full_read_verdict() {
+  fn an_appended_history_without_a_lifecycle_fact_keeps_its_verdict_and_scans_only_the_appended_bytes() {
     let home = tempfile::tempdir().unwrap();
-    let events = write_history(home.path(), "grown", OPEN_TASK);
-    assert_eq!(boot_read(home.path(), "grown"), ("open".to_string(), 1));
+    let events = write_history(home.path(), "grown", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    assert_eq!(boot_read(home.path(), "grown").0, "completed");
 
-    append(&events, CLOSE_FACT);
+    append(&events, PLAIN_EVENT);
     settle(&events, 1800);
-    let (state, walks) = boot_read(home.path(), "grown");
+    let (state, counts) = boot_read(home.path(), "grown");
 
-    assert_eq!(walks, 1, "an appended history is read again");
-    assert_eq!(state, "completed");
+    assert_eq!(state, "completed", "the saved verdict stands");
+    let appended = LifecycleCounts { appended: 1, scanned_bytes: PLAIN_EVENT.len() as u64, ..Default::default() };
+    assert_eq!(counts, appended, "only the appended bytes are read");
     assert_eq!(
       state,
       make_store(home.path()).task_state_fast("grown").unwrap(),
+      "the full read gives the same verdict"
+    );
+
+    // The row now carries the grown fingerprint, so the next boot serves it without a scan.
+    let served = LifecycleCounts { served: 1, ..Default::default() };
+    assert_eq!(boot_read(home.path(), "grown").1, served, "the grown history is recorded at its new size");
+  }
+
+  #[test]
+  fn an_appended_task_closed_gives_the_new_verdict_from_the_appended_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let events = write_history(home.path(), "closing", OPEN_TASK);
+    assert_eq!(boot_read(home.path(), "closing").0, "open");
+
+    append(&events, CLOSE_FACT);
+    settle(&events, 1800);
+    let (state, counts) = boot_read(home.path(), "closing");
+
+    assert_eq!(state, "completed", "the appended close is the newest fact");
+    assert_eq!(counts.appended, 1, "the appended bytes are scanned");
+    assert_eq!(counts.scanned_bytes, CLOSE_FACT.len() as u64, "the scan stops at the appended fact");
+    assert_eq!(
+      state,
+      make_store(home.path()).task_state_fast("closing").unwrap(),
+      "the full read gives the same verdict"
+    );
+  }
+
+  #[test]
+  fn an_appended_task_reopened_gives_the_new_verdict_from_the_appended_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let events = write_history(home.path(), "reopening", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    assert_eq!(boot_read(home.path(), "reopening").0, "completed");
+
+    append(&events, REOPEN_FACT);
+    settle(&events, 1800);
+    let (state, counts) = boot_read(home.path(), "reopening");
+
+    assert_eq!(state, "open", "the appended reopen is the newest fact");
+    assert_eq!(counts.appended, 1, "the appended bytes are scanned");
+    assert_eq!(counts.scanned_bytes, REOPEN_FACT.len() as u64, "the scan stops at the appended fact");
+    assert_eq!(
+      state,
+      make_store(home.path()).task_state_fast("reopening").unwrap(),
       "the full read gives the same verdict"
     );
   }
@@ -202,7 +431,7 @@ mod tests {
   fn a_rewritten_history_is_walked_again_and_gives_the_new_verdict() {
     let home = tempfile::tempdir().unwrap();
     let events = write_history(home.path(), "rewritten", &format!("{OPEN_TASK}{CLOSE_FACT}"));
-    assert_eq!(boot_read(home.path(), "rewritten"), ("completed".to_string(), 1));
+    assert_eq!(boot_read(home.path(), "rewritten").0, "completed");
 
     // Same length as the recorded fact, published by a rename as the store publishes a rewrite.
     let staged = events.with_extension("staged");
@@ -210,19 +439,64 @@ mod tests {
     settle(&staged, 7200);
     fs::rename(&staged, &events).unwrap();
 
-    assert_eq!(boot_read(home.path(), "rewritten"), ("abandoned".to_string(), 1), "a rewrite is detected");
+    let (state, counts) = boot_read(home.path(), "rewritten");
+    assert_eq!(state, "abandoned", "a rewrite is detected");
+    assert_eq!(counts.walked, 1, "a rewrite walks in full");
+  }
+
+  #[test]
+  fn a_grown_rewrite_by_rename_walks_in_full_and_gives_the_rewritten_verdict() {
+    let home = tempfile::tempdir().unwrap();
+    let events = write_history(home.path(), "regrown", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    assert_eq!(boot_read(home.path(), "regrown").0, "completed");
+
+    // The rewrite is longer than the recorded size, and its bytes past that size hold no fact. Only the inode tells
+    // that its earlier bytes differ, so an appended scan would keep the recorded "completed" for it.
+    let staged = events.with_extension("staged");
+    fs::write(&staged, format!("{OPEN_TASK}{ABANDON_FACT}{PLAIN_EVENT}")).unwrap();
+    settle(&staged, 7200);
+    fs::rename(&staged, &events).unwrap();
+
+    let (state, counts) = boot_read(home.path(), "regrown");
+    assert_eq!(state, "abandoned", "the rewritten fact is found");
+    assert_eq!(counts.walked, 1, "a grown rewrite walks in full");
+    assert_eq!(counts.appended, 0, "no appended scan reads the rewritten log");
   }
 
   #[test]
   fn a_truncated_history_is_walked_again_and_gives_the_new_verdict() {
     let home = tempfile::tempdir().unwrap();
     let events = write_history(home.path(), "truncated", &format!("{OPEN_TASK}{CLOSE_FACT}"));
-    assert_eq!(boot_read(home.path(), "truncated"), ("completed".to_string(), 1));
+    assert_eq!(boot_read(home.path(), "truncated").0, "completed");
 
     fs::write(&events, OPEN_TASK).unwrap();
     settle(&events, 7200);
 
-    assert_eq!(boot_read(home.path(), "truncated"), ("open".to_string(), 1), "a truncation is detected");
+    let (state, counts) = boot_read(home.path(), "truncated");
+    assert_eq!(state, "open", "a truncation is detected");
+    assert_eq!(counts.walked, 1, "a shrunk history walks in full");
+  }
+
+  #[test]
+  fn a_rotated_history_walks_in_full_though_its_live_log_grew() {
+    let home = tempfile::tempdir().unwrap();
+    let events = write_history(home.path(), "rotated", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    assert_eq!(boot_read(home.path(), "rotated").0, "completed");
+
+    // Rotation moves the old lines into a new archive, and the live log is rewritten in place with later events. The
+    // live log is longer than the recorded size, so only the new archive keeps this history from an appended scan.
+    let archive_dir = layout::archives_dir(&make_store(home.path()).session_dir("rotated"));
+    fs::create_dir_all(&archive_dir).unwrap();
+    let archive = archive_dir.join("chat_events.2026-W48.jsonl");
+    fs::write(&archive, format!("{OPEN_TASK}{CLOSE_FACT}")).unwrap();
+    settle(&archive, 3600);
+    fs::write(&events, format!("{PLAIN_EVENT}{PLAIN_EVENT}{PLAIN_EVENT}")).unwrap();
+    settle(&events, 7200);
+
+    let (state, counts) = boot_read(home.path(), "rotated");
+    assert_eq!(state, "completed", "the archived fact is found by the full walk");
+    assert_eq!(counts.walked, 1, "a rotated history walks in full");
+    assert_eq!(counts.appended, 0, "a rotated history is not scanned as an append");
   }
 
   #[test]
@@ -234,13 +508,15 @@ mod tests {
     let archive = archive_dir.join("chat_events.2026-W48.jsonl");
     fs::write(&archive, OPEN_TASK).unwrap();
     settle(&archive, 3600);
-    assert_eq!(boot_read(home.path(), "archived"), ("open".to_string(), 1));
+    assert_eq!(boot_read(home.path(), "archived").0, "open");
 
     // The live log keeps its size and mtime: the walk of the archive is the only thing that changed.
     append(&archive, CLOSE_FACT);
     settle(&archive, 1800);
 
-    assert_eq!(boot_read(home.path(), "archived"), ("completed".to_string(), 1), "an archive append is detected");
+    let (state, counts) = boot_read(home.path(), "archived");
+    assert_eq!(state, "completed", "an archive append is detected");
+    assert_eq!(counts.walked, 1, "an archive append walks in full");
   }
 
   #[test]
@@ -250,18 +526,74 @@ mod tests {
     fs::create_dir_all(events.parent().unwrap()).unwrap();
     fs::write(&events, format!("{OPEN_TASK}{CLOSE_FACT}")).unwrap();
 
-    assert_eq!(boot_read(home.path(), "fresh"), ("completed".to_string(), 1));
-    assert_eq!(boot_read(home.path(), "fresh"), ("completed".to_string(), 1), "an unsettled verdict is not carried");
+    assert_eq!(boot_read(home.path(), "fresh").0, "completed");
+    let (state, counts) = boot_read(home.path(), "fresh");
+    assert_eq!(state, "completed");
+    assert_eq!(counts.walked, 1, "an unsettled verdict is not carried");
+  }
+
+  #[test]
+  fn a_pass_keeps_the_rows_it_did_not_look_up() {
+    let home = tempfile::tempdir().unwrap();
+    write_history(home.path(), "visited", &format!("{OPEN_TASK}{CLOSE_FACT}"));
+    let node = make_store(home.path()).session_dir("unvisited");
+    fs::create_dir_all(&node).unwrap();
+    fs::write(layout::metadata_path(&node), "{}").unwrap();
+    let rows = [
+      LifecycleProofRow {
+        session_id: "visited".to_string(),
+        fingerprint: "stale".to_string(),
+        state: "open".to_string(),
+      },
+      LifecycleProofRow {
+        session_id: "unvisited".to_string(),
+        fingerprint: "fp-unvisited".to_string(),
+        state: "completed".to_string(),
+      },
+    ];
+    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+
+    let store = make_store(home.path());
+    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    assert_eq!(store.task_state_fast("visited").unwrap(), "completed", "the stale row is not served");
+    let kept = store.end_boot_lifecycle_pass();
+
+    let unvisited = LifecycleProofRow {
+      session_id: "unvisited".to_string(),
+      fingerprint: "fp-unvisited".to_string(),
+      state: "completed".to_string(),
+    };
+    assert!(kept.contains(&unvisited), "a row the pass did not look up survives as the proof wrote it");
+    let visited: Vec<&LifecycleProofRow> = kept.iter().filter(|row| row.session_id == "visited").collect();
+    assert_eq!(visited.len(), 1, "the looked-up row is carried once, with its new fingerprint");
+    assert_ne!(visited[0].fingerprint, "stale", "the looked-up row takes the history's current fingerprint");
+  }
+
+  #[test]
+  fn a_pass_drops_the_row_of_a_deleted_session() {
+    let home = tempfile::tempdir().unwrap();
+    let rows = [LifecycleProofRow {
+      session_id: "deleted".to_string(),
+      fingerprint: "fp-deleted".to_string(),
+      state: "open".to_string(),
+    }];
+    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+
+    let store = make_store(home.path());
+    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    assert!(store.end_boot_lifecycle_pass().is_empty(), "a session without a metadata file keeps no row");
   }
 
   #[test]
   fn a_corrupt_proof_falls_back_to_the_full_read() {
     let home = tempfile::tempdir().unwrap();
     write_history(home.path(), "corrupt", &format!("{OPEN_TASK}{CLOSE_FACT}"));
-    assert_eq!(boot_read(home.path(), "corrupt"), ("completed".to_string(), 1));
+    assert_eq!(boot_read(home.path(), "corrupt").0, "completed");
 
     fs::write(boot_skip_proof_path(home.path()), b"not a proof header\ncorrupt\tfp\tcompleted\n").unwrap();
 
-    assert_eq!(boot_read(home.path(), "corrupt"), ("completed".to_string(), 1), "a corrupt proof serves nothing");
+    let (state, counts) = boot_read(home.path(), "corrupt");
+    assert_eq!(state, "completed", "a corrupt proof serves nothing");
+    assert_eq!(counts.walked, 1, "a corrupt proof walks the history");
   }
 }

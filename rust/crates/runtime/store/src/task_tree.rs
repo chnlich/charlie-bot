@@ -64,7 +64,7 @@ impl Drop for TreeIndexRefreshFlight<'_> {
 }
 
 // The lifecycle facts that set a node's task state: the walk stops at the newest of these.
-const LIFECYCLE_STATE_TYPES: &[&str] =
+pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
   &[event_types::CLONE_START, event_types::TASK_CLOSED, event_types::TASK_REOPENED];
 // The facts a node's Run verdicts read: terminal outcomes and stop requests.
 const RUN_FACT_TYPES: &[&str] = &[event_types::RUN_FINISHED, event_types::RUN_STOP_REQUESTED];
@@ -999,15 +999,20 @@ impl Store {
     Ok(state)
   }
 
-  /// The task state of the history at `identity`: its newest lifecycle fact, or open when it holds none.
+  /// The task state of the history at `identity`: its newest lifecycle fact, or open when it holds none. The result
+  /// also carries the bytes the walk examined.
   ///
   /// The walk reads back through the live log and then the archives, and caches nothing but the verdict.
-  pub(crate) fn lifecycle_state_at(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<TaskState> {
+  pub(crate) fn lifecycle_state_at(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+  ) -> StoreResult<(TaskState, u64)> {
     self.task_state_tail_reads.fetch_add(1, Ordering::Relaxed);
     let live_end = live_end(identity);
-    let state = self
+    let (state, examined) = self
       .visit_chat_facts_from_end(session_id, LIFECYCLE_STATE_TYPES, live_end, |event| lifecycle_state_of(&event))?;
-    Ok(state.unwrap_or_else(|| "open".to_string()))
+    Ok((state.unwrap_or_else(|| "open".to_string()), examined))
   }
 
   /// Count actual lifecycle-tail file scans since the store opened.
@@ -2729,7 +2734,7 @@ fn live_end(identity: Option<FileIdentity>) -> u64 {
 }
 
 /// The task state a lifecycle fact sets, or None for any other event.
-fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
+pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
   match ChatEventType::of(event.get("type").and_then(CompactValue::as_str)) {
     ChatEventType::DiscordReply => None,
     ChatEventType::SlackReply => None,

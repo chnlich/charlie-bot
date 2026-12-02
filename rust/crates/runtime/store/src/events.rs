@@ -193,18 +193,19 @@ impl Store {
   /// The live log is read backward from byte `live_end`, the size an identity stat reported, so the walk sees the
   /// history that identity names. Each archive segment follows whole, newest first. Nothing is cached: the walk holds
   /// one line at a time and parses only the lines whose type it keeps. A fact read from a long history therefore costs
-  /// the bytes back to that fact, not the history.
+  /// the bytes back to that fact, not the history. The result carries the bytes the walk examined.
   pub(crate) fn visit_chat_facts_from_end<T>(
     &self,
     session_id: &str,
     types: &[&str],
     live_end: u64,
     mut visit: impl FnMut(ChatEvent) -> Option<T>,
-  ) -> StoreResult<Option<T>> {
+  ) -> StoreResult<(Option<T>, u64)> {
     self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
     let live_path = self.chat_events_path(session_id);
-    if let Some(value) = visit_file_facts_from_end(&live_path, live_end, types, &mut visit)? {
-      return Ok(Some(value));
+    let (value, mut examined) = visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
+    if value.is_some() {
+      return Ok((value, examined));
     }
     let archives = self.archive_paths(session_id)?;
     let newest_first = archives.iter().rev();
@@ -214,11 +215,13 @@ impl Store {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
         Err(error) => return Err(StoreError::new(format!("{}: {error}", archive.display()))),
       };
-      if let Some(value) = visit_file_facts_from_end(archive, len, types, &mut visit)? {
-        return Ok(Some(value));
+      let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
+      examined += bytes;
+      if value.is_some() {
+        return Ok((value, examined));
       }
     }
-    Ok(None)
+    Ok((None, examined))
   }
 
   /// Work done on node histories since the store opened.
@@ -1256,7 +1259,7 @@ fn slice_live_lines(lines: &[Option<Arc<ChatEvent>>], start: usize, end: usize) 
 ///
 /// The count charges one for a final line without a newline, so a line appended after such a line continues it
 /// instead of starting one.
-fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
+pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
   if size == 0 {
     return Ok(true);
   }
@@ -1414,19 +1417,24 @@ fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, FileSignatur
   }
 }
 
-/// Visit one NDJSON file's lines whose type is in `types`, newest first, from byte `end` back to the file's start.
+/// Visit one NDJSON file's lines whose type is in `types`, newest first, from byte `end` back to byte `floor`.
+///
+/// `floor` is a line boundary: 0 for a whole file, or the size a boot proof saved for a log that has grown since. The
+/// result carries the bytes the walk examined, from `end` down to its lowest byte.
 ///
 /// The mapped walk uses mmap and rfind, keeping its line order and early stop. It lets the kernel fault the
 /// pages it crosses instead of issuing one read per chunk.
-fn visit_file_facts_from_end<T>(
+pub(crate) fn visit_file_facts_between<T>(
   path: &Path,
+  floor: u64,
   end: u64,
   types: &[&str],
   visit: &mut impl FnMut(ChatEvent) -> Option<T>,
-) -> StoreResult<Option<T>> {
-  let Some(map) = open_fact_file(path)? else { return Ok(None) };
-  let mut walk = ReverseFactLines::new(&map, end);
-  Ok(visit_reverse_fact_lines(&mut walk, types, visit))
+) -> StoreResult<(Option<T>, u64)> {
+  let Some(map) = open_fact_file(path)? else { return Ok((None, 0)) };
+  let mut walk = ReverseFactLines::new(&map, floor, end);
+  let value = visit_reverse_fact_lines(&mut walk, types, visit);
+  Ok((value, walk.examined()))
 }
 
 fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
@@ -1440,33 +1448,36 @@ fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
 struct ReverseFactLines<'a> {
   bytes: &'a [u8],
   pos: usize,
+  /// The lowest byte the walk reads: a line boundary, or 0 for a whole file.
+  floor: usize,
+  /// The byte the walk starts from, with `end` clamped to the file's length.
+  top: usize,
   #[cfg(test)]
   lowest: usize,
-  #[cfg(test)]
-  scan_end: usize,
 }
 
 impl<'a> ReverseFactLines<'a> {
-  fn new(bytes: &'a [u8], end: u64) -> Self {
-    let pos = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  fn new(bytes: &'a [u8], floor: u64, end: u64) -> Self {
+    let top = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+    let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
     Self {
       bytes,
-      pos,
+      pos: top,
+      floor,
+      top,
       #[cfg(test)]
       lowest: bytes.len(),
-      #[cfg(test)]
-      scan_end: pos,
     }
   }
 
   fn next_line(&mut self) -> Option<&'a [u8]> {
-    while self.pos > 0 {
+    while self.pos > self.floor {
       let pos = self.pos;
-      let newline = memchr::memrchr(b'\n', &self.bytes[..pos]);
-      let start = newline.map_or(0, |index| index + 1);
+      let newline = memchr::memrchr(b'\n', &self.bytes[self.floor..pos]).map(|index| self.floor + index);
+      let start = newline.map_or(self.floor, |index| index + 1);
       if start == pos {
         // A trailing or doubled newline leaves an empty segment, which the reader also skips.
-        let newline = newline.unwrap_or(0);
+        let newline = newline.unwrap_or(self.floor);
         #[cfg(test)]
         {
           self.lowest = self.lowest.min(newline);
@@ -1476,17 +1487,22 @@ impl<'a> ReverseFactLines<'a> {
       }
       #[cfg(test)]
       {
-        self.lowest = self.lowest.min(newline.unwrap_or(0));
+        self.lowest = self.lowest.min(newline.unwrap_or(self.floor));
       }
-      self.pos = newline.unwrap_or(0);
+      self.pos = newline.unwrap_or(self.floor);
       return Some(&self.bytes[start..pos]);
     }
     None
   }
 
+  /// The bytes the walk has examined: from its start down to its lowest byte.
+  fn examined(&self) -> u64 {
+    (self.top - self.pos) as u64
+  }
+
   #[cfg(test)]
   fn mapped_span(&self) -> usize {
-    mapped_span(self.bytes.len(), self.lowest, self.scan_end)
+    mapped_span(self.bytes.len(), self.lowest, self.top)
   }
 }
 
@@ -1511,7 +1527,7 @@ fn visit_file_facts_from_end_with_span<T>(
   visit: &mut impl FnMut(ChatEvent) -> Option<T>,
 ) -> StoreResult<(Option<T>, usize)> {
   let Some(map) = open_fact_file(path)? else { return Ok((None, 0)) };
-  let mut walk = ReverseFactLines::new(&map, end);
+  let mut walk = ReverseFactLines::new(&map, 0, end);
   let value = visit_reverse_fact_lines(&mut walk, types, visit);
   Ok((value, walk.mapped_span()))
 }

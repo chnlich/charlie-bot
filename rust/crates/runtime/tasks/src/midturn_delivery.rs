@@ -60,7 +60,7 @@ pub fn record_ack(user_event_ids: &mut Vec<String>, item_run_id: &str, event: &V
   if event.get("type").and_then(Value::as_str) != Some(event_types::INPUT_DELIVERED) {
     return Ok(());
   }
-  let run_id = field_text(event.get("run_id"));
+  let run_id = field_text(event.get(event_types::RUN_ID));
   if run_id != item_run_id {
     anyhow::bail!("input delivery for Run {run_id} reached manager Run {item_run_id}");
   }
@@ -88,7 +88,7 @@ pub fn delivered_input_ids(facts: &[ChatEvent], run_id: &str) -> HashSet<String>
   facts
     .iter()
     .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::INPUT_DELIVERED))
-    .filter(|event| event.get("run_id").and_then(CompactValue::as_str) == Some(run_id))
+    .filter(|event| event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id))
     .filter_map(|event| event.get(event_types::INPUT_EVENT_ID).and_then(CompactValue::as_str).map(str::to_string))
     .collect()
 }

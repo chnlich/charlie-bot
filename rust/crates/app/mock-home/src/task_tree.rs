@@ -892,7 +892,7 @@ fn write_task_log(
           Some(&event_id),
           Some(finished_at),
           [
-            ("run_id".to_string(), Value::String(run.id.clone())),
+            (event_types::RUN_ID.to_string(), Value::String(run.id.clone())),
             (event_types::INPUT_EVENT_IDS.to_string(), json!(inputs)),
             ("outcome".to_string(), json!("success")),
           ],

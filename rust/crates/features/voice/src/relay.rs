@@ -1,3 +1,4 @@
+use charliebot_core::event_types::RUN_ID;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +36,7 @@ pub(crate) fn handler(features: Arc<FeatureContext>, request: WebSocketRequest) 
   Box::pin(async move {
     let session_id = request.segments.first().expect("the route captures its session id").clone();
     let backend_id = query_value(&request.query, "backend").unwrap_or_default();
-    let run_id = query_value(&request.query, "run_id").unwrap_or_default();
+    let run_id = query_value(&request.query, RUN_ID).unwrap_or_default();
     let config = features.config.get();
     let backend = match (&config, features.credentials.get()) {
       (Ok(config), Ok(credentials)) => config

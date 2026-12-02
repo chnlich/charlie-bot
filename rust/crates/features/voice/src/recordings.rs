@@ -13,6 +13,7 @@
 //! [`with_run_stem`] names its session in the index, so a recording this server stores appears on
 //! the next request.
 
+use charliebot_core::event_types::RUN_ID;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
@@ -189,7 +190,7 @@ fn read_parts(stem: &Path) -> io::Result<Map<String, Value>> {
     Err(error) if error.kind() == io::ErrorKind::NotFound => {
       let run_id = stem_run_id(stem);
       let mut parts = Map::new();
-      parts.insert("run_id".to_string(), json!(run_id));
+      parts.insert(RUN_ID.to_string(), json!(run_id));
       parts.insert("audio".to_string(), Value::Null);
       parts.insert("startup".to_string(), Value::Null);
       parts.insert("failure".to_string(), Value::Null);

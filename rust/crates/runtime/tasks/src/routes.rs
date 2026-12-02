@@ -150,7 +150,7 @@ const SEND_MESSAGE_BODY_FIELDS: &[Field] = &[
 const SEND_MESSAGE_BODY: BodyModel = BodyModel::required(SEND_MESSAGE_BODY_FIELDS);
 
 const RETRY_RUN_BODY_FIELDS: &[Field] =
-  &[Field::required("request_id", FieldType::String), Field::required("run_id", FieldType::String)];
+  &[Field::required("request_id", FieldType::String), Field::required(event_types::RUN_ID, FieldType::String)];
 const RETRY_RUN_BODY: BodyModel = BodyModel::required(RETRY_RUN_BODY_FIELDS).forbid_extra();
 
 const CANCEL_RUN_BODY_FIELDS: &[Field] = &[Field::required("request_id", FieldType::String)];
@@ -642,7 +642,7 @@ async fn delegate_bound_round(
   Ok(json!({
     "session_id": child.id,
     PARENT_SESSION_ID: request.session_id,
-    "run_id": run_id,
+    (event_types::RUN_ID): run_id,
     "thread_id": run_id,
     "description": request.description,
   }))
@@ -776,7 +776,7 @@ async fn delegate_task_tree(
   Ok(json!({
     "session_id": child.id,
     PARENT_SESSION_ID: request.session_id,
-    "run_id": run_id,
+    (event_types::RUN_ID): run_id,
     "thread_id": run_id,
     "description": request.description,
   }))
@@ -818,7 +818,7 @@ fn parse_retry_run_request(body: &RequestBody) -> Result<RetryRunRequest, Box<Re
   let values = values.expect("a required request body validates to an object");
   Ok(RetryRunRequest {
     request_id: values["request_id"].as_str().expect("validated request_id is a string").to_string(),
-    run_id: values["run_id"].as_str().expect("validated run_id is a string").to_string(),
+    run_id: values[event_types::RUN_ID].as_str().expect("validated run_id is a string").to_string(),
   })
 }
 
@@ -1169,7 +1169,7 @@ async fn retry_run(
     }
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   }
-  responses::json(StatusCode::OK, &json!({ "session_id": session_id, "run_id": run.id }))
+  responses::json(StatusCode::OK, &json!({ "session_id": session_id, (event_types::RUN_ID): run.id }))
 }
 
 struct CancelRunRequest {
@@ -1206,7 +1206,7 @@ async fn cancel_run(
   let outcome = result.outcome.map(RunOutcomeKind::as_str);
   responses::json(
     StatusCode::OK,
-    &json!({ "run_id": result.run_id, "stop_requested": result.stop_requested, "outcome": outcome }),
+    &json!({ (event_types::RUN_ID): result.run_id, "stop_requested": result.stop_requested, "outcome": outcome }),
   )
 }
 

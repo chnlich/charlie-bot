@@ -5,6 +5,7 @@
 //! text, keyed by the operator access key. A token carries no expiry: validity is the signature here
 //! and the referenced Run being active, which the caller-identity dependency checks per route.
 
+use crate::event_types::RUN_ID;
 use base64::Engine;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::{DecodePaddingMode, general_purpose};
@@ -83,7 +84,7 @@ pub fn sign_run_token(claims: &RunTokenClaims, signing_key: &str) -> Result<Stri
   if signing_key.is_empty() {
     return Err(RunTokenError("cannot sign a run token without a configured charliebot.access_key"));
   }
-  let payload = json!({"session_id": claims.session_id, "run_id": claims.run_id, "agent": claims.agent});
+  let payload = json!({"session_id": claims.session_id, (RUN_ID): claims.run_id, "agent": claims.agent});
   let payload_b64 = b64url_encode(text_repr::json_dumps(&payload, &text_repr::RUN_TOKEN_PAYLOAD_JSON).as_bytes());
   let signature = signature_of(&payload_b64, signing_key);
   Ok(format!("{payload_b64}.{}", b64url_encode(&signature)))
@@ -107,7 +108,7 @@ pub fn verify_run_token(token: &str, signing_key: &str) -> Result<RunTokenClaims
     return Err(RunTokenError("run token payload must be an object"));
   };
   let field = |key: &str| payload.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
-  match (field("session_id"), field("run_id"), field("agent")) {
+  match (field("session_id"), field(RUN_ID), field("agent")) {
     (Some(session_id), Some(run_id), Some(agent)) => Ok(RunTokenClaims { session_id, run_id, agent }),
     _ => Err(RunTokenError("run token payload must bind session_id, run_id and agent")),
   }

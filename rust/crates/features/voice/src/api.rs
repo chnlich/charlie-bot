@@ -9,6 +9,7 @@
 //! it as the run's `startup` part. Every route carries the run's id, validated as eight lowercase hex characters
 //! before it reaches a path.
 
+use charliebot_core::event_types::RUN_ID;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,7 +45,7 @@ pub(crate) const DEVICE_FIELDS: &[&str] =
   &["input_device", "capture_settings", "output_device", "communications_output_device", "device_error"];
 
 const UPLOAD_FIELDS: &[Field] =
-  &[Field::file("audio"), Field::form("run_id"), Field::optional_form("backend"), Field::optional_form("devices")];
+  &[Field::file("audio"), Field::form(RUN_ID), Field::optional_form("backend"), Field::optional_form("devices")];
 const UPLOAD_FORM: FormModel = FormModel::new(UPLOAD_FIELDS);
 
 /// The Recent recordings page's template, in the voice package's template directory.
@@ -127,7 +128,7 @@ async fn upload_voice_recording(State(features): State<Arc<FeatureContext>>, req
     Ok(audio) => audio,
     Err(error) => return responses::internal_error("OSError", error.to_string()),
   };
-  let run_id = form.form("run_id").expect("the required run_id field validated").to_string();
+  let run_id = form.form(RUN_ID).expect("the required run_id field validated").to_string();
   let upload = UploadForm {
     audio,
     run_id,
@@ -177,7 +178,7 @@ const STARTUP_DEVICES: BodyModel = BodyModel::required(STARTUP_DEVICE_FIELDS);
 /// The startup body's fields in their declaration order, which is also the log line's field order. An unknown field
 /// is refused. `run_id` identifies the recording run and reaches no log line.
 const STARTUP_FIELDS: &[BodyField] = &[
-  BodyField::required("run_id", FieldType::String),
+  BodyField::required(RUN_ID, FieldType::String),
   BodyField::required("backend", FieldType::String),
   BodyField::required("reached", FieldType::Literal(STARTUP_STEPS)),
   BodyField::required("end", FieldType::Literal(STARTUP_ENDS)),
@@ -236,7 +237,7 @@ async fn post_voice_startup(
     Ok(_) => unreachable!("a required model validates a body to its fields"),
     Err(response) => return *response,
   };
-  let run_id = text_field_ref(&values, "run_id").to_string();
+  let run_id = text_field_ref(&values, RUN_ID).to_string();
   if !recordings::valid_run_id(&run_id) {
     return error_response(VoiceRequestError::bad_request(format!(
       "run_id must be eight lowercase hex characters, got {}",
@@ -248,7 +249,7 @@ async fn post_voice_startup(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let mut startup = values.clone();
-  startup.shift_remove("run_id");
+  startup.shift_remove(RUN_ID);
   let startup_session_id = session_id.clone();
   let persisted = tokio::task::spawn_blocking(move || {
     recordings::write_startup_part(&cfg, &startup_session_id, &run_id, Value::Object(startup))

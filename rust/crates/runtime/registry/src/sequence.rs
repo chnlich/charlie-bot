@@ -430,7 +430,7 @@ impl SequenceTree for StoreSequenceTree {
       .iter()
       .rfind(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
-          && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
+          && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
       })
       .and_then(|event| event.get("outcome").and_then(CompactValue::as_str))
       .map(str::to_string)

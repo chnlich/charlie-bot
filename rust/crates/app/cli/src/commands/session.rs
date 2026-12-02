@@ -345,7 +345,7 @@ fn tree(args: &TreeArgs) -> Result<(), CliExit> {
 fn retry(args: &RetryArgs) -> Result<(), CliExit> {
   let payload = json!({
     "request_id": args.request_id.clone().unwrap_or_else(control_events::new_request_id),
-    "run_id": args.run,
+    (event_types::RUN_ID): args.run,
   });
   let result =
     client::post(&route::fill(task_routes::SESSION_RETRY_PATH, &[args.session_id.as_str()]), payload, None, &[])?;
@@ -433,7 +433,9 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
   }
   let run_ids: Vec<&str> = unresolved
     .iter()
-    .map(|item| field(item, "run_id")?.as_str().ok_or_else(|| CliExit::error("a stopped run's run_id is not a string")))
+    .map(|item| {
+      field(item, event_types::RUN_ID)?.as_str().ok_or_else(|| CliExit::error("a stopped run's run_id is not a string"))
+    })
     .collect::<Result<_, _>>()?;
   let mut run_rows: Map<String, Value> = Map::new();
   let mut cursor: Option<String> = None;

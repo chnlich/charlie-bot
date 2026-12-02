@@ -11,7 +11,7 @@
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
-use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED};
+use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED, RUN_ID};
 
 use crate::event_types::ChatEvent;
 use crate::message_utils::master_done_input_event_ids;
@@ -66,7 +66,7 @@ fn delivery_time<E: Borrow<ChatEvent>>(
     if event.get(INPUT_EVENT_ID).and_then(CompactValue::as_str) != Some(input_event_id) {
       continue;
     }
-    if event.get("run_id").and_then(CompactValue::as_str) != Some(run.id.as_str()) {
+    if event.get(RUN_ID).and_then(CompactValue::as_str) != Some(run.id.as_str()) {
       continue;
     }
     return Ok(Some(event_time(event, INPUT_DELIVERED)?));
@@ -97,7 +97,7 @@ pub fn turn_receipts<D: EventFields, E: Borrow<ChatEvent>>(
   events: &[E],
 ) -> StoreResult<Vec<Receipt>> {
   let run_id = done
-    .field("run_id")
+    .field(RUN_ID)
     .and_then(EventFields::as_str_field)
     .filter(|run_id| !run_id.is_empty())
     .ok_or_else(|| StoreError::new("the master_done event carries no run_id; its turn's receipts are unknown"))?;
@@ -141,8 +141,7 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
     match event_type(event) {
       Some(MASTER_DONE) => {
         received.extend(master_done_input_event_ids(event));
-        let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty())
-        else {
+        let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
           continue;
         };
         let run = runs
@@ -151,8 +150,7 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
         received.extend(receipts(run, events)?.into_iter().map(|receipt| receipt.input_event_id));
       }
       Some(RUN_FINISHED) => {
-        let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty())
-        else {
+        let Some(run_id) = event.get(RUN_ID).and_then(CompactValue::as_str).filter(|run_id| !run_id.is_empty()) else {
           received.extend(master_done_input_event_ids(event));
           continue;
         };

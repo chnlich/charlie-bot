@@ -4,6 +4,7 @@
 //! directory. The report carries the final text, the exit code and the stderr of the process. The one-shot answers
 //! one prompt through the backend's native method and only when that method runs without tools.
 
+use charliebot_core::event_types::RUN_ID;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -86,7 +87,7 @@ fn launch_for_option(
       if let RunStart::New(_) = start {
         launch.backend_kwargs.insert(CLAUDE_SESSION_ID_FIELD.to_string(), session_id.into());
       }
-      launch.backend_kwargs.insert("run_id".to_string(), run_id.into());
+      launch.backend_kwargs.insert(RUN_ID.to_string(), run_id.into());
       launch
     }
     _ => LaunchArgs::default(),

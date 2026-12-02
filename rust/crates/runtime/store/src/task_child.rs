@@ -1,5 +1,6 @@
 //! Local proof that one task request created its stable task child and work Run.
 
+use charliebot_core::event_types::RUN_ID;
 use std::path::Path;
 
 use charliebot_core::config::sessions_dir_in;
@@ -76,7 +77,7 @@ pub fn find_local_task_child(
   Some(json!({
     "session_id": child_id,
     (crate::metadata::PARENT_SESSION_ID): session_id,
-    "run_id": run_id,
+    (RUN_ID): run_id,
     "thread_id": run_id,
   }))
 }

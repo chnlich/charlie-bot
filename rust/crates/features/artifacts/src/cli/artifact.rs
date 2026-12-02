@@ -7,6 +7,7 @@
 //! cold read here: `web status set` runs it with the item, so `check` refuses that genre without `--assertions-only`.
 //! `wrap` assembles a genre page and can pre-render its math.
 
+use charliebot_core::event_types::RUN_ID;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -313,7 +314,7 @@ fn delegate_cold_read(
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error("the delegate response carries no session_id"))?;
   let run = result
-    .get("run_id")
+    .get(RUN_ID)
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error("the delegate response carries no run_id"))?;
   Ok(format!("cold read started: session {child} run {run}\n"))

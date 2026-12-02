@@ -292,7 +292,7 @@ impl DeliveryState {
               events.push(json!({
                 "type": event_types::INPUT_DELIVERED,
                 (event_types::INPUT_EVENT_ID): input_id,
-                "run_id": self.run_id,
+                (event_types::RUN_ID): self.run_id,
               }));
             }
           }

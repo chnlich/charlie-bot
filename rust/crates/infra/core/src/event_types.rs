@@ -162,6 +162,8 @@ pub const OWNER_RUN_ID: &str = "owner_run_id";
 pub const RESULT_REFS: &str = "result_refs";
 /// The runs whose work a task's close reports. The close request, the close fact and every reader name the field here.
 pub const RUN_IDS: &str = "run_ids";
+/// The run that an event, a run record or a request names: the field that the run's writer and every reader share.
+pub const RUN_ID: &str = "run_id";
 /// The outcome a sequence reports for the task it closed. The close fact carries it, and the child report reads it in
 /// place of the close outcome.
 pub const SEQUENCE_OUTCOME: &str = "sequence_outcome";

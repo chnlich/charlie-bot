@@ -1,5 +1,6 @@
 //! The historical run context: one run's stored snapshot and its pinned evidence references.
 
+use charliebot_core::event_types::RUN_ID;
 use std::fmt;
 use std::path::Path;
 
@@ -55,7 +56,7 @@ pub fn read_run_context(store: &Store, session_id: &str, run_id: &str) -> Result
   };
   Ok(json!({
     "session_id": session_id,
-    "run_id": run_id,
+    (RUN_ID): run_id,
     "kind": run.kind,
     "mode": "historical",
     "snapshot": snapshot,

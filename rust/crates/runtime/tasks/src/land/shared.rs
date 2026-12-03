@@ -29,6 +29,8 @@ pub struct LandOptions {
   pub title: Option<String>,
   pub body: Option<String>,
   pub evidence_dir: Option<PathBuf>,
+  /// The calling run's token, which the CLI reads from `CHARLIEBOT_RUN_TOKEN`. `None` for a call that no run makes.
+  pub caller_run_token: Option<String>,
 }
 
 impl LandOptions {

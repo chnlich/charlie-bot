@@ -217,6 +217,7 @@ async fn queued_round(features: &Arc<FeatureContext>, task: &ScheduledTaskConfig
     base_branch: None,
     branch_name: None,
     worktree_path: None,
+    work_commits: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

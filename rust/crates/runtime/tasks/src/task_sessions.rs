@@ -57,6 +57,7 @@ pub async fn create_retry(
         base_branch: original.base_branch,
         branch_name: original.branch_name,
         worktree_path: original.worktree_path,
+        work_commits: original.work_commits,
         sequence_ref: original.sequence_ref,
         review_of_run_id: original.review_of_run_id,
         input_event_ids,

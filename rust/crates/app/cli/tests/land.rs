@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -39,6 +40,10 @@ exec 'BUILT_BINARY' "$@"
 const TASK_SESSION: &str = "5f0c2a8e-1b2c-4d3e-8f40-516273849500";
 const TASK_RUN: &str = "9a8b7c6d-1b2c-4d3e-8f40-516273849500";
 const TASK_BRANCH: &str = "charliebot/task-1794400000-9a8b7c6d";
+/// The review run of the task's work run, whose record a test adds with `Venue::review_run`.
+const REVIEW_RUN: &str = "b1c2d3e4-1b2c-4d3e-8f40-516273849500";
+/// The operator access key the credentials hold; it signs the run token the review run's land calls carry.
+const ACCESS_KEY: &str = "test-key";
 
 /// Git isolated from the host's global and system configuration, so a host's hooks or signing never reach the test.
 fn git_command(dir: &Path) -> Command {
@@ -120,6 +125,8 @@ struct Venue {
   stub_bin: PathBuf,
   gh_state: PathBuf,
   trigger_log: PathBuf,
+  /// The run token of the calling run, which `charliebot land` carries in its environment when set.
+  caller_token: Option<String>,
 }
 
 impl Venue {
@@ -196,7 +203,7 @@ impl Venue {
     let gh_state = root.path().join("gh-state");
     fs::create_dir(&gh_state).expect("the gh state directory is created");
 
-    Venue { _root: root, origin, repo, worktree, home, stub_bin, gh_state, trigger_log }
+    Venue { _root: root, origin, repo, worktree, home, stub_bin, gh_state, trigger_log, caller_token: None }
   }
 
   fn path_with_stub(&self) -> String {
@@ -300,7 +307,8 @@ impl Venue {
   /// Runs `charliebot land --task`. A landing that registers its wake returns `waiting`; the wake then runs the
   /// registered command, as the trigger does, and its output is the landing's result.
   fn land_output_with_args(&self, extra_args: &[&str]) -> std::process::Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+    command
       .args(["land", "--task", TASK_SESSION])
       .args(extra_args)
       .current_dir(&self.worktree)
@@ -311,13 +319,45 @@ impl Venue {
       .env("GH_STUB_ORIGIN", &self.origin)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
       .env("GIT_CONFIG_NOSYSTEM", "1")
-      .output()
-      .expect("charliebot land runs");
+      .env_remove(RUN_TOKEN_ENV);
+    if let Some(token) = &self.caller_token {
+      command.env(RUN_TOKEN_ENV, token);
+    }
+    let output = command.output().expect("charliebot land runs");
     let waiting = serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|record| record["state"] == "waiting");
     if !waiting {
       return output;
     }
     self.run_wake()
+  }
+
+  /// Adds the review run of the task, whose record holds *work_commits* as its review started (`None` leaves the field
+  /// out), and makes the land calls that follow run as that review run: its run token rides in their environment.
+  fn review_run(&mut self, work_commits: Option<u64>) {
+    let run_dir = self.home.join("sessions").join(TASK_SESSION).join("data").join("runs").join(REVIEW_RUN);
+    fs::create_dir_all(&run_dir).expect("the review run directory is created");
+    let mut run = json!({
+      "id": REVIEW_RUN,
+      "session_id": TASK_SESSION,
+      "kind": "review",
+      "review_of_run_id": TASK_RUN,
+      "repo_path": self.repo.display().to_string(),
+      "base_branch": "main",
+      "branch_name": TASK_BRANCH,
+      "worktree_path": self.worktree.display().to_string(),
+    });
+    if let Some(count) = work_commits {
+      run["work_commits"] = json!(count);
+    }
+    fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the review run record is written");
+    fs::write(self.home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+      .expect("the credentials are written");
+    let claims = RunTokenClaims {
+      session_id: TASK_SESSION.to_string(),
+      run_id: REVIEW_RUN.to_string(),
+      agent: "worker".to_string(),
+    };
+    self.caller_token = Some(run_token::sign_run_token(&claims, ACCESS_KEY).expect("the run token signs"));
   }
 
   /// Runs the command the waiting landing registered, in the task worktree under the run's session id, as the trigger
@@ -913,4 +953,50 @@ fn the_help_says_which_base_the_ci_gate_covers() {
   assert!(help.contains("the default branch"), "the help names the gated base: {help}");
   assert!(help.contains("open no PR"), "the help says an ungated base opens no PR: {help}");
   assert!(help.contains("landed-no-ci"), "the help names the ungated record state: {help}");
+}
+
+/// A review run whose work run delivered no commit only verifies: its land call is refused, and the refusal lands
+/// nothing on origin.
+fn assert_refused_before_push(venue: &Venue) -> String {
+  let output = venue.land_output();
+  assert_ne!(output.status.code(), Some(0), "the land call is refused: {}", String::from_utf8_lossy(&output.stdout));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(TASK_RUN), "the refusal names the work run it refuses for: {stderr}");
+  assert!(!venue.origin_has_task_branch(), "the refused call pushes no task branch");
+  assert!(venue.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", venue.gh_calls());
+  stderr.into_owned()
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_run_whose_work_run_delivered_no_commit_is_refused_before_any_push() {
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(0));
+
+  let stderr = assert_refused_before_push(&venue);
+  assert!(stderr.contains("delivered no commit"), "the refusal names the missing work commit: {stderr}");
+  assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_run_whose_work_run_delivered_a_commit_lands() {
+  let mut venue = Venue::new(false);
+  venue.review_run(Some(1));
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_run_record_without_a_commit_count_is_refused_before_any_push() {
+  let mut venue = Venue::new(false);
+  venue.review_run(None);
+
+  let stderr = assert_refused_before_push(&venue);
+  assert!(stderr.contains("no commit count"), "the refusal names the missing count: {stderr}");
+  assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
 }

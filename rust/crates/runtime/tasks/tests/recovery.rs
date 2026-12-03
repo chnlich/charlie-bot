@@ -1585,6 +1585,28 @@ async fn review_of(
   Ok(())
 }
 
+/// The first review attempt recorded by the live review spawner, including the work count later attempts must reuse.
+async fn first_review_of(
+  stack: &Stack,
+  session_id: &str,
+  work_run_id: &str,
+  outcome: RunOutcomeKind,
+  backend: &str,
+  work_commits: u64,
+) -> anyhow::Result<String> {
+  let review_id = charliebot_store::control_events::stable_run_id(session_id, &format!("review:{work_run_id}:1"));
+  let record = RunRecord {
+    backend: Some(backend.to_string()),
+    model: Some(format!("{backend}-model")),
+    review_of_run_id: Some(work_run_id.to_string()),
+    work_commits: Some(work_commits),
+    ..queued_run(session_id, &review_id, RunKind::Review)
+  };
+  stack.register(record).await?;
+  stack.finish(session_id, &review_id, outcome).await?;
+  Ok(review_id)
+}
+
 fn test_access_key(stack: &Stack) -> anyhow::Result<()> {
   std::fs::write(stack.cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
   Ok(())
@@ -1910,13 +1932,13 @@ async fn recovery_after_a_failed_review_picks_the_next_preference_backend() -> a
   let worker = stack.node("worker", None, TaskProfile::Worker, Some(implement_spec(&repo.repo))).await?;
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
   finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
-  review_of(&stack, &worker.id, "review-failed", "run-work", RunOutcomeKind::Failed, "fake2").await?;
+  let first_review_id = first_review_of(&stack, &worker.id, "run-work", RunOutcomeKind::Failed, "fake2", 0).await?;
   let guard = ProcessGroupGuard::new();
 
   stack.node_pass(&worker.id).await?;
   let reviews = run_ids_of_kind(&stack, &worker.id, RunKind::Review)?;
   assert_eq!(reviews.len(), 2);
-  let retry_id = reviews.iter().find(|run_id| run_id.as_str() != "review-failed").context("retry is registered")?;
+  let retry_id = reviews.iter().find(|run_id| run_id.as_str() != first_review_id).context("retry is registered")?;
   assert_eq!(retry_id, &charliebot_store::control_events::stable_run_id(&worker.id, "review:run-work:2"));
   let retry = stack.store().read_run_sync(&worker.id, retry_id)?.expect("retry record is readable");
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
@@ -1948,13 +1970,13 @@ async fn a_review_rerun_after_restart_keeps_the_calls_review_pool() -> anyhow::R
   set_route(&stack, &worker.id, &["workpool"]).await?;
   let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
   finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
-  review_of(&stack, &worker.id, "review-failed", "run-work", RunOutcomeKind::Failed, "fake3").await?;
+  let first_review_id = first_review_of(&stack, &worker.id, "run-work", RunOutcomeKind::Failed, "fake3", 0).await?;
   let guard = ProcessGroupGuard::new();
 
   stack.node_pass(&worker.id).await?;
   let reviews = run_ids_of_kind(&stack, &worker.id, RunKind::Review)?;
   assert_eq!(reviews.len(), 2);
-  let retry_id = reviews.iter().find(|run_id| run_id.as_str() != "review-failed").context("retry is registered")?;
+  let retry_id = reviews.iter().find(|run_id| run_id.as_str() != first_review_id).context("retry is registered")?;
   let retry = stack.store().read_run_sync(&worker.id, retry_id)?.expect("retry record is readable");
   assert_eq!(retry.backend.as_deref(), Some("fake4"), "the re-run stays in the calls.review pool");
   assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
@@ -2673,6 +2695,7 @@ fn retry_fields() -> RetryRunFields {
     base_branch: None,
     branch_name: None,
     worktree_path: None,
+    work_commits: None,
     sequence_ref: None,
     review_of_run_id: None,
     input_event_ids: Vec::new(),

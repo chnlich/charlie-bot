@@ -580,6 +580,7 @@ pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
     base_branch: None,
     branch_name: None,
     worktree_path: None,
+    work_commits: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

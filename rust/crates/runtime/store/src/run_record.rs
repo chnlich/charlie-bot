@@ -60,6 +60,10 @@ pub struct RunRecord {
   pub branch_name: Option<String>,
   #[serde(default)]
   pub worktree_path: Option<String>,
+  /// The commits the task branch adds over its base, counted when a review run of a repo task starts. Only review
+  /// runs of repo tasks carry it: the review prompt and `charliebot land` read it, so the key is left out elsewhere.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub work_commits: Option<u64>,
   #[serde(default)]
   pub sequence_ref: Option<SequenceRef>,
   #[serde(default)]

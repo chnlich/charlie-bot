@@ -842,7 +842,7 @@ impl TaskExecutionAdapter {
       if continued {
         self.batch_only_context(meta, run, &history).await?
       } else {
-        self.build_review_context(session_id, &work_run, &history).await?
+        self.build_review_context(session_id, &work_run, run, &history).await?
       }
     } else if let Some(sequence_ref) = &run.sequence_ref {
       let Some(controller) = self.owning_controller(&sequence_ref.kind) else {
@@ -1336,6 +1336,7 @@ impl TaskExecutionAdapter {
     &self,
     session_id: &str,
     work_run: &RunRecord,
+    review_run: &RunRecord,
     history: &ChatEventHistory,
   ) -> anyhow::Result<String> {
     if work_run.repo_path.as_deref().is_none_or(str::is_empty) {
@@ -1365,10 +1366,14 @@ impl TaskExecutionAdapter {
       worker_summary.as_deref(),
       &format!("(work run {})", work_run.id),
     );
+    let work_commits = review_run.work_commits.ok_or_else(|| {
+      anyhow!("review run {} of a repo task records no work_commits; the review cannot pick its steps", review_run.id)
+    })?;
     Ok(prompts::review_task_context(
       work_run.branch_name.as_deref().expect("the review provenance was checked above"),
       work_run.worktree_path.as_deref().expect("the review provenance was checked above"),
       work_run.base_branch.as_deref().expect("the review provenance was checked above"),
+      work_commits,
       &self.features.store.chat_events_path(session_id),
       &worker_log_path,
       &context_lines.join("\n"),
@@ -2002,6 +2007,14 @@ impl TaskExecutionAdapter {
         return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
       }
     }
+    let first_review_id = control_events::stable_run_id(session_id, &format!("review:{}:1", work_run.id));
+    let first_review = existing.iter().find(|review_run| review_run.id == first_review_id);
+    anyhow::ensure!(
+      existing.is_empty() || first_review.is_some(),
+      "review history for work run {} has no first attempt {}",
+      work_run.id,
+      first_review_id
+    );
     let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
     let cfg = self.features.config.get()?;
@@ -2041,6 +2054,7 @@ impl TaskExecutionAdapter {
       base_branch: work_run.base_branch.clone(),
       branch_name: work_run.branch_name.clone(),
       worktree_path: work_run.worktree_path.clone(),
+      work_commits: crate::work_commits::work_commits_for_review(&work_run, first_review).await?,
       ..worker_run_record(session_id, &run_id, "", None)
     };
     store.register_run_locked(&guard, session_id, record, Some(&format!("review of work run {}", work_run.id))).await?;
@@ -3360,6 +3374,7 @@ fn manager_run_record(session_id: &str, run_id: &str, backend: &str, model: Opti
     base_branch: None,
     branch_name: None,
     worktree_path: None,
+    work_commits: None,
     sequence_ref: None,
     raw_log_ref: None,
     events_ref: None,

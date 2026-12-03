@@ -53,11 +53,12 @@ fn several_commits_need_both_an_explicit_title_and_body() {
   assert!(refusal.contains("2 commits"), "{refusal}");
   assert!(refusal.contains("--title"), "{refusal}");
   assert!(refusal.contains(&pr_text_genre_path()), "{refusal}");
-  let title_only = LandOptions { title: Some("Routing".to_string()), body: None, evidence_dir: None };
+  let title_only = LandOptions { title: Some("Routing".to_string()), ..LandOptions::default() };
   assert!(resolve_pr_text(&commits, &title_only).is_err());
-  let body_only = LandOptions { title: None, body: Some("Why.".to_string()), evidence_dir: None };
+  let body_only = LandOptions { body: Some("Why.".to_string()), ..LandOptions::default() };
   assert!(resolve_pr_text(&commits, &body_only).is_err());
-  let explicit = LandOptions { title: Some("Routing".to_string()), body: Some("Why.".to_string()), evidence_dir: None };
+  let explicit =
+    LandOptions { title: Some("Routing".to_string()), body: Some("Why.".to_string()), ..LandOptions::default() };
   assert_eq!(
     resolve_pr_text(&commits, &explicit).expect("explicit text resolves"),
     ResolvedPrText { title: "Routing".to_string(), body: "Why.".to_string() }
@@ -70,6 +71,7 @@ fn explicit_pr_text_replaces_commit_derived_values() {
     title: Some("Resolved title".to_string()),
     body: Some("Resolved body".to_string()),
     evidence_dir: None,
+    caller_run_token: None,
   };
   let text = resolve_pr_text(&[], &options).expect("explicit values need no commit range");
   assert_eq!(text, ResolvedPrText { title: "Resolved title".to_string(), body: "Resolved body".to_string() });
@@ -77,7 +79,7 @@ fn explicit_pr_text_replaces_commit_derived_values() {
 
 #[test]
 fn an_empty_explicit_title_fails_validation() {
-  let options = LandOptions { title: Some(" \t\n".to_string()), body: None, evidence_dir: None };
+  let options = LandOptions { title: Some(" \t\n".to_string()), ..LandOptions::default() };
   assert!(options.validate().is_err());
   assert!(resolve_pr_text(&[], &options).is_err());
 }

@@ -45,6 +45,13 @@ const CORRECTNESS_CHECK: &str = "Check for: correctness, bugs, unintended side e
 
 const STYLE_CHECK: &str = "Style: Google Style, 2-space indent, 120-col (only flag if egregious — YAPF handles most).";
 
+const FIX_STEP: &str =
+  "9. If you find issues, fix them and commit each kept change with a message that follows the commits-and-PRs genre.";
+
+const VERIFY_ONLY_STEP: &str = "9. The work run delivered no commit, so this run only verifies. Check the work run's \
+stated blocker or no-change-needed claim against the task spec and the worktree, and report the finding in your \
+closing words. Do not write the missing change; make no commit, no push and no landing.";
+
 const COMMIT_STEP: &str = "10. Before the rebase, confirm every change you keep is committed and restore tool-generated files with `git restore <path>`; untracked files stay in place.";
 
 const LAND_STEP: &str = "11. This step is the review's delivery, not a skill. On a base other than the repository's default \
@@ -68,10 +75,17 @@ pub fn review_rules_text() -> String {
   format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}")
 }
 
-/// The review prompt's numbered git steps for one run's branch, worktree and base (`review_numbered_steps`).
-pub fn review_numbered_steps(branch_name: &str, wt_path: &str, base_branch: &str) -> String {
+/// The review prompt's numbered git steps for one run's branch, worktree and base (`review_numbered_steps`). Steps 9 to
+/// 11 depend on `work_commits`, the commit count the review run records: a review of a work run that delivered no
+/// commit only verifies, and a review of one that delivered commits fixes, commits and lands.
+pub fn review_numbered_steps(branch_name: &str, wt_path: &str, base_branch: &str, work_commits: u64) -> String {
   let published = review_published_branch(base_branch);
   let landing = review_landing_target(base_branch);
+  let delivery = if work_commits == 0 {
+    vec![VERIFY_ONLY_STEP.to_string()]
+  } else {
+    vec![FIX_STEP.to_string(), COMMIT_STEP.to_string(), LAND_STEP.to_string()]
+  };
   [
     format!("1. `cd {wt_path}`"),
     format!("2. Fetch the latest base branch: `git fetch origin {published}`"),
@@ -81,10 +95,10 @@ pub fn review_numbered_steps(branch_name: &str, wt_path: &str, base_branch: &str
     format!("6. {DIVERGENT_CHECK}"),
     format!("7. {CORRECTNESS_CHECK}"),
     format!("8. {STYLE_CHECK}"),
-    "9. If you find issues, fix them and commit each kept change with a message that follows the commits-and-PRs genre.".to_string(),
-    COMMIT_STEP.to_string(),
-    LAND_STEP.to_string(),
   ]
+  .into_iter()
+  .chain(delivery)
+  .collect::<Vec<String>>()
   .join("\n")
 }
 
@@ -148,28 +162,43 @@ All git operations below run from the worktree."
 mod tests {
   use super::*;
 
-  #[test]
-  fn numbered_steps_are_eleven_and_steps_ten_and_eleven_are_constants() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main");
-    let steps: Vec<&str> = rendered
+  fn numbered_steps(rendered: &str) -> Vec<&str> {
+    rendered
       .lines()
       .filter(|line| line.split_once(". ").is_some_and(|(number, _)| number.parse::<usize>().is_ok()))
-      .collect();
+      .collect()
+  }
+
+  #[test]
+  fn numbered_steps_end_with_the_fix_commit_and_landing_steps_when_the_work_committed() {
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 2);
+    let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
     assert!(steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1))));
+    assert_eq!(steps[8], FIX_STEP);
     assert_eq!(steps[9], COMMIT_STEP);
     assert_eq!(steps[10], LAND_STEP);
   }
 
   #[test]
+  fn numbered_steps_end_at_the_verify_step_when_the_work_delivered_no_commit() {
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 0);
+    let steps = numbered_steps(&rendered);
+    assert_eq!(steps.len(), 9);
+    assert_eq!(steps[8], VERIFY_ONLY_STEP);
+    assert!(!steps.contains(&COMMIT_STEP));
+    assert!(!steps.contains(&LAND_STEP));
+  }
+
+  #[test]
   fn rendered_review_prompt_never_stashes() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main") + &review_rules_text();
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1) + &review_rules_text();
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 
   #[test]
   fn landing_step_covers_a_non_default_base_and_a_forbidden_landing() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main");
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1);
     let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
     assert!(step.contains("default branch"), "the step names the default branch: {step}");
     assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");

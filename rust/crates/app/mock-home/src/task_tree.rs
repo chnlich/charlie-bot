@@ -1002,6 +1002,7 @@ fn run_record(session_id: &str, run: &RunPlan, inputs: Vec<String>, worktrees: &
       Worktree::Absent => None,
       Worktree::Removed | Worktree::Present => Some(worktrees.join(&run.id).display().to_string()),
     },
+    work_commits: None,
     sequence_ref: run.sequence.then(|| SequenceRef {
       kind: charliebot_cron::SEQUENCE_KIND.to_string(),
       owner_ref: format!("cron:{LAB_CRON_TASK}:{}", stamp_firing(run.started_at)),

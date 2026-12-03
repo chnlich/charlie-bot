@@ -761,6 +761,7 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
+  crate::work_commits::refuse_verify_only_caller(home, task_session_id, options.caller_run_token.as_deref())?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   land_in(&ctx, registry, home, options).await
 }

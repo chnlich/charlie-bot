@@ -3875,8 +3875,10 @@ async fn launch_devin_error_worker(
     ("devin".to_string(), "devin".to_string())
   };
 
-  let (repo, worktree) = (root.path().join("repo"), root.path().join("worktree"));
-  std::fs::create_dir(&repo)?;
+  let (repo, _origin) = init_repo_with_origin(root.path())?;
+  let branch = "charliebot/task-test";
+  synthetic_git(&repo, &["checkout", "-b", branch])?;
+  let worktree = root.path().join("worktree");
   std::fs::create_dir(&worktree)?;
   let task = TaskSpec {
     goal: "implement the requested change".to_string(),
@@ -3922,7 +3924,7 @@ async fn launch_devin_error_worker(
     model: Some("fake-model".to_string()),
     repo_path: Some(repo.display().to_string()),
     base_branch: Some("main".to_string()),
-    branch_name: Some("charliebot/task-test".to_string()),
+    branch_name: Some(branch.to_string()),
     worktree_path: Some(worktree.display().to_string()),
     input_event_ids: vec![admitted["id"].as_str().expect("an admitted input has an id").to_string()],
     ..synthetic_run(&worker.id, "run-initial", RunKind::Work)

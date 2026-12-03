@@ -765,10 +765,14 @@ async fn repo_review_context_carries_the_delegated_spec() -> anyhow::Result<()> 
     stack.store().read_run_sync(&worker.id, "run-work")?
   );
   let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
+  assert_eq!(review_run.work_commits, Some(0));
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Success);
   let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"))?;
   assert!(prompt.contains("the legacy key still loads"), "{prompt}");
   assert!(prompt.contains("**Task spec:**"), "{prompt}");
+  assert!(prompt.contains("The work run delivered no commit, so this run only verifies."), "{prompt}");
+  assert!(prompt.contains("Do not write the missing change; make no commit, no push and no landing."), "{prompt}");
+  assert!(!prompt.contains("If you find issues, fix them"), "{prompt}");
   Ok(())
 }
 
@@ -782,6 +786,7 @@ async fn repo_review_context_refuses_a_task_with_an_empty_goal() -> anyhow::Resu
   )
   .await?;
   set_access_key(&stack)?;
+  repo.add_worktree(&repo.repo.join("synthetic-worktree"), "charliebot/task-empty-goal")?;
   let worker = stack.node("worker", None, TaskProfile::Worker, Some(implement_task("", Some(&repo.repo)))).await?;
   let work = RunRecord {
     backend: Some("fake".to_string()),
@@ -1176,13 +1181,18 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
+  assert_eq!(first_review.work_commits, Some(1));
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Failed);
+  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &first_review.id).join("launch_prompt.md"))?;
+  assert!(prompt.contains("If you find issues, fix them and commit each kept change"), "{prompt}");
+  assert!(prompt.contains("11. This step is the review's delivery"), "{prompt}");
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
   assert!(pool.availability().out_until("fake2").is_some(), "the reviewer that spent its quota cools");
 
   let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
   assert_eq!(retry.review_of_run_id.as_deref(), Some("run-work"));
+  assert_eq!(retry.work_commits, first_review.work_commits);
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &retry.id).await?, RunOutcomeKind::Success);
   wait_for_task_state(&stack, &worker.id, "completed").await?;
   Ok(())

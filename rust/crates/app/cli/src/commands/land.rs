@@ -14,6 +14,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{self, CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
+use charliebot_core::run_token::RUN_TOKEN_ENV;
 use clap::{Arg, Command};
 
 const ABOUT: &str = "Land an implement task: rebase, then move the base branch. Where the CI gate applies (the default \
@@ -22,6 +23,16 @@ const ABOUT: &str = "Land an implement task: rebase, then move the base branch. 
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several commits \
      lands as one squash commit whose subject is --title and whose body is --body or --body-file followed by the \
      squashed commit subjects";
+
+/// The calling run's token from the run environment. The server sets it in every agent run; a shell outside a run
+/// has none.
+fn caller_run_token() -> Result<Option<String>, CliExit> {
+  match std::env::var(RUN_TOKEN_ENV) {
+    Ok(token) => Ok(Some(token)),
+    Err(std::env::VarError::NotPresent) => Ok(None),
+    Err(error) => Err(CliExit::error(format!("{RUN_TOKEN_ENV} is not valid text: {error}"))),
+  }
+}
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {
@@ -70,6 +81,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     title: matches.get_one::<String>("title").cloned(),
     body: matches.get_one::<String>("body").cloned(),
     evidence_dir: matches.get_one::<String>("evidence-dir").map(PathBuf::from),
+    caller_run_token: caller_run_token()?,
   };
   options.validate().map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(path) = matches.get_one::<String>("body-file") {

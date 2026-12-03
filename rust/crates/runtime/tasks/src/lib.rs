@@ -49,6 +49,7 @@ pub mod web_screenshots;
 mod work_commits;
 mod work_landing;
 pub mod worker;
+mod worker_processes;
 pub mod worktree_target;
 
 pub use entry::register;

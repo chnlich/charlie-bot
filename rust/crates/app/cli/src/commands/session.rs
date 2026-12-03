@@ -71,6 +71,10 @@ enum SessionCommand {
   /// Acknowledge exact task inputs the operator handled out-of-band
   Acknowledge(AcknowledgeArgs),
   /// Cancel a task; stop runs, end delegation, and cancel pending triggers for workers
+  ///
+  /// A worker's cancel also stops every process left in its session cgroup on this host, and reports the count as
+  /// `stopped_processes`. Remote processes are not stopped: cancel reaches only what this host's cgroup holds and what
+  /// registered triggers name.
   Cancel(CancelArgs),
   /// Move a task under a new parent; an agent moves tasks inside its own subtree only
   Reparent(ReparentArgs),

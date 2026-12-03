@@ -1,6 +1,7 @@
 //! Shared names and cleanup for per-session process cgroups.
 
 use crate::logging::AGENTS_LOG_TARGET;
+use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs;
 use std::io;
@@ -92,6 +93,10 @@ const BROWSER_EXE_NAMES: [&str; 6] =
   [CHROME_EXE, "chromium", "chromium-browser", "chrome-headless-shell", "headless_shell", CRASHPAD_HANDLER_EXE];
 /// How long a session browser sweep waits for the killed browsers to leave `cgroup.procs`.
 const SESSION_BROWSER_EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a cancelled worker's processes get to exit after SIGTERM before SIGKILL is sent.
+const SESSION_PROCESS_TERM_GRACE: Duration = Duration::from_secs(5);
+/// How long the processes that a cancel SIGKILLed get to leave `cgroup.procs`.
+const SESSION_PROCESS_KILL_WAIT: Duration = Duration::from_secs(2);
 
 /// The test base a unit test installed over the real cgroup base, which tests cannot write.
 static TEST_BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -180,7 +185,7 @@ fn end_session_browsers_with_wait(base_dir: &Path, session_id: &str, wait: Durat
     if killed.contains(&pid) || !is_browser_process(pid) {
       continue;
     }
-    match kill_browser(pid) {
+    match signal_process(pid, Signal::SIGKILL) {
       Ok(()) => killed.push(pid),
       Err(error) => {
         tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_browser_kill_failed")
@@ -225,10 +230,10 @@ fn is_browser_process(pid: u32) -> bool {
     })
 }
 
-/// SIGKILL to `pid`; a process that is already gone is not an error.
-fn kill_browser(pid: u32) -> io::Result<()> {
+/// Send `signal` to `pid`; a process that is already gone is not an error.
+fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
   let encoded = i32::try_from(pid).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-  match signal::kill(Pid::from_raw(encoded), Signal::SIGKILL) {
+  match signal::kill(Pid::from_raw(encoded), signal) {
     Ok(()) | Err(Errno::ESRCH) => Ok(()),
     Err(error) => Err(io::Error::other(error.to_string())),
   }
@@ -246,6 +251,101 @@ fn has_exited(pid: u32) -> bool {
     Some(stat) => stat.state == "Z",
     None => true,
   }
+}
+
+/// End every process in the session's cgroups: SIGTERM to each one listed, SIGKILL to those still listed after the
+/// grace, then read the cgroups back. Returns how many processes the stop signalled, and logs
+/// `session_processes_ended` with that count. A cgroup that still lists a process is an error naming the cgroup and
+/// the pids left; it is logged as `session_processes_retained`.
+pub fn end_session_processes(base_dir: &Path, session_id: &str) -> io::Result<usize> {
+  end_session_processes_with(
+    base_dir,
+    session_id,
+    SESSION_PROCESS_TERM_GRACE,
+    SESSION_PROCESS_KILL_WAIT,
+    signal_process,
+  )
+}
+
+fn end_session_processes_with(
+  base_dir: &Path,
+  session_id: &str,
+  grace: Duration,
+  kill_wait: Duration,
+  send: impl Fn(u32, Signal) -> io::Result<()>,
+) -> io::Result<usize> {
+  let mut ended = BTreeSet::new();
+  signal_listed_until_empty(base_dir, session_id, Signal::SIGTERM, grace, &send, &mut ended)?;
+  signal_listed_until_empty(base_dir, session_id, Signal::SIGKILL, kill_wait, &send, &mut ended)?;
+  let left = listed_session_procs(base_dir, session_id)?;
+  if !left.is_empty() {
+    let listed: Vec<String> = left.iter().map(|(dir, pids)| format!("{} lists pids {pids:?}", dir.display())).collect();
+    let error = io::Error::other(format!("session {session_id} processes could not be stopped: {}", listed.join("; ")));
+    tracing::warn!(target: AGENTS_LOG_TARGET, session_id, count = ended.len(), error = %error, "session_processes_retained");
+    return Err(error);
+  }
+  tracing::info!(target: AGENTS_LOG_TARGET, session_id, count = ended.len(), "session_processes_ended");
+  Ok(ended.len())
+}
+
+/// Send `signal` once to each process the session's cgroups list, and poll until no cgroup lists one or `wait` has
+/// passed. A process that joins a cgroup during the wait is signalled too. A failed signal is logged; the process
+/// stays listed, so the read-back in [`end_session_processes_with`] reports it.
+fn signal_listed_until_empty(
+  base_dir: &Path,
+  session_id: &str,
+  signal: Signal,
+  wait: Duration,
+  send: &impl Fn(u32, Signal) -> io::Result<()>,
+  ended: &mut BTreeSet<u32>,
+) -> io::Result<()> {
+  let deadline = Instant::now() + wait;
+  let mut sent = BTreeSet::new();
+  loop {
+    let listed: Vec<u32> = listed_session_procs(base_dir, session_id)?.into_iter().flat_map(|(_, pids)| pids).collect();
+    if listed.is_empty() {
+      return Ok(());
+    }
+    for pid in listed {
+      if !sent.insert(pid) {
+        continue;
+      }
+      match send(pid, signal) {
+        Ok(()) => {
+          ended.insert(pid);
+        }
+        Err(error) => {
+          tracing::warn!(target: AGENTS_LOG_TARGET, session_id, pid, error = %error, "session_process_signal_failed")
+        }
+      }
+    }
+    if Instant::now() >= deadline {
+      return Ok(());
+    }
+    thread::sleep(Duration::from_millis(50));
+  }
+}
+
+/// The pids each of the session's cgroups lists under every slice, keyed by the cgroup directory; a cgroup that lists
+/// none is left out. A slice without the session's cgroup contributes none. Any other read error fails the call, so
+/// a cgroup that cannot be read is never taken for an empty one.
+fn listed_session_procs(base_dir: &Path, session_id: &str) -> io::Result<Vec<(PathBuf, Vec<u32>)>> {
+  let mut listed = Vec::new();
+  for slice in session_slice_dirs(base_dir) {
+    let dir = session_cgroup_path(&slice, session_id);
+    let procs_path = dir.join(PROCS_FILE_NAME);
+    match fs::read_to_string(&procs_path) {
+      Ok(procs) => {
+        let pids: Vec<u32> = procs.split_whitespace().filter_map(|entry| entry.parse().ok()).collect();
+        if !pids.is_empty() {
+          listed.push((dir, pids));
+        }
+      }
+      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", procs_path.display()))),
+    }
+  }
+  Ok(listed)
 }
 
 /// Remove the session's empty cgroup from every slice; a populated or unavailable directory stays in place. Returns
@@ -365,5 +465,156 @@ mod tests {
     fs::write(path.join("member"), "occupied").unwrap();
     assert!(!cleanup_session_cgroup(base.path(), "synthetic-session"));
     assert!(path.is_dir());
+  }
+
+  /// The fake session cgroup `session_id` under the fake `base`, created with an empty `cgroup.procs`.
+  fn fake_session_cgroup(base: &Path, session_id: &str) -> PathBuf {
+    let cgroup = session_cgroup_path(&agents_slice_dir(base), session_id);
+    fs::create_dir_all(&cgroup).unwrap();
+    fs::write(cgroup.join(PROCS_FILE_NAME), "").unwrap();
+    cgroup
+  }
+
+  /// A send that stands in for the kernel: it signals `pid`, and once the process has exited it drops the pid from the
+  /// `cgroup.procs` file at `procs`, as the kernel does when a task exits.
+  fn kernel_like_send(procs: PathBuf) -> impl Fn(u32, Signal) -> io::Result<()> {
+    move |pid, signal| {
+      signal_process(pid, signal)?;
+      let deadline = Instant::now() + Duration::from_millis(200);
+      while !has_exited(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+      }
+      if has_exited(pid) {
+        let kept: String = fs::read_to_string(&procs)
+          .unwrap()
+          .split_whitespace()
+          .filter(|entry| *entry != pid.to_string())
+          .map(|entry| format!("{entry}\n"))
+          .collect();
+        fs::write(&procs, kept).unwrap();
+      }
+      Ok(())
+    }
+  }
+
+  /// Block until `pid` ignores SIGTERM. `sh -c 'trap "" TERM; exec sleep 300'` ignores it once its trap is set, and the
+  /// ignore survives the exec into `sleep`.
+  fn wait_until_ignores_sigterm(pid: u32) {
+    let sigterm_bit = 1u64 << (Signal::SIGTERM as u32 - 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+      let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+      let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| mask & sigterm_bit != 0);
+      if ignored {
+        return;
+      }
+      assert!(Instant::now() < deadline, "process {pid} never set its SIGTERM ignore");
+      thread::sleep(Duration::from_millis(10));
+    }
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn the_stop_ends_the_session_processes_and_leaves_a_sibling_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("cgroup-base");
+    let target = fake_session_cgroup(&base, "synthetic-session");
+    let sibling = fake_session_cgroup(&base, "sibling-session");
+    let (mut worker_process, _) = sleep_stub(directory.path(), "sleeper");
+    let (mut sibling_process, _) = sleep_stub(directory.path(), "sibling");
+    fs::write(target.join(PROCS_FILE_NAME), format!("{}\n", worker_process.id())).unwrap();
+    fs::write(sibling.join(PROCS_FILE_NAME), format!("{}\n", sibling_process.id())).unwrap();
+
+    let ended = end_session_processes_with(
+      &base,
+      "synthetic-session",
+      Duration::from_secs(2),
+      Duration::from_secs(2),
+      kernel_like_send(target.join(PROCS_FILE_NAME)),
+    )
+    .unwrap();
+
+    assert_eq!(ended, 1);
+    assert!(worker_process.try_wait().unwrap().is_some(), "the session's process ended");
+    assert!(sibling_process.try_wait().unwrap().is_none(), "the sibling session's process stays");
+    sibling_process.kill().unwrap();
+    sibling_process.wait().unwrap();
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn a_process_that_ignores_sigterm_is_killed_after_the_grace() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("cgroup-base");
+    let cgroup = fake_session_cgroup(&base, "synthetic-session");
+    let mut stubborn = charliebot_shell_harness::spawn(Command::new("sh").args(["-c", "trap '' TERM; exec sleep 300"]));
+    wait_until_ignores_sigterm(stubborn.id());
+    fs::write(cgroup.join(PROCS_FILE_NAME), format!("{}\n", stubborn.id())).unwrap();
+    let grace = Duration::from_millis(300);
+    let started = Instant::now();
+
+    let ended = end_session_processes_with(
+      &base,
+      "synthetic-session",
+      grace,
+      Duration::from_secs(2),
+      kernel_like_send(cgroup.join(PROCS_FILE_NAME)),
+    )
+    .unwrap();
+
+    assert_eq!(ended, 1);
+    assert!(started.elapsed() >= grace, "the process got the grace before SIGKILL");
+    assert!(stubborn.try_wait().unwrap().is_some(), "SIGKILL ended the process that ignored SIGTERM");
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn a_cgroup_that_keeps_a_process_is_an_error_naming_the_cgroup_and_the_pid() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path().join("cgroup-base");
+    let cgroup = fake_session_cgroup(&base, "synthetic-session");
+    let (mut stuck, _) = sleep_stub(directory.path(), "sleeper");
+    fs::write(cgroup.join(PROCS_FILE_NAME), format!("{}\n", stuck.id())).unwrap();
+
+    let error = end_session_processes_with(
+      &base,
+      "synthetic-session",
+      Duration::from_millis(100),
+      Duration::from_millis(100),
+      |_: u32, _: Signal| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+    )
+    .unwrap_err();
+
+    let message = error.to_string();
+    assert!(message.contains(&cgroup.display().to_string()), "the error names the cgroup: {message}");
+    assert!(message.contains(&format!("[{}]", stuck.id())), "the error names the pid left: {message}");
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+  }
+
+  #[test]
+  fn a_stop_with_no_session_process_signals_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let base = tempfile::tempdir().unwrap();
+    fake_session_cgroup(base.path(), "synthetic-session");
+    let signals = AtomicUsize::new(0);
+    let count_signals = |_: u32, _: Signal| {
+      signals.fetch_add(1, Ordering::SeqCst);
+      Ok(())
+    };
+
+    let empty =
+      end_session_processes_with(base.path(), "synthetic-session", Duration::ZERO, Duration::ZERO, count_signals);
+    let absent =
+      end_session_processes_with(base.path(), "absent-session", Duration::ZERO, Duration::ZERO, count_signals);
+
+    assert_eq!(empty.unwrap(), 0);
+    assert_eq!(absent.unwrap(), 0);
+    assert_eq!(signals.load(Ordering::SeqCst), 0, "no process listed, so no signal");
   }
 }

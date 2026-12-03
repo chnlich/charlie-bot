@@ -25,6 +25,7 @@ use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::git;
 use crate::midturn_delivery;
 use crate::review_text;
+use crate::worker_processes;
 use crate::{archive_gate, session_archive};
 
 pub use crate::completion_evidence::{CompletionEvidence, LandingEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
@@ -33,6 +34,7 @@ pub use crate::completion_evidence::{CompletionEvidence, LandingEvidence, RUN_RE
 /// them, so each name is spelled once, here.
 pub const CLOSED_EVENT_ID_FIELD: &str = "closed_event_id";
 pub const STOPPED_RUNS_FIELD: &str = "stopped_runs";
+pub const STOPPED_PROCESSES_FIELD: &str = "stopped_processes";
 pub const CANCELLED_TRIGGERS_FIELD: &str = "cancelled_triggers";
 const SPEC_REF_PREFIX: &str = "spec:";
 const REVIEW_REF_PREFIX: &str = "review:";
@@ -1193,6 +1195,7 @@ impl TaskCompletion {
       "session_id": session_id,
       CLOSED_EVENT_ID_FIELD: close_event.get("id").map(CompactValue::to_value),
       STOPPED_RUNS_FIELD: [],
+      STOPPED_PROCESSES_FIELD: 0,
       CANCELLED_TRIGGERS_FIELD: [],
     }))
   }
@@ -1319,6 +1322,8 @@ impl TaskCompletion {
         Err(error) => return Err(error),
       }
     }
+    // The runs are stopped; the session cgroup's remaining processes are the ones a run stop cannot reach.
+    let stopped_processes = worker_processes::end_worker_processes(session_id).await;
 
     if let Some(close_event) = close_event {
       self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
@@ -1339,23 +1344,14 @@ impl TaskCompletion {
         );
       }
     }
-    if let Some(error) = identity_error {
-      if let Err(trigger_error) = &cancelled_triggers {
-        tracing::warn!(
-          target: "charliebot_tasks",
-          session_id,
-          error = %trigger_error,
-          "worker_cancel_trigger_failed_behind_identity_conflict"
-        );
-      }
-      return Err(error);
-    }
-    let cancelled_triggers = cancelled_triggers?;
+    let (stopped_processes, cancelled_triggers) =
+      worker_processes::settle_worker_cancel(session_id, identity_error, stopped_processes, cancelled_triggers)?;
     let stopped_runs = self.cancellation_stop_results(session_id, &stop_request_id)?;
     Ok(json!({
       "session_id": session_id,
       CLOSED_EVENT_ID_FIELD: closed_event_id,
       STOPPED_RUNS_FIELD: stopped_runs,
+      STOPPED_PROCESSES_FIELD: stopped_processes,
       CANCELLED_TRIGGERS_FIELD: cancelled_triggers,
     }))
   }
@@ -2177,6 +2173,8 @@ fn with_cancel_outcome(
 ) -> StoreResult<Value> {
   let object = response.as_object_mut().ok_or_else(|| StoreError::new("cancel response is not a JSON object"))?;
   object.insert(STOPPED_RUNS_FIELD.to_string(), json!(stopped_runs));
+  // Only a worker cancel that reaches its process stop signals processes; the other outcomes signal none.
+  object.insert(STOPPED_PROCESSES_FIELD.to_string(), json!(0));
   object.insert(CANCELLED_TRIGGERS_FIELD.to_string(), json!(cancelled_triggers));
   Ok(response)
 }

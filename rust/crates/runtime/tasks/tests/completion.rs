@@ -40,6 +40,22 @@ use process_guard::ProcessGroupGuard;
 
 const ACCESS_KEY: &str = "synthetic-access-key";
 
+/// Serializes the tests that install a test cgroup base or read the real one: the base is one process-wide slot.
+static CGROUP_BASE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Removes the empty session cgroup of a test that reads the real cgroup base, when the test ends, including when an
+/// assertion fails first. A cgroup that still lists a process is kept.
+struct RemoveSessionCgroup {
+  base: std::path::PathBuf,
+  session_id: String,
+}
+
+impl Drop for RemoveSessionCgroup {
+  fn drop(&mut self) {
+    charliebot_core::cgroup::cleanup_session_cgroup(&self.base, &self.session_id);
+  }
+}
+
 struct WakeCountingExecutor(Arc<AtomicUsize>);
 
 impl DispatchExecutor for WakeCountingExecutor {
@@ -909,6 +925,7 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   assert!(result.is_ok(), "cancelling a worker should stop its queued run");
   let result = result.unwrap();
   assert_eq!(result["stopped_runs"], json!([{"run_id":"queued-run","outcome":"never_launched"}]));
+  assert_eq!(result["stopped_processes"], json!(0), "a worker without a session cgroup stops no process");
   assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled");
   let replay = h.completion.cancel_task(&worker.id, "cancel-worker", "changed", &caller).await.unwrap();
   assert_eq!(replay, result);
@@ -2244,13 +2261,15 @@ fn sleep_stub(directory: &Path, name: &str) -> (std::process::Child, std::path::
 #[tokio::test]
 #[ignore = "integration"]
 async fn closing_a_task_starts_the_session_browser_sweep() {
+  let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
   let caller = CallerIdentity::Operator { session_id: None };
-  let worker = h.base.create_task("worker", None, TaskProfile::Worker, "Worker").await;
+  // A manager close: a worker cancel also stops every process in its cgroup, which this test keeps as a bystander.
+  let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   let directory = tempfile::tempdir().unwrap();
   let base = directory.path().join("cgroup-base");
   let slice = charliebot_core::cgroup::agents_slice_dir(&base);
-  let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &worker.id);
+  let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &manager.id);
   fs::create_dir_all(&cgroup).unwrap();
   let (mut browser, _) = sleep_stub(directory.path(), "chrome");
   let (mut bystander, _) = sleep_stub(directory.path(), "sleeper");
@@ -2258,7 +2277,7 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
 
   {
     let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
-    h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await.unwrap();
+    h.completion.cancel_task(&manager.id, "cancel-manager", "stop", &caller).await.unwrap();
     // The close does not wait for the spawned sweep: poll until its SIGKILL lands.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while browser.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
@@ -2269,6 +2288,77 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
   assert!(bystander.try_wait().unwrap().is_none(), "the plain sleep stays");
   bystander.kill().unwrap();
   bystander.wait().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
+  let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
+  let h = CompletionHarness::new();
+  let caller = CallerIdentity::Operator { session_id: None };
+  let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
+  // The host's real session cgroup under the agents slice: the detached sleep is in its own process group, so no run
+  // stop reaches it.
+  let base = charliebot_core::cgroup::session_cgroup_base_dir();
+  let slice = charliebot_core::cgroup::agents_slice_dir(&base);
+  let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &worker.id);
+  let _remove_cgroup = RemoveSessionCgroup { base: base.clone(), session_id: worker.id.clone() };
+  fs::create_dir(&cgroup).expect("the agents slice creates the worker's session cgroup");
+  let mut detached = charliebot_shell_harness::spawn(Command::new("sleep").arg("300").process_group(0));
+  fs::write(cgroup.join("cgroup.procs"), format!("{}\n", detached.id())).unwrap();
+  let before = fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
+  assert!(
+    before.split_whitespace().any(|pid| pid == detached.id().to_string()),
+    "the detached process is in the worker's cgroup before cancel: {before:?}"
+  );
+
+  let result = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
+  let listed = fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
+  let exited = detached.try_wait().unwrap();
+
+  let result = result.expect("the worker cancel succeeds once its session cgroup is empty");
+  assert_eq!(
+    result["stopped_processes"],
+    json!(1),
+    "the output names the one process stopped; cgroup.procs={listed:?}, process_exit={exited:?}"
+  );
+  assert_eq!(listed, "", "the session cgroup is empty after the cancel");
+  assert!(exited.is_some(), "the detached process is gone");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the_stop() {
+  let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
+  let h = CompletionHarness::new();
+  let caller = CallerIdentity::Operator { session_id: None };
+  let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
+  let directory = tempfile::tempdir().unwrap();
+  let base = directory.path().join("cgroup-base");
+  let slice = charliebot_core::cgroup::agents_slice_dir(&base);
+  let cgroup = charliebot_core::cgroup::session_cgroup_path(&slice, &worker.id);
+  fs::create_dir_all(&cgroup).unwrap();
+  let procs = cgroup.join("cgroup.procs");
+  // The fake cgroup keeps listing this process after the stop signals it, so the stop cannot empty the cgroup.
+  let (mut stuck, _) = sleep_stub(directory.path(), "sleeper");
+  fs::write(&procs, format!("{}\n", stuck.id())).unwrap();
+  let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
+
+  let first = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
+
+  let message = first.expect_err("a cgroup the stop cannot empty fails the cancel").to_string();
+  assert!(message.contains(&cgroup.display().to_string()), "the error names the cgroup: {message}");
+  assert!(message.contains(&format!("[{}]", stuck.id())), "the error names the pid left: {message}");
+  assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "cancelled", "the close stays recorded");
+
+  // The process has left the cgroup by the retry, which repeats the request id: the replay finishes the stop.
+  fs::write(&procs, "").unwrap();
+  let retry = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
+  stuck.wait().unwrap();
+  let retry = retry.expect("the retry with the same request id finishes the stop");
+  assert_eq!(retry["stopped_processes"], json!(0), "the retry finds the cgroup already empty");
 }
 
 /// Starts each launched run as the production launch does: it registers the run record and leaves the run live. A

@@ -441,6 +441,8 @@ To run a scheduled task once now, POST `/api/cron/tasks/{name}/run`. Before it c
 To stop a running worker child, run `charliebot session cancel <worker id> --reason <text>`.
 The command stops the worker's runs and ends the delegation.
 It also cancels every pending trigger that the worker registered.
+It also stops every process left in the worker's session cgroup on this host.
+It does not stop processes on a remote host.
 A message from `charliebot session send` reaches a worker only after its current run ends.
 
 ### Diff comment batches

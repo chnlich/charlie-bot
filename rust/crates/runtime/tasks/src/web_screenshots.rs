@@ -249,18 +249,18 @@ pub fn check_landing_views(views: &[String]) -> anyhow::Result<()> {
     .map_err(|_| anyhow::anyhow!("the live server check of the landing's View lines panicked"))?
 }
 
-/// Refuses PNG paths that do not cover each window size `count_per_size` times. A path that cannot be read
-/// or is not a PNG refuses by name (`check_screenshot_files`).
+/// Requires PNG paths to cover each window size `count_per_size` times and permits supplementary captures at other
+/// sizes. A path that cannot be read or is not a PNG refuses by name (`check_screenshot_files`).
 pub fn check_screenshot_files(paths: &[PathBuf], count_per_size: usize) -> anyhow::Result<()> {
   let mut sizes = Vec::with_capacity(paths.len());
   for path in paths {
     sizes.push((path.clone(), png_size(path)?));
   }
-  check_size_coverage(&sizes, count_per_size, "the PR body's screenshots")
+  check_size_coverage(&sizes, count_per_size, "the PR body's screenshots", true)
 }
 
-/// Refuses a directory that does not hold `count_per_size` PNG files of each window size
-/// (`check_screenshot_dir`).
+/// Refuses a directory that does not hold `count_per_size` PNG files of each window size or contains a PNG at another
+/// size (`check_screenshot_dir`).
 pub fn check_screenshot_dir(dir: &Path, count_per_size: usize) -> anyhow::Result<()> {
   let mut sizes = Vec::new();
   let entries =
@@ -271,7 +271,7 @@ pub fn check_screenshot_dir(dir: &Path, count_per_size: usize) -> anyhow::Result
       sizes.push((path.clone(), png_size(&path)?));
     }
   }
-  check_size_coverage(&sizes, count_per_size, &format!("screenshot directory {}", dir.display()))
+  check_size_coverage(&sizes, count_per_size, &format!("screenshot directory {}", dir.display()), false)
 }
 
 /// Refuses a review record that shows no successful `Read` of a screenshot that the PR body names, and a PR body that
@@ -331,16 +331,25 @@ fn review_read_names(record: &Path) -> anyhow::Result<BTreeSet<String>> {
   Ok(reads.into_iter().filter(|(id, _)| succeeded.contains(id)).map(|(_, name)| name).collect())
 }
 
-/// Refuses sizes that do not cover each window size `count_per_size` times, and names each size the files
-/// hold outside the window sizes and each window size that falls short (`check_size_coverage`).
-fn check_size_coverage(sizes: &[(PathBuf, (u32, u32))], count_per_size: usize, what: &str) -> anyhow::Result<()> {
+/// Requires each window size and optionally allows supplementary sizes, naming each required size that falls short or
+/// any size outside the set (`check_size_coverage`).
+fn check_size_coverage(
+  sizes: &[(PathBuf, (u32, u32))],
+  count_per_size: usize,
+  what: &str,
+  allow_supplementary_sizes: bool,
+) -> anyhow::Result<()> {
   let held = |window: (u32, u32)| sizes.iter().filter(|(_, size)| *size == window).count();
   let short: Vec<(u32, u32)> = WINDOW_SIZES.iter().copied().filter(|window| held(*window) < count_per_size).collect();
-  let outside: Vec<String> = sizes
-    .iter()
-    .filter(|(_, size)| !WINDOW_SIZES.contains(size))
-    .map(|(path, size)| format!("{} ({})", path.display(), size_label(*size)))
-    .collect();
+  let outside: Vec<String> = if allow_supplementary_sizes {
+    Vec::new()
+  } else {
+    sizes
+      .iter()
+      .filter(|(_, size)| !WINDOW_SIZES.contains(size))
+      .map(|(path, size)| format!("{} ({})", path.display(), size_label(*size)))
+      .collect()
+  };
   if short.is_empty() && outside.is_empty() {
     return Ok(());
   }
@@ -520,6 +529,18 @@ mod tests {
   }
 
   #[test]
+  fn a_landing_body_may_name_supplementary_window_sizes() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let mut body = body_with_views(dir.path(), "View: /plans");
+    let extra =
+      [write_png(dir.path(), "wide-5120.png", 5120, 1440), write_png(dir.path(), "wide-3840.png", 3840, 1080)];
+    body.push_str(&format!("\nAdditional captures: {}", names_of(&extra)));
+
+    check_pr_body_with(Some(&body), Some(dir.path()), &answers(200))
+      .expect("required CSS sizes and supplementary ultra-wide captures pass");
+  }
+
+  #[test]
   fn a_body_naming_a_file_the_evidence_directory_lacks_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = format!("{}\nAlso `not-saved-1536x900.png`", body_with_views(dir.path(), "View: /plans"));
@@ -634,13 +655,12 @@ mod tests {
   }
 
   #[test]
-  fn a_png_of_the_right_width_and_wrong_height_is_refused_and_named() {
+  fn a_png_with_the_wrong_height_does_not_cover_a_required_window_size() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let mut shots = write_window_shots(dir.path(), 0, 1);
     shots[0] = write_png(dir.path(), "wrong.png", 1440, 1600);
     let refusal = check_screenshot_files(&shots, 1).unwrap_err().to_string();
-    assert!(refusal.contains("wrong.png (1440x1600)"), "{refusal}");
-    assert!(refusal.contains("1536x900"), "{refusal}");
+    assert!(refusal.contains("needs 1 at 1536x900"), "{refusal}");
   }
 
   #[test]
@@ -651,6 +671,9 @@ mod tests {
     assert!(refusal.contains("needs 2 at 1536x900"), "{refusal}");
     write_window_shots(dir.path(), 10, 1);
     check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).expect("two of each size pass");
+    write_png(dir.path(), "extra.png", 5120, 1440);
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).unwrap_err().to_string();
+    assert!(refusal.contains("sizes outside the set"), "{refusal}");
   }
 
   #[test]

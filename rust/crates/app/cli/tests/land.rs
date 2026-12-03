@@ -524,7 +524,7 @@ fn several_commits_land_as_one_commit_whose_tree_is_the_branch_head() {
 
 #[test]
 #[ignore = "integration"]
-fn a_squashed_web_change_keeps_the_view_trailer_of_its_first_commit_once() {
+fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once() {
   let venue = Venue::with_feature_message(
     false,
     "web/static/js/tray.js",
@@ -536,7 +536,10 @@ fn a_squashed_web_change_keeps_the_view_trailer_of_its_first_commit_once() {
   fs::create_dir(&shots).expect("the screenshot directory is created");
   let demo = demo_file(&shots);
   venue.live_server_knows(&["tray"]);
-  let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
+  let mut named = write_window_screenshots(&shots);
+  named.push(write_screenshot(&shots, "shot-5120x1440.png", 5120, 1440));
+  named.push(write_screenshot(&shots, "shot-3840x1080.png", 3840, 1080));
+  let body = format!("Demo: {demo}\nView: /?session=tray\n{}", named.join(" "));
 
   let (code, record) = venue.land_with_args(&[
     "--title",
@@ -665,23 +668,23 @@ fn a_web_page_change_without_a_view_line_is_refused() {
 
 #[test]
 #[ignore = "integration"]
-fn a_web_page_change_with_a_screenshot_of_the_wrong_height_is_refused() {
+fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplementary_sizes() {
   let venue = Venue::new(false);
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
-  // A 1440x1600 review screenshot and a 125%-scaled 1920 px wide capture are both outside the set.
+  // Supplementary captures are allowed, but they cannot replace the missing 1536x900 view.
   named.remove(0);
-  named.push(write_screenshot(&shots, "review-1440x1600.png", 1440, 1600));
-  named.push(write_screenshot(&shots, "scaled-1920x1125.png", 1920, 1125));
+  named.push(write_screenshot(&shots, "review-5120x1440.png", 5120, 1440));
+  named.push(write_screenshot(&shots, "review-3840x1080.png", 3840, 1080));
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", named.join(" "));
 
   let output = venue.land_output_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("1536x900"), "the refusal names the missing size: {stderr}");
-  assert!(stderr.contains("1440x1600"), "the refusal names the mismatched file: {stderr}");
+  assert!(stderr.contains("needs 1 at 1536x900"), "the refusal names the missing required size: {stderr}");
+  assert!(!stderr.contains("sizes outside the set"), "supplementary sizes are accepted: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
 }

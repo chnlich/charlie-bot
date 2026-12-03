@@ -488,12 +488,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-actions button:disabled{cursor:not-allowed;opacity:.58}' +
         '.' + GLOBAL_PREFIX + '-add{background:#238636!important;border-color:#2ea043!important;color:#fff!important}' +
         '.' + GLOBAL_PREFIX + '-error{display:none;margin-top:8px;color:#ffb4ab;font-size:12px}' +
-        // The page's own body scrolls, so the rail is never over the content: the body's margin and height are
-        // the two custom properties placeRail and setRailHeight write. The rail is outside the body's box.
-        ':root{--cbc-rail-w:0px;--cbc-rail-h:0px}' +
+        // The page's own body scrolls, so the rail is never over the content: the body's horizontal margins and height
+        // are the custom properties placeRail and setRailHeight write. The rail is outside the body's box.
+        ':root{--cbc-rail-w:0px;--cbc-rail-h:0px;--cbc-body-ml:auto;--cbc-body-mr:auto}' +
         'html{height:100%!important;overflow:hidden!important}' +
         'body{box-sizing:border-box!important;height:calc(100% - var(--cbc-rail-h))!important;min-height:0!important;' +
-          'overflow-y:auto!important;margin-right:calc(var(--cbc-rail-w) + ' + TRIGGER_STRIP + 'px)!important}' +
+          'overflow-y:auto!important;margin-left:var(--cbc-body-ml)!important;margin-right:var(--cbc-body-mr)!important}' +
         // The stack takes the bottom with an auto top margin. Its overflow then runs down, where the rail scrolls
         // to it; a flex-end justification would push the overflow above the rail, out of reach.
         '.' + GLOBAL_PREFIX + '-dock{position:fixed;z-index:2147483646;display:flex;flex-direction:column;' +
@@ -1388,18 +1388,31 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return window.innerWidth >= RAIL_SIDE_MIN_WIDTH;
     }
 
-    // Places the rail for the window: its side class, the body's right margin (the --cbc-rail-w property), and the
-    // gutter's column. Runs before the cards are built, because a card's height depends on its width.
+    // Places the rail for the window: its side class, the body's margins, and the gutter's column. Runs before the
+    // cards are built, because a card's height depends on its width.
     function placeRail() {
       var side = railIsSide();
       dock.classList.toggle(GLOBAL_PREFIX + '-dock-side', side);
       dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
       document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
+      placeBodyMargins((side ? RAIL_WIDTH : 0) + TRIGGER_STRIP);
       if (side) {
         gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';
       }
       return side;
+    }
+
+    // The body keeps the place its own CSS gives it. The margins go back to auto and the body is measured there; the
+    // reserved strip on the right then moves the body left only by the part of it that the strip would cover.
+    function placeBodyMargins(reserved) {
+      var style = document.documentElement.style;
+      style.setProperty('--cbc-body-ml', 'auto');
+      style.setProperty('--cbc-body-mr', 'auto');
+      var page = document.body.getBoundingClientRect();
+      var overlap = Math.max(0, page.right - (window.innerWidth - reserved));
+      style.setProperty('--cbc-body-ml', Math.max(0, page.left - overlap) + 'px');
+      style.setProperty('--cbc-body-mr', reserved + 'px');
     }
 
     // The bottom strip's height (the --cbc-rail-h property) is its controls' height, read once they are placed.

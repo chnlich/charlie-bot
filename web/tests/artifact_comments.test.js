@@ -897,7 +897,7 @@ test('the rail is a right column in a wide window and the bottom strip in a narr
   assert.equal(gutter.style.display, 'none', 'the strip has no column');
 });
 
-test('the rail writes no inline style of the artifact: only its own nodes and the two rail properties', async () => {
+test('the rail writes no inline style of the artifact: only its own nodes and the rail properties', async () => {
   const block = makeBlock('anchored section');
   block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
   const {window, body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
@@ -912,8 +912,47 @@ test('the rail writes no inline style of the artifact: only its own nodes and th
   fireResize(listeners);
   assert.deepEqual(Object.keys(body.style), [], 'the body carries no inline style of the layer');
   assert.deepEqual(Object.keys(block.style), [], 'an artifact block carries no inline style of the layer');
-  assert.deepEqual(Object.keys(documentElement.style), ['--cbc-rail-w', '--cbc-rail-h'],
-    'the root carries only the two rail properties');
+  assert.deepEqual(Object.keys(documentElement.style).sort(),
+    ['--cbc-body-ml', '--cbc-body-mr', '--cbc-rail-h', '--cbc-rail-w'],
+    'the root carries only the rail properties and the two body margins');
+});
+
+test('an ultra-wide window leaves a centred 860 px page where its own CSS puts it', async () => {
+  const block = makeBlock('anchored section');
+  block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
+  const {body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [block],
+    innerWidth: 5120,
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  // The page's own `margin: 2em auto` centres an 860 px column: its left edge is (5120 - 860) / 2.
+  body.getBoundingClientRect = () => ({left: 2130, top: 0, right: 2990, bottom: 700, width: 860, height: 700});
+  fireResize(listeners);
+  await flushPromises(3);
+  assert.equal(documentElement.style['--cbc-body-ml'], '2130px',
+    'the comment layer keeps the content\'s left edge where the page centres it');
+  assert.equal(documentElement.style['--cbc-body-mr'], '360px', 'the right strip is the rail width plus the trigger strip');
+});
+
+test('a narrow window moves the page left only by the part that the right strip covers', async () => {
+  const block = makeBlock('anchored section');
+  block.getBoundingClientRect = () => ({left: 0, top: 200, right: 640, bottom: 250, width: 640, height: 50});
+  const {body, documentElement, listeners} = loadArtifactCommentsScript(SESSION_270_PLAN_PATH, false, {
+    bodyChildren: [block],
+    innerWidth: 1024,
+    serverSessionId: 'session-270',
+    fetch: FETCH_OK,
+  });
+  // A 1024 px window centres the 860 px column at left 82. The strip takes 360 px, so the column's right edge (942)
+  // runs 278 px past the strip's edge (664). The free margin beside it is 82 px, so the page moves left by those
+  // 82 px and no more: its left margin reaches 0, and the rest of the overlap is left to the body's width.
+  body.getBoundingClientRect = () => ({left: 82, top: 0, right: 942, bottom: 700, width: 860, height: 700});
+  fireResize(listeners);
+  await flushPromises(3);
+  assert.equal(documentElement.style['--cbc-body-ml'], '0px',
+    'the page moves left by its free margin (82 px) and no further');
+  assert.equal(documentElement.style['--cbc-body-mr'], '360px', 'the strip keeps its full width');
 });
 
 test('the comment trigger sits in the strip beside the page, level with its block', () => {

@@ -490,8 +490,12 @@ pub(crate) struct CachedTreeIndex {
   pub(crate) sweep_cursor: usize,
 }
 
+/// A node's last task-state verdict, keyed by the live log's identity. `archive_digest` is the archive set's digest read
+/// with the verdict; `None` when none was read, so the next change walks the history in full.
+#[derive(Clone)]
 pub(crate) struct CachedTaskStateTail {
   pub(crate) identity: Option<FileIdentity>,
+  pub(crate) archive_digest: Option<String>,
   pub(crate) state: String,
 }
 

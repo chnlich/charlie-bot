@@ -212,7 +212,11 @@ impl Store {
 
   /// The newest lifecycle fact in the live log's bytes `range`, and the bytes the scan examined. The range starts on a
   /// line boundary, so every line it holds is whole.
-  fn lifecycle_state_appended(&self, session_id: &str, range: &Range<u64>) -> StoreResult<(Option<TaskState>, u64)> {
+  pub(crate) fn lifecycle_state_appended(
+    &self,
+    session_id: &str,
+    range: &Range<u64>,
+  ) -> StoreResult<(Option<TaskState>, u64)> {
     visit_file_facts_between(
       &self.chat_events_path(session_id),
       range.start,
@@ -256,11 +260,10 @@ impl Store {
     }
   }
 
-  /// The fingerprint of a history: the live log's identity, then a digest of each archive's name and identity in
-  /// archive order.
-  fn lifecycle_key(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<LifecycleKey> {
+  /// The archive set's text, one line per archive in archive order, and the newest archive mtime.
+  fn archive_print(&self, session_id: &str) -> StoreResult<(String, Option<i128>)> {
     let mut archives = String::new();
-    let mut newest = identity.map(|live| live.mtime_ns);
+    let mut newest = None;
     for archive in self.archive_paths(session_id)?.iter() {
       // An archive that vanished since the listing holds no fact the walk can read.
       let Some(file) = FileIdentity::read(archive)? else { continue };
@@ -268,6 +271,20 @@ impl Store {
       archives.push_str(&format!("archive {name} {} {}\n", file.size, file.mtime_ns));
       newest = newest.max(Some(file.mtime_ns));
     }
+    Ok((archives, newest))
+  }
+
+  /// The digest of a session's archive set: each archive's name, size and mtime. A rotation changes it, and the
+  /// runtime tail scan reads it to tell a rotated history from an appended one.
+  pub(crate) fn archive_digest(&self, session_id: &str) -> StoreResult<String> {
+    Ok(sha256_hex(&self.archive_print(session_id)?.0))
+  }
+
+  /// The fingerprint of a history: the live log's identity, then a digest of each archive's name and identity in
+  /// archive order.
+  fn lifecycle_key(&self, session_id: &str, identity: Option<FileIdentity>) -> StoreResult<LifecycleKey> {
+    let (archives, archive_newest) = self.archive_print(session_id)?;
+    let newest = identity.map(|live| live.mtime_ns).max(archive_newest);
     let live = identity.map(|live| LivePrint { size: live.size, mtime_ns: live.mtime_ns });
     let settled = newest.is_none_or(|mtime| mtime < now_ns() - RACY_MTIME_SLACK_NS);
     Ok(LifecycleKey { print: HistoryPrint { live, archives: sha256_hex(&archives) }, settled })

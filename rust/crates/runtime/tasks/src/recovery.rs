@@ -2791,7 +2791,7 @@ mod tests {
       WalkEntry::Skipped { newest_backend, .. } => assert_eq!(newest_backend, own),
       _ => panic!("a changed node still skips on its own files"),
     }
-    assert_eq!(features.store.task_state_tail_read_count(), tails + 1, "a changed node reads its own tail");
+    assert_eq!(features.store.task_state_tail_read_count(), tails, "a changed node scans only its appended bytes");
     assert!(own_tails > 0 && own_runs > 0, "the reference check read the node's files: {own_tails} {own_runs}");
 
     // A missing or torn proof serves nothing, so each node reads its own files.

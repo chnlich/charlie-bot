@@ -5,8 +5,8 @@ use std::ffi::{CStr, CString};
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
@@ -36,8 +36,8 @@ use crate::task_reparent;
 #[cfg(test)]
 pub(crate) use crate::task_tree_state::IdentityStage;
 pub(crate) use crate::task_tree_state::{
-  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail, CachedTreeIndex,
-  CachedTreePage, EventIdIndex, NodeFactsKey, NodeStateKey, TreeIndex, TreeIndexInput,
+  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTreePage, EventIdIndex, NodeFactsKey,
+  NodeStateKey, TreeIndex, TreeIndexInput,
 };
 use crate::task_tree_state::{
   MAX_CLICKED_WAITING_ITEMS, TASK_ANCESTOR_HOP_LIMIT, ancestor_ids, index_meta, task_below_caller,
@@ -48,20 +48,11 @@ use crate::trigger_files;
 use crate::waiting_clicks::status_waiting_clicks;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
-const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
+pub(crate) const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
 /// The renewals one sweep takes to compare every session's inputs: each renewal reads the next slice of the home,
 /// and a slice that holds renews the cached index's age. A home of any size therefore pays one slice per renewal,
 /// and every session's inputs are compared once per sweep.
 const TREE_INDEX_SWEEP_SLICES: usize = 10;
-
-/// Clears the background-refresh flag however its rebuild ends, so a failed build does not stop every later one.
-struct TreeIndexRefreshFlight<'a>(&'a AtomicBool);
-
-impl Drop for TreeIndexRefreshFlight<'_> {
-  fn drop(&mut self) {
-    self.0.store(false, Ordering::Release);
-  }
-}
 
 // The lifecycle facts that set a node's task state: the walk stops at the newest of these.
 pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
@@ -981,22 +972,12 @@ impl Store {
       };
       if let Some(state) = sealed.transpose()? {
         // Recovery already folded this file. Use the same (inode, size, mtime) verdict before opening its tail again.
-        self
-          .task_state_tail_cache
-          .lock()
-          .expect("task-state tail cache mutex is not poisoned")
-          .insert(session_id.to_string(), CachedTaskStateTail { identity, state: state.clone() });
+        self.cache_task_state_tail(session_id, identity, None, &state);
         return Ok(state);
       }
     }
 
-    let state = self.lifecycle_state_for_boot(session_id, identity)?;
-    self
-      .task_state_tail_cache
-      .lock()
-      .expect("task-state tail cache mutex is not poisoned")
-      .insert(session_id.to_string(), CachedTaskStateTail { identity, state: state.clone() });
-    Ok(state)
+    self.task_state_on_miss(session_id, identity)
   }
 
   /// The task state of the history at `identity`: its newest lifecycle fact, or open when it holds none. The result
@@ -2269,51 +2250,6 @@ impl Store {
     Ok(self.tree_index_until(&mut never_stop)?.expect("the no-stop task index build completes"))
   }
 
-  fn tree_index_until(&self, should_stop: &mut impl FnMut() -> bool) -> StoreResult<Option<Arc<TreeIndex>>> {
-    if should_stop() {
-      return Ok(None);
-    }
-    let generation = self.task_tree_generation.load(Ordering::Acquire);
-    let stale = {
-      let cached = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-      match cached.as_ref() {
-        Some(cached) if cached.generation == generation => {
-          if cached.built_at.elapsed() < TREE_INDEX_TTL {
-            return Ok(Some(Arc::clone(&cached.index)));
-          }
-          Some(Arc::clone(&cached.index))
-        }
-        _ => None,
-      }
-    };
-    // The cached snapshot agrees with the generation, so only its age is in question: past the TTL an external edit may
-    // have landed. A store that holds its own handle rebuilds off the reading thread and serves the snapshot. It does
-    // so because the walk over a production-sized home outlasts the page request that finds it stale.
-    if let Some(index) = stale
-      && self.refresh_tree_index_in_background()
-    {
-      return Ok(Some(index));
-    }
-    let Some(built) = build_tree_index_until(self, should_stop)? else {
-      return Ok(None);
-    };
-    if should_stop() {
-      return Ok(None);
-    }
-    let index = Arc::new(built.index);
-    self.task_tree_index_builds.fetch_add(1, Ordering::Relaxed);
-    if self.task_tree_generation.load(Ordering::Acquire) == generation {
-      *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") = Some(CachedTreeIndex {
-        generation,
-        built_at: Instant::now(),
-        index: Arc::clone(&index),
-        sessions_dir: built.sessions_dir,
-        sweep_cursor: 0,
-      });
-    }
-    Ok(Some(index))
-  }
-
   /// Let a read that finds the task-tree index past its TTL serve the cached snapshot while a background thread
   /// rebuilds it.
   ///
@@ -2324,48 +2260,6 @@ impl Store {
     let _ = self.tree_index_self.set(Arc::downgrade(self));
   }
 
-  /// Start one background refresh of a stale task-tree index, or report that one already runs or that the store has no
-  /// handle to refresh itself through.
-  ///
-  /// The refresh compares the next slice of the sessions' inputs, and serves the index it holds when the slice still
-  /// holds the values the build read. A walk over a production-sized home costs far more than reading one slice of
-  /// those inputs. So a home that nothing moved keeps its index, and only its age is renewed. One sweep of
-  /// [`TREE_INDEX_SWEEP_SLICES`] renewals compares every session's inputs.
-  ///
-  /// False means the caller must build synchronously: the store has no handle, or its thread could not start. A build
-  /// that started is discarded when the tree generation moved while it ran, exactly as a synchronous build's result is.
-  fn refresh_tree_index_in_background(&self) -> bool {
-    let Some(store) = self.tree_index_self.get().and_then(Weak::upgrade) else { return false };
-    if self.tree_index_refresh_running.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-      return true;
-    }
-    let generation = self.task_tree_generation.load(Ordering::Acquire);
-    let spawned = std::thread::Builder::new().name("task-tree-index-refresh".to_string()).spawn(move || {
-      let _flight = TreeIndexRefreshFlight(&store.tree_index_refresh_running);
-      if store.renew_stale_tree_index(generation) {
-        return;
-      }
-      let mut never_stop = || false;
-      let Ok(Some(built)) = build_tree_index_until(&store, &mut never_stop) else { return };
-      store.task_tree_index_builds.fetch_add(1, Ordering::Relaxed);
-      if store.task_tree_generation.load(Ordering::Acquire) != generation {
-        return;
-      }
-      *store.task_tree_index.lock().expect("task tree index mutex is not poisoned") = Some(CachedTreeIndex {
-        generation,
-        built_at: Instant::now(),
-        index: Arc::new(built.index),
-        sessions_dir: built.sessions_dir,
-        sweep_cursor: 0,
-      });
-    });
-    if spawned.is_err() {
-      self.tree_index_refresh_running.store(false, Ordering::Release);
-      return false;
-    }
-    true
-  }
-
   /// Renew the age of the cached index at `generation` when the home still holds the inputs that build read, and report
   /// whether it did.
   ///
@@ -2374,7 +2268,7 @@ impl Store {
   /// sessions, so one sweep over [`TREE_INDEX_SWEEP_SLICES`] renewals compares every session's inputs. An input that
   /// moved, a home that cannot be read and a cached index another build replaced all report false, and the caller then
   /// builds.
-  fn renew_stale_tree_index(&self, generation: u64) -> bool {
+  pub(crate) fn renew_stale_tree_index(&self, generation: u64) -> bool {
     let (cached, recorded_dir, cursor) = {
       let cached = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
       match cached.as_ref() {
@@ -2598,12 +2492,12 @@ fn read_tree_input(sessions_dir: &fs::File, session_id: &str, relative: &mut Vec
 }
 
 /// One completed index walk: the index and the sessions directory's identity, read before its names.
-struct BuiltTreeIndex {
-  index: TreeIndex,
-  sessions_dir: Option<FileIdentity>,
+pub(crate) struct BuiltTreeIndex {
+  pub(crate) index: TreeIndex,
+  pub(crate) sessions_dir: Option<FileIdentity>,
 }
 
-fn build_tree_index_until(
+pub(crate) fn build_tree_index_until(
   store: &Store,
   should_stop: &mut impl FnMut() -> bool,
 ) -> StoreResult<Option<BuiltTreeIndex>> {
@@ -3793,7 +3687,7 @@ pub(crate) mod tests {
     json!({"type": "user", "content": content})
   }
 
-  async fn append(store: &Store, session_id: &str, event: Value) {
+  pub(crate) async fn append(store: &Store, session_id: &str, event: Value) {
     store.append_chat_event(session_id, event).await.unwrap();
   }
 
@@ -4205,12 +4099,12 @@ pub(crate) mod tests {
 
     // The home holds every input the build read, so the refresh renews the index's age and walks nothing.
     for _ in 0..200 {
-      if !store.tree_index_refresh_running.load(Ordering::Acquire) {
+      if !store.tree_index_flight.in_flight() {
         break;
       }
       std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(!store.tree_index_refresh_running.load(Ordering::Acquire), "the refresh ends");
+    assert!(!store.tree_index_flight.in_flight(), "the refresh ends");
     assert!(Arc::ptr_eq(&store.tree_index().unwrap(), &first), "the index that no input moved stays the index");
     assert_eq!(store.task_tree_index_build_count(), 1, "no walk runs over a home nothing moved in");
   }
@@ -4245,7 +4139,7 @@ pub(crate) mod tests {
       store.expire_tree_index_for_test();
       index = store.tree_index().unwrap();
       for _ in 0..200 {
-        if !store.tree_index_refresh_running.load(Ordering::Acquire) {
+        if !store.tree_index_flight.in_flight() {
           break;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -4376,7 +4270,7 @@ pub(crate) mod tests {
     store.expire_tree_index_for_test();
     assert!(Arc::ptr_eq(&store.tree_index().unwrap(), &first), "a read past the TTL serves the snapshot");
     for _ in 0..200 {
-      if !store.tree_index_refresh_running.load(Ordering::Acquire) {
+      if !store.tree_index_flight.in_flight() {
         break;
       }
       std::thread::sleep(Duration::from_millis(1));
@@ -5403,9 +5297,10 @@ pub(crate) mod tests {
     assert_eq!(store.task_state_fast(&node.id).unwrap(), "completed");
     assert_eq!(store.task_state_tail_read_count(), reads_after_close);
 
+    // The reopen is an append under the same inode and archive set, so the runtime tail scan reads only its bytes.
     append(&store, &node.id, json!({"type": "task_reopened"})).await;
     assert_eq!(store.task_state_fast(&node.id).unwrap(), "open");
-    assert_eq!(store.task_state_tail_read_count(), reads_after_close + 1);
+    assert_eq!(store.task_state_tail_read_count(), reads_after_close);
   }
 
   #[tokio::test]

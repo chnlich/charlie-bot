@@ -8,7 +8,7 @@
 //! `reply` and a `web_ask_check` record reads as `ask`. The HTTP route that writes the event lives in `api`, so this
 //! module stays a leaf that `reply` and `status` can both read.
 
-use charliebot_core::event_types::{COLD_READ_CHECK, WEB_ASK_CHECK, WEB_REPLY_CHECK};
+use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY_CHECK};
 use charliebot_registry::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
@@ -89,7 +89,7 @@ pub async fn record(features: &FeatureContext, session_id: &str, record: CheckRe
     event.insert("findings".to_string(), json!(findings));
   }
   if let Some((run_id, reply_index)) = record.run {
-    event.insert("run_id".to_string(), json!(run_id));
+    event.insert(RUN_ID.to_string(), json!(run_id));
     event.insert("reply_index".to_string(), json!(reply_index));
   }
   features.store.persist_and_broadcast(session_id, Value::Object(event)).await?;

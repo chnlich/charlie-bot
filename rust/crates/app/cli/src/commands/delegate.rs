@@ -293,11 +293,11 @@ fn required_non_empty_id<'a>(result: &'a Value, field: &str) -> Result<&'a str, 
 /// Report a started worker: its session and run ids, after validating both are non-empty strings.
 fn print_spawned(result: &Value) -> Result<(), CliExit> {
   let session_id = required_non_empty_id(result, "session_id")?;
-  let run_id = required_non_empty_id(result, "run_id")?;
+  let run_id = required_non_empty_id(result, event_types::RUN_ID)?;
   eprintln!("Worker spawned in the background; the completion summary arrives as an async wake-up.");
   let mut output = Map::new();
   output.insert("session_id".to_string(), json!(session_id));
-  output.insert("run_id".to_string(), json!(run_id));
+  output.insert(event_types::RUN_ID.to_string(), json!(run_id));
   json_out::print_result(&Value::Object(output));
   Ok(())
 }

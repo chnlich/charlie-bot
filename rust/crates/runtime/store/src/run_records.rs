@@ -421,7 +421,7 @@ impl RunFacts {
       ChatEventType::ResumeContextDropped => {}
       ChatEventType::RunDelivery => {}
       ChatEventType::RunFinished => {
-        if let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str) {
+        if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
           let outcome = event.get("outcome").and_then(CompactValue::as_str).map(str::to_string);
           self.outcomes.insert(run_id.to_string(), outcome);
         }
@@ -429,7 +429,7 @@ impl RunFacts {
       ChatEventType::RunHeader => {}
       ChatEventType::RunLaunchWithheld => {}
       ChatEventType::RunStopRequested => {
-        if let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str) {
+        if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
           let request_id = event.get("request_id").and_then(CompactValue::as_str).map(str::to_string);
           self.stop_requests.entry(run_id.to_string()).or_default().insert(request_id);
         }
@@ -788,7 +788,7 @@ impl Store {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_FINISHED) {
         continue;
       }
-      let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str) else {
+      let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) else {
         continue;
       };
       let timestamp = event
@@ -1082,7 +1082,7 @@ impl Store {
         .iter()
         .find(|event| {
           event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
-            && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
+            && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
         })
         .map(|event| event_input_ids(event))
         .unwrap_or_default();
@@ -1115,7 +1115,7 @@ impl Store {
       Some(&event_id),
       None,
       [
-        ("run_id".to_string(), Value::String(run_id.to_string())),
+        (event_types::RUN_ID.to_string(), Value::String(run_id.to_string())),
         (event_types::INPUT_EVENT_IDS.to_string(), json!(input_event_ids)),
         ("outcome".to_string(), Value::String(outcome.outcome.as_str().to_string())),
       ],
@@ -1162,7 +1162,8 @@ impl Store {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_FINISHED) {
         continue;
       }
-      if event.get("run_id").and_then(CompactValue::as_str).is_none_or(|other_run_id| other_run_id != run.id) {
+      if event.get(event_types::RUN_ID).and_then(CompactValue::as_str).is_none_or(|other_run_id| other_run_id != run.id)
+      {
         foreign.extend(event_input_ids(event));
       }
     }
@@ -1255,7 +1256,7 @@ impl Store {
       None,
       [
         ("request_id".to_string(), Value::String(request_id.to_string())),
-        ("run_id".to_string(), Value::String(run_id.to_string())),
+        (event_types::RUN_ID.to_string(), Value::String(run_id.to_string())),
       ],
     );
     self.append_control_fact(guard, session_id, event).await?;
@@ -1377,7 +1378,7 @@ fn finish_facts<'a, T: AsRef<ChatEvent>>(
   events.iter().filter_map(move |event| {
     let event = event.as_ref();
     (event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
-      && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id))
+      && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id))
     .then_some(event)
   })
 }
@@ -1408,7 +1409,7 @@ pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(events: &[T], run_id: &str,
   events.iter().any(|event| {
     let event = event.as_ref();
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_STOP_REQUESTED)
-      && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
+      && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
       && request_id.is_none_or(|request_id| event.get("request_id").and_then(CompactValue::as_str) == Some(request_id))
   })
 }

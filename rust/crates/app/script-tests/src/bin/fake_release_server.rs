@@ -240,9 +240,9 @@ fn recovery_logs(home: &Path, adopt: bool) -> io::Result<()> {
       .ok_or_else(|| io::Error::other(format!("{} has no {ENDED_AT_FIELD}", path.display())))?;
     if ended_at.is_null() {
       if adopt {
-        log("task_recovery_resume", json!({"session_id": meta["session_id"], "run_id": meta["id"]}));
+        log("task_recovery_resume", json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}));
       }
-      log(MASTER_CC_RESUMING_EVENT, json!({"session_id": meta["session_id"], "run_id": meta["id"]}));
+      log(MASTER_CC_RESUMING_EVENT, json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}));
     }
   }
   Ok(())
@@ -457,7 +457,7 @@ impl Server {
     if self.behavior.cancel == "settles" && !TERMINAL.contains(&run.state.as_str()) {
       run.state = "interrupted".to_string();
     }
-    (200, json!({"run_id": run_id, "stop_requested": true, "outcome": null}))
+    (200, json!({(event_types::RUN_ID): run_id, "stop_requested": true, "outcome": null}))
   }
 
   /// The archive is refused while a run is unfinished. The follow-up run starts at the first archive, as the web reply
@@ -490,7 +490,7 @@ impl Server {
         json!({
           "session_id": CHILD_SESSION,
           PARENT_SESSION_ID: request["session_id"],
-          "run_id": TASK_RUN,
+          (event_types::RUN_ID): TASK_RUN,
           "thread_id": TASK_RUN,
           "description": request["description"],
         }),
@@ -508,7 +508,7 @@ impl Server {
       if self.behavior.cancel == "settles" && !TERMINAL.contains(&task["state"].as_str().unwrap_or_default()) {
         task["state"] = json!("interrupted");
       }
-      return Ok((200, json!({"run_id": TASK_RUN, "stop_requested": true, "outcome": null})));
+      return Ok((200, json!({(event_types::RUN_ID): TASK_RUN, "stop_requested": true, "outcome": null})));
     }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[PARENT_SESSION]) {
       return Ok((200, json!({"items": [], "next_cursor": null})));

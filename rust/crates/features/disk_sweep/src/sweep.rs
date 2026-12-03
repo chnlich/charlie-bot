@@ -846,7 +846,7 @@ async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_workt
   let branch_name = branch_name.to_string();
   let handle = tokio::runtime::Handle::current();
   let log_fields = serde_json::Map::from_iter([
-    ("run_id".to_string(), Value::String(run_id.clone())),
+    (event_types::RUN_ID.to_string(), Value::String(run_id.clone())),
     ("session".to_string(), Value::String(owner_session_id)),
   ]);
   let error = on_blocking(move || {

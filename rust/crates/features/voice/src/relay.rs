@@ -6,6 +6,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::event_types;
 use charliebot_core::text_repr;
 use charliebot_registry::{FeatureContext, WebSocketRequest};
 use futures_util::future::BoxFuture;
@@ -35,7 +36,7 @@ pub(crate) fn handler(features: Arc<FeatureContext>, request: WebSocketRequest) 
   Box::pin(async move {
     let session_id = request.segments.first().expect("the route captures its session id").clone();
     let backend_id = query_value(&request.query, "backend").unwrap_or_default();
-    let run_id = query_value(&request.query, "run_id").unwrap_or_default();
+    let run_id = query_value(&request.query, event_types::RUN_ID).unwrap_or_default();
     let config = features.config.get();
     let backend = match (&config, features.credentials.get()) {
       (Ok(config), Ok(credentials)) => config

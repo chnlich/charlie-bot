@@ -16,7 +16,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::{paths, text_repr, timefmt};
+use charliebot_core::{event_types, paths, text_repr, timefmt};
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD, COLD_READ_TRIGGER_FIELD, TASK_TYPE_FIELD,
@@ -313,7 +313,7 @@ fn delegate_cold_read(
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error("the delegate response carries no session_id"))?;
   let run = result
-    .get("run_id")
+    .get(event_types::RUN_ID)
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::error("the delegate response carries no run_id"))?;
   Ok(format!("cold read started: session {child} run {run}\n"))

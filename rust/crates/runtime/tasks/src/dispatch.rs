@@ -410,7 +410,7 @@ impl Dispatcher {
         return Ok(Value::Object(decision));
       };
       decision.insert("launch".to_string(), Value::Bool(true));
-      decision.insert("run_id".to_string(), Value::String(run_id));
+      decision.insert(event_types::RUN_ID.to_string(), Value::String(run_id));
       return Ok(Value::Object(decision));
     }
     if pending.is_empty() {
@@ -428,7 +428,7 @@ impl Dispatcher {
       return Ok(Value::Object(decision));
     };
     decision.insert("launch".to_string(), Value::Bool(true));
-    decision.insert("run_id".to_string(), Value::String(run_id));
+    decision.insert(event_types::RUN_ID.to_string(), Value::String(run_id));
     Ok(Value::Object(decision))
   }
 

@@ -274,7 +274,7 @@ fn run_header_event(
   let kind = serde_json::to_value(run.kind).expect("run kind serializes");
   json!({
     "type": event_types::RUN_HEADER,
-    "run_id": run.id,
+    (event_types::RUN_ID): run.id,
     "kind": kind,
     "backend": run.backend.as_deref().unwrap_or(""),
     (event_types::BACKEND_LABEL): backend_label,
@@ -298,7 +298,7 @@ fn run_end_event(run: &RunRecord) -> Value {
   };
   json!({
     "type": event_types::RUN_END,
-    "run_id": run.id,
+    (event_types::RUN_ID): run.id,
     "timestamp": run.ended_at.map(UtcDateTime::to_isoformat_text),
     (event_types::RUN_DURATION_SECONDS): duration_seconds,
   })
@@ -309,7 +309,7 @@ fn withheld_reason(events: &[SharedChatEvent], run_id: &str) -> Option<String> {
   for held in events {
     let event = held.to_value();
     if event.get("type").and_then(Value::as_str) != Some(event_types::RUN_LAUNCH_WITHHELD)
-      || event.get("run_id").and_then(Value::as_str) != Some(run_id)
+      || event.get(event_types::RUN_ID).and_then(Value::as_str) != Some(run_id)
     {
       continue;
     }
@@ -352,7 +352,7 @@ fn delivery_event(
           .ok_or_else(|| StoreError::new("task_closed fact has no timestamp"))?;
       }
       Some(event_types::RUN_FINISHED) => {
-        if let Some(run_id) = event.get("run_id") {
+        if let Some(run_id) = event.get(event_types::RUN_ID) {
           outcomes.insert(
             text_repr::field_text(Some(run_id)),
             event.get("outcome").map_or_else(String::new, |value| text_repr::field_text(Some(value))),
@@ -379,7 +379,7 @@ fn delivery_event(
     (OBSERVATION_REPO_PATH): delivered.repo_path.as_deref().unwrap_or(""),
     (OBSERVATION_BASE_BRANCH): delivered.base_branch.as_deref().unwrap_or(""),
     (OBSERVATION_BRANCH_NAME): delivered.branch_name.as_deref().unwrap_or(""),
-    "run_id": delivered.id,
+    (event_types::RUN_ID): delivered.id,
     "timestamp": close_at,
   })))
 }
@@ -416,7 +416,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
         }
       }
       Some(event_types::RUN_FINISHED) => {
-        let run_id = text_repr::field_text(event.get("run_id"));
+        let run_id = text_repr::field_text(event.get(event_types::RUN_ID));
         outcomes.insert(run_id, text_repr::truthy_field_text(event.get("outcome")));
       }
       // The facts log holds every fact type; this fold reads only the two types named above.
@@ -430,7 +430,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
       let backend = run.backend.as_deref().unwrap_or("");
       let backend_label = run_backend_label(&store.config().backends, &session_backend, backend);
       json!({
-        "run_id": run.id,
+        (event_types::RUN_ID): run.id,
         "kind": serde_json::to_value(run.kind).expect("run kind serializes"),
         (event_types::BACKEND_LABEL): backend_label,
         "state": states.get(&run.id).map(|state| state.as_str()).unwrap_or(RunDisplayState::Queued.as_str()),
@@ -446,7 +446,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     Some(run) => {
       let events = run_event_refs(run_events, &run.id);
       json!({
-        "run_id": run.id,
+        (event_types::RUN_ID): run.id,
         (STARTED_AT_FIELD): run.started_at.map(UtcDateTime::to_isoformat_text),
         "tool_calls": run_tools.get(&run.id).copied().unwrap_or(0),
         "last_text": aggregator::run_last_assistant_text(&events)?,
@@ -461,7 +461,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     let text = aggregator::run_last_text(&run_event_refs(run_events, &run.id))?
       .and_then(|value| value.get("text").cloned())
       .unwrap_or(Value::Null);
-    Ok(json!({"run_id": run.id, "text": text}))
+    Ok(json!({(event_types::RUN_ID): run.id, "text": text}))
   };
   let closing = json!({
     (RunKind::Work.as_str()): closing_for(RunKind::Work)?,
@@ -475,7 +475,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     .and_then(|run| {
       run_causes.get(&run.id).map(|(first_line, timestamp)| {
         json!({
-          "run_id": run.id,
+          (event_types::RUN_ID): run.id,
           "text": first_line,
           "timestamp": timestamp,
         })
@@ -493,7 +493,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     .map(|held| {
       let event = held.to_value();
       json!({
-        "run_id": text_repr::truthy_field_text(event.get("run_id")),
+        (event_types::RUN_ID): text_repr::truthy_field_text(event.get(event_types::RUN_ID)),
         "request_id": text_repr::truthy_field_text(event.get("request_id")),
         "timestamp": text_repr::truthy_field_text(event.get("timestamp")),
       })
@@ -508,7 +508,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
         .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == "success"))
         .unwrap_or(last);
       json!({
-        "run_id": delivered.id,
+        (event_types::RUN_ID): delivered.id,
         (OBSERVATION_RAW_LOG_REF): delivered.raw_log_ref.as_deref().unwrap_or(""),
         (OBSERVATION_EVENTS_REF): delivered.events_ref.as_deref().unwrap_or(""),
         (OBSERVATION_RESULT_REF): delivered.result_ref.as_deref().unwrap_or(""),

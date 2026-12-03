@@ -313,7 +313,7 @@ fn load_session_facts(path: &Path) -> Result<SessionFacts> {
     let Ok(event) = line.decode() else { continue };
     let Some(kind) = event.get("type").and_then(serde_json::Value::as_str) else { continue };
     if kind == finished {
-      let Some(run_id) = event.get("run_id").and_then(serde_json::Value::as_str) else { continue };
+      let Some(run_id) = event.get(event_types::RUN_ID).and_then(serde_json::Value::as_str) else { continue };
       let Some(outcome) = event.get("outcome").and_then(serde_json::Value::as_str) else { continue };
       facts.finished.insert(run_id.to_string(), outcome.to_string());
     } else if kind == stop {

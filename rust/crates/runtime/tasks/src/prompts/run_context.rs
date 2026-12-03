@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
+use charliebot_core::event_types;
 use charliebot_core::json_loads;
 use charliebot_store::Store;
 use charliebot_store::run_logs;
@@ -55,7 +56,7 @@ pub fn read_run_context(store: &Store, session_id: &str, run_id: &str) -> Result
   };
   Ok(json!({
     "session_id": session_id,
-    "run_id": run_id,
+    (event_types::RUN_ID): run_id,
     "kind": run.kind,
     "mode": "historical",
     "snapshot": snapshot,

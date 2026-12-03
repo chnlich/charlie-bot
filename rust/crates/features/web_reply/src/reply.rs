@@ -9,7 +9,9 @@ use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
 use charliebot_core::event_types::EventFields;
-use charliebot_core::event_types::{AGENT_MESSAGE, INPUT_EVENT_ID, NUDGE_OF, USER, WEB_REPLY, WEB_REPLY_NOTICE};
+use charliebot_core::event_types::{
+  AGENT_MESSAGE, INPUT_EVENT_ID, NUDGE_OF, RUN_ID, USER, WEB_REPLY, WEB_REPLY_NOTICE,
+};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_automata_regex;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
@@ -310,7 +312,7 @@ pub async fn checked_reply_findings(
   for event in newest_first {
     let matches = match (run_id, reply_index) {
       (Some(run_id), Some(reply_index)) => {
-        event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
+        event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
           && event.get("reply_index").and_then(CompactValue::as_u64) == Some(reply_index as u64)
       }
       (None, None) => event.get(REPLY_SHA256).and_then(CompactValue::as_str) == Some(digest),
@@ -419,7 +421,7 @@ fn run_reply_index<'a, E: EventFields + 'a>(events: impl Iterator<Item = &'a E>,
   events
     .filter(|event| {
       event.field("type").and_then(EventFields::as_str_field) == Some(WEB_REPLY)
-        && event.field("run_id").and_then(EventFields::as_str_field) == Some(run_id)
+        && event.field(RUN_ID).and_then(EventFields::as_str_field) == Some(run_id)
     })
     .count()
 }
@@ -519,7 +521,7 @@ pub async fn post_web_reply_with_identity(
       event["request_id"] = json!(request_id);
     }
     if let Some(run_id) = run_id {
-      event["run_id"] = json!(run_id);
+      event[RUN_ID] = json!(run_id);
     }
     // Release the shared snapshot before append; the store appends into the cached list.
     // Keeping this Arc alive would make Store::append_chat_event deep-clone the entire event vector through Arc::make_mut.

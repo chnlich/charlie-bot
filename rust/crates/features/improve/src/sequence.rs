@@ -19,7 +19,7 @@ use anyhow::{Context, bail};
 use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::event_types::{RESULT_REFS, RUN_FINISHED, RUN_IDS, TASK_CLOSED};
+use charliebot_core::event_types::{RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
 use charliebot_core::parallel_walk;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
@@ -745,7 +745,7 @@ async fn broadcast_iteration_progress(
         "summary": take_chars(&judgment.summary, 200),
         "report_path": judgment.report_path.to_string_lossy(),
         (wire::CHILD_SESSION_ID): spec.child_id,
-        "run_id": run_id,
+        (RUN_ID): run_id,
       }),
     )
     .await?;
@@ -776,7 +776,7 @@ async fn deliver_iteration_report(
     .rev()
     .find(|event| {
       event.get("type").and_then(CompactValue::as_str) == Some(RUN_FINISHED)
-        && event.get("run_id").and_then(CompactValue::as_str) == Some(run.id.as_str())
+        && event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())
     })
     .with_context(|| {
       format!(

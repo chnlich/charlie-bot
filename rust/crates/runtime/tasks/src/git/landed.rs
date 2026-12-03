@@ -73,10 +73,10 @@ pub async fn git_verify_branch_landed(
   Ok(tip_base)
 }
 
-/// The `(patch-id, commit)` pairs of the non-merge commits in the log of *revs*, read through
-/// `git patch-id --stable`, the patch identity git cherry compares.
+/// The `(patch-id, commit)` pairs of the non-merge commits in the log of *revs*, computed with zero
+/// context so changes to neighboring lines do not change the patch identity.
 async fn patch_ids_of_log(repo_path: &Path, revs: &[&str], label: &str) -> Result<Vec<(String, String)>, String> {
-  let mut args = vec!["log", "-p", "--no-merges", "--no-color", "--no-ext-diff"];
+  let mut args = vec!["log", "-p", "-U0", "--no-merges", "--no-color", "--no-ext-diff"];
   args.extend_from_slice(revs);
   let log = match git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
     Ok(proc) if proc.returncode == 0 => proc.stdout,
@@ -191,6 +191,44 @@ mod tests {
     assert!(git(repo, &["add", "."]).status.success());
     assert!(git(repo, &["commit", "-q", "-m", file]).status.success());
     String::from_utf8(git(repo, &["rev-parse", "HEAD"]).stdout).expect("git sha is UTF-8").trim().to_string()
+  }
+
+  async fn verify_landing_with_adjacent_change(changed_patch: bool) -> (Result<String, String>, String, String) {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = root.path();
+    assert!(git(repo, &["init", "-q", "-b", "main"]).status.success());
+    assert!(git(repo, &["config", "user.email", "synthetic@example.test"]).status.success());
+    assert!(git(repo, &["config", "user.name", "Synthetic"]).status.success());
+    let creation = commit_file(repo, "file.txt", "first\noriginal\nadjacent\nlast\n");
+    assert!(git(repo, &["switch", "-q", "-c", "feature"]).status.success());
+    let first = commit_file(repo, "file.txt", "first\nupdated\nadjacent\nlast\n");
+    let tip = commit_file(repo, "second.txt", "second\n");
+    assert!(git(repo, &["switch", "-q", "main"]).status.success());
+    commit_file(repo, "file.txt", "first\noriginal\nneighbor changed\nlast\n");
+    let target_body = if changed_patch {
+      "first\ndifferent\nneighbor changed\nlast\n"
+    } else {
+      "first\nupdated\nneighbor changed\nlast\n"
+    };
+    commit_file(repo, "file.txt", target_body);
+    let target_tip = commit_file(repo, "second.txt", "second\n");
+    let result = git_verify_branch_landed(repo, "main", "feature", &tip, &creation).await;
+    (result, first, target_tip)
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn rebased_commits_with_changed_adjacent_context_are_landed() {
+    let (result, _, target_tip) = verify_landing_with_adjacent_change(false).await;
+    assert_eq!(result, Ok(target_tip));
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn rebased_commit_with_changed_patch_is_not_landed() {
+    let (result, first, _) = verify_landing_with_adjacent_change(true).await;
+    let reason = result.expect_err("a commit with different changed lines is not landed");
+    assert!(reason.contains(&first), "{reason}");
   }
 
   #[tokio::test]

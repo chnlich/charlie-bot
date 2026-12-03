@@ -1,0 +1,117 @@
+//! The stored web status of a session: the `WebStatus` record, the keys it is stored under, and the write gate that
+//! holds each `web_status` metadata write to that record's shape.
+//!
+//! `status.rs` sets and reads the record. `entry.rs` registers `validate_session_fields` with the metadata slot of the
+//! `web_status` field, so every write to that field passes the gate.
+
+use charliebot_core::event_types;
+use charliebot_store::metadata::UtcDateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::metadata::WaitingItem;
+
+/// The key of the Goal text in the stored record and in the status payload.
+pub(crate) const GOAL_FIELD: &str = "goal";
+/// The key of the Now text.
+pub(crate) const NOW_FIELD: &str = "now";
+/// The key of the open milestones between the session and its Goal.
+pub(crate) const REMAINING_FIELD: &str = "remaining";
+/// The key of the Waiting on you items.
+pub(crate) const WAITING_FIELD: &str = "waiting";
+/// The key of the time the last set stored the record.
+pub(crate) const UPDATED_AT_FIELD: &str = "updated_at";
+
+/// The session status: Goal, Now, Waiting on you and Remaining, and the time the last set stored them. Each field
+/// serializes under the key constant of its name, so a field keeps the name of its constant.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WebStatus {
+  pub(crate) goal: Option<String>,
+  pub(crate) now: Option<String>,
+  pub(crate) waiting: Vec<WaitingItem>,
+  /// The open milestones between the session and its Goal, in the order the work reaches them.
+  #[serde(default)]
+  pub(crate) remaining: Vec<String>,
+  #[serde(default = "UtcDateTime::now")]
+  pub(crate) updated_at: UtcDateTime,
+}
+
+/// The write gate of the `web_status` metadata field. A value that is neither null nor a stored status returns the
+/// refusal message; a passing value is normalized in place, so the store keeps the record's shape.
+pub(crate) fn validate_session_fields(values: &mut Map<String, Value>) -> Option<String> {
+  if let Some(status) = values.get_mut(event_types::WEB_STATUS)
+    && !normalize_web_status(status)
+  {
+    return Some("web_status must be a WebStatus or null".to_string());
+  }
+  None
+}
+
+/// Normalizes a stored status in place: drops keys outside the record, fills each missing key with its default, and
+/// checks each item's shape. Returns false when the value breaks the shape.
+fn normalize_web_status(value: &mut Value) -> bool {
+  if value.is_null() {
+    return true;
+  }
+  let Some(status) = value.as_object_mut() else { return false };
+  status.retain(|name, _| {
+    [GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD, UPDATED_AT_FIELD].contains(&name.as_str())
+  });
+  for name in [GOAL_FIELD, NOW_FIELD] {
+    if status.get(name).is_some_and(|field| {
+      !field.is_null() && (!field.is_string() || field.as_str().is_some_and(|text| text.trim().is_empty()))
+    }) {
+      return false;
+    }
+    status.entry(name.to_string()).or_insert(Value::Null);
+  }
+  let remaining = status.entry(REMAINING_FIELD.to_string()).or_insert_with(|| json!([]));
+  let Some(milestones) = remaining.as_array() else { return false };
+  if milestones.iter().any(|milestone| !milestone.as_str().is_some_and(|text| !text.trim().is_empty())) {
+    return false;
+  }
+  let waiting = status.entry(WAITING_FIELD.to_string()).or_insert_with(|| json!([]));
+  let Some(items) = waiting.as_array_mut() else { return false };
+  for item in items {
+    let Some(item) = item.as_object_mut() else { return false };
+    if item.keys().any(|name| !["text", "context", "link", "since", "since_exact"].contains(&name.as_str())) {
+      return false;
+    }
+    if !item.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) {
+      return false;
+    }
+    if item.get("link").is_some_and(|link| !link.is_null() && !link.is_string()) {
+      return false;
+    }
+    match item.get("context") {
+      None => {}
+      Some(Value::Null) => {
+        item.remove("context");
+      }
+      Some(Value::String(context)) if !context.trim().is_empty() => {}
+      Some(_) => return false,
+    }
+    // `since` and `since_exact` are written by the server; an item stored before they existed carries neither, so a
+    // null reads as absent, the same as a key the item leaves out.
+    match item.get("since") {
+      None => {}
+      Some(Value::Null) => {
+        item.remove("since");
+      }
+      Some(Value::String(value)) if UtcDateTime::parse(value).is_ok() => {}
+      Some(_) => return false,
+    }
+    match item.get("since_exact") {
+      None => {}
+      Some(Value::Null) => {
+        item.remove("since_exact");
+      }
+      Some(Value::Bool(_)) => {}
+      Some(_) => return false,
+    }
+    item.entry("link".to_string()).or_insert(Value::Null);
+  }
+  let updated_at =
+    status.entry(UPDATED_AT_FIELD.to_string()).or_insert_with(|| Value::String(UtcDateTime::now().to_str()));
+  updated_at.as_str().is_some_and(|value| UtcDateTime::parse(value).is_ok())
+}

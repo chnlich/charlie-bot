@@ -31,6 +31,7 @@ use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
 };
+use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
 
 #[derive(Parser)]
 #[command(name = "web", about = "CharlieBot web session verbs")]
@@ -228,7 +229,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let unread_result = client::post(STATUS_UNREAD_PATH, request.clone(), None, &[])?;
   let unread = list(field(&unread_result, "unread")?)?;
   let settle = unread_result.get("settle").and_then(Value::as_array).cloned().unwrap_or_default();
-  let remaining = unread_result.get("remaining").and_then(Value::as_array).cloned();
+  let remaining = unread_result.get(REMAINING_FIELD).and_then(Value::as_array).cloned();
   let previous_remaining = unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text = unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
   let requested_now = requested_now(&text)?;
@@ -413,7 +414,7 @@ fn post_remaining_check(
   previous: &Option<Vec<Value>>,
 ) -> Result<(), CliExit> {
   let mut payload = serde_json::Map::new();
-  payload.insert("remaining".to_string(), json!(remaining));
+  payload.insert(REMAINING_FIELD.to_string(), json!(remaining));
   if let Some(previous) = previous {
     payload.insert("previous_remaining".to_string(), json!(previous));
   }
@@ -478,7 +479,7 @@ fn status_read(session_id: &str) -> Result<Value, CliExit> {
 /// The non-empty Now value named by a status file, or no Now check for a missing or empty value.
 fn requested_now(text: &str) -> Result<Option<String>, CliExit> {
   let status: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
-  match status.get("now") {
+  match status.get(NOW_FIELD) {
     None | Some(Value::Null) => Ok(None),
     Some(Value::String(now)) if now.is_empty() => Ok(None),
     Some(Value::String(now)) => Ok(Some(now.clone())),
@@ -492,7 +493,7 @@ fn should_cold_read_now(now: &str, result: &Value) -> Result<bool, CliExit> {
   let stored_now = if status.is_null() {
     None
   } else {
-    match field(status, "now")? {
+    match field(status, NOW_FIELD)? {
       Value::Null => None,
       Value::String(value) => Some(value.as_str()),
       _ => return Err(CliExit::error("the status response carries a Now value that is not a string")),
@@ -510,15 +511,15 @@ fn render_status(result: &Value) -> Result<String, CliExit> {
   if status.is_null() {
     lines.push("No status yet".to_string());
   } else {
-    lines.push(format!("Goal: {}", or_not_set(field(status, "goal")?)));
-    lines.extend(remaining_lines(field(status, "remaining")?)?);
+    lines.push(format!("Goal: {}", or_not_set(field(status, GOAL_FIELD)?)));
+    lines.extend(remaining_lines(field(status, REMAINING_FIELD)?)?);
     lines.push(format!(
       "Now: {} (updated {})",
-      or_not_set(field(status, "now")?),
-      text_repr::value_str(field(status, "updated_at")?)
+      or_not_set(field(status, NOW_FIELD)?),
+      text_repr::value_str(field(status, UPDATED_AT_FIELD)?)
     ));
     lines.push(format!("Waiting on you version: {}", text_repr::value_str(field(status, "waiting_version")?)));
-    let waiting = list(field(status, "waiting")?)?;
+    let waiting = list(field(status, WAITING_FIELD)?)?;
     if waiting.is_empty() {
       lines.push("Waiting on you: Nothing".to_string());
     } else {
@@ -539,7 +540,7 @@ fn render_status(result: &Value) -> Result<String, CliExit> {
   for row in list(field(result, "descendants")?)? {
     lines.push(String::new());
     lines.push(format!("{} ({})", text_repr::value_str(field(row, "name")?), short_session_id(row)?));
-    for item in list(field(row, "waiting")?)? {
+    for item in list(field(row, WAITING_FIELD)?)? {
       lines.extend(item_lines(item)?);
     }
   }
@@ -552,8 +553,8 @@ fn render_status(result: &Value) -> Result<String, CliExit> {
         "{} ({}): {} (updated {})",
         text_repr::value_str(field(row, "name")?),
         short_session_id(row)?,
-        text_repr::value_str(field(row, "now")?),
-        text_repr::value_str(field(row, "updated_at")?)
+        text_repr::value_str(field(row, NOW_FIELD)?),
+        text_repr::value_str(field(row, UPDATED_AT_FIELD)?)
       ));
     }
   }

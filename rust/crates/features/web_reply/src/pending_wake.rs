@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::audit::web_turn_checks_apply;
+use crate::status_record::WAITING_FIELD;
 
 /// The check's name in the turn-end check list.
 pub const PENDING_WAKE_ENTRY: &str = "pending-wake";
@@ -101,7 +102,7 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow
 
 /// Whether the turn's stored status lists a Waiting on you item. A turn with no stored status lists none.
 fn waiting_on_user(status: &Value) -> anyhow::Result<bool> {
-  match status.get("waiting") {
+  match status.get(WAITING_FIELD) {
     None | Some(Value::Null) => Ok(false),
     Some(Value::Array(items)) => Ok(!items.is_empty()),
     Some(other) => anyhow::bail!("the turn input's status.waiting is not a list: {other}"),
@@ -118,7 +119,7 @@ fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool>
   let waiting = meta
     .extra
     .get(WEB_STATUS)
-    .and_then(|status| status.get("waiting"))
+    .and_then(|status| status.get(WAITING_FIELD))
     .and_then(Value::as_array)
     .is_some_and(|items| !items.is_empty());
   Ok(waiting)

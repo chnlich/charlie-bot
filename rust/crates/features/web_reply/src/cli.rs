@@ -229,7 +229,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let unread_result = client::post(STATUS_UNREAD_PATH, request.clone(), None, &[])?;
   let unread = list(field(&unread_result, "unread")?)?;
   let settle = unread_result.get("settle").and_then(Value::as_array).cloned().unwrap_or_default();
-  let remaining = unread_result.get("remaining").and_then(Value::as_array).cloned();
+  let remaining = unread_result.get(REMAINING_FIELD).and_then(Value::as_array).cloned();
   let previous_remaining = unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text = unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
   let requested_now = requested_now(&text)?;
@@ -414,7 +414,7 @@ fn post_remaining_check(
   previous: &Option<Vec<Value>>,
 ) -> Result<(), CliExit> {
   let mut payload = serde_json::Map::new();
-  payload.insert("remaining".to_string(), json!(remaining));
+  payload.insert(REMAINING_FIELD.to_string(), json!(remaining));
   if let Some(previous) = previous {
     payload.insert("previous_remaining".to_string(), json!(previous));
   }

@@ -55,11 +55,19 @@ fn leak_scanner() -> PathBuf {
 
 /// The github-post environment: the `gh` stub records its calls and answers `gh pr view` with the PR's URL,
 /// the profile home carries the pattern file, and git identity and config are pinned for the pushes.
+/// The stub answers the claim check's merged-pull read of an unreadable claimant from GH_MERGED_HEAD and
+/// GH_MERGED_PULL, or fails it when GH_PULL_LOOKUP_FAILS is set. That read posts nothing, so the log does not record it.
 fn post_env(sandbox: &Sandbox, home: &Path, gh_log: &Path) -> Env {
   sandbox.stub(
     "gh",
     &format!(
-      r#"case "$1 $2" in 'pr view') printf '%s\n' '{PR_URL}' ;; esac
+      r#"case "$1 $2" in
+  'pr view') printf '%s\n' '{PR_URL}' ;;
+  'pr list')
+    if [[ -n $GH_PULL_LOOKUP_FAILS ]]; then printf 'HTTP 502\n' >&2; exit 1; fi
+    if [[ -n $GH_MERGED_HEAD && "$*" == *"--head $GH_MERGED_HEAD "* ]]; then printf '%s\n' "$GH_MERGED_PULL"; fi
+    exit 0 ;;
+esac
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
 "#
     ),
@@ -627,6 +635,95 @@ fn a_pr_create_refuses_a_claim_whose_claimant_branch_origin_lacks_and_names_the_
     "the refusal names the path, the claimant and the cause: {}",
     run.stderr
   );
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+/// The clone of `claim_repo` whose claimant branch origin has deleted after the claimant was merged, and the in-flight
+/// list that claims seed.txt for it. The caller sets the stub's answer to the merged-pull read.
+fn deleted_claimant_repo(sandbox: &Sandbox, env: &Env) -> PathBuf {
+  let clone = claim_repo(sandbox, env, "seed.txt", 1, 10);
+  git(env, &clone, &["push", "-q", "origin", "--delete", OTHER_CLAIMANT]);
+  write_inflight_list(env, &[("seed.txt", OTHER_CLAIMANT)]);
+  clone
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_releases_an_unreadable_claimant_whose_pull_request_merged_and_names_it() {
+  let sandbox = Sandbox::new();
+  let (mut env, gh_log, _home) = post(&sandbox);
+  let clone = deleted_claimant_repo(&sandbox, &env);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  env.insert("GH_MERGED_HEAD".to_string(), OTHER_CLAIMANT.to_string());
+  env.insert("GH_MERGED_PULL".to_string(), "5909".to_string());
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains("claim released")
+        && line.contains("seed.txt")
+        && line.contains(OTHER_CLAIMANT)
+        && line.contains("pull request #5909")
+    }),
+    "the released claim names its path, its branch and the merged pull request: {}",
+    run.stderr
+  );
+  assert!(gh_log_lines(&gh_log)[0].contains("pr create"), "{}", gh_log_lines(&gh_log)[0]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_an_unreadable_claimant_when_the_merged_pull_request_has_another_head() {
+  let sandbox = Sandbox::new();
+  let (mut env, gh_log, _home) = post(&sandbox);
+  let clone = deleted_claimant_repo(&sandbox, &env);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  env.insert("GH_MERGED_HEAD".to_string(), OTHER_CLAIMANT_TWO.to_string());
+  env.insert("GH_MERGED_PULL".to_string(), "5909".to_string());
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains("seed.txt")
+        && line.contains(OTHER_CLAIMANT)
+        && line.contains("cannot read the claimant ref")
+        && line.contains("no merged pull request has head")
+    }),
+    "the refusal names the path, the claimant and that no merge fact exists: {}",
+    run.stderr
+  );
+  assert!(!run.stderr.contains("claim released"), "{}", run.stderr);
+  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pr_create_refuses_an_unreadable_claimant_when_the_pull_request_read_fails() {
+  let sandbox = Sandbox::new();
+  let (mut env, gh_log, _home) = post(&sandbox);
+  let clone = deleted_claimant_repo(&sandbox, &env);
+  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
+  env.insert("GH_MERGED_HEAD".to_string(), OTHER_CLAIMANT.to_string());
+  env.insert("GH_MERGED_PULL".to_string(), "5909".to_string());
+  env.insert("GH_PULL_LOOKUP_FAILS".to_string(), "1".to_string());
+
+  let run = pr_create(&env, &clone, &body);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.lines().any(|line| {
+      line.contains(OTHER_CLAIMANT)
+        && line.contains("cannot read the pull requests with head")
+        && line.contains("HTTP 502")
+    }),
+    "a failed read names its cause and refuses, so an unknown result never passes: {}",
+    run.stderr
+  );
+  assert!(!run.stderr.contains("claim released"), "{}", run.stderr);
   assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
 }
 
@@ -3622,7 +3719,11 @@ impl PostHost {
     let live_dir = bin.join(LIVE_REVISION);
     std::os::unix::fs::symlink(harness::repo_root(), live_dir.join("kit")).unwrap();
     let gh_log = home.join("gh-calls.log");
-    let gh_stub = format!("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\n", gh_log.display());
+    // The claim check's merged-pull read posts nothing: the stub answers it with no merged pull request, unlogged.
+    let gh_stub = format!(
+      "#!/usr/bin/env bash\n[[ $1 == pr && $2 == list ]] && exit 0\nprintf '%s\\n' \"$*\" >> '{}'\n",
+      gh_log.display()
+    );
     harness::write_executable(&live_dir.join("gh"), gh_stub);
     let evidence = home.join("evidence");
     std::fs::create_dir_all(&evidence).unwrap();

@@ -412,7 +412,8 @@ fn replace_fixture_paths(value: &mut Value, replacements: &[(&str, &str)]) {
 fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<String>) {
   let expected = python["argv"].as_array().expect("the argv section");
   expect_eq(failures, "argv case count", &json!(cases.len()), &json!(expected.len()));
-  for (case, python_case) in cases.iter().zip(expected) {
+  let paired_cases = cases.iter().zip(expected);
+  for (case, python_case) in paired_cases {
     let mut backend = build_backend(fx, &option_of(case), launch_of(case));
     backend.prepare_transport(&fx.transport).unwrap();
     let prompt = text(&case["prompt"]);

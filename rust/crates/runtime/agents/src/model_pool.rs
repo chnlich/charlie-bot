@@ -1128,8 +1128,9 @@ backends:
     let (_home, features) = fixture_with(ROTATION_CONFIG);
     let cfg = loaded_cfg(&features);
     let expected = ["member-a", "member-b", "member-c", "member-d", "member-e", "member-a"];
+    let indexed_members = expected.into_iter().enumerate();
 
-    for (index, expected_member) in expected.into_iter().enumerate() {
+    for (index, expected_member) in indexed_members {
       let mut meta = pool_session(&features, &format!("pool-rotation-{index}"), "auto").await;
       let read_member = turn_member(&features, &cfg, &meta).unwrap();
       assert_eq!(read_member.as_deref(), Some(expected_member));

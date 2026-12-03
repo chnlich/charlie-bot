@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use charliebot_core::fsutil::FileBytes;
+use charliebot_core::text_repr::sha256_hex;
 
 use crate::compact::{CompactValue, ParseKeys};
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
@@ -408,6 +409,7 @@ pub(crate) struct CachedTreePage {
   pub(crate) has_more: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct TreeIndex {
   pub(crate) metas: HashMap<String, Arc<SessionMetadata>>,
   pub(crate) children: HashMap<Option<String>, Vec<String>>,
@@ -419,6 +421,9 @@ pub(crate) struct TreeIndex {
   /// Every input this build read, sorted by session id: the session directories, their metadata files and their
   /// live histories. A refresh that reads the same inputs serves this index instead of building it again.
   pub(crate) inputs: Vec<TreeIndexInput>,
+  /// Each indexed session's structural line, keyed by session id. The revision is the SHA-256 of these lines in sorted
+  /// order, so an incremental patch recomputes it from the lines it changed.
+  pub(crate) structural_lines: HashMap<String, String>,
 }
 
 /// What one session contributes to the tree index: the two files the index's metadata and task state come from.
@@ -444,6 +449,28 @@ pub(crate) fn index_meta<'a>(index: &'a TreeIndex, session_id: &str) -> StoreRes
     .get(session_id)
     .map(Arc::as_ref)
     .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+}
+
+/// One session's structural line: the fields the revision hashes, in the form every index build writes.
+///
+pub(crate) fn structural_line(meta: &SessionMetadata, task_state: &str, archived: bool) -> String {
+  let profile = serde_json::to_value(meta.profile).expect("task profile serializes to JSON");
+  format!(
+    "{}|{}|{}|{}|{}|{}",
+    meta.id,
+    meta.task_parent_id.as_deref().unwrap_or_default(),
+    profile.as_str().expect("task profile serializes as a string"),
+    meta.status.as_str(),
+    task_state,
+    if archived { "True" } else { "False" },
+  )
+}
+
+/// The revision of an index: the SHA-256 of its structural lines in sorted order.
+pub(crate) fn revision_of(lines: &HashMap<String, String>) -> String {
+  let mut sorted: Vec<&str> = lines.values().map(String::as_str).collect();
+  sorted.sort_unstable();
+  sha256_hex(&sorted.join("\n"))
 }
 
 /// The ancestors of a node, nearest first.
@@ -475,6 +502,16 @@ pub(crate) fn task_below_caller(index: &TreeIndex, caller_task: &str, session_id
 /// Whether the node is the caller's task or sits below it: the subtree test that reparent scope and cron binding share.
 pub(crate) fn within_caller_subtree(index: &TreeIndex, caller_task: &str, session_id: &str) -> StoreResult<bool> {
   Ok(session_id == caller_task || ancestor_ids(index, session_id)?.iter().any(|id| id == caller_task))
+}
+
+/// The index cache's mutex payload: the published snapshot and the sessions whose cached entries are stale.
+///
+/// `dirty` holds sessions a single-session mutation touched since the snapshot's last patch. A reader merges them in
+/// before it returns the snapshot. Cold builds leave these marks in place and merge them after publishing.
+#[derive(Default)]
+pub(crate) struct TreeIndexSlot {
+  pub(crate) cached: Option<CachedTreeIndex>,
+  pub(crate) dirty_tree_sessions: HashSet<String>,
 }
 
 pub(crate) struct CachedTreeIndex {

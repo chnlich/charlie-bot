@@ -1094,7 +1094,6 @@ impl TaskCompletion {
         ACTOR_SYSTEM,
       )
       .await?;
-    self.store().invalidate_tree_index();
     Ok((close_event, report, report_created))
   }
 
@@ -1531,7 +1530,6 @@ impl TaskCompletion {
       restored.push(node_id.clone());
       announcements.push((node_id, event, epoch));
     }
-    self.store().invalidate_tree_index();
     Ok((restored, announcements))
   }
 
@@ -1601,7 +1599,6 @@ impl TaskCompletion {
         ],
       );
       let event = self.store().append_control_fact(&guard, session_id, event).await?;
-      self.store().invalidate_tree_index();
       let already_acknowledged = input_ids.iter().filter(|id| !acked_now.contains(id)).cloned().collect::<Vec<_>>();
       let response = json!({
         "session_id": session_id,

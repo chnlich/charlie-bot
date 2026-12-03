@@ -469,7 +469,7 @@ async fn rename(features: &FeatureContext, session_id: &str, name: Option<String
     .map_err(store_error)?
     .ok_or_else(|| store_error(StoreError::not_found(SESSION_NOT_FOUND_DETAIL)))?;
   tracing::info!(target: LOG_TARGET, session_id, new_name = %name, "{}", event_types::SESSION_RENAMED);
-  features.store.invalidate_tree_index();
+  features.store.invalidate_tree_index_session(session_id);
   features.store.notify_task_tree_changed(session_id).await;
   let meta = response_metadata(&features.store, &meta).map_err(store_error)?;
   rename_response(&features.store, &meta)

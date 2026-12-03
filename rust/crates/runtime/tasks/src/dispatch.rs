@@ -236,7 +236,7 @@ impl Dispatcher {
     if when > current.updated_at {
       self.store.update_thinking_state(session_id, when).await?;
     }
-    self.store.invalidate_tree_index();
+    self.store.refresh_tree_index_input(session_id)?;
     Ok(())
   }
 

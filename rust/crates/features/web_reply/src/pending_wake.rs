@@ -302,10 +302,23 @@ mod tests {
 
   use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
   use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+  use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
   use serde_json::json;
 
   use super::*;
   use crate::test_support::Home;
+
+  struct NoStructuralBlockers;
+
+  impl StructuralBlockers for NoStructuralBlockers {
+    fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
+      Ok(Vec::new())
+    }
+
+    fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
+      Ok(Vec::new())
+    }
+  }
 
   fn turn(session_id: &str, colleague_read_only: bool, exit_code: i64, status: Value, turn: Vec<Value>) -> TurnInput {
     TurnInput {
@@ -446,6 +459,40 @@ mod tests {
     })
     .await;
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn a_reparented_child_wake_is_visible_to_tree_page_and_pending_wake() {
+    let home = new_home();
+    let old_parent = home.manager("old-parent", None).await;
+    let new_parent = home.manager("new-parent", None).await;
+    let child = home.worker(&old_parent, "moving-child").await;
+    update_metadata(&home, &child, |meta| {
+      meta.set_extra(WEB_STATUS, json!({"waiting": [{"text": "an answer"}]}));
+    })
+    .await;
+
+    assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+
+    home
+      .features
+      .store
+      .patch_task(
+        &child,
+        PatchTask { task_parent_id: Some(Some(new_parent.clone())), ..PatchTask::default() },
+        TaskCaller::Operator,
+        &NoStructuralBlockers,
+      )
+      .await
+      .expect("the child reparents");
+
+    let page = tree_page(&home.features.store, Some(&new_parent), true, 100, None).expect("the tree page reads");
+    let page: Value = serde_json::from_slice(&page).expect("the tree page is JSON");
+    assert!(
+      page["items"].as_array().unwrap().iter().any(|row| row["id"] == child),
+      "the new parent's page includes the moved child"
+    );
+    assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Pass);
   }
 
   #[tokio::test]

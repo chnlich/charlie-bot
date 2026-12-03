@@ -40,8 +40,8 @@ pub(crate) use crate::task_tree_state::{
   NodeStateKey, TreeIndex, TreeIndexInput,
 };
 use crate::task_tree_state::{
-  MAX_CLICKED_WAITING_ITEMS, TASK_ANCESTOR_HOP_LIMIT, ancestor_ids, index_meta, task_below_caller,
-  within_caller_subtree,
+  MAX_CLICKED_WAITING_ITEMS, TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of,
+  structural_line, task_below_caller, within_caller_subtree,
 };
 pub use crate::task_tree_state::{NodeFacts, TaskFacts, TaskState, TaskTreeActivity, TaskTreeRow};
 use crate::trigger_files;
@@ -1001,22 +1001,25 @@ impl Store {
     self.task_state_tail_reads.load(Ordering::Relaxed)
   }
 
-  /// Rebuild the cached task index after a node metadata write.
+  /// Drop the cached task index and its pending marks, so the next read builds the index from disk.
   pub fn invalidate_tree_index(&self) {
     self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
-    self.task_tree_index.lock().expect("task tree index mutex is not poisoned").take();
+    *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") = TreeIndexSlot::default();
   }
 
-  /// Rebuild the cached task index after an appended history event that can move a node's task state.
+  /// Mark the appended node stale in the cached task index after an appended history event that can move its task state.
   ///
   /// A build derives `task_state` from the newest of [`LIFECYCLE_STATE_TYPES`] in the session's history, so only an
   /// append of one of those types can change what a build would produce. Any other event leaves the cached index
-  /// correct, and a busy turn appends them far too often to rebuild the home's index for each.
-  pub(crate) fn note_tree_state_event(&self, event_type: Option<&str>) {
+  /// correct, and a busy turn appends them far too often to mark the node for each.
+  pub(crate) fn note_tree_state_event(&self, session_id: &str, event_type: Option<&str>) -> bool {
     if let Some(event_type) = event_type
       && LIFECYCLE_STATE_TYPES.contains(&event_type)
     {
-      self.invalidate_tree_index();
+      self.invalidate_tree_index_session(session_id);
+      true
+    } else {
+      false
     }
   }
 
@@ -1530,7 +1533,7 @@ impl Store {
 
     self.publish_task_node(&metadata, &created_event)?;
     self.invalidate_metadata_cache_entry(&task_id);
-    self.invalidate_tree_index();
+    self.invalidate_tree_index_session(&task_id);
     let fresh = self
       .read_metadata_fresh(&task_id)?
       .ok_or_else(|| StoreError::new(format!("created task {task_id} is missing")))?;
@@ -1552,7 +1555,7 @@ impl Store {
       .update_slot_fields_locked(guard, session_id, owner, values)
       .await?
       .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
-    self.invalidate_tree_index();
+    self.refresh_tree_index_input(session_id)?;
     Ok(metadata)
   }
 
@@ -1574,7 +1577,7 @@ impl Store {
     if updated.is_none() {
       return Err(StoreError::not_found(format!("session {session_id} not found")));
     }
-    self.invalidate_tree_index();
+    self.refresh_tree_index_input(session_id)?;
     Ok(())
   }
 
@@ -1608,7 +1611,7 @@ impl Store {
         self.clear_cc_session_anchor(session_id).await?;
       }
     }
-    self.invalidate_tree_index();
+    self.refresh_tree_index_input(session_id)?;
     Ok(())
   }
 
@@ -1710,14 +1713,13 @@ impl Store {
       return Err(StoreError::forbidden("permanent delete requires operator credentials"));
     }
     let _guard = self.control_lock().await;
-    self.invalidate_tree_index();
-    let index = self.tree_index()?;
-    if !index.metas.contains_key(session_id) {
+    let metas = self.fresh_session_metas()?;
+    if !metas.contains_key(session_id) {
       return Err(StoreError::not_found(format!("task {session_id} not found")));
     }
 
     let mut blockers = Vec::new();
-    let children = index.children.get(&Some(session_id.to_string())).cloned().unwrap_or_default();
+    let children = self.session_children_from_metas(&metas, session_id);
     if !children.is_empty() {
       blockers.push(format!("has child task(s): {}", children.join(", ")));
     }
@@ -1755,7 +1757,7 @@ impl Store {
       blockers.push(format!("has preserved conversation/evidence: {}", substance.join(", ")));
     }
 
-    for (other_id, other) in &index.metas {
+    for (other_id, other) in &metas {
       if other_id == session_id {
         continue;
       }
@@ -1789,7 +1791,7 @@ impl Store {
     }
     let deleted = self.delete_session_permanently(session_id).await?;
     if deleted {
-      self.invalidate_tree_index();
+      self.invalidate_tree_index_session(session_id);
     }
     Ok(deleted)
   }
@@ -1814,33 +1816,46 @@ impl Store {
       _ => return Err(StoreError::forbidden("task metadata mutations require operator credentials")),
     };
     let guard = self.control_lock().await;
-    // Rebuild from disk under the lock: the cache can predate writes that another process made.
-    self.invalidate_tree_index();
-    let index = self.tree_index()?;
-    let meta = self.load_task_meta(session_id).await?;
+    let (index, tree_index_fields_changed, prompt_change_requested) =
+      self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } = patch;
+    let meta = self.load_task_meta(session_id).await?;
     if let Some(caller_task) = caller_session_id.as_deref() {
       // An approver change keeps the task's parent, so the same subtree scope decides it.
       let new_parent = match &task_parent_id {
         Some(parent) => parent.as_deref(),
         None => meta.task_parent_id.as_deref(),
       };
-      task_reparent::check_agent_scope(&index, &self.cfg.charliebot_home, caller_task, session_id, new_parent)?;
+      task_reparent::check_agent_scope(
+        index.as_deref().expect("agent scope checks require the task index"),
+        &self.cfg.charliebot_home,
+        caller_task,
+        session_id,
+        new_parent,
+      )?;
     }
     let structural = task.is_some() || profile.is_some() || task_parent_id.is_some();
     let mut blockers = if structural { self.structural_blockers(session_id, guards)? } else { Vec::new() };
-    let children = index.children.get(&Some(session_id.to_string())).map_or(0, Vec::len);
-    if profile == Some(Some(TaskProfile::Worker)) && meta.profile != TaskProfile::Worker && children > 0 {
-      blockers.push("demotion to worker requires a task with no child tasks".to_string());
+    if profile == Some(Some(TaskProfile::Worker)) && meta.profile != TaskProfile::Worker {
+      let children = index
+        .as_ref()
+        .expect("profile changes load the task index")
+        .children
+        .get(&Some(session_id.to_string()))
+        .map_or(0, Vec::len);
+      if children > 0 {
+        blockers.push("demotion to worker requires a task with no child tasks".to_string());
+      }
     }
     let reparent = task_parent_id.clone().filter(|parent| *parent != meta.task_parent_id);
     let mut carried = None;
     if let Some(parent) = &reparent {
-      blockers.extend(self.reparent_blockers(&index, session_id, parent.as_deref(), guards)?);
+      let index = index.as_deref().expect("reparent checks require the task index");
+      blockers.extend(self.reparent_blockers(index, session_id, parent.as_deref(), guards)?);
       if caller_session_id.is_some()
         && let Some(parent_id) = parent.as_deref()
       {
-        let (prompt_blockers, carry) = task_reparent::prompt_check(&index, session_id, parent_id)?;
+        let (prompt_blockers, carry) = task_reparent::prompt_check(index, session_id, parent_id)?;
         blockers.extend(prompt_blockers);
         carried = carry;
       }
@@ -1904,7 +1919,11 @@ impl Store {
       })
       .await?
       .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
-    self.invalidate_tree_index();
+    if tree_index_fields_changed {
+      self.invalidate_tree_index_session(session_id);
+    } else if !prompt_change_requested {
+      self.refresh_tree_index_input(session_id)?;
+    }
     if carried.is_some() {
       self.ensure_prompt_changed_fact_locked(&guard, session_id, &moved, PromptScope::Subtree).await?;
     }
@@ -1926,7 +1945,6 @@ impl Store {
     if let Some(body) = node_prompt {
       self.apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref()).await?;
     }
-    self.invalidate_tree_index();
     self.notify_task_tree_changed(session_id).await;
     self.read_metadata_fresh(session_id)?.ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
   }
@@ -1945,6 +1963,7 @@ impl Store {
     self.ensure_prompt_changed_fact_locked(guard, session_id, &current, scope).await?;
     let new_ref = body.map(|text| self.store_prompt_body(text)).transpose()?;
     if new_ref.as_deref() == scope.metadata_ref(&current) {
+      self.refresh_tree_index_input(session_id)?;
       return Ok(());
     }
     let fresh = self
@@ -1955,7 +1974,10 @@ impl Store {
       })
       .await?
       .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
-    self.invalidate_tree_index();
+    match scope {
+      PromptScope::Node => self.refresh_tree_index_input(session_id)?,
+      PromptScope::Subtree => self.invalidate_tree_index_session(session_id),
+    }
     self.ensure_prompt_changed_fact_locked(guard, session_id, &fresh, scope).await
   }
 
@@ -2051,7 +2073,7 @@ impl Store {
     if updated.is_none() {
       return Err(StoreError::not_found(format!("session {new_session_id} not found")));
     }
-    self.invalidate_tree_index();
+    self.refresh_tree_index_input(new_session_id)?;
     Ok(true)
   }
 
@@ -2245,7 +2267,7 @@ impl Store {
   }
 
   /// The task index, shared: every reader within one build's lifetime reads the same index, as `_get_index` hands out.
-  fn tree_index(&self) -> StoreResult<Arc<TreeIndex>> {
+  pub(crate) fn tree_index(&self) -> StoreResult<Arc<TreeIndex>> {
     let mut never_stop = || false;
     Ok(self.tree_index_until(&mut never_stop)?.expect("the no-stop task index build completes"))
   }
@@ -2270,8 +2292,8 @@ impl Store {
   /// builds.
   pub(crate) fn renew_stale_tree_index(&self, generation: u64) -> bool {
     let (cached, recorded_dir, cursor) = {
-      let cached = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-      match cached.as_ref() {
+      let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+      match slot.cached.as_ref() {
         Some(cached) if cached.generation == generation => {
           (Arc::clone(&cached.index), cached.sessions_dir, cached.sweep_cursor)
         }
@@ -2290,8 +2312,8 @@ impl Store {
     let Some(next_cursor) = next_cursor else {
       return false;
     };
-    let mut entry = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    match entry.as_mut() {
+    let mut slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+    match slot.cached.as_mut() {
       Some(entry) if entry.generation == generation && Arc::ptr_eq(&entry.index, &cached) => {
         entry.built_at = Instant::now();
         // The renewal proved that the names and the slice of inputs it read still match. So the identity it read holds
@@ -2354,7 +2376,7 @@ impl Store {
 
   #[cfg(test)]
   pub(crate) fn expire_tree_index_for_test(&self) {
-    if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").as_mut() {
+    if let Some(cached) = self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached.as_mut() {
       cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }
   }
@@ -2421,7 +2443,7 @@ impl Store {
 }
 
 /// The session directory names the tree index reads, sorted, as the home holds them now.
-fn session_dir_names(sessions_dir: &Path) -> StoreResult<Vec<String>> {
+pub(crate) fn session_dir_names(sessions_dir: &Path) -> StoreResult<Vec<String>> {
   let entries = match fs::read_dir(sessions_dir) {
     Ok(entries) => entries,
     Err(error) => return Err(path_error(sessions_dir, error)),
@@ -2486,7 +2508,11 @@ fn terminated(path: &mut Vec<u8>) -> &CStr {
   CStr::from_bytes_with_nul(path).expect("a session path holds no NUL byte before its end")
 }
 
-fn read_tree_input(sessions_dir: &fs::File, session_id: &str, relative: &mut Vec<u8>) -> StoreResult<TreeIndexInput> {
+pub(crate) fn read_tree_input(
+  sessions_dir: &fs::File,
+  session_id: &str,
+  relative: &mut Vec<u8>,
+) -> StoreResult<TreeIndexInput> {
   let values = tree_input_values(sessions_dir, session_id, relative)?;
   Ok(TreeIndexInput { session_id: session_id.to_string(), metadata: values.metadata, history: values.history })
 }
@@ -2585,9 +2611,9 @@ pub(crate) fn build_tree_index_until(
     archive_by_id: HashMap::new(),
     build_id: store.next_tree_index_build_id.fetch_add(1, Ordering::Relaxed),
     inputs,
+    structural_lines: HashMap::new(),
   };
   let mut memo = HashMap::new();
-  let mut structural = Vec::with_capacity(index.metas.len());
   let mut derived_archived_ids = Vec::new();
   for meta in index.metas.values() {
     if should_stop() {
@@ -2599,26 +2625,16 @@ pub(crate) fn build_tree_index_until(
     if meta.status != SessionStatus::Archived && archived {
       derived_archived_ids.push(meta.id.clone());
     }
-    let profile = serde_json::to_value(meta.profile).expect("task profile serializes to JSON");
-    structural.push(format!(
-      "{}|{}|{}|{}|{}|{}",
-      meta.id,
-      meta.task_parent_id.as_deref().unwrap_or_default(),
-      profile.as_str().expect("task profile serializes as a string"),
-      meta.status.as_str(),
-      task_state,
-      if archived { "True" } else { "False" },
-    ));
+    index.structural_lines.insert(meta.id.clone(), structural_line(meta, &task_state, archived));
   }
   if should_stop() {
     return Ok(None);
   }
-  structural.sort();
   derived_archived_ids.sort();
   if should_stop() {
     return Ok(None);
   }
-  index.revision = sha256_hex(&structural.join("\n"));
+  index.revision = revision_of(&index.structural_lines);
   index.derived_archived_ids = Arc::new(derived_archived_ids);
   Ok(Some(BuiltTreeIndex { index, sessions_dir: sessions_dir_identity }))
 }
@@ -4276,7 +4292,7 @@ pub(crate) mod tests {
       std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(store.task_tree_index_build_count(), builds, "a held input set renews without a rebuild");
-    let recorded = store.task_tree_index.lock().unwrap().as_ref().unwrap().sessions_dir;
+    let recorded = store.task_tree_index.lock().unwrap().cached.as_ref().unwrap().sessions_dir;
     assert_eq!(recorded, moved, "the renewal records the identity it proved, so the next refresh skips the name walk");
   }
 
@@ -4869,6 +4885,7 @@ pub(crate) mod tests {
       archive_by_id: HashMap::new(),
       build_id: 0,
       inputs: Vec::new(),
+      structural_lines: HashMap::new(),
     }
   }
 

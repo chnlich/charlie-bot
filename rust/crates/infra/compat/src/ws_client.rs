@@ -868,7 +868,8 @@ mod tests {
     let mut payload = vec![0; usize::try_from(length).expect("frame length fits in memory")];
     reader.read_exact(&mut payload).await.expect("read the frame payload");
     if masked {
-      for (index, byte) in payload.iter_mut().enumerate() {
+      let indexed_bytes = payload.iter_mut().enumerate();
+      for (index, byte) in indexed_bytes {
         *byte ^= mask[index % mask.len()];
       }
     }

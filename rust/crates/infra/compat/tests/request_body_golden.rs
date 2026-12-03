@@ -258,7 +258,8 @@ async fn compare_corpus(
   cases: &[Case],
   fixture_cases: &[Value],
 ) {
-  for (case, recorded) in cases.iter().zip(fixture_cases) {
+  let paired_cases = cases.iter().zip(fixture_cases);
+  for (case, recorded) in paired_cases {
     let request = json!({
       "path": format!("{route}/{}", case.item_id),
       "name": case.name,

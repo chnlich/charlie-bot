@@ -386,9 +386,9 @@ pub fn status_filter_ids(
   Ok(Some(ids))
 }
 
-/// The id of the row that a page opened without a session redirects to.
+/// The id of the row that a page opened without a session shows.
 ///
-/// The redirect reads only the row order, so it skips the derived overlays and the controller row fields that the
+/// The lookup reads only the row order, so it skips the derived overlays and the controller row fields that the
 /// rendered page needs.
 pub fn first_page_row_id(store: &Arc<Store>) -> StoreResult<Option<String>> {
   let rows = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
@@ -1317,9 +1317,9 @@ backends:
     assert_eq!(row_of(text.as_str())["run_backend"], "synthetic-backend");
   }
 
-  /// A page opened without a session redirects to the row that the rendered page puts first.
+  /// A page opened without a session shows the row that the rendered page puts first.
   #[tokio::test]
-  async fn the_redirect_row_is_the_rendered_page_first_row() {
+  async fn the_no_session_row_is_the_rendered_page_first_row() {
     let (_home, features) = crate::test_support::feature_context();
     crate::test_support::create_node(&features.store, "redirect-first", None, TaskProfile::Manager).await;
     crate::test_support::create_node(&features.store, "redirect-second", None, TaskProfile::Manager).await;

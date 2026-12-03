@@ -19,7 +19,19 @@ function setNewSessionPickerToActiveBackend() {
   if (activeOption) newSessionBackend.value = activeOption.value;
 }
 
+// The server answers a page opened at `/` with its first session, with no redirect. This takes that session into the
+// address bar, so a reload, back and a copied link open the same session as `/?session=<id>` does. It runs first, so
+// the boot reads the final address.
+function keepSessionInAddressBar() {
+  if (SESSION_ID === null) return;
+  const url = new URL(location.href);
+  if (url.searchParams.get('session') === SESSION_ID) return;
+  url.searchParams.set('session', SESSION_ID);
+  history.replaceState(history.state, '', url.href);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  keepSessionInAddressBar();
   initAuth();
   initSidebarResize();
   updateRelativeTimes();

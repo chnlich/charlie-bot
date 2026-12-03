@@ -558,7 +558,7 @@ impl MasterQueue {
     };
     let mut done_event = charliebot_agents::event_builders::make_master_done_event(result.exit_code, still_thinking);
     let done_object = done_event.as_object_mut().expect("master_done builder returns an object");
-    done_object.insert("run_id".to_string(), json!(item.task_run.run_id.clone()));
+    done_object.insert(event_types::RUN_ID.to_string(), json!(item.task_run.run_id.clone()));
     if !item.user_event_ids.is_empty() {
       done_object.insert(event_types::INPUT_EVENT_IDS.to_string(), json!(item.user_event_ids));
     }

@@ -21,6 +21,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_store::{layout, metadata};
 use nix::errno::Errno;
@@ -189,7 +190,7 @@ fn read_parts(stem: &Path) -> io::Result<Map<String, Value>> {
     Err(error) if error.kind() == io::ErrorKind::NotFound => {
       let run_id = stem_run_id(stem);
       let mut parts = Map::new();
-      parts.insert("run_id".to_string(), json!(run_id));
+      parts.insert(event_types::RUN_ID.to_string(), json!(run_id));
       parts.insert("audio".to_string(), Value::Null);
       parts.insert("startup".to_string(), Value::Null);
       parts.insert("failure".to_string(), Value::Null);

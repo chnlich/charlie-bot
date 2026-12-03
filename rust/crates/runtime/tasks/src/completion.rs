@@ -1387,7 +1387,7 @@ impl TaskCompletion {
         continue;
       }
       let run_id = event
-        .get("run_id")
+        .get(event_types::RUN_ID)
         .and_then(CompactValue::as_str)
         .ok_or_else(|| StoreError::new("run_stop_requested fact has no string run_id"))?;
       if !seen.insert(run_id.to_string()) {
@@ -1421,7 +1421,7 @@ impl TaskCompletion {
             }
           }
         };
-        Ok(json!({"run_id": run.id, "outcome": outcome}))
+        Ok(json!({(event_types::RUN_ID): run.id, "outcome": outcome}))
       })
       .collect()
   }

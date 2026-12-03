@@ -2403,7 +2403,7 @@ impl TaskExecutionAdapter {
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(()) };
     let source = self.features.store.load_all_facts(session_id)?.into_iter().rev().find(|event| {
       event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_FINISHED)
-        && event.get("run_id").and_then(CompactValue::as_str) == Some(run.id.as_str())
+        && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())
     });
     let Some(source) = source else { return Ok(()) };
     let summary = match summary {
@@ -2490,7 +2490,8 @@ impl TaskExecutionAdapter {
     if self.features.store.task_state(session_id)? != "completed" {
       return Ok(());
     }
-    let fields = Map::from_iter([("run_id".to_string(), json!(run.id)), ("session".to_string(), json!(session_id))]);
+    let fields =
+      Map::from_iter([(event_types::RUN_ID.to_string(), json!(run.id)), ("session".to_string(), json!(session_id))]);
     git::git_worktree_remove_reporting(
       run.repo_path.as_deref(),
       run.worktree_path.as_deref(),
@@ -2891,7 +2892,7 @@ impl TaskExecutionAdapter {
             session_id,
             Some(&event_id),
             None,
-            [("run_id".to_string(), json!(run_id)), ("reason".to_string(), json!(reason))],
+            [(event_types::RUN_ID.to_string(), json!(run_id)), ("reason".to_string(), json!(reason))],
           );
           self.features.store.append_control_fact(&guard, session_id, event).await?
         }
@@ -3032,7 +3033,7 @@ impl TaskExecutionAdapter {
             "id": event_id,
             "type": event_types::ERROR,
             "source": "turn_launch",
-            "run_id": run_id,
+            (event_types::RUN_ID): run_id,
             "content": format!("{outcome}: {reason}"),
             "timestamp": charliebot_store::metadata::UtcDateTime::now().to_isoformat_text(),
           }),

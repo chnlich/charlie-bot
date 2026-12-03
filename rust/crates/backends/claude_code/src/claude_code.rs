@@ -252,7 +252,7 @@ impl ClaudeCodeBackend {
       Some(run_id) if midturn_delivery => Some(DeliveryState::new(run_id, Box::new(ClaudeMidturnCodec::new(run_id)))),
       _ => None,
     };
-    let run_id = match launch.backend_kwargs.get("run_id") {
+    let run_id = match launch.backend_kwargs.get(event_types::RUN_ID) {
       None | Some(Value::Null) => None,
       Some(Value::String(value)) => Some(value.clone()),
       Some(_) => bail!("backend_kwargs.run_id must be a string"),

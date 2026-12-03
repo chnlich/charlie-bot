@@ -12,6 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use charliebot_compat::request_body::CLIENT_TS;
+use charliebot_core::event_types;
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
@@ -129,7 +130,7 @@ fn recording(rng: &mut Rng, host: &Host, source: Source, outcome: Outcome, langu
   };
   let parts = match source {
     Source::Upload => json!({
-      "run_id": run_id,
+      (event_types::RUN_ID): run_id,
       "audio": audio_part("upload"),
       "startup": null,
       "failure": failure,
@@ -169,7 +170,7 @@ fn recording(rng: &mut Rng, host: &Host, source: Source, outcome: Outcome, langu
         (CLIENT_TS): stamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
       });
       json!({
-        "run_id": run_id,
+        (event_types::RUN_ID): run_id,
         "audio": audio_part("relay"),
         "startup": startup,
         "failure": failure,

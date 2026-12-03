@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use charliebot_core::config::sessions_dir_in;
+use charliebot_core::event_types;
 use serde_json::{Value, json};
 
 use crate::control_events;
@@ -76,7 +77,7 @@ pub fn find_local_task_child(
   Some(json!({
     "session_id": child_id,
     (crate::metadata::PARENT_SESSION_ID): session_id,
-    "run_id": run_id,
+    (event_types::RUN_ID): run_id,
     "thread_id": run_id,
   }))
 }

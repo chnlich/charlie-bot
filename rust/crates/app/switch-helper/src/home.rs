@@ -268,7 +268,7 @@ impl Outcome {
     match chat_events::decode_line(line.as_bytes()) {
       Ok(event) => {
         if event.get("type").and_then(Value::as_str) == Some(event_types::RUN_FINISHED)
-          && event.get("run_id").and_then(Value::as_str) == Some(run_id)
+          && event.get(event_types::RUN_ID).and_then(Value::as_str) == Some(run_id)
         {
           self.recorded = true;
           self.value = event.get("outcome").cloned();

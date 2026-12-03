@@ -173,7 +173,7 @@ fn has_withheld_reason<'a>(events: impl Iterator<Item = &'a ChatEvent>, run_id: 
   let mut withheld = None;
   for event in events {
     if event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD)
-      && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
+      && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
     {
       withheld = event.get("reason").and_then(CompactValue::as_str).filter(|reason| !reason.is_empty());
     }
@@ -3147,7 +3147,7 @@ fn fold_task_facts_from(
       ChatEventType::ResumeContextDropped => {}
       ChatEventType::RunDelivery => {}
       ChatEventType::RunFinished => {
-        if let Some(run_id) = event.get("run_id").and_then(CompactValue::as_str) {
+        if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
           let outcome = event.get("outcome").and_then(CompactValue::as_str).unwrap_or("None").to_string();
           if event.get("outcome").and_then(CompactValue::as_str) == Some("None") {
             facts.run_outcome_string_none_ids.insert(run_id.to_string());

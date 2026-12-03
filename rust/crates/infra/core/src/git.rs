@@ -1,7 +1,7 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
-//! streams a caller reads, the timed run that an async caller awaits, the arguments of the object-existence probe,
-//! of the merge-base queries and of the worktree add, remove and prune commands, the name of the quarantine
-//! directory beside the worktrees, and the name of a checkout's git metadata entry.
+//! streams a caller reads, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
+//! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
+//! name of the quarantine directory beside the worktrees, and the name of a checkout's git metadata entry.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -151,6 +151,21 @@ pub async fn output_within(
 /// The short HEAD sha.
 pub fn head_sha(repo_root: &Path, timeout: Duration) -> Option<String> {
   run(repo_root, &["rev-parse", "--short", "HEAD"], timeout)
+}
+
+/// The output of `git -C <repo_root> <args>` run to its end, for an async caller that sets no timeout. A spawn failure
+/// is the error, and a nonzero exit is not: the caller reads the status.
+pub async fn output_async(repo_root: &Path, args: &[&str]) -> std::io::Result<Output> {
+  let (program, prefix_args) = git_program();
+  tokio::process::Command::new(program).args(prefix_args).arg("-C").arg(repo_root).args(args).output().await
+}
+
+/// Whether git accepts `reference` as a ref name, by `git check-ref-format <reference>`. The name is checked without a
+/// repository, so the command runs in the caller's directory. A spawn failure is the error.
+pub fn ref_name_is_valid(reference: &str) -> std::io::Result<bool> {
+  let (program, prefix_args) = git_program();
+  let status = Command::new(program).args(prefix_args).args(["check-ref-format", reference]).status()?;
+  Ok(status.success())
 }
 
 /// The arguments that probe whether the object `spec` names exists: `git cat-file -e <spec>`.

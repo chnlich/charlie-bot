@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use tokio::process::Command;
 
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
@@ -34,9 +33,7 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
       bail!(FORMAT);
     };
     if let Some(reference) = entry.strip_prefix("ref:") {
-      if !reference.starts_with("refs/")
-        || !std::process::Command::new("git").args(["check-ref-format", reference]).status()?.success()
-      {
+      if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
         bail!(FORMAT);
       }
     } else if entry != "(none)" {
@@ -66,7 +63,7 @@ pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
 pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
-    let fetch = Command::new("git").arg("-C").arg(repo).args(["fetch", "origin"]).output().await?;
+    let fetch = charliebot_core::git::output_async(repo, &["fetch", "origin"]).await?;
     if !fetch.status.success() {
       bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
     }
@@ -75,12 +72,8 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
   for entry in entries {
     if let Some(reference) = entry.strip_prefix("ref:") {
       let repo = repo.expect("reference repository was checked");
-      let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["ls-remote", "--exit-code", "--refs", "origin", reference])
-        .output()
-        .await?;
+      let output =
+        charliebot_core::git::output_async(repo, &["ls-remote", "--exit-code", "--refs", "origin", reference]).await?;
       match output.status.code() {
         Some(0)
           if String::from_utf8_lossy(&output.stdout)
@@ -321,6 +314,11 @@ mod tests {
     assert!(validate("## Expected Outputs\n", None).is_err());
     assert!(validate("## Expected Outputs\n- (none)\n- x", None).is_err());
     assert!(validate("## Expected Outputs\n- ref:refs/heads/invalid name", None).is_err());
+    assert!(parse("## Expected Outputs\n- ref:refs/heads/invalid name").is_err());
+    assert_eq!(
+      parse("## Expected Outputs\n- ref:refs/heads/main").unwrap(),
+      Some(vec!["ref:refs/heads/main".to_string()])
+    );
     assert!(validate("## Expected Outputs\n- ref:refs/tags/v1", None).is_err());
     assert!(validate("## Expected Outputs\n- (none)\n## Expected Outputs\n- x", None).is_err());
     assert_eq!(parse("## Expected Outputs\n- (none)\n").unwrap(), Some(vec![]));

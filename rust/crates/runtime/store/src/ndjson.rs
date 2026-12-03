@@ -245,8 +245,7 @@ pub(crate) fn append(path: &Path, value: &Value) -> StoreResult<usize> {
   let line = encode_line(value);
   // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
   fsutil::append_line(path, line.as_bytes(), 0o666)
-    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  Ok(line.len())
+    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))
 }
 
 /// Return the number of physical lines, charging one for a non-newline-terminated final line.
@@ -281,8 +280,26 @@ mod tests {
   fn append_keeps_unicode_and_default_spacing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    append(&path, &serde_json::json!({"text": "你好", "id": "a"})).unwrap();
+    let value = serde_json::json!({"text": "你好", "id": "a"});
+    let written = append(&path, &value).unwrap();
+    assert_eq!(written, encode_line(&value).len());
     assert_eq!(fs::read_to_string(path).unwrap(), "{\"text\": \"你好\", \"id\": \"a\"}\n");
+  }
+
+  #[test]
+  fn append_after_an_unterminated_tail_counts_the_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    fs::write(&path, b"partial\xE4\xBD").unwrap();
+    let value = serde_json::json!({"id": "next"});
+
+    let written = append(&path, &value).unwrap();
+
+    let line = encode_line(&value);
+    assert_eq!(written, line.len() + 1);
+    let mut expected = b"partial\xE4\xBD\n".to_vec();
+    expected.extend_from_slice(line.as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), expected);
   }
 
   /// The skip contract applies per line.

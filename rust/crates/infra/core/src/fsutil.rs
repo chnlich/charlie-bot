@@ -2,7 +2,7 @@
 //! walkers scan backward.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU64;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -158,11 +158,31 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
 }
 
 /// Append `line` to `path`, creating the file with the access bits `mode` when it is absent, and sync its data before
-/// the call returns. `line` is one whole record with its newline included. The parent directory is not created here.
-pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<()> {
-  let mut file = OpenOptions::new().create(true).append(true).mode(mode).open(path)?;
-  file.write_all(line)?;
-  file.sync_data()
+/// the call returns. `line` is one whole record with its newline included. When the file's last byte is not a newline,
+/// one newline separates the new record from the unterminated tail. Returns the bytes written, separator included.
+/// The parent directory is not created here.
+pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
+  let mut file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
+  let separate_tail = if file.metadata()?.len() == 0 {
+    false
+  } else {
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    last[0] != b'\n'
+  };
+  let mut separated = Vec::new();
+  let bytes: &[u8] = if separate_tail {
+    separated.reserve_exact(line.len() + 1);
+    separated.push(b'\n');
+    separated.extend_from_slice(line);
+    &separated
+  } else {
+    line
+  };
+  file.write_all(bytes)?;
+  file.sync_data()?;
+  Ok(bytes.len())
 }
 
 /// An exclusive advisory lock on a file, held until the guard drops.
@@ -276,5 +296,35 @@ mod tests {
     let mode = std::fs::metadata(&path).expect("the published file exists").permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the published file keeps the owner-only mode");
     assert_eq!(std::fs::read(&path).expect("the published file reads back"), b"owner data");
+  }
+
+  #[test]
+  fn append_line_adds_no_separator_to_an_empty_or_newline_terminated_file() {
+    let line = b"next\n";
+    for initial in [&b""[..], &b"first\n"[..]] {
+      let directory = tempfile::tempdir().expect("the test directory is created");
+      let path = directory.path().join("events.jsonl");
+      std::fs::write(&path, initial).expect("the initial file is written");
+
+      let written = append_line(&path, line, 0o666).expect("the line is appended");
+
+      assert_eq!(written, line.len());
+      let mut expected = initial.to_vec();
+      expected.extend_from_slice(line);
+      assert_eq!(std::fs::read(&path).expect("the file reads back"), expected);
+    }
+  }
+
+  #[test]
+  fn append_line_separates_an_unterminated_tail_and_counts_the_separator() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let path = directory.path().join("events.jsonl");
+    std::fs::write(&path, b"partial\xE4\xBD").expect("the initial file is written");
+    let line = b"next\n";
+
+    let written = append_line(&path, line, 0o666).expect("the line is appended");
+
+    assert_eq!(written, line.len() + 1);
+    assert_eq!(std::fs::read(&path).expect("the file reads back"), b"partial\xE4\xBD\nnext\n");
   }
 }

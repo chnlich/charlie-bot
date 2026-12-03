@@ -409,8 +409,22 @@ mod tests {
   fn append_event_writes_one_line() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("data").join("chat_events.jsonl");
-    super::append_event(&path, &serde_json::json!({"a": 1})).unwrap();
+    let written = super::append_event(&path, &serde_json::json!({"a": 1})).unwrap();
+    assert_eq!(written, "{\"a\": 1}\n".len());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\": 1}\n");
+  }
+
+  #[test]
+  fn append_event_after_an_unterminated_tail_counts_the_separator() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("data").join("chat_events.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"partial\xE4\xBD").unwrap();
+
+    let written = super::append_event(&path, &serde_json::json!({"a": 1})).unwrap();
+
+    assert_eq!(written, "{\"a\": 1}\n".len() + 1);
+    assert_eq!(std::fs::read(&path).unwrap(), b"partial\xE4\xBD\n{\"a\": 1}\n");
   }
 
   #[test]

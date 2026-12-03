@@ -6,13 +6,13 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
 use charliebot_core::event_types;
-use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use serde_json::Value;
@@ -22,6 +22,34 @@ const NEW_S: f64 = 86400.0;
 const TEXT_CAP: usize = 400;
 const TOTAL_CAP: usize = 120_000;
 
+struct Digest {
+  text: String,
+  invalid_utf8: Vec<InvalidUtf8Lines>,
+}
+
+struct InvalidUtf8Lines {
+  path: PathBuf,
+  count: usize,
+  first_line: usize,
+}
+
+impl InvalidUtf8Lines {
+  fn new(path: &Path, first_line: usize) -> InvalidUtf8Lines {
+    InvalidUtf8Lines { path: path.to_path_buf(), count: 0, first_line }
+  }
+
+  fn warning(&self) -> String {
+    let noun = if self.count == 1 { "line" } else { "lines" };
+    format!(
+      "warning: skipped {} invalid UTF-8 {} in {} (first line {})",
+      self.count,
+      noun,
+      self.path.display(),
+      self.first_line
+    )
+  }
+}
+
 /// Print the digest of the live sessions.
 pub fn run() -> Result<(), CliExit> {
   let home_dir = charliebot_home_or_exit()?;
@@ -29,19 +57,26 @@ pub fn run() -> Result<(), CliExit> {
     .duration_since(UNIX_EPOCH)
     .map(|elapsed| elapsed.as_secs_f64())
     .map_err(|error| CliExit::error(error.to_string()))?;
-  print!("{}", digest(&home_dir, now)?);
+  let output = digest(&home_dir, now)?;
+  for skipped in &output.invalid_utf8 {
+    eprintln!("{}", skipped.warning());
+  }
+  print!("{}", output.text);
   Ok(())
 }
 
-/// The digest text: one line per user message, ending with a newline.
-pub fn digest(home_dir: &Path, now: f64) -> Result<String, CliExit> {
+/// The digest text: one line per user message, ending with a newline, plus the log lines skipped as invalid UTF-8.
+fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
   let sessions = config::sessions_dir_in(home_dir);
   let entries = match fs::read_dir(&sessions) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok("\n".to_string()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      return Ok(Digest { text: "\n".to_string(), invalid_utf8: Vec::new() });
+    }
     Err(error) => return Err(CliExit::error(format!("read {}: {error}", sessions.display()))),
   };
   let mut rows: Vec<(f64, String, String)> = Vec::new();
+  let mut invalid_utf8_files = Vec::new();
   for entry in entries {
     let entry = entry.map_err(|error| CliExit::error(format!("read {}: {error}", sessions.display())))?;
     let session_dir = entry.path();
@@ -60,10 +95,21 @@ pub fn digest(home_dir: &Path, now: f64) -> Result<String, CliExit> {
       continue;
     }
     let session_id: String = entry.file_name().to_string_lossy().chars().take(8).collect();
-    let lines = chat_events::read_lines(&events_path, LineRule::Lines)
-      .map_err(|error| CliExit::error(format!("read {}: {error}", events_path.display())))?;
+    let lines = match chat_events::read_lines(&events_path, LineRule::PerLine) {
+      Ok(lines) => lines,
+      Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+      Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
+    };
+    let mut invalid_utf8 = None;
     for line in lines {
-      let line = line.map_err(|error| CliExit::error(format!("read {}: {error}", events_path.display())))?;
+      let line = match line {
+        Ok(line) => line,
+        Err(LogReadError::Line { number, error }) if error.kind() == io::ErrorKind::InvalidData => {
+          invalid_utf8.get_or_insert_with(|| InvalidUtf8Lines::new(&events_path, number)).count += 1;
+          continue;
+        }
+        Err(error) => return Err(CliExit::error(format!("read {}: {error}", events_path.display()))),
+      };
       let Ok(Value::Object(event)) = line.decode() else {
         continue;
       };
@@ -85,6 +131,9 @@ pub fn digest(home_dir: &Path, now: f64) -> Result<String, CliExit> {
       }
       rows.push((at, session_id.clone(), cap_text(content)));
     }
+    if let Some(skipped) = invalid_utf8 {
+      invalid_utf8_files.push(skipped);
+    }
   }
   rows.sort_by(|left, right| {
     left.0.total_cmp(&right.0).then_with(|| left.1.cmp(&right.1)).then_with(|| left.2.cmp(&right.2))
@@ -99,7 +148,7 @@ pub fn digest(home_dir: &Path, now: f64) -> Result<String, CliExit> {
   while out.iter().map(|line| line.chars().count() + 1).sum::<usize>() > TOTAL_CAP {
     out.remove(0);
   }
-  Ok(out.join("\n") + "\n")
+  Ok(Digest { text: out.join("\n") + "\n", invalid_utf8: invalid_utf8_files })
 }
 
 /// `event.get('type') or event.get('event_type')`: an empty `type` falls back to `event_type`.
@@ -176,6 +225,10 @@ mod tests {
     }
 
     fn digest(&self) -> String {
+      self.digest_output().text
+    }
+
+    fn digest_output(&self) -> Digest {
       digest(self.home.path(), now()).unwrap()
     }
   }
@@ -228,6 +281,39 @@ mod tests {
     assert_eq!(kept.len(), 2, "{output}");
     assert!(kept[0].ends_with("kept"), "{output}");
     assert!(kept[1].ends_with("kept by event_type"), "{output}");
+  }
+
+  #[test]
+  fn invalid_utf8_lines_are_skipped_and_reported() {
+    let fixture = Fixture::new();
+    let session_dir = fixture.home.path().join("sessions").join("12345678-session-id");
+    let path = layout::chat_events_path(&session_dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let before = user_event("before corruption", "2026-10-28T05:00:00Z");
+    let after = user_event("after corruption", "2026-10-28T07:00:00Z");
+    let mut bytes = format!("{before}\n").into_bytes();
+    bytes.extend_from_slice(b"{\"type\": \"user\", \"content\": \"truncated ");
+    bytes.extend_from_slice(&[0xE4, 0xBD]);
+    bytes.extend_from_slice(b"{\"type\": \"user\", \"content\": \"fused\", \"timestamp\": \"2026-10-28T06:00:00Z\"}");
+    bytes.push(b'\n');
+    bytes.extend_from_slice(format!("{after}\n").as_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    fixture.session("99999999-session-id", &[user_event("other session", "2026-10-28T08:00:00Z")]);
+
+    let output = fixture.digest_output();
+
+    assert!(output.text.contains("before corruption"), "{}", output.text);
+    assert!(output.text.contains("after corruption"), "{}", output.text);
+    assert!(output.text.contains("other session"), "{}", output.text);
+    assert!(!output.text.contains("fused"), "{}", output.text);
+    assert!(!output.text.contains("truncated"), "{}", output.text);
+    assert_eq!(output.invalid_utf8.len(), 1);
+    let skipped = &output.invalid_utf8[0];
+    assert_eq!(skipped.path, path);
+    assert_eq!(skipped.count, 1);
+    assert_eq!(skipped.first_line, 2);
+    assert!(skipped.warning().contains(path.to_str().unwrap()));
+    assert!(skipped.warning().contains("line 2"));
   }
 
   #[test]

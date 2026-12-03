@@ -595,7 +595,9 @@ fn append_record(taste_dir: &Path, value: &Value) -> anyhow::Result<()> {
   let path = taste_dir.join(ROWS_FILENAME);
   let mut line = serde_json::to_string(value)?;
   line.push('\n');
-  fsutil::append_line(&path, line.as_bytes(), 0o666).with_context(|| format!("append to {}", path.display()))
+  fsutil::append_line(&path, line.as_bytes(), 0o666)
+    .with_context(|| format!("append to {}", path.display()))
+    .map(|_| ())
 }
 
 /// The exclusive store lock, held by the caller until its write ends.

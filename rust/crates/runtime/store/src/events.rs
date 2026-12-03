@@ -920,9 +920,9 @@ impl Store {
   /// The page's bootstrap counts a session's log lines to name its event count, and the count memo answers only while
   /// its `(mtime_ns, size)` signature holds. Without this record, every bootstrap that follows an append reads the
   /// whole log again. On the mock home's largest session, that read is the page's whole 15-30 ms. The append writes one
-  /// newline-terminated line, and it adds one physical line unless the file's last line had no newline. In that case
-  /// the append continues the last line, and the count is unchanged. `line_bytes` is what the append wrote. Any other
-  /// growth between the two stats means another writer moved the file as well, so the memo is left alone.
+  /// newline-terminated line, separated from an unterminated tail by one newline, so it always adds one physical line.
+  /// `line_bytes` is what the append wrote, separator included. Any other growth between the two stats means another
+  /// writer moved the file as well, so the memo is left alone.
   fn record_appended_line_count(
     &self,
     path: &Path,
@@ -942,12 +942,9 @@ impl Store {
     if after.size != before.size.saturating_add(line_bytes as u64) {
       return Ok(());
     }
-    if !ends_with_newline(path, before.size)? {
-      return Ok(());
-    }
-    // The appended line starts at the byte the log held before the append, and it is the next line after the held
-    // count.
-    index.record_append(before.size);
+    let separator = u64::from(!ends_with_newline(path, before.size)?);
+    // The appended line starts after the separator the append inserted, and it is the next line after the held count.
+    index.record_append(before.size + separator);
     lock(&self.event_read_caches, "event read cache mutex").count.record(path.to_path_buf(), after, index);
     Ok(())
   }
@@ -1257,8 +1254,8 @@ fn slice_live_lines(lines: &[Option<Arc<ChatEvent>>], start: usize, end: usize) 
 
 /// Whether the byte before `size` in `path` ends a line, or the file holds nothing yet.
 ///
-/// The count charges one for a final line without a newline, so a line appended after such a line continues it
-/// instead of starting one.
+/// The count charges one for a final line without a newline. A reader uses this to tell whether a byte range that
+/// starts at `size` starts on a line boundary.
 pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
   if size == 0 {
     return Ok(true);
@@ -2798,9 +2795,9 @@ mod tests {
       assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 8);
     }
 
-    /// An appended line after a final line without a newline continues that line, so the count stays put.
+    /// An appended line after a final line without a newline starts a line of its own, so the count grows.
     #[tokio::test]
-    async fn event_count_holds_when_an_append_continues_an_unterminated_line() {
+    async fn event_count_grows_when_an_append_follows_an_unterminated_line() {
       let home = tempfile::tempdir().unwrap();
       let store = test_store(home.path());
       let session_id = "synthetic-session";
@@ -2812,7 +2809,7 @@ mod tests {
 
       store.append_chat_event(session_id, serde_json::json!({"type": "user", "content": "next"})).await.unwrap();
 
-      assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 2, "the appended line joined the last one");
+      assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 3, "the appended line starts after a separator");
     }
 
     /// A writer that moves the file during the store's append leaves the count memo untended.
@@ -2838,28 +2835,32 @@ mod tests {
     /// The append's own line opens the index's next checkpoint, and a range that starts there reads from it.
     #[test]
     fn an_append_records_the_line_index_checkpoint_its_line_opens() {
-      let home = tempfile::tempdir().unwrap();
-      let store = test_store(home.path());
-      let session_id = "synthetic-session";
-      seed_metadata(&store, session_id);
-      let path = store.chat_events_path(session_id);
-      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-      let body: String = (0..LINE_INDEX_STRIDE).map(|line| format!("{{\"id\": \"{line}\"}}\n")).collect();
-      std::fs::write(&path, &body).unwrap();
-      assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), LINE_INDEX_STRIDE);
-      let before = file_signature(&path).unwrap().unwrap().1;
-      let appended = b"{\"id\": \"appended\"}\n";
-      let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-      std::io::Write::write_all(&mut file, appended).unwrap();
+      for terminated in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let store = test_store(home.path());
+        let session_id = "synthetic-session";
+        seed_metadata(&store, session_id);
+        let path = store.chat_events_path(session_id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut body: String = (0..LINE_INDEX_STRIDE).map(|line| format!("{{\"id\": \"{line}\"}}\n")).collect();
+        if !terminated {
+          body.pop();
+        }
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), LINE_INDEX_STRIDE);
+        let before = file_signature(&path).unwrap().unwrap().1;
+        let written = append_event(&path, &serde_json::json!({"id": "appended"})).unwrap();
 
-      store.record_appended_line_count(&path, Some(before), appended.len()).unwrap();
+        store.record_appended_line_count(&path, Some(before), written).unwrap();
 
-      assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), LINE_INDEX_STRIDE + 1);
-      let signature = file_signature(&path).unwrap().unwrap().1;
-      let index = store.event_read_caches.lock().unwrap().count.fresh(&path, signature).unwrap();
-      assert_eq!(index.checkpoints.last(), Some(&(LINE_INDEX_STRIDE, before.size)));
-      let (events, _) = store.load_chat_events_range(session_id, LINE_INDEX_STRIDE, LINE_INDEX_STRIDE + 1).unwrap();
-      assert_eq!(ids(&events), vec!["appended"]);
+        assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), LINE_INDEX_STRIDE + 1);
+        let signature = file_signature(&path).unwrap().unwrap().1;
+        let index = store.event_read_caches.lock().unwrap().count.fresh(&path, signature).unwrap();
+        let separator = u64::from(!terminated);
+        assert_eq!(index.checkpoints.last(), Some(&(LINE_INDEX_STRIDE, before.size + separator)));
+        let (events, _) = store.load_chat_events_range(session_id, LINE_INDEX_STRIDE, LINE_INDEX_STRIDE + 1).unwrap();
+        assert_eq!(ids(&events), vec!["appended"]);
+      }
     }
 
     /// A range-built index can leave its last checkpoint short of a multiple of the stride. So an appended line whose

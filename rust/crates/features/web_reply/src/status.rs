@@ -26,7 +26,7 @@ use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{Store, session_channel};
 use charliebot_tasks::{cold_read, session_turn};
 use charliebot_user_text_checks as user_text_checks;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit;
@@ -36,6 +36,7 @@ use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
 use crate::reply;
 pub use crate::reply::WebReplyError;
+use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus};
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -44,14 +45,14 @@ pub const OWNER: &str = WEB_REPLY;
 const STATUS_FIELD: &str = WEB_STATUS;
 
 /// The status items in the order a set lists them and the status line names them.
-const ITEMS: [&str; 4] = ["goal", "now", "waiting", "remaining"];
+const ITEMS: [&str; 4] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD];
 
 /// The label of each item in the event's content.
 fn label(item: &str) -> &'static str {
   match item {
-    "goal" => "Goal",
-    "now" => "Now",
-    "remaining" => "Remaining",
+    GOAL_FIELD => "Goal",
+    NOW_FIELD => "Now",
+    REMAINING_FIELD => "Remaining",
     _ => "Waiting on you",
   }
 }
@@ -78,19 +79,6 @@ const NOT_A_DATETIME: &str = "Input should be a valid datetime";
 /// The message a since_exact field that is not a boolean raises.
 const NOT_A_BOOLEAN: &str = "Input should be a valid boolean";
 
-/// The session status: Goal, Now, Waiting on you and Remaining, and the time the last set stored them.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WebStatus {
-  goal: Option<String>,
-  now: Option<String>,
-  waiting: Vec<WaitingItem>,
-  /// The open milestones between the session and its Goal, in the order the work reaches them.
-  #[serde(default)]
-  remaining: Vec<String>,
-  #[serde(default = "UtcDateTime::now")]
-  updated_at: UtcDateTime,
-}
-
 /// The validated `StatusPatch`. An item the object leaves out is `None`; an item it names is `Some`, and a null goal
 /// or now is `Some(None)`, which clears the stored value.
 #[derive(Debug)]
@@ -106,16 +94,16 @@ impl StatusPatch {
   fn named(&self) -> Vec<&'static str> {
     let mut named = Vec::new();
     if self.goal.is_some() {
-      named.push("goal");
+      named.push(GOAL_FIELD);
     }
     if self.now.is_some() {
-      named.push("now");
+      named.push(NOW_FIELD);
     }
     if self.waiting.is_some() {
-      named.push("waiting");
+      named.push(WAITING_FIELD);
     }
     if self.remaining.is_some() {
-      named.push("remaining");
+      named.push(REMAINING_FIELD);
     }
     named
   }
@@ -194,10 +182,10 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   refuse_server_fields(&fields)?;
   let mut problems = Vec::new();
   // The fields validate in declaration order, each with its nested errors, then the object's extra keys.
-  let goal = fields.get("goal").map(|value| nullable_text(value, "goal", &mut problems));
-  let now = fields.get("now").map(|value| nullable_text(value, "now", &mut problems));
-  let waiting = fields.get("waiting").map(|value| waiting_items(value, &mut problems));
-  let remaining = fields.get("remaining").map(|value| remaining_items(value, &mut problems));
+  let goal = fields.get(GOAL_FIELD).map(|value| nullable_text(value, GOAL_FIELD, &mut problems));
+  let now = fields.get(NOW_FIELD).map(|value| nullable_text(value, NOW_FIELD, &mut problems));
+  let waiting = fields.get(WAITING_FIELD).map(|value| waiting_items(value, &mut problems));
+  let remaining = fields.get(REMAINING_FIELD).map(|value| remaining_items(value, &mut problems));
   let extra_keys = fields.keys().filter(|key| !ITEMS.contains(&key.as_str()));
   for key in extra_keys {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
@@ -222,7 +210,7 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
 /// Refuse a set file that names a field only the server writes: a waiting item's `since` or `since_exact`. Only a list
 /// `waiting` is examined, and only its object items.
 fn refuse_server_fields(fields: &Map<String, Value>) -> Result<(), WebReplyError> {
-  let Some(Value::Array(waiting)) = fields.get("waiting") else {
+  let Some(Value::Array(waiting)) = fields.get(WAITING_FIELD) else {
     return Ok(());
   };
   for raw_item in waiting {
@@ -263,7 +251,7 @@ fn status_payload(status: &WebStatus) -> Value {
   let mut payload = payload_of(status);
   let waiting = effective_waiting(status);
   payload["waiting_version"] = json!(waiting_version(&waiting));
-  payload["waiting"] = serde_json::to_value(waiting).expect("waiting items serialize to JSON");
+  payload[WAITING_FIELD] = serde_json::to_value(waiting).expect("waiting items serialize to JSON");
   payload
 }
 
@@ -370,7 +358,7 @@ fn item_answered(version: &str, position: usize, clicked: &[(String, usize)]) ->
 fn status_payload_with_clicked(status: &WebStatus, clicked: &[(String, usize)]) -> Value {
   let mut payload = status_payload(status);
   let version = payload["waiting_version"].as_str().expect("a status payload has its waiting version").to_string();
-  let waiting = payload["waiting"].as_array_mut().expect("a status payload has a waiting list");
+  let waiting = payload[WAITING_FIELD].as_array_mut().expect("a status payload has a waiting list");
   let numbered_waiting = waiting.iter_mut().enumerate();
   for (index, item) in numbered_waiting {
     item["answered"] = json!(item_answered(&version, index + 1, clicked));
@@ -650,7 +638,7 @@ pub async fn unread_waiting(features: &FeatureContext, session_id: &str, text: &
   let remaining = remaining_read(&patch, &stored_remaining, &turn);
   let mut answer = json!({"unread": unread});
   if let Some(read) = &remaining {
-    answer["remaining"] = json!(read.prospective);
+    answer[REMAINING_FIELD] = json!(read.prospective);
     if let Some(previous) = &read.previous {
       answer["previous_remaining"] = json!(previous);
     }
@@ -690,7 +678,7 @@ fn nullable_text(value: &Value, loc: &str, problems: &mut Vec<Problem>) -> Optio
 /// The `waiting` list: each item validated, invalid items reported with their index.
 fn waiting_items(value: &Value, problems: &mut Vec<Problem>) -> Vec<WaitingItem> {
   let Value::Array(items) = value else {
-    problems.push(Problem { loc: "waiting".to_string(), msg: NOT_A_LIST });
+    problems.push(Problem { loc: WAITING_FIELD.to_string(), msg: NOT_A_LIST });
     return Vec::new();
   };
   items
@@ -703,7 +691,7 @@ fn waiting_items(value: &Value, problems: &mut Vec<Problem>) -> Vec<WaitingItem>
 /// The `remaining` list: each open milestone a non-blank string, invalid items reported with their index.
 fn remaining_items(value: &Value, problems: &mut Vec<Problem>) -> Vec<String> {
   let Value::Array(items) = value else {
-    problems.push(Problem { loc: "remaining".to_string(), msg: NOT_A_LIST });
+    problems.push(Problem { loc: REMAINING_FIELD.to_string(), msg: NOT_A_LIST });
     return Vec::new();
   };
   items
@@ -1077,9 +1065,9 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     let mut row = json!({
       "session_id": descendant.session_id,
       "name": descendant.metadata.name,
-      "updated_at": descendant.status.updated_at.to_str(),
+      (UPDATED_AT_FIELD): descendant.status.updated_at.to_str(),
       "waiting_version": payload["waiting_version"],
-      "waiting": payload["waiting"],
+      (WAITING_FIELD): payload[WAITING_FIELD],
     });
     if let Some(label) = &descendant.backend_label {
       row[BACKEND_LABEL] = json!(label);
@@ -1101,8 +1089,8 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     let mut row = json!({
       "session_id": child_id,
       "name": child.metadata.name,
-      "now": now,
-      "updated_at": child.status.updated_at.to_str(),
+      (NOW_FIELD): now,
+      (UPDATED_AT_FIELD): child.status.updated_at.to_str(),
     });
     if let Some(label) = &child.backend_label {
       row[BACKEND_LABEL] = json!(label);

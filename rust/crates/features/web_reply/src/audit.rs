@@ -27,6 +27,7 @@ use charliebot_tasks::turn_hooks::{last_received_index, received_receipts};
 use serde_json::{Value, json};
 
 use crate::reply;
+use crate::status_record::{REMAINING_FIELD, WAITING_FIELD};
 
 /// The entry that checks each user message of the turn has a web reply.
 pub const WEB_REPLY_ENTRY: &str = "web-reply";
@@ -148,9 +149,9 @@ struct StatusList {
 fn required_lists(input: &TurnInput) -> Vec<StatusList> {
   let mut lists = Vec::new();
   if !input.parent_approved {
-    lists.push(StatusList { key: "waiting", label: "Waiting on you", items: waiting_texts(&input.status) });
+    lists.push(StatusList { key: WAITING_FIELD, label: "Waiting on you", items: waiting_texts(&input.status) });
   }
-  lists.push(StatusList { key: "remaining", label: "Remaining", items: remaining_texts(&input.status) });
+  lists.push(StatusList { key: REMAINING_FIELD, label: "Remaining", items: remaining_texts(&input.status) });
   lists.retain(|list| !list.items.is_empty());
   lists
 }
@@ -167,7 +168,7 @@ fn names_list(events: &[Value], key: &str) -> bool {
 
 /// The text of each Waiting on you item of the stored status payload, in list order.
 fn waiting_texts(status: &Value) -> Vec<String> {
-  status["waiting"]
+  status[WAITING_FIELD]
     .as_array()
     .into_iter()
     .flatten()
@@ -177,7 +178,7 @@ fn waiting_texts(status: &Value) -> Vec<String> {
 
 /// The text of each Remaining milestone of the stored status payload, in list order.
 fn remaining_texts(status: &Value) -> Vec<String> {
-  status["remaining"]
+  status[REMAINING_FIELD]
     .as_array()
     .into_iter()
     .flatten()

@@ -16,6 +16,7 @@ mod reply;
 mod route_paths;
 mod sidebar;
 pub mod status;
+mod status_record;
 mod turn_contribution;
 
 pub use entry::register;
@@ -35,7 +36,7 @@ mod tests {
   use tower::ServiceExt;
 
   use super::*;
-  use crate::entry::validate_session_fields;
+  use crate::status_record::validate_session_fields;
 
   #[test]
   fn registers_one_router_that_claims_the_web_reply_paths_only() {

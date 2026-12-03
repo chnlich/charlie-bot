@@ -79,11 +79,25 @@ Slow-network page loads use the poor-network bench's shared link profile and sha
 `dev/improve/page-load/`, and its relay is `dev/poor-network/relay.mjs`. If the required relay cannot run on the host,
 report that defect instead of substituting another link model. A load includes the document, its GET API responses and
 its referenced static files in served order, under one counting rule: each startup GET counts once; repeats of recurring
-polls (status, badge) do not count; the first status request counts; and each URL counts once. Cold loads use one
-connection per fetch; warm loads use one kept-alive connection. Measure elapsed time from the document request until the
-final response byte and count all response-body bytes received by the client. The measured pages are the chat page with
-the largest mock-home session open, that session's events viewer and the home page. Each page takes 10 cold loads first,
-then 5 warm-up loads and 10 warm loads, and reports the median of the 10 cold loads and of the 10 warm loads.
+polls (status, badge) do not count; the first status request counts; and each URL counts once. Count all response-body
+bytes received by the client for the counted requests. The measured pages are the chat page with the largest mock-home
+session open, that session's events viewer and the home page. Each page takes 10 cold loads first, then 5 warm-up loads
+and 10 warm loads, and reports the median of the 10 cold loads and of the 10 warm loads.
+
+M1 (idle voice prefetch): The idle voice prefetch does not count toward the page-load interval that M3 defines. Each
+round row reports the idle voice prefetch's bytes and time separately, as background cost. Any request that the user
+does not wait for stays out of the page-load interval.
+
+M2 (cacheability candidates): The page-load interval does not change for a cacheability candidate. A candidate that
+changes cacheability adds a repeat-visit measurement under a browser cache. A repeat-visit load reuses the responses
+that the browser stored on an earlier visit. The candidate passes only when both its cold load and its repeat-visit
+load are no worse than the baseline. A gain on one visit never offsets a regression on the other.
+
+M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. The
+page-load interval of each load is the critical path of the before-side browser netlog, computed from the real request
+times in that netlog. The critical path covers the counted requests and runs from the document request until the final
+response byte. Overlapping requests count only their longest span, so concurrent requests never add up in the
+page-load interval.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

@@ -1514,7 +1514,8 @@ mod tests {
     // A report that no finished parent run confirms is a pending input, and a lab start would dispatch it.
     let parents: Vec<usize> = plan.sessions.iter().filter_map(|session| session.parent).collect();
     assert!(parents.iter().all(|parent| plan.sessions[*parent].parent.is_none()), "every parent is a root");
-    for (parent, _) in plan.reports.iter().enumerate().filter(|(_, reports)| !reports.is_empty()) {
+    let parents_with_reports = plan.reports.iter().enumerate().filter(|(_, reports)| !reports.is_empty());
+    for (parent, _) in parents_with_reports {
       assert!(parents.contains(&parent), "only a parent holds reports");
       assert!(plan.sessions[parent].runs.iter().any(|run| run.end == RunEnd::Finished), "a report's run finished");
     }

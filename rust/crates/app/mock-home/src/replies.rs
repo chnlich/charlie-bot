@@ -418,7 +418,8 @@ mod tests {
     assert_eq!(kept, original.lines().collect::<Vec<_>>(), "every other line keeps its bytes");
     assert_eq!(rows.len() - kept.len(), added_lines);
     assert!(added_lines >= 2, "a six-turn log gets replies");
-    for (index, row) in rows.iter().enumerate() {
+    let indexed_rows = rows.iter().enumerate();
+    for (index, row) in indexed_rows {
       let reply: Value = serde_json::from_str(row).unwrap();
       if reply["type"] == WEB_REPLY {
         let separator: Value = serde_json::from_str(rows[index + 1]).unwrap();

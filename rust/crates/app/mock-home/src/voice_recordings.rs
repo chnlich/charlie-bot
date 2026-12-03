@@ -333,7 +333,8 @@ mod tests {
     let sessions = home.path().join("sessions");
     let plan = plan(Shape::ServeTaskTree, &hosts(), 1, Language::English).unwrap();
     let mut seeded: Vec<(String, String)> = Vec::new();
-    for (index, runs) in plan.iter().enumerate() {
+    let indexed_session_runs = plan.iter().enumerate();
+    for (index, runs) in indexed_session_runs {
       if runs.is_empty() {
         continue;
       }

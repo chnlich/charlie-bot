@@ -34,6 +34,7 @@ use charliebot_core::event_types;
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{BackendTraits, MemberReading, MemberWindow, ResumeStyle};
 use charliebot_registry::caller::CallerIdentity;
+use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::write_faults::{self, Hit};
@@ -4787,17 +4788,22 @@ async fn review_continuation_skips_routed_return_and_emits_no_false_event() -> a
     .dispatch
     .finish_run(&worker.id, "run-work", RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) })
     .await?;
+  let first_review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
   let review_record = RunRecord {
     backend: Some(CHEAP_PAYG_MEMBER.to_string()),
     model: Some("fake-model".to_string()),
     review_of_run_id: Some("run-work".to_string()),
     started_at: Some(UtcDateTime::now()),
-    ..synthetic_run(&worker.id, "run-review", RunKind::Review)
+    ..synthetic_run(&worker.id, &first_review_id, RunKind::Review)
   };
   register_run(&stack, review_record, "do the work").await?;
   stack
     .dispatch
-    .finish_run(&worker.id, "run-review", RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) })
+    .finish_run(
+      &worker.id,
+      &first_review_id,
+      RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) },
+    )
     .await?;
 
   let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");

@@ -1294,6 +1294,7 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
   let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
   assert_eq!(first_review.backend.as_deref(), Some("fake2"));
   assert_eq!(first_review.model.as_deref(), Some("fake2-model"));
+  assert_eq!(first_review.work_commits, Some(0));
   wait_for_file(&control.path().join("started-1"), "the first gated run's start marker").await?;
   if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
     guard.track(pid);
@@ -1328,6 +1329,7 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
   assert_eq!(second_review.review_of_run_id.as_deref(), Some("run-work"));
   assert_eq!(second_review.backend.as_deref(), Some("fake2"));
   assert_eq!(second_review.model.as_deref(), Some("fake2-model"));
+  assert_eq!(second_review.work_commits, Some(0), "the continuation copies the first count after the branch changes");
   assert_eq!(second_review.input_event_ids, [admitted["id"].as_str().context("input has id")?.to_string()]);
   let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &second_review.id).join("launch_prompt.md"))?;
   assert!(prompt.contains("one more tweak"), "{prompt}");

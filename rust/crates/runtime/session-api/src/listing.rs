@@ -7,6 +7,7 @@ use axum::body::{Body, Bytes};
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, entity_tag, gzip_memoized_body,
   json_bytes_response, zstd_dynamic_body,
@@ -518,6 +519,7 @@ pub fn sessions_list_response(
   let compressed = kept_whole_form(memos, state, coding, |plain| match coding {
     CompressedEncoding::Gzip => gzip_memoized_body(plain),
     CompressedEncoding::Zstd => zstd_dynamic_body(plain),
+    CompressedEncoding::Brotli => brotli_form::memo_body(plain),
   });
   coded_response(APPLICATION_JSON, compressed, coding, &tag)
 }

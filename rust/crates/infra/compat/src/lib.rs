@@ -4,6 +4,7 @@
 
 pub mod api_error;
 pub mod body_memo;
+pub mod brotli_form;
 pub mod compression;
 pub mod file_urls;
 pub mod form_body;

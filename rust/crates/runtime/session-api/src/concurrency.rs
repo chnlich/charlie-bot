@@ -19,6 +19,7 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, MINIMUM_DEFLATE_BYTES, ResponseEncoding, gzip_level_four, zstd_request_body,
 };
@@ -705,6 +706,7 @@ fn history_answer(
   history_answer_with(store, range, now, encoding, |coding, body| match coding {
     CompressedEncoding::Gzip => gzip_level_four(body),
     CompressedEncoding::Zstd => zstd_request_body(body),
+    CompressedEncoding::Brotli => brotli_form::fast_body(body),
   })
 }
 

@@ -612,9 +612,18 @@ async fn events_jsonl(
     return events_file::serve_identity(path, file, metadata, request.headers().clone()).await;
   };
   let identity_tag = static_files::file_identity_etag(&metadata, false);
-  let result = tokio::task::spawn_blocking(move || negotiation::compress_file(&path, &file, &metadata, coding)).await;
+  let headers = request.headers().clone();
+  let result = tokio::task::spawn_blocking(move || {
+    // A `.br` sibling is the precompressed brotli answer, so it serves in place of the per-request form.
+    if coding == CompressedEncoding::Brotli && events_file::brotli_sibling(&path)?.is_some() {
+      return events_file::identity_answer(&path, file, metadata, &headers);
+    }
+    let body = negotiation::compress_file(&path, &file, &metadata, coding)?;
+    Ok(negotiation::events_compressed_response(body, coding, &identity_tag))
+  })
+  .await;
   match result {
-    Ok(Ok(body)) => negotiation::events_compressed_response(body, coding, &identity_tag),
+    Ok(Ok(response)) => response,
     Ok(Err(error)) => store_error(error),
     Err(error) => store_error(StoreError::new(error.to_string())),
   }

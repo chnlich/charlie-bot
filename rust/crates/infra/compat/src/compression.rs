@@ -1,12 +1,13 @@
-//! The request path's one-shot gzip deflators, and the zstd form of a body a memo serves.
+//! The request path's one-shot gzip deflators, and the brotli and zstd forms of a body a memo serves.
 //!
 //! A response pays the deflate once per body it builds, and a memo serves the repeats. The level-1 deflator covers
 //! every per-response gzip body, and its byte count is one counter. The level-4 form serves only the events window
 //! and the history form, where repeated rows need its longer hash chain. A per-response zstd body that no memo keeps
 //! takes the level-3 zstd form.
 //!
-//! A body a memo keeps also has a zstd form, which a client that accepts zstd takes instead. Zstd compresses a
-//! page's markup and inline script smaller than gzip does. The memo pays its slower compression once per body version.
+//! A body a memo keeps also has a brotli form and a zstd form. A client that takes brotli takes the brotli form, and a
+//! client that takes zstd without brotli takes the zstd form. Zstd compresses a page's markup and inline script smaller
+//! than gzip does. The memo pays each form's slower compression once per body version.
 //!
 //! [`PageTail`] keeps the compressed forms of the bytes after a page's last substituted value, which every body of
 //! the page shares.
@@ -125,6 +126,7 @@ fn qvalue(text: &str) -> Option<f32> {
 pub enum CompressedEncoding {
   Gzip,
   Zstd,
+  Brotli,
 }
 
 impl CompressedEncoding {
@@ -133,6 +135,7 @@ impl CompressedEncoding {
     match self {
       Self::Gzip => "gzip",
       Self::Zstd => "zstd",
+      Self::Brotli => "br",
     }
   }
 }
@@ -193,24 +196,35 @@ pub fn coded_body_tag(identity: &[u8], coding: CompressedEncoding) -> String {
 
 /// The encoding a response body travels in: the smallest form the request names as acceptable.
 ///
-/// A form with a higher weight wins, and equal weights take `Zstd` over `Gzip`, because zstd's form is smaller.
-/// A form the request does not name, or names with `q=0`, is not acceptable.
+/// A form with a higher weight wins. Equal weights take `Brotli` over `Zstd` over `Gzip`, the order of the forms' sizes
+/// on the dynamic bodies (see `brotli_form`). A form the request does not name, or names with `q=0`, is not acceptable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResponseEncoding {
   Identity,
   Gzip,
   Zstd,
+  Brotli,
 }
 
 impl ResponseEncoding {
   /// The encoding a request's `Accept-Encoding` prefers among the forms a response keeps.
   pub fn for_request(headers: &HeaderMap) -> ResponseEncoding {
-    match (accepted_weight(headers, "zstd"), accepted_weight(headers, "gzip")) {
-      (Some(zstd), Some(gzip)) if zstd >= gzip => ResponseEncoding::Zstd,
-      (_, Some(_)) => ResponseEncoding::Gzip,
-      (Some(_), None) => ResponseEncoding::Zstd,
-      (None, None) => ResponseEncoding::Identity,
+    let forms = [
+      (accepted_weight(headers, "br"), ResponseEncoding::Brotli),
+      (accepted_weight(headers, "zstd"), ResponseEncoding::Zstd),
+      (accepted_weight(headers, "gzip"), ResponseEncoding::Gzip),
+    ];
+    // An accepted form has a weight above zero, so the first accepted form beats identity, and a later form takes over
+    // only with a strictly higher weight.
+    let mut best = (0.0f32, ResponseEncoding::Identity);
+    for (weight, encoding) in forms {
+      if let Some(weight) = weight
+        && weight > best.0
+      {
+        best = (weight, encoding);
+      }
     }
+    best.1
   }
 
   /// The encoding a request takes when only gzip is negotiated: gzip when the request accepts it, else identity.
@@ -227,6 +241,7 @@ impl ResponseEncoding {
       Self::Identity => None,
       Self::Gzip => Some(CompressedEncoding::Gzip),
       Self::Zstd => Some(CompressedEncoding::Zstd),
+      Self::Brotli => Some(CompressedEncoding::Brotli),
     }
   }
 }
@@ -235,6 +250,7 @@ impl ResponseEncoding {
 pub enum StreamCompressor {
   Gzip(GzEncoder<Vec<u8>>),
   Zstd(zstd::stream::write::Encoder<'static, Vec<u8>>),
+  Brotli(Box<brotli::CompressorWriter<Vec<u8>>>),
 }
 
 impl StreamCompressor {
@@ -245,6 +261,7 @@ impl StreamCompressor {
       CompressedEncoding::Zstd => {
         Self::Zstd(zstd::stream::write::Encoder::new(Vec::new(), ZSTD_FAST_LEVEL).expect("a zstd encoder builds"))
       }
+      CompressedEncoding::Brotli => Self::Brotli(Box::new(crate::brotli_form::stream_writer())),
     }
   }
 
@@ -259,6 +276,10 @@ impl StreamCompressor {
         encoder.write_all(chunk).expect("writing to a Vec cannot fail");
         std::mem::take(encoder.get_mut())
       }
+      Self::Brotli(encoder) => {
+        encoder.write_all(chunk).expect("writing to a Vec cannot fail");
+        std::mem::take(encoder.get_mut())
+      }
     }
   }
 
@@ -267,6 +288,7 @@ impl StreamCompressor {
     match self {
       Self::Gzip(encoder) => encoder.finish().expect("finishing into a Vec cannot fail"),
       Self::Zstd(encoder) => encoder.finish().expect("finishing into a Vec cannot fail"),
+      Self::Brotli(encoder) => encoder.into_inner(),
     }
   }
 }
@@ -506,7 +528,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_request_negotiates_response_encoding_by_weight_with_zstd_preferred_on_ties() {
+  fn a_request_negotiates_response_encoding_by_weight_with_brotli_then_zstd_on_ties() {
     let headers = |value: &'static str| {
       let mut headers = HeaderMap::new();
       if !value.is_empty() {
@@ -515,9 +537,11 @@ mod tests {
       headers
     };
     assert_eq!(ResponseEncoding::for_request(&headers("")), ResponseEncoding::Identity);
-    assert_eq!(ResponseEncoding::for_request(&headers("br, deflate")), ResponseEncoding::Identity);
+    assert_eq!(ResponseEncoding::for_request(&headers("br, deflate")), ResponseEncoding::Brotli);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip, deflate")), ResponseEncoding::Gzip);
-    assert_eq!(ResponseEncoding::for_request(&headers("gzip, deflate, br, zstd")), ResponseEncoding::Zstd);
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip, deflate, br, zstd")), ResponseEncoding::Brotli);
+    assert_eq!(ResponseEncoding::for_request(&headers("gzip, zstd, br")), ResponseEncoding::Brotli);
+    assert_eq!(ResponseEncoding::for_request(&headers("br;q=0.5, zstd")), ResponseEncoding::Zstd);
     assert_eq!(ResponseEncoding::for_request(&headers("zstd;q=0.5, gzip;q=1")), ResponseEncoding::Gzip);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0, zstd")), ResponseEncoding::Zstd);
     assert_eq!(ResponseEncoding::for_request(&headers("gzip;q=0")), ResponseEncoding::Identity);
@@ -558,7 +582,7 @@ mod tests {
       "a later malformed weight refuses"
     );
     let mut lines = HeaderMap::new();
-    lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+    lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("deflate"));
     lines.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     assert_eq!(ResponseEncoding::for_request(&lines), ResponseEncoding::Gzip);
     let mut not_ascii = HeaderMap::new();

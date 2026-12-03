@@ -1,8 +1,8 @@
 //! Transport compression.
 //!
-//! A request negotiates `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`], and a static asset under
-//! `/static/` negotiates `gzip` or `identity` (`negotiated_encoding`). Both compressed encodings
-//! pass a response through untouched when it already sets `Content-Encoding` or its type is excluded: compressed
+//! A request negotiates `br`, `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`], and a static asset
+//! under `/static/` negotiates `gzip` or `identity` (`negotiated_encoding`). Every compressed encoding
+//! passes a response through untouched when it already sets `Content-Encoding` or its type is excluded: compressed
 //! responders exclude the media types of [`SKIP_MEDIA_PREFIXES`], the identity responder only `text/event-stream`.
 //! Otherwise the first body message decides: shorter than [`MINIMUM_SIZE`] and complete passes untouched; complete and
 //! longer gains `Vary: Accept-Encoding` and, under compression, a compressed body with a new `Content-Length`; a
@@ -10,10 +10,10 @@
 //!
 //! A complete body that carries an ETag has one version named by that ETag, so the memo keeps its compressed bytes and
 //! serves them to every repeat request. A body the memo can hold compresses once per version and encoding
-//! (`gzip_memoized_body`, or `zstd_data_memo_body` at `DATA_MEMO_LEVEL` for zstd, whatever the body's kind).
-//! A body longer than the memo's input bound, and a response compressed per request, keep the fast level
-//! (`gzip_level_one` or `zstd_fast_body`). A page body never reaches the memo: the page layer codes each page body the
-//! transport would compress, and [`apply`] passes a coded response through.
+//! (`gzip_memoized_body`, `zstd_data_memo_body` at `DATA_MEMO_LEVEL` for zstd, or `brotli_form::memo_body` for brotli,
+//! whatever the body's kind). A body longer than the memo's input bound, and a response compressed per request, keep
+//! the fast level (`gzip_level_one`, `zstd_fast_body` or `brotli_form::fast_body`). A page body never reaches the memo:
+//! the page layer codes each page body the transport would compress, and [`apply`] passes a coded response through.
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
 //! (`coded_entity_tag`). A handler that compresses its own body sets that tag, and a request that names the tag of a
@@ -28,6 +28,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
   CompressedEncoding, HandlerNegotiated, ResponseEncoding, StreamCompressor, coded_entity_tag, gzip_level_one,
   gzip_memoized_body, zstd_data_memo_body, zstd_fast_body,
@@ -61,7 +62,7 @@ pub fn skips_transport_gzip(content_type: &str) -> bool {
 fn passes_through(encoding: ResponseEncoding, headers: &HeaderMap) -> bool {
   let content_type = header_text(headers, &header::CONTENT_TYPE);
   let excluded = match encoding {
-    ResponseEncoding::Gzip | ResponseEncoding::Zstd => skips_transport_gzip(&content_type),
+    ResponseEncoding::Gzip | ResponseEncoding::Zstd | ResponseEncoding::Brotli => skips_transport_gzip(&content_type),
     ResponseEncoding::Identity => content_type.starts_with(IDENTITY_EXCLUDED_PREFIX),
   };
   headers.contains_key(header::CONTENT_ENCODING) || excluded
@@ -82,8 +83,9 @@ pub async fn layer(request: Request, next: Next) -> Response {
 /// assets, zstd at levels 8 and 9 is between 1.0% smaller and 0.3% larger than the gzip form, and level 19 is 5.0% to
 /// 6.6% smaller. Level 19 takes tens of milliseconds per asset, and each new version of an asset pays it again. The
 /// status answer and the events tail window also take gzip alone: their handlers negotiate gzip, and a client that does
-/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the zstd form when the
-/// client takes it.
+/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the highest-weighted
+/// of the brotli, zstd and gzip forms that the request names, a tie going to brotli and then zstd, and identity when
+/// the request names none of them.
 fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
   if uri.path().starts_with(STATIC_URL_PREFIX) {
     ResponseEncoding::for_gzip_request(headers)
@@ -272,8 +274,9 @@ static BODY_MEMO: LazyLock<Mutex<BodyMemo<BodyKey>>> =
 /// The compressed body the transport sends for one complete response: the bytes memoized for this request's
 /// resource, ETag and encoding, or a fresh compression that the memo keeps for the next request.
 ///
-/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`, or
-/// `zstd_data_memo_body` for zstd), and every repeat request reads the smaller bytes. A body longer than the memo's
+/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`,
+/// `zstd_data_memo_body` for zstd, or `brotli_form::memo_body` for brotli), and every repeat request reads the smaller
+/// bytes. A body longer than the memo's
 /// input bound compresses at the fast level, and the memo keeps that form only when it fits the memo's cap. A response
 /// with no ETag to key on compresses at the fast level and is not kept.
 fn compressed_body(uri: &Uri, parts: &http::response::Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {
@@ -294,6 +297,8 @@ fn compressed_body_with_input_limit(
     (CompressedEncoding::Gzip, false) => gzip_level_one(body),
     (CompressedEncoding::Zstd, true) => zstd_data_memo_body(body),
     (CompressedEncoding::Zstd, false) => zstd_fast_body(body),
+    (CompressedEncoding::Brotli, true) => brotli_form::memo_body(body),
+    (CompressedEncoding::Brotli, false) => brotli_form::fast_body(body),
   })
 }
 
@@ -386,7 +391,7 @@ mod tests {
   #[test]
   fn the_responder_reads_every_accept_encoding_line() {
     let mut headers = HeaderMap::new();
-    headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+    headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("deflate"));
     headers.append(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Gzip);
     let mut headers = HeaderMap::new();
@@ -394,7 +399,7 @@ mod tests {
     assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Gzip);
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate, br, zstd"));
-    assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Zstd);
+    assert_eq!(ResponseEncoding::for_request(&headers), ResponseEncoding::Brotli);
   }
 
   #[test]

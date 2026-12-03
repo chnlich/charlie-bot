@@ -1,10 +1,11 @@
-//! The coding and zstd level each route class answers with, read from the wire through the composed app.
+//! The coding and level each route class answers with, read from the wire through the composed app.
 //!
 //! A class is sent twice: with `Accept-Encoding: zstd` alone, and with the list a browser sends. A zstd body's level is
 //! read from the bytes the client receives, whichever layer compressed them: a level reproduces the body when its zstd
 //! form of the decoded body equals those bytes. A row passes when its table level reproduces the body and, on a
 //! per-request row, level 19 does not. Levels of one strategy can produce the same bytes, so a mismatch prints every
-//! level that reproduces the body.
+//! level that reproduces the body. A brotli body is read the same way: its decoded bytes at the table quality reproduce
+//! the wire.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
+use charliebot_compat::brotli_form;
 use charliebot_compat::compression::entity_tag_hashes;
 use charliebot_compat::file_urls::FILE_SERVER_MOUNT;
 use charliebot_compat::mimetypes::MimeTypes;
@@ -41,12 +43,13 @@ const FULL_LIST: &str = "gzip, deflate, br, zstd";
 const SESSIONS: usize = 12;
 const EVENT_LINES: usize = 40;
 
-/// The coding a route class answers with: identity, gzip, or zstd at the levels its table names.
+/// The coding a route class answers with: identity, gzip, zstd at the level its table names, or brotli at its quality.
 #[derive(Clone, Copy, Debug)]
 enum Wire {
   Identity,
   Gzip,
   Zstd(i32),
+  Brotli(u32),
 }
 
 impl Wire {
@@ -55,6 +58,7 @@ impl Wire {
       Wire::Identity => "identity".to_string(),
       Wire::Gzip => "gzip".to_string(),
       Wire::Zstd(level) => format!("zstd {level}"),
+      Wire::Brotli(quality) => format!("brotli {quality}"),
     }
   }
 }
@@ -170,6 +174,13 @@ fn reproduces(wire: &[u8], level: i32) -> bool {
   zstd::encode_all(decoded.as_slice(), level).expect("the body compresses") == wire
 }
 
+/// The brotli body `wire` decodes to, recompressed at `quality`: `wire` itself when `quality` is its form.
+fn brotli_reproduces(wire: &[u8], quality: u32) -> bool {
+  let mut decoded = Vec::new();
+  brotli::BrotliDecompress(&mut &wire[..], &mut decoded).expect("the brotli body decodes");
+  brotli_form::with_quality(&decoded, quality) == wire
+}
+
 /// Every level from 1 to 19 that reproduces `wire`, for a mismatch's message.
 fn reproducing_levels(wire: &[u8]) -> Vec<i32> {
   (1..=19).filter(|level| reproduces(wire, *level)).collect()
@@ -183,6 +194,7 @@ fn matches(answer: &Answer, expected: Wire) -> bool {
     (Wire::Zstd(level), Some("zstd")) => {
       reproduces(&answer.body, level) && (level == 19 || !reproduces(&answer.body, 19))
     }
+    (Wire::Brotli(quality), Some("br")) => brotli_reproduces(&answer.body, quality),
     _ => false,
   }
 }
@@ -227,29 +239,46 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
   let fixture = fixture().await;
   let session = &fixture.session;
   let rows = [
-    ("tree", "/api/sessions/tree".to_string(), Wire::Zstd(9), Wire::Zstd(9)),
-    ("search", "/api/sessions/search?q=needle".to_string(), Wire::Zstd(9), Wire::Zstd(9)),
-    ("bootstrap", format!("/api/sessions/{session}/bootstrap"), Wire::Zstd(6), Wire::Zstd(6)),
-    ("history", "/api/concurrency/history?range=7d".to_string(), Wire::Zstd(6), Wire::Zstd(6)),
-    ("events full file", format!("/api/sessions/{session}/events.jsonl"), Wire::Zstd(3), Wire::Zstd(3)),
+    ("tree", "/api/sessions/tree".to_string(), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY)),
+    ("search", "/api/sessions/search?q=needle".to_string(), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY)),
+    ("bootstrap", format!("/api/sessions/{session}/bootstrap"), Wire::Zstd(6), Wire::Brotli(brotli_form::FAST_QUALITY)),
+    (
+      "history",
+      "/api/concurrency/history?range=7d".to_string(),
+      Wire::Zstd(6),
+      Wire::Brotli(brotli_form::FAST_QUALITY),
+    ),
+    (
+      "events full file",
+      format!("/api/sessions/{session}/events.jsonl"),
+      Wire::Zstd(3),
+      Wire::Brotli(brotli_form::FAST_QUALITY),
+    ),
     ("events tail", format!("/api/sessions/{session}/events.jsonl?tail=200"), Wire::Identity, Wire::Gzip),
     ("status answer", "/api/sessions/status?filter=all".to_string(), Wire::Identity, Wire::Gzip),
     ("static asset", "/static/css/styles.css".to_string(), Wire::Identity, Wire::Gzip),
-    ("plain file", format!("{FILE_SERVER_MOUNT}{}", fixture.notes.display()), Wire::Zstd(9), Wire::Zstd(9)),
+    (
+      "plain file",
+      format!("{FILE_SERVER_MOUNT}{}", fixture.notes.display()),
+      Wire::Zstd(9),
+      Wire::Brotli(brotli_form::MEMO_QUALITY),
+    ),
   ];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }
 
-/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so both client headers take the data
-/// level, 9. The test takes longer than the unit-test time bound in a debug build, so it runs in the Integration lane.
-/// The Integration workflow selects it through the `dev/integration-paths.toml` entry for
-/// `rust/crates/app/server/**` that names `charliebot-server::bin/charliebot-server`.
+/// The chat page's body is keyed by its session, sidebar and bootstrap texts, so the zstd-only header takes the data
+/// level, 9, and the browser list takes brotli at the memo quality. The test takes longer than the unit-test time bound
+/// in a debug build, so it runs in the Integration lane. The Integration workflow selects it through the
+/// `dev/integration-paths.toml` entry for `rust/crates/app/server/**` that names
+/// `charliebot-server::bin/charliebot-server`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_chat_page_answers_zstd_level_nine_through_the_composed_app() {
+async fn the_chat_page_answers_its_table_coding_through_the_composed_app() {
   let fixture = fixture().await;
-  let rows = [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Zstd(9))];
+  let rows =
+    [("chat page", format!("/?session={}", fixture.session), Wire::Zstd(9), Wire::Brotli(brotli_form::MEMO_QUALITY))];
   let mismatches = check_rows(&fixture.app, &rows).await;
   assert!(mismatches.is_empty(), "the wire differs from the table:\n{}", mismatches.join("\n"));
 }

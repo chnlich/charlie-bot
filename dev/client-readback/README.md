@@ -22,7 +22,10 @@ address the server logged (`forwarded_for`), and prints per device:
 - `traffic` — received bytes per tab-hour by endpoint; a tab-hour is the
   tab-time the traffic events' `window_s` fields cover, so a tab that stayed
   hidden for hours still divides out
-- `page loads` — the count of each load cause
+- `page loads` — the count of each load cause, navigation type and browser
+  discard state; repeated tabs list each temporary tab ID and its load count
+- `version mismatches` — non-navigating version mismatches counted by cause and
+  script path, so a feature reload source such as a usage script can be checked
 - `newest message` — each page load's first chat render (`newest_message_ms`)
   and catch-up (`current_ms`), by `open_case` and `content_source`; a null
   timing counts as not reached

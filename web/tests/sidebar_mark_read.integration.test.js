@@ -132,6 +132,8 @@ function buildOpenSocketPage({unread}) {
     },
   });
   const {context} = h;
+  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+  context.warmReleaseShell = () => Promise.resolve({stored: true});
   vm.runInContext(readStatic('websocket.js'), context, {filename: 'websocket.js'});
   vm.runInContext(readStatic('websocket-handlers.js'), context, {filename: 'websocket-handlers.js'});
 

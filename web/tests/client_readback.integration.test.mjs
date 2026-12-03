@@ -144,6 +144,37 @@ test('the device flag keeps one device and an empty window says so', () => {
   }
 });
 
+test('the readback reports per-tab reload counts and feature mismatches by script path', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'client-readback-test-'));
+  try {
+    const log = path.join(scratch, 'server.log');
+    const pageLoad = (stamp, {cause, navigation, discarded, tab}) => line(stamp,
+      `kind=page_load response_end_ms=1000 dom_content_loaded_ms=1100 transfer_size=0 cause=${cause} ` +
+      `navigation_type=${navigation} was_discarded=${discarded} tab_id=${tab} page_version=v1 peer_version=null ` +
+      `script_path=null client_ts=${stamp.replace(' ', 'T')} forwarded_for=100.64.0.8`);
+    const mismatch = (stamp) => line(stamp,
+      'kind=version_mismatch tab_id=tab-a cause=feature_version page_version=v1 peer_version=v2 ' +
+      'script_path=/features/usage/static/ext_usage.js client_ts=' + stamp.replace(' ', 'T') +
+      ' forwarded_for=100.64.0.8');
+    fs.writeFileSync(log, [
+      pageLoad('2026-02-13 09:20:00.100Z', {cause: 'open', navigation: 'navigate', discarded: 'false', tab: 'tab-a'}),
+      pageLoad('2026-02-13 09:21:00.100Z', {cause: 'user_update', navigation: 'reload', discarded: 'false', tab: 'tab-a'}),
+      pageLoad('2026-02-13 09:22:00.100Z', {cause: 'bfcache_version', navigation: 'back_forward', discarded: 'true', tab: 'tab-a'}),
+      pageLoad('2026-02-13 09:23:00.100Z', {cause: 'open', navigation: 'navigate', discarded: 'false', tab: 'tab-b'}),
+      mismatch('2026-02-13 09:24:00.100Z'),
+      mismatch('2026-02-13 09:25:00.100Z'),
+    ].join('\n') + '\n');
+
+    const output = execFileSync(process.execPath, [READBACK,
+      '--from', '2026-02-13T09:00:00Z', '--to', '2026-02-13T10:00:00Z', log], {encoding: 'utf8'});
+    assert.match(output, /page loads open=2 user_update=1 bfcache_version=1/);
+    assert.match(output, /page-load navigation navigate=2 reload=1 back_forward=1 discarded yes=1 no=3 unknown=0 repeated-tabs=tab-a:3/);
+    assert.match(output, /version mismatches feature_version \/features\/usage\/static\/ext_usage\.js=2/);
+  } finally {
+    fs.rmSync(scratch, {recursive: true, force: true});
+  }
+});
+
 // The page-load sections: the newest message and the catch-up by open case, and the render-blocking
 // files from another origin with the link time of the same bytes. The link time is computed by hand:
 // the document is 12500 bytes over 1000 ms after a 300 ms round trip (12.5 bytes per ms), so a

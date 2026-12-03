@@ -231,6 +231,8 @@ test('a result WebSocket event forces a poll without writing the header directly
   ]);
   const {context} = buildContext({elements});
   loadPageTimersOnce(context);
+  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+  context.warmReleaseShell = () => Promise.resolve({stored: true});
   vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
   vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
   vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
@@ -654,7 +656,9 @@ test('in-place refresh paths preserve group expansion', async () => {
       name: 'websocket session_group_changed event',
       setup(context) {
         loadPageTimersOnce(context);
-        vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
+        vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
+  context.warmReleaseShell = () => Promise.resolve({stored: true});
+  vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
         vm.runInContext(readStatic('stream-draft.js'), context, {filename: 'stream-draft.js'});
         vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
       },
@@ -1177,6 +1181,7 @@ test('deleteSessionPermanently renders the welcome state inline when no rendered
     throw new Error('unexpected fetch ' + url);
   };
   context.history.pushState = (_state, _title, url) => { pushedUrl = url; };
+  context.location.search = '?session=session-a';
 
   await context.Sidebar.deleteSessionPermanently('session-a');
 

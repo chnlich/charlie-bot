@@ -142,6 +142,7 @@ function buildClientEventsHarness(overrides = {}) {
     observe() {}
   };
   vm.createContext(context);
+  vm.runInContext(readStatic('reload-state.js'), context, {filename: 'reload-state.js'});
   vm.runInContext(readStatic('page-timers.js'), context, {filename: 'page-timers.js'});
   vm.runInContext(readPackageStatic('features', 'diag', 'client-events.js'), context, {filename: 'client-events.js'});
 
@@ -166,6 +167,7 @@ function buildClientEventsHarness(overrides = {}) {
       for (const timer of pending) timer.fn();
     },
     setVisibility(value) { context.document.visibilityState = value; },
+    setWasDiscarded(value) { context.document.wasDiscarded = value; },
     setNavigation(entry) { navigationEntries = entry ? [entry] : []; },
     resourceBufferClears() { return resourceBufferClears; },
     advance(ms) { clock += ms; },
@@ -481,7 +483,7 @@ test('the flush clears its window, so the next flush reports only its own minute
 
 test('a navigating path announces its cause and the report consumes it once', () => {
   const h = buildClientEventsHarness();
-  h.dispatch('charliebot:page-load-cause', {cause: 'stale_asset'});
+  h.context.recordPageLoadCause({cause: 'stale_asset', page_version: 'v1', peer_version: 'v2', script_path: null});
   assert.match(h.sessionStorageData.get('charliebot-page-load-cause'), /stale_asset/,
       'the announcement lands where the next page reads it');
   // The navigation commits, so this page's clean-up timer never runs; the new page reads the mark it left.
@@ -504,9 +506,81 @@ test('a navigating path announces its cause and the report consumes it once', ()
       'the report consumes the marker, so a later report names a fresh open');
 });
 
+test('a reload-context load names its navigation type, discard state, tab and the versions it compared', () => {
+  const h = buildClientEventsHarness();
+  h.context.recordPageLoadCause({
+    cause: 'bfcache_version', page_version: 'v1', peer_version: 'v2', script_path: null,
+  });
+  h.timers.splice(0);
+  h.setNavigation({responseEnd: 300, domContentLoadedEventEnd: 310, transferSize: 0, type: 'back_forward'});
+  h.setWasDiscarded(true);
+  h.dispatch('load');
+  h.fireTimers();
+  const post = h.posts.find((entry) => entry.kind === 'page_load');
+  assert.equal(post.cause, 'bfcache_version');
+  assert.equal(post.navigation_type, 'back_forward');
+  assert.equal(post.was_discarded, true);
+  assert.equal(post.page_version, 'v1');
+  assert.equal(post.peer_version, 'v2');
+  assert.equal(post.script_path, null);
+  assert.match(post.tab_id, /^tab-/, 'the tab names itself with its temporary id');
+});
+
+test('a load whose browser reports neither a type nor a discard state reports both as null, never as a value', () => {
+  const h = buildClientEventsHarness();
+  h.setNavigation({responseEnd: 300, domContentLoadedEventEnd: 310, transferSize: 0});
+  h.dispatch('load');
+  h.fireTimers();
+  const post = h.posts.find((entry) => entry.kind === 'page_load');
+  assert.equal(post.cause, 'open');
+  assert.equal(post.navigation_type, null);
+  assert.equal(post.was_discarded, null);
+  assert.equal(post.page_version, null);
+});
+
+test('a version mismatch posts its exact cause context once per page', () => {
+  const h = buildClientEventsHarness();
+  const detail = {
+    cause: 'feature_version',
+    page_version: 'v1',
+    peer_version: 'v2',
+    script_path: '/features/usage/static/ext_usage.js',
+  };
+  h.dispatch('charliebot:version-mismatch', detail);
+  h.dispatch('charliebot:version-mismatch', detail);
+
+  assert.equal(h.posts.length, 1, 'the same mismatch is reported once on reconnects');
+  assert.deepEqual(Object.keys(h.posts[0]).sort(), [
+    'cause', 'client_ts', 'kind', 'page_version', 'peer_version', 'script_path', 'tab_id',
+  ]);
+  assert.equal(h.posts[0].kind, 'version_mismatch');
+  assert.equal(h.posts[0].cause, detail.cause);
+  assert.equal(h.posts[0].page_version, detail.page_version);
+  assert.equal(h.posts[0].peer_version, detail.peer_version);
+  assert.equal(h.posts[0].script_path, detail.script_path);
+  assert.match(h.posts[0].tab_id, /^tab-/);
+  assert.match(h.posts[0].client_ts, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test('a failed diagnostic POST is logged without becoming an unhandled rejection', async () => {
+  const h = buildClientEventsHarness();
+  const warnings = [];
+  h.context.console.warn = (...args) => warnings.push(args);
+  h.context.fetch = () => Promise.reject(new Error('network down'));
+  h.dispatch('charliebot:version-mismatch', {
+    cause: 'stale_asset', page_version: 'v1', peer_version: 'v2', script_path: null,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], 'client-events: event POST failed:');
+  assert.equal(warnings[0][1], 'version_mismatch');
+  assert.match(String(warnings[0][2]), /network down/);
+});
+
 test('a cause mark whose navigation never commits is removed after ten seconds, so the next load reads open', () => {
   const h = buildClientEventsHarness();
-  h.dispatch('charliebot:page-load-cause', {cause: 'feature_version'});
+  h.context.recordPageLoadCause({cause: 'feature_version', page_version: 'v1', peer_version: 'v2', script_path: null});
   h.fireTimers();  // the page stayed alive: its clean-up timer runs
   assert.equal(h.sessionStorageData.has('charliebot-page-load-cause'), false);
 
@@ -519,7 +593,7 @@ test('a cause mark whose navigation never commits is removed after ten seconds, 
 
 test('the mark is cleared ten seconds after the announcement, not sooner', () => {
   const h = buildClientEventsHarness();
-  h.dispatch('charliebot:page-load-cause', {cause: 'stale_asset'});
+  h.context.recordPageLoadCause({cause: 'stale_asset', page_version: 'v1', peer_version: 'v2', script_path: null});
   assert.equal(h.timers.length, 1);
   assert.equal(h.timers[0].ms, 10000);
 });
@@ -636,7 +710,7 @@ test('a page without a Navigation Timing entry reports no page load', () => {
 function buildTransportHarness() {
   const announced = [];
   const timers = [];
-  const reloads = [];
+  const sessionStorageData = new Map();
   const {context, FakeWebSocket} = loadWebsocketContext({
     SESSION_ID: 'session-a',
     WebSocket: createFakeWebSocketClass(),
@@ -644,7 +718,11 @@ function buildTransportHarness() {
     setTimeout: (fn, ms) => { if (ms === CONNECT_DEADLINE_MS) return 0; timers.push({fn, ms}); return timers.length; },
     clearTimeout: () => {},
     reloadPastStoredShell: () => {},
-    reloadAfterRefreshingShell: (cause) => { reloads.push(cause); return Promise.resolve(); },
+    sessionStorage: {
+      getItem: (key) => sessionStorageData.get(key) ?? null,
+      setItem: (key, value) => sessionStorageData.set(key, String(value)),
+      removeItem: (key) => sessionStorageData.delete(key),
+    },
     document: {
       getElementById: () => null,
       dispatchEvent: (event) => {
@@ -654,7 +732,7 @@ function buildTransportHarness() {
     },
     console: {log: () => {}, error: () => {}},
   });
-  return {context, FakeWebSocket, announced, timers, reloads};
+  return {context, FakeWebSocket, announced, timers, sessionStorageData};
 }
 
 test('the transport announces a socket-driven close as a network close with the code', () => {
@@ -670,7 +748,7 @@ test('the transport announces a socket-driven close as a network close with the 
   assert.deepEqual(h.timers.map((timer) => timer.ms), [1000, 250], 'the close schedules its reconnect and quick retry');
 });
 
-test('the transport announces the stale-asset close once and marks the reload cause', () => {
+test('the transport announces the protocol close once and marks the reload cause', () => {
   const h = buildTransportHarness();
   h.context.connectWS();
   const socket = h.FakeWebSocket.instances[h.FakeWebSocket.instances.length - 1];
@@ -679,11 +757,10 @@ test('the transport announces the stale-asset close once and marks the reload ca
 
   const close = h.announced.filter((event) => event.type === 'charliebot:client-socket-close').pop();
   assert.deepEqual({...close.detail}, {code: 4409});
-  const causes = h.announced
-      .filter((event) => event.type === 'charliebot:page-load-cause')
-      .map((event) => event.detail.cause);
-  assert.deepEqual(causes, ['stale_asset'], 'the reload names its cause');
-  assert.equal(h.timers.length, 0, 'the stale-asset close reloads instead of scheduling a reconnect');
+  const cause = JSON.parse(h.sessionStorageData.get('charliebot-page-load-cause'));
+  assert.equal(cause.cause, 'protocol_reload', 'the reload names its cause');
+  assert.deepEqual(h.timers.map((timer) => timer.ms), [10000],
+      'the cause expires after ten seconds, with no reconnect timer');
 });
 
 test('the transport announces the reopen with the reconnect attempt count', () => {

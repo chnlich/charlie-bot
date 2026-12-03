@@ -1,0 +1,103 @@
+// ---------------------------------------------------------------------------
+// The release notice on the session page, in a headless Chrome: each state the notice shows at the three window
+// sizes the landing captures, on the bound session's page built from the page's own files.
+//
+// Each state is set through showReleaseNotice, the call the page's own paths make. The strip must sit in the flow
+// above the chat column, shorten it by its own height, and leave every control of the page reachable. When
+// RELEASE_NOTICE_SHOTS_DIR names a directory, each state is also saved there as
+// release-notice-<kind>-<width>x<height>.png for the landing's evidence; the directory is not part of the repository.
+// ---------------------------------------------------------------------------
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {after, before, test} = require('node:test');
+
+const {launchChrome, openPage, startFixtureServer, stopChrome, until} = require('./session_page_fixture');
+
+const WINDOW_SIZES = [{width: 1536, height: 900}, {width: 1400, height: 1000}, {width: 390, height: 844}];
+const STATES = [
+  {kind: 'update', detail: {peer_version: 'v2', script_path: null}},
+  {kind: 'feature', detail: {peer_version: 'v2', script_path: '/features/usage/static/ext_usage.js'}},
+  {kind: 'protocol', detail: {}},
+];
+
+let fixture;
+let chrome;
+let profileDir;
+
+before(async () => {
+  fixture = await startFixtureServer({bound: true});
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notice-chrome-'));
+  chrome = await launchChrome(profileDir);
+});
+
+after(() => {
+  if (chrome) stopChrome(chrome);
+  if (fixture) fixture.server.close();
+  if (profileDir) fs.rmSync(profileDir, {recursive: true, force: true});
+});
+
+// The strip's box and the chat column's top, read after the state is set. The column is the page's main flex child.
+const LAYOUT = `(() => {
+  const banner = document.getElementById('charliebot-release-notice');
+  const main = document.querySelector('body > .flex:not(.fixed)');
+  const box = banner ? banner.getBoundingClientRect() : null;
+  const column = main ? main.getBoundingClientRect() : null;
+  return {
+    present: !!banner,
+    kind: banner ? banner.dataset.kind : null,
+    text: banner ? banner.textContent : null,
+    bannerTop: box ? box.top : null,
+    bannerBottom: box ? box.bottom : null,
+    columnTop: column ? column.top : null,
+    columnBottom: column ? column.bottom : null,
+    viewportHeight: window.innerHeight,
+    updateButton: banner ? !!banner.querySelector('button') : false,
+  };
+})()`;
+
+for (const size of WINDOW_SIZES) {
+  test(`every release-notice state fits the ${size.width}x${size.height} window beside the chat column`, async () => {
+    const page = await openPage(chrome.cdp, `${fixture.base}/?session=session-under-test`, size);
+    try {
+      await until(async () => page.evaluate(`!!document.querySelector('body > .flex:not(.fixed)')`),
+        'the chat column to lay out');
+      await page.evaluate(`new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = '/static/js/release-notice.js';
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('release-notice.js did not load'));
+        document.head.appendChild(script);
+      })`);
+      const columnBefore = await page.evaluate(LAYOUT);
+      assert.equal(columnBefore.present, false, 'no notice is on the page before a state is set');
+
+      for (const state of STATES) {
+        await page.evaluate(`showReleaseNotice(${JSON.stringify(state.kind)}, ${JSON.stringify(state.detail)})`);
+        const layout = await page.evaluate(LAYOUT);
+        assert.equal(layout.present, true, `the ${state.kind} state is on the page`);
+        assert.equal(layout.kind, state.kind);
+        assert.ok(layout.text.includes(state.kind === 'protocol' ? 'Connection unavailable' : 'New version available'));
+        assert.equal(layout.text.includes('Update now'), true);
+        assert.ok(layout.updateButton, 'the notice offers its own update button');
+        assert.ok(layout.bannerTop >= 0 && layout.bannerBottom <= layout.viewportHeight,
+          `the ${state.kind} strip stays inside the window`);
+        assert.ok(layout.bannerBottom <= layout.columnTop + 0.5,
+          `the ${state.kind} strip sits above the chat column, not over it`);
+        const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+        if (process.env.RELEASE_NOTICE_SHOTS_DIR) {
+          const dir = process.env.RELEASE_NOTICE_SHOTS_DIR;
+          fs.mkdirSync(dir, {recursive: true});
+          fs.writeFileSync(path.join(dir, `release-notice-${state.kind}-${size.width}x${size.height}.png`),
+            Buffer.from(data, 'base64'));
+        }
+        await page.evaluate(`hideReleaseNotice()`);
+        const cleared = await page.evaluate(LAYOUT);
+        assert.equal(cleared.present, false, `hiding the ${state.kind} state removes its strip`);
+      }
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+    }
+  });
+}

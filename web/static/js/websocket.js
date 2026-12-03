@@ -410,10 +410,11 @@ function connectWS() {
     }
     wsOpen = false;
     // 4409: the server's web protocol moved past this page's, so the tab runs JavaScript the server no longer
-    // answers. Reload instead of reconnecting with the old code.
+    // answers. One automatic recovery is allowed per tab; a still-refused page shows its update notice instead of
+    // reconnecting with the old code.
     if (event && event.code === 4409) {
-      console.log('WS closed: this page speaks an older web protocol, reloading');
-      handleStalePageClose();
+      console.log('WS closed: this page speaks an older web protocol');
+      handleProtocolClose();
       return;
     }
     if (event && event.code === 1000 && Date.now() >= restartWindowEnd) {
@@ -458,107 +459,58 @@ function handleCatchupComplete(data) {
       uptimeMs: data.uptime_ms,
     },
   }));
-  // The server runs another release than this page's code. A hidden page swaps to it now; a visible one keeps its code
-  // and swaps at its next hide.
-  if (data.asset_version !== STATIC_ASSET_VERSION) {
-    releaseCodePending = true;
-    reloadToCurrentCode();
-  }
+  // The protocol was accepted, so a protocol recovery loop is over. A server on another release leaves this page
+  // working: the page diagnoses the mismatch, warms the release's shell for the next open, and offers the update.
+  sessionStorage.removeItem(PROTOCOL_RECOVERY_KEY);
+  if (data.asset_version !== STATIC_ASSET_VERSION) handleReleaseMismatch(data.asset_version);
 }
 
 // ---------------------------------------------------------------------------
-// Code reloads: the 4409 close and the hidden swap
+// Release and protocol recovery
 // ---------------------------------------------------------------------------
-// Two things replace this page's code. A 4409 close means the server's web protocol moved past the page's: a
-// visible page reloads past its stored shell at once (reloadPastStoredShell); a hidden page waits until it is visible.
-// A catch-up that names another release swaps the code of a hidden page only: a visible page keeps its code until it
-// hides, and the swap refreshes the stored shell before it navigates (offline-shell.js).
-// The reload guard caps the automatic reloads at one per tab per 60 seconds, so a stale cache cannot turn them into
-// a loop. A visible tab the guard holds shows the banner. A hidden tab waits out the window and reloads if still
-// hidden.
-let protocolStale = false;
-let releaseCodePending = false;
-let swapInFlight = false;
-let guardTimer = null;
+// A protocol refusal is fatal to this page's socket, so one automatic recovery reload is allowed per tab. The marker
+// crosses that one navigation and clears only when a catch-up completes against the new protocol. A second refusal
+// leaves the page in place with its connection notice. A compatible release mismatch is not fatal: it shows the
+// ordinary update notice and warms the new shell for the next normal open.
+const releaseShellWarms = new Set();
 
-function handleStalePageClose() {
-  protocolStale = true;
-  reloadToCurrentCode();
-}
+// A hidden refused page waits for visibility, as it did before the notice existed, and then runs the one recovery.
+let protocolRecoveryWaiting = false;
 
-// Runs the code reload this page owes: a 4409 close's, or a pending release swap's. It runs when the close or the
-// catch-up names one, when the tab hides, and when a guard window ends.
-function reloadToCurrentCode() {
-  if ((!protocolStale && !releaseCodePending) || swapInFlight) return;
-  if (!document.hidden) {
-    // A visible page keeps its code for a release swap, and takes a protocol reload past its stored shell at once.
-    if (!protocolStale) return;
-    if (staleReloadWaitMs() > 0) {
-      showStalePageBanner();
-      return;
-    }
-    markStaleReload();
-    // The page-load telemetry names this reload's cause on the other side.
-    document.dispatchEvent(new CustomEvent('charliebot:page-load-cause', {detail: {cause: 'stale_asset'}}));
-    reloadPastStoredShell();
+function handleProtocolClose() {
+  const detail = {cause: 'protocol_reload', page_version: STATIC_ASSET_VERSION, peer_version: null, script_path: null};
+  if (sessionStorage.getItem(PROTOCOL_RECOVERY_KEY)) {
+    showReleaseNotice('protocol', detail);
     return;
   }
-  // A hidden protocol-stale page keeps main's behavior and waits until it is visible. Only a release swap refreshes
-  // the shell in the background.
-  if (protocolStale) return;
-  const wait = staleReloadWaitMs();
-  if (wait > 0) {
-    holdForGuard(wait);
+  if (document.hidden) {
+    protocolRecoveryWaiting = true;
     return;
   }
-  swapInFlight = true;
-  // A hidden page refreshes its stored shell, then navigates; nobody waits for it. A return before the navigation
-  // starts cancels a release swap: the page keeps its code and the next hide tries again. A protocol reload waits for
-  // visibility and uses reloadPastStoredShell. Only a navigation that starts counts against the guard.
-  reloadAfterRefreshingShell('stale_asset', () => {
-    if (!document.hidden) return false;
-    markStaleReload();
-    return true;
-  }).finally(() => {
-    swapInFlight = false;
-    if (protocolStale && !document.hidden) reloadToCurrentCode();
-  });
+  sessionStorage.setItem(PROTOCOL_RECOVERY_KEY, STATIC_ASSET_VERSION);
+  recordPageLoadCause(detail);
+  reloadPastStoredShell();
 }
 
-// One timer for the guard's wait. It runs the reload decision again, so the decision is taken at the window's end.
-function holdForGuard(wait) {
-  if (guardTimer !== null) return;
-  guardTimer = setTimeout(() => {
-    guardTimer = null;
-    reloadToCurrentCode();
-  }, wait);
-}
-
-// A hidden page that is shown or hidden again re-decides its pending swap: a cancelled swap runs at the next hide.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || protocolStale) reloadToCurrentCode();
+  if (document.hidden || !protocolRecoveryWaiting) return;
+  protocolRecoveryWaiting = false;
+  handleProtocolClose();
 });
 
-document.addEventListener('charliebot:offline-shell-refresh-failed', showStalePageBanner);
-
-function showStalePageBanner() {
-  const banner = document.createElement('div');
-  banner.style.cssText =
-    'position:fixed;top:0;left:0;right:0;z-index:10000;display:flex;align-items:center;' +
-    'justify-content:center;gap:16px;padding:10px;background:#991b1b;color:#fecaca;font-size:14px;';
-  banner.textContent = 'This page is out of date. Reload to continue.';
-  const button = document.createElement('button');
-  button.style.cssText =
-    'padding:4px 12px;border-radius:6px;border:none;background:#fca5a5;color:#7f1d1d;' +
-    'font-size:13px;font-weight:600;cursor:pointer;';
-  button.textContent = 'Reload';
-  button.onclick = () => {
-    // The page-load telemetry names this reload's cause on the other side.
-    document.dispatchEvent(new CustomEvent('charliebot:page-load-cause', {detail: {cause: 'stale_asset'}}));
-    reloadPastStoredShell();
+function handleReleaseMismatch(peerVersion) {
+  const detail = {
+    cause: 'stale_asset',
+    page_version: STATIC_ASSET_VERSION,
+    peer_version: peerVersion,
+    script_path: null,
   };
-  banner.appendChild(button);
-  document.body.appendChild(banner);
+  document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
+  showReleaseNotice('update', detail);
+  if (!releaseShellWarms.has(peerVersion)) {
+    releaseShellWarms.add(peerVersion);
+    warmReleaseShell(peerVersion).catch((error) => console.error('the release shell warm failed:', error));
+  }
 }
 
 function _bumpEventCursor(ev) {

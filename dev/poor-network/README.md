@@ -558,8 +558,9 @@ come from the last document's Navigation Timing, and `mark` is whether the not-c
 open at any sample. The page reports through a binding that survives a reload, so each top-level document's reports
 reach the bench (the page's frames do not report): `pageCase` and the record the open starts from (`recordAtStart`) are
 the first document's, since the first document is the one that finds the browser's state. `reload_causes` lists each
-reload the open made, one entry per reload, with the cause the reloading document reported (`stale_asset` when the
-server's static asset version moved past the page's), or `null` when the document named none; the reload count is its
+reload the open made, one entry per reload, with the cause the reloading document reported (`protocol_reload`,
+`user_update` or `bfcache_version`; a release that moved past the page's no longer reloads the page, it shows a notice),
+or `null` when the document named none; the reload count is its
 length. Each repetition also names what the tab and the page saw: `sockets` (the WebSocket opens), `frames` and
 `frame_types` (the socket frames by type), `requests` (the requests), `ws_state` (the client's own socket state), the
 last console lines and page errors, the requests the host's network change dropped (`network_changed`, empty on a clean

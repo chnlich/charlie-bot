@@ -162,7 +162,7 @@ function initPage() {
     if (sid && sid !== SESSION_ID) {
       switchSession(sid);
     } else if (!sid) {
-      location.reload();
+      renderNoActiveSessionView();
     }
   });
 }

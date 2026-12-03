@@ -28,6 +28,9 @@ use charliebot_registry::FeatureContext;
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 
+use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
+use crate::reload_events;
+
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
 pub const MAX_ERROR_CHARS: usize = 300;
@@ -39,16 +42,7 @@ const MAX_ENDPOINT_CHARS: usize = 200;
 /// many, the heaviest first.
 const MAX_TRAFFIC_ENDPOINTS: usize = 40;
 
-/// The largest length of `client_ts` and of the other timestamp strings the client sends.
-const MAX_TIMESTAMP_CHARS: usize = 64;
-
-/// The largest URL one page load's resource timing row carries.
-const MAX_RESOURCE_URL_CHARS: usize = 2048;
-
-/// The largest number of resource rows one page load carries, of each of its two lists.
-const MAX_PAGE_LOAD_RESOURCES: usize = 16;
-
-/// One client event kind: the five kinds the route accepts, with their wire names and body models.
+/// One client event kind: the six kinds the route accepts, with their wire names and body models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventKind {
   Switch,
@@ -56,11 +50,12 @@ enum EventKind {
   Socket,
   PageLoad,
   Traffic,
+  VersionMismatch,
 }
 
 impl EventKind {
   /// Every kind, in the envelope's declaration and log-line order.
-  const ALL: [Self; 5] = [Self::Switch, Self::Send, Self::Socket, Self::PageLoad, Self::Traffic];
+  const ALL: [Self; 6] = [Self::Switch, Self::Send, Self::Socket, Self::PageLoad, Self::Traffic, Self::VersionMismatch];
 
   /// The wire name the client sends and the log line carries.
   const fn as_str(self) -> &'static str {
@@ -70,6 +65,7 @@ impl EventKind {
       Self::Socket => "socket",
       Self::PageLoad => "page_load",
       Self::Traffic => "traffic",
+      Self::VersionMismatch => "version_mismatch",
     }
   }
 
@@ -84,8 +80,9 @@ impl EventKind {
       Self::Switch => &SWITCH_BODY,
       Self::Send => &SEND_BODY,
       Self::Socket => &SOCKET_BODY,
-      Self::PageLoad => &PAGE_LOAD_BODY,
+      Self::PageLoad => &reload_events::PAGE_LOAD_BODY,
       Self::Traffic => &TRAFFIC_BODY,
+      Self::VersionMismatch => &reload_events::VERSION_MISMATCH_BODY,
     }
   }
 }
@@ -96,10 +93,8 @@ const KINDS: &[&str] = &[
   EventKind::Socket.as_str(),
   EventKind::PageLoad.as_str(),
   EventKind::Traffic.as_str(),
+  EventKind::VersionMismatch.as_str(),
 ];
-const PAGE_LOAD_CAUSES: &[&str] = &["open", "bootstrap_failure", "stale_asset", "feature_version"];
-const OPEN_CASES: &[&str] = &["A", "B", "C"];
-const CONTENT_SOURCES: &[&str] = &["network", "stored"];
 const VISIBILITY_STATES: &[&str] = &["visible", "hidden", "prerender"];
 /// The switch phases the client reports. `first_for_you_row` is reported once per switch that mounts a For-you view,
 /// when that view paints its first row (plan 5 of the For-you line; the client's `reportForYouFirstRow`).
@@ -166,51 +161,6 @@ const SOCKET_FIELDS: &[Field] = &[
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 const SOCKET_BODY: BodyModel = BodyModel::required(SOCKET_FIELDS).forbid_extra();
-
-/// One render-blocking file the page loaded from another origin: its Resource Timing in ms from
-/// navigation start, and its body bytes. A null field is an entry the browser did not report.
-const RENDER_BLOCKING_FIELDS: &[Field] = &[
-  Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
-  Field::required("start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_end_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("transfer_size", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
-];
-const RENDER_BLOCKING_BODY: BodyModel = BodyModel::required(RENDER_BLOCKING_FIELDS).forbid_extra();
-
-/// One same-origin resource timing of the page load: the document or a same-origin render-blocking
-/// file. The link estimate reads its round trip and throughput.
-const SAME_ORIGIN_FIELDS: &[Field] = &[
-  Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
-  Field::required("request_start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_end_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
-];
-const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forbid_extra();
-
-/// The page-load body holds the document's Navigation Timing, once per page load. It carries the
-/// cause the navigating path announced, the open case, and the timings of the first chat render
-/// and the first catch-up. Beside those sit the page's render-blocking and same-origin resource
-/// timings. The open case and the content source are null on a page without a session.
-const PAGE_LOAD_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[EventKind::PageLoad.as_str()])),
-  Field::required("response_end_ms", FieldType::Integer).ge(Bound::Int(0)),
-  Field::required("dom_content_loaded_ms", FieldType::Integer).ge(Bound::Int(0)),
-  Field::optional("transfer_size", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("cause", FieldType::Literal(PAGE_LOAD_CAUSES)),
-  Field::required("newest_message_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("current_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("return_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("open_case", FieldType::NullableLiteral(OPEN_CASES)),
-  Field::required("content_source", FieldType::NullableLiteral(CONTENT_SOURCES)),
-  Field::required("offline_shell", FieldType::Boolean),
-  Field::required("render_blocking", FieldType::ModelList { model: &RENDER_BLOCKING_BODY })
-    .max_length(MAX_PAGE_LOAD_RESOURCES),
-  Field::required("same_origin", FieldType::ModelList { model: &SAME_ORIGIN_BODY }).max_length(MAX_PAGE_LOAD_RESOURCES),
-  Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-];
-const PAGE_LOAD_BODY: BodyModel = BodyModel::required(PAGE_LOAD_FIELDS).forbid_extra();
 
 /// One traffic row: one endpoint's received bytes and request count over the event's window.
 const TRAFFIC_ENDPOINT_FIELDS: &[Field] = &[
@@ -285,6 +235,7 @@ impl ClientEvent<'_> {
       EventKind::Socket => self.socket(),
       EventKind::PageLoad => self.page_load(),
       EventKind::Traffic => self.traffic(),
+      EventKind::VersionMismatch => reload_events::log_version_mismatch(self.values, self.forwarded_for),
     }
   }
 
@@ -344,27 +295,7 @@ impl ClientEvent<'_> {
   }
 
   fn page_load(&self) {
-    let values = self.values;
-    tracing::info!(
-      kind = EventKind::PageLoad.as_str(),
-      response_end_ms = %integer_field(values, "response_end_ms")
-        .expect("a required integer validates to a value"),
-      dom_content_loaded_ms = %integer_field(values, "dom_content_loaded_ms")
-        .expect("a required integer validates to a value"),
-      transfer_size = %LogValue::of_int(integer_field(values, "transfer_size")),
-      cause = %text_field(values, "cause"),
-      newest_message_ms = %LogValue::of_int(integer_field(values, "newest_message_ms")),
-      current_ms = %LogValue::of_int(integer_field(values, "current_ms")),
-      return_ms = %LogValue::of_int(integer_field(values, "return_ms")),
-      open_case = %LogValue::of(optional_text_field_ref(values, "open_case")),
-      content_source = %LogValue::of(optional_text_field_ref(values, "content_source")),
-      offline_shell = %values.get("offline_shell").expect("a required boolean validates to a value"),
-      render_blocking = %values.get("render_blocking").expect("a required list validates to a value"),
-      same_origin = %values.get("same_origin").expect("a required list validates to a value"),
-      client_ts = %text_field(values, request_body::CLIENT_TS),
-      forwarded_for = %self.forwarded_for,
-      "diag_client"
-    );
+    reload_events::log_page_load(self.values, self.forwarded_for);
   }
 
   fn traffic(&self) {
@@ -389,41 +320,6 @@ pub fn cut_error<'a>(error: Option<&'a str>) -> Option<std::borrow::Cow<'a, str>
     Some((end, _)) => Cow::Owned(error[..end].to_owned()),
     None => Cow::Borrowed(error),
   })
-}
-
-/// One loggable value: a string or integer as itself, and a missing optional as `null`, which the
-/// console renderer spells `None` for and the JSON line spells `null`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LogValue<'a> {
-  Str(&'a str),
-  Int(i128),
-  Null,
-}
-
-impl<'a> LogValue<'a> {
-  fn of(value: Option<&'a str>) -> Self {
-    match value {
-      Some(text) => Self::Str(text),
-      None => Self::Null,
-    }
-  }
-
-  fn of_int(value: Option<i128>) -> Self {
-    match value {
-      Some(value) => Self::Int(value),
-      None => Self::Null,
-    }
-  }
-}
-
-impl std::fmt::Display for LogValue<'_> {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match self {
-      Self::Str(text) => formatter.write_str(text),
-      Self::Int(value) => write!(formatter, "{value}"),
-      Self::Null => formatter.write_str("null"),
-    }
-  }
 }
 
 #[cfg(test)]
@@ -508,6 +404,12 @@ mod tests {
         "dom_content_loaded_ms": 34500,
         "transfer_size": 415115,
         "cause": "bootstrap_failure",
+        "navigation_type": "navigate",
+        "was_discarded": false,
+        "tab_id": "tab-test-1",
+        "page_version": "v1",
+        "peer_version": "v2",
+        "script_path": "/static/js/usage.js",
         "newest_message_ms": 1200,
         "current_ms": 1900,
         "return_ms": 1500,
@@ -528,6 +430,15 @@ mod tests {
           "response_end_ms": 1300,
           "encoded_body_size": 12500,
         }],
+        "client_ts": "2026-02-13T10:00:00Z",
+      }),
+      EventKind::VersionMismatch => json!({
+        "kind": kind.as_str(),
+        "tab_id": "tab-test-1",
+        "cause": "feature_version",
+        "page_version": "v1",
+        "peer_version": "v2",
+        "script_path": "/static/js/usage.js",
         "client_ts": "2026-02-13T10:00:00Z",
       }),
       EventKind::Traffic => json!({
@@ -579,6 +490,33 @@ mod tests {
     let errors = validate_event(body).expect_err("the key is undeclared");
     assert_eq!(loc(&errors[0]), ["body", "stale"]);
     assert_eq!(errors[0].kind, Kind::ExtraForbidden);
+  }
+
+  #[test]
+  fn a_version_mismatch_forbids_an_extra_key() {
+    let mut body = base_body(EventKind::VersionMismatch);
+    body["navigation_type"] = json!("reload");
+    let errors = validate_event(body).expect_err("the key is undeclared on a mismatch");
+    assert_eq!(loc(&errors[0]), ["body", "navigation_type"]);
+    assert_eq!(errors[0].kind, Kind::ExtraForbidden);
+  }
+
+  #[test]
+  fn a_version_mismatch_refuses_a_cause_outside_its_two_values() {
+    let mut body = base_body(EventKind::VersionMismatch);
+    body["cause"] = json!("protocol_reload");
+    let errors = validate_event(body).expect_err("a protocol reload is a page load, not a mismatch");
+    assert_eq!(loc(&errors[0]), ["body", "cause"]);
+  }
+
+  #[test]
+  fn a_version_mismatch_logs_its_versions_and_script_path() {
+    let event = logged_event(base_body(EventKind::VersionMismatch));
+    assert_eq!(field(&event, "kind"), "version_mismatch");
+    assert_eq!(field(&event, "cause"), "feature_version");
+    assert_eq!(field(&event, "page_version"), "v1");
+    assert_eq!(field(&event, "peer_version"), "v2");
+    assert_eq!(field(&event, "script_path"), "/static/js/usage.js");
   }
 
   #[test]

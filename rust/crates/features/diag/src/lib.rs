@@ -4,7 +4,9 @@
 //! route logs it as one `diag_client` line. No state is kept.
 
 mod api;
+mod client_event_common;
 mod entry;
+mod reload_events;
 
 pub use entry::register;
 

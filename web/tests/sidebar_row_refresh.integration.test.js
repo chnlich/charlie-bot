@@ -18,7 +18,6 @@ const {escapeHtmlText} = require('./escape_html_stub');
 const NO_STORED_COPY = {get: () => null};
 
 const PAGE_TIMERS_JS = readStatic('page-timers.js');
-const RELOAD_GUARD_JS = readStatic('reload-guard.js');
 const WEBSOCKET_JS = readStatic('websocket.js');
 const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
 
@@ -108,6 +107,7 @@ function buildPage({painted = [], filter = 'all', partial = true} = {}) {
     sessionStorage: {
       getItem: (key) => page.storage.get(key) ?? null,
       setItem: (key, value) => page.storage.set(key, value),
+      removeItem: (key) => page.storage.delete(key),
     },
     WebSocket: createFakeWebSocketClass(),
     wsUrlWithToken: (path) => path,
@@ -125,15 +125,16 @@ function buildPage({painted = [], filter = 'all', partial = true} = {}) {
   };
   context.globalThis = context;
   vm.createContext(context);
+  vm.runInContext(readStatic('reload-state.js'), context, {filename: 'reload-state.js'});
   vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
   vm.runInContext(readStatic('view-requests.js'), context, {filename: 'view-requests.js'});
   runStaticModules(context, chatModules());
   standInForUsageJs(context);
   standInForOfflineShell(context);
   runStaticModules(context, sidebarModules());
-  vm.runInContext(RELOAD_GUARD_JS, context, {filename: 'reload-guard.js'});
   vm.runInContext(readPackageStatic('features', 'chat_threads', 'threads-filter.js'), context,
                   {filename: 'threads-filter.js'});
+  vm.runInContext(readStatic('release-notice.js'), context, {filename: 'release-notice.js'});
   vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
   vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});
   context.registerWorkspaceBadge(() => {

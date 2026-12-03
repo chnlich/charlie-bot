@@ -344,7 +344,7 @@ test('a static file fetched on a cache miss is stored for the next request', asy
   let calls = 0;
   h.state.network = async () => {
     calls += 1;
-    return new Response('feature()', {status: 200, headers: {ETag: '"asset"'}});
+    return new Response('feature()', {status: 200, headers: {ETag: '"asset"', 'X-Asset-Version': '1'}});
   };
 
   const first = await answer(h, request(fileUrl));
@@ -759,150 +759,6 @@ test('a full store evicts the session opened longest ago and then stores the new
   assert.ok(keys.includes(BOOTSTRAP_URL), 'the new first screen is stored');
 });
 
-test('a refresh replaces the stored shell after storing its versioned files', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>old</html>'));
-  const html = '<script src="/static/js/app.js?v=2"></script>';
-  h.state.network = async (req) => (req.url === SHELL_URL
-    ? new Response(html, {status: 200})
-    : new Response('new app', {status: 200, headers: {ETag: '"app-v2"'}}));
-  const channel = messageChannel();
-
-  await Promise.all(h.fire('message', {
-    data: {type: 'warm', refresh: true, version: 'v1'}, ports: [channel.port2],
-  }).waits);
-
-  assert.equal(channel.replies.length, 1);
-  assert.equal(channel.replies[0].stored, true);
-  assert.equal(await (await store.match(SHELL_KEY)).text(), html);
-  const files = await h.caches.api.open('last-state-files');
-  assert.equal(await (await files.match(ORIGIN + '/static/js/app.js?v=2')).text(), 'new app');
-});
-
-test('a worker of another release refreshes nothing and names its own release', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>current</html>'));
-  h.state.network = async () => new Response('<html>newer page</html>', {status: 200});
-  const channel = messageChannel();
-
-  await Promise.all(h.fire('message', {
-    data: {type: 'warm', refresh: true, version: 'v2'}, ports: [channel.port2],
-  }).waits);
-
-  assert.equal(h.state.calls.length, 0, 'the page of the release the page does not run is never fetched');
-  assert.equal(channel.replies[0].stored, false);
-  assert.equal(channel.replies[0].version, 'v1');
-  assert.equal(await (await store.match(SHELL_KEY)).text(), '<html>current</html>');
-});
-
-test('a failed shell refresh leaves the stored shell available to navigation', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>current</html>'));
-  h.state.network = async (req) => (req.url === SHELL_URL
-    ? new Response('<link href="/static/css/new.css?v=2" rel="stylesheet">', {status: 200})
-    : new Response('busy', {status: 503}));
-  const channel = messageChannel();
-
-  await Promise.all(h.fire('message', {
-    data: {type: 'warm', refresh: true, version: 'v1'}, ports: [channel.port2],
-  }).waits);
-
-  assert.equal(channel.replies.length, 1);
-  assert.equal(channel.replies[0].stored, false);
-  assert.match(channel.replies[0].error, /new\.css.*503/);
-  const nav = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
-  assert.equal(await nav.response.text(), '<html>current</html>');
-});
-
-test('two refreshes that overlap share one shell fetch, and both tabs get its result', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>old</html>'));
-  const shellAnswer = deferred();
-  h.state.network = (req) => (req.url === SHELL_URL
-    ? shellAnswer.promise
-    : new Response('new app', {status: 200, headers: {ETag: '"app-v2"'}}));
-  const first = messageChannel();
-  const second = messageChannel();
-  const warms = [
-    h.fire('message', {data: {type: 'warm', refresh: true, version: 'v1'}, ports: [first.port2]}),
-    h.fire('message', {data: {type: 'warm', refresh: true, version: 'v1'}, ports: [second.port2]}),
-  ];
-  await flush();
-  shellAnswer.release(new Response('<html>new</html>', {status: 200}));
-  await Promise.all(warms.flatMap((event) => event.waits));
-
-  assert.equal(h.state.calls.filter((call) => call.url === SHELL_URL).length, 1, 'one shell download per release');
-  assert.equal(first.replies[0].stored, true);
-  assert.equal(second.replies[0].stored, true);
-  assert.equal(await (await store.match(SHELL_KEY)).text(), '<html>new</html>');
-});
-
-test('a shell refresh names the stored shell by its tag: a 304 keeps it, and a 200 stores its own tag', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>current</html>', {headers: {ETag: '"shell-1"'}}));
-  h.state.network = async () => new Response('<html>changed</html>', {status: 200, headers: {ETag: '"shell-2"'}});
-  const first = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'warm', refresh: true, version: 'v1'}, ports: [first.port2]}).waits);
-  assert.equal(h.state.calls.at(-1).init.headers['If-None-Match'], '"shell-1"', 'the refresh names the stored tag');
-  assert.equal(first.replies[0].stored, true);
-
-  h.state.network = async () => new Response(null, {status: 304});
-  const second = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'warm', refresh: true, version: 'v1'}, ports: [second.port2]}).waits);
-  assert.equal(h.state.calls.at(-1).init.headers['If-None-Match'], '"shell-2"', 'the 200 stored its own tag');
-  assert.equal(second.replies[0].stored, true);
-  assert.equal(await (await store.match(SHELL_KEY)).text(), '<html>changed</html>', 'the 304 keeps the stored shell');
-});
-
-test('a 401 during refresh clears stored copies and the old shell', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>old</html>'));
-  const copies = await h.caches.api.open(DATA_CACHE);
-  await copies.put(BOOTSTRAP_URL, firstScreen('private copy'));
-  h.state.network = async () => new Response('unauthorized', {status: 401});
-  const channel = messageChannel();
-
-  await Promise.all(h.fire('message', {
-    data: {type: 'warm', refresh: true, version: 'v1'}, ports: [channel.port2],
-  }).waits);
-
-  assert.equal(channel.replies.length, 1);
-  assert.equal(channel.replies[0].stored, false);
-  assert.equal(channel.replies[0].unauthorized, true);
-  assert.equal('error' in channel.replies[0], false);
-  assert.equal(await store.match(SHELL_KEY), undefined);
-  assert.equal(await copies.match(BOOTSTRAP_URL), undefined);
-});
-
-test('a shell file 401 during refresh clears stored copies and the old shell', async () => {
-  const h = harness();
-  const store = await h.caches.api.open('last-state-shell-v1');
-  await store.put(SHELL_KEY, new Response('<html>old</html>'));
-  const copies = await h.caches.api.open(DATA_CACHE);
-  await copies.put(BOOTSTRAP_URL, firstScreen('private copy'));
-  h.state.network = async (req) => (req.url === SHELL_URL
-    ? new Response('<link href="/static/css/private.css?v=2" rel="stylesheet">', {status: 200})
-    : new Response('unauthorized', {status: 401}));
-  const channel = messageChannel();
-
-  await Promise.all(h.fire('message', {
-    data: {type: 'warm', refresh: true, version: 'v1'}, ports: [channel.port2],
-  }).waits);
-
-  assert.equal(channel.replies.length, 1);
-  assert.equal(channel.replies[0].stored, false);
-  assert.equal(channel.replies[0].unauthorized, true);
-  assert.equal('error' in channel.replies[0], false);
-  assert.equal(await store.match(SHELL_KEY), undefined);
-  assert.equal(await copies.match(BOOTSTRAP_URL), undefined);
-});
-
 test('a release keeps the stored copies and drops the shell of the release before it', async (t) => {
   t.mock.timers.enable({apis: ['setTimeout']});
   const h = harness({version: 'v2'});
@@ -974,12 +830,12 @@ test('the store-files ask fetches each on-demand file the cache lacks, stores th
   const fetched = [];
   h.state.network = async (req) => {
     fetched.push(req.url);
-    if (req.url === tagged) return new Response('cron()', {status: 200, headers: {ETag: '"cron"'}});
-    if (req.url === untagged) return new Response('status()', {status: 200});
+    if (req.url === tagged) return new Response('cron()', {status: 200, headers: {ETag: '"cron"', 'X-Asset-Version': '1'}});
+    if (req.url === untagged) return new Response('status()', {status: 200, headers: {'X-Asset-Version': '1'}});
     throw new Error('unexpected ' + req.url);
   };
   const files = await h.caches.api.open('last-state-files');
-  await files.put(held, new Response('held'));
+  await files.put(held, new Response('held', {headers: {'X-Asset-Version': '1'}}));
   const channel = messageChannel();
   await Promise.all(h.fire('message', {
     data: {type: 'store-files', files: [tagged, untagged, held]},
@@ -1002,10 +858,10 @@ test('the store-files ask drops an earlier release copy when the page already ca
   const other = ORIGIN + '/static/css/other.css?v=1';
   const files = await h.caches.api.open('last-state-files');
   await files.put(earlier, new Response('status(1)', {
-    status: 200, headers: {ETag: '"same"', 'X-Asset-Version': 'v1'},
+    status: 200, headers: {ETag: '"same"', 'X-Asset-Version': '1'},
   }));
   await files.put(current, new Response('status(1)', {
-    status: 200, headers: {ETag: '"same"', 'X-Asset-Version': 'v2'},
+    status: 200, headers: {ETag: '"same"', 'X-Asset-Version': '2'},
   }));
   await files.put(other, new Response('other', {status: 200, headers: {ETag: '"other"'}}));
   const channel = messageChannel();
@@ -1030,7 +886,7 @@ test('a kept file whose bytes a release leaves unchanged is revalidated with its
   const sent = [];
   h.state.network = async (req, init) => {
     sent.push({url: req.url, ifNoneMatch: init.headers['If-None-Match']});
-    if (init.headers['If-None-Match'] === '"same"') return new Response(null, {status: 304});
+    if (init.headers['If-None-Match'] === '"same"') return new Response(null, {status: 304, headers: {'X-Asset-Version': '2'}});
     throw new Error('unexpected ' + req.url);
   };
   const channel = messageChannel();
@@ -1052,17 +908,17 @@ test('a revalidated copy names the release that revalidated it in its asset-vers
   const files = await h.caches.api.open('last-state-files');
   await files.put(earlier, new Response('status()', {
     status: 200,
-    headers: {ETag: '"same"', 'Content-Type': 'text/javascript', 'X-Asset-Version': 'v1'},
+    headers: {ETag: '"same"', 'Content-Type': 'text/javascript', 'X-Asset-Version': '1'},
   }));
   h.state.network = async () => new Response(null, {
     status: 304,
-    headers: {ETag: '"same"', 'X-Asset-Version': 'v2'},
+    headers: {ETag: '"same"', 'X-Asset-Version': '2'},
   });
   const channel = messageChannel();
   await Promise.all(h.fire('message', {data: {type: 'store-files', files: [current]}, ports: [channel.port2]}).waits);
   assert.deepEqual(JSON.parse(JSON.stringify(channel.replies)), [{stored: 0, revalidated: 1}]);
   const stored = await files.match(ORIGIN + current);
-  assert.equal(stored.headers.get('X-Asset-Version'), 'v2', 'the stored copy names the release that revalidated it');
+  assert.equal(stored.headers.get('X-Asset-Version'), '2', 'the stored copy names the release that revalidated it');
   assert.equal(stored.headers.get('Content-Type'), 'text/javascript', 'the copy keeps its content type');
   assert.equal(await stored.text(), 'status()', 'the stored body answers the new version');
 });
@@ -1074,7 +930,7 @@ test('a kept file whose bytes changed is fetched whole and stored, and its earli
   const files = await h.caches.api.open('last-state-files');
   await files.put(earlier, new Response('status(1)', {status: 200, headers: {ETag: '"old"'}}));
   h.state.network = async (req, init) => {
-    if (init.headers['If-None-Match'] === '"old"') return new Response('status(2)', {status: 200, headers: {ETag: '"new"'}});
+    if (init.headers['If-None-Match'] === '"old"') return new Response('status(2)', {status: 200, headers: {ETag: '"new"', 'X-Asset-Version': '2'}});
     throw new Error('unexpected ' + req.url);
   };
   const channel = messageChannel();
@@ -1082,6 +938,30 @@ test('a kept file whose bytes changed is fetched whole and stored, and its earli
   assert.deepEqual(JSON.parse(JSON.stringify(channel.replies)), [{stored: 1, revalidated: 0}]);
   assert.equal(await (await files.match(ORIGIN + current)).text(), 'status(2)');
   assert.equal(await files.match(earlier), undefined, 'the earlier version goes once its replacement is stored');
+});
+
+test('a store-files response from a newer release keeps the newer cached file', async () => {
+  const h = harness({version: 'v2'});
+  const newer = ORIGIN + '/static/js/chat/status-panel.js?v=v2';
+  const requestedByOldPage = '/static/js/chat/status-panel.js?v=v1';
+  const files = await h.caches.api.open('last-state-files');
+  await files.put(newer, new Response('status(2)', {
+    status: 200,
+    headers: {ETag: '"new"', 'X-Asset-Version': 'v2'},
+  }));
+  h.state.network = async () => new Response('status(2)', {
+    status: 200,
+    headers: {ETag: '"new"', 'X-Asset-Version': 'v2'},
+  });
+
+  const channel = messageChannel();
+  await Promise.all(h.fire('message', {
+    data: {type: 'store-files', files: [requestedByOldPage]}, ports: [channel.port2],
+  }).waits);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(channel.replies)), [{stored: 0, revalidated: 0}]);
+  assert.equal(await (await files.match(newer)).text(), 'status(2)', 'the old page does not delete the new release copy');
+  assert.equal(await files.match(ORIGIN + requestedByOldPage), undefined, 'the new answer is not stored under the old URL');
 });
 
 test('a warm keeps the earlier copy of a kept file until its replacement is stored', async () => {
@@ -1204,8 +1084,8 @@ test('a user request in flight past ten seconds holds the shell install until it
 
 // A reload past the stored shell carries the reload parameter; the worker leaves that navigation to the network, so
 // the stored shell never answers it, while a plain navigation still takes the stored shell.
-// A page that found the server on a newer release marks this worker's shell stale: online navigations then go to the
-// network, so a tab's next navigation cannot take the stale shell again. Offline, the stored shell still answers.
+// A page running this worker's release marks this worker's shell stale: online navigations then go to the network, so
+// a tab's next navigation cannot take that stale shell again. Offline, the stored shell still answers.
 test('after a stale-shell mark a navigation goes to the network; offline the stored shell answers', async () => {
   const h = harness();
   h.state.network = async () => new Response('<html>shell</html>', {status: 200, headers: {ETag: '"s"'}});
@@ -1215,7 +1095,7 @@ test('after a stale-shell mark a navigation goes to the network; offline the sto
   assert.equal(warm.replies[0].version, 'v1', 'the warm reply names the release the worker serves');
 
   const mark = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'stale-shell'}, ports: [mark.port2]}).waits);
+  await Promise.all(h.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2]}).waits);
   assert.equal(mark.replies.length, 1, 'the mark is acknowledged');
 
   h.state.network = async () => new Response('<html>release</html>', {status: 200});
@@ -1227,6 +1107,25 @@ test('after a stale-shell mark a navigation goes to the network; offline the sto
   assert.equal(await offline.response.text(), '<html>shell</html>', 'offline, the stored shell answers');
 });
 
+test('a newer worker keeps its shell current when an older page asks to reload', async () => {
+  const h = harness({version: 'v2'});
+  h.state.network = async () => new Response('<html>v2 shell</html>', {status: 200, headers: {ETag: '"v2"'}});
+  const warm = messageChannel();
+  await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
+  assert.equal(warm.replies[0].stored, true);
+  const callsAfterWarm = h.state.calls.length;
+
+  const mark = messageChannel();
+  await Promise.all(h.fire('message', {
+    data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2],
+  }).waits);
+  const current = await answer(h, request(SHELL_URL, {mode: 'navigate'}));
+
+  assert.equal(mark.replies.length, 1, 'the reload request is acknowledged');
+  assert.equal(h.state.calls.length, callsAfterWarm, 'the current shell answers from its cache');
+  assert.equal(await current.response.text(), '<html>v2 shell</html>');
+});
+
 // A blackout holds the stale navigation's network attempt without a fast error: past the deadline the attempt is
 // aborted and the stored shell answers, so the offline view still opens.
 test('a stale navigation whose network attempt hangs past the deadline is answered from the stored shell', async (t) => {
@@ -1236,7 +1135,7 @@ test('a stale navigation whose network attempt hangs past the deadline is answer
   const warm = messageChannel();
   await Promise.all(h.fire('message', {data: {type: 'warm', copies: []}, ports: [warm.port2]}).waits);
   const mark = messageChannel();
-  await Promise.all(h.fire('message', {data: {type: 'stale-shell'}, ports: [mark.port2]}).waits);
+  await Promise.all(h.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [mark.port2]}).waits);
 
   let aborted = false;
   h.state.network = (req, init) => new Promise((resolve, reject) => {
@@ -1261,7 +1160,7 @@ test('a stale navigation whose network attempt hangs past the deadline is answer
 test('activating a release drops the stale flag an older release set', async () => {
   const cacheStorage = makeCaches();
   const older = harness({version: 'v1', cacheStorage});
-  await Promise.all(older.fire('message', {data: {type: 'stale-shell'}, ports: [messageChannel().port2]}).waits);
+  await Promise.all(older.fire('message', {data: {type: 'stale-shell', pageVersion: 'v1'}, ports: [messageChannel().port2]}).waits);
   const stateKeys = () => [...(cacheStorage.stores.get('offline-shell-state')?.keys() ?? [])];
   assert.deepEqual(stateKeys(), [SHELL_FLAG_URL], 'the older release set its flag');
 
@@ -1281,4 +1180,64 @@ test('a navigation that carries the reload parameter goes to the network, though
   assert.equal(plain.responded, true, 'a plain navigation is answered from the stored shell');
   const reload = await answerNow(h, request(ORIGIN + '/?session=' + SESSION + '&reloading=1', {mode: 'navigate'}));
   assert.equal(reload.responded, false, 'a reload past the stored shell is left to the network');
+});
+
+test('a cache miss after a release switch never stores a new file under the old version', async () => {
+  const shared = makeCaches();
+  const oldWorker = harness({version: 'v1', cacheStorage: shared});
+  const files = await shared.api.open('last-state-files');
+  const cachedUrl = ORIGIN + '/static/feature-cached.js?v=v1';
+  const missingUrl = ORIGIN + '/static/feature-missing.js?v=v1';
+  await files.put(cachedUrl, new Response('old', {headers: {'X-Asset-Version': 'v1'}}));
+  const shells = await shared.api.open('last-state-shell-v1');
+  await shells.put(SHELL_KEY, new Response('shell v1'));
+  oldWorker.state.network = async () => new Response('new', {
+    headers: {ETag: '"new"', 'X-Asset-Version': 'v2'},
+  });
+  const shell = await answer(oldWorker, request(SHELL_URL, {mode: 'navigate'}));
+  const hit = await answer(oldWorker, request(cachedUrl));
+  const miss = await answer(oldWorker, request(missingUrl));
+  const repeatedMiss = await answer(oldWorker, request(missingUrl));
+  assert.equal(await shell.response.text(), 'shell v1');
+  assert.equal(hit.response.headers.get('X-Asset-Version'), 'v1');
+  assert.equal(miss.response.headers.get('X-Asset-Version'), 'v2');
+  assert.equal(repeatedMiss.response.headers.get('X-Asset-Version'), 'v2');
+  assert.equal(await files.match(missingUrl), undefined);
+  assert.equal(oldWorker.state.calls.filter((call) => call.url === missingUrl).length, 2);
+  // An older worker may already have stored the mismatched answer before this release.
+  await files.put(missingUrl, new Response('new', {headers: {'X-Asset-Version': 'v2'}}));
+  const newWorker = harness({version: 'v2', cacheStorage: shared});
+  newWorker.state.network = oldWorker.state.network;
+  await Promise.all(newWorker.fire('activate').waits);
+  assert.equal(newWorker.state.claimed, 0);
+  const takeoverHit = await answer(newWorker, request(missingUrl));
+  assert.equal(takeoverHit.response.headers.get('X-Asset-Version'), 'v2');
+  assert.equal(newWorker.state.calls.filter((call) => call.url === missingUrl).length, 1);
+});
+
+test('a release warm leaves the next online open on the new shell, with no click on the notice', async () => {
+  const shared = makeCaches();
+  const oldWorker = harness({version: 'v1', cacheStorage: shared});
+  const oldShells = await shared.api.open('last-state-shell-v1');
+  await oldShells.put(SHELL_KEY, new Response('shell v1'));
+  const newWorker = harness({version: 'v2', cacheStorage: shared});
+  newWorker.state.network = async (req) => (req.url === SHELL_URL
+    ? new Response('shell v2', {status: 200, headers: {ETag: '"shell-v2"', 'X-Asset-Version': 'v2'}})
+    : new Response('unexpected', {status: 500}));
+  const channel = messageChannel();
+  await Promise.all(newWorker.fire('message', {
+    data: {type: 'warm', copies: [], files: []},
+    ports: [channel.port2],
+  }).waits);
+  assert.equal(channel.replies[0].stored, true, 'the release warm stores the new shell');
+  assert.equal(channel.replies[0].version, 'v2', 'the reply names the release that holds the shell');
+
+  const storedShell = await (await shared.api.open('last-state-shell-v2')).match(SHELL_KEY);
+  assert.equal(await storedShell.text(), 'shell v2', 'the stored shell is the new release before any open');
+  const oldStored = await oldShells.match(SHELL_KEY);
+  assert.equal(await oldStored.text(), 'shell v1', 'the old release keeps its own shell until it is dropped');
+
+  // The tab that showed the notice is closed and nothing was clicked: a new online open gets the new release.
+  const nextOpen = await answer(newWorker, request(SHELL_URL, {mode: 'navigate'}));
+  assert.equal(await nextOpen.response.text(), 'shell v2');
 });

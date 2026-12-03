@@ -10,6 +10,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'offline-shell.js'), 'utf8');
+const RELOAD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'release-reload.js'), 'utf8');
 const WORKER_PATH = '/offline-shell-worker.js';
 const PAGE_CURRENT = 'charliebot:page-current';
 
@@ -53,6 +54,7 @@ function buildPage({
     requestIdleCallback: (fn) => { context.idleCallbacks.push(fn); },
     pageAssetUrl: (assetPath) => assetPath + '?v=test',
     STATIC_ASSET_VERSION: 'v2',
+    PAGE_ASSET_VERSION: 'v2',
     SESSION_ID: sessionId,
     SESSION_BOOTSTRAP: sessionBootstrap,
     INITIAL_SESSIONS: initialSessions,
@@ -65,7 +67,7 @@ function buildPage({
     },
     MessageChannel: class {
       constructor() {
-        this.port1 = {onmessage: null};
+        this.port1 = {onmessage: null, close: () => {}};
         this.port2 = {};
         context.channels.push(this);
       }
@@ -115,6 +117,7 @@ function buildPage({
       },
     };
     const registrationFor = noRegistration ? undefined : (registration ?? {active, update: async () => {}});
+    if (registrationFor && typeof registrationFor.update !== 'function') registrationFor.update = async () => {};
     context.navigator = {
       serviceWorker: {
         registered: [],
@@ -128,6 +131,7 @@ function buildPage({
     };
   }
   vm.createContext(context);
+  vm.runInContext(RELOAD_SOURCE, context);
   vm.runInContext(SOURCE, context);
   context.registerOfflineShell();
   return {
@@ -252,7 +256,7 @@ test('a warm waits for the update the registration is installing, and goes to th
 // The registration's active worker is the release before this page's: its warm reply names that release, and it has
 // its own stored shell, so the report is not this release's. The page checks for the update, and warms the worker
 // that takes over instead of reporting the old one's shell as stored.
-test('a warm an older release worker answers waits for the update, then warms the one that takes over', async () => {
+test('a warm checks for the update before asking, and warms the worker that takes over', async () => {
   const sent = [];
   const old = {postMessage: (message, transfer) => sent.push({to: 'old', message, transfer})};
   const next = {postMessage: (message, transfer) => sent.push({to: 'next', message, transfer})};
@@ -269,11 +273,9 @@ test('a warm an older release worker answers waits for the update, then warms th
   await settled();
   const warmTo = (to) => sent.find((entry) => entry.to === to && entry.message.type === 'warm');
   const replyTo = (entry, data) => page.context.channels.find((c) => c.port2 === entry.transfer[0]).port1.onmessage({data});
-  assert.ok(warmTo('old'), 'the first warm goes to the active worker');
-  replyTo(warmTo('old'), {stored: true, version: 'v1'});
-  await settled();
+  assert.equal(warmTo('old'), undefined, 'the worker the update replaces is not asked');
   assert.ok(warmTo('next'), 'the warm goes to the worker that takes over');
-  assert.equal(page.events.length, 0, 'the older release worker\'s report is not reported');
+  assert.equal(page.events.length, 0, 'the report waits for the warm reply');
   replyTo(warmTo('next'), {stored: true, version: 'v2'});
   assert.equal(page.events.length, 1);
   assert.equal(page.events[0].detail.stored, true);
@@ -288,10 +290,23 @@ test('a reload past the stored shell marks the controlling worker stale first, a
   page.context.navigator.serviceWorker.controller = controller;
   page.context.location.href = 'https://charlie.test/?session=session-a';
   page.context.reloadPastStoredShell();
-  assert.deepEqual(sent.map((entry) => entry.message.type), ['stale-shell']);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].message.type, 'stale-shell');
+  assert.equal(sent[0].message.pageVersion, 'v2');
   assert.deepEqual(page.context.replaced, [], 'the navigation waits for the worker');
   page.context.channels[0].port1.onmessage({data: {}});
   assert.deepEqual(page.context.replaced, ['https://charlie.test/?session=session-a&reloading=1']);
+});
+
+test('a failed stale-shell mark stops the explicit update navigation with an error', () => {
+  const page = buildPage();
+  page.context.navigator.serviceWorker.controller = {postMessage: () => {}};
+  page.context.location.href = 'https://charlie.test/?session=session-a';
+  page.context.reloadPastStoredShell();
+
+  assert.throws(() => page.context.channels[0].port1.onmessage({data: {error: 'cache write refused'}}),
+      /stale-shell mark failed: cache write refused/);
+  assert.deepEqual(page.context.replaced, []);
 });
 
 // The reload's update check fetches the release's worker script before the navigation, so the install starts at the
@@ -452,6 +467,47 @@ test('the warm names the on-demand files, so a later warm keeps them', async () 
   assert.deepEqual(JSON.parse(JSON.stringify(warm.files)), onDemandPaths().map((listed) => listed + '?v=test'));
 });
 
+test('a release mismatch warms the announced worker release for the next open', async () => {
+  const initialSessions = {rows: []};
+  const page = buildPage({
+    sessionId: 'session-a',
+    sessionBootstrap: {event_count: 4},
+    initialSessions,
+  });
+  page.context.registerOfflineShellListingUrl((activeSessionId) => '/api/sessions/?active=' + activeSessionId);
+
+  const warming = page.context.warmReleaseShell('v3');
+  await settled();
+  const message = page.context.workerMessages.find((entry) => entry.type === 'warm');
+  assert.ok(message, 'the updated active worker receives the warm');
+  assert.equal(message.files.length, onDemandPaths().length);
+  assert.deepEqual(JSON.parse(JSON.stringify(message.copies)), [
+    {url: 'https://charlie.test/api/sessions/session-a/bootstrap', body: {event_count: 4}},
+    {url: 'https://charlie.test/api/sessions/?active=session-a', body: initialSessions},
+  ]);
+  page.context.replyTo.warm({stored: true, version: 'v3'});
+  assert.deepEqual(await warming, {stored: true, version: 'v3'});
+});
+
+test('a release warm rejects a worker error, wrong version, or unstored shell', async () => {
+  for (const reply of [
+    {stored: false, error: 'shell fetch failed: 503', version: 'v3'},
+    {stored: true, version: 'v2'},
+    {stored: false, version: 'v3'},
+  ]) {
+    const page = buildPage();
+    const warming = page.context.warmReleaseShell('v3');
+    await settled();
+    page.context.replyTo.warm(reply);
+    await assert.rejects(warming, /release shell/);
+  }
+});
+
+test('a release warm fails when service workers are unavailable', async () => {
+  const page = buildPage({serviceWorker: false});
+  await assert.rejects(page.context.warmReleaseShell('v3'), /service workers are unavailable/);
+});
+
 test('every same-origin file a page loader names is either kept or excluded with a reason', () => {
   const kept = onDemandPaths();
   const excluded = onDemandExcluded();
@@ -539,77 +595,3 @@ test('a page unload ends the requests that have not finished', async () => {
   assert.deepEqual(types, ['page-request-start', 'page-request-end'], 'the unload ends the open request');
 });
 
-// A reload that replaces the page's code: the worker refreshes the stored shell first, and the page names the cause and
-// navigates only after the refresh answers. The page's events and its navigation share one log, so their order reads
-// straight off it.
-function buildReloadPage() {
-  const page = buildPage();
-  page.context.location.reload = () => page.events.push({type: 'reload'});
-  return page;
-}
-
-test('a code-changing reload refreshes the stored shell, then names its cause and navigates', async () => {
-  const page = buildReloadPage();
-  page.context.reloadAfterRefreshingShell('feature_version');
-  await new Promise((resolve) => setImmediate(resolve));
-  // The refresh names the release the page runs, so a worker of another release refreshes nothing.
-  assert.deepEqual(JSON.parse(JSON.stringify(page.context.workerMessages)), [{
-    type: 'warm', refresh: true, version: 'v2', files: onDemandPaths().map((listed) => listed + '?v=test'),
-  }]);
-  assert.deepEqual(page.events, [], 'no navigation before the worker answers');
-
-  page.context.reply({stored: true, version: 'v2'});
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(page.events.map((event) => event.type), ['charliebot:page-load-cause', 'reload']);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.events[0].detail)), {cause: 'feature_version'});
-});
-
-test('a reload a return cancelled neither names its cause nor navigates', async () => {
-  const page = buildReloadPage();
-  page.context.reloadAfterRefreshingShell('stale_asset', () => false);
-  await new Promise((resolve) => setImmediate(resolve));
-  page.context.reply({stored: true, version: 'v2'});
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(page.events, []);
-});
-
-test('a reload whose shell refresh fails reports the failure and leaves the page as it is', async () => {
-  const page = buildReloadPage();
-  page.context.reloadAfterRefreshingShell('stale_asset');
-  await new Promise((resolve) => setImmediate(resolve));
-  page.context.reply({error: 'shell fetch failed: 503', version: 'v2'});
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(page.events.map((event) => event.type), ['charliebot:offline-shell-refresh-failed']);
-});
-
-// A hidden swap refreshes the shell of the release the page swaps to. The worker of the release before it holds that
-// release's shell and refreshes nothing: the refresh waits for the update, and asks the worker that takes over.
-test('a shell refresh an older release worker answers waits for the update, then asks the one that takes over', async () => {
-  const sent = [];
-  const old = {postMessage: (message, transfer) => sent.push({to: 'old', message, transfer})};
-  const next = {postMessage: (message, transfer) => sent.push({to: 'next', message, transfer})};
-  const registration = {
-    active: old,
-    installing: null,
-    update: async () => {
-      registration.installing = {state: 'activated', addEventListener: () => {}};
-      registration.active = next;
-    },
-  };
-  const page = buildPage({registration});
-  page.context.location.reload = () => page.events.push({type: 'reload'});
-  const channelOf = (entry) => page.context.channels.find((c) => c.port2 === entry.transfer[0]);
-  const replyTo = (entry, data) => channelOf(entry).port1.onmessage({data});
-  const refreshTo = (to) => sent.find((entry) => entry.to === to && entry.message.refresh === true);
-
-  page.context.reloadAfterRefreshingShell('stale_asset');
-  await settled();
-  assert.ok(refreshTo('old'), 'the refresh first goes to the active worker');
-  replyTo(refreshTo('old'), {stored: false, version: 'v1'});
-  await settled();
-  assert.ok(refreshTo('next'), 'the refresh goes to the worker that takes over');
-  assert.deepEqual(page.events, [], 'no navigation before the new release\'s worker answers');
-  replyTo(refreshTo('next'), {stored: true, version: 'v2'});
-  await settled();
-  assert.deepEqual(page.events.map((event) => event.type), ['charliebot:page-load-cause', 'reload']);
-});

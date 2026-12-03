@@ -18,7 +18,7 @@ use charliebot_compat::urlquote::encode_pairs;
 use charliebot_compat::validation::Source;
 use charliebot_compat::{responses, static_files, validation};
 use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::Templating;
+use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
 use serde_json::{Value, json};
 
 use crate::merge::{self, ArtifactShape, BuildFailure, BuildMode};
@@ -181,8 +181,14 @@ fn serve_cached_trace(cache_path: &Path, headers: &HeaderMap) -> Response {
 fn render_perfetto(features: &FeatureContext, context: &Value, request: &Parts) -> Result<Response, Failure> {
   let templating =
     features.startup.require::<Templating>().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
+  let asset_version = templating.static_asset_version().map_err(|error| Failure::new("OSError", error.to_string()))?;
+  let mut context = context.clone();
+  context
+    .as_object_mut()
+    .expect("the perfetto page context is an object")
+    .insert(STATIC_ASSET_VERSION_KEY.to_string(), Value::String(asset_version));
   templating
-    .render_page(features, "perfetto.html", context, request)
+    .render_page(features, "perfetto.html", &context, request)
     .map_err(|error| Failure::new(error.kind(), error.to_string()))
 }
 

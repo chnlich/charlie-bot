@@ -30,7 +30,7 @@ use charliebot_core::event_types;
 use charliebot_core::json_loads;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
-use charliebot_registry::templating::Templating;
+use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
 use serde_json::{Value, json};
 
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
@@ -599,8 +599,15 @@ async fn recordings_page(State(features): State<Arc<FeatureContext>>, parts: Par
       .map_err(|error| ("OSError".to_string(), error.to_string()))?;
     let templating =
       features.startup.require::<Templating>().map_err(|error| ("RuntimeError".to_string(), error.to_string()))?;
+    let asset_version =
+      templating.static_asset_version().map_err(|error| ("OSError".to_string(), error.to_string()))?;
     templating
-      .render_page(&features, RECORDINGS_PAGE_TEMPLATE, &json!({ "recordings": rows }), &parts)
+      .render_page(
+        &features,
+        RECORDINGS_PAGE_TEMPLATE,
+        &json!({ "recordings": rows, (STATIC_ASSET_VERSION_KEY): asset_version }),
+        &parts,
+      )
       .map_err(|error| (error.kind().to_string(), error.to_string()))
   })
   .await

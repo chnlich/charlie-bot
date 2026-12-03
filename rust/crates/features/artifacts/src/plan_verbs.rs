@@ -1045,7 +1045,8 @@ mod tests {
       (CLOSED_REGISTRY, Some(json!(1)), "plan 1 is closed ('completed')"),
       (AWAITING_REGISTRY, Some(json!(9)), "plan 9 not found in session"),
     ];
-    for (index, (text, plan_id, message)) in cases.into_iter().enumerate() {
+    let indexed_cases = cases.into_iter().enumerate();
+    for (index, (text, plan_id, message)) in indexed_cases {
       let session_id = format!("refusal-{index}");
       let (_home, features) = session_with_registry(&session_id, text);
       let before = registry_bytes(&features, &session_id);

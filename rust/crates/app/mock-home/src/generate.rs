@@ -70,7 +70,7 @@ pub fn generate(
     })
     .and_then(|total| {
       if data_version.seeds_usage_ledger() {
-        usage_ledger::write(&staging)?;
+        usage_ledger::write(&staging, data_version)?;
       }
       Ok(total)
     });

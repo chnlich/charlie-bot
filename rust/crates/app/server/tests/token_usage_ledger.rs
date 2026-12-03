@@ -1,7 +1,7 @@
-//! The server's `/token-usage` page reads the seeded version 16 ledger. The page computes its weeks from the server's clock,
-//! and the seeded calls are dated in November 2026, so the check moves them by whole weeks into the Pacific week before
-//! the one the clock is in. In that week the page's payload holds a USD value for the priced model and the reason code,
-//! and no value, for the model with no list price.
+//! The server's `/token-usage` page reads the seeded ledger of the current data version. The page computes its weeks
+//! from the server's clock, and the seeded calls are dated in November 2026, so the check moves them by whole weeks into
+//! the Pacific week before the one the clock is in. In that week the page's payload holds a USD value for the priced
+//! model and the reason code, and no value, for the model with no list price.
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -74,8 +74,12 @@ fn the_token_usage_page_prices_the_seeded_ledger_through_the_server() {
   // writes the same calls, moved into the last Pacific week, where the server reads them.
   let usage = home.join("usage");
   fs::create_dir_all(&usage).expect("the usage directory is created");
-  write_shifted_to(&usage.join("ledger.sqlite3"), weeks_to_last_pacific_week().expect("the last Pacific week"))
-    .expect("the ledger is written");
+  write_shifted_to(
+    &usage.join("ledger.sqlite3"),
+    weeks_to_last_pacific_week().expect("the last Pacific week"),
+    DATA_VERSION,
+  )
+  .expect("the ledger is written");
 
   let log = root.path().join("server.log");
   let server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);

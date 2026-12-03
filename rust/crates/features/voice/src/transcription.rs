@@ -1138,7 +1138,8 @@ mod tests {
     let chunks = [(10, 1), (2, 2)];
     let queued_bytes = chunks.iter().map(|(size, _)| *size).sum();
     let audio = AudioQueue::new_with_limits_for_test(queued_bytes, 0);
-    for (size, value) in chunks.iter().copied() {
+    let queued_chunks = chunks.iter().copied();
+    for (size, value) in queued_chunks {
       assert!(audio.put(vec![value; size]).await);
     }
     audio.end(None).await;
@@ -1248,7 +1249,8 @@ mod tests {
     let chunks = [(10, 1), (2, 2)];
     let queued_bytes = chunks.iter().map(|(size, _)| *size).sum();
     let audio = AudioQueue::new_with_limits_for_test(queued_bytes, 0);
-    for (size, value) in chunks.iter().copied() {
+    let queued_chunks = chunks.iter().copied();
+    for (size, value) in queued_chunks {
       assert!(audio.put(vec![value; size]).await);
     }
     audio.end(None).await;

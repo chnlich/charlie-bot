@@ -535,12 +535,10 @@ fn run_record(
       let usage = usage_object(result.get("usage"))?;
       let mut counts = native_counts(usage, source)?;
       if source.native_scope == NativeScope::Conversation
-        && let Some(previous) = conversations.previous(path, objects, metadata, source, config, registry)?
+        && let Some((previous, previous_objects)) =
+          conversations.previous(path, objects, metadata, source, config, registry)?
       {
-        let previous_objects = ndjson::parse_marker_lines(&previous, &*RUN_MARKERS)
-          .with_context(|| format!("reading predecessor run {}", run_id(&previous).unwrap_or("unknown")))?;
-        let result = last_result(&previous_objects)?
-          .ok_or_else(|| anyhow!("predecessor run {} has no result", run_id(&previous).unwrap_or("unknown")))?;
+        let result = last_result(&previous_objects)?.expect("previous returns a run with a result");
         let previous_counts = native_counts(usage_object(result.get("usage"))?, source)?;
         let pairs = counts.iter_mut().zip(previous_counts);
         for (current, prior) in pairs {
@@ -628,7 +626,7 @@ impl<'a> ConversationRuns<'a> {
     source: &UsageSource,
     config: &CharlieBotConfig,
     registry: &Registry,
-  ) -> anyhow::Result<Option<PathBuf>> {
+  ) -> anyhow::Result<Option<(PathBuf, Vec<Value>)>> {
     if self.entries.is_none() {
       let mut entries = ConversationIndex::new();
       for session in subdirs(self.sessions_dir)?.unwrap_or_default() {
@@ -676,11 +674,20 @@ impl<'a> ConversationRuns<'a> {
       .expect("index built")
       .get(&(source.name.to_string(), id))
       .ok_or_else(|| anyhow!("run {} is absent from the conversation index", current_id))?;
-    let index = runs
+    let mut index = runs
       .iter()
       .position(|(_, _, candidate)| candidate == path)
       .ok_or_else(|| anyhow!("run {} is absent from its conversation", current_id))?;
-    Ok(index.checked_sub(1).map(|index| runs[index].2.clone()))
+    while index > 0 {
+      index -= 1;
+      let candidate = runs[index].2.clone();
+      let candidate_objects = ndjson::parse_marker_lines(&candidate, &*RUN_MARKERS)
+        .with_context(|| format!("reading predecessor run {}", run_id(&candidate).unwrap_or("unknown")))?;
+      if last_result(&candidate_objects)?.is_some() {
+        return Ok(Some((candidate, candidate_objects)));
+      }
+    }
+    Ok(None)
   }
 }
 

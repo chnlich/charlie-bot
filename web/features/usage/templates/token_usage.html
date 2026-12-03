@@ -281,9 +281,8 @@
   <ul>
     <li><b>Sources:</b> the local-log sources ({{ ctx.usage_sources|join(', ') }}) feed a
       per-call ledger (<code>usage/ledger.sqlite3</code> under this profile&rsquo;s charliebot home): every
-      capture &mdash; the cron job, the start of every storage-cool sweep,
-      <code>charliebot usage-ledger capture</code>
-      &mdash; upserts one record per API call into it (deduped on the CLI&rsquo;s own message id), and this page
+      capture &mdash; a usage-ledger cron handler or the start of every storage-cool sweep &mdash;
+      upserts one record per API call into it (deduped on the CLI&rsquo;s own message id), and this page
       reads its rows from that ledger alone, as of the last capture; loading the page captures nothing.
       No vendor usage API is called, and ledger rows are never deleted,
       so the numbers stop shrinking when the source logs they were parsed from are pruned. CLC and
@@ -297,7 +296,7 @@
       stamp on the page is in that zone, marked PDT or PST; a week that crosses the clock change runs 169 hours.</li>
     <li><b>API list-price equivalent:</b> each token at its model&rsquo;s standard API list price, with a rate per token
       category. It is what the tokens would cost through the API, not cash spend. A model with no published price, or a
-      ledger category its published rates cannot price, reads N/A; its tokens are left out of the total.</li>
+      ledger category its published rates cannot price, states that reason; its tokens are left out of the total.</li>
     <li><b>Dedupe:</b> Claude Code replays history verbatim on resume / fork, so responses are deduped on <code>message.id</code>.</li>
     <li><b>Codex cumulative totals are not additive:</b> subagent threads inherit the parent&rsquo;s
       <code>total_token_usage</code>, so summing across files double counts; the per-request
@@ -311,7 +310,7 @@
       log){% for src in ctx.usage_sources %}{% set ns = ctx.per_src[src].get('native_start', '') %} &mdash; {{ src }}
       from {{ ns if ns else '(no native records yet)' }}{% endfor %}. The left edge {{ window[0] }} is the
       earliest counted record, not an account start date.</li>
-    <li><b>Cost:</b> this reports tokens only and does not convert to money &mdash; these calls run on subscriptions, not per-token.</li>
+    <li><b>Cost:</b> the USD figures are API list-price equivalents, not cash spend &mdash; these calls run on subscriptions, not per-token.</li>
   </ul>
 
   <p class="foot">Read from the ledger in <b>{{ "%.2f"|format(ctx.elapsed_s) }}&thinsp;s</b> ({{ as_of }}). A capture refreshes it; this page never captures.</p>
@@ -339,6 +338,16 @@ const compact = n => {
 };
 const share = (part, whole) => (whole > 0 ? (part / whole * 100).toFixed(1) : '0.0') + '%';
 const usdText = n => '$' + n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const USD_REASONS = {
+  no_published_price: 'No published list price',
+  unsplit_input: 'Input tokens are not split into fresh and cached input',
+  unpriced_cache_write: 'Cache-write tokens have no published rate',
+};
+const usdReason = code => {
+  const reason = USD_REASONS[code];
+  if (!reason) throw new Error('unknown USD reason: ' + code);
+  return reason;
+};
 const el = (t, cls, txt) => {
   const e = document.createElement(t);
   if (cls) e.className = cls;
@@ -527,14 +536,14 @@ function weekTable(tableId, rows) {
   for (const r of rows) {
     const button = toggler(r.model, 'tg');
     const row = el('tr', 'mrow');
-    // A model with no list price reads N/A and adds nothing to the sum.
+    // A model with no priceable USD figure states its reason and adds nothing to the sum.
     row.append(modelCell(r, button),
       td('Platform', r.segments.map(s => sourceName(s.slot)).join(', '), 'l'),
       td('API calls', fmt(r.calls)),
       td('Output', fmt(r.output)),
       td('Total', fmt(r.total)),
       td('Share of week', share(r.total, weekTotal)),
-      td('API list-price equivalent', r.usd == null ? 'N/A' : usdText(r.usd)));
+      td('API list-price equivalent', r.usd == null ? usdReason(r.usd_reason) : usdText(r.usd)));
     const detail = el('tr', 'xrow');
     detail.hidden = true;
     const wrap = el('td');

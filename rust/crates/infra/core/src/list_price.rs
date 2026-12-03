@@ -71,8 +71,10 @@ pub fn price_models() -> impl Iterator<Item = &'static str> {
 // These are model spellings, not prefix rules: a new version or effort name must be verified before it shares a rate.
 const ALIASES: &[(&str, &str)] = &[
   ("swe-2-max", "swe-2"),
+  ("swe-2-1-max", "swe-2-1"),
   ("gemini-4-argon-high", "gemini-4-argon"),
   ("gemini-4-hydrogen-high", "gemini-4-hydrogen"),
+  ("gemini-4-neon-high", "gemini-4-neon"),
   ("gemini-3.8-flash-high", "gemini-3.8-flash"),
   ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
   ("deepseek-v4.1-flash", "deepseek-flash"),
@@ -364,6 +366,16 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: OPENAI,
     read_on: "2026-06-01",
   },
+  // SWE-2.1's list rate after its promotional periods. Devin publishes no cache-write rate for SWE-2.1.
+  ListPrice {
+    model: "swe-2-1",
+    input: 2.00,
+    cache_read: 0.20,
+    cache_write: None,
+    output: 10.00,
+    source_url: DEVIN,
+    read_on: "2026-12-02",
+  },
   // SWE-2's list rate after the free period. Devin publishes no cache-write rate for SWE-2.
   ListPrice {
     model: "swe-2",
@@ -413,7 +425,9 @@ mod tests {
     for (name, input, read, write, output) in [
       ("gpt-6.1-terra", 1.0, 0.05, Some(1.25), 5.0),
       ("swe-2-max", 3.0, 0.30, None, 15.0),
+      ("swe-2-1-max", 2.0, 0.20, None, 10.0),
       ("gemini-4-argon-high", 4.0, 0.20, None, 20.0),
+      ("gemini-4-neon-high", 3.0, 0.15, None, 15.0),
       ("gemini-3.8-flash-high", 1.5, 0.15, None, 7.5),
       ("gpt-6.2-astra", 8.0, 0.40, Some(10.0), 40.0),
       ("gpt-6.2-sol", 2.0, 0.10, Some(2.5), 10.0),

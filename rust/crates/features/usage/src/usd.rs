@@ -1,6 +1,6 @@
 //! The usage page's API list-price equivalent: a week's merged rows priced at their rows of the shared table
-//! (`charliebot_core::list_price`). A model with no row, or with a ledger category its row cannot price, reads N/A:
-//! its tokens leave the week's total and are counted apart.
+//! (`charliebot_core::list_price`). A model with no row, or with a ledger category its row cannot price, carries the
+//! reason instead of a USD figure: its tokens leave the week's total and are counted apart.
 
 use charliebot_core::list_price::{self, TokenCounts};
 
@@ -13,7 +13,7 @@ pub(crate) struct WeekUsd {
   pub usd: f64,
   /// The tokens of the priced models.
   pub priced_tokens: Count,
-  /// The tokens of the models that read N/A.
+  /// The tokens of the models whose price the ledger cannot calculate.
   pub left_out_tokens: Count,
 }
 
@@ -56,19 +56,59 @@ impl UsdWeeks {
   }
 }
 
-/// A row's list-price equivalent in USD, or `None` when the row reads N/A. The ledger's `in_unsplit` input has no split
-/// into uncached and cached input, so a row that holds any cannot be priced.
-pub(crate) fn row_usd(row: &PageRow) -> Option<f64> {
-  let price = list_price::lookup(&row.model)?;
-  if row.in_unsplit.as_f64() > 0.0 {
-    return None;
+/// Why a row has no list-price equivalent.
+pub(crate) enum RowUsd {
+  Priced(f64),
+  NoPublishedPrice,
+  UnsplitInput,
+  UnpricedCacheWrite,
+}
+
+impl RowUsd {
+  pub(crate) fn usd(&self) -> Option<f64> {
+    match self {
+      RowUsd::Priced(usd) => Some(*usd),
+      _ => None,
+    }
   }
-  price.usd(TokenCounts {
-    input: row.in_fresh.as_f64(),
-    cache_read: row.cache_read.as_f64(),
-    cache_write: row.cache_write.as_f64(),
-    output: row.output.as_f64(),
-  })
+
+  /// The machine-readable reason the payload carries when `usd` is null.
+  pub(crate) fn reason(&self) -> Option<&'static str> {
+    match self {
+      RowUsd::Priced(_) => None,
+      RowUsd::NoPublishedPrice => Some("no_published_price"),
+      RowUsd::UnsplitInput => Some("unsplit_input"),
+      RowUsd::UnpricedCacheWrite => Some("unpriced_cache_write"),
+    }
+  }
+}
+
+/// A row's list-price classification. The ledger's `in_unsplit` input has no split into uncached and cached input, so
+/// a row that holds any cannot be priced.
+pub(crate) fn price_row(row: &PageRow) -> RowUsd {
+  let Some(price) = list_price::lookup(&row.model) else {
+    return RowUsd::NoPublishedPrice;
+  };
+  if row.in_unsplit.as_f64() > 0.0 {
+    return RowUsd::UnsplitInput;
+  }
+  if row.cache_write.as_f64() > 0.0 && price.cache_write.is_none() {
+    return RowUsd::UnpricedCacheWrite;
+  }
+  let usd = price
+    .usd(TokenCounts {
+      input: row.in_fresh.as_f64(),
+      cache_read: row.cache_read.as_f64(),
+      cache_write: row.cache_write.as_f64(),
+      output: row.output.as_f64(),
+    })
+    .expect("the priced categories cover every case the classification admits");
+  RowUsd::Priced(usd)
+}
+
+/// A row's list-price equivalent in USD, or `None` when the row reads its reason instead.
+pub(crate) fn row_usd(row: &PageRow) -> Option<f64> {
+  price_row(row).usd()
 }
 
 /// A dollar amount with two decimals and comma groups, such as `$1,234.56`.

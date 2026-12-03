@@ -1763,6 +1763,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            read it.",
   },
   OwnerRow { name: "separator", owner: "infra/core", hint: "Use `charliebot_core::event_types::SEPARATOR_ROLE`." },
+  OwnerRow {
+    name: "scheduler",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::service_names::SCHEDULER`.",
+  },
+  OwnerRow {
+    name: "merge_pool",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::service_names::MERGE_POOL`.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

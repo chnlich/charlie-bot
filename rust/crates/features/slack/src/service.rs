@@ -2,7 +2,7 @@
 
 use charliebot_chat_threads::channel_service::{ChannelService, ChatChannel};
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
-use charliebot_registry::FeatureContext;
+use charliebot_registry::{FeatureContext, service_names};
 
 use crate::config::SlackConfig;
 use crate::slack_listener::SlackListener;
@@ -12,6 +12,7 @@ pub(crate) type SlackService = ChannelService<SlackListener>;
 
 impl ChatChannel for SlackListener {
   const NAME: &'static str = crate::config::NAME;
+  const SERVICE_NAME: &'static str = service_names::SLACK;
 
   fn listener() -> Self {
     SlackListener

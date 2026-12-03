@@ -11,6 +11,7 @@ use charliebot_core::event_types;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::sequence::SequenceExecutor;
+use charliebot_registry::service_names;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext};
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{
@@ -785,7 +786,7 @@ pub struct SchedulerService {
 
 impl Service for SchedulerService {
   fn name(&self) -> &'static str {
-    "scheduler"
+    service_names::SCHEDULER
   }
 
   fn phase(&self) -> Phase {

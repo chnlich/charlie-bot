@@ -2,7 +2,7 @@
 
 use charliebot_chat_threads::channel_service::{ChannelService, ChatChannel};
 use charliebot_core::credentials::{CredentialValue, Credentials};
-use charliebot_registry::FeatureContext;
+use charliebot_registry::{FeatureContext, service_names};
 
 use crate::config::FeishuConfig;
 use crate::listener::FeishuListener;
@@ -13,6 +13,7 @@ pub(crate) type FeishuService = ChannelService<FeishuListener>;
 
 impl ChatChannel for FeishuListener {
   const NAME: &'static str = crate::package::NAME;
+  const SERVICE_NAME: &'static str = service_names::FEISHU;
 
   fn listener() -> Self {
     FeishuListener

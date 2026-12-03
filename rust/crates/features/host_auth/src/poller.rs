@@ -10,6 +10,7 @@ use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_core::config::HOST_AUTH_SECTION_KEY;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::context::StartupStop;
+use charliebot_registry::service_names;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ pub struct HostAuthPoller {
 
 impl Service for HostAuthPoller {
   fn name(&self) -> &'static str {
-    "host_auth"
+    service_names::HOST_AUTH
   }
 
   fn phase(&self) -> Phase {

@@ -51,6 +51,7 @@ use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{config, event_types, home, logging, paths};
 use charliebot_registry::lifespan::{CloseTimings, Lifespan, StartupOutcome, StepTiming};
 use charliebot_registry::pages::web_templates_directory;
+use charliebot_registry::service_names::{DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK};
 use charliebot_registry::startup_timing::StartupClock;
 use charliebot_registry::templating::Templating;
 use charliebot_registry::{FeatureContext, Registry, StartupState, StartupStop};
@@ -465,46 +466,36 @@ async fn stop_lifespan(lifespan: &mut Lifespan) -> CloseTimings {
   shutdown.closes
 }
 
-/// The `charliebot_shutdown` line: the total shutdown time and the service and shared-client timings.
+/// The services whose shutdown time the `charliebot_shutdown` line reports.
+const REPORTED_STEPS: [&str; 7] = [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_POOL, SCHEDULER, SLACK];
+
+/// The `charliebot_shutdown` line: the total shutdown time, the reported services' shutdown times and the shared-client
+/// timings. A reported service with no record has no `_ms` field and is named in `missing_steps`, so the line never
+/// shows a zero for a service it did not time.
 fn log_shutdown(shutdown_started: Instant, closes: CloseTimings, during_boot: bool) {
-  if during_boot {
-    tracing::info!(
-      boot = true,
-      shutdown_ms = duration_millis(shutdown_started.elapsed()),
-      discord_ms = duration_millis(step_elapsed(&closes.step_closes, "discord")),
-      ext_usage_ms = duration_millis(step_elapsed(&closes.step_closes, "ext_usage")),
-      feishu_ms = duration_millis(step_elapsed(&closes.step_closes, "feishu")),
-      host_auth_ms = duration_millis(step_elapsed(&closes.step_closes, "host_auth")),
-      merge_pool_ms = duration_millis(step_elapsed(&closes.step_closes, "merge_pool")),
-      scheduler_ms = duration_millis(step_elapsed(&closes.step_closes, "scheduler")),
-      slack_ms = duration_millis(step_elapsed(&closes.step_closes, "slack")),
-      // There is no `usage_tally` service, so its timing is zero.
-      usage_tally_ms = 0,
-      http_client_ms = duration_millis(closes.http_client),
-      ws_close_ms = duration_millis(closes.ws_close),
-      "charliebot_shutdown"
-    );
-  } else {
-    tracing::info!(
-      shutdown_ms = duration_millis(shutdown_started.elapsed()),
-      discord_ms = duration_millis(step_elapsed(&closes.step_closes, "discord")),
-      ext_usage_ms = duration_millis(step_elapsed(&closes.step_closes, "ext_usage")),
-      feishu_ms = duration_millis(step_elapsed(&closes.step_closes, "feishu")),
-      host_auth_ms = duration_millis(step_elapsed(&closes.step_closes, "host_auth")),
-      merge_pool_ms = duration_millis(step_elapsed(&closes.step_closes, "merge_pool")),
-      scheduler_ms = duration_millis(step_elapsed(&closes.step_closes, "scheduler")),
-      slack_ms = duration_millis(step_elapsed(&closes.step_closes, "slack")),
-      // There is no `usage_tally` service, so its timing is zero.
-      usage_tally_ms = 0,
-      http_client_ms = duration_millis(closes.http_client),
-      ws_close_ms = duration_millis(closes.ws_close),
-      "charliebot_shutdown"
-    );
-  }
+  let missing: Vec<&str> =
+    REPORTED_STEPS.into_iter().filter(|name| step_ms(&closes.step_closes, name).is_none()).collect();
+  let missing_steps = (!missing.is_empty()).then(|| missing.join(","));
+  tracing::info!(
+    boot = during_boot.then_some(true),
+    shutdown_ms = duration_millis(shutdown_started.elapsed()),
+    discord_ms = step_ms(&closes.step_closes, DISCORD),
+    ext_usage_ms = step_ms(&closes.step_closes, EXT_USAGE),
+    feishu_ms = step_ms(&closes.step_closes, FEISHU),
+    host_auth_ms = step_ms(&closes.step_closes, HOST_AUTH),
+    merge_pool_ms = step_ms(&closes.step_closes, MERGE_POOL),
+    scheduler_ms = step_ms(&closes.step_closes, SCHEDULER),
+    slack_ms = step_ms(&closes.step_closes, SLACK),
+    http_client_ms = duration_millis(closes.http_client),
+    ws_close_ms = duration_millis(closes.ws_close),
+    missing_steps = missing_steps.as_deref(),
+    "charliebot_shutdown"
+  );
 }
 
-fn step_elapsed(step_closes: &[StepTiming], name: &'static str) -> Duration {
-  step_closes.iter().find(|step| step.name == name).map_or(Duration::ZERO, |step| step.elapsed)
+/// One service's shutdown time in milliseconds, or `None` when no record names the service.
+fn step_ms(step_closes: &[StepTiming], name: &str) -> Option<u64> {
+  step_closes.iter().find(|step| step.name == name).map(|step| duration_millis(step.elapsed))
 }
 
 /// The signal exit: restore the default disposition and raise the stop signal again.
@@ -643,6 +634,10 @@ mod tests {
       self.0.push((field.name().to_string(), value.to_string()));
     }
 
+    fn record_str(&mut self, field: &Field, value: &str) {
+      self.0.push((field.name().to_string(), value.to_string()));
+    }
+
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
       self.0.push((field.name().to_string(), format!("{value:?}")));
     }
@@ -662,9 +657,7 @@ mod tests {
   fn shutdown_line_has_fields_and_each_close_is_numeric() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
-    let step_closes = ["discord", "ext_usage", "feishu", "host_auth", "merge_pool", "scheduler", "slack"]
-      .map(|name| StepTiming { name, elapsed: Duration::ZERO })
-      .into();
+    let step_closes = REPORTED_STEPS.map(|name| StepTiming { name, elapsed: Duration::ZERO }).into();
     let closes =
       CloseTimings { step_closes, http_client: Duration::from_millis(3), ws_close: Duration::from_millis(5) };
     log_shutdown(Instant::now(), closes, false);
@@ -687,7 +680,6 @@ mod tests {
         "scheduler_ms",
         "shutdown_ms",
         "slack_ms",
-        "usage_tally_ms",
         "ws_close_ms",
       ]
     );
@@ -700,7 +692,6 @@ mod tests {
       "merge_pool_ms",
       "scheduler_ms",
       "slack_ms",
-      "usage_tally_ms",
       "http_client_ms",
       "ws_close_ms",
     ] {
@@ -712,6 +703,30 @@ mod tests {
     }
     assert_eq!(events[0].iter().find(|(name, _)| name == "http_client_ms").unwrap().1, "3");
     assert_eq!(events[0].iter().find(|(name, _)| name == "ws_close_ms").unwrap().1, "5");
+  }
+
+  #[test]
+  fn shutdown_line_omits_a_reported_step_with_no_record_and_names_it() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let _capture = charliebot_core::test_support::install_events(Arc::new(Capture(Arc::clone(&events))));
+    let step_closes = REPORTED_STEPS
+      .into_iter()
+      .filter(|name| *name != DISCORD)
+      .map(|name| StepTiming { name, elapsed: Duration::from_millis(4) })
+      .collect();
+    let closes =
+      CloseTimings { step_closes, http_client: Duration::from_millis(3), ws_close: Duration::from_millis(5) };
+    log_shutdown(Instant::now(), closes, false);
+
+    let events = events.lock().unwrap();
+    let fields = &events[0];
+    assert!(
+      fields.iter().all(|(name, _)| name != "discord_ms"),
+      "a step with no record must not show a zero field: {fields:?}"
+    );
+    let missing = fields.iter().find(|(name, _)| name == "missing_steps").map(|(_, value)| value.as_str());
+    assert_eq!(missing, Some("discord"), "the line names the step with no record: {fields:?}");
+    assert_eq!(fields.iter().find(|(name, _)| name == "slack_ms").unwrap().1, "4");
   }
 
   #[test]

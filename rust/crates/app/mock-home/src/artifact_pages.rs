@@ -193,7 +193,8 @@ mod tests {
       })
       .collect();
     let recordings = voice_recordings::plan(Shape::ServeTaskTree, &hosts, 1, Language::Mixed).unwrap();
-    for (index, runs) in recordings.iter().enumerate() {
+    let indexed_recordings = recordings.iter().enumerate();
+    for (index, runs) in indexed_recordings {
       let dir = tempfile::tempdir().unwrap();
       voice_recordings::write(dir.path(), runs).unwrap();
       for entry in fs::read_dir(dir.path().join("voice")).unwrap() {

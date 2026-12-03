@@ -439,7 +439,8 @@ fn set_tree_old(tree: &Path) {
 
   let mut paths = Vec::new();
   collect(tree, &mut paths);
-  for path in paths.into_iter().rev() {
+  let reversed_paths = paths.into_iter().rev();
+  for path in reversed_paths {
     fs::File::open(&path)
       .expect("open tree entry to set its age")
       .set_modified(SystemTime::UNIX_EPOCH)
@@ -1155,7 +1156,8 @@ fn a_dry_run_and_a_real_sweep_select_the_same_trees() {
     "would-remove-age:",
     "would-remove-age:",
   ];
-  for (index, dry) in dry_outcomes.iter().enumerate() {
+  let indexed_dry_outcomes = dry_outcomes.iter().enumerate();
+  for (index, dry) in indexed_dry_outcomes {
     let real = &real_outcomes[index];
     assert!(dry.starts_with(expected[index]), "case {index} dry-run outcome {dry}");
     if dry.starts_with("would-remove-") {

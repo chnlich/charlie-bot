@@ -1808,7 +1808,8 @@ mod tests {
     let mut content = String::new();
     let mut thinking = String::new();
     let mut tools = Value::Null;
-    for (index, expected_frame) in expected.iter().enumerate() {
+    let indexed_frames = expected.iter().enumerate();
+    for (index, expected_frame) in indexed_frames {
       let Some(frame) = actual.next() else {
         panic!("{case}: the feed ended before frame {index}; expected {expected_frame:?}");
       };

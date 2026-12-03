@@ -1034,7 +1034,8 @@ mod tests {
     let decoded: Vec<CompactValue> =
       text.lines().map(|line| checkpoint_line(line.as_bytes(), &keys).unwrap()).collect();
     assert_eq!(decoded.len(), kept.len(), "{text}");
-    for (decoded, kept) in decoded.iter().zip(&kept) {
+    let decoded_and_kept = decoded.iter().zip(&kept);
+    for (decoded, kept) in decoded_and_kept {
       assert_eq!(decoded, kept.as_ref());
     }
     let written: Vec<&str> = text.lines().collect();

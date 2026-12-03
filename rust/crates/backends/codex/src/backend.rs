@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+use super::host::CODEX_HOME_DIR_NAME;
 use super::options::CodexOptions;
 use super::text::is_truthy;
 use super::translate::{CodexTranslator, FILE_WRITE};
@@ -387,7 +388,7 @@ fn codex_home(env: &Env) -> anyhow::Result<PathBuf> {
     Some(home) => Ok(PathBuf::from(home)),
     None => env
       .get("HOME")
-      .map(|home| Path::new(home).join(".codex"))
+      .map(|home| Path::new(home).join(CODEX_HOME_DIR_NAME))
       .context("the Codex child environment has neither CODEX_HOME nor HOME"),
   }
 }

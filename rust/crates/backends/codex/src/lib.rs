@@ -20,7 +20,7 @@ mod usage_sweep;
 
 pub use api::{PACKAGE, register, register_with_host};
 pub use backend::CodexBackend;
-pub use host::{CodexHost, codex_home};
+pub use host::{CODEX_HOME_DIR_NAME, CodexHost, codex_home};
 pub use resolver::{CodexSessionHost, CodexUsageResolver};
 pub use translate::FILE_WRITE;
 pub use usage_logs::{USAGE_SOURCE, session_id};

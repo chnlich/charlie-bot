@@ -995,6 +995,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use the `TASK_FILE_NAME` of `backends/charlie_code/src/charlie_code_cli.rs`.",
   },
   OwnerRow { name: ".claude", owner: "infra/core", hint: "Use `charliebot_core::home::CLAUDE_CONFIG_DIR_NAME`." },
+  OwnerRow { name: ".codex", owner: "backends/codex", hint: "Use `charliebot_codex::CODEX_HOME_DIR_NAME`." },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
   OwnerRow { name: "PreToolUse", owner: "infra/core", hint: "Use `charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT`." },

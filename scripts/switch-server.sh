@@ -163,7 +163,10 @@ export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
 # The host release lock comes from scripts/release/lock.sh, the one definition: the detached run below takes the
 # lock, and a sourced copy reaches none of it.
 . "$SCRIPT_DIR/release/lock.sh"
-. "$SCRIPT_DIR/release/executor.sh"
+if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
+  echo "switch-server.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
+  exit 1
+fi
 # The prior switch's record and the server log its stop led to: check A reads them through these two functions.
 . "$SCRIPT_DIR/switch/prior-record.sh"
 # The live runs at a stop: runs_missing_from and record_live_runs, the second read before the old server's SIGTERM.
@@ -1921,7 +1924,7 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
 
-release_executor_check "$CURRENT/charliebot" "$HOME_DIR"
+release_executor_check "$CURRENT/charliebot" "$HOME_DIR" || exit 1
 
 if [ -n "$DETACHED_LOG" ]; then
   run_detached

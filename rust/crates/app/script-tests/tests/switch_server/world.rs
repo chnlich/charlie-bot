@@ -268,6 +268,7 @@ impl World {
     // The test process may run inside an agent turn, whose run token must not reach the switch: a test names one itself.
     let mut env = sandbox.env();
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    env.remove("CHARLIEBOT_REPO_ROOT");
     env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
     env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), releases.display().to_string());
     env.insert("CHARLIEBOT_LOG_DIR".to_string(), logs.display().to_string());
@@ -917,11 +918,7 @@ preflight
   pub fn home_helper_unchecked(&self, mode: &str) -> Run {
     let scan_impl = if mode == "scan" { format!(" rust {}", self.old_sha) } else { String::new() };
     let script = format!("source \"$1\" rust {} && REPO_ROOT=\"$3\" && home_helper \"$2\"{scan_impl}", self.rust_sha);
-    let mut env = self.sandbox.env();
-    env.insert("CHARLIEBOT_HOME".to_string(), self.home.display().to_string());
-    // The helper binary is chosen from the release root, as the switch chooses it.
-    env.insert("CHARLIEBOT_RELEASES_DIR".to_string(), self.releases.display().to_string());
-    let mut command = harness::command("bash", &env);
+    let mut command = harness::command("bash", &self.env);
     command.args(["-c", script.as_str(), "bash"]).arg(repo_switch()).arg(mode).arg(&self.clone);
     harness::run(&mut command)
   }

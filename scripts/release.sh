@@ -45,7 +45,7 @@
 # binaries stay in the temporary directory, which every exit of the script removes, a failed stage and an interrupt
 # included, and can be re-downloaded from CI for 30 days.
 #
-# Environment: CHARLIEBOT_HOME (default $HOME/.charliebot, used to read the server port for the caller gate);
+# Environment: CHARLIEBOT_HOME (default $HOME/.charliebot, used to read the server address for the caller gate);
 # CHARLIEBOT_RELEASES_DIR (default $HOME/charliebot-releases); CHARLIEBOT_RELEASE_LOG_DIR (default
 # $HOME/charliebot-release-logs; stage logs and evidence live here, outside the repository and the release directory,
 # and are kept after a failure).
@@ -65,7 +65,10 @@ readonly KEPT_VERSIONS=10
 
 # The host release lock, defined once in scripts/release/lock.sh.
 . "$SCRIPT_DIR/release/lock.sh"
-. "$SCRIPT_DIR/release/executor.sh"
+if ! . "$SCRIPT_DIR/release/executor.sh" || ! declare -F release_executor_check >/dev/null; then
+  echo "release.sh: cannot load release executor check from $SCRIPT_DIR/release/executor.sh" >&2
+  exit 1
+fi
 
 usage() {
   echo "usage: release.sh <full main commit>" >&2
@@ -80,7 +83,7 @@ refuse() {
 [ $# -eq 1 ] || usage
 COMMIT=$1
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || refuse "$COMMIT is not a full 40-character commit sha"
-release_executor_check "$RELEASES_DIR/current/charliebot" "$HOME_DIR"
+release_executor_check "$RELEASES_DIR/current/charliebot" "$HOME_DIR" || exit 1
 
 # The lock covers every stage from here to the exit, and the preflight too, so a second release stops before it
 # races this one for a trial port.

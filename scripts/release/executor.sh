@@ -6,11 +6,11 @@ release_executor_refuse() {
   exit 1
 }
 
-# The current release CLI reads the configured port; the run token authorizes each /runs request.
+# The current release CLI reads the configured address; the run token authorizes each /runs request.
 release_executor_check() {
   [[ ${CHARLIEBOT_RUN_TOKEN+x} ]] || return 0
 
-  local token=$CHARLIEBOT_RUN_TOKEN payload_b64 payload_json session_id run_id port session_path cursor cursor_path
+  local token=$CHARLIEBOT_RUN_TOKEN payload_b64 payload_json session_id run_id host port session_path cursor cursor_path
   local response curl_status http_status body records record_count kind
   [[ $token == *.* ]] || release_executor_refuse "CHARLIEBOT_RUN_TOKEN has no payload separator"
   payload_b64=${token%%.*}
@@ -47,17 +47,20 @@ release_executor_check() {
   local helper_bin=$1 home=$2
   [[ -x $helper_bin ]] || release_executor_refuse "the current release CLI is unavailable at $helper_bin"
   local config
-  config=$("$helper_bin" switch-helper home-helper config "$home" 2>/dev/null) \
-    || release_executor_refuse "cannot read the server port from $home through switch-helper home-helper config"
-  port=${config%%$'\n'*}
-  [[ $port =~ ^[0-9]+$ ]] || release_executor_refuse "the current release CLI returned an invalid server port"
+  config=$(CHARLIEBOT_HOME="$home" "$helper_bin" config get server 2>&1) \
+    || release_executor_refuse "cannot read the server address from $home through config get server: $config"
+  host=$(jq -er '.host | select(type == "string" and length > 0)' <<<"$config" 2>/dev/null) \
+    || release_executor_refuse "config get server returned an invalid server host"
+  port=$(jq -er '.port | select(type == "number" and floor == . and . > 0 and . <= 65535)' <<<"$config" 2>/dev/null) \
+    || release_executor_refuse "config get server returned an invalid server port"
+  [[ $host != *:* || $host == \[*\] ]] || host="[$host]"
   command -v curl >/dev/null 2>&1 || release_executor_refuse "curl is unavailable for the /runs request"
 
   session_path=$(jq -rn --arg value "$session_id" '$value | @uri') \
     || release_executor_refuse "cannot encode the token session_id for the /runs request"
   cursor=
   while :; do
-    local url="http://127.0.0.1:$port/api/sessions/$session_path/runs?limit=500"
+    local url="http://$host:$port/api/sessions/$session_path/runs?limit=500"
     if [[ -n $cursor ]]; then
       cursor_path=$(jq -rn --arg value "$cursor" '$value | @uri') \
         || release_executor_refuse "cannot encode the /runs next_cursor"

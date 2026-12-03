@@ -18,6 +18,7 @@ const WORKER_RUN: &str = "worker-run";
 const MANAGER_SESSION: &str = "manager-session";
 const MANAGER_RUN: &str = "manager-run";
 const COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SERVER_HOST: &str = "127.0.0.2";
 
 struct Reply {
   status: u16,
@@ -32,7 +33,7 @@ struct FakeServer {
 
 impl FakeServer {
   fn start(replies: Vec<Reply>) -> Self {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the fake server");
+    let listener = TcpListener::bind((SERVER_HOST, 0)).expect("bind the fake server");
     let port = listener.local_addr().expect("the fake server address").port();
     listener.set_nonblocking(true).expect("make the fake server nonblocking");
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -133,6 +134,8 @@ impl World {
     env.insert("XDG_RUNTIME_DIR".into(), sandbox.root().join("runtime").display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into());
     env.insert("CALLER_CHECK_MARKER".into(), marker.display().to_string());
+    env.insert("NO_PROXY".into(), SERVER_HOST.into());
+    env.insert("no_proxy".into(), SERVER_HOST.into());
 
     sandbox.stub("systemctl", "printf 'systemctl\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 0\n");
     sandbox.stub("systemd-run", "printf 'systemd-run\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
@@ -188,8 +191,14 @@ fn write_cli(path: &Path) {
   fs::write(
     path,
     r#"#!/bin/sh
-if [ "$1 $2 $3" = 'switch-helper home-helper config' ]; then
-  printf '%s\n%s\n' "$CALLER_CHECK_PORT" unused
+if [ "$1 $2 $3" = 'config get server' ]; then
+  if [ "${CALLER_CHECK_CONFIG_ERROR:-}" = 1 ]; then
+    echo 'config.yaml is unreadable' >&2
+    exit 1
+  fi
+  printf '{"host":"127.0.0.2","port":%s}\n' "$CALLER_CHECK_PORT"
+else
+  exit 1
 fi
 "#,
   )
@@ -211,6 +220,48 @@ fn runs_page(items: Value, next_cursor: Value) -> Reply {
 
 fn run_record(run_id: &str, kind: &str) -> Value {
   json!({"id": run_id, "kind": kind})
+}
+
+#[test]
+fn release_refuses_unavailable_executor_before_side_effects() {
+  assert_entry_point_refuses_unavailable_executor("release.sh");
+}
+
+#[test]
+fn switch_refuses_unavailable_executor_before_side_effects() {
+  assert_entry_point_refuses_unavailable_executor("switch-server.sh");
+}
+
+fn assert_entry_point_refuses_unavailable_executor(script: &str) {
+  let world = World::new();
+  let helper = world.scripts.join("release/executor.sh");
+  for helper_content in [None, Some("# no check function\n"), Some("return 1\n")] {
+    if let Some(content) = helper_content {
+      fs::write(&helper, content).expect("write the test helper");
+    } else {
+      fs::remove_file(&helper).expect("remove the helper from the test copy");
+    }
+
+    let run = world.run(script, &world.env_for(0, None));
+
+    assert_ne!(run.code, 0, "{}", run.describe());
+    assert!(run.stderr.contains("release/executor.sh"), "{}", run.describe());
+    assert!(!world.has_side_effects(), "{}", run.describe());
+  }
+}
+
+#[test]
+fn unreadable_server_address_refuses_before_side_effects() {
+  let world = World::new();
+  let token = token(MANAGER_SESSION, MANAGER_RUN, "manager");
+  let mut env = world.env_for(0, Some(&token));
+  env.insert("CALLER_CHECK_CONFIG_ERROR".into(), "1".into());
+
+  let run = world.run("release.sh", &env);
+
+  assert_ne!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("config.yaml is unreadable"), "{}", run.describe());
+  assert!(!world.has_side_effects(), "{}", run.describe());
 }
 
 #[test]

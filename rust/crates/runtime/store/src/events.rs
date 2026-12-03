@@ -2220,6 +2220,19 @@ mod tests {
     assert_eq!(suffix.events[suffix.start_index]["id"].as_str(), Some("second"));
   }
 
+  /// The `\n`-separated segments of `bytes`, as `slice::split` yields them. memchr finds the newlines, because a
+  /// per-byte `split` is slow in the unoptimized test build.
+  fn newline_segments(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for index in memchr_iter(b'\n', bytes) {
+      segments.push(&bytes[start..index]);
+      start = index + 1;
+    }
+    segments.push(&bytes[start..]);
+    segments
+  }
+
   /// Reference implementation used to check that returned tail lines keep their existing content.
   fn read_ndjson_tail_lines_before(path: &Path, file_size: u64, take: usize) -> StoreResult<(Vec<Vec<u8>>, usize)> {
     let mut file = fs::File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
@@ -2230,7 +2243,7 @@ mod tests {
       let mut window = Vec::with_capacity(TAIL_WINDOW_SIZE);
       file.read_to_end(&mut window).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
       tail_bytes_read = window.len();
-      let mut lines: Vec<&[u8]> = window.split(|byte| *byte == b'\n').skip(1).collect();
+      let mut lines: Vec<&[u8]> = newline_segments(&window).into_iter().skip(1).collect();
       if lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
       }
@@ -2242,7 +2255,7 @@ mod tests {
     file.seek(SeekFrom::Start(0)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    let mut lines = newline_segments(&bytes);
     if bytes.ends_with(b"\n") {
       lines.pop();
     }
@@ -2322,14 +2335,17 @@ mod tests {
   fn tail_lines_equal_the_previous_read_past_the_window() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
+    // One line longer than the read window starts before the window, so the first window holds only the tail lines.
+    // Each take past them steps back across that line, and the takes of 41 and up read past the window.
     let mut log = String::new();
-    for index in 0..12_000 {
-      log.push_str(&format!("{{\"id\":\"event-{index}\",\"text\":\"{}\"}}\n", "t".repeat(index % 90)));
+    for index in 0..5_000 {
+      log.push_str(&format!("{{\"id\":{index}}}\n"));
     }
-    log.push_str(&format!("{}\n", "L".repeat(600 * 1024)));
+    log.push_str(&format!("{}\n", "L".repeat(TAIL_WINDOW_SIZE + 1)));
     for index in 0..40 {
       log.push_str(&format!("{{\"id\":\"tail-{index}\"}}\n\n"));
     }
+    assert!(log.len() > TAIL_WINDOW_SIZE, "the fixture must be larger than the read window");
     fs::write(&path, &log).unwrap();
     for take in [1, 2, 7, 40, 41, 5_000, 13_000] {
       let expected = read_ndjson_tail_lines_before(&path, log.len() as u64, take).unwrap().0;

@@ -27,6 +27,7 @@ pub mod registry;
 mod render_binding;
 pub mod route_claims;
 pub mod sequence;
+pub mod service_names;
 mod service_task;
 pub mod sidebar;
 mod startup_stop;

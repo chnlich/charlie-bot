@@ -14,6 +14,7 @@ use charliebot_core::fsutil;
 use charliebot_core::text_repr::{self, is_truthy, type_name, value_str};
 use charliebot_core::timefmt;
 use charliebot_registry::FeatureContext;
+use charliebot_registry::service_names;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext};
 use flate2::{Compression, GzBuilder};
 use futures_util::future::BoxFuture;
@@ -101,7 +102,7 @@ pub(crate) struct MergePool;
 
 impl Service for MergePool {
   fn name(&self) -> &'static str {
-    "merge_pool"
+    service_names::MERGE_POOL
   }
 
   fn phase(&self) -> Phase {

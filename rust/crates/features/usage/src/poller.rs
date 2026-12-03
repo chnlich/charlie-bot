@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use charliebot_registry::FeatureContext;
+use charliebot_registry::service_names;
 use charliebot_registry::usage::QuotaAccount;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
 use charliebot_store::SIDEBAR_CHANNEL;
@@ -23,7 +24,7 @@ pub struct ExtUsagePoller {
 
 impl Service for ExtUsagePoller {
   fn name(&self) -> &'static str {
-    "ext_usage"
+    service_names::EXT_USAGE
   }
 
   fn phase(&self) -> Phase {

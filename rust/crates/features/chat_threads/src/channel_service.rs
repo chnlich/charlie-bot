@@ -32,13 +32,16 @@ pub trait ChannelListener: Send + Sync + 'static {
 }
 
 /// A chat channel's entrypoint identity: the listener its service runs, the platform name its credentials section
-/// and service name spell, and the gate its stored settings pass.
+/// spells, the name its service registers under, and the gate its stored settings pass.
 ///
 /// The channel's crate implements this for its listener and names the registered service by the alias
 /// `type <Channel>Service = ChannelService<Listener>`. The `Service` lifecycle is implemented once, here.
 pub trait ChatChannel: ChannelListener + Sized {
-  /// The platform name that the credentials section, the service name and the task prefixes spell.
+  /// The platform name that the credentials section and the task prefixes spell.
   const NAME: &'static str;
+
+  /// The name the entrypoint service registers under, one of `charliebot_registry::service_names`.
+  const SERVICE_NAME: &'static str;
 
   /// The listener value the entrypoint service runs.
   fn listener() -> Self;
@@ -73,7 +76,7 @@ impl<L: ChatChannel> Default for ChannelService<L> {
 
 impl<L: ChatChannel> Service for ChannelService<L> {
   fn name(&self) -> &'static str {
-    self.channel
+    L::SERVICE_NAME
   }
 
   fn phase(&self) -> Phase {
@@ -221,6 +224,7 @@ mod tests {
 
   impl ChatChannel for FakeChannel {
     const NAME: &'static str = "fake";
+    const SERVICE_NAME: &'static str = "fake";
 
     fn listener() -> Self {
       FakeChannel

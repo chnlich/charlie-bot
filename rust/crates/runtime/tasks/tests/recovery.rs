@@ -2348,7 +2348,8 @@ async fn restart_replay_sends_no_pending_trigger_notice_for_runs_that_ended_befo
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
   let runs = ["run-a", "run-b", "run-c"];
-  for (run_id, ended_at) in runs.iter().zip(["2026-11-19T09:00:00Z", "2026-11-19T09:10:00Z", "2026-11-19T09:20:00Z"]) {
+  let runs_ended_at = runs.iter().zip(["2026-11-19T09:00:00Z", "2026-11-19T09:10:00Z", "2026-11-19T09:20:00Z"]);
+  for (run_id, ended_at) in runs_ended_at {
     ended_success_run(&stack, &worker.id, run_id, ended_at).await?;
   }
   write_pending_trigger(&stack, &worker.id, "ci gate", "2026-11-19T18:30:00Z", "2099-01-01T00:00:00Z")?;

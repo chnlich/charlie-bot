@@ -183,7 +183,9 @@ fn error_text(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<S
   if !path.is_file() {
     return Ok(String::new());
   }
-  for line in std::fs::read_to_string(path)?.lines().filter(|line| !line.trim().is_empty()) {
+  let text = std::fs::read_to_string(path)?;
+  let non_blank_lines = text.lines().filter(|line| !line.trim().is_empty());
+  for line in non_blank_lines {
     let event: Value = serde_json::from_str(line)?;
     if event["type"] == "error" {
       return Ok(event["message"].as_str().or_else(|| event["content"].as_str()).unwrap_or_default().to_string());
@@ -3846,7 +3848,8 @@ async fn launch_devin_error_worker(
   let root = tempfile::tempdir()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  for (index, call) in calls.iter().enumerate() {
+  let numbered_calls = calls.iter().enumerate();
+  for (index, call) in numbered_calls {
     stage_devin_response(&fake_bin, index + 1, call.stderr, call.exit_code, call.succeeded)?;
   }
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());

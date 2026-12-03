@@ -447,7 +447,8 @@ mod tests {
   /// One PNG at each window size, named `shot-<index>`.
   fn write_window_shots(dir: &Path, first: usize, count: usize) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for (offset, (width, height)) in WINDOW_SIZES.iter().enumerate() {
+    let numbered_window_sizes = WINDOW_SIZES.iter().enumerate();
+    for (offset, (width, height)) in numbered_window_sizes {
       for copy in 0..count {
         paths.push(write_png(dir, &format!("shot-{}.png", first + offset * count + copy), *width, *height));
       }
@@ -698,7 +699,8 @@ mod tests {
   /// event by a `tool_result` that is an error when the file is in `errors`.
   fn review_record(dir: &Path, reads: &[&str], errors: &[&str]) -> PathBuf {
     let mut lines = Vec::new();
-    for (index, name) in reads.iter().enumerate() {
+    let numbered_reads = reads.iter().enumerate();
+    for (index, name) in numbered_reads {
       let id = format!("toolu_{index}");
       lines.push(
         serde_json::json!({"type": "assistant", "message": {"content": [

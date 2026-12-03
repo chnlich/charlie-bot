@@ -1179,7 +1179,8 @@ BBBB
       (NOW, RefusalRule::RefuseOnFindings),
     ];
     assert_eq!(REGISTRY.len(), expected.len());
-    for ((name, refusal), registered) in expected.into_iter().zip(REGISTRY.iter()) {
+    let expected_and_registered = expected.into_iter().zip(REGISTRY.iter());
+    for ((name, refusal), registered) in expected_and_registered {
       let found = row(name).expect("each registered name resolves to its row");
       assert_eq!((found.name, found.refusal), (registered.name, registered.refusal));
       assert_eq!((registered.name, registered.refusal), (name, refusal));

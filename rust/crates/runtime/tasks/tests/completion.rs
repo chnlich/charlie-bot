@@ -1583,7 +1583,8 @@ async fn sequence_noncompleted_outcomes_record_evidence_as_content() {
   // Blocked, failed and cancelled outcomes each record their evidence as content.
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  for (index, outcome) in ["blocked", "failed", "cancelled"].into_iter().enumerate() {
+  let numbered_outcomes = ["blocked", "failed", "cancelled"].into_iter().enumerate();
+  for (index, outcome) in numbered_outcomes {
     let child = h
       .base
       .create_task(&format!("child-{index}"), Some(&root.id), TaskProfile::Worker, &format!("Child {index}"))
@@ -1890,7 +1891,8 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
     .await
     .unwrap();
   assert_eq!(input["id"], "new-input");
-  for (node, subscription) in nodes.into_iter().zip(subscriptions.iter_mut()) {
+  let node_subscriptions = nodes.into_iter().zip(subscriptions.iter_mut());
+  for (node, subscription) in node_subscriptions {
     assert_eq!(h.base.store.task_state(node).unwrap(), "open");
     let events = h.base.store.load_all_facts(node).unwrap();
     let reopens = events.iter().filter(|event| event["type"] == event_types::TASK_REOPENED).collect::<Vec<_>>();

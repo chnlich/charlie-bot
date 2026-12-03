@@ -131,7 +131,8 @@ impl ScriptedCompletion {
       }
       let mut restored = Vec::new();
       let mut announcements = Vec::new();
-      for node_id in chain.into_iter().rev() {
+      let chain_oldest_first = chain.into_iter().rev();
+      for node_id in chain_oldest_first {
         let history = self.store.load_all_facts(&node_id)?;
         let lifecycle = history
           .iter()

@@ -1533,9 +1533,9 @@ mod tests {
     let adapter = features.startup.require::<charliebot_tasks::execution::TaskExecutionAdapter>().unwrap();
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
 
-    for (position, prompt) in
-      [task_spec_markdown("Select candidates."), task_spec_markdown("Review the diff.")].into_iter().enumerate()
-    {
+    let numbered_prompts =
+      [task_spec_markdown("Select candidates."), task_spec_markdown("Review the diff.")].into_iter().enumerate();
+    for (position, prompt) in numbered_prompts {
       let run = register_step_run(
         &tree,
         &leaf.id,

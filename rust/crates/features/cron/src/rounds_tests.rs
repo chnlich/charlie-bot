@@ -46,7 +46,8 @@ fn repo_owned_default_scheduled_prompts_declare_their_outputs() {
   let defaults: Value = serde_yaml::from_str(&text).unwrap();
   for task in defaults[crate::seed::SCHEDULED_TASKS_KEY].as_array().unwrap() {
     let mut paths: Vec<&str> = task.get("prompt_file").and_then(Value::as_str).into_iter().collect();
-    for step in task.get("steps").and_then(Value::as_array).into_iter().flatten() {
+    let steps = task.get("steps").and_then(Value::as_array).into_iter().flatten();
+    for step in steps {
       paths.extend(step.get("prompt_file").and_then(Value::as_str));
     }
     for path in paths {

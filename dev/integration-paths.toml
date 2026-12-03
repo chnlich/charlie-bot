@@ -62,9 +62,10 @@ rust = "binary_id(charliebot-script-tests::improve) + binary_id(charliebot-scrip
 paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.sh", "scripts/install-slice-units.sh", "scripts/release.sh", "scripts/release/**", "scripts/setup.sh", "scripts/systemd/**"]
 rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::setup_scripts)"
 
-# The live capture stage the switch and a rerun share: its access-key tests run the page capture in a real Chrome.
+# The live capture stage the switch and a rerun share: its access-key tests run the page capture in a real Chrome. The
+# capture imports the input profile of dev/improve/ux-input-profile.mjs, which the kit's screenshot driver imports too.
 [[entry]]
-paths = ["scripts/live-shot.mjs", "scripts/live-capture.sh"]
+paths = ["scripts/live-shot.mjs", "scripts/live-capture.sh", "dev/improve/ux-input-profile.mjs"]
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
 [[entry]]

@@ -148,6 +148,10 @@ fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
 
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
+/// The desktop window size of the capture tests: one of the sizes the input profile names.
+const DESKTOP_SIZE: (u32, u32) = (1536, 900);
+/// The phone window size, which the input profile names as touch with no hover.
+const PHONE_SIZE: (u32, u32) = (390, 844);
 
 /// One request an origin received: its request target, its raw head, and the status it answered.
 #[derive(Clone, Debug)]
@@ -269,13 +273,24 @@ fn second_origin() -> Respond {
   })
 }
 
-/// One `live-shot.mjs` capture of `view` from `base`, at 800x600, with the stand-in's access key in the environment.
-fn run_live_shot(sandbox: &Sandbox, base: &str, view: &str, out: &Path) -> Run {
+/// One `live-shot.mjs` capture of `view` from `base` at the window size `size`, with the stand-in's access key in the
+/// environment.
+fn run_live_shot_at(sandbox: &Sandbox, base: &str, view: &str, size: (u32, u32), out: &Path) -> Run {
   let mut env = sandbox.env();
   env.insert("CHARLIEBOT_ACCESS_KEY".to_string(), LIVE_KEY.to_string());
   let mut command = harness::command("node", &env);
-  command.arg(harness::repo_root().join("scripts/live-shot.mjs")).arg(base).arg(view).args(["800", "600"]).arg(out);
+  command
+    .arg(harness::repo_root().join("scripts/live-shot.mjs"))
+    .arg(base)
+    .arg(view)
+    .args([size.0.to_string(), size.1.to_string()])
+    .arg(out);
   harness::run(&mut command)
+}
+
+/// One `live-shot.mjs` capture of `view` from `base` at the desktop window size.
+fn run_live_shot(sandbox: &Sandbox, base: &str, view: &str, out: &Path) -> Run {
+  run_live_shot_at(sandbox, base, view, DESKTOP_SIZE, out)
 }
 
 /// A stand-in origin that answers every request with the login page, as the server does to a key it does not accept.
@@ -345,10 +360,11 @@ fn prompt_showing() -> Respond {
 }
 
 /// The arguments `live-shot.mjs` hands Chrome at launch. A stub Chrome records them and exits at once, so the capture
-/// fails at launch: the recorded arguments are the launch's own, and no page loads.
+/// fails at launch: the recorded arguments are the launch's own, and no page loads. The input profile's blink setting
+/// is pinned here, so a change to the profile's launch arguments reaches this test.
 #[test]
 #[ignore = "integration"]
-fn test_the_capture_launches_chrome_with_its_scrollbars_shown() {
+fn test_the_capture_launches_chrome_with_the_input_profile_and_its_scrollbars_shown() {
   let sandbox = Sandbox::new();
   let chrome = sandbox.dir("chrome").join("chrome");
   let recorded = sandbox.dir("chrome").join("arguments.txt");
@@ -371,7 +387,7 @@ exit 1
     .arg(harness::repo_root().join("scripts/live-shot.mjs"))
     .arg("http://127.0.0.1:9")
     .arg(VIEW)
-    .args(["800", "600"])
+    .args([DESKTOP_SIZE.0.to_string(), DESKTOP_SIZE.1.to_string()])
     .arg(sandbox.root().join("view.png"));
   let run = harness::run(&mut command);
 
@@ -379,6 +395,10 @@ exit 1
   let arguments: Vec<&str> = arguments.lines().collect();
   assert!(arguments.contains(&"--remote-debugging-pipe"), "the stub was not launched: {arguments:?}");
   assert!(!arguments.contains(&"--hide-scrollbars"), "the capture hides the scrollbars: {arguments:?}");
+  assert!(
+    arguments.contains(&"--blink-settings=primaryHoverType=2,primaryPointerType=4"),
+    "the capture launches Chrome without the input profile: {arguments:?}"
+  );
   assert_eq!(run.code, 1, "{}", run.describe());
 }
 
@@ -520,6 +540,87 @@ fn test_a_capture_accepts_the_charliebot_diff_page() {
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(out.exists(), "the Diff Viewer page was not captured: {}", run.describe());
+}
+
+/// The app's page as the stand-in serves it to a request that carries the key, with `page` as its body. A request
+/// without the key gets the login page.
+fn keyed_page(page: String) -> Respond {
+  Arc::new(move |_target, head| {
+    if !carries_key(head) {
+      return (401, "text/html", LOGIN_PAGE.to_string());
+    }
+    (200, "text/html", page.clone())
+  })
+}
+
+/// The app's page as a browser that did not take the input profile shows it: the script before the app's own answers
+/// the hover and pointer queries as a desktop mouse does, at every size.
+fn desktop_readings_page() -> Respond {
+  let desktop_answers = "window.matchMedia = (query) => ({ media: query, \
+    matches: query === '(hover: hover)' || query === '(pointer: fine)' });\n";
+  keyed_page(APP_PAGE.replace("<script>\n", &format!("<script>\n{desktop_answers}")))
+}
+
+/// The width and height that a PNG's IHDR chunk names.
+fn picture_size(path: &Path) -> (u32, u32) {
+  let bytes = fs::read(path).expect("the picture");
+  let width = u32::from_be_bytes(bytes[16..20].try_into().expect("four bytes"));
+  let height = u32::from_be_bytes(bytes[20..24].try_into().expect("four bytes"));
+  (width, height)
+}
+
+/// A capture at the phone size runs under the touch profile: the page's hover and pointer answers pass the check, and
+/// the picture is the phone size.
+#[test]
+#[ignore = "integration"]
+fn test_a_phone_size_capture_passes_the_touch_profile_and_writes_the_phone_size() {
+  let sandbox = Sandbox::new();
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+  let port = listener.local_addr().expect("the port").port();
+  let _seen = stand_in_origin(listener, keyed_page(APP_PAGE.to_string()));
+  let out = sandbox.dir("shots").join("phone.png");
+
+  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, PHONE_SIZE, &out);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("(hover: none) true"), "the phone size has hover: {}", run.describe());
+  assert!(run.stdout.contains("(pointer: coarse) true"), "the phone size has a fine pointer: {}", run.describe());
+  assert_eq!(picture_size(&out), PHONE_SIZE, "{}", run.describe());
+}
+
+/// The counter-proof of the input profile: the page answers the hover and pointer queries as a desktop mouse at the
+/// phone size, so it did not take the profile. The capture ends non-zero with InputProfileRefused named and the size in
+/// its message, and it writes no picture.
+#[test]
+#[ignore = "integration"]
+fn test_a_page_that_does_not_take_the_input_profile_fails_the_capture_and_writes_no_picture() {
+  let sandbox = Sandbox::new();
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+  let port = listener.local_addr().expect("the port").port();
+  let _seen = stand_in_origin(listener, desktop_readings_page());
+  let out = sandbox.dir("shots").join("phone.png");
+
+  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, PHONE_SIZE, &out);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("InputProfileRefused"), "{}", run.describe());
+  assert!(run.stderr.contains("the input profile of 390x844 did not take effect"), "{}", run.describe());
+  assert!(!out.exists(), "a page that did not take the profile is never written as a picture: {}", run.describe());
+}
+
+/// A window size the input profile does not name stops the capture before Chrome starts: the refusal names the size and
+/// the sizes it must come from, and no picture is written.
+#[test]
+#[ignore = "integration"]
+fn test_a_window_size_the_input_profile_does_not_name_stops_before_any_picture() {
+  let sandbox = Sandbox::new();
+  let out = sandbox.dir("shots").join("view.png");
+
+  let run = run_live_shot_at(&sandbox, "http://127.0.0.1:9", VIEW, (800, 600), &out);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("the window size 800×600 is not one of the window sizes"), "{}", run.describe());
+  assert!(!out.exists(), "a size the profile does not name writes no picture: {}", run.describe());
 }
 
 /// The capture stage against a server that shows the login page: the commit's capture fails at its size with a line

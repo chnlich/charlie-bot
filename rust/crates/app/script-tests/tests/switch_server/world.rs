@@ -167,6 +167,9 @@ impl World {
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
     copy_repo_file("scripts/live-capture.sh", &scripts.join("live-capture.sh"));
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
+    // The page capture imports the input profile from the checkout's dev/improve, one directory above its scripts.
+    let improve = sandbox.dir("clone/dev/improve");
+    copy_repo_file("dev/improve/ux-input-profile.mjs", &improve.join("ux-input-profile.mjs"));
     let prompts = sandbox.dir("clone/prompts");
     copy_repo_file("prompts/live_view_check.md", &prompts.join("live_view_check.md"));
     // The switch sources the host release lock and caller gate from beside itself.
@@ -191,7 +194,7 @@ impl World {
       write_registration(&clone, module, backend_type, enabled, Layout::Pre);
     }
     git(&git_vars, &clone, &["init", "-q", "-b", "main"]);
-    git(&git_vars, &clone, &["add", "scripts", "rust", "prompts"]);
+    git(&git_vars, &clone, &["add", "scripts", "rust", "prompts", "dev"]);
     git(&git_vars, &clone, &["commit", "-q", "-m", "fake runtime clone"]);
     let pre_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
 

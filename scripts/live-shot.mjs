@@ -18,6 +18,11 @@
 // size must equal it; a capture that came out at another size fails here instead of passing a screenshot the release's
 // check would refuse.
 //
+// Each capture runs under the input profile of its window size, which dev/improve/ux-input-profile.mjs gives: the phone
+// size reports touch with no hover, and each desktop size reports a fine pointer that hovers. The profile is applied
+// before the view loads and checked on the loaded page. A page that does not take it fails the capture, and no PNG is
+// written. The size must be one of the module's WINDOW_SIZES; any other size exits 2 before Chrome starts.
+//
 // A capture is a picture of the app only when the rendered page shows so: the view must answer 200, the same view must
 // answer 401 to a request that carries no key (every page the server renders sits behind its access gate), and the
 // page must show neither the access-key login page nor the app's own access-key prompt. Any other page fails the
@@ -26,12 +31,22 @@
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright,
 // then `chromium`, `chromium-browser` and `google-chrome`.
 //
-// Failure: the message goes to stderr and the process exits 1, so the capture stage reports the failure.
+// Failure: the message goes to stderr and the process exits 1, so the capture stage reports the failure. A refused
+// input profile names its error class, InputProfileRefused, with the size and both readings. A passing capture prints
+// the page's hover and pointer answers on stdout, one line per capture.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import {
+  applyInputProfile,
+  checkInputProfile,
+  INPUT_BROWSER_ARGS,
+  InputProfileRefused,
+  WINDOW_SIZES,
+} from '../dev/improve/ux-input-profile.mjs';
 
 const [baseUrl, view, widthArg, heightArg, outFile] = process.argv.slice(2);
 const width = Number(widthArg);
@@ -39,6 +54,12 @@ const height = Number(heightArg);
 const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
 if (!baseUrl || !view || !Number.isInteger(width) || !Number.isInteger(height) || !outFile) {
   console.error('usage: live-shot.mjs <base url> <view path> <width> <height> <out file>');
+  process.exit(2);
+}
+const size = { width, height };
+if (!WINDOW_SIZES.some((window) => window.width === width && window.height === height)) {
+  const named = WINDOW_SIZES.map((window) => `${window.width}×${window.height}`).join(', ');
+  console.error(`live-shot: the window size ${width}×${height} is not one of the window sizes ${named}`);
   process.exit(2);
 }
 if (!key) {
@@ -142,7 +163,7 @@ async function launch(binary) {
   const child = spawn(binary, [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
-    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
+    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain', ...INPUT_BROWSER_ARGS,
     `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
   ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   // A browser that exits resets both pipes. The exit reports the failure, so the pipes need no handler of their own.
@@ -267,12 +288,7 @@ async function capture(browser, url) {
     await page.send('Runtime.enable');
     await page.send('Network.enable');
     await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-    await page.send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: width < 600,
-    });
+    await applyInputProfile(page.send, size);
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: seedAccessKey(origin) });
     const { loaderId, errorText } = await page.send('Page.navigate', { url });
     if (errorText) throw new Error(`the navigation failed: ${errorText}`);
@@ -284,8 +300,9 @@ async function capture(browser, url) {
     await sleep(1000);
     const gateStatus = await gateProbeStatus(url);
     refuseNonAppPage(statuses.get(loaderId), await renderedPageFacts(page), gateStatus);
+    const readings = await checkInputProfile(page.send, size);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
-    return Buffer.from(data, 'base64');
+    return { png: Buffer.from(data, 'base64'), readings };
   } finally {
     capturing = false;
     await drainPausedRequests(pendingInterceptions);
@@ -305,15 +322,18 @@ function pngSize(buffer) {
 
 const browser = await launch(chromeBinary());
 try {
-  const png = await capture(browser, `${baseUrl}${view}`);
+  const { png, readings } = await capture(browser, `${baseUrl}${view}`);
   const size = pngSize(png);
   if (size.width !== width || size.height !== height) {
     throw new Error(`the capture is ${size.width}×${size.height}, not the requested ${width}×${height} at device pixel ratio 1`);
   }
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, png);
+  const answers = Object.entries(readings).map(([query, value]) => `${query} ${value}`).join(', ');
+  console.log(`live-shot: ${view} at ${width}×${height}: the input profile passed: ${answers}`);
 } catch (error) {
-  console.error(`live-shot: ${view} at ${width}×${height}: ${error.message}`);
+  const reason = error instanceof InputProfileRefused ? `${error.name}: ${error.message}` : error.message;
+  console.error(`live-shot: ${view} at ${width}×${height}: ${reason}`);
   process.exitCode = 1;
 } finally {
   await browser.close();

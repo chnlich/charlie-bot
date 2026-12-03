@@ -176,3 +176,31 @@ jobs:
         run: |
           timeout 780 node --test dev/poor-network/foryou.test.mjs dev/poor-network/tabs.test.mjs \
             dev/poor-network/step-gate.test.mjs
+
+      # The kit's suites that drive no browser run over the 0.1 s unit gate, so they run here, as foryou and tabs do.
+      - name: Run dev/improve suites without a browser
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          timeout 780 node --test dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
+            dev/improve/ux-click-target.test.mjs
+
+      # The kit's browser suite runs in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
+      # Testing 156.0.8078.4. The step fails when the binary reports another version.
+      - name: Install the pinned Chrome
+        if: steps.selection.outputs.node_files != ''
+        env:
+          PINNED_CHROME_VERSION: 156.0.8078.4
+        run: |
+          dir="$RUNNER_TEMP/pinned-chrome"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --output "$dir/chrome.zip" \
+            "https://storage.googleapis.com/chrome-for-testing-public/$PINNED_CHROME_VERSION/linux64/chrome-linux64.zip"
+          unzip -q "$dir/chrome.zip" -d "$dir"
+          chrome="$dir/chrome-linux64/chrome"
+          "$chrome" --version | grep -qF "Google Chrome for Testing $PINNED_CHROME_VERSION"
+          echo "IMPROVE_BROWSER=$chrome" >> "$GITHUB_ENV"
+
+      # The browser file stops at load without IMPROVE_BROWSER, so a run without the pinned Chrome fails here by name.
+      - name: Run the dev/improve browser suite
+        if: steps.selection.outputs.node_files != ''
+        run: timeout 780 node --test dev/improve/ux-input-profile-browser.test.mjs

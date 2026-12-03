@@ -397,10 +397,15 @@ remote_run_remote_payload() {
 }
 
 remote_run_remote_command() {
-  local payload=$1 tree_path=$2
-  # The base travels in the command: ssh does not forward the local environment.
-  printf 'REMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
-    "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
+  local payload=$1 tree_path=$2 browser_assignment=''
+  # ssh does not forward the local environment, so the command names each variable the build host needs: the base, and
+  # IMPROVE_BROWSER, the Chrome that the Node browser tests start. IMPROVE_BROWSER travels only when the caller set it.
+  if [[ -n ${IMPROVE_BROWSER+x} ]]; then
+    browser_assignment=$(printf 'IMPROVE_BROWSER=%q ' "$IMPROVE_BROWSER")
+  fi
+  printf '%sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
+    "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" "$tree_path" \
+    "$payload"
 }
 
 # The origin of this upload: the caller's HEAD commit and its tree, read from the caller's clone. Only a git worktree has

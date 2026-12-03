@@ -71,10 +71,12 @@ rust = "binary_id(charliebot-script-tests::switch_server)"
 paths = ["scripts/sync-skills.sh", "scripts/preflight-charlie-code.sh"]
 rust = "binary_id(charliebot-script-tests::setup_scripts)"
 
+# The kit's integration suites run through this entry. Its other Node tests are named by ci.yml's Test step and by the
+# node-integration job's steps in integration.yml, which run them with the pinned Chrome.
 [[entry]]
 paths = ["dev/improve/**"]
 rust = "binary_id(charliebot-script-tests::improve_remote) + binary_id(charliebot-script-tests::leak_checks) + binary_id(charliebot-script-tests::no_python)"
-node = ["dev/poor-network/lock.integration.test.mjs"]
+node = ["dev/poor-network/lock.integration.test.mjs", "dev/improve/trial-side.integration.test.mjs"]
 
 [[entry]]
 paths = ["dev/git-hooks/**", "dev/leak-patterns.sh", "dev/check-skills-host-leak.sh"]

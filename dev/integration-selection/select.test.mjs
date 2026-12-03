@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,10 +10,10 @@ import {
   selectIntegrationTests,
 } from './select.mjs';
 
-const COMMITTED_MAPPING = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../integration-paths.toml',
-);
+const SELECTION_DIR = path.dirname(fileURLToPath(import.meta.url));
+const COMMITTED_MAPPING = path.resolve(SELECTION_DIR, '../integration-paths.toml');
+const IMPROVE_DIR = path.resolve(SELECTION_DIR, '../improve');
+const WORKFLOWS_DIR = path.resolve(SELECTION_DIR, '../../.github/workflows');
 
 function mapping(source, cratePackages = [], trackedFiles = []) {
   return { ...parseIntegrationPaths(source), cratePackages, trackedFiles };
@@ -199,4 +199,19 @@ test('the Rust run keeps the selected tests and drops only the subprocess entrie
     runFilterset('binary_id(charliebot-cli::foreground_call)'),
     '(binary_id(charliebot-cli::foreground_call)) and not test(/_subprocess_entry$/)',
   );
+});
+
+// Every dev/improve Node test must be named by a CI job: ci.yml's Test step, the node-integration job's steps, or the
+// mapping. A kit test that no job names would never run, and the file would pass unseen.
+test('every dev/improve Node test is named by a CI job', () => {
+  const sources = [
+    readFileSync(path.resolve(WORKFLOWS_DIR, 'ci.yml'), 'utf8'),
+    readFileSync(path.resolve(WORKFLOWS_DIR, 'integration.yml'), 'utf8'),
+    readFileSync(COMMITTED_MAPPING, 'utf8'),
+  ];
+  for (const name of readdirSync(IMPROVE_DIR).filter((file) => file.endsWith('.test.mjs'))) {
+    const escaped = name.replaceAll('.', '\\.');
+    const named = new RegExp(`(^|[\\s"])(\\.\\./)?dev/improve/${escaped}(?=[\\s",\\]]|$)`, 'm');
+    assert.ok(sources.some((text) => named.test(text)), `dev/improve/${name} is named by no CI job`);
+  }
 });

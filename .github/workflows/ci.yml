@@ -64,9 +64,10 @@ jobs:
 
       # One suite per web/tests/*.test.{js,mjs} file on disk, minus the integration suites, which the Integration
       # workflow runs. The glob is the single source, so a suite file that lands runs here without a registration
-      # edit. The dev/ unit suites run in the same process set, so their tests report their times too. The JUnit
-      # report feeds the 0.1 s check; the spec output is the log. The bound turns a hung runner into a step failure
-      # instead of a CI hang.
+      # edit. The dev/ unit suites run in the same process set, so their tests report their times too. A dev/improve
+      # suite is listed here only when each of its cases stays under the 0.1 s limit; the others run in the
+      # node-integration job of integration.yml. The JUnit report feeds the 0.1 s check; the spec output is the log.
+      # The bound turns a hung runner into a step failure instead of a CI hang.
       - name: Test
         working-directory: web
         env:
@@ -86,7 +87,8 @@ jobs:
             ../dev/poor-network/chrome.test.mjs ../dev/poor-network/foryou-shots.test.mjs \
             ../dev/poor-network/proxy.test.mjs ../dev/poor-network/report.test.mjs \
             ../dev/poor-network/scenario-map.test.mjs ../dev/poor-network/search.test.mjs \
-            ../dev/poor-network/segments.test.mjs
+            ../dev/poor-network/segments.test.mjs \
+            ../dev/improve/ux-frame-guard.test.mjs ../dev/improve/ux-input-profile.test.mjs
 
       # If a parallel over-limit test's first alone run exceeds 0.1 s, two more alone runs decide by the shortest.
       - name: Unit tests over 0.1 s

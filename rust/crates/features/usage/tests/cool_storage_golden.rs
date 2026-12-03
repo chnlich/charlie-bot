@@ -364,7 +364,8 @@ fn assert_state_matches_recorded_origin(expected_rust: &Value, expected_python: 
 fn first_difference(expected: &Value, actual: &Value, path: &str) -> Option<String> {
   match (expected, actual) {
     (Value::Object(expected), Value::Object(actual)) => {
-      for key in expected.keys().chain(actual.keys()).collect::<BTreeSet<_>>() {
+      let all_keys = expected.keys().chain(actual.keys()).collect::<BTreeSet<_>>();
+      for key in all_keys {
         match (expected.get(key), actual.get(key)) {
           (Some(expected), Some(actual)) => {
             if let Some(difference) = first_difference(expected, actual, &format!("{path}.{key}")) {

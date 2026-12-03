@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use anyhow::Context;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::context::StartupStop;
 use charliebot_registry::wiring::{Phase, Service, ServiceContext, cancel_and_wait};
@@ -114,11 +113,6 @@ async fn scan_loop(stop: StartupStop, features: Arc<FeatureContext>) {
     }
     tokio::time::sleep(SCAN_INTERVAL).await;
   }
-}
-
-/// The one-shot scanner round a test or another service can call directly, wrapped in anyhow for service loops.
-pub async fn scan_round(features: &Arc<FeatureContext>) -> anyhow::Result<usize> {
-  scan_once(features).await.context("the ttl archive scanner round failed")
 }
 
 /// Register the TTL scanner service with the runtime tasks package.

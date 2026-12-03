@@ -44,9 +44,10 @@ The poor-network bench exposes this limit through its `--lock-wait` contract; an
 
 The before and after servers' binaries follow landing.md's Web page evidence section.
 
-When Rust unit tests change, the parallel-run and isolated-run limits are both 0.08 seconds. The repository's timing
-gate checks tests above the parallel threshold alone and fails tests that remain over the isolated limit. The pull
-request evidence reports each changed test's isolated time.
+The 0.08 s limit applies only to the Rust unit tests that the pull request adds or changes. Each such test stays within
+0.08 s both in the parallel run and when run alone. The pull request evidence reports each such test's alone time.
+For every other test in the suite, the repository gate (`dev/check-unit-test-time.mjs`, 0.1 s by default) is the only
+time limit.
 
 ## Serving
 

@@ -83,8 +83,9 @@ pub async fn layer(request: Request, next: Next) -> Response {
 /// assets, zstd at levels 8 and 9 is between 1.0% smaller and 0.3% larger than the gzip form, and level 19 is 5.0% to
 /// 6.6% smaller. Level 19 takes tens of milliseconds per asset, and each new version of an asset pays it again. The
 /// status answer and the events tail window also take gzip alone: their handlers negotiate gzip, and a client that does
-/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the brotli form when
-/// the client takes it, and the zstd form when it does not.
+/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the highest-weighted
+/// of the brotli, zstd and gzip forms that the request names, a tie going to brotli and then zstd, and identity when
+/// the request names none of them.
 fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
   if uri.path().starts_with(STATIC_URL_PREFIX) {
     ResponseEncoding::for_gzip_request(headers)

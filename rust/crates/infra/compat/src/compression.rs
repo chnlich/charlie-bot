@@ -1,12 +1,13 @@
-//! The request path's one-shot gzip deflators, and the zstd form of a body a memo serves.
+//! The request path's one-shot gzip deflators, and the brotli and zstd forms of a body a memo serves.
 //!
 //! A response pays the deflate once per body it builds, and a memo serves the repeats. The level-1 deflator covers
 //! every per-response gzip body, and its byte count is one counter. The level-4 form serves only the events window
 //! and the history form, where repeated rows need its longer hash chain. A per-response zstd body that no memo keeps
 //! takes the level-3 zstd form.
 //!
-//! A body a memo keeps also has a zstd form, which a client that accepts zstd takes instead. Zstd compresses a
-//! page's markup and inline script smaller than gzip does. The memo pays its slower compression once per body version.
+//! A body a memo keeps also has a brotli form and a zstd form. A client that takes brotli takes the brotli form, and a
+//! client that takes zstd without brotli takes the zstd form. Zstd compresses a page's markup and inline script smaller
+//! than gzip does. The memo pays each form's slower compression once per body version.
 //!
 //! [`PageTail`] keeps the compressed forms of the bytes after a page's last substituted value, which every body of
 //! the page shares.
@@ -527,7 +528,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_request_negotiates_response_encoding_by_weight_with_zstd_preferred_on_ties() {
+  fn a_request_negotiates_response_encoding_by_weight_with_brotli_then_zstd_on_ties() {
     let headers = |value: &'static str| {
       let mut headers = HeaderMap::new();
       if !value.is_empty() {

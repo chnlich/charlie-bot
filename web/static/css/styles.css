@@ -289,6 +289,9 @@ body.resizing { cursor: col-resize; user-select: none; }
    slate-400 draws 5.71:1 there, the tone the scheduled-task dialog's fields keep. The blue focus border
    still wins over this resting color. */
 #session-action-backend:not(:focus) { border-color: #94a3b8; }
+/* A chosen label wider than the Backend selector's text box ends with an ellipsis, so the cut reads as a cut. The
+   header and New Session selectors end their labels the same way. */
+#session-action-backend { overflow: hidden; text-overflow: ellipsis; }
 /* The composer's attach and overflow controls draw the same bordered box as the microphone beside them.
    Their slate-600 boundary draws 2.36:1 on the input area's slate-900, under the 3:1 floor a control's
    boundary meets. slate-500 draws 3.75:1, the tone the microphone and the message box rest at. The hover

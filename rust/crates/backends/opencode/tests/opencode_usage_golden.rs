@@ -217,7 +217,8 @@ fn golden_reference(request: &Value) -> Value {
   let fixture: Value = serde_json::from_str(GOLDEN_FIXTURE).unwrap();
   assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
   let mut expected = fixture["expected"].clone();
-  for (index, step) in request["steps"].as_array().unwrap().iter().enumerate() {
+  let indexed_steps = request["steps"].as_array().unwrap().iter().enumerate();
+  for (index, step) in indexed_steps {
     let database = Path::new(step["path"].as_str().unwrap());
     let mut fields =
       expected["steps"][index]["signature"].as_str().unwrap().split(':').map(str::to_string).collect::<Vec<_>>();
@@ -333,7 +334,8 @@ fn read_matches_the_usage_log_over_synthetic_stores() {
     })
     .collect();
   assert_eq!(rust_steps.len(), python["steps"].as_array().unwrap().len());
-  for (index, rust_step) in rust_steps.iter().enumerate() {
+  let indexed_rust_steps = rust_steps.iter().enumerate();
+  for (index, rust_step) in indexed_rust_steps {
     assert_eq!(rust_step, &python["steps"][index], "step {index} differs from the Python read");
   }
   assert_eq!(main_files(&stores), before, "a read changed a store's main file");

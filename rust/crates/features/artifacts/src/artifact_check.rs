@@ -3000,7 +3000,8 @@ mod tests {
         "link an HTML page, or the directory that holds the file",
       ),
     ];
-    for (index, (check, source, snippet, fix)) in cases.into_iter().enumerate() {
+    let indexed_cases = cases.into_iter().enumerate();
+    for (index, (check, source, snippet, fix)) in indexed_cases {
       let page = write_page(home.path(), &format!("user-text-{index}.html"), &plan_page(source));
       let outcomes = run_assertions_sync_with_user_text(
         Genre::Plan,

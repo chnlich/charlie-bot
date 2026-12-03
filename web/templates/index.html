@@ -1,5 +1,4 @@
 {% include 'partials/prologue.html' %}
-  {% set defer_concurrency_badge_poll = true %}
   <title>{% if active_session %}{{ active_session.name }} · CharlieBot@{{ hostname }}{% else %}CharlieBot@{{ hostname }}{% endif %}</title>
   <script>
     let SESSION_ID = {{ active_session.id|tojson if active_session else 'null' }};

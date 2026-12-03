@@ -5,9 +5,11 @@
     browser and artifact pages) carry neither the bar nor this fragment. The counting belongs to
     rust/crates/runtime/session-api/src/concurrency.rs; the script at the end of this fragment only displays it.
 
-    Every page sets `defer_concurrency_badge_poll` before including this fragment. Its badge paints from the markup
-    above and starts the poll after the document, so the poller's bytes stay off the page's critical path; the page's
-    own handlers call `ConcurrencyBadge` through optional chaining, so they tolerate the script arriving late.
+    A page sets `defer_concurrency_badge_poll` before including this fragment to load the poller after its document, so
+    the poller's bytes stay off the page's critical path. The chat and events documents leave the flag unset and carry
+    the poller inline: its first status read then waits for DOMContentLoaded, because the script checks
+    `document.readyState`. The page's own handlers call `ConcurrencyBadge` through optional chaining, so they tolerate
+    the script arriving late.
 
     A copy inside a `<template>` is inert markup: its scripts never run, so it would carry the poller's bytes to the
     page and do nothing with them. The includer sets `concurrency_badge_markup_only` for that copy, which leaves the

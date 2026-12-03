@@ -694,9 +694,9 @@ mod tests {
 
   #[test]
   fn test_main_repo_task_types_take_repo_and_base_branch_together() {
-    for task_type in
-      [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun].map(StoreTaskType::as_str)
-    {
+    let task_types =
+      [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun].map(StoreTaskType::as_str);
+    for task_type in task_types {
       for (repo, base_branch) in [(Some("/repo"), None), (None, Some("main"))] {
         let error = validate_repo_and_branch(task_type, repo, base_branch).unwrap_err();
         assert!(error.contains("given together"), "{error}");

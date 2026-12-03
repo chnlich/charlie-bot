@@ -16,7 +16,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 ENTRY=$SCRIPT_DIR/round-job.sh
-CHARLIEBOT_BIN=${CHARLIEBOT_BIN:-$(command -v charliebot || true)}
+CHARLIEBOT_BIN=${CHARLIEBOT_BIN:-}
 IMPROVE_SANDBOX_BIN=${IMPROVE_SANDBOX_BIN:-}
 case_name=
 

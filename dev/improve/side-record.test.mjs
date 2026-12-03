@@ -1,7 +1,7 @@
 // Tests of the improve trial side record and its check. Each case runs dev/improve/trial-side.sh, the record check
-// and dev/improve/github-post.sh for real, with a stub trial, a stub measurement and a stub gh, all under one scratch
-// directory. The bench lock is a scratch file, so no case takes the host's lock. A test file's name ends in .test.mjs,
-// so the bench-lock naming check in dev/poor-network/lock.integration.test.mjs reads it as a test.
+// and dev/improve/github-post.sh for real, with a stub trial, a stub measurement, a stub gh and a stub charliebot, all
+// under one scratch directory. The bench lock is a scratch file, so no case takes the host's lock. A test file's name
+// ends in .test.mjs, so the bench-lock naming check in dev/poor-network/lock.integration.test.mjs reads it as a test.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -69,6 +69,28 @@ fs.writeFileSync(
     'elif [[ "$*" == *"--json comments"* ]]; then',
     `  printf 'Review verdict on %s\\n\\nCode review: no issues found.\\n' '${HEAD_SHA}'`,
     'fi',
+    '',
+  ].join('\n'),
+  { mode: 0o755 },
+);
+// The stub charliebot answers the screenshot check that pr-create makes. The pr-create cases name a branch with no
+// commit past origin/main, so the check reads no changed path and passes. A changed path would need the real check, so
+// the stub refuses it, and it refuses every other call too: a call that no case expects fails the case instead of
+// passing it.
+fs.writeFileSync(
+  path.join(STUB_BIN, 'charliebot'),
+  [
+    '#!/usr/bin/env bash',
+    'if [[ "$*" == "screenshots check --pr-body "* ]]; then',
+    '  changed=$(cat)',
+    '  if [[ -n "$changed" ]]; then',
+    "    printf 'stub charliebot: refuses changed paths: %s\\n' \"$changed\" >&2",
+    '    exit 2',
+    '  fi',
+    '  exit 0',
+    'fi',
+    "printf 'stub charliebot: unexpected call: %s\\n' \"$*\" >&2",
+    'exit 2',
     '',
   ].join('\n'),
   { mode: 0o755 },

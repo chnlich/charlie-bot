@@ -46,7 +46,8 @@ function loadWebsocketContext(extraContext) {
     CustomEvent,
     TextEncoder,
     sessionStorage: {getItem: () => null, setItem: () => {}, removeItem: () => {}},
-    Chat: {activeTurnEngineFor: () => null},
+    // chat/shared.js owns the separator role; this stub loads no chat module, so it carries the owner's value.
+    Chat: {activeTurnEngineFor: () => null, SEPARATOR_ROLE: 'separator'},
     localStorage: {getItem: () => null},
     // No stored key: mirrors page-load order config.js → websocket.js on the no-key path.
     wsUrlWithToken: (path) => path,

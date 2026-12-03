@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -715,4 +717,15 @@ test('renderMessage returns well-formed markup for every role branch', () => {
   for (const msg of messages) {
     assertWellFormedMarkup(context.renderMessage(msg, 'session-a'), msg.role);
   }
+});
+
+// The page reads a round's separator row through Chat.SEPARATOR_ROLE (chat/shared.js). The server sends the row with the
+// role that event_types::SEPARATOR_ROLE spells, so a page value that differs leaves every separator unread.
+test('the page reads the separator role that the Rust owner spells', () => {
+  const context = loadChatRendering();
+  const ownerSource = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'rust', 'crates', 'infra', 'core', 'src', 'event_types.rs'), 'utf8');
+  const rustRole = /pub const SEPARATOR_ROLE: &str = "([^"]+)";/.exec(ownerSource);
+  assert.ok(rustRole, 'event_types.rs spells SEPARATOR_ROLE');
+  assert.equal(context.Chat.SEPARATOR_ROLE, rustRole[1]);
 });

@@ -5,6 +5,9 @@
 // Roles whose messages open a chat turn — the one list, read by the shared
 // span rule below and by rendering.js's DOM matcher.
 const STIMULUS_ROLES = ['user', 'scheduled_trigger', 'agent_message', 'worker_summary', 'child_report'];
+// The role of a round's closing separator row. Every page reader of that row reads this value; the Rust owner
+// event_types::SEPARATOR_ROLE spells the same string, and a web test keeps the two equal.
+const SEPARATOR_ROLE = 'separator';
 // The page-request retry backoff: a failed request (the switch's bootstrap, an older page, a send) waits 1 s, doubling
 // to a 30 s cap, and retries the same request. Every page request path reads these two values.
 const PAGE_REQUEST_RETRY_BASE_MS = 1000;
@@ -368,6 +371,7 @@ const GLOBALS = {
 };
 const CHAT_ONLY = {
   PENDING_TRIGGER_BELL_SVG_PATH,
+  SEPARATOR_ROLE,
   platformLabel,
   platformBadgeHtml,
   webBadgeHtml,

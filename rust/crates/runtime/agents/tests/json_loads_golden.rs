@@ -108,7 +108,8 @@ fn compare_sample_shard(shard: usize) {
   let mut sampled = 0;
   let samples = fixture.samples.iter().enumerate().filter(|(index, _)| index % SAMPLE_SHARDS == shard).map(|(_, r)| r);
   let required = fixture.required_error_cases.iter().filter(|_| shard == 0);
-  for record in samples.chain(required) {
+  let records = samples.chain(required);
+  for record in records {
     sampled += 1;
     let request: RecordedRequest = serde_json::from_str(record.request.get()).unwrap();
     let mode = request.mode.as_str();
@@ -141,18 +142,22 @@ fn compare_sample_shard(shard: usize) {
   for record in &fixture.required_error_cases {
     assert_eq!(record.expected.outcome, "error");
     let text = record.expected.text.as_deref().unwrap();
-    for (index, message) in REQUIRED_MESSAGES.iter().enumerate() {
+    let indexed_messages = REQUIRED_MESSAGES.iter().enumerate();
+    for (index, message) in indexed_messages {
       found_messages[index] |= text.starts_with(message)
         || text.match_indices(": ").any(|(offset, _)| text[offset + 2..].starts_with(message));
     }
-    for (index, reason) in REQUIRED_CODEC_REASONS.iter().enumerate() {
+    let indexed_reasons = REQUIRED_CODEC_REASONS.iter().enumerate();
+    for (index, reason) in indexed_reasons {
       found_codec_reasons[index] |= text.contains(reason);
     }
   }
-  for (message, found) in REQUIRED_MESSAGES.iter().zip(found_messages) {
+  let message_checks = REQUIRED_MESSAGES.iter().zip(found_messages);
+  for (message, found) in message_checks {
     assert!(found, "no corpus input reaches {message:?}");
   }
-  for (reason, found) in REQUIRED_CODEC_REASONS.iter().zip(found_codec_reasons) {
+  let reason_checks = REQUIRED_CODEC_REASONS.iter().zip(found_codec_reasons);
+  for (reason, found) in reason_checks {
     assert!(found, "no corpus input reaches the codec reason {reason:?}");
   }
 }

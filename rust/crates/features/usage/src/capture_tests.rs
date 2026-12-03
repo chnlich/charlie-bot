@@ -1383,6 +1383,40 @@ fn cumulative_conversation_runs_sum_to_the_last_real_snapshot_and_rebuild_identi
 }
 
 #[test]
+fn cumulative_conversation_skips_an_errored_run_without_a_snapshot() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("devin-test", "devin", "other"));
+  write_conversation_run(&home, 0, [10, 20, 30]);
+  write_run_json(
+    &home,
+    "s1",
+    "run-01",
+    r#"{"backend":"agy-model","model":"gemini","native_session_id":"conversation","started_at":"2026-11-02T00:00:00Z"}"#,
+    b"{\"type\":\"session_attached\",\"session_id\":\"conversation\"}\n{\"type\":\"error\",\"message\":\"print timeout\"}\n",
+  );
+  write_conversation_run(&home, 2, [15, 25, 35]);
+  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
+
+  capture_round(&mut ledger, &config, &registry);
+
+  let reader = Connection::open(dir.path().join("ledger.sqlite3")).unwrap();
+  let actual: (i64, i64, i64) = reader
+    .query_row("SELECT in_fresh, cache_read, output FROM usage WHERE record_id = 'run:run-02'", [], |row| {
+      Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .unwrap();
+  assert_eq!(actual, (5, 5, 5), "the next snapshot subtracts the last snapshot the conversation emitted");
+  assert_eq!(
+    reader
+      .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'run:run-01'", [], |row| row.get::<_, i64>(0))
+      .unwrap(),
+    0,
+    "the errored run holds no usage row"
+  );
+}
+
+#[test]
 fn cumulative_conversation_rejects_decrease_and_missing_predecessor() {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");

@@ -384,10 +384,16 @@ impl UsageLedger {
         row.get::<_, String>(0)
       })
       .optional()?;
-    value
-      .map(|value| {
-        OffsetDateTime::parse(&value, &Rfc3339).map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
-      })
+    value.map(|value| parse_capture_time(&value)).transpose()
+  }
+
+  /// The newest write of a captured row for `host`. Rows a failed scan finished are captured rows too: the page reads
+  /// what the ledger holds instead of hiding them behind the last finished scan's stamp.
+  fn last_captured_row_at(&self, host: &str) -> anyhow::Result<Option<OffsetDateTime>> {
+    self
+      .conn
+      .query_row("SELECT MAX(captured_at) FROM usage WHERE host = ?", [host], |row| row.get::<_, Option<String>>(0))?
+      .map(|value| parse_capture_time(&value))
       .transpose()
   }
 
@@ -422,8 +428,8 @@ impl UsageLedger {
     let week = this_week.previous()?;
     let previous = week.previous()?;
     let (rows, native_starts) = rows_from_accs(self.all_time_accs(aggregate_serves)?)?;
-    // The to-date window ends at the capture that the ledger holds last, so it reads the same rows the capture wrote.
-    let last_capture = self.last_capture_at(host)?;
+    // The to-date window ends at the newest captured row the ledger holds, so it reads the rows the ledger holds.
+    let last_capture = self.last_captured_row_at(host)?;
     let as_of = last_capture.map(pacific::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
     Ok(PageSnapshot {
@@ -601,6 +607,10 @@ impl UsageLedger {
   pub(crate) fn connection(&self) -> &Connection {
     &self.conn
   }
+}
+
+fn parse_capture_time(value: &str) -> anyhow::Result<OffsetDateTime> {
+  OffsetDateTime::parse(value, &Rfc3339).map_err(|error| anyhow!("invalid ledger timestamp {value:?}: {error}"))
 }
 
 fn kind_value(kind: RecordKind) -> &'static str {

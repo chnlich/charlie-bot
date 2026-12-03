@@ -296,10 +296,12 @@ fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
 }
 
 /// A row of a week (last week or this week to date) as the page's script reads it: its token fields, and its
-/// list-price equivalent in USD, which is null when the row reads N/A.
+/// list-price equivalent in USD, which is null when the row carries `usd_reason` instead.
 fn week_row_json(row: &PageRow) -> Value {
   let mut value = row.to_json();
-  value["usd"] = json!(usd::row_usd(row));
+  let price = usd::price_row(row);
+  value["usd"] = json!(price.usd());
+  value["usd_reason"] = json!(price.reason());
   value
 }
 

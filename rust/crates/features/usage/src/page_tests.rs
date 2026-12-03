@@ -24,7 +24,6 @@ use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
 use crate::pacific::{self, Week};
 use crate::page_rows::compact;
-use crate::sql;
 use crate::test_support::{feature_context, registry};
 
 const CC: &str = "Claude Code";
@@ -83,13 +82,12 @@ fn fallback(record_id: &str, source: &str, model: &str, ts: &str, output: i64, s
 /// The records written into the ledger under `home`, one file signature per call.
 fn add_records(home: &Path, path: &str, signature: &str, records: &[UsageRecord]) {
   let mut ledger = UsageLedger::open(default_ledger_path(home)).expect("the ledger opens");
-  ledger.record_file("host", path, signature, records).expect("the records write");
+  ledger.record_file(&host_name().expect("the host has a name"), path, signature, records).expect("the records write");
   ledger.close().expect("the ledger closes");
 }
 
-/// Seeds one native record per source plus one counted-fallback Codex record, and stamps this host's capture when
-/// asked.
-fn seed_ledger(home: &Path, captured: bool) {
+/// Seeds one native record per source plus one counted-fallback Codex record.
+fn seed_ledger(home: &Path) {
   add_records(home, "/logs/cc.jsonl", "sig-cc", &[record("cc-1", CC, "claude-sonnet-4", CC_TS, 100, "acct-a")]);
   add_records(
     home,
@@ -103,11 +101,6 @@ fn seed_ledger(home: &Path, captured: bool) {
   );
   add_records(home, "/logs/oc.jsonl", "sig-oc", &[record("oc-1", OC, "o3", OC_TS, 300, "acct-a")]);
   add_records(home, "/logs/cb.jsonl", "sig-cb", &[record("cb-1", CB, "claude-haiku-4", CB_TS, 400, "charlie-code-x")]);
-  if captured {
-    let mut ledger = UsageLedger::open(default_ledger_path(home)).expect("the ledger opens");
-    ledger.mark_capture_finished(&host_name().expect("the host has a name")).expect("the capture stamps");
-    ledger.close().expect("the ledger closes");
-  }
 }
 
 /// The page's read of the ledger under the features' home.
@@ -323,7 +316,7 @@ fn register_reordered(registry: &mut Registry) -> Result<(), RegistryError> {
 async fn page_lists_seeded_models_with_output_totals() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let outputs: BTreeSet<(String, i64)> = data_rows(&body)
     .iter()
@@ -354,7 +347,7 @@ async fn an_empty_ledger_renders_an_empty_state_without_the_charts() {
 async fn counted_fallback_row_carries_a_lower_bound_and_native_rows_do_not() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let rows = by_model(&data_rows(&body));
   assert_eq!(rows["gpt-5"]["fallback_output"], json!(7000));
@@ -368,7 +361,7 @@ async fn counted_fallback_row_carries_a_lower_bound_and_native_rows_do_not() {
 async fn each_source_native_start_appears() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let (_, retention) = body.split_once("<li><b>Retention:</b>").expect("the page names its retention");
   let (retention, _) = retention.split_once("</li>").expect("the retention item closes");
@@ -513,7 +506,7 @@ fn charlie_bot_antigravity_accounts_read_as_antigravity() {
 async fn page_builds_with_a_ledger_row_attributed_to_antigravity() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   add_records(
     home.path(),
     "/logs/agy.jsonl",
@@ -574,7 +567,7 @@ fn every_tile_total_sums_to_the_page_total() {
 async fn page_legend_names_the_cli_sources_without_charlie_bot() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let start = const_value_start(&body, "LE");
   let end = start + body[start..].find(']').expect("the legend list closes") + 1;
@@ -593,7 +586,7 @@ async fn cards_follow_registration_order_with_run_log_sources_last() {
   let mut reordered = Registry::new();
   reordered.register_package("test.usage_sources", register_reordered).expect("the sources register");
   let features = page_features(home.path(), reordered);
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let start = const_value_start(&body, "LE");
   let end = start + body[start..].find(']').expect("the legend list closes") + 1;
@@ -609,7 +602,7 @@ async fn cards_follow_registration_order_with_run_log_sources_last() {
 async fn page_says_when_the_ledger_was_last_captured() {
   let captured_home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(captured_home.path(), registry());
-  seed_ledger(captured_home.path(), true);
+  seed_ledger(captured_home.path());
   let body = page_body(&features, &read_page_ledger(&features)).await;
   let today = &pacific::stamp(Timestamp::now()).expect("the stamp formats")[..10];
   assert!(body.contains(&format!("as of {today}")), "the page names its capture date");
@@ -617,7 +610,6 @@ async fn page_says_when_the_ledger_was_last_captured() {
 
   let fresh_home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(fresh_home.path(), registry());
-  seed_ledger(fresh_home.path(), false);
   let body = page_body(&features, &read_page_ledger(&features)).await;
   assert!(body.contains("no capture yet"));
   assert!(!body.contains("as of 20"));
@@ -680,13 +672,15 @@ fn last_week_reads_the_same_rows_on_the_table_and_the_aggregate() {
   assert_eq!(table.rows, aggregate.rows);
 }
 
-/// Stamps this host's last capture at `moment`, so a test fixes where this week to date ends.
+/// Stamps this host's newest captured row at `moment`, so a test fixes where this week to date ends.
 fn stamp_capture(home: &Path, moment: &str) {
   let ledger = UsageLedger::open(default_ledger_path(home)).expect("the ledger opens");
-  let host = host_name().expect("the host has a name");
   ledger
     .connection()
-    .execute(sql::LEDGER_META_UPSERT_SQL, params![format!("last_capture_at:{host}"), moment])
+    .execute(
+      "UPDATE usage SET captured_at = ?2 WHERE host = ?1",
+      params![host_name().expect("the host has a name"), moment],
+    )
     .expect("the capture stamps");
   ledger.close().expect("the ledger closes");
 }
@@ -803,7 +797,7 @@ fn the_window_spans_the_first_and_last_stamps() {
 async fn the_route_answers_get_and_refuses_other_methods() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), true);
+  seed_ledger(home.path());
   for (method, status) in [
     (Method::GET, StatusCode::OK),
     (Method::HEAD, StatusCode::METHOD_NOT_ALLOWED),
@@ -836,7 +830,7 @@ async fn served_body(features: &Arc<FeatureContext>) -> String {
 async fn a_capture_after_a_view_reaches_the_next_one() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
-  seed_ledger(home.path(), false);
+  seed_ledger(home.path());
 
   let first = served_body(&features).await;
   let repeat = served_body(&features).await;
@@ -913,7 +907,8 @@ fn list_price_equivalent_prices_the_priced_week_and_leaves_the_unpriced_tokens_o
 
   let models = week_payload(&context);
   assert_usd(models["claude-opus-5-5"]["usd"].as_f64().expect("the priced model has a USD"), week_usd, "opus");
-  assert!(models["unlisted-model"]["usd"].is_null(), "a model with no row reads N/A");
+  assert!(models["unlisted-model"]["usd"].is_null(), "a model with no row has no USD figure");
+  assert_eq!(models["unlisted-model"]["usd_reason"], "no_published_price");
 }
 
 #[test]
@@ -937,6 +932,17 @@ fn list_price_equivalent_leaves_out_a_category_without_a_published_rate() {
   assert_eq!(week["usd_left_out"], "600,000");
   let models = week_payload(&context);
   assert!(models["gemini-3.8-flash"]["usd"].is_null(), "the row has a cache-write category without a published rate");
+  assert_eq!(models["gemini-3.8-flash"]["usd_reason"], "unpriced_cache_write");
+}
+
+#[test]
+fn list_price_equivalent_names_unsplit_input_as_the_reason() {
+  let last = vec![row(CC, "claude-opus-5-5", [0, 0, 0, 300_000, 100_000], vec![])];
+  let context = priced_week(last, vec![]);
+  let models = week_payload(&context);
+
+  assert!(models["claude-opus-5-5"]["usd"].is_null());
+  assert_eq!(models["claude-opus-5-5"]["usd_reason"], "unsplit_input");
 }
 
 #[test]
@@ -945,14 +951,18 @@ fn list_price_equivalent_includes_ledger_aliases() {
     row(CC, "deepseek-v4-1-flash-1017-max", [1_000_000, 0, 1_000_000, 0, 1_000_000], vec![]),
     row(CC, "gemini-4-argon-high", [1_000_000, 0, 0, 0, 1_000_000], vec![]),
     row(CC, "swe-2-max", [1_000_000, 0, 0, 0, 1_000_000], vec![]),
+    row(CC, "swe-2-1-max", [1_000_000, 0, 0, 0, 1_000_000], vec![]),
+    row(CC, "gemini-4-neon-high", [1_000_000, 0, 0, 0, 1_000_000], vec![]),
   ];
   let context = priced_week(last, vec![]);
   assert_eq!(context["ctx"]["week"]["usd_left_out"], "0");
-  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 43.51, "week total rounded to cents");
+  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 73.51, "week total rounded to cents");
   let models = week_payload(&context);
   assert_usd(models["deepseek-v4-1-flash-1017-max"]["usd"].as_f64().unwrap(), 1.506, "DeepSeek alias");
   assert_usd(models["gemini-4-argon-high"]["usd"].as_f64().unwrap(), 24.0, "Gemini alias");
   assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 18.0, "SWE alias");
+  assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 12.0, "SWE 2.1 alias");
+  assert_usd(models["gemini-4-neon-high"]["usd"].as_f64().unwrap(), 18.0, "Neon high alias");
 }
 
 #[test]

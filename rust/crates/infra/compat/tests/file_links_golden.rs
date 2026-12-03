@@ -137,7 +137,8 @@ fn the_file_link_scanner_matches_recorded_on_the_case_matrix() {
   }
 
   let mut differences = Vec::new();
-  for (index, (case, (python, rust))) in cases.iter().zip(python.iter().zip(&rust)).enumerate() {
+  let indexed_pairs = cases.iter().zip(python.iter().zip(&rust)).enumerate();
+  for (index, (case, (python, rust))) in indexed_pairs {
     if python != rust {
       differences.push(format!("case {index} {:?}\n  python {python}\n  rust   {rust}", case.text));
     }

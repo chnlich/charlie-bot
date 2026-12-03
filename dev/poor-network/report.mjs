@@ -336,7 +336,7 @@ export function deriveSide(side) {
     }
   }
   const background = side.reps.background ?? [];
-  side.calibration = background.length > 0 ? calibrate(background) : null;
+  side.calibration = calibrationOf(background);
   return side;
 }
 
@@ -410,6 +410,11 @@ export function calibrate(background) {
     cappedCount: background.filter((rep) => rep.switchDuringRefreshCapped).length,
     reproduced: medianMs >= CALIBRATION_HOLD_MS,
   };
+}
+
+// The calibration record of a background run's repetitions, or null when the run has none.
+export function calibrationOf(background) {
+  return background.length > 0 ? calibrate(background) : null;
 }
 
 export function formatMs(value) {

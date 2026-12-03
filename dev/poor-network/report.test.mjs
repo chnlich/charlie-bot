@@ -269,8 +269,11 @@ test('a held row names the origin commit and its tree, and says what a side reco
   assert.match(heldRow({}), /\(harness not recorded, /);
 });
 
-// The calibration gate (calibration-gate.mjs) decides the before side's run.sh outcome from the same record `calibrate`
-// builds, so these tests build records with `calibrate` and never with a hand-written reproduced flag.
+// The calibration gate (calibration-gate.mjs) decides the before side's run.sh outcome from the run's scenario list and
+// the same record `calibrate` builds, so these tests build records with `calibrate` and never with a hand-written
+// reproduced flag. A run that selects the background scenario is the run whose record the gate reads.
+const RUN_WITH_BACKGROUND = ['background', 'held'];
+
 test('the reference side with a hold below CALIBRATION_HOLD_MS: exit 3, and no after side', () => {
   const calibration = calibrate([
     rep(CALIBRATION_HOLD_MS - 6000, 0),
@@ -278,7 +281,8 @@ test('the reference side with a hold below CALIBRATION_HOLD_MS: exit 3, and no a
     rep(CALIBRATION_HOLD_MS - 4000, 0),
   ]);
   assert.equal(calibration.reproduced, false);
-  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration }), 'stop');
+  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, scenarios: RUN_WITH_BACKGROUND, calibration }),
+    'stop');
 });
 
 test('the reference side with a median exactly at CALIBRATION_HOLD_MS reproduces, so the run continues', () => {
@@ -288,33 +292,92 @@ test('the reference side with a median exactly at CALIBRATION_HOLD_MS reproduces
     rep(CALIBRATION_HOLD_MS + 5000, 0),
   ]);
   assert.equal(calibration.reproduced, true);
-  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration }), 'continue');
+  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, scenarios: RUN_WITH_BACKGROUND, calibration }),
+    'continue');
 });
 
 test('a before side at another commit is never gated, with a short hold or with no calibration record', () => {
   const shortHold = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
-  assert.equal(decideCalibrationGate({ commit: 'another-commit', calibration: shortHold }), 'continue');
-  assert.equal(decideCalibrationGate({ commit: 'another-commit', calibration: null }), 'continue');
+  const another = { commit: 'another-commit', scenarios: RUN_WITH_BACKGROUND };
+  assert.equal(decideCalibrationGate({ ...another, calibration: shortHold }), 'continue');
+  assert.equal(decideCalibrationGate({ ...another, calibration: null }), 'continue');
 });
 
-test('a reference side without a calibration record continues: the run stops only on a short hold median', () => {
-  // A stored-mode run whose before side measures no background row holds its calibration in the store, and the
-  // assembled before side reads it after the gate (before-store.mjs `assembleBefore`). Exit 1 names a measurement or
-  // build failure, so the gate does not fail such a run.
-  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration: null }), 'continue');
-});
-
-test('the gate CLI reads the commit and the calibration from a side JSON and prints the decision', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-gate-'));
+// The gate CLI as run.sh runs it: the decision on stdout; a missing record exits 1 with its message on stderr.
+function runGate(args) {
   const gate = new URL('./calibration-gate.mjs', import.meta.url).pathname;
+  return spawnSync(process.execPath, [gate, ...args], { encoding: 'utf8' });
+}
+
+function withScratchDir(body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-gate-'));
   try {
-    const sidePath = path.join(dir, 'before.json');
-    const calibration = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
-    fs.writeFileSync(sidePath, JSON.stringify(side('before', calibration, CALIBRATION_REFERENCE)));
-    const result = spawnSync(process.execPath, [gate, sidePath], { encoding: 'utf8' });
-    assert.equal(result.status, 0);
-    assert.equal(result.stdout, 'stop\n');
+    body(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// A stored row as before-store.mjs writes it: `reps` are the row's repetitions, empty when it holds none.
+function storedRow(dir, row, reps) {
+  const file = path.join(dir, `${row}.json`);
+  fs.writeFileSync(file, JSON.stringify({ row, key: { rev: CALIBRATION_REFERENCE }, reps }));
+  return file;
+}
+
+test('the reference side that ran the background scenario and wrote no record: exit 1, naming side and record', () => {
+  withScratchDir((dir) => {
+    const sidePath = path.join(dir, 'before.json');
+    fs.writeFileSync(sidePath, JSON.stringify(side('before', null, CALIBRATION_REFERENCE)));
+    const result = runGate(['--scenarios', 'background,held', '--side', sidePath]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /the before side at /);
+    assert.ok(result.stderr.includes(CALIBRATION_REFERENCE));
+    assert.ok(result.stderr.includes(sidePath));
+  });
+});
+
+test('the reference side that did not run the background scenario continues, with no record required', () => {
+  withScratchDir((dir) => {
+    const sidePath = path.join(dir, 'before.json');
+    fs.writeFileSync(sidePath, JSON.stringify(side('before', null, CALIBRATION_REFERENCE)));
+    const result = runGate(['--scenarios', 'held,reset,stream', '--side', sidePath]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, 'continue\n');
+    assert.equal(result.stderr, '');
+    // A stored row list without the background scenario continues the same way.
+    const heldPath = storedRow(dir, 'held', []);
+    const stored = runGate(['--scenarios', 'held', '--stored', heldPath]);
+    assert.equal(stored.status, 0);
+    assert.equal(stored.stdout, 'continue\n');
+  });
+});
+
+test('a store-mode reference whose stored background row has no record: exit 1, naming side and record', () => {
+  withScratchDir((dir) => {
+    const rowPath = storedRow(dir, 'background', []);
+    const result = runGate(['--scenarios', 'background,held', '--stored', rowPath]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /the before side at /);
+    assert.ok(result.stderr.includes(CALIBRATION_REFERENCE));
+    assert.ok(result.stderr.includes(rowPath));
+  });
+});
+
+test('the gate CLI reads the commit, the run and the record, and prints the decision', () => {
+  withScratchDir((dir) => {
+    const holds = [rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)];
+    const sidePath = path.join(dir, 'before.json');
+    fs.writeFileSync(sidePath, JSON.stringify(side('before', calibrate(holds), CALIBRATION_REFERENCE)));
+    const result = runGate(['--scenarios', 'background,held', '--side', sidePath]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, 'stop\n');
+    // A store-mode run reads the record of its stored background row the same way.
+    const rowPath = storedRow(dir, 'background', holds);
+    const stored = runGate(['--scenarios', 'background,held', '--stored', rowPath]);
+    assert.equal(stored.status, 0);
+    assert.equal(stored.stdout, 'stop\n');
+  });
 });

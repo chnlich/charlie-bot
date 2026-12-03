@@ -24,8 +24,11 @@
 #                on its own base.
 #                The open scenario runs both sides at one CPU rate: the after side runs its open cells at the rate the
 #                before side's reference cell derived, or at the stored rows' rate, so the sides' numbers compare.
-#                If the before side measures the calibration reference (CALIBRATION_REFERENCE in profile.mjs) and does
-#                not reproduce the switch-during-refresh hold, it stops after before, prints its numbers, and exits 3.
+#                If the before side measures the calibration reference (CALIBRATION_REFERENCE in profile.mjs) and the
+#                run selects the background scenario, the before side's calibration record must exist (in the stored
+#                mode, the stored background row): a missing record exits 1 before the after side starts. A reference
+#                before side that does not reproduce the switch-during-refresh hold stops after before, prints its
+#                numbers, and exits 3.
 # --scenarios auto   the rows the change's files reach (scenario-map.mjs), with the default four always included. The
 #                files come from --change-patch in the stored mode, or from --change-files FILE (one path per line)
 #                with --before-rev.
@@ -71,10 +74,10 @@
 # caller's upload recorded (harness-identity.mjs). Each side's JSON names that origin commit (harnessCommit), the tree
 # (harnessTree) and the synthetic commit of the sync (syncCommit), which is not the origin.
 #
-# Exit: 0 both sides measured; 1 a measurement or build failed; 2 a precondition failed, nothing started, or the change
-# does not apply to R; 3 the baseline calibration did not reproduce, so the after side did not run; 4 a scenario that
-# passed on the before side fails on the after side; 5 a segment's CPU probe failed the rate gate twice; 75 a side's
-# wait for the lock ran out.
+# Exit: 0 both sides measured; 1 a measurement or build failed, or the reference before side ran the background scenario
+# and has no calibration record; 2 a precondition failed, nothing started, or the change does not apply to R; 3 the
+# baseline calibration did not reproduce, so the after side did not run; 4 a scenario that passed on the before side
+# fails on the after side; 5 a segment's CPU probe failed the rate gate twice; 75 a side's wait for the lock ran out.
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -733,14 +736,20 @@ fi
 after_bin=$(build_side_server "$after_src" after "$after_commit" "$build_root" "$run_dir")
 
 
-# gate_calibration: in a --side both run, the before side that measured the calibration reference stops the run when
-# its hold does not reproduce (calibration-gate.mjs decides). The before side's numbers print, and the run exits 3
-# before the after side starts.
+# gate_calibration: in a --side both run, calibration-gate.mjs decides from the run's scenario list and the before
+# side's calibration record: the measured side's, or the stored background row a store-mode run reuses. A missing
+# record exits 1 from the gate, with its message. A before side whose hold does not reproduce prints its numbers and
+# exits 3 before the after side starts.
 gate_calibration() {
-  local decision
-  decision=$(node "$BENCH_DIR/calibration-gate.mjs" "$run_dir/before.json")
+  local decision gate_args=(--scenarios "$scenarios")
+  [[ -f $run_dir/before.json ]] && gate_args+=(--side "$run_dir/before.json")
+  ((${#stored_files[@]} == 0)) || gate_args+=(--stored "$(IFS=,; echo "${stored_files[*]}")")
+  decision=$(node "$BENCH_DIR/calibration-gate.mjs" "${gate_args[@]}") || exit $?
   if [[ $decision == stop ]]; then
-    node "$BENCH_DIR/report.mjs" "$run_dir/before.json"
+    # A pure stored run reuses every row and measures no before side, so it has no before.json to report.
+    if [[ -f $run_dir/before.json ]]; then
+      node "$BENCH_DIR/report.mjs" "$run_dir/before.json"
+    fi
     die 3 "the before side's calibration hold did not reproduce; the after side did not run"
   fi
 }
@@ -771,7 +780,7 @@ if [[ $side == before || $side == both ]]; then
   elif [[ -n $before_scenarios || -n $before_conditions ]]; then
     measure_before "$before_rev_resolved" "$before_scenarios" "$before_conditions"
   fi
-  if [[ $side == both ]] && ((!seed_only)) && [[ -f $run_dir/before.json ]]; then
+  if [[ $side == both ]] && ((!seed_only)) && { [[ -f $run_dir/before.json ]] || ((${#stored_files[@]})); }; then
     gate_calibration
   fi
   if [[ $side == both && ",$scenarios," == *",open,"* && ${#open_rate_args[@]} -eq 0 ]] && ((!seed_only)); then

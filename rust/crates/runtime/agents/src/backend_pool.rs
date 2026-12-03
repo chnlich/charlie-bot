@@ -82,6 +82,8 @@ pub const ROUTER_CANDIDATE_ID_FIELD: &str = "id";
 pub const ROUTER_CANDIDATE_COOLING_UNTIL_FIELD: &str = "cooling_until";
 pub const ROUTER_SESSION_BACKEND_FIELD: &str = "session_backend";
 pub const ROUTER_ROUTED_FIELD: &str = "routed";
+/// The backend ids key in the router's answer. A session's `route` record ([`BackendRoute`]) stores the same key, so
+/// its readers use this constant.
 pub const ROUTER_BACKENDS_FIELD: &str = "backends";
 pub const ROUTER_REASON_FIELD: &str = "reason";
 

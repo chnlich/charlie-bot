@@ -25,7 +25,8 @@ fn write_png(dir: &Path, name: &str, width: u32, height: u32) {
 /// One directory holding `count` PNGs at each window size.
 fn evidence_dir(count: usize) -> TempDir {
   let dir = tempfile::tempdir().expect("a temporary directory");
-  for (index, (width, height)) in WINDOW_SIZES.iter().enumerate() {
+  let window_sizes = WINDOW_SIZES.iter().enumerate();
+  for (index, (width, height)) in window_sizes {
     for copy in 0..count {
       write_png(dir.path(), &format!("shot-{index}-{copy}.png"), *width, *height);
     }
@@ -45,7 +46,8 @@ fn review_of(named: &[String], reads: &[String]) -> TempDir {
   let body: String = named.iter().map(|name| format!("- {name}\n")).collect();
   fs::write(dir.path().join("pr-body.md"), body).expect("the PR body is written");
   let mut lines = Vec::new();
-  for (index, name) in reads.iter().enumerate() {
+  let indexed_reads = reads.iter().enumerate();
+  for (index, name) in indexed_reads {
     let id = format!("toolu_{index}");
     let call = json!({"type": "assistant", "message": {"content": [
       {"type": "tool_use", "id": id.clone(), "name": "Read", "input": {"file_path": format!("/evidence/{name}")}}

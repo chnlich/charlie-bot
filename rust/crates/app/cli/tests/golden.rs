@@ -848,7 +848,8 @@ fn replay_case(
     return Err(format!("the stub received {} request(s), expected {}", requests.len(), expected_requests.len()));
   }
   let root_text = root.to_str().ok_or("the temp root is not Unicode")?;
-  for (index, (expected, actual)) in expected_requests.iter().zip(requests).enumerate() {
+  let request_pairs = expected_requests.iter().zip(requests).enumerate();
+  for (index, (expected, actual)) in request_pairs {
     let actual = root_placed_value(actual, root_text);
     if !value_matches(expected, &actual) {
       return Err(format!(

@@ -13,7 +13,8 @@
 //! session status, approval objects, the user's decisions, and the outcome of a CharlieBot write command that is the
 //! only command of its call — is never counted and never withheld, unless a glob or a `$` word names its decision
 //! path: the hook cannot resolve that word, so the read counts. A write's outcome stays exempt whatever its
-//! arguments name.
+//! arguments name. A Bash command is judged as the agent wrote it: the foreground cap rewrites it into a call line
+//! before this hook reads it, and `foreground_call::judged_input` decodes that line first.
 //!
 //! The session's own rule files are the markdown files its `CLAUDE.md` names in backticks and the
 //! rule files those files name in backticks, transitively. A partial read of one of them counts.
@@ -54,6 +55,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+mod foreground_call;
+use foreground_call::judged_input;
+
 /// The small-material budget of one turn, in characters (Direct Work, `prompts/master.md`).
 pub const BUDGET_CHARS: usize = 16_000;
 
@@ -91,9 +95,10 @@ const APPROVAL_PATH: &str = r"/artifacts/(plan|understanding)_[^/\s]*\.html";
 /// A child's conclusion: a run directory's report or findings file.
 const CHILD_REPORT: &str = r"/data/runs/[^/\s]+/(report|findings)\.md";
 
-/// CharlieBot's own coordination verbs: session status and tree, child and wake records, delegation and trigger
-/// receipts, plans, decisions (taste, memory), page checks. The `session` verb counts every subcommand but `dialog`
-/// and `conclusion`, which read another session's record. The integration verbs read outside material, so they count.
+/// CharlieBot's own coordination verbs: session status and tree, web status, child and wake records, delegation and
+/// trigger receipts, plans, decisions (taste, memory), page checks. The `session` verb counts every subcommand but
+/// `dialog` and `conclusion`, which read another session's record. The integration verbs read outside material, so
+/// they count.
 const COORDINATION_VERBS: [&str; 8] = ["artifact", "delegate", "improve", "memory", "plan", "publish", "taste", "web"];
 const SESSION_VERB: &str = "session";
 const SESSION_DIALOG: &str = "dialog";
@@ -276,6 +281,7 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include a string tool_use_id")))?;
   let cwd = event.get("cwd").and_then(Value::as_str);
+  let judged = judged_input(tool_name, tool_input)?;
   let session_rules = session_rule_files(run_dir)?;
   let response = if failure {
     let error = event
@@ -296,10 +302,10 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     if let Some(path) = &persisted_path {
       state
         .persisted
-        .push(PersistedOutput { path: path.clone(), exempt: exempt_class(tool_name, tool_input, cwd, &session_rules) });
+        .push(PersistedOutput { path: path.clone(), exempt: exempt_class(tool_name, &judged, cwd, &session_rules) });
     }
-    let exempt = read_back_exemption(tool_name, tool_input, state)
-      .unwrap_or_else(|| exempt_class(tool_name, tool_input, cwd, &session_rules));
+    let exempt = read_back_exemption(tool_name, &judged, state)
+      .unwrap_or_else(|| exempt_class(tool_name, &judged, cwd, &session_rules));
     if exempt.is_some() {
       return;
     }
@@ -1136,13 +1142,13 @@ mod tests {
 
   /// A synthetic CharlieBot home with one existing run directory. The temp dir lives as long as
   /// the struct: dropping it deletes the run directory.
-  struct RunHome {
+  pub(super) struct RunHome {
     _home: tempfile::TempDir,
     run_dir: PathBuf,
   }
 
   impl RunHome {
-    fn new() -> RunHome {
+    pub(super) fn new() -> RunHome {
       let home = tempfile::tempdir().unwrap();
       let run_dir =
         home.path().join("sessions").join("synthetic-session").join("data").join("runs").join("synthetic-run");
@@ -1150,7 +1156,7 @@ mod tests {
       RunHome { _home: home, run_dir }
     }
 
-    fn state(&self) -> BudgetState {
+    pub(super) fn state(&self) -> BudgetState {
       serde_json::from_slice(&std::fs::read(self.run_dir.join(STATE_FILE_NAME)).unwrap()).unwrap()
     }
 
@@ -1158,7 +1164,7 @@ mod tests {
       session_dir_of(&self.run_dir)
     }
 
-    fn seed_counted(&self, counted: usize) {
+    pub(super) fn seed_counted(&self, counted: usize) {
       // Keep the rest of the state: the persisted records outlive a seeded total.
       let mut state = match std::fs::read(self.run_dir.join(STATE_FILE_NAME)) {
         Ok(bytes) => serde_json::from_slice::<BudgetState>(&bytes).unwrap(),
@@ -1170,7 +1176,7 @@ mod tests {
     }
   }
 
-  fn run_event(home: &RunHome, event: &Value) -> (Result<(), CliExit>, Vec<u8>) {
+  pub(super) fn run_event(home: &RunHome, event: &Value) -> (Result<(), CliExit>, Vec<u8>) {
     run_event_with_flags(home, event, false, false)
   }
 
@@ -1191,7 +1197,7 @@ mod tests {
     (result, output)
   }
 
-  fn bash_event(command: impl Into<String>, stdout: impl Into<String>) -> Value {
+  pub(super) fn bash_event(command: impl Into<String>, stdout: impl Into<String>) -> Value {
     json!({
       "hook_event_name": "PostToolUse",
       "tool_name": "Bash",
@@ -1233,7 +1239,7 @@ mod tests {
     })
   }
 
-  fn decision_of(output: &[u8]) -> Value {
+  pub(super) fn decision_of(output: &[u8]) -> Value {
     serde_json::from_slice(output).unwrap()
   }
 

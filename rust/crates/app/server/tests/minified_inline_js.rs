@@ -321,7 +321,7 @@ impl Browser {
       "Network.setCookie",
       json!({"name": "charliebot_access_key", "value": ACCESS_KEY, "url": base}),
     );
-    // A static file runs no page script. The root page would redirect to a session view and open its socket before
+    // A static file runs no page script. The root page renders a session view and opens its socket before
     // the key is in localStorage, and that socket's refusal would land in the page's error classes.
     self.navigate(&format!("{base}/static/css/styles.css"));
     self.cdp.call(

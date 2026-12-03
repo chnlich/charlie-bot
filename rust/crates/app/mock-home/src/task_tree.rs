@@ -31,7 +31,7 @@
 //! The serve shape also writes one fixture row (`ServeFixture`): a sidebar row that carries six of the row indicators
 //! a ux round captures, with a long display name and a backend whose label is long. Its inputs are store facts of
 //! three sessions: the row's own unread flag, Waiting on you item and pending trigger, its worker child's pending
-//! wake-up trigger, and the decoy root that the chat page's redirect opens so the fixture row keeps its unread dot. The
+//! wake-up trigger, and the decoy root that the chat page opens at `/` so the fixture row keeps its unread dot. The
 //! row's own spinner stays unlit: the sidebar paints it for a live run or a busy turn, and a home file carries neither.
 //! The loader, which the same row paints for that paused child, holds the spinner's place in the row's lead column.
 
@@ -331,9 +331,9 @@ struct ServeFixture {
   /// The manager child whose non-worker profile draws the row's child count. The fixture opens it, so it stays in the
   /// sidebar's active listing.
   counted: usize,
-  /// The decoy root at the listing order's first place. The chat page's `/` redirect opens the first row, and an open
+  /// The decoy root at the listing order's first place. The chat page opened at `/` shows the first row, and an open
   /// session's row renders without its unread mark; the decoy takes that place so the fixture row keeps its dot, and
-  /// takes the redirect so the fixture row stays folded.
+  /// takes the page's first view so the fixture row stays folded.
   decoy: usize,
 }
 
@@ -1479,7 +1479,7 @@ mod tests {
       "a child that never ran reports nothing"
     );
 
-    // The chat page's redirect opens the listing's first row, so the decoy takes it and the fixture row follows.
+    // The chat page opened at `/` shows the listing's first row, so the decoy takes it and the fixture row follows.
     let mut order: Vec<usize> = (0..sessions).collect();
     order.sort_by_key(|index| std::cmp::Reverse(plan.sessions[*index].modified_at));
     assert_eq!(order[..2], [fixture.decoy, fixture.row]);

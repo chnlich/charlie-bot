@@ -1,9 +1,9 @@
-//! The commits a work run delivered: counted once when its review run starts, and read back by `charliebot land`.
+//! The commits a work run delivered: counted when a review run starts, and read back by `charliebot land`.
 //!
 //! The count is the commits the task branch adds after its reflog's creation point. A base that moves forward after
 //! the branch was created does not change that start point, even when it advances to include a branch commit. The count
-//! is stored on the review run's record as `work_commits`. The review prompt and the landing refusal read that field
-//! and never count again.
+//! is stored on the review run's record as `work_commits`. The review prompt and the landing refusal read that field;
+//! only a review run that starts counts again.
 
 use std::path::Path;
 
@@ -17,9 +17,9 @@ use charliebot_store::run_records::{self, RunRecord};
 
 use crate::git;
 
-/// The commits the work run's branch adds over its base, counted once for its first review attempt. Later review
-/// attempts keep that recorded count, even if an earlier reviewer changed the branch. A work run with no repository has
-/// no branch to count, so it gets `None`.
+/// The commits the work run's branch adds over its base. A later review attempt passes its first attempt and keeps that
+/// recorded count, even if an earlier reviewer changed the branch. A continued review run passes `None`: it reviews the
+/// head as it stands, so it counts that head. A work run with no repository has no branch to count, so it gets `None`.
 pub(crate) async fn work_commits_for_review(
   work_run: &RunRecord,
   first_review: Option<&RunRecord>,

@@ -1353,6 +1353,88 @@ async fn input_during_review_pauses_landing_and_continues_review() -> anyhow::Re
   Ok(())
 }
 
+/// Run a work run that lands one commit, then a first review that an agent message interrupts, so the review continues
+/// as a new run. `commit_between` adds one commit to the work branch while the first review runs. Returns the two
+/// review runs, first and continued.
+async fn continued_review_runs(commit_between: bool) -> anyhow::Result<(RunRecord, RunRecord)> {
+  let repo = SyntheticRepo::create()?;
+  let control_work = tempfile::tempdir()?;
+  let control_review = tempfile::tempdir()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &gate_script(control_work.path(), "implemented")),
+      script_option("fake2", &gate_script_with_native_id(control_review.path(), "review approved", "review-native")),
+    ],
+    vec!["fake".to_string(), "fake2".to_string()],
+  )
+  .await?;
+  set_access_key(&stack)?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", "add marker").await?;
+  land_gated_work(&stack, &worker.id, "run-work", &repo, control_work.path()).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let first_review = wait_for_review(&stack, &worker.id, "run-work").await?;
+  wait_for_file(&control_review.path().join("started-1"), "the first gated review's start marker").await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &first_review.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  stack
+    .dispatch
+    .admit_input(
+      &worker.id,
+      event_types::AGENT_MESSAGE,
+      "one more tweak",
+      "agent",
+      json!({"from_session": manager.id, "from_session_name": "Synthetic manager"}),
+    )
+    .await?;
+  if commit_between {
+    let worktree = stack
+      .store()
+      .read_run_sync(&worker.id, "run-work")?
+      .and_then(|run| run.worktree_path)
+      .context("work run has a worktree")?;
+    git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic change after the first review"])?;
+  }
+  fs::write(control_review.path().join("release-1"), "release")?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &first_review.id).await?, RunOutcomeKind::Success);
+  let second_review =
+    wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
+  wait_for_file(&control_review.path().join("started-2"), "the continued review's start marker").await?;
+  if let Some(pid) = stack.store().read_run_sync(&worker.id, &second_review.id)?.and_then(|run| run.pid) {
+    guard.track(pid);
+  }
+  stack.dispatch.set_executor(None);
+  fs::write(control_review.path().join("release-2"), "release")?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &second_review.id).await?, RunOutcomeKind::Success);
+  Ok((first_review, second_review))
+}
+
+/// A continued review on the head its first review counted carries that count, so the landing check passes for it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continued_review_on_the_same_head_carries_the_work_count() -> anyhow::Result<()> {
+  let (first_review, second_review) = continued_review_runs(false).await?;
+  assert_eq!(first_review.work_commits, Some(1));
+  assert_eq!(second_review.review_of_run_id.as_deref(), Some("run-work"));
+  assert_eq!(second_review.work_commits, Some(1));
+  Ok(())
+}
+
+/// A continued review after a work commit counts the head it reviews, so the commit it adds is in the count.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_continued_review_after_a_work_commit_counts_the_new_head() -> anyhow::Result<()> {
+  let (first_review, second_review) = continued_review_runs(true).await?;
+  assert_eq!(first_review.work_commits, Some(1));
+  assert_eq!(second_review.work_commits, Some(2));
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn input_during_work_pauses_and_continues_the_node_backend_conversation() -> anyhow::Result<()> {

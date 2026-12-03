@@ -281,7 +281,7 @@ impl TaskExecutionAdapter {
             run
           } else {
             let mut run = worker_run_record(session_id, &run_id, &backend, model.as_deref());
-            self.inherit_worker_continuation(&meta, &mut run)?;
+            self.inherit_worker_continuation(&meta, &mut run).await?;
             run
           };
           let task_spec = canonical_task_spec_text(meta.task.as_ref())?;
@@ -1171,7 +1171,7 @@ impl TaskExecutionAdapter {
     )
   }
 
-  fn inherit_worker_continuation(&self, meta: &SessionMetadata, run: &mut RunRecord) -> StoreResult<()> {
+  async fn inherit_worker_continuation(&self, meta: &SessionMetadata, run: &mut RunRecord) -> StoreResult<()> {
     let Some(latest) = self.features.store.list_run_records_sync(&meta.id)?.last().cloned() else {
       return Ok(());
     };
@@ -1188,6 +1188,16 @@ impl TaskExecutionAdapter {
       run.review_of_run_id = latest.review_of_run_id;
       run.backend = latest.backend;
       run.model = latest.model;
+      // The continued run counts the branch head it reviews, through the function that counts a first review. No record
+      // stores the head that the first count was taken at, so the count is taken again rather than compared.
+      let work_run = self
+        .features
+        .store
+        .read_run_sync(&meta.id, run.review_of_run_id.as_deref().unwrap_or_default())?
+        .ok_or_else(|| StoreError::new(format!("review run {} names no recorded work Run", latest.id)))?;
+      run.work_commits = crate::work_commits::work_commits_for_review(&work_run, None)
+        .await
+        .map_err(|error| StoreError::new(format!("{error:#}")))?;
     }
     Ok(())
   }
@@ -3911,7 +3921,7 @@ mod tests {
     let facts = features.store.node_state(&meta.id).unwrap();
 
     let mut inherited = current.clone();
-    adapter.inherit_worker_continuation(&meta, &mut inherited).unwrap();
+    adapter.inherit_worker_continuation(&meta, &mut inherited).await.unwrap();
     assert!(adapter.run_continuation(&meta, &current, &option, &snapshot, &facts, &facts.runs).unwrap().is_some());
     assert_eq!(adapter.batch_only_context(&meta, &current, &history).await.unwrap(), "second input");
     assert_eq!(adapter.work_description(&meta, &current, &history).await.unwrap(), "second input");

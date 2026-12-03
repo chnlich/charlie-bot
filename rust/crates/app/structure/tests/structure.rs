@@ -167,7 +167,8 @@ fn load_workspace(manifest_dir: &Path) -> Workspace {
     let metas = target_metas(package);
     let root_target = root_target_index(&metas);
     let mut targets = Vec::new();
-    for (index, meta) in metas.iter().enumerate() {
+    let indexed_metas = metas.iter().enumerate();
+    for (index, meta) in indexed_metas {
       let is_root = root_target == Some(index);
       targets.push(build_target(&root, &dir, meta, is_root, &mut path_failures));
     }
@@ -685,7 +686,8 @@ fn detect_cycles(workspace: &Workspace) -> Vec<Cycle> {
   for item in &workspace.crates {
     let mut nodes = BTreeSet::new();
     let mut edges: BTreeMap<(String, String), (String, usize)> = BTreeMap::new();
-    for (target_index, target) in item.targets.iter().enumerate() {
+    let indexed_targets = item.targets.iter().enumerate();
+    for (target_index, target) in indexed_targets {
       for (path, module) in &target.modules {
         let from = module_name(target, path);
         nodes.insert(from.clone());
@@ -2330,7 +2332,8 @@ impl<'ast> Visit<'ast> for FunctionCollector {
 /// tokens, so a path that a parenthesized group follows counts as a call.
 fn scan_macro_tokens(tokens: TokenStream, record: &mut FunctionRecord) {
   let trees: Vec<TokenTree> = tokens.into_iter().collect();
-  for (index, tree) in trees.iter().enumerate() {
+  let indexed_trees = trees.iter().enumerate();
+  for (index, tree) in indexed_trees {
     match tree {
       TokenTree::Ident(ident) => {
         record.names.insert(ident.to_string());
@@ -2606,7 +2609,8 @@ impl<'ast> Visit<'ast> for GlobalStateCollector {
 /// so a `thread_local!` block's `pub static` is read from its tokens.
 fn collect_macro_statics(tokens: TokenStream, statics: &mut Vec<StaticRecord>) {
   let trees: Vec<TokenTree> = tokens.into_iter().collect();
-  for (index, tree) in trees.iter().enumerate() {
+  let indexed_trees = trees.iter().enumerate();
+  for (index, tree) in indexed_trees {
     match tree {
       TokenTree::Group(group) => collect_macro_statics(group.stream(), statics),
       TokenTree::Ident(ident) if ident == "static" && has_visibility_before(&trees, index) => {
@@ -2754,7 +2758,8 @@ fn web_surface(repo: &Path) -> UiSurface {
     String::from_utf8_lossy(&output.stderr)
   );
   let mut surface = UiSurface { name: "web", files_read: 0, hits: Vec::new() };
-  for file in output.stdout.split(|byte| *byte == 0).filter(|file| !file.is_empty()) {
+  let files = output.stdout.split(|byte| *byte == 0).filter(|file| !file.is_empty());
+  for file in files {
     let file = std::str::from_utf8(file).expect("a tracked path is UTF-8");
     if file.starts_with("web/tests/") {
       continue;
@@ -2878,7 +2883,8 @@ fn judge_product_ui(
   // A line can hold several flagged strings, and each one is listed on the line's row.
   let exempt = |file: &str| exemptions.iter().any(|exemption| exemption.file == file);
   let mut flagged: BTreeMap<(&str, usize), BTreeSet<&str>> = BTreeMap::new();
-  for hit in surfaces.iter().flat_map(|surface| &surface.hits).filter(|hit| !exempt(&hit.file)) {
+  let hits = surfaces.iter().flat_map(|surface| &surface.hits).filter(|hit| !exempt(&hit.file));
+  for hit in hits {
     flagged.entry((hit.file.as_str(), hit.line)).or_default().insert(hit.text.as_str());
   }
   if !flagged.is_empty() {

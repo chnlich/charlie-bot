@@ -60,16 +60,16 @@ pub async fn write_binding_policy(
 pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> StoreResult<bool> {
   session_archive::checkpoint(session_archive::point::FOLLOW_BEFORE_ADMISSION, session_id).await;
   let guard = features.store.control_lock().await;
-  features.store.invalidate_tree_index();
   let meta = features
     .store
     .load_meta(session_id)
     .await?
     .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
-  if meta.status == SessionStatus::Archived || features.store.archived_of(session_id)? {
+  if meta.status == SessionStatus::Archived || features.store.archived_of_fresh(session_id)? {
     return Ok(false);
   }
   session_archive::write_inbound_locked(&features.store, &guard, session_id, UtcDateTime::now()).await?;
+  features.store.refresh_tree_index_input(session_id)?;
   Ok(true)
 }
 

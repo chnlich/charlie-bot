@@ -53,6 +53,9 @@ pub(crate) struct TreeIndexFlight {
   /// Runs in the leader's build before it walks the home, so a test can hold the build open or make it fail.
   #[cfg(test)]
   leader_hook: Mutex<Option<LeaderHook>>,
+  /// Runs after a cold build's walk and before its result is published, so a test can land a mark mid-build.
+  #[cfg(test)]
+  walk_hook: Mutex<Option<LeaderHook>>,
 }
 
 /// The leader's claim on the build. Dropping it, on a return, an error or an unwind, clears the flight and wakes every
@@ -85,6 +88,8 @@ impl TreeIndexFlight {
       waiters: std::sync::atomic::AtomicUsize::new(0),
       #[cfg(test)]
       leader_hook: Mutex::new(None),
+      #[cfg(test)]
+      walk_hook: Mutex::new(None),
     }
   }
 
@@ -127,6 +132,18 @@ impl TreeIndexFlight {
   #[cfg(test)]
   pub(crate) fn set_leader_hook(&self, hook: impl Fn() -> StoreResult<()> + Send + Sync + 'static) {
     *self.leader_hook.lock().expect("leader hook mutex is not poisoned") = Some(Arc::new(hook));
+  }
+
+  /// Run the test hook that runs after the walk.
+  #[cfg(test)]
+  pub(crate) fn run_walk_hook(&self) -> StoreResult<()> {
+    let hook = self.walk_hook.lock().expect("walk hook mutex is not poisoned").clone();
+    hook.map_or(Ok(()), |hook| hook())
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_walk_hook(&self, hook: impl Fn() -> StoreResult<()> + Send + Sync + 'static) {
+    *self.walk_hook.lock().expect("walk hook mutex is not poisoned") = Some(Arc::new(hook));
   }
 
   #[cfg(test)]

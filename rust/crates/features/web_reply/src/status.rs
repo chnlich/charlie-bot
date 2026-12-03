@@ -3101,7 +3101,7 @@ mod tests {
 
     let index_after_first = home.features.store.task_tree_index_build_count();
     let state_after_first = home.features.store.history_work().full_folds;
-    assert_eq!(index_after_first - index_before, 1);
+    assert_eq!(index_after_first, index_before, "the status write moves no index field, so the read builds nothing");
     read_status(&home.features, &root).await.expect("the status reads again");
     assert_eq!(home.features.store.task_tree_index_build_count(), index_after_first);
     assert_eq!(home.features.store.history_work().full_folds, state_after_first);

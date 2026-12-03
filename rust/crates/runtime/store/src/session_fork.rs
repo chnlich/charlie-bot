@@ -201,7 +201,7 @@ impl Store {
 
   /// `TaskTreeManager._move_source_children`: each direct child's decomposition edge points at the elone child.
   async fn move_source_children(&self, source_id: &str, new_id: &str) -> StoreResult<()> {
-    self.invalidate_tree_index();
+    self.invalidate_tree_index_session(source_id);
     for child_id in self.child_ids(source_id)? {
       self
         .mutate_fresh(&child_id, false, true, |meta| {
@@ -211,8 +211,8 @@ impl Store {
         })
         .await?
         .ok_or_else(|| StoreError::not_found(format!("task {child_id} not found")))?;
+      self.invalidate_tree_index_session(&child_id);
     }
-    self.invalidate_tree_index();
     Ok(())
   }
 
@@ -225,6 +225,7 @@ impl Store {
         fresh_source.successor_session_id = Some(new_id.to_string());
         fresh_source.updated_at = UtcDateTime::now();
         self.save_metadata_locked(&mut fresh_source, false)?;
+        self.invalidate_tree_index_session(source_id);
       }
     }
     self.drop_session_runtime_state(source_id);
@@ -309,7 +310,7 @@ impl Store {
       let _session_guard = self.lock_for(&meta.id).await;
       self.save_metadata_locked(&mut meta, false)?;
     }
-    self.invalidate_tree_index();
+    self.invalidate_tree_index_session(&meta.id);
     self.runtime_hooks.copy_on_fork(&self.session_dir(parent_id), &session_dir)?;
     // A contribution's copy lands after the metadata write, so a poll between the two re-probes the copied files.
     sidebar_state::mark_sidebar_dirty(&meta.id);
@@ -472,7 +473,7 @@ mod tests {
         let summary = format!("archived by elone successor {successor_id}");
         let event = archived_close_event(source_id, &request_id, &summary, None, None, None, ACTOR_USER, &[], &[]);
         store.append_control_fact(guard, source_id, event).await?;
-        store.invalidate_tree_index();
+        store.invalidate_tree_index_session(source_id);
         Ok(())
       })
     }
@@ -665,6 +666,24 @@ mod tests {
     let fresh_parent = store.read_metadata_fresh(&parent.id).unwrap().unwrap();
     assert_eq!(fresh_parent.successor_session_id.as_deref(), Some(child.id.as_str()));
     assert_eq!(fresh_parent.status, SessionStatus::Archived);
+  }
+
+  #[tokio::test]
+  async fn archiving_a_source_patches_the_cached_tree_index() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let source = create_node(&store, "archive-source", None, TaskProfile::Manager).await;
+    let successor = create_node(&store, "archive-successor", None, TaskProfile::Manager).await;
+    let initial = store.task_tree_snapshot().unwrap();
+    let builds = store.task_tree_index_build_count();
+    assert_eq!(initial.meta(&source.id).unwrap().status, SessionStatus::Active);
+
+    store.archive_source(&source.id, &successor.id).await.unwrap();
+
+    let patched = store.task_tree_snapshot().unwrap();
+    assert_eq!(store.task_tree_index_build_count(), builds, "the one-session status change patches in place");
+    assert_eq!(patched.meta(&source.id).unwrap().status, SessionStatus::Archived);
+    assert_eq!(patched.build_id(), initial.build_id() + 1);
   }
 
   #[tokio::test]

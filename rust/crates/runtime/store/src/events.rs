@@ -105,7 +105,9 @@ impl Store {
     }
     let kind = compact.get("type").and_then(CompactValue::as_str);
     drop(cache);
-    self.note_tree_state_event(kind);
+    if !self.note_tree_state_event(session_id, kind) {
+      self.refresh_tree_index_input(session_id)?;
+    }
     // A click on a Waiting on you item moves the row's waiting flag, which the next sidebar poll reads from a fresh
     // probe. Every other append leaves the flag where it is.
     if kind == Some(charliebot_core::event_types::USER)

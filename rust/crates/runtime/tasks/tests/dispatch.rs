@@ -609,6 +609,25 @@ async fn updated_at_of(harness: &Harness, session_id: &str) -> UtcDateTime {
   harness.store.get_session(session_id).await.unwrap().expect("session exists").updated_at
 }
 
+/// A user message moves no task-tree index field, and its lift is a metadata write the index reads in place. So admitting
+/// one leaves the cached index in place: the next read builds nothing.
+#[tokio::test]
+async fn user_admission_leaves_the_task_tree_index_in_place() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let child = harness.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
+  harness.store.task_tree_snapshot().unwrap();
+  let builds = harness.store.task_tree_index_build_count();
+
+  harness
+    .dispatcher
+    .admit_input(&child.id, event_types::USER, "my turn", "user", json!({"input_id":"m-index"}))
+    .await
+    .unwrap();
+  harness.store.task_tree_snapshot().unwrap();
+  assert_eq!(harness.store.task_tree_index_build_count(), builds, "a user message builds no task-tree index");
+}
+
 /// The listing's session ids, newest first.
 fn listing_ids(rows: &[SessionMetadata]) -> Vec<String> {
   rows.iter().map(|row| row.id.clone()).collect()

@@ -32,9 +32,21 @@ impl Store {
         return Ok(None);
       }
       let generation = self.task_tree_generation.load(Ordering::Acquire);
+      // A snapshot the single-session marks dirtied is patched before it serves, so the read sees each mutation.
+      if !self.patch_pending_tree_sessions(generation, should_stop)? {
+        return Ok(None);
+      }
+      if self.task_tree_generation.load(Ordering::Acquire) != generation {
+        continue;
+      }
       let stale = {
-        let cached = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-        match cached.as_ref() {
+        let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+        if !slot.dirty_tree_sessions.is_empty()
+          && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation)
+        {
+          continue;
+        }
+        match slot.cached.as_ref() {
           Some(cached) if cached.generation == generation => {
             if cached.built_at.elapsed() < TREE_INDEX_TTL {
               return Ok(Some(Arc::clone(&cached.index)));
@@ -53,7 +65,8 @@ impl Store {
         return Ok(Some(index));
       }
       if !self.tree_index_flight.shared_foreground {
-        return self.publish_built_index(generation, should_stop);
+        let built = self.publish_built_index(generation, should_stop)?;
+        return self.merged_tree_index(generation, built, should_stop);
       }
       match self.tree_index_flight.try_begin() {
         Some(leader) => return self.lead_tree_index_build(leader, generation, should_stop),
@@ -66,21 +79,62 @@ impl Store {
     }
   }
 
-  /// Build the index as the flight's leader. The leader's guard outlives the publish, so the waiters read the snapshot
-  /// once the flight clears.
+  /// Build the index as the flight's leader. The leader's guard is released after the publish, and the snapshot is then
+  /// merged with the sessions that changed during the walk.
   fn lead_tree_index_build(
     &self,
-    _leader: LeaderGuard,
+    leader: LeaderGuard,
     generation: u64,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     #[cfg(test)]
-    _leader.run_test_hook()?;
-    self.publish_built_index(generation, should_stop)
+    leader.run_test_hook()?;
+    let built = self.publish_built_index(generation, should_stop)?;
+    drop(leader);
+    self.merged_tree_index(generation, built, should_stop)
+  }
+
+  /// The published snapshot with every pending mark merged in, or the built index when the cache moved on.
+  fn merged_tree_index(
+    &self,
+    generation: u64,
+    built: Option<Arc<TreeIndex>>,
+    should_stop: &mut impl FnMut() -> bool,
+  ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    let Some(built) = built else {
+      return Ok(None);
+    };
+    if !self.patch_pending_tree_sessions(generation, should_stop)? {
+      return Ok(None);
+    }
+    if let Some(index) = self.cached_tree_index_at(generation) {
+      return Ok(Some(index));
+    }
+    if self.task_tree_generation.load(Ordering::Acquire) != generation {
+      return self.tree_index_until(should_stop);
+    }
+    Ok(Some(built))
   }
 
   /// Walk the home for the index and publish it, unless the tree generation moved while the walk ran.
+  ///
+  /// The walk starts with no pending marks: it reads every session fresh. A mark that lands during the walk stays
+  /// pending and is merged after the publish. A walk that publishes nothing gives its marks back to the cache it leaves.
   fn publish_built_index(
+    &self,
+    generation: u64,
+    should_stop: &mut impl FnMut() -> bool,
+  ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    let carried = self.take_dirty_tree_sessions();
+    let published = self.walk_and_publish_index(generation, should_stop);
+    let stored = matches!(&published, Ok(Some(index)) if self.holds_tree_index(generation, index));
+    if !stored {
+      self.restore_dirty_tree_sessions(carried);
+    }
+    published
+  }
+
+  fn walk_and_publish_index(
     &self,
     generation: u64,
     should_stop: &mut impl FnMut() -> bool,
@@ -88,13 +142,15 @@ impl Store {
     let Some(built) = build_tree_index_until(self, should_stop)? else {
       return Ok(None);
     };
+    #[cfg(test)]
+    self.tree_index_flight.run_walk_hook()?;
     if should_stop() {
       return Ok(None);
     }
     let index = Arc::new(built.index);
     self.task_tree_index_builds.fetch_add(1, Ordering::Relaxed);
     if self.task_tree_generation.load(Ordering::Acquire) == generation {
-      *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") = Some(CachedTreeIndex {
+      self.task_tree_index.lock().expect("task tree index mutex is not poisoned").cached = Some(CachedTreeIndex {
         generation,
         built_at: Instant::now(),
         index: Arc::clone(&index),
@@ -233,11 +289,11 @@ mod tests {
     assert!(join_within(waiter).unwrap().unwrap().is_none(), "a stopped waiter returns no index");
     assert!(requested.elapsed() < Duration::from_secs(1), "the stopped waiter returns promptly");
     assert!(store.tree_index_flight.in_flight(), "the leader keeps its build");
-    assert!(store.task_tree_index.lock().unwrap().is_none(), "the leader has not published yet");
+    assert!(store.task_tree_index.lock().unwrap().cached.is_none(), "the leader has not published yet");
 
     hold.released.store(true, Ordering::Release);
     assert!(join_within(leader).unwrap().is_ok(), "the leader finishes its build");
-    assert!(store.task_tree_index.lock().unwrap().is_some(), "the leader populates the cache");
+    assert!(store.task_tree_index.lock().unwrap().cached.is_some(), "the leader populates the cache");
     assert_eq!(store.task_tree_index_build_count(), 1);
   }
 

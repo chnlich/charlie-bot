@@ -36,10 +36,11 @@ use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
 use crate::task_tree_state::{
-  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail, CachedTreeIndex,
-  CachedTreePage, SealedPromptChanges,
+  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail, CachedTreePage,
+  SealedPromptChanges, TreeIndexSlot,
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
+use crate::tree_index_patch_state::incremental_tree_index_on;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::WriteFaults;
 use crate::{ControlGuard, StoreError, StoreResult};
@@ -444,7 +445,9 @@ pub struct Store {
   pub(crate) session_events: SessionEventState,
   pub(crate) streaming_manager: StreamingManager,
   pub(crate) thinking_state: ThinkingState,
-  pub(crate) task_tree_index: StdMutex<Option<CachedTreeIndex>>,
+  pub(crate) task_tree_index: StdMutex<TreeIndexSlot>,
+  /// Whether a single-session mutation patches the cached index, as the switch set when the store opened.
+  pub(crate) incremental_tree_index: bool,
   pub(crate) task_tree_index_builds: AtomicU64,
   /// The identity the next task-tree index build takes, so a reader can tell two builds apart.
   pub(crate) next_tree_index_build_id: AtomicU64,
@@ -546,7 +549,8 @@ impl Store {
       session_events: SessionEventState::default(),
       streaming_manager: StreamingManager::new(),
       thinking_state: ThinkingState::default(),
-      task_tree_index: StdMutex::new(None),
+      task_tree_index: StdMutex::new(TreeIndexSlot::default()),
+      incremental_tree_index: incremental_tree_index_on(),
       task_tree_index_builds: AtomicU64::new(0),
       next_tree_index_build_id: AtomicU64::new(0),
       task_tree_generation: AtomicU64::new(0),

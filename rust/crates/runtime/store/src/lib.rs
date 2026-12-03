@@ -51,6 +51,8 @@ mod thinking;
 mod tool_rows;
 mod tree_index_flight;
 mod tree_index_flight_state;
+mod tree_index_patch;
+mod tree_index_patch_state;
 pub mod trigger_files;
 pub mod v1_session_conversion;
 pub mod v1_sessions;

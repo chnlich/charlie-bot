@@ -1557,7 +1557,7 @@ function renderNoActiveSessionView() {
   DRAFT_KEY = null;
   THINKING_SINCE = null;
   eventCursor = 0;
-  history.pushState({session: null}, '', '/');
+  if (new URLSearchParams(location.search).has('session')) history.pushState({session: null}, '', '/');
 
   const main = document.querySelector('main');
   if (!main) throw new Error('Main element missing');

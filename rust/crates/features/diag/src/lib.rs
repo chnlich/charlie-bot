@@ -5,6 +5,7 @@
 
 mod api;
 mod entry;
+mod reload_events;
 
 pub use entry::register;
 

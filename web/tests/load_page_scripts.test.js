@@ -11,7 +11,6 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const UTILS_JS = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'utils.js'), 'utf8');
-const RELOAD_GUARD_JS = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'reload-guard.js'), 'utf8');
 // pageAssetUrl is defined in config.js, which the page loads before utils.js. The harness runs that one function,
 // so the loaders' URLs are the page's own.
 const PAGE_ASSET_URL_JS = /^function pageAssetUrl\(path\) \{\n[\s\S]*?\n\}/m.exec(
@@ -21,6 +20,8 @@ function buildContext() {
   const appended = [];
   const reloads = [];
   const fetched = [];
+  const notices = [];
+  const mismatchEvents = [];
   const context = {
     STATIC_ASSET_VERSION: 'v1',
     // The release the server answers a feature file with. A test sets it to a later release to model a stale page.
@@ -31,6 +32,7 @@ function buildContext() {
     },
     reloadPastStoredShell: (cause) => reloads.push({cause, path: 'main'}),
     reloadAfterRefreshingShell: (cause) => reloads.push({cause, path: 'refresh'}),
+    showReleaseNotice: (kind, detail) => notices.push({kind, detail}),
     console: {error() {}},
     sessionStorage: {
       items: new Map(),
@@ -40,7 +42,11 @@ function buildContext() {
     document: {
       createElement: () => ({}),
       head: {appendChild(script) { appended.push(script); }},
+      dispatchEvent(event) { mismatchEvents.push(event); return true; },
     },
+    CustomEvent,
+    URL,
+    location: {href: 'http://localhost/?session=a'},
     // markdown-renderer.js defines this before utils.js runs on the page; the math renderer's own download is the
     // one registration here.
     registerChatMathLoader() {},
@@ -48,9 +54,8 @@ function buildContext() {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(PAGE_ASSET_URL_JS, context, {filename: 'config.js'});
-  vm.runInContext(RELOAD_GUARD_JS, context, {filename: 'reload-guard.js'});
   vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
-  return {context, appended, reloads, fetched};
+  return {context, appended, reloads, fetched, notices, mismatchEvents};
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -87,22 +92,31 @@ test('a feature script checks its release with a fetch of the page version, then
   assert.deepEqual(reloads, []);
 });
 
-test('a feature script from another release reloads the page with its cause and runs nothing', async () => {
-  const {context, appended, reloads} = buildContext();
+test('a feature script from another release never runs, reports the mismatch and shows the feature notice', async () => {
+  const {context, appended, reloads, notices, mismatchEvents} = buildContext();
   context.serverRelease = 'v2';
 
   const loading = context.loadPageScripts('feature', ['/a.js']);
-  await assert.rejects(loading, /the page runs another release; the script waits for its reload: \/a\.js/);
+  await assert.rejects(loading, /the page runs another release; the script waits for its update: \/a\.js/);
   assert.deepEqual(appended, [], 'the script does not run');
-  assert.deepEqual(reloads, [{cause: 'feature_version', path: 'refresh'}]);
+  assert.deepEqual(reloads, [], 'the mismatch itself never reloads the working page');
+  assert.deepEqual(notices.map((notice) => notice.kind), ['feature']);
+  assert.equal(mismatchEvents.length, 1);
+  assert.equal(mismatchEvents[0].type, 'charliebot:version-mismatch');
+  assert.equal(mismatchEvents[0].detail.cause, 'feature_version');
+  assert.equal(mismatchEvents[0].detail.page_version, 'v1');
+  assert.equal(mismatchEvents[0].detail.peer_version, 'v2');
+  assert.equal(mismatchEvents[0].detail.script_path, '/a.js');
 });
 
-test('a feature script that finds another release again within the guard window reloads once, not again', async () => {
-  const {context, reloads} = buildContext();
+test('each mismatched feature script stays blocked and names its own path', async () => {
+  const {context, reloads, notices, mismatchEvents} = buildContext();
   context.serverRelease = 'v2';
   await assert.rejects(context.loadPageScripts('feature', ['/a.js']), /another release/);
-  await assert.rejects(context.loadPageScripts('feature-again', ['/a.js']), /another release/);
-  assert.deepEqual(reloads, [{cause: 'feature_version', path: 'refresh'}], 'the guard holds the second reload');
+  await assert.rejects(context.loadPageScripts('feature-again', ['/b.js']), /another release/);
+  assert.deepEqual(reloads, []);
+  assert.deepEqual(notices.map((notice) => notice.kind), ['feature', 'feature']);
+  assert.deepEqual(mismatchEvents.map((event) => event.detail.script_path), ['/a.js', '/b.js']);
 });
 
 test('a file on another origin keeps its own URL; a same-origin one takes the page version', async () => {

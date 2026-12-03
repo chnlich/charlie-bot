@@ -1,8 +1,8 @@
 // Client timing telemetry covers every kind: a session switch, a message send, a socket disconnect
 // episode and the socket's per-subscription catch-ups, a page load, one tab-minute of background
 // traffic. Each kind goes to the server's client-event log as one fire-and-forget POST.
-// Fire-and-forget by design: never awaited, failures dropped, so the telemetry channel never
-// delays a request the user waits on.
+// Fire-and-forget by design: never awaited, failures logged, so the telemetry channel never delays a request the user
+// waits on.
 (function() {
   const CLIENT_EVENTS_URL = '/api/diag/client-events';
 
@@ -13,7 +13,7 @@
       headers: JSON_HEADERS,
       body: JSON.stringify(Object.assign({kind, client_ts: new Date().toISOString()}, fields)),
       keepalive: true,
-    }).catch(() => {});
+    }).catch((error) => console.warn('client-events: event POST failed:', kind, error));
   }
 
   // --- session switches ------------------------------------------------------
@@ -210,17 +210,33 @@
     });
   }
 
+  // --- version mismatches --------------------------------------------------------
+  // A version mismatch that no longer navigates still reaches the log. One exact mismatch reports once per page
+  // load: a reconnect can name the same compatible release again, and the repetition is no new source fact.
+  const mismatchReports = new Set();
+
+  document.addEventListener('charliebot:version-mismatch', (event) => {
+    const detail = event.detail;
+    const report = {
+      tab_id: pageTabId(),
+      cause: detail.cause,
+      page_version: detail.page_version,
+      peer_version: detail.peer_version,
+      script_path: detail.script_path,
+    };
+    const key = JSON.stringify(report);
+    if (mismatchReports.has(key)) return;
+    mismatchReports.add(key);
+    postClientEvent('version_mismatch', report);
+  });
+
   // --- page loads --------------------------------------------------------------
   // The page reports its own Navigation Timing once, after the load event and the
   // first catch-up. The report carries the document's responseEnd, the DOMContentLoaded
-  // mark and the transfer size. It also carries the cause a navigating path announced
-  // through a page-load-cause event, the open case, the newest message's time and the
+  // mark and the transfer size. It also carries the cause a navigating path stored
+  // in the tab state, the open case, the newest message's time and the
   // catch-up's time (both ms from navigation start), and the page's render-blocking
   // files from another origin beside the same-origin timings of the same load.
-  const PAGE_LOAD_CAUSE_KEY = 'charliebot-page-load-cause';
-  // The mark outlives a reload that did not start for this long. A reload that navigates commits well inside it, and
-  // the page that the navigation opens reads the mark once.
-  const PAGE_LOAD_CAUSE_TTL_MS = 10000;
   // The longest the report waits past the load event for the first catch-up.
   const PAGE_LOAD_CATCHUP_WAIT_MS = 60000;
   // The most rows each of the report's two resource lists carries; the server's model allows this many.
@@ -239,18 +255,6 @@
   // the browser's buffer every minute, and a load can finish after the first flush.
   const blockingEntries = new Map();
   watchNewestMessage();
-
-  document.addEventListener('charliebot:page-load-cause', (event) => {
-    try {
-      sessionStorage.setItem(PAGE_LOAD_CAUSE_KEY, JSON.stringify({cause: event.detail.cause}));
-    } catch (error) {
-      console.warn('client-events: page load cause not recorded', error);
-      return;
-    }
-    // A navigation that never commits leaves the page alive, so its mark is removed here. A navigation that commits
-    // unloads this page, and the new page reads the mark once.
-    setTimeout(() => sessionStorage.removeItem(PAGE_LOAD_CAUSE_KEY), PAGE_LOAD_CAUSE_TTL_MS);
-  });
 
   window.addEventListener('load', () => {
     pageLoaded = true;
@@ -358,11 +362,18 @@
     const navigation = performance.getEntriesByType('navigation')[0];
     if (!navigation) return;
     pageLoadReported = true;
+    const loadCause = consumePageLoadCause();
     postClientEvent('page_load', {
       response_end_ms: Math.round(navigation.responseEnd),
       dom_content_loaded_ms: Math.round(navigation.domContentLoadedEventEnd),
       transfer_size: navigation.transferSize == null ? null : Math.round(navigation.transferSize),
-      cause: consumePageLoadCause(),
+      cause: loadCause.cause,
+      navigation_type: ['navigate', 'reload', 'back_forward'].includes(navigation.type) ? navigation.type : null,
+      was_discarded: typeof document.wasDiscarded === 'boolean' ? document.wasDiscarded : null,
+      tab_id: pageTabId(),
+      page_version: loadCause.page_version,
+      peer_version: loadCause.peer_version,
+      script_path: loadCause.script_path,
       newest_message_ms: roundOrNull(newestMessageMs),
       current_ms: roundOrNull(catchupMs),
       return_ms: returnMs,
@@ -372,13 +383,6 @@
       render_blocking: renderBlockingRows(),
       same_origin: sameOriginRows(navigation),
     });
-  }
-
-  function consumePageLoadCause() {
-    const raw = sessionStorage.getItem(PAGE_LOAD_CAUSE_KEY);
-    if (!raw) return 'open';
-    sessionStorage.removeItem(PAGE_LOAD_CAUSE_KEY);
-    return JSON.parse(raw).cause;
   }
 
   // --- background traffic -------------------------------------------------------

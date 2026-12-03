@@ -26,18 +26,17 @@ const DATA_CACHE = COPY_PREFIX + 'data-' + COPY_FORMAT;
 const FILE_CACHE = COPY_PREFIX + 'files';
 const SHELL_KEY = self.location.origin + '/shell';
 const INDEX_KEY = self.location.origin + '/index';
-// The worker's own state, outside the copy caches so activation keeps it. The stale-shell flag names the release whose
-// shell a 4409 found older than the server (markShellStale).
+// The worker's own state, outside the copy caches so activation keeps it. The stale-shell flag names this worker's
+// release when a page running that release found a newer version (markShellStale).
 const STATE_CACHE = 'offline-shell-state';
 const STALE_SHELL_KEY = self.location.origin + '/stale-shell';
-// The longest a stale release's navigation waits for the network before the stored shell answers. A blackout drops
+// The longest a marked release's navigation waits for the network before the stored shell answers. A blackout drops
 // packets without a fast error, so the attempt needs a deadline. A 100 kbit/s page load takes about 8 s, so the
-// deadline sits a little under that: a slow link's stale navigation gives way to the stored shell, whose 4409 reload
-// then loads the network page (the reload itself is not deadline-bound).
+// deadline sits a little under that: a slow link's marked navigation gives way to the stored shell.
 const STALE_NETWORK_CAP_MS = 5000;
 const STORED_AT_HEADER = 'X-CharlieBot-Stored-At';
 const NETWORK_ONLY_HEADER = 'X-CharlieBot-Network-Only';
-// The address parameter a reload past the stored shell carries (offline-shell.js reloadPastStoredShell). A navigation
+// The address parameter a reload past the stored shell carries (release-reload.js reloadPastStoredShell). A navigation
 // that carries it goes to the network, so the stored shell never answers the reload the close asked for.
 const RELOAD_PAST_SHELL_PARAM = 'reloading';
 // The wait before a copy is read again. A worker that just started can match before the cache's disk index has
@@ -119,9 +118,10 @@ function isSidebarListRequest(url) {
     url.searchParams.get('compact') !== 'move';
 }
 
-// A page of this release's shell found a newer release on the server (its socket closed 4409). The flag names this
-// release, so a newer worker, which stores its own shell, never reads it.
-async function markShellStale() {
+// A page of this release found another release. A newer worker may already control that old page; it must not mark its
+// own current shell stale just because the old page is updating.
+async function markShellStale(pageVersion) {
+  if (pageVersion !== WORKER_CONFIG.version) return;
   const cache = await caches.open(STATE_CACHE);
   await cache.put(STALE_SHELL_KEY, new Response(WORKER_CONFIG.version));
 }
@@ -150,6 +150,14 @@ async function fetchStaleNavigation(request) {
   }
 }
 
+// Whether the response belongs at the request's versioned address. A versionless request is not tied to one
+// release; a versioned one accepts only its own version, so a release switch cannot store new content under the old
+// page's URL.
+function responseMatchesRequestVersion(url, response) {
+  const version = new URL(url).searchParams.get('v');
+  return version === null || response.headers.get('X-Asset-Version') === version;
+}
+
 async function answerShell(request) {
   // A stale shell answers no online navigation while the network page can be had.
   if (await shellIsStale()) {
@@ -169,9 +177,11 @@ async function answerShell(request) {
 async function answerFile(event, request) {
   const cache = await caches.open(FILE_CACHE);
   const stored = await cache.match(request);
-  if (stored) return stored;
+  if (stored && responseMatchesRequestVersion(request.url, stored)) return stored;
   const response = await fetch(request);
-  if (response.ok && response.headers.get('ETag')) event.waitUntil(cache.put(request, response.clone()));
+  if (response.ok && response.headers.get('ETag') && responseMatchesRequestVersion(request.url, response)) {
+    event.waitUntil(cache.put(request, response.clone()));
+  }
   return response;
 }
 
@@ -500,16 +510,12 @@ function shellStaticRefs(html) {
 // Fetches the shell and the files it names, stores them, and drops the stored files it no longer names. The page's
 // on-demand files (storeOnDemandFiles) are named too, so a warm keeps them.
 // The shell cache is named for this release, so a stored shell is this release's: a warm that finds it fetches nothing.
-// A refresh (refreshShell) fetches the page again and revalidates the stored shell with its tag: an unchanged page
-// answers 304 and the stored shell stays.
-async function warmShell(onDemand = [], refresh = false) {
+async function warmShell(onDemand = []) {
   const cache = await caches.open(SHELL_CACHE);
   const stored = await cache.match(SHELL_KEY);
-  if (!refresh && stored) return {stored: true};
-  const headers = refresh && stored ? {'If-None-Match': stored.headers.get('ETag')} : {};
-  const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin', headers});
-  if (response.status === 304) return {stored: true};
-  if (response.status === 401) return shellUnauthorized(cache, refresh);
+  if (stored) return {stored: true};
+  const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
+  if (response.status === 401) return shellUnauthorized();
   if (!response.ok) throw new Error('shell fetch failed: ' + response.status);
   const html = await response.text();
   const refs = shellStaticRefs(html);
@@ -527,7 +533,7 @@ async function warmShell(onDemand = [], refresh = false) {
       if (error.name === 'TypeError') continue;
       throw error;
     }
-    if (file.status === 401) return shellUnauthorized(cache, refresh);
+    if (file.status === 401) return shellUnauthorized();
     if (!file.ok) throw new Error('shell file fetch failed: ' + ref + ' ' + file.status);
     if (file.headers.get('ETag')) fetchedFiles.push([ref, file]);
   }
@@ -545,24 +551,10 @@ async function warmShell(onDemand = [], refresh = false) {
   return {stored: true};
 }
 
-// A 401 drops the stored copies. A refresh also drops the stored shell, so the navigation that follows reaches the
-// server.
-async function shellUnauthorized(cache, refresh) {
+// A 401 drops the stored copies.
+async function shellUnauthorized() {
   await dropCopies();
-  if (refresh) await cache.delete(SHELL_KEY);
-  return refresh ? {stored: false, unauthorized: true} : {stored: false};
-}
-
-// One refresh of the stored shell runs at a time: each tab whose reload asks for one shares the fetch in flight, so a
-// release that every open tab swaps costs the link one shell download. The page names the release it runs. A worker of
-// another release refreshes nothing, because its shell cache is named for its own release; the page waits for the
-// update that takes over before it asks the worker of its successor (offline-shell.js refreshStoredShell).
-let shellRefresh = null;
-
-function refreshShell(pageVersion, onDemand) {
-  if (pageVersion !== WORKER_CONFIG.version) return Promise.resolve({stored: false});
-  if (shellRefresh === null) shellRefresh = warmShell(onDemand, true).finally(() => { shellRefresh = null; });
-  return shellRefresh;
+  return {stored: false};
 }
 
 // Stores the page's on-demand files: the same-origin files a view or panel loads when it is first used. Each is stored
@@ -577,26 +569,28 @@ async function storeOnDemandFiles(urls) {
   const files = await caches.open(FILE_CACHE);
   let stored = 0;
   let revalidated = 0;
-  for (const url of urls) {
-    if (await files.match(url)) {
+  for (const fileUrl of urls) {
+    const url = new URL(fileUrl, self.location.origin).href;
+    const current = await files.match(url);
+    if (current && responseMatchesRequestVersion(url, current)) {
       await deleteEarlierCopiesOfPath(files, url);
       continue;
     }
     const earlier = await storedCopyOfPath(files, new URL(url, self.location.origin).pathname);
     const headers = earlier ? {'If-None-Match': earlier.response.headers.get('ETag')} : {};
     const response = await installFetch(url, {credentials: 'same-origin', cache: 'no-store', headers});
-    if (response.status === 304 && earlier) {
-      await files.put(url, revalidatedCopy(earlier.response, response));
-      revalidated += 1;
-    } else if (response.ok) {
-      if (response.headers.get('ETag')) {
+    if (responseMatchesRequestVersion(url, response)) {
+      if (response.status === 304 && earlier) {
+        await files.put(url, revalidatedCopy(earlier.response, response));
+        revalidated += 1;
+      } else if (response.ok && response.headers.get('ETag')) {
         await files.put(url, response);
         stored += 1;
+      } else if (!response.ok && response.status !== 304) {
+        throw new Error('on-demand file fetch failed: ' + url + ' ' + response.status);
       }
-    } else {
-      throw new Error('on-demand file fetch failed: ' + url + ' ' + response.status);
+      if (earlier) await files.delete(earlier.url);
     }
-    if (earlier) await files.delete(earlier.url);
   }
   return {stored, revalidated};
 }
@@ -631,17 +625,15 @@ self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (!WORKER_CONFIG.enabled) return;
   if (data.type === 'warm') {
-    const warming = data.refresh === true
-      ? refreshShell(data.version, data.files)
-      : warmShell(data.files).then(async (result) => {
-        if (result.stored) await storePageCopies(data.copies);
-        return result;
-      });
+    const warming = warmShell(data.files).then(async (result) => {
+      if (result.stored) await storePageCopies(data.copies);
+      return result;
+    });
     // The version names the release whose shell this worker holds, so the page can tell a worker of another release.
     const reply = (result) => replyTo(event, {...result, version: WORKER_CONFIG.version, fetchHolds: {...fetchHolds}});
     event.waitUntil(warming.then(reply, (error) => reply({stored: false, error: String(error)})));
   } else if (data.type === 'stale-shell') {
-    event.waitUntil(markShellStale().then(
+    event.waitUntil(markShellStale(data.pageVersion).then(
         () => replyTo(event, {}),
         (error) => replyTo(event, {error: String(error)})));
   } else if (data.type === 'store-files') {

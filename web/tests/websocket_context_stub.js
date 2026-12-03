@@ -16,10 +16,9 @@ const { createFakeWebSocketClass } = require('./fake_websocket');
 const { readStatic } = require('./read_static');
 
 const PAGE_TIMERS_JS = readStatic('page-timers.js');
+const RELOAD_STATE_JS = readStatic('reload-state.js');
 const WEBSOCKET_JS = readStatic('websocket.js');
 const STREAM_DRAFT_JS = readStatic('stream-draft.js');
-// The reload guard's helpers, which the page loads before websocket.js.
-const RELOAD_GUARD_JS = readStatic('reload-guard.js');
 const WEBSOCKET_HANDLERS_JS = readStatic('websocket-handlers.js');
 
 // websocket.js's connect deadline, one timer per connect attempt. Harnesses that record timers leave it out.
@@ -62,6 +61,8 @@ function loadWebsocketContext(extraContext) {
     // The committed-reply handler asks the offline shell's worker (offline-shell.js); a harness that
     // asserts on the asks records them by overriding this.
     refreshStoredSessionCopies: () => {},
+    showReleaseNotice: () => {},
+    warmReleaseShell: () => Promise.resolve({stored: true}),
     appendMessage: () => {},
     appendMessageObject: () => {},
     observeWebStatusMessages: () => {},
@@ -92,8 +93,10 @@ function loadWebsocketContext(extraContext) {
 // globals the files read (SESSION_ID, WebSocket, wsUrlWithToken, the sidebar hooks).
 function loadWebsocketModules(context) {
   prepareWebsocketGlobals(context);
+  if (typeof context.recordPageLoadCause !== 'function') {
+    vm.runInContext(RELOAD_STATE_JS, context, {filename: 'reload-state.js'});
+  }
   loadPageTimersOnce(context);
-  vm.runInContext(RELOAD_GUARD_JS, context, {filename: 'reload-guard.js'});
   vm.runInContext(STREAM_DRAFT_JS, context, {filename: 'stream-draft.js'});
   vm.runInContext(WEBSOCKET_JS, context, {filename: 'websocket.js'});
   vm.runInContext(WEBSOCKET_HANDLERS_JS, context, {filename: 'websocket-handlers.js'});

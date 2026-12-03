@@ -15,7 +15,8 @@
 //               p50/p90/max, the no-request count, and the no-request raw-gap p50/p90/max
 //   traffic     received bytes per tab-hour by endpoint (a tab-hour is the tab-time the traffic
 //               events' windows cover)
-//   page loads  the count of each load cause
+//   page loads  the count of each load cause, navigation type and discard state; each repeated tab's load count; and
+//               non-navigating version mismatches by cause and script path
 //   newest      each page load's first chat render (newest_message_ms) and catch-up (current_ms), by
 //               open case and content source; a null timing counts as not reached
 //   cross-origin files
@@ -46,8 +47,10 @@ const FIELDS = {
   send: ['kind', 'request_id', 'click_to_response_ms', 'click_to_echo_ms', 'retries', 'client_ts', 'forwarded_for'],
   socket: ['kind', 'disconnect_at', 'cause', 'close_code', 'reconnect_at', 'reconnect_count', 'catchup_at',
     'catchup_bytes', 'client_ts', 'forwarded_for'],
-  page_load: ['kind', 'response_end_ms', 'dom_content_loaded_ms', 'transfer_size', 'cause', 'newest_message_ms',
-    'current_ms', 'open_case', 'content_source', 'offline_shell', 'render_blocking', 'same_origin', 'client_ts',
+  page_load: ['kind', 'response_end_ms', 'dom_content_loaded_ms', 'transfer_size', 'cause', 'navigation_type',
+    'was_discarded', 'tab_id', 'page_version', 'peer_version', 'script_path', 'newest_message_ms', 'current_ms',
+    'open_case', 'content_source', 'offline_shell', 'render_blocking', 'same_origin', 'client_ts', 'forwarded_for'],
+  version_mismatch: ['kind', 'tab_id', 'cause', 'page_version', 'peer_version', 'script_path', 'client_ts',
     'forwarded_for'],
   traffic: ['kind', 'window_s', 'endpoints', 'visibility_state', 'client_ts', 'forwarded_for'],
 };
@@ -206,7 +209,7 @@ function percentileText(sorted, unit = 'ms') {
 // `arrivals` are the device's request arrivals in time order. A disconnect with no reconnect has no gap to
 // measure, so it counts in neither the wait-after-return nor the no-request count.
 function summarizeDevice(events, arrivals) {
-  const byKind = {switch: [], send: [], socket: [], page_load: [], traffic: []};
+  const byKind = {switch: [], send: [], socket: [], page_load: [], version_mismatch: [], traffic: []};
   for (const event of events) byKind[event.kind].push(event);
 
   const completedElapsed = byKind.switch
@@ -262,13 +265,29 @@ function summarizeDevice(events, arrivals) {
   }
 
   const causes = {};
+  const navigationTypes = {};
+  const discards = {yes: 0, no: 0, unknown: 0};
+  const tabs = new Map();
   for (const event of byKind.page_load) {
     causes[event.fields.cause] = (causes[event.fields.cause] || 0) + 1;
+    const navigationType = orNull(event.fields.navigation_type) ?? 'unknown';
+    navigationTypes[navigationType] = (navigationTypes[navigationType] || 0) + 1;
+    if (event.fields.was_discarded === 'true') discards.yes += 1;
+    else if (event.fields.was_discarded === 'false') discards.no += 1;
+    else discards.unknown += 1;
+    if (event.fields.tab_id) tabs.set(event.fields.tab_id, (tabs.get(event.fields.tab_id) || 0) + 1);
   }
+  const mismatchCauses = {};
+  for (const event of byKind.version_mismatch) {
+    const script = orNull(event.fields.script_path) ?? '-';
+    const key = `${event.fields.cause} ${script}`;
+    mismatchCauses[key] = (mismatchCauses[key] || 0) + 1;
+  }
+  const repeatedTabs = [...tabs.entries()].filter(([, count]) => count > 1).sort(([left], [right]) => left.localeCompare(right));
 
   return {
     completedElapsed, overSlow, echoWaits, disconnects, reconnectWaits, returnWaits, noRequestGaps, tabSeconds,
-    endpointBytes, causes,
+    endpointBytes, causes, navigationTypes, discards, repeatedTabs, mismatchCauses,
   };
 }
 
@@ -466,6 +485,12 @@ function main() {
 
     const causes = Object.entries(summary.causes).map(([cause, count]) => `${cause}=${count}`).join(' ');
     console.log('  page loads ' + (causes || 'none'));
+    const navigationTypes = Object.entries(summary.navigationTypes).map(([type, count]) => `${type}=${count}`).join(' ');
+    console.log('  page-load navigation ' + (navigationTypes || 'none') +
+      ` discarded yes=${summary.discards.yes} no=${summary.discards.no} unknown=${summary.discards.unknown}` +
+      ` repeated-tabs=${summary.repeatedTabs.map(([tabId, loads]) => `${tabId}:${loads}`).join(',') || 'none'}`);
+    const mismatches = Object.entries(summary.mismatchCauses).map(([cause, count]) => `${cause}=${count}`).join(' ');
+    console.log('  version mismatches ' + (mismatches || 'none'));
     const pageLoads = deviceEvents.filter((event) => event.kind === 'page_load');
     printPageLoadTimings(pageLoads);
     printCrossOrigin(pageLoads);

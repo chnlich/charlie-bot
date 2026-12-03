@@ -88,9 +88,12 @@ function evaluate(expression, scope) {
   return new Function(...names, `return (${js});`)(...names.map((name) => scope[name]));
 }
 
+// The one filter the shared page head uses: `value|tojson` writes the value as a JSON literal.
 function renderValue(expression, scope) {
   const call = expression.match(ICON_CALL);
   if (call) return icon(call[1], Number(call[2]), call[3]);
+  const tojson = expression.match(/^(.*)\|\s*tojson\s*$/);
+  if (tojson) return JSON.stringify(evaluate(tojson[1], scope));
   return escapeHtml(evaluate(expression, scope));
 }
 
@@ -180,7 +183,7 @@ const IDLE_LOGIN = loginRow('aws', {label: 'AWS CLI SSO', expiry_text: 'Expires 
 function startServer(rows, checkMs) {
   const state = {rows: new Map(rows.map((row) => [row.id, row])), checking: new Set(), checks: 0, polls: 0, checkMs};
   const timers = new Set();
-  const pageHtml = renderPage({rows, last_probe: 'Nov 21, 2026 09:30', interval_label: '27 min', backoff_label: '6 h'});
+  const pageHtml = renderPage({rows, last_probe: 'Nov 21, 2026 09:30', interval_label: '27 min', backoff_label: '6 h', static_asset_version: 'test-asset-version'});
   const reply = (res, status, type, body) => {
     res.writeHead(status, {'Content-Type': type});
     res.end(body);

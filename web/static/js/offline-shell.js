@@ -2,11 +2,10 @@
 // Offline shell: the page's side of the service worker (offline-shell-worker.js)
 // ---------------------------------------------------------------------------
 // The page registers the worker once its catch-up completes and asks it to store the shell then, asks it to store
-// the session page's on-demand files once the page is idle, reloads past the stored shell on a visible 4409 close,
-// refreshes the stored shell before a reload that replaces a hidden page's code or a feature file's, reports the
-// catch-up's end to the worker, reports the start and the end of its user-waiting requests so the worker holds its
-// installs off them, and drops the stored copies on a 401. A browser without service workers keeps the page it always
-// had.
+// the session page's on-demand files once the page is idle, reloads past the stored shell on a visible 4409 close or
+// an update click, reports the catch-up's end to the worker, reports the start and the end of its user-waiting requests
+// so the worker holds its installs off them, and drops the stored copies on a 401. A browser without service workers
+// keeps the page it always had.
 
 const OFFLINE_SHELL_WORKER_PATH = '/offline-shell-worker.js';
 
@@ -107,9 +106,44 @@ function recordUpdateState(worker) {
 
 function currentWorkerRegistration() {
   return navigator.serviceWorker.register(OFFLINE_SHELL_WORKER_PATH, {scope: '/?session='})
-    .catch((err) => console.error('offline shell worker registration failed:', err))
     .then(() => navigator.serviceWorker.getRegistration())
-    .then((registration) => (registration === undefined ? undefined : whenUpdateTakesOver(registration)));
+    .then((registration) => {
+      if (registration === undefined) return undefined;
+      return registration.update().then(() => whenUpdateTakesOver(registration));
+    });
+}
+
+// A compatible old page stays open after the server releases new assets. Warm the worker for that release so the
+// user's next open receives its shell even if they do not click the update notice.
+function warmReleaseShell(peerVersion) {
+  if (!offlineShellSupported()) return Promise.reject(new Error('service workers are unavailable'));
+  return currentWorkerRegistration().then((registration) => {
+    if (registration === undefined) throw new Error('the release shell has no registration');
+    if (!registration.active) throw new Error('the release shell has no active worker');
+    return new Promise((resolve, reject) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (event) => {
+        const reply = event.data;
+        channel.port1.close();
+        if (reply === undefined) {
+          reject(new Error('the release shell worker sent no reply'));
+        } else if (reply.error) {
+          reject(new Error(`the release shell warm failed: ${reply.error}`));
+        } else if (reply.version !== peerVersion) {
+          reject(new Error(`the release shell worker is ${reply.version}, not ${peerVersion}`));
+        } else if (!reply.stored) {
+          reject(new Error('the release shell worker did not store the shell'));
+        } else {
+          resolve(reply);
+        }
+      };
+      registration.active.postMessage({
+        type: 'warm',
+        copies: offlineShellSeedCopies(),
+        files: onDemandFileUrls(),
+      }, [channel.port2]);
+    });
+  });
 }
 
 function whenUpdateTakesOver(registration) {
@@ -292,94 +326,6 @@ function dropOfflineShellCopies() {
 }
 
 window.addEventListener('charliebot:unauthorized', () => dropOfflineShellCopies());
-
-// The reload after a 4409 close navigates past the stored shell. The stored shell is the release the close found stale,
-// so the navigation carries RELOAD_PAST_SHELL_PARAM, which the worker passes to the network (offline-shell-worker.js).
-// The page the server now serves loads as it does on a network reload, and the new page's warm stores the new shell.
-const RELOAD_PAST_SHELL_PARAM = 'reloading';
-
-// The worker that answered this page's shell learns that the server runs a newer release first, so the navigation the
-// reload makes goes to the network: a later navigation of this tab cannot take the same stale shell (4409 again). The
-// update check runs first, so the release's worker script is fetched and its install starts before the reload. A
-// visible page reloads this way (the 4409 close, the banner's button): its reload waits for no refresh. A hidden page's
-// code reload refreshes the stored shell instead (reloadAfterRefreshingShell), where nobody waits for it.
-function reloadPastStoredShell() {
-  const url = new URL(location.href);
-  url.searchParams.set(RELOAD_PAST_SHELL_PARAM, '1');
-  if (!offlineShellSupported()) {
-    location.replace(url.href);
-    return;
-  }
-  navigator.serviceWorker.getRegistration()
-      .then((registration) => registration?.update())
-      .catch((err) => console.warn('offline shell: the update check failed:', err));
-  const controller = navigator.serviceWorker.controller;
-  if (!controller) {
-    location.replace(url.href);
-    return;
-  }
-  const channel = new MessageChannel();
-  channel.port1.onmessage = (event) => {
-    if (event.data.error !== undefined) console.warn('offline shell: the stale-shell mark failed:', event.data.error);
-    location.replace(url.href);
-  };
-  controller.postMessage({type: 'stale-shell'}, [channel.port2]);
-}
-
-// A reload that replaces a hidden page's code (websocket.js) or a feature file's code (utils.js). The worker refreshes
-// the stored shell first, so the navigation answers with the release's shell (landing requirement B). `beforeNavigate`
-// runs once the refresh has answered and returns false to cancel the reload. The page-load cause mark is written just
-// before the navigation, so the mark names this reload and not one that never started. The promise settles when the
-// reload navigated, was cancelled, or failed to refresh.
-function reloadAfterRefreshingShell(cause, beforeNavigate = () => true) {
-  const navigate = () => {
-    if (!beforeNavigate()) return;
-    document.dispatchEvent(new CustomEvent('charliebot:page-load-cause', {detail: {cause}}));
-    location.reload();
-  };
-  if (!offlineShellSupported()) {
-    navigate();
-    return Promise.resolve();
-  }
-  return refreshStoredShell().then((result) => {
-    if (result === undefined || result.stored || result.unauthorized) {
-      navigate();
-      return;
-    }
-    if (result.error) {
-      reportShellRefreshFailure(new Error(result.error));
-      return;
-    }
-    throw new Error('offline shell refresh returned no result');
-  }).catch(reportShellRefreshFailure);
-}
-
-// The refresh asks the worker of this page's release to re-fetch the stored shell (offline-shell-worker.js
-// refreshShell). Resolves to the worker's reply, or to undefined when no worker holds this page.
-function refreshStoredShell() {
-  return navigator.serviceWorker.getRegistration().then((registration) => {
-    if (!registration || !registration.active) return undefined;
-    const message = {type: 'warm', refresh: true, version: STATIC_ASSET_VERSION, files: onDemandFileUrls()};
-    return new Promise((resolve) => postToReleaseWorker(registration, message, true, resolve));
-  });
-}
-
-// A refresh that fails leaves the page as it is. The event lets websocket.js offer the reload as a banner.
-function reportShellRefreshFailure(error) {
-  console.error('offline shell refresh failed:', error);
-  document.dispatchEvent(new CustomEvent('charliebot:offline-shell-refresh-failed', {detail: {error: String(error)}}));
-}
-
-// The page takes the parameter out of the address bar once it has loaded: the marked navigation is the one that loaded
-// the page, and a later reload should answer from the stored shell as any other does.
-function removeReloadPastShellParam() {
-  const url = new URL(location.href);
-  if (!url.searchParams.has(RELOAD_PAST_SHELL_PARAM)) return;
-  url.searchParams.delete(RELOAD_PAST_SHELL_PARAM);
-  history.replaceState(history.state, '', url.href);
-}
-
-window.addEventListener('load', removeReloadPastShellParam);
 
 // ---------------------------------------------------------------------------
 // The user-waiting requests: the worker holds its installs while one is in flight

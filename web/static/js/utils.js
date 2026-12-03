@@ -179,32 +179,25 @@ function sessionUpdatedMs(session) {
 const pageScriptLoads = new Map();
 const pageScriptProgress = new Map();
 
-// A same-origin feature script answers with the server's asset version. A page on another version reloads to the
-// current code before the script runs, so its registrations come from the release that serves them. A file on another
-// origin names no version the page can check.
+// A same-origin feature script answers with the server's asset version. A page on another version never runs the
+// script: the version mismatch is diagnosed, the page offers its update notice, and the feature waits for the user's
+// update. A file on another origin names no version the page can check.
 function checkPageScriptRelease(path) {
   if (/^https?:\/\//.test(path)) return Promise.resolve();
   return fetch(pageAssetUrl(path), {credentials: 'same-origin'}).then((response) => {
     if (!response.ok) throw new Error('the page script did not load: ' + path);
-    if (response.headers.get('X-Asset-Version') === STATIC_ASSET_VERSION) return;
-    reloadPageToRelease('feature_version');
-    throw new Error('the page runs another release; the script waits for its reload: ' + path);
+    const peerVersion = response.headers.get('X-Asset-Version');
+    if (peerVersion === STATIC_ASSET_VERSION) return;
+    const detail = {
+      cause: 'feature_version',
+      page_version: STATIC_ASSET_VERSION,
+      peer_version: peerVersion,
+      script_path: new URL(path, location.href).pathname,
+    };
+    document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
+    showReleaseNotice('feature', detail);
+    throw new Error('the page runs another release; the script waits for its update: ' + path);
   });
-}
-
-// The reload to the release's code. The chat page's offline shell refreshes its stored shell first, so the
-// navigation answers with the release's shell (offline-shell.js). A page without a shell (the usage, cron or diff
-// pages) reloads at once. The chat page defines the shell; the other pages do not load its script. The guard holds a
-// reload that starts within the window of the last one, and the caller's script then fails rather than reloading again.
-function reloadPageToRelease(cause) {
-  if (staleReloadWaitMs() > 0) return;
-  markStaleReload();
-  if (typeof reloadAfterRefreshingShell === 'function') {
-    reloadAfterRefreshingShell(cause);
-    return;
-  }
-  document.dispatchEvent(new CustomEvent('charliebot:page-load-cause', {detail: {cause}}));
-  location.reload();
 }
 
 function loadPageScripts(key, paths) {

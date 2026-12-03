@@ -12,6 +12,7 @@ const {readStatic, readPackageStatic, chatModules, sidebarModules, runStaticModu
 const {createElement, createEscapingElement} = require('./dom_element_stub');
 
 const PAGE_TIMERS_JS = readStatic('page-timers.js');
+const RELOAD_STATE_JS = readStatic('reload-state.js');
 // The page loads utils.js ahead of the chat and sidebar modules; the chat's time label is utils.js
 // formatTimeLabel, so the harnesses load it in the same place.
 const UTILS_JS = readStatic('utils.js');
@@ -81,7 +82,7 @@ function baseSessionContext(overrides = {}) {
     },
     location: {href: '', protocol: 'http:', host: 'localhost:8000', search: ''},
     history: {pushState: () => {}},
-    console: {error: () => {}, log: () => {}},
+    console: {error: () => {}, log: () => {}, warn: () => {}},
     URLSearchParams,
     TextDecoder,
     AbortController,
@@ -189,6 +190,7 @@ function baseSessionContext(overrides = {}) {
 // /static/js/chat/ and /static/js/sidebar/ script tags in document order.
 function createChatSidebarContext(context, options = {}) {
   vm.createContext(context);
+  vm.runInContext(RELOAD_STATE_JS, context, {filename: 'reload-state.js'});
   // The page inlines the icon module ahead of every script (partials/chat_scripts.html), and the
   // offline panels paint through it at event time.
   runIconModule(context);
@@ -209,6 +211,7 @@ function createChatSidebarContext(context, options = {}) {
 function standInForOfflineShell(context) {
   context.registerOfflineShellListingUrl = () => {};
   context.refreshStoredSessionCopies = () => {};
+  context.warmReleaseShell = () => Promise.resolve({stored: true});
 }
 
 // usage.js loads between the chat and the sidebar modules on the page. These

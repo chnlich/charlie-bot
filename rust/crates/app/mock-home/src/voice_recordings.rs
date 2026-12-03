@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use charliebot_compat::request_body::CLIENT_TS;
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
@@ -164,7 +165,7 @@ fn recording(rng: &mut Rng, host: &Host, source: Source, outcome: Outcome, langu
         "track_muted": false,
         "devices": devices(),
         "user_agent": "synthetic-browser",
-        "client_ts": stamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        (CLIENT_TS): stamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
       });
       json!({
         "run_id": run_id,

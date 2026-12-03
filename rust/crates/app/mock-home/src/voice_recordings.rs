@@ -96,7 +96,8 @@ pub(crate) fn plan(shape: Shape, hosts: &[Host], seed: u64, language: Language) 
     );
   }
   let mut rng = Rng::new(seed ^ STREAM_SALT);
-  for (index, runs) in eligible.into_iter().zip(HOST_RUNS) {
+  let eligible_runs = eligible.into_iter().zip(HOST_RUNS);
+  for (index, runs) in eligible_runs {
     let host = &hosts[index];
     recordings[index] =
       runs.iter().map(|&(source, outcome)| recording(&mut rng, host, source, outcome, language)).collect();

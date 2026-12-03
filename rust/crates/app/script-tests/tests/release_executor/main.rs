@@ -45,7 +45,7 @@ impl FakeServer {
           match listener.accept() {
             Ok(accepted) => break accepted,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
-              thread::sleep(Duration::from_millis(10));
+              thread::sleep(Duration::from_millis(1));
             }
             Err(error) => panic!("accept a /runs request: {error}"),
           }
@@ -88,27 +88,46 @@ struct World {
   env: Env,
 }
 
+/// The scripts the entry points load. Each entry-point world copies them from the repository.
+const ENTRY_POINT_SCRIPTS: [&str; 7] = [
+  "scripts/release.sh",
+  "scripts/switch-server.sh",
+  "scripts/systemd-user.sh",
+  "scripts/release/lock.sh",
+  "scripts/release/executor.sh",
+  "scripts/switch/prior-record.sh",
+  "scripts/switch/live-runs.sh",
+];
+
 impl World {
+  /// The world of the entry-point tests: the scripts they load, the release CLI, and stubs that record each side
+  /// effect.
   fn new() -> Self {
+    let world = Self::with_scripts(&ENTRY_POINT_SCRIPTS);
+    world._sandbox.stub("systemctl", "printf 'systemctl\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 0\n");
+    world._sandbox.stub("systemd-run", "printf 'systemd-run\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
+    world._sandbox.stub("gh", "printf 'gh\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
+    world._sandbox.stub("git", "printf 'git\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
+    world
+  }
+
+  /// The world of the gate test, which runs only the executor helper. It has no stubs: the gate runs no command that
+  /// a stub replaces.
+  fn gate() -> Self {
+    Self::with_scripts(&["scripts/release/executor.sh"])
+  }
+
+  /// A world holding the named repository scripts, the release CLI and the environment.
+  fn with_scripts(paths: &[&str]) -> Self {
     let sandbox = Sandbox::new();
     let scripts = sandbox.dir("repo/scripts");
     let home = sandbox.dir("home");
     let releases = sandbox.dir("releases");
     let marker = sandbox.root().join("side-effects.log");
-    let release_scripts = scripts.join("release");
-    let switch_scripts = scripts.join("switch");
-    fs::create_dir_all(&release_scripts).expect("the release script directory");
-    fs::create_dir_all(&switch_scripts).expect("the switch script directory");
-    for path in [
-      "scripts/release.sh",
-      "scripts/switch-server.sh",
-      "scripts/systemd-user.sh",
-      "scripts/release/lock.sh",
-      "scripts/release/executor.sh",
-      "scripts/switch/prior-record.sh",
-      "scripts/switch/live-runs.sh",
-    ] {
-      harness::copy_file(&harness::repo_root().join(path), &sandbox.root().join("repo").join(path));
+    for path in paths {
+      let copy = sandbox.root().join("repo").join(path);
+      fs::create_dir_all(copy.parent().expect("a script path has a directory")).expect("the script directory");
+      fs::copy(harness::repo_root().join(path), &copy).unwrap_or_else(|error| panic!("copy {path}: {error}"));
     }
 
     let old_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -136,11 +155,6 @@ impl World {
     env.insert("CALLER_CHECK_MARKER".into(), marker.display().to_string());
     env.insert("NO_PROXY".into(), SERVER_HOST.into());
     env.insert("no_proxy".into(), SERVER_HOST.into());
-
-    sandbox.stub("systemctl", "printf 'systemctl\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 0\n");
-    sandbox.stub("systemd-run", "printf 'systemd-run\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
-    sandbox.stub("gh", "printf 'gh\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
-    sandbox.stub("git", "printf 'git\\n' >> \"$CALLER_CHECK_MARKER\"\nexit 1\n");
 
     Self { _sandbox: sandbox, scripts, release_lock, switch_logs, marker, env }
   }
@@ -316,7 +330,7 @@ fn assert_manager_run_is_allowed_by_entry_point(script: &str) {
 
 #[test]
 fn manager_run_is_found_after_following_the_runs_cursor() {
-  let world = World::new();
+  let world = World::gate();
   let token = token(MANAGER_SESSION, MANAGER_RUN, "manager");
   let server = FakeServer::start(vec![
     runs_page(json!([]), json!("cursor / +")),

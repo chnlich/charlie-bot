@@ -10,8 +10,8 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_STATUS_ROWS,
-  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
+  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
   WEEKLY_WINDOW_MINUTES, mark_expired_windows, member_reading_from_windows,
 };
 use futures_util::future::BoxFuture;
@@ -276,9 +276,9 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
     .get("window")
     .and_then(Value::as_str)
     .ok_or_else(|| anyhow!("Antigravity quota bucket has no window name"))?;
-  let minutes = match window_name {
-    "5h" => 300,
-    "weekly" => WEEKLY_WINDOW_MINUTES,
+  let (duration_label, minutes) = match window_name {
+    "5h" => ("5h", 300),
+    "weekly" => ("7d", WEEKLY_WINDOW_MINUTES),
     other => bail!("Antigravity quota window {other:?} is not a supported model-group window"),
   };
   let remaining = bucket
@@ -290,21 +290,23 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
     .and_then(Value::as_str)
     .filter(|value| !value.is_empty())
     .map(UtcDateTime::parse)
-    .transpose()?;
+    .transpose()?
+    .filter(|reset| reset.into_inner().unix_timestamp() != 0);
+  let display_name =
+    if group_name.is_empty() { duration_label.to_string() } else { format!("{duration_label} {group_name}") };
   let mut window = Map::from_iter([
     (PANEL_WINDOW_MINUTES.to_string(), Value::Number(minutes.into())),
+    (PANEL_WINDOW_NAME.to_string(), Value::String(display_name)),
     (PANEL_UTILIZATION.to_string(), json!(100.0 - remaining * 100.0)),
-    (PANEL_SCOPE_LABEL.to_string(), Value::String(group_name.to_string())),
   ]);
-  if let Some(reset) = reset {
-    window.insert(PANEL_RESETS_AT.to_string(), Value::String(reset.to_str()));
-  }
+  let resets_at = reset.map(|reset| reset.to_str()).unwrap_or_default();
+  window.insert(PANEL_RESETS_AT.to_string(), Value::String(resets_at));
   Ok(Value::Object(window))
 }
 
 #[cfg(test)]
 mod tests {
-  use charliebot_registry::usage::PANEL_WINDOW_NAME;
+  use charliebot_registry::usage::{PANEL_SCOPE_LABEL, PANEL_WINDOW_NAME};
   use serde_json::json;
 
   use super::*;
@@ -314,7 +316,7 @@ mod tests {
     let response = json!({"status": "SUCCESS", "command": {"data": {"groups": [
       {"name": "Series 1", "description": "Models within this group: Series 1", "buckets": [
         {"window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-11-14T08:19:00Z"},
-        {"window": "5h", "remaining_fraction": 0.92, "reset_time": "2026-11-07T13:19:00Z"}
+        {"window": "5h", "remaining_fraction": 0.92, "reset_time": "1970-01-01T00:00:00Z"}
       ]}
     ]}}});
     let sampled = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap();
@@ -323,10 +325,15 @@ mod tests {
 
     assert_eq!(entry[PANEL_WINDOWS].as_array().unwrap().len(), 2);
     assert_eq!(entry[PANEL_WINDOWS][0][PANEL_WINDOW_MINUTES], 10080);
+    assert_eq!(entry[PANEL_WINDOWS][0][PANEL_WINDOW_NAME], "7d Series 1");
+    assert!(entry[PANEL_WINDOWS][0].get(PANEL_SCOPE_LABEL).is_none());
     assert_eq!(entry[PANEL_WINDOWS][0][PANEL_UTILIZATION], 25.0);
+    assert_eq!(entry[PANEL_WINDOWS][0][PANEL_RESETS_AT], "2026-11-14T08:19:00Z");
     assert_eq!(entry[PANEL_WINDOWS][1][PANEL_WINDOW_MINUTES], 300);
-    assert!(entry[PANEL_WINDOWS][1].get(PANEL_WINDOW_NAME).is_none());
+    assert_eq!(entry[PANEL_WINDOWS][1][PANEL_WINDOW_NAME], "5h Series 1");
+    assert!(entry[PANEL_WINDOWS][1].get(PANEL_SCOPE_LABEL).is_none());
     assert_eq!(entry[PANEL_WINDOWS][1][PANEL_UTILIZATION], 8.0);
+    assert_eq!(entry[PANEL_WINDOWS][1][PANEL_RESETS_AT], "");
     assert_eq!(readings.get("series-1").unwrap().len(), 2);
   }
 
@@ -345,7 +352,7 @@ mod tests {
       parse_usage(&response, &["model-alpha-1-high".to_string()], UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap())
         .unwrap();
 
-    assert_eq!(entry[PANEL_WINDOWS][0][PANEL_SCOPE_LABEL], "Model Alpha");
+    assert_eq!(entry[PANEL_WINDOWS][0][PANEL_WINDOW_NAME], "7d Model Alpha");
     let utilization = readings["model-alpha-1-high"][0][PANEL_UTILIZATION].as_f64().unwrap();
     assert!((utilization - 5.0).abs() < 1e-9);
   }

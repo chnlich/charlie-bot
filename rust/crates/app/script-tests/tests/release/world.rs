@@ -67,9 +67,10 @@ impl World {
     let runtime = sandbox.dir("runtime");
     let home = sandbox.dir("home");
     harness::copy_file(&harness::repo_root().join("scripts/release.sh"), &scripts.join("release.sh"));
-    // release.sh sources the host release lock from beside itself.
+    // release.sh sources the host release lock and caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     harness::copy_file(&harness::repo_root().join("scripts/release/lock.sh"), &scripts.join("release/lock.sh"));
+    harness::copy_file(&harness::repo_root().join("scripts/release/executor.sh"), &scripts.join("release/executor.sh"));
     // The units stage installs the commit's units, read from this repository's commit object.
     harness::copy_file(
       &harness::repo_root().join("scripts/install-slice-units.sh"),
@@ -87,6 +88,7 @@ impl World {
     sandbox.stub("systemctl", "printf '%s\\t%s\\n' \"${DBUS_SESSION_BUS_ADDRESS-}\" \"$*\" >> \"$UNIT_CALLS\"\n");
 
     let mut env = sandbox.env();
+    env.remove("CHARLIEBOT_RUN_TOKEN");
     let tmp = sandbox.dir("tmp");
     env.insert("TMPDIR".to_string(), tmp.display().to_string());
     env.insert("UNIT_CALLS".to_string(), sandbox.root().join("unit-calls.log").display().to_string());

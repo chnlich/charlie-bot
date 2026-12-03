@@ -82,12 +82,13 @@
 # --check-config on the home as it stands; when the previous release refuses the home, the new release keeps serving and
 # the switch exits 5.
 #
-# Every read of the home, of a run record and of an API answer goes through
+# The switch preflight reads the home and run records and gets its API answers through
 # `charliebot switch-helper` (rust/crates/app/switch-helper). The binary is chosen once, when the switch starts: the
 # target release's `charliebot` when it carries the reads the script calls, otherwise the `charliebot` of the release
 # `current` names at that moment. The fallback lets a switch back to a release older than this script work: the
 # release that serves the switch supplies the binary. When neither release has the reads, the preflight exits 2 before
 # it changes anything.
+# The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
 #
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
@@ -162,6 +163,7 @@ export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
 # The host release lock comes from scripts/release/lock.sh, the one definition: the detached run below takes the
 # lock, and a sourced copy reaches none of it.
 . "$SCRIPT_DIR/release/lock.sh"
+. "$SCRIPT_DIR/release/executor.sh"
 # The prior switch's record and the server log its stop led to: check A reads them through these two functions.
 . "$SCRIPT_DIR/switch/prior-record.sh"
 # The live runs at a stop: runs_missing_from and record_live_runs, the second read before the old server's SIGTERM.
@@ -1918,6 +1920,8 @@ run_detached() {
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
+
+release_executor_check "$CURRENT/charliebot" "$HOME_DIR"
 
 if [ -n "$DETACHED_LOG" ]; then
   run_detached

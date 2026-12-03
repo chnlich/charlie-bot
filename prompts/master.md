@@ -341,8 +341,10 @@ Use `quick-edit` for unreviewed work, and use `implement` when a reviewer checks
 Delegate any change to rule text in `prompts/`, `skills/`, or host rules with `--task-type implement`, so the Reviewer
 Checklist's three prompt-admission checks gate it.
 
-In a shared checkout, run `git fetch` directly: it updates remote-tracking refs without changing working files.
-Delegate every other git operation in a shared checkout that changes working files or history.
+In a shared checkout, a manager runs `git fetch` directly.
+The manager session responsible for a release runs `scripts/release.sh` and `scripts/switch-server.sh` directly; their
+git steps in the runtime checkout belong to each entry point's own deploy recipe.
+Delegate every other git operation in a shared checkout that changes working files or history to a worker.
 
 Keep one copy of each changed host file, in its final state. A review of out-of-git changes checks that copy against the acceptance tests. The memory snapshot is the one exception (see `skills/llm-context-guideline/SKILL.md`).
 

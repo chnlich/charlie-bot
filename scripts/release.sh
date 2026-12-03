@@ -14,8 +14,9 @@
 #      release directory already exists, the user manager does not answer, gh is not authenticated for this repository,
 #      gh fails while it reads the CI runs, CI has no successful push run of both Rust jobs for the commit, or another
 #      release holds the host release lock.
-#   1  a stage failed; the stage name and its log path are printed. A download, units or install failure installs
-#      nothing. A prune failure leaves the new release installed, and the prune log names the directory it failed on.
+#   1  the caller gate refused, or a stage failed; the stage name and its log path are printed for a stage failure.
+#      A download, units or install failure installs nothing. A prune failure leaves the new release installed, and
+#      the prune log names the directory it failed on.
 #   0  the release is installed; the switch command is printed.
 #
 # The stages run in order:
@@ -44,7 +45,8 @@
 # binaries stay in the temporary directory, which every exit of the script removes, a failed stage and an interrupt
 # included, and can be re-downloaded from CI for 30 days.
 #
-# Environment: CHARLIEBOT_RELEASES_DIR (default $HOME/charliebot-releases); CHARLIEBOT_RELEASE_LOG_DIR (default
+# Environment: CHARLIEBOT_HOME (default $HOME/.charliebot, used to read the server port for the caller gate);
+# CHARLIEBOT_RELEASES_DIR (default $HOME/charliebot-releases); CHARLIEBOT_RELEASE_LOG_DIR (default
 # $HOME/charliebot-release-logs; stage logs and evidence live here, outside the repository and the release directory,
 # and are kept after a failure).
 set -uo pipefail
@@ -53,6 +55,7 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$HOME/charliebot-releases}"
+readonly HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
 readonly SLICE_INSTALL="$REPO_ROOT/scripts/install-slice-units.sh"
 readonly SYSTEMD_USER="$REPO_ROOT/scripts/systemd-user.sh"
@@ -62,6 +65,7 @@ readonly KEPT_VERSIONS=10
 
 # The host release lock, defined once in scripts/release/lock.sh.
 . "$SCRIPT_DIR/release/lock.sh"
+. "$SCRIPT_DIR/release/executor.sh"
 
 usage() {
   echo "usage: release.sh <full main commit>" >&2
@@ -76,6 +80,7 @@ refuse() {
 [ $# -eq 1 ] || usage
 COMMIT=$1
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || refuse "$COMMIT is not a full 40-character commit sha"
+release_executor_check "$RELEASES_DIR/current/charliebot" "$HOME_DIR"
 
 # The lock covers every stage from here to the exit, and the preflight too, so a second release stops before it
 # races this one for a trial port.

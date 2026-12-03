@@ -169,9 +169,10 @@ impl World {
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
     let prompts = sandbox.dir("clone/prompts");
     copy_repo_file("prompts/live_view_check.md", &prompts.join("live_view_check.md"));
-    // The switch sources the host release lock from beside itself.
+    // The switch sources the host release lock and caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
+    copy_repo_file("scripts/release/executor.sh", &scripts.join("release/executor.sh"));
     // The switch sources its record readers, the prior switch's and the live-run recorder, from beside itself, as it
     // does the lock.
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");

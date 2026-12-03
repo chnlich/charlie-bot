@@ -391,18 +391,25 @@ reset_flow_checkout() {
   SWITCH_SCRIPT="$FLOW/scripts/switch-server.sh"
   if ! grep -q 'lab_mark gate_start' "$SWITCH_SCRIPT"; then
     # A flow-ref older than the lab's marks still needs its switch timed. The lab's copy must be that release's file plus
-    # the mark lines and the host release lock the current switch sources, so nothing else about the switch changes; any
-    # other difference fails the run. The switch re-executes itself as switch-server.sh beside its slice-unit install, so
-    # the copy keeps both names in a directory of its own, with the lock file the copy sources beside it.
+    # the mark lines, the executor gate and the host release files the current switch sources; any other difference
+    # fails the run. The switch re-executes itself as switch-server.sh beside its slice-unit install, so the copy keeps
+    # both names in a directory of its own, with the release files it sources beside it.
     local unexpected
     unexpected=$(diff "$SWITCH_SCRIPT" "$REPO_TREE/scripts/switch-server.sh" \
-      | awk '/^[<>]/ && $0 !~ /lab_mark|LAB_MARK|lock|LOCK/ && NF > 1 && $2 !~ /^[{}]$/') || true
+      | awk '
+        /^[<>]/ &&
+          $0 !~ /lab_mark|LAB_MARK|lock|LOCK|Every read of the home|The switch preflight reads|caller run-kind gate reads/ &&
+          index($0, "release/executor.sh") == 0 &&
+          $0 !~ /release_executor_check/ &&
+          NF > 1 && $2 !~ /^[{}]$/ { print }
+      ') || true
     [ -z "$unexpected" ] \
-      || fail "the lab switch copy differs from $FLOW_REF's switch by more than its mark lines and its release lock: $unexpected"
+      || fail "lab switch copy differs from $FLOW_REF's switch outside the marks and release gate: $unexpected"
     mkdir -p "$FLOW/scripts/lab-switch/release" \
       && cp "$REPO_TREE/scripts/switch-server.sh" "$FLOW/scripts/lab-switch/switch-server.sh" \
       && cp "$FLOW/scripts/install-slice-units.sh" "$FLOW/scripts/lab-switch/install-slice-units.sh" \
       && cp "$REPO_TREE/scripts/release/lock.sh" "$FLOW/scripts/lab-switch/release/lock.sh" \
+      && cp "$REPO_TREE/scripts/release/executor.sh" "$FLOW/scripts/lab-switch/release/executor.sh" \
       || fail "the lab switch copy installs into $FLOW/scripts/lab-switch"
     SWITCH_SCRIPT="$FLOW/scripts/lab-switch/switch-server.sh"
   fi
@@ -585,6 +592,8 @@ stop_readers() {
 # stand-in; a flow with the trial and rehearsal stages runs the lab's copies of them, which differ from the flow's only
 # in overrides whose defaults keep production behavior.
 flow_vars() {
+  # The flow uses the lab's synthetic home and server, not the manager or worker that launched the lab.
+  unset CHARLIEBOT_RUN_TOKEN
   export CHARLIEBOT_HOME="$STANDIN"
   export CHARLIEBOT_RELEASES_DIR="$RELEASES"
   export CHARLIEBOT_RELEASE_LOG_DIR="$REL_LOGS"

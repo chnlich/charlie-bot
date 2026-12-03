@@ -12,10 +12,39 @@ use charliebot_core::config::sessions_dir_in;
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::run_token;
+use charliebot_store::control_events;
 use charliebot_store::layout;
 use charliebot_store::run_records::{self, RunRecord};
+use charliebot_store::{Store, StoreError, StoreResult};
 
 use crate::git;
+
+/// The stable record id of a work run's first review attempt. Every later review run of that work run reads its count
+/// from this record.
+pub(crate) fn first_review_run_id(session_id: &str, work_run_id: &str) -> String {
+  control_events::stable_run_id(session_id, &format!("review:{work_run_id}:1"))
+}
+
+/// The count a review run records when it continues a review (a trigger or message wake) or retries one (a failover
+/// or manual retry). It goes through `work_commits_for_review` with the first attempt loaded, so the copy logic stays
+/// in one function and the branch is never counted again: the branch may have changed during the review. A missing
+/// first attempt or work record is an error; a missing count gives `None`, which the landing refuses.
+pub(crate) async fn continued_review_commits(
+  store: &Store,
+  session_id: &str,
+  work_run_id: &str,
+) -> StoreResult<Option<u64>> {
+  let first_review_id = first_review_run_id(session_id, work_run_id);
+  let first_review = store.read_run_sync(session_id, &first_review_id)?.ok_or_else(|| {
+    StoreError::invalid(format!("review of work run {work_run_id} has no first attempt {first_review_id}"))
+  })?;
+  let work_run = store
+    .read_run_sync(session_id, work_run_id)?
+    .ok_or_else(|| StoreError::invalid(format!("review of work run {work_run_id} has no work run record")))?;
+  work_commits_for_review(&work_run, Some(&first_review))
+    .await
+    .map_err(|error| StoreError::new(format!("reading the first review count of work run {work_run_id}: {error:#}")))
+}
 
 /// The commits the work run's branch adds over its base, counted once for its first review attempt. Later review
 /// attempts keep that recorded count, even if an earlier reviewer changed the branch. A work run with no repository has
@@ -50,7 +79,7 @@ pub(crate) async fn work_commits_for_review(
 
 /// The refusal for a `charliebot land` call that a review run of a repo task makes when its work delivered no commit,
 /// or when its record holds no count. `None` lets the call through, and every other caller passes unchanged.
-fn landing_refusal(caller: &RunRecord) -> Option<String> {
+pub(crate) fn landing_refusal(caller: &RunRecord) -> Option<String> {
   if caller.kind != RunKind::Review || caller.repo_path.as_deref().is_none_or(str::is_empty) {
     return None;
   }

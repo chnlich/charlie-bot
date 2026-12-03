@@ -281,7 +281,7 @@ impl TaskExecutionAdapter {
             run
           } else {
             let mut run = worker_run_record(session_id, &run_id, &backend, model.as_deref());
-            self.inherit_worker_continuation(&meta, &mut run)?;
+            self.inherit_worker_continuation(&meta, &mut run).await?;
             run
           };
           let task_spec = canonical_task_spec_text(meta.task.as_ref())?;
@@ -1171,7 +1171,7 @@ impl TaskExecutionAdapter {
     )
   }
 
-  fn inherit_worker_continuation(&self, meta: &SessionMetadata, run: &mut RunRecord) -> StoreResult<()> {
+  async fn inherit_worker_continuation(&self, meta: &SessionMetadata, run: &mut RunRecord) -> StoreResult<()> {
     let Some(latest) = self.features.store.list_run_records_sync(&meta.id)?.last().cloned() else {
       return Ok(());
     };
@@ -1184,6 +1184,12 @@ impl TaskExecutionAdapter {
     run.branch_name = latest.branch_name.clone();
     run.worktree_path = latest.worktree_path.clone();
     if self.is_review_continuation(meta, facts.task()?, &facts.runs)? {
+      let work_run_id = latest
+        .review_of_run_id
+        .as_deref()
+        .ok_or_else(|| StoreError::invalid(format!("review run {} names no work run", latest.id)))?;
+      run.work_commits =
+        crate::work_commits::continued_review_commits(&self.features.store, &meta.id, work_run_id).await?;
       run.kind = RunKind::Review;
       run.review_of_run_id = latest.review_of_run_id;
       run.backend = latest.backend;
@@ -2007,7 +2013,7 @@ impl TaskExecutionAdapter {
         return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
       }
     }
-    let first_review_id = control_events::stable_run_id(session_id, &format!("review:{}:1", work_run.id));
+    let first_review_id = crate::work_commits::first_review_run_id(session_id, &work_run.id);
     let first_review = existing.iter().find(|review_run| review_run.id == first_review_id);
     anyhow::ensure!(
       existing.is_empty() || first_review.is_some(),
@@ -3540,6 +3546,9 @@ pub fn pre_recovery_step(features: Arc<FeatureContext>) -> BoxFuture<'static, an
 }
 
 #[cfg(test)]
+mod review_commits_tests;
+
+#[cfg(test)]
 mod tests {
   use super::{
     TaskExecutionAdapter, free_disk_gib, free_disk_gib_from_statvfs, is_out_of_space_error,
@@ -3911,7 +3920,7 @@ mod tests {
     let facts = features.store.node_state(&meta.id).unwrap();
 
     let mut inherited = current.clone();
-    adapter.inherit_worker_continuation(&meta, &mut inherited).unwrap();
+    adapter.inherit_worker_continuation(&meta, &mut inherited).await.unwrap();
     assert!(adapter.run_continuation(&meta, &current, &option, &snapshot, &facts, &facts.runs).unwrap().is_some());
     assert_eq!(adapter.batch_only_context(&meta, &current, &history).await.unwrap(), "second input");
     assert_eq!(adapter.work_description(&meta, &current, &history).await.unwrap(), "second input");

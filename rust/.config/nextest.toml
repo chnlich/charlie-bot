@@ -1,12 +1,13 @@
-# The release trial tests take the in-process TRIAL_RUNS mutex so their port picks cannot collide;
-# a mutex cannot reach across nextest's one-process-per-test isolation, so this group serializes
-# them the way the mutex did under `cargo test`.
+# The release serve trials run one at a time: the held-port tests free the port their trial picked
+# and bind it again, and a trial running beside them could take that port in between. The
+# in-process TRIAL_RUNS mutex serializes them under `cargo test`; a mutex cannot reach across
+# nextest's one-process-per-test isolation, so this group serializes them under nextest.
 [test-groups]
 release-trials = { max-threads = 1 }
 headless-renderer = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary_id(=charliebot-script-tests::release) and (test(/^test_trial_serve/) or test(/^test_trial_config/) or test(=test_trial_installs_the_commits_units_and_reloads_before_its_server_starts))'
+filter = 'binary_id(=charliebot-script-tests::release) and (test(/^test_trial_serve/) or test(/^test_trial_config/))'
 test-group = 'release-trials'
 
 [[profile.default.overrides]]

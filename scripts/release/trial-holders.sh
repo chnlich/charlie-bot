@@ -40,13 +40,18 @@ server_tree_pids() {
 # finds to be this trial's own server (holder_is_own) prints nothing. It fails when a line has no socket inode. It
 # returns 3 when a listener has closed since the poll read it, or when no owner is named while the server starts:
 # either way the poll reads the port again.
+#
+# The proof reads the listing that `ls -l` prints, not its exit status. A server closes fds while it runs, and `ls`
+# exits 1 when an fd closes between its read of the fd directory and its read of that fd's link. It still lists every
+# other fd, the held listener included, so the exit status says nothing about the listener.
 unproven_holders() {
-  local listeners=$1 tree=$2 line inode pid proven cause status
+  local listeners=$1 tree=$2 line inode pid proven cause status fds
   while IFS= read -r line; do
     inode=$(listener_inode "$line") || return 1
     proven=0
     for pid in $tree; do
-      if ls -l "/proc/$pid/fd" 2>/dev/null | grep -F "socket:[$inode]" >/dev/null; then
+      fds=$(ls -l "/proc/$pid/fd" 2>/dev/null)
+      if grep -F "socket:[$inode]" >/dev/null <<<"$fds"; then
         proven=1
         break
       fi

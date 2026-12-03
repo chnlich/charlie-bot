@@ -790,8 +790,10 @@ fn test_release_helper_self_test_passes() {
 }
 // ---- trial --serve: the seeded home, the tmux server and the socket path limit ----------------------------------------
 
-/// The serve runs that pick a port of the trial range run one at a time. Each one picks a free port, so two runs could
-/// pick the same one.
+/// Serve trials run one at a time. A trial's helper holds the port it picks until its server serves it, but the
+/// held-port tests free that port and bind it again, and a trial running beside them could take it in between. Under
+/// nextest each test is its own process, and the `release-trials` group in `rust/.config/nextest.toml` serializes the
+/// tests whose names start `test_trial_serve` or `test_trial_config`.
 static TRIAL_RUNS: Mutex<()> = Mutex::new(());
 
 /// The name prefix of a serve trial's tree root: six random characters follow it.
@@ -1670,7 +1672,7 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
 /// disabled files were in place before the server started.
 #[test]
 #[ignore = "integration"]
-fn test_trial_disables_every_cron_task_of_its_home_before_its_server_starts() {
+fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_starts() {
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "2");
   let tree_root = world.tree_root();
@@ -2726,16 +2728,18 @@ fn test_trial_serve_fails_the_side_when_another_process_holds_its_port() {
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
 }
 
-/// The `ss` on the test process's PATH, by its absolute path.
-fn real_ss() -> PathBuf {
+/// The program `name` on the test process's PATH, by its absolute path.
+fn real_program(name: &str) -> PathBuf {
   std::env::var_os("PATH")
-    .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("ss")).find(|candidate| candidate.is_file()))
-    .expect("ss resolves on PATH")
+    .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()))
+    .unwrap_or_else(|| panic!("{name} resolves on PATH"))
 }
 
-/// A serve trial whose own server holds its port while `ss -p` names no listener. The stub `ss` strips the users field
-/// from every line, as `ss -p` does for a listener that it lists without its owner. The side passes on the trial's own
-/// fd tables, and the command runs once the server answers.
+/// A serve trial whose own server holds its port while `ss -p` names no listener, and whose fd table loses an fd while
+/// the trial lists it. The stub `ss` strips the users field from every line, as `ss -p` does for a listener that it
+/// lists without its owner. The stub `ls` lists a `/proc/<pid>/fd` directory in full and then exits 1 for an fd that
+/// closed during the listing, as `ls` does when a running server closes an fd between the directory read and the link
+/// read. The side passes on the trial's own fd tables, and the command runs once the server answers.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_passes_its_own_server_when_ss_names_no_listener() {
@@ -2746,7 +2750,19 @@ fn test_trial_serve_passes_its_own_server_when_ss_names_no_listener() {
     "ss",
     &format!(
       "out=$('{}' \"$@\") || exit $?\n[ -z \"$out\" ] || printf '%s\\n' \"$out\" | sed 's/ users:[^ ]*//'\nexit 0\n",
-      real_ss().display()
+      real_program("ss").display()
+    ),
+  );
+  world.sandbox.stub(
+    "ls",
+    &format!(
+      concat!(
+        "[[ $# == 2 && $1 == -l && $2 == /proc/*/fd ]] || exec '{ls}' \"$@\"\n",
+        "'{ls}' \"$@\" || exit $?\n",
+        "printf \"ls: cannot access '%s/999': No such file or directory\\n\" \"$2\" >&2\n",
+        "exit 1\n",
+      ),
+      ls = real_program("ls").display()
     ),
   );
 

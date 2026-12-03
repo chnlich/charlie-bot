@@ -49,12 +49,12 @@ mod tests {
   use serde_json::Value;
 
   use super::*;
-  use crate::Shape;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
   use crate::plan_material;
   use crate::session::first_session_time;
   use crate::usage_ledger;
   use crate::voice_recordings::{self, Host};
+  use crate::{DATA_VERSION, Shape};
 
   /// Each genre's template marker: the `<title>` that only its template carries, in the head that the page keeps.
   const MARKERS: [(&str, &str); 4] = [
@@ -207,7 +207,7 @@ mod tests {
     }
     // The usage ledger's text columns, read back from the file the generator writes.
     let dir = tempfile::tempdir().unwrap();
-    usage_ledger::write(dir.path()).unwrap();
+    usage_ledger::write(dir.path(), DATA_VERSION).unwrap();
     let connection = rusqlite::Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
     let text: String = connection
       .query_row(

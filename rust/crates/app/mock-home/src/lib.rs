@@ -14,8 +14,8 @@
 //! `artifact_pages` builds each page from a genre template under `prompts/`, its prose filled by `page_fill`.
 //! `plan_material` adds the plan registries of the selected manager sessions, written by the server's own writer.
 //! `voice_recordings` adds the voice recording runs of the serve shape, in the layout the voice feature stores.
-//! `usage_ledger` writes the usage ledger that a version 16 home holds, through the usage feature's own writer, and
-//! copies it into the last Pacific week for a trial.
+//! `usage_ledger` writes the usage ledger that a version 16 home holds, and the priced calls that a version 17 home
+//! adds to it, through the usage feature's own writer. A trial copies the ledger into the last Pacific week.
 
 mod artifact_cards;
 mod artifact_pages;

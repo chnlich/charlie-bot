@@ -244,8 +244,8 @@ pub(crate) fn append(path: &Path, value: &Value) -> StoreResult<usize> {
   fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;
   let line = encode_line(value);
   // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
-  fsutil::append_line(path, line.as_bytes(), 0o666)
-    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))
+  // `append_line` names the file in its error.
+  fsutil::append_line(path, line.as_bytes(), 0o666).map_err(|error| StoreError::new(error.to_string()))
 }
 
 /// Return the number of physical lines, charging one for a non-newline-terminated final line.

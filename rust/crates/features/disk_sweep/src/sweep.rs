@@ -554,7 +554,7 @@ fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
     for line in lines {
       let line = match line {
         Ok(line) => line,
-        Err(LogReadError::Line { number, error }) => {
+        Err(LogReadError::Line { number, error, .. }) => {
           return Err(error).with_context(|| format!("reading {}:{number}", event_path.display()));
         }
         Err(error) => return Err(error.into()),

@@ -176,7 +176,9 @@ fn latest_skill_reads(events_path: &Path) -> Result<Vec<SkillRead>, String> {
     chat_events::read_lines(events_path, LineRule::Terminated).map_err(|error| log_read_error(events_path, error))?;
   for line in lines {
     let line = line.map_err(|error| log_read_error(events_path, error))?;
-    let event = line.decode().map_err(|error| json_error(&line.text, &error))?;
+    let event = line.decode().map_err(|error| {
+      format!("{}: line {}: {}", events_path.display(), line.number, json_error(&line.text, &error))
+    })?;
     let Some(message) = assistant_message(&event) else { continue };
     let Some(content) = message.get("content").and_then(Value::as_array) else { continue };
     for block in content {
@@ -372,10 +374,8 @@ fn decode_utf8(bytes: &[u8]) -> Result<String, String> {
 /// The error text of a chat log that could not be read: the OS error sentence with the failing path.
 fn log_read_error(events_path: &Path, error: LogReadError) -> String {
   match error {
-    LogReadError::Io(error) | LogReadError::Line { error, .. } => {
-      charliebot_core::os_error::text(&error, &str_repr(&paths::display(events_path)))
-    }
-    LogReadError::Utf8(error) => json_loads::utf8_error_text(error.as_bytes(), &error.utf8_error()),
+    LogReadError::Io(error) => charliebot_core::os_error::text(&error, &str_repr(&paths::display(events_path))),
+    line @ LogReadError::Line { .. } => line.to_string(),
   }
 }
 
@@ -902,6 +902,23 @@ mod tests {
 
   fn skill_text(name: &str, path: &Path, text: &str) -> SkillText {
     SkillText { name: name.to_string(), path: path.to_path_buf(), text: text.to_string() }
+  }
+
+  #[test]
+  fn a_bad_line_in_the_skill_log_names_the_file_and_physical_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat_events.jsonl");
+    let valid =
+      serde_json::to_string(&tool_event("2026-01-01T00:00:00Z", "Bash", json!({ "command": "true" }))).unwrap();
+    std::fs::write(&path, format!("{valid}\n{{\"type\": \n")).unwrap();
+    let error = latest_skill_reads(&path).err().expect("the torn line fails the read");
+    assert!(error.starts_with(&format!("{}: line 2: ", path.display())), "{error}");
+
+    let mut bytes = format!("{valid}\n").into_bytes();
+    bytes.extend_from_slice(b"\xff\xfe\n");
+    std::fs::write(&path, bytes).unwrap();
+    let error = latest_skill_reads(&path).err().expect("the line that is not UTF-8 fails the read");
+    assert!(error.starts_with(&format!("{}: line 2: ", path.display())), "{error}");
   }
 
   #[test]

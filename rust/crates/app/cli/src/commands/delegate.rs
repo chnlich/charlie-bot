@@ -555,12 +555,12 @@ fn session_events(home: &Path, session_id: &str) -> Result<Option<Vec<Value>>, C
     let lines = chat_events::read_lines(&path, LineRule::PerLine)
       .map_err(|error| CliExit::error(format!("reading {}: {error}", path.display())))?;
     for line in lines {
-      let line = line.map_err(|error| CliExit::error(format!("reading {}: {error}", path.display())))?;
+      let line = line.map_err(|error| CliExit::error(error.to_string()))?;
       if line.text.trim().is_empty() {
         continue;
       }
       let event = line.decode().map_err(|error| {
-        CliExit::error(format!("{} line {} is not a JSON event: {error}", path.display(), line.number))
+        CliExit::error(format!("{}: line {}: not a JSON event: {error}", path.display(), line.number))
       })?;
       events.push(event);
     }
@@ -570,6 +570,8 @@ fn session_events(home: &Path, session_id: &str) -> Result<Option<Vec<Value>>, C
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::layout;
+
   use super::*;
 
   fn help_text() -> String {
@@ -630,6 +632,39 @@ mod tests {
     let (known, unknown) = partition_arguments(&args);
     assert!(known.is_empty(), "{known:?}");
     assert_eq!(unknown, ["--context-work", "0"]);
+  }
+
+  /// A home whose session `session_id` has a live chat log holding `bytes`.
+  fn home_with_chat_log(session_id: &str, bytes: &[u8]) -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("a temp home");
+    let session_dir = config::sessions_dir_in(home.path()).join(session_id);
+    std::fs::create_dir_all(layout::data_dir(&session_dir)).expect("the data directory is created");
+    std::fs::write(layout::chat_events_path(&session_dir), bytes).expect("the chat log is written");
+    home
+  }
+
+  fn requester_spec(session_id: &str) -> String {
+    format!("## Requester Words\n\n- 「quote」 (session {session_id}, user)\n\n## Next\n")
+  }
+
+  #[test]
+  fn a_requester_check_over_a_line_that_is_not_utf8_names_the_file_and_line() {
+    let session_id = "11111111-2222-4333-8444-555555555555";
+    let home = home_with_chat_log(session_id, b"{\"type\": \"user\"}\n\xff\xfe\n");
+    let error =
+      validate_requester_words(&requester_spec(session_id), home.path()).expect_err("the bad line fails the check");
+    let text = error.body.to_string();
+    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+  }
+
+  #[test]
+  fn a_requester_check_over_a_half_json_line_names_the_file_and_line() {
+    let session_id = "11111111-2222-4333-8444-555555555555";
+    let home = home_with_chat_log(session_id, b"{\"type\": \"user\"}\n{\"type\": \"us\n");
+    let error =
+      validate_requester_words(&requester_spec(session_id), home.path()).expect_err("the half line fails the check");
+    let text = error.body.to_string();
+    assert!(text.contains("chat_events.jsonl: line 2: not a JSON event"), "the error names the file and line: {text}");
   }
 
   #[test]

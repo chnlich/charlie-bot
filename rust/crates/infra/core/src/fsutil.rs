@@ -161,9 +161,23 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
 /// the call returns. `line` is one whole record with its newline included. When the file's last byte is not a newline,
 /// one newline separates the new record from the unterminated tail. Returns the bytes written, separator included.
 /// The parent directory is not created here.
+///
+/// An append whose write or sync returns an error lands whole or not at all. An exclusive `flock` is held from the
+/// length read to the end of the write, so no other appender can extend the file in between. When the write or the sync
+/// fails, the file is truncated back to the length it had before the call, and the error names the file, that length
+/// and the original error. A failed truncation is reported with both failures and the offset where the torn tail
+/// starts. A process killed mid-write can still leave a partial line; the newline rule puts the next record on a line
+/// of its own.
 pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
-  let mut file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
-  let separate_tail = if file.metadata()?.len() == 0 {
+  append_line_locked(path, line, mode)
+    .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+fn append_line_locked(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
+  let file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
+  let mut file = Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
+  let before = file.metadata()?.len();
+  let separate_tail = if before == 0 {
     false
   } else {
     file.seek(SeekFrom::End(-1))?;
@@ -180,9 +194,26 @@ pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize
   } else {
     line
   };
-  file.write_all(bytes)?;
-  file.sync_data()?;
+  if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_data()) {
+    return Err(roll_back_append(&file, before, error));
+  }
   Ok(bytes.len())
+}
+
+/// Truncate `file` back to `before`, the length it had before the failed append, and return the error that reports
+/// the append. The caller holds the file's lock, so the bytes past `before` are this append's own.
+fn roll_back_append(file: &File, before: u64, error: io::Error) -> io::Error {
+  let kind = error.kind();
+  match file.set_len(before) {
+    Ok(()) => io::Error::new(kind, format!("append failed; file rolled back to its {before} bytes: {error}")),
+    Err(truncate) => io::Error::new(
+      kind,
+      format!(
+        "append failed ({error}) and rollback to {before} bytes also failed ({truncate}); \
+         a torn tail starts at byte offset {before}"
+      ),
+    ),
+  }
 }
 
 /// An exclusive advisory lock on a file, held until the guard drops.
@@ -326,5 +357,136 @@ mod tests {
 
     assert_eq!(written, line.len() + 1);
     assert_eq!(std::fs::read(&path).expect("the file reads back"), b"partial\xE4\xBD\nnext\n");
+  }
+
+  /// This test binary, run again for the test `name` alone. A file-size limit is set inside the child, because
+  /// `RLIMIT_FSIZE` applies to the whole process and must not reach the other tests of this binary.
+  fn child_command(name: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary path is known"));
+    command.args(["--exact", &format!("fsutil::tests::{name}"), "--nocapture"]);
+    command
+  }
+
+  /// Make a write past the file's size limit fail with `EFBIG`, not kill the process with `SIGXFSZ`.
+  fn ignore_sigxfsz() {
+    let previous = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    assert_ne!(previous, libc::SIG_ERR, "SIGXFSZ can be ignored");
+  }
+
+  /// Set the file-size limit to `bytes`, or lift it to the hard limit when `bytes` is `None`.
+  fn set_file_size_limit(bytes: Option<u64>) {
+    let mut current = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut current) }, 0);
+    let soft = bytes.unwrap_or(current.rlim_max);
+    let limit = libc::rlimit { rlim_cur: soft, rlim_max: current.rlim_max };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0, "the file-size limit is set");
+  }
+
+  #[test]
+  fn a_short_append_rolls_the_file_back_to_its_pre_append_length() {
+    const DIRECTORY_ENV: &str = "CHARLIEBOT_FSUTIL_ROLLBACK_DIR";
+    let Some(directory) = std::env::var_os(DIRECTORY_ENV) else {
+      let directory = tempfile::tempdir().expect("the test directory is created");
+      let status = child_command("a_short_append_rolls_the_file_back_to_its_pre_append_length")
+        .env(DIRECTORY_ENV, directory.path())
+        .status()
+        .expect("the child test runs");
+      assert!(status.success(), "the child test failed: {status}");
+      return;
+    };
+    let path = Path::new(&directory).join("chat_events.jsonl");
+    append_line(&path, b"{\"id\":\"first\"}\n", 0o666).expect("the first record lands");
+    let before = std::fs::metadata(&path).expect("the file exists").len();
+
+    ignore_sigxfsz();
+    set_file_size_limit(Some(before + 10));
+    let record = format!("{{\"id\":\"second\",\"content\":\"{}\"}}\n", "x".repeat(200));
+    let error = append_line(&path, record.as_bytes(), 0o666).expect_err("the short write fails");
+    assert!(error.to_string().contains(&path.display().to_string()), "the error names the file: {error}");
+    assert_eq!(
+      std::fs::metadata(&path).expect("the file exists").len(),
+      before,
+      "the file is back at its pre-append length"
+    );
+
+    set_file_size_limit(None);
+    append_line(&path, b"{\"id\":\"third\"}\n", 0o666).expect("the next record lands whole");
+    let text = std::fs::read_to_string(&path).expect("the file reads back");
+    let ids: Vec<String> = text
+      .lines()
+      .map(|line| {
+        let event: serde_json::Value = serde_json::from_str(line).expect("every line is a JSON record");
+        event["id"].as_str().expect("every record has an id").to_string()
+      })
+      .collect();
+    assert_eq!(ids, ["first", "third"], "the failed record is absent and the next one is whole");
+  }
+
+  #[test]
+  fn concurrent_appends_leave_whole_lines_and_a_failed_record_is_absent() {
+    const PATH_ENV: &str = "CHARLIEBOT_FSUTIL_WRITER_PATH";
+    const INDEX_ENV: &str = "CHARLIEBOT_FSUTIL_WRITER_INDEX";
+    const LIMIT_ENV: &str = "CHARLIEBOT_FSUTIL_WRITER_LIMIT";
+    const WRITERS: usize = 4;
+    const RECORDS: usize = 30;
+    const TEST_NAME: &str = "concurrent_appends_leave_whole_lines_and_a_failed_record_is_absent";
+    if let Some(path) = std::env::var_os(PATH_ENV) {
+      let index: usize =
+        std::env::var(INDEX_ENV).expect("the writer index is set").parse().expect("the index is a number");
+      let limit: u64 = std::env::var(LIMIT_ENV).expect("the limit is set").parse().expect("the limit is a number");
+      if limit > 0 {
+        ignore_sigxfsz();
+        set_file_size_limit(Some(limit));
+      }
+      for seq in 0..RECORDS {
+        let id = format!("w{index}-{seq}");
+        let record = format!("{{\"id\":\"{id}\",\"content\":\"{}\"}}\n", "x".repeat(180));
+        match append_line(Path::new(&path), record.as_bytes(), 0o666) {
+          Ok(_) => println!("FSUTIL-ACK {id}"),
+          Err(_) => println!("FSUTIL-FAIL {id}"),
+        }
+      }
+      return;
+    }
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let path = directory.path().join("chat_events.jsonl");
+    let children: Vec<std::process::Child> = (0..WRITERS)
+      .map(|index| {
+        // Writer 0 runs under a file-size limit that its own records exceed, so some of its appends fail.
+        let limit = if index == 0 { 4096 } else { 0 };
+        child_command(TEST_NAME)
+          .env(PATH_ENV, &path)
+          .env(INDEX_ENV, index.to_string())
+          .env(LIMIT_ENV, limit.to_string())
+          .stdout(std::process::Stdio::piped())
+          .spawn()
+          .expect("the writer runs")
+      })
+      .collect();
+    let mut acked = std::collections::BTreeSet::new();
+    let mut failed = std::collections::BTreeSet::new();
+    for child in children {
+      let output = child.wait_with_output().expect("the writer finishes");
+      assert!(output.status.success(), "a writer failed: {}", output.status);
+      for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(id) = line.strip_prefix("FSUTIL-ACK ") {
+          acked.insert(id.to_string());
+        } else if let Some(id) = line.strip_prefix("FSUTIL-FAIL ") {
+          failed.insert(id.to_string());
+        }
+      }
+    }
+    assert!(!failed.is_empty(), "the injected limit makes writer 0 fail some appends");
+    assert_eq!(acked.len() + failed.len(), WRITERS * RECORDS, "every append reports one outcome");
+
+    let text = std::fs::read_to_string(&path).expect("the log reads back");
+    let mut written = std::collections::BTreeSet::new();
+    for line in text.lines() {
+      let event: serde_json::Value = serde_json::from_str(line).expect("every line is one whole JSON record");
+      let id = event["id"].as_str().expect("every record has an id").to_string();
+      assert!(written.insert(id.clone()), "a record was written twice: {id}");
+    }
+    assert_eq!(written, acked, "the log holds exactly the acknowledged records");
+    assert!(written.is_disjoint(&failed), "a failed record is absent from the log");
   }
 }

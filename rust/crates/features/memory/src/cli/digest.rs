@@ -104,7 +104,7 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
     for line in lines {
       let line = match line {
         Ok(line) => line,
-        Err(LogReadError::Line { number, error }) if error.kind() == io::ErrorKind::InvalidData => {
+        Err(LogReadError::Line { number, error, .. }) if error.kind() == io::ErrorKind::InvalidData => {
           invalid_utf8.get_or_insert_with(|| InvalidUtf8Lines::new(&events_path, number)).count += 1;
           continue;
         }

@@ -27,7 +27,7 @@ pub fn is_chat_events_archive(file_name: &str) -> bool {
 /// How a chat event log splits into lines and how its bytes become text. A reader names one rule for each read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineRule {
-  /// `str::lines` over the whole file, read as strict UTF-8: an invalid byte fails the read before any line is read.
+  /// `str::lines` over the whole file, read as strict UTF-8: the read fails at the first line that is not UTF-8.
   Lines,
   /// `str::lines` over the whole file, read lossily: each invalid byte becomes U+FFFD.
   LossyLines,
@@ -37,7 +37,7 @@ pub enum LineRule {
   /// `split_inclusive('\n')` over the whole file, read as strict UTF-8: each line keeps its `\n`.
   Terminated,
   /// Universal newlines over the whole file, read as strict UTF-8: `\r\n` and a lone `\r` end a line as `\n`
-  /// does. A final line without a terminator is a line.
+  /// does. A final line without a terminator is a line. The physical line of a bad byte counts `\n` bytes only.
   Universal,
 }
 
@@ -67,10 +67,9 @@ pub fn decode_line(line: &[u8]) -> Result<Value, serde_json::Error> {
 pub enum LogReadError {
   /// The file could not be opened or read as a whole. A `NotFound` error means the log is missing.
   Io(io::Error),
-  /// Line `number` could not be read. Only the `PerLine` rule reads a line at a time.
-  Line { number: usize, error: io::Error },
-  /// The file is not UTF-8 under a strict rule. The error keeps the bytes, so a caller can name the first bad byte.
-  Utf8(std::string::FromUtf8Error),
+  /// Physical line `number` of the file at `path` could not be read: its bytes are not UTF-8, or the read failed
+  /// there. The strict whole-file rules report the first line that is not UTF-8 in this form too.
+  Line { path: PathBuf, number: usize, error: io::Error },
 }
 
 impl LogReadError {
@@ -78,7 +77,6 @@ impl LogReadError {
   pub fn kind(&self) -> ErrorKind {
     match self {
       Self::Io(error) | Self::Line { error, .. } => error.kind(),
-      Self::Utf8(_) => ErrorKind::InvalidData,
     }
   }
 }
@@ -86,8 +84,8 @@ impl LogReadError {
 impl fmt::Display for LogReadError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Io(error) | Self::Line { error, .. } => fmt::Display::fmt(error, f),
-      Self::Utf8(_) => f.write_str(INVALID_UTF8_MESSAGE),
+      Self::Io(error) => fmt::Display::fmt(error, f),
+      Self::Line { path, number, error } => write!(f, "{}: line {number}: {error}", path.display()),
     }
   }
 }
@@ -103,22 +101,41 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
   match rule {
     LineRule::PerLine => {
       let file = File::open(path).map_err(LogReadError::Io)?;
+      let owned_path = path.to_path_buf();
       let mut number = 0;
       Ok(Box::new(BufReader::new(file).lines().map(move |line| {
         number += 1;
-        line.map(|text| LogLine { number, text }).map_err(|error| LogReadError::Line { number, error })
+        line.map(|text| LogLine { number, text }).map_err(|error| LogReadError::Line {
+          path: owned_path.clone(),
+          number,
+          error,
+        })
       })))
     }
     LineRule::Lines | LineRule::LossyLines | LineRule::Terminated | LineRule::Universal => {
       let bytes = fs::read(path).map_err(LogReadError::Io)?;
       let text = match rule {
         LineRule::LossyLines => String::from_utf8_lossy(&bytes).into_owned(),
-        _ => String::from_utf8(bytes).map_err(LogReadError::Utf8)?,
+        _ => strict_text(path, bytes)?,
       };
       let lines = split_whole(&text, rule);
       Ok(Box::new(lines.into_iter().enumerate().map(|(index, text)| Ok(LogLine { number: index + 1, text }))))
     }
   }
+}
+
+/// The text of a whole file under the strict rules. The error is the first line that is not UTF-8: its number is the
+/// count of the newlines before the first bad byte, plus one.
+fn strict_text(path: &Path, bytes: Vec<u8>) -> Result<String, LogReadError> {
+  String::from_utf8(bytes).map_err(|error| {
+    let valid_up_to = error.utf8_error().valid_up_to();
+    let number = error.as_bytes()[..valid_up_to].iter().filter(|&&byte| byte == b'\n').count() + 1;
+    LogReadError::Line {
+      path: path.to_path_buf(),
+      number,
+      error: io::Error::new(ErrorKind::InvalidData, INVALID_UTF8_MESSAGE),
+    }
+  })
 }
 
 /// The lines of a whole file's text, split under a rule that reads the file whole.
@@ -138,8 +155,7 @@ fn split_whole(text: &str, rule: LineRule) -> Vec<String> {
 /// does. A reader that polls a growing log calls this on each read and passes the result to `take_complete_lines`.
 pub fn read_universal_text(path: &Path) -> Result<String, LogReadError> {
   let bytes = fs::read(path).map_err(LogReadError::Io)?;
-  let text = String::from_utf8(bytes).map_err(LogReadError::Utf8)?;
-  Ok(universal_newlines(&text))
+  Ok(universal_newlines(&strict_text(path, bytes)?))
 }
 
 /// The complete lines of `text` after byte `consumed`, each numbered after the `lines` already taken, and advance
@@ -306,11 +322,12 @@ mod tests {
   }
 
   #[test]
-  fn lines_rule_fails_before_any_line_on_invalid_utf8() {
+  fn lines_rule_fails_at_the_first_line_that_is_not_utf8() {
     let (_dir, path) = log_with(b"{}\n\xff\n");
     let error = texts(&path, LineRule::Lines).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert_eq!(error.to_string(), "stream did not contain valid UTF-8");
+    assert!(matches!(error, LogReadError::Line { number: 2, .. }), "{error:?}");
+    assert!(error.to_string().ends_with(": line 2: stream did not contain valid UTF-8"), "{error}");
   }
 
   #[test]

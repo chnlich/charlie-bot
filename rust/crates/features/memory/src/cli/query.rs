@@ -8,7 +8,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_core::{config, credentials, event_types, run_token};
-use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::metadata::MetadataReadError;
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{layout, metadata, run_identity};
@@ -140,17 +140,24 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   }
 }
 
+/// The `run_finished` events of a session's live chat log. The log is read line by line, and a line that is not UTF-8
+/// or not a JSON object fails the query with its file and physical line: skipping it could hide the run's end.
 fn read_run_events(path: &Path) -> Result<Vec<Value>, CliExit> {
-  let lines = match chat_events::read_lines(path, LineRule::Lines) {
+  let lines = match chat_events::read_lines(path, LineRule::PerLine) {
     Ok(lines) => lines,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => return Err(CliExit::error(format!("read {}: {error}", path.display()))),
+    Err(LogReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(LogReadError::Io(error)) => return Err(CliExit::error(format!("read {}: {error}", path.display()))),
+    Err(error @ LogReadError::Line { .. }) => return Err(CliExit::error(error.to_string())),
   };
   let mut run_finished = Vec::new();
   for line in lines {
-    let line = line.map_err(|error| CliExit::error(format!("read {}: {error}", path.display())))?;
-    // A line that is not JSON, and a JSON value that is not an object, names no event.
-    let Ok(event) = line.decode() else { continue };
+    let line = line.map_err(|error| CliExit::error(error.to_string()))?;
+    let event = line.decode().map_err(|error| {
+      CliExit::error(format!("{}: line {}: not a JSON object: {error}", path.display(), line.number))
+    })?;
+    if !event.is_object() {
+      return Err(CliExit::error(format!("{}: line {}: not a JSON object", path.display(), line.number)));
+    }
     if event.get("type").and_then(Value::as_str) == Some(event_types::RUN_FINISHED) {
       run_finished.push(event);
     }
@@ -167,5 +174,47 @@ fn load_json_metadata(path: &Path) -> Result<Option<Value>, CliExit> {
     Err(MetadataReadError::Io(error)) => Err(CliExit::error(format!("read {}: {error}", path.display()))),
     // A file that is not JSON names no profile: the read answers None for one.
     Err(MetadataReadError::Json(_)) => Ok(None),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_half_json_line_in_the_chat_log_fails_the_query_naming_the_file_and_line() {
+    let temp = tempfile::tempdir().expect("a temp directory");
+    let path = temp.path().join("chat_events.jsonl");
+    std::fs::write(&path, b"{\"type\": \"run_finished\"}\n{\"type\": \"run_fin\n").expect("the log is written");
+
+    let error = read_run_events(&path).expect_err("the half line fails the query");
+
+    let text = error.body.to_string();
+    assert!(text.contains(&format!("{}: line 2: not a JSON object", path.display())), "{text}");
+  }
+
+  #[test]
+  fn a_line_that_is_not_utf8_in_the_chat_log_fails_the_query_naming_the_line() {
+    let temp = tempfile::tempdir().expect("a temp directory");
+    let path = temp.path().join("chat_events.jsonl");
+    std::fs::write(&path, b"{\"type\": \"run_finished\"}\n\xff\xfe\n").expect("the log is written");
+
+    let error = read_run_events(&path).expect_err("the line that is not UTF-8 fails the query");
+
+    let text = error.body.to_string();
+    assert!(text.contains(&format!("{}: line 2", path.display())), "{text}");
+  }
+
+  #[test]
+  fn a_run_finished_event_is_read_from_a_whole_log() {
+    let temp = tempfile::tempdir().expect("a temp directory");
+    let path = temp.path().join("chat_events.jsonl");
+    std::fs::write(&path, b"{\"type\": \"user\"}\n{\"type\": \"run_finished\", \"run_id\": \"r1\"}\n")
+      .expect("the log is written");
+
+    let events = read_run_events(&path).expect("the log reads");
+
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["run_id"], "r1");
   }
 }

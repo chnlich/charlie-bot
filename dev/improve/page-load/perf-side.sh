@@ -3,10 +3,11 @@
 #
 #   perf-side.sh <label>
 #
-# The trial's shared mock home uses DATA_VERSION 15; `mock-home` comes from PATH.
+# The trial's shared mock home is $IMPROVE_MOCK_HOME, the home that the trial seeds from; `mock-home` comes from PATH.
 #
 # The side runs these steps and stops at the first failure:
-#   1. the mock-home check on the shared home (DATA_VERSION 15);
+#   1. the session directories that the side reads, each under $IMPROVE_MOCK_HOME (SESSION and PREWARM_SESSIONS), then
+#      the mock-home check on that home;
 #   2. the prewarm: the chat documents of two other sessions, and the events tail of the measured session, so both sides
 #      see the same compressed bodies;
 #   3. the request order of the chat page, the events viewer and the home page, captured in a browser on the trial
@@ -23,13 +24,21 @@ OUT=${IMPROVE_SIDE_OUTPUT:?perf-side.sh needs IMPROVE_SIDE_OUTPUT, which trial-s
 : "${IMPROVE_KIT_REVISION:?perf-side.sh needs IMPROVE_KIT_REVISION, which the round exports}"
 # pageloads.mjs writes this revision into each row and refuses the run without it.
 export IMPROVE_KIT_REVISION
-HOME_DIR="$HOME/improve/mock-home/15"
+: "${IMPROVE_MOCK_HOME:?perf-side.sh needs IMPROVE_MOCK_HOME, the shared mock home that the trial seeds from}"
+HOME_DIR=$IMPROVE_MOCK_HOME
 SESSION=e91a5f74-1023-40cf-97a1-f40f876b9402
 PREWARM_SESSIONS=(4ace9ae5-65e1-4d5b-bdc9-ddc939f2f3ed 36da2e84-870d-4de0-89e9-ae43e40eb67a)
 ENCODING='gzip, deflate, br, zstd'
 AUTH_NAME=${CHARLIEBOT_SERVE_AUTH_HEADER%%:*}
 AUTH_VALUE=${CHARLIEBOT_SERVE_AUTH_HEADER#*:}
 AUTH_VALUE=${AUTH_VALUE#"${AUTH_VALUE%%[![:space:]]*}"}
+
+# Each session directory that the side reads must exist under the home. The check runs before the sampler starts and
+# before the mock-home check, the first step that reads the home.
+for session in "$SESSION" "${PREWARM_SESSIONS[@]}"; do
+  [ -d "$HOME_DIR/$session" ] \
+    || { echo "SIDE FAIL: the mock home lacks session directory $HOME_DIR/$session"; exit 1; }
+done
 
 # Host contention: every five seconds, the time, the load average and each serve trial on the host, so a side that
 # shared the host with another direction's trial shows it in its own output. The sampler ends with this side.

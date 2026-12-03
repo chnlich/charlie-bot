@@ -182,7 +182,8 @@ jobs:
         if: steps.selection.outputs.node_files != ''
         run: |
           timeout 780 node --test dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
-            dev/improve/ux-click-target.test.mjs dev/improve/page-load/page-load.test.mjs
+            dev/improve/ux-click-target.test.mjs dev/improve/page-load/page-load.test.mjs \
+            dev/improve/page-load/perf-side.test.mjs
 
       # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.

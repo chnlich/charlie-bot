@@ -184,7 +184,7 @@ jobs:
           timeout 780 node --test dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
             dev/improve/ux-click-target.test.mjs
 
-      # The kit's browser suite runs in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
+      # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
       # Testing 156.0.8078.4. The step fails when the binary reports another version.
       - name: Install the pinned Chrome
         if: steps.selection.outputs.node_files != ''
@@ -200,7 +200,7 @@ jobs:
           "$chrome" --version | grep -qF "Google Chrome for Testing $PINNED_CHROME_VERSION"
           echo "IMPROVE_BROWSER=$chrome" >> "$GITHUB_ENV"
 
-      # The browser file stops at load without IMPROVE_BROWSER, so a run without the pinned Chrome fails here by name.
-      - name: Run the dev/improve browser suite
+      # The browser files stop at load without IMPROVE_BROWSER, so a run without the pinned Chrome fails here by name.
+      - name: Run the dev/improve browser suites
         if: steps.selection.outputs.node_files != ''
-        run: timeout 780 node --test dev/improve/ux-input-profile-browser.test.mjs
+        run: timeout 780 node --test dev/improve/ux-input-profile-browser.test.mjs dev/improve/ux-shot-browser.test.mjs

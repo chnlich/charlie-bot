@@ -78,7 +78,7 @@ The runner resolves the round's browser before the round starts: the Chrome of t
 boundary. A browser that does not start ends the launch with exit 7, and stderr names its path and the error.
 The round environment names that browser in each of these variables:
 
-- `IMPROVE_BROWSER`, for a round-written driver;
+- `IMPROVE_BROWSER`, for a round-written driver and the kit's screenshot driver;
 - `LIVE_SHOT_CHROME`, which `scripts/live-shot.mjs` reads before its own lookup;
 - `POOR_NETWORK_CHROME`, which `dev/poor-network/run.sh` reads before its own lookup;
 - `CHARLIEBOT_TEST_CHROME_BIN`, which the Rust artifact check test and the `web/tests` browser integration tests read;
@@ -98,8 +98,10 @@ home, at the widths that the Web UI Screenshots rule in `prompts/task_base.md` s
 `dev/improve/ux-input-profile.mjs` gives its width. A web page change runs without a CharlieBot server on the round's
 host: each serve trial runs its own server, and the screenshot check and the merge check read none.
 
-The round writes the driver, the side's command that runs under its trial. The driver takes the screenshots and runs
-the clicks.
+The side's command runs under its trial. A side whose screenshots are only views at load uses the kit's screenshot
+driver, `dev/improve/shoot-side.sh`, as that command. A side that also runs clicks, or captures a state that a click
+reaches, writes its own driver. That driver calls the kit's screenshot driver for the view screenshots and follows the
+Input profile rule below.
 
 ### The View session
 
@@ -208,12 +210,12 @@ merge.
 ### Input profile, clicks and writes
 
 Every capture and click runs under the input profile of its window size, which `dev/improve/ux-input-profile.mjs` gives:
-a desktop size reports a fine pointer that hovers, and the phone size reports touch with no hover. The driver's browser
-starts with `INPUT_BROWSER_ARGS` from that module, and the driver checks each size's profile on the loaded page before
-its first capture at that size. A page whose hover and pointer answers differ from the profile is not captured.
-A desktop size that follows the phone size reloads the page inside `applyInputProfile`, because only a reload restores
-the desktop pointer after the phone's touch emulation. That call resolves once the reloaded page has loaded, so the check
-and the capture at that size run on the new document, and the page state from earlier sizes is gone.
+a desktop size reports a fine pointer that hovers, and the phone size reports touch with no hover. A driver starts its
+browser with `INPUT_BROWSER_ARGS` from that module, and it checks each size's profile on the loaded page before its
+first capture at that size. A page whose hover and pointer answers differ from the profile is not captured. The kit's
+screenshot driver makes this check for every view it captures. A driver that reuses one page for several sizes applies
+each size's profile on that page: `applyInputProfile` reloads the page when a desktop size follows the phone size, so
+the check and the capture at that size run on the new document, and the page state from earlier sizes is gone.
 
 Every click a driver makes goes through the click helper, `dev/improve/ux-click-target.mjs` (`clickTarget`). The helper
 resolves the control's selector at the moment of each click, so a click never lands on a position that an earlier load
@@ -258,6 +260,11 @@ For each width that the Web UI Screenshots rule names, the driver takes a before
 the change alters, and an after screenshot of each state the change adds. Each pair shows the same view before and after
 the change, so the reader can see the user-facing difference. The driver starts the browser that `$IMPROVE_BROWSER`
 names (The round's browser, above).
+
+The kit's screenshot driver, `dev/improve/shoot-side.sh`, takes a view's screenshots at load: one per window size, each
+under that size's input profile (Input profile, clicks and writes, above). Each side that takes a view at load runs it
+for that view. The side supplies the view path and shared mock-home path; the serve trial supplies its URL and
+authorization header. A state that a click reaches is captured by the round's own driver.
 
 The evidence directory's top level holds only the screenshots the pull request body names: the before and after
 screenshot of each view at each window size, each by its file name. Every other screenshot the driver takes — another

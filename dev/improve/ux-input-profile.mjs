@@ -1,14 +1,18 @@
-// The input profile of an improve-ux side. A window size stands for one device, so each capture and click at that size
-// runs under the device's input mode: a desktop size reports a fine pointer that hovers, and the phone size reports
-// touch with no hover.
+// The input profile of a window size. A window size stands for one device, so each capture and click at that size runs
+// under the device's input mode: a desktop size reports a fine pointer that hovers, and the phone size reports touch
+// with no hover.
 //
-// The desktop mode is the browser's own default, and the browser's launch arguments set it: the driver starts its
-// browser with INPUT_BROWSER_ARGS. The Playwright chromium-1248 build that the round pins ignores the hover and pointer
-// features of Emulation.setEmulatedMedia, so no per-size call can set the desktop mode. Touch emulation does work per
-// size, and it overrides the launch default for the phone size.
+// This module imports nothing and reads no environment variable, so a script anywhere in the checkout can import it
+// from dev/improve/ux-input-profile.mjs. Keep it that way: a caller's own variables, paths and records stay with the
+// caller.
+//
+// The desktop mode is the browser's own default, and the browser's launch arguments set it: a browser that takes the
+// profile starts with INPUT_BROWSER_ARGS. The Playwright chromium-1248 build ignores the hover and pointer features of
+// Emulation.setEmulatedMedia, so no per-size call can set the desktop mode. Touch emulation does work per size, and it
+// overrides the launch default for the phone size.
 //
 // On a loaded page, turning touch emulation off leaves the page's primary pointer at none, and only a new document
-// gives the launch default back: on the pinned build, Emulation.setTouchEmulationEnabled with enabled false followed by
+// gives the launch default back: on chromium-1248, Emulation.setTouchEmulationEnabled with enabled false followed by
 // Page.reload reads the desktop answers again, while the same call without the reload keeps the no-input answers. So a
 // desktop size after a phone size reloads the page. A desktop size on a page without touch emulation makes no touch
 // call, because that call alone would leave the page with no input.
@@ -17,24 +21,24 @@
 // emulation, it reloads the page and resolves once the new document has loaded. checkInputProfile(send, size) reads
 // the loaded page's matchMedia answers for the hover and pointer queries. It refuses, with an InputProfileRefused that
 // names the size and both readings, when the answers differ from the profile; a browser started without
-// INPUT_BROWSER_ARGS refuses the desktop sizes. A driver checks each size before its first capture there, and it
+// INPUT_BROWSER_ARGS refuses the desktop sizes. A caller checks each size before its first capture there, and it
 // captures only after the check returns.
 //
-// `send` is the CDP session's send(method, params), as dev/improve/ux-frame-guard.mjs takes it. The kit does not launch
-// the driver, so loading this module is the driver's duty. `node --test dev/improve/ux-input-profile.test.mjs` runs
-// tests against a fake page; `dev/improve/ux-input-profile-browser.test.mjs` runs them against the pinned Chrome, which
-// `IMPROVE_BROWSER` must name.
+// `send` is a CDP session's send(method, params). This module starts no browser. `node --test
+// dev/improve/ux-input-profile.test.mjs` runs its tests against a fake page;
+// `dev/improve/ux-input-profile-browser.test.mjs` runs them against the pinned Chrome that `IMPROVE_BROWSER` names.
 
 // The window sizes that `charliebot land --help` lists for the Web UI Screenshots rule, each with its device's input
-// mode. A touch size is a phone.
+// mode. A touch size is a phone. The list mirrors WINDOW_SIZES in rust/crates/runtime/tasks/src/web_screenshots.rs, and
+// both change together.
 export const WINDOW_SIZES = [
   { width: 1536, height: 900, touch: false },
   { width: 1400, height: 1000, touch: false },
   { width: 390, height: 844, touch: true },
 ];
 
-// The launch arguments of a driver's browser. The blink setting names a primary pointer that is a mouse and a primary
-// hover type that hovers, so a desktop size's page reports `(pointer: fine)` and `(hover: hover)`.
+// The launch arguments of a browser that takes the profile. The blink setting names a primary pointer that is a mouse
+// and a primary hover type that hovers, so a desktop size's page reports `(pointer: fine)` and `(hover: hover)`.
 export const INPUT_BROWSER_ARGS = ['--blink-settings=primaryHoverType=2,primaryPointerType=4'];
 
 const MAX_TOUCH_POINTS = 5;
@@ -51,7 +55,7 @@ const QUERIES = ['(hover: hover)', '(hover: none)', '(pointer: fine)', '(pointer
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A page that does not take the profile. Names the size and both readings, so the driver's record shows which size
+// A page that does not take the profile. Names the size and both readings, so the caller's log shows which size
 // failed and what the page answered.
 export class InputProfileRefused extends Error {
   constructor(size, expected, actual) {
@@ -143,8 +147,8 @@ export async function applyInputProfile(send, size) {
   await reloadPage(send);
 }
 
-// Reads the loaded page's matchMedia answers and checks them against SIZE's profile. Resolves to the readings, which
-// the driver records as evidence, when they match. Rejects with an InputProfileRefused when they do not.
+// Reads the loaded page's matchMedia answers and checks them against SIZE's profile. Resolves to the readings when they
+// match, so a caller can record them. Rejects with an InputProfileRefused when they do not.
 export async function checkInputProfile(send, size) {
   const profile = profileOf(size);
   const readings = await evaluateOnPage(send, `(${readQueries})(${JSON.stringify(QUERIES)})`);

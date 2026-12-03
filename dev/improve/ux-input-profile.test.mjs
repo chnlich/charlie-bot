@@ -6,6 +6,8 @@
 // The pinned Chrome's cases are in ux-input-profile-browser.test.mjs.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
@@ -197,4 +199,17 @@ test('a size the profile does not name is refused before any Emulation call', as
   await assert.rejects(applyInputProfile(send, { width: 800, height: 600 }), /800x600/);
   await assert.rejects(checkInputProfile(send, { width: 800, height: 600 }), /800x600/);
   assert.deepEqual(page.calls, []);
+});
+
+// A script outside dev/improve imports this module from the checkout, with no improve environment. The module must load
+// from another directory with an empty environment, and it must export the surface that its callers use.
+test('the module loads from another directory with no environment and exports its surface', () => {
+  const moduleUrl = new URL('./ux-input-profile.mjs', import.meta.url).href;
+  const script = `import(${JSON.stringify(moduleUrl)}).then((m) => console.log(JSON.stringify(Object.keys(m))));`;
+  const run = spawnSync(process.execPath, ['-e', script], { cwd: os.tmpdir(), env: {}, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(
+    JSON.parse(run.stdout).sort(),
+    ['INPUT_BROWSER_ARGS', 'InputProfileRefused', 'WINDOW_SIZES', 'applyInputProfile', 'checkInputProfile'],
+  );
 });

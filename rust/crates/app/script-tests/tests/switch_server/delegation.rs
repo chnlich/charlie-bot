@@ -69,7 +69,7 @@ delegation_body"#;
     .get(charliebot_tasks::routes::DELEGATE_DESCRIPTION_FIELD)
     .and_then(Value::as_str)
     .expect("the delegation body carries its task spec");
-  charliebot_tasks::expected_outputs::validate(spec, repo.to_str()).unwrap();
+  charliebot_tasks::expected_outputs::validate(spec, repo.to_str(), Some("main")).unwrap();
 }
 
 #[test]

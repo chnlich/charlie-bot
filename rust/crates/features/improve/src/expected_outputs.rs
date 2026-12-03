@@ -4,12 +4,19 @@ use std::path::Path;
 
 use charliebot_store::{Store, StoreError, StoreResult};
 
-pub fn task_goal(store: &Store, session_id: &str, loop_id: i64, goal: &str, repo: Option<&str>) -> StoreResult<String> {
+pub fn task_goal(
+  store: &Store,
+  session_id: &str,
+  loop_id: i64,
+  goal: &str,
+  repo: Option<&str>,
+  base_branch: Option<&str>,
+) -> StoreResult<String> {
   let loop_dir = crate::command::loops_dir_of(&store.session_dir(session_id)).join(loop_id.to_string());
-  task_goal_at(goal, &loop_dir, repo)
+  task_goal_at(goal, &loop_dir, repo, base_branch)
 }
 
-fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<String> {
+fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>, base_branch: Option<&str>) -> StoreResult<String> {
   let parsed =
     charliebot_tasks::expected_outputs::parse(goal).map_err(|error| StoreError::invalid(error.to_string()))?;
   let dir = loop_dir.to_str().ok_or_else(|| StoreError::invalid("improve loop path is not UTF-8"))?;
@@ -44,7 +51,8 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
       spec
     }
   };
-  charliebot_tasks::expected_outputs::validate(&spec, repo).map_err(|error| StoreError::invalid(error.to_string()))?;
+  charliebot_tasks::expected_outputs::validate(&spec, repo, base_branch)
+    .map_err(|error| StoreError::invalid(error.to_string()))?;
   Ok(spec)
 }
 
@@ -55,22 +63,22 @@ mod tests {
   #[test]
   fn generated_goal_declares_escaped_iteration_reports() {
     let path = Path::new("/tmp/loops/[synthetic]");
-    let goal = task_goal_at("Optimize the model.", path, None).unwrap();
+    let goal = task_goal_at("Optimize the model.", path, None, None).unwrap();
     assert!(goal.contains("## Expected Outputs\n- /tmp/loops/[[]synthetic[]]/iter_*.md"), "{goal:?}");
-    charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
+    charliebot_tasks::expected_outputs::validate(&goal, None, None).unwrap();
   }
 
   #[test]
   fn explicit_goal_declaration_is_preserved_and_validated() {
     let path = Path::new("/tmp/loops/1");
     let goal = "Optimize.\n\n## Expected Outputs\n- artifacts/result.txt\n";
-    let spec = task_goal_at(goal, path, None).unwrap();
+    let spec = task_goal_at(goal, path, None, None).unwrap();
     assert!(spec.contains("- artifacts/result.txt\n- /tmp/loops/1/iter_*.md"), "{spec:?}");
-    let none = task_goal_at("Optimize.\n\n## Expected Outputs\n- (none)\n", path, None).unwrap();
+    let none = task_goal_at("Optimize.\n\n## Expected Outputs\n- (none)\n", path, None, None).unwrap();
     assert!(none.contains("## Expected Outputs\n- /tmp/loops/1/iter_*.md"), "{none:?}");
     assert!(!none.contains("- (none)"), "{none:?}");
     let existing = "Optimize.\n\n## Expected Outputs\n- /tmp/loops/1/iter_*.md\n";
-    assert_eq!(task_goal_at(existing, path, None).unwrap(), existing);
-    assert!(task_goal_at("Optimize.\n\n## Expected Outputs\n- ref:refs/tags/release\n", path, None).is_err());
+    assert_eq!(task_goal_at(existing, path, None, None).unwrap(), existing);
+    assert!(task_goal_at("Optimize.\n\n## Expected Outputs\n- ref:refs/tags/release\n", path, None, None).is_err());
   }
 }

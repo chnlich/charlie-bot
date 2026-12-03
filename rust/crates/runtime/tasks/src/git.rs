@@ -618,7 +618,7 @@ async fn unpublished_branch_resolution(
 }
 
 /// Whether *raw* is exactly 40 lowercase hex digits.
-fn is_full_sha(raw: &str) -> bool {
+pub(crate) fn is_full_sha(raw: &str) -> bool {
   raw.len() == 40 && raw.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 

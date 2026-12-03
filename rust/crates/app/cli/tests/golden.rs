@@ -126,6 +126,74 @@ fn delegate_refuses_repository_sources_before_posting() {
 
 #[test]
 #[ignore = "integration"]
+fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
+  use std::fs;
+
+  fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  }
+  fn spec(output: &str) -> String {
+    format!(
+      "## Goal\nTest\n## Source Files\n- (none)\n## Required Behavior\nTest\n## Expected Outputs\n- {output}\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n"
+    )
+  }
+
+  let tmp = tempfile::tempdir().unwrap();
+  let repo = tmp.path().join("repo");
+  fs::create_dir(&repo).unwrap();
+  git(&repo, &["init", "-q", "-b", "main"]);
+  fs::create_dir_all(repo.join("rust/src")).unwrap();
+  fs::write(repo.join("rust/src/lib.rs"), "pub fn library() {}\n").unwrap();
+  git(&repo, &["add", "."]);
+  git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
+  let home = tmp.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let responses: [Value; 2] =
+    std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
+  let stub = start_stub(&responses);
+  fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
+  let spec_file = tmp.path().join("task.md");
+  let run_delegate = |output_path: &str, with_repo: bool| {
+    fs::write(&spec_file, spec(output_path)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+    command.args([
+      "delegate",
+      "--session",
+      "test",
+      "--task-spec-file",
+      spec_file.to_str().unwrap(),
+      "--keep-worktree",
+      "0",
+    ]);
+    if with_repo {
+      command.args(["--repo", repo.to_str().unwrap(), "--base-branch", "main"]);
+    }
+    command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap()
+  };
+
+  for (output_path, with_repo) in [("examplehost:~/scripts/out.txt", false), ("rust/src/lib.rs", true)] {
+    let output = run_delegate(output_path, with_repo);
+    assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for needle in
+      ["acceptable forms", "Acceptance Tests", "artifacts/report.md", "absolute path", "local result-report path"]
+    {
+      assert!(stderr.contains(needle), "missing {needle}: {stderr}");
+    }
+  }
+  assert!(stub.requests.lock().unwrap().is_empty());
+
+  for with_repo in [false, true] {
+    let output = run_delegate("artifacts/report.md", with_repo);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  }
+  assert_eq!(stub.requests.lock().unwrap().len(), 2);
+  stub.stop();
+}
+
+#[test]
+#[ignore = "integration"]
 fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
   use std::fs;
 

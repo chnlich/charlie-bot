@@ -1,0 +1,23 @@
+{
+  "python_test": "test_main_rejects_remote_expected_output",
+  "argv": [
+    "delegate",
+    "--session",
+    "s1",
+    "--task-spec-file",
+    "{root}/task_spec.md",
+    "--keep-worktree",
+    "0"
+  ],
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\n",
+    "task_spec.md": "## Goal\nDo work.\n\n## Source Files\n- (none)\n\n## Required Behavior\nImplement the requested behavior.\n\n## Expected Outputs\n- examplehost:~/scripts/out.txt\n\n## Acceptance Tests\nRun focused tests.\n\n## Reviewer Checklist\nCheck the contract.\n\n## Out of Scope\nDo not change unrelated files.\n"
+  },
+  "responses": [],
+  "expect": {
+    "stdout": "",
+    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...).\\nacceptable forms:\\n- put repository changes in Acceptance Tests, not in Expected Outputs\\n- write a report in the run directory as a relative path such as artifacts/report.md\\n- write any other local file as an absolute path\\n- for a remote artifact, write its local result-report path\"}\n",
+    "exit": 2,
+    "requests": []
+  }
+}

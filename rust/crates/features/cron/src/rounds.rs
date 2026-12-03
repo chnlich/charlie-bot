@@ -200,7 +200,7 @@ pub(crate) fn round_task_spec(task: &ScheduledTaskConfig, note: Option<&str>) ->
 
 /// The pinned task text and launched prompt of one generated scheduled step.
 pub(crate) fn scheduled_step_prompt(prompt: &str, repo: Option<&str>) -> anyhow::Result<String> {
-  charliebot_tasks::expected_outputs::validate(prompt, repo)?;
+  charliebot_tasks::expected_outputs::validate(prompt, repo, None)?;
   Ok(prompt.to_string())
 }
 

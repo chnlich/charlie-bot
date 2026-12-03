@@ -472,6 +472,10 @@ const REPORTED_STEPS: [&str; 7] = [DISCORD, EXT_USAGE, FEISHU, HOST_AUTH, MERGE_
 /// The `charliebot_shutdown` line: the total shutdown time, the reported services' shutdown times and the shared-client
 /// timings. A reported service with no record has no `_ms` field and is named in `missing_steps`, so the line never
 /// shows a zero for a service it did not time.
+///
+/// `ws_close_ms` covers each open session WebSocket's close request and its reply, one socket after another.
+/// `http_client_ms` times the synchronous drop of the shared client; its connections close when the last clone drops.
+/// A service's time covers only its `stop` call; a task that `stop` does not await runs until the process exits.
 fn log_shutdown(shutdown_started: Instant, closes: CloseTimings, during_boot: bool) {
   let missing: Vec<&str> =
     REPORTED_STEPS.into_iter().filter(|name| step_ms(&closes.step_closes, name).is_none()).collect();

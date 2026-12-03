@@ -24,7 +24,8 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     return Ok(None);
   }
   let mut entries = Vec::new();
-  for line in lines.take_while(|line| !line.starts_with("## ")) {
+  let section = lines.take_while(|line| !line.starts_with("## "));
+  for line in section {
     let line = line.trim();
     if line.is_empty() {
       continue;
@@ -181,7 +182,8 @@ pub async fn assess_additional_outputs(
       assessment.blockers.push(line);
     }
   };
-  for run_id in run_ids.iter().filter(|run_id| run_id.as_str() != primary_run_id) {
+  let other_run_ids = run_ids.iter().filter(|run_id| run_id.as_str() != primary_run_id);
+  for run_id in other_run_ids {
     let run = match store.read_run_sync(&meta.id, run_id) {
       Ok(Some(run)) => run,
       Ok(None) => {

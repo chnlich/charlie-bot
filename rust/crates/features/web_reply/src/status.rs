@@ -3459,7 +3459,9 @@ mod tests {
       assert!(!text.contains("\"settle\""), "{text}");
     }
     // The live frames the socket sends for each stored event carry neither either.
-    for (index, event) in home.events(&sid).iter().enumerate() {
+    let session_events = home.events(&sid);
+    let numbered_events = session_events.iter().enumerate();
+    for (index, event) in numbered_events {
       let frames = charliebot_store::streaming::socket_frames(event, index, Vec::new()).expect("the frames build");
       let text = Value::Array(frames).to_string();
       assert!(!text.contains("turn_text"), "{text}");

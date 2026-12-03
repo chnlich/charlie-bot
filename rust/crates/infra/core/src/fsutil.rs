@@ -1,6 +1,7 @@
 //! Atomic file publication, the synced line append, the exclusive file lock, and the read-only mapping that the log
 //! walkers scan backward.
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU64;
@@ -155,6 +156,15 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
     remove_sibling(&temporary);
   }
   result
+}
+
+/// Whether `name` has the shape of the sibling that the builders above give a write: `.<name>.<uuid hex>.tmp`. A
+/// listing of a directory that a write is filling skips these, because a crash mid-write can leave one behind.
+pub fn is_sibling_name(name: &OsStr) -> bool {
+  let Some(stem) = name.to_str().and_then(|text| text.strip_prefix('.')?.strip_suffix(".tmp")) else {
+    return false;
+  };
+  stem.rsplit_once('.').is_some_and(|(_, uuid)| uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// Append `line` to `path`, creating the file with the access bits `mode` when it is absent, and sync its data before
@@ -327,6 +337,22 @@ mod tests {
     let mode = std::fs::metadata(&path).expect("the published file exists").permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the published file keeps the owner-only mode");
     assert_eq!(std::fs::read(&path).expect("the published file reads back"), b"owner data");
+  }
+
+  #[test]
+  fn a_listing_recognises_the_sibling_a_build_leaves_behind() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let path = directory.path().join("transcript.jsonl");
+    let mut sibling = None;
+    let failed = atomic_build_mode(&path, 0o600, |temporary| -> std::io::Result<()> {
+      sibling = temporary.file_name().map(ToOwned::to_owned);
+      Err(std::io::Error::other("the build stops before its publish"))
+    });
+    assert!(failed.is_err(), "the failing build reports its error");
+    let sibling = sibling.expect("the builder received its sibling");
+    assert!(is_sibling_name(&sibling), "{sibling:?} is the sibling shape");
+    assert!(!is_sibling_name(OsStr::new("transcript.jsonl")));
+    assert!(!is_sibling_name(OsStr::new(".notes.tmp")));
   }
 
   #[test]

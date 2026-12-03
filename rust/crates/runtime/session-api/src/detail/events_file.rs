@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_compat::body_memo::BodyMemo;
+use charliebot_compat::compression::HandlerNegotiated;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::static_files::{
   MultipartByteranges, RangeError, content_range, file_identity_etag, parse_http_date, parse_range_header,
@@ -274,7 +275,8 @@ fn identity_headers(
 }
 
 /// The requested ranges, with `parts` holding each range's bytes, in the static file responder's single and multipart
-/// response shapes.
+/// response shapes. The parts are identity bytes of the file, so the answers carry [`HandlerNegotiated`]: the transport
+/// leaves them as they are, even for a client that also takes brotli.
 fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes]) -> Response {
   let tag = file_identity_etag(&source.metadata, source.precompressed);
   let mtime = timefmt::float_seconds(source.metadata.mtime(), source.metadata.mtime_nsec());
@@ -283,7 +285,8 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
     let (start, end) = (*start, *end);
     let builder = identity_headers(source, StatusCode::PARTIAL_CONTENT, end - start, &tag, &last_modified)
       .header(header::CONTENT_TYPE, EVENTS_MEDIA_TYPE)
-      .header(header::CONTENT_RANGE, content_range(start, end, source.metadata.size()));
+      .header(header::CONTENT_RANGE, content_range(start, end, source.metadata.size()))
+      .extension(HandlerNegotiated);
     return builder.body(Body::from(part.clone())).expect("a 206 response builds");
   }
 
@@ -302,6 +305,7 @@ fn range_response(source: &IdentitySource, ranges: &[(u64, u64)], parts: &[Bytes
   let length = body.len() as u64;
   let mut response = identity_headers(source, StatusCode::PARTIAL_CONTENT, length, &tag, &last_modified)
     .header(header::CONTENT_TYPE, framing.content_type())
+    .extension(HandlerNegotiated)
     .body(Body::from(body))
     .expect("a multipart response builds");
   apply_vary(&mut response, source);
@@ -329,7 +333,7 @@ mod tests {
 
   use axum::body::to_bytes;
   use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-  use charliebot_compat::compression::{CompressedEncoding, coded_entity_tag};
+  use charliebot_compat::compression::{CompressedEncoding, HandlerNegotiated, coded_entity_tag};
   use charliebot_compat::static_files::file_identity_etag;
   use charliebot_core::headers::ACCEPT_ENCODING;
   use charliebot_core::timefmt;
@@ -492,6 +496,7 @@ mod tests {
     assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
     assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 1-1/8");
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+    assert!(response.extensions().get::<HandlerNegotiated>().is_some(), "the transport passes the identity range");
     assert_eq!(response.headers()[header::VARY], ACCEPT_ENCODING);
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the single range body is read");
     assert_eq!(body.as_ref(), b"b", "the range comes from the events handle, not the sibling");
@@ -524,6 +529,7 @@ mod tests {
     let metadata = file.metadata().expect("the events file has an fstat");
     let response = identity_answer(&path, file, metadata, &headers).expect("the multipart range answers");
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(response.extensions().get::<HandlerNegotiated>().is_some(), "the transport passes the multipart range");
     assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
     let content_type = response.headers()[header::CONTENT_TYPE].to_str().expect("a content type is text");
     let boundary =

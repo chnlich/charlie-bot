@@ -1,0 +1,89 @@
+{
+  "label": "parity",
+  "encoding": "gzip, deflate, br, zstd",
+  "routes": {
+    "chat_page": {
+      "path": "/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+      "status": 200,
+      "content_encoding": "identity",
+      "wire_bytes": 146,
+      "n": 50
+    },
+    "events_page": {
+      "path": "/sessions/e91a5f74-1023-40cf-97a1-f40f876b9402/events",
+      "status": 200,
+      "content_encoding": "identity",
+      "wire_bytes": 153,
+      "n": 50
+    },
+    "home_page": {
+      "path": "/home",
+      "status": 200,
+      "content_encoding": "identity",
+      "wire_bytes": 105,
+      "n": 50
+    },
+    "chat_bootstrap": {
+      "path": "/api/sessions/e91a5f74-1023-40cf-97a1-f40f876b9402/bootstrap",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 160,
+      "n": 50
+    },
+    "home_first_screen": {
+      "path": "/api/sessions/?compact=1&screen=1",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 133,
+      "n": 50
+    },
+    "home_full_list": {
+      "path": "/api/sessions/?compact=1",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 124,
+      "n": 50
+    },
+    "search_sidebar": {
+      "path": "/api/sessions/search?q=sidebar",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 130,
+      "n": 50
+    },
+    "search_plan": {
+      "path": "/api/sessions/search?q=plan",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 127,
+      "n": 50
+    },
+    "search_hydeogen": {
+      "path": "/api/sessions/search?q=hydeogen",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 131,
+      "n": 50
+    },
+    "events_tail": {
+      "path": "/api/sessions/e91a5f74-1023-40cf-97a1-f40f876b9402/events.jsonl?tail=200",
+      "status": 200,
+      "content_encoding": "gzip",
+      "wire_bytes": 172,
+      "n": 50
+    }
+  },
+  "workload": {
+    "route": "/?session=e91a5f74-1023-40cf-97a1-f40f876b9402",
+    "n": 200,
+    "cpu_user_s": 0.0,
+    "cpu_system_s": 0.0,
+    "cpu_s": 0.0,
+    "sampled_peak_rss_kb": 120840,
+    "sampler_interval_ms": 1,
+    "pre_workload_vmrss_kb": 120840,
+    "post_workload_vmrss_kb": 120840,
+    "vmhwm_kb": 131072,
+    "page_size_bytes": 4096
+  }
+}

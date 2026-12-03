@@ -18,15 +18,20 @@
 # A committed `local-only` claim, which the list gives a fourth field, the commit id, is merge-tested on that commit
 # like an origin claim. The launch sent the objects origin lacks as `local-only/<commit>.pack` beside the list, and
 # claim_local_tip imports them, after it fetches origin's heads, which the pack builds on.
-# A claim also refuses, with its cause named, when a merge cannot be computed: the claimant branch is not on origin (an
-# origin claim), its pack is missing or does not carry its commit (a local-only claim), origin/main is unreadable when a
-# merge needs it, or git fails. An unknown result never passes. A round head that this clone does not hold is no
-# conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing object instead
-# of a conflict.
+# A claim also refuses, with its cause named, when a merge cannot be computed: the claimant ref cannot be read from
+# origin and no merged pull request has its head (an origin claim), its pack is missing or does not carry its commit (a
+# local-only claim), origin/main is unreadable when a merge needs it, or git fails. An unknown result never passes. An
+# origin claim whose claimant ref cannot be read from origin is released, and passes as `claim released:`, when a pull
+# request with that head reads MERGED, because its work has reached origin/main. A round head that this clone does not
+# hold is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing
+# object instead of a conflict.
 #
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
 # it refuses.
+
+# The round's repository, which claim_merged_pull reads. github-repo.sh only defines functions.
+source "$(dirname -- "${BASH_SOURCE[0]}")/github-repo.sh"
 
 # The lock files whose claim refuses on the path alone. One list names them: a generated lock file's merge does not
 # show what the claimant changed, so a round that changes one is refused while another live claim holds it.
@@ -68,6 +73,41 @@ claim_tip() {
     return 1
   fi
   printf '%s\n' "$tip"
+}
+
+# claim_merged_pull <in-flight list> <branch>: print the number of a merged pull request whose head is the claimant
+# branch, read from GitHub at check time, and return 0. The repository is the round's fact in the list's directory.
+# A branch that no merged pull request has, or a read that fails, prints its cause and returns 1: a read that fails
+# never reads as no merge.
+claim_merged_pull() {
+  local list=$1 branch=$2 repository_file gh_repository numbers
+  repository_file="$(dirname -- "$list")/repository"
+  if ! read_round_repository "$repository_file"; then
+    printf 'cannot read the round repository from %s\n' "$repository_file"
+    return 1
+  fi
+  if ! numbers=$(gh pr list --repo "$gh_repository" --head "$branch" --state merged --limit 1 --json number \
+    --jq '.[].number' 2>&1); then
+    printf 'cannot read the pull requests with head %s on GitHub: %s\n' "$branch" "$(one_line "$numbers")"
+    return 1
+  fi
+  if [[ -z $numbers ]]; then
+    printf 'no merged pull request has head %s\n' "$branch"
+    return 1
+  fi
+  if [[ ! $numbers =~ ^[0-9]+$ ]]; then
+    printf 'cannot read the pull requests with head %s on GitHub: %s\n' "$branch" "$(one_line "$numbers")"
+    return 1
+  fi
+  printf '%s\n' "$numbers"
+}
+
+# claim_released_line <path> <branch> <pull request>: name on stderr a claim released because its claimant ref cannot be
+# read from origin and its pull request reads MERGED, so its work has reached origin/main.
+claim_released_line() {
+  printf 'claim released: path %s, claimed by %s: its claimant ref cannot be read from origin, and pull request #%s ' \
+    "$1" "$2" "$3" >&2
+  printf 'with that head reads MERGED, so its work has reached origin/main\n' >&2
 }
 
 # claim_local_tip <list dir> <branch> <tip>: make a local-only claimant's commit readable in this clone, and print it.
@@ -285,8 +325,8 @@ check_claimed_path() {
 # request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
-  local -A changed_paths=() merged=() merge_error=() round_out=() main_out=()
-  local path claimed branch marker local_tip key head_commit main_commit= main_error= tip found=0
+  local -A changed_paths=() merged=() merge_error=() released=() round_out=() main_out=()
+  local path claimed branch marker local_tip key head_commit main_commit= main_error= tip pull_out found=0
   if [[ ! -r $list ]]; then
     printf 'cannot read the in-flight list %s\n' "$list" >&2
     return 1
@@ -323,7 +363,13 @@ check_inflight_claims() {
     if [[ -z ${merged["$key"]:-} ]]; then
       merged["$key"]=1
       if ! tip=$(claim_commit "$list" "$branch" "$marker" "$local_tip"); then
-        merge_error["$key"]=$tip
+        if [[ $marker == local-only ]]; then
+          merge_error["$key"]=$tip
+        elif pull_out=$(claim_merged_pull "$list" "$branch"); then
+          released["$key"]=$pull_out
+        else
+          merge_error["$key"]="$tip; $pull_out"
+        fi
       else
         if [[ -z $main_commit && -z $main_error ]] &&
           ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
@@ -342,6 +388,8 @@ check_inflight_claims() {
       printf 'claimed path %s, claimed by %s: cannot compute its merge: %s\n' \
         "$claimed" "$branch" "${merge_error["$key"]}" >&2
       found=1
+    elif [[ -n ${released["$key"]:-} ]]; then
+      claim_released_line "$claimed" "$branch" "${released["$key"]}"
     elif ! check_claimed_path "${round_out["$key"]}" "${main_out["$key"]}" "$claimed" "$branch"; then
       found=1
     fi

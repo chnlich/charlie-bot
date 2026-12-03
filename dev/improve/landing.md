@@ -433,7 +433,8 @@ A branch's commits that origin's copy of the branch does not hold (`local-only`,
 The launch writes the objects that origin lacks of that commit as `local-only/<commit>.pack` beside the list, and the check imports the pack after it fetches origin's heads, because the pack builds on origin's commits.
 A `local-only` claim whose pack is missing, or does not carry its commit, refuses with the cause named.
 The pack lives in the launch directory and goes with it, so a merge after the round ends (`local-only` pack missing) refuses such a claim, and the round's evidence directory does not keep packs.
-A claim whose merge with the round or with origin/main cannot be computed refuses with its cause: an origin claim whose branch is not on origin, a `local-only` claim whose pack is missing or does not carry its commit, an unreadable origin/main when a claim merge needs it, or a git failure.
+A claim whose merge with the round or with origin/main cannot be computed refuses with its cause: an origin claim whose claimant ref cannot be read from origin and that has no merged pull request with its head, a `local-only` claim whose pack is missing or does not carry its commit, an unreadable origin/main when a claim merge needs it, or a git failure.
+An origin claim whose claimant ref cannot be read from origin is released, and passes as `claim released`, when a pull request with that head reads MERGED, because its work has reached origin/main.
 The check covers the final diff, not only the topic's planned files.
 Pick a topic, then run `dev/improve/claim-check.sh <branch> "$IMPROVE_LAUNCH_DIR/inflight-files.txt"` on its committed head before `pr-create`: it names each refused claim, and the round keeps the conflicting paths out of its diff rather than sending past a refusal.
 Each refusal names the claimed path and its claimant, and nothing is sent or merged.

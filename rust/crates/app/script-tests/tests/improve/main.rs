@@ -186,7 +186,8 @@ fn test_generate_separates_every_finished_turn_with_a_master_done() {
     let events: Vec<serde_json::Value> =
       text.lines().map(|line| serde_json::from_str(line).expect("one JSON event per line")).collect();
     assert!(is_plain_user(events.last().expect("a log ends with an event")), "a log ends with its checkpoint");
-    for (index, event) in events.iter().enumerate() {
+    let indexed_events = events.iter().enumerate();
+    for (index, event) in indexed_events {
       if event.get("type").and_then(serde_json::Value::as_str) != Some("master_done") {
         continue;
       }

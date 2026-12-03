@@ -439,7 +439,8 @@ done"#,
   assert_eq!(run.code, 0, "{}", run.describe());
   let statuses: Vec<&str> = run.stdout.lines().collect();
   assert_eq!(statuses.len(), cases.len(), "{}", run.describe());
-  for ((error, model_side), status) in cases.iter().zip(statuses) {
+  let case_statuses = cases.iter().zip(statuses);
+  for ((error, model_side), status) in case_statuses {
     assert_eq!(status.parse::<i32>().unwrap() == 0, *model_side, "{error}: {}", run.describe());
   }
 }

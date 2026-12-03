@@ -1639,7 +1639,8 @@ fn collect(root: &Path, dir: &Path, found: &mut Vec<String>) {
   let Ok(entries) = fs::read_dir(dir) else {
     return;
   };
-  for entry in entries.flatten() {
+  let flattened_entries = entries.flatten();
+  for entry in flattened_entries {
     let path = entry.path();
     if let Ok(relative) = path.strip_prefix(root) {
       found.push(relative.display().to_string());

@@ -4142,7 +4142,8 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
   // Each direction brings its own clone, whose origin the other direction's runner can fetch, and
   // its own launch directory, records and TMPDIR.
   let mut commands = Vec::new();
-  for (index, direction) in [DIRECTION, OTHER_DIRECTION].into_iter().enumerate() {
+  let indexed_directions = [DIRECTION, OTHER_DIRECTION].into_iter().enumerate();
+  for (index, direction) in indexed_directions {
     let bare = world.sandbox.dir(&format!("remotes/{index}/charlie-bot.git"));
     let bare_text = bare.display().to_string();
     world.git(&world.repo, &["clone", "-q", "--bare", ".", &bare_text]);

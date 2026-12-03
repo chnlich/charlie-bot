@@ -3,10 +3,12 @@
 
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
 /// to the bytes that `generate` writes. Version 15 seeds voice recordings into the serve shape (`voice_recordings`):
-/// three manager sessions of the home each hold recording runs under `voice/`, a WAV of synthetic tone, a transcript
-/// or a failure, and the `.json` parts that the voice feature reads, with a relay run's startup report. Only the
-/// content of `/voice-recordings` changes from version 14: every other page renders the same, because the sessions'
-/// event logs, metadata and names keep their bytes. Each shape's manifest also carries the new `data_version`.
+/// four recording runs across three manager sessions, 11 files in all. Each run is one stem under its session's
+/// `voice/` directory: a WAV of synthetic tone and a `.json` part that the voice feature reads. Three of the four runs
+/// also keep a transcript. Apart from those 11 files, every file equals its version 14 counterpart once two values are
+/// normalized: the embedded home path (`/mock-home/14/` in home 14, `/mock-home/15/` in home 15), which
+/// `metadata.json`, `data/chat_events.jsonl` and `manifest.json` carry; and the manifest's `data_version`, the only
+/// manifest field that differs.
 /// Version 14 adds each selected manager session's plan registry: `plans.json`,
 /// one to three lineages of versions drawn from the live store's histogram, each version a `plan_<slug>_v<n>.html` page
 /// of the plan template (`plan_material`). The registry is written by the server's own writer, and 28 % of the manager

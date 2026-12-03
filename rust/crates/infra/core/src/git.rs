@@ -153,11 +153,18 @@ pub fn head_sha(repo_root: &Path, timeout: Duration) -> Option<String> {
   run(repo_root, &["rev-parse", "--short", "HEAD"], timeout)
 }
 
-/// The output of `git -C <repo_root> <args>` run to its end, for an async caller that sets no timeout. A spawn failure
-/// is the error, and a nonzero exit is not: the caller reads the status.
+/// The output of `git -C <repo_root> <args>` run to its end with stdin null, for an async caller that sets no timeout.
+/// A spawn failure is the error, and a nonzero exit is not: the caller reads the status.
 pub async fn output_async(repo_root: &Path, args: &[&str]) -> std::io::Result<Output> {
   let (program, prefix_args) = git_program();
-  tokio::process::Command::new(program).args(prefix_args).arg("-C").arg(repo_root).args(args).output().await
+  tokio::process::Command::new(program)
+    .args(prefix_args)
+    .arg("-C")
+    .arg(repo_root)
+    .args(args)
+    .stdin(Stdio::null())
+    .output()
+    .await
 }
 
 /// Whether git accepts `reference` as a ref name, by `git check-ref-format <reference>`. The name is checked without a

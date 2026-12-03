@@ -81,7 +81,9 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
       round_task_spec(&repo_less_task, None),
     ];
     for spec in specs {
-      if let Err(error) = charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref()) {
+      if let Err(error) =
+        charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref(), spec.base_branch.as_deref())
+      {
         panic!("{path} refuses as a bound round: {error:#}");
       }
     }

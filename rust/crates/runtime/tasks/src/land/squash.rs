@@ -119,7 +119,8 @@ async fn write_squash(
 fn view_trailers(commits: &[CommitMessage], text: &ResolvedPrText) -> Vec<String> {
   let carried = web_screenshots::view_lines_of_message(&format!("{}\n{}", text.title, text.body));
   let mut views: Vec<String> = Vec::new();
-  for commit in commits.iter().rev() {
+  let oldest_first = commits.iter().rev();
+  for commit in oldest_first {
     for view in web_screenshots::view_lines_of_message(&commit.body) {
       if !carried.contains(&view) && !views.contains(&view) {
         views.push(view);

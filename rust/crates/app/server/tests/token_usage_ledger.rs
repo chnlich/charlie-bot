@@ -68,7 +68,7 @@ fn the_token_usage_page_prices_the_seeded_ledger_through_the_server() {
     .expect("the test directory is created");
   let home = root.path().join("home");
   generate(&home.join("sessions"), SESSIONS, DEFAULT_SEED, Shape::Default, Language::English, DATA_VERSION)
-    .expect("the version 16 mock home is generated");
+    .expect("the current mock home is generated");
 
   // The server reads its ledger at `usage/ledger.sqlite3`. The generated home's ledger is at its root; this check
   // writes the same calls, moved into the last Pacific week, where the server reads them.

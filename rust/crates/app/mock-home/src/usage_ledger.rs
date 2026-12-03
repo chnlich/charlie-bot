@@ -28,14 +28,10 @@ use crate::manifest::Manifest;
 pub(crate) const LEDGER_FILE: &str = "usage_ledger.sqlite3";
 /// The host every seeded row names.
 const HOST: &str = "mock-host";
+/// The signature of every seeded file. No capture reads it, since no capture runs for `HOST`.
+const SIGNATURE: &str = "synthetic-v16";
 /// The `captured_at` stamp of every seeded row.
 const CAPTURED_AT: &str = "2026-12-03T00:00:00+00:00";
-
-/// The signature of a home's seeded files, which names the data version that wrote them. No capture reads it, since no
-/// capture runs for `HOST`.
-fn signature(data_version: DataVersion) -> String {
-  format!("synthetic-v{}", data_version.as_str())
-}
 
 /// The Monday of the seeded week that holds the priced model's 24 November call, the unpriced model's 26 November call
 /// and the version 17 priced calls. A shift of whole weeks moves this Monday to the Monday of the last Pacific week,
@@ -162,7 +158,6 @@ pub(crate) fn write(home: &Path, data_version: DataVersion) -> Result<()> {
 pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> Result<()> {
   let mut ledger = UsageLedger::open(path)?;
   let shift = TimeDelta::weeks(weeks);
-  let file_signature = signature(data_version);
   for (source, origin) in SOURCES {
     let records = calls(data_version)
       .enumerate()
@@ -184,7 +179,7 @@ pub fn write_shifted_to(path: &Path, weeks: i64, data_version: DataVersion) -> R
         })
       })
       .collect::<Result<Vec<UsageRecord>>>()?;
-    ledger.record_file_at(HOST, origin, &file_signature, &records, CAPTURED_AT)?;
+    ledger.record_file_at(HOST, origin, SIGNATURE, &records, CAPTURED_AT)?;
   }
   ledger.close()
 }

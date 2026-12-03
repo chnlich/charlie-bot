@@ -1081,10 +1081,11 @@ fn update_state(run_dir: &Path, update: impl FnOnce(&mut BudgetState)) -> Result
   let path = run_dir.join(STATE_FILE_NAME);
   let mut state = read_state(&path)?;
   update(&mut state);
-  let bytes = serde_json::to_vec_pretty(&state)
+  let text = serde_json::to_string_pretty(&state)
     .map_err(|error| CliExit::usage(format!("could not write {}: {error}", path.display())))?;
-  if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
-    std::fs::write(&path, bytes)
+  if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+    // Atomic, so a failed write (disk full) leaves the previous complete state in place.
+    fsutil::atomic_write_text(&path, &text)
       .map_err(|error| CliExit::usage(format!("could not write {}: {error}", path.display())))?;
   }
   Ok(state)
@@ -1132,6 +1133,8 @@ hook_pattern!(stream_file_pattern, STREAM_FILE);
 
 #[cfg(test)]
 mod tests {
+  mod atomic_write_tests;
+
   use std::io::Cursor;
   use std::path::PathBuf;
   use std::sync::Barrier;

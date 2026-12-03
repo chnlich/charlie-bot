@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME, CharlieBotConfig};
+use charliebot_core::fsutil;
 use charliebot_core::paths;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_registry::Registry;
@@ -171,7 +172,7 @@ impl std::error::Error for TaskFileWriteError {
 /// One cron task value, encoded as YAML and written to the file.
 pub fn write_task_file(path: &Path, value: &Value) -> Result<(), TaskFileWriteError> {
   let contents = crate::yaml::dump(value).map_err(TaskFileWriteError::Encode)?;
-  std::fs::write(path, contents).map_err(TaskFileWriteError::Write)
+  fsutil::atomic_write_text(path, &contents).map_err(TaskFileWriteError::Write)
 }
 
 /// Why updating one key in a cron task file failed.

@@ -2520,7 +2520,7 @@ impl Store {
         count_session_dirs(&sessions_dir)?
       }
     };
-    fs::write(&counter, (number + 1).to_string()).map_err(|error| path_error(&counter, error))?;
+    fsutil::atomic_write_text(&counter, &(number + 1).to_string()).map_err(|error| path_error(&counter, error))?;
     Ok(format!("Session {number}"))
   }
 }

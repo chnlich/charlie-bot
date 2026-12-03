@@ -1093,7 +1093,7 @@ impl TaskExecutionAdapter {
     };
     let Some(routed) = meta
       .extra("route")
-      .and_then(|route| route.get("backends"))
+      .and_then(|route| route.get(backend_pool::ROUTER_BACKENDS_FIELD))
       .and_then(Value::as_array)
       .and_then(|backends| match backends.as_slice() {
         [single] => single.as_str(),
@@ -2255,7 +2255,7 @@ impl TaskExecutionAdapter {
       )
       && meta
         .extra("route")
-        .and_then(|route| route.get("backends"))
+        .and_then(|route| route.get(backend_pool::ROUTER_BACKENDS_FIELD))
         .and_then(Value::as_array)
         .is_some_and(|backends| !backends.is_empty())
   }

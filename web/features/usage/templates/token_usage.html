@@ -21,9 +21,9 @@
   }
   [hidden] { display:none !important }
   /* The window label rides beside the section title while both fit on one row. On a phone width it takes its own
-     row, so neither the title nor the date range breaks mid-phrase. */
+     row. Each timestamp is one unbreakable unit, so the range breaks only between the start and the end. */
   h2 { flex-wrap:wrap }
-  h2 .win { white-space:nowrap }
+  h2 .ts { white-space:nowrap }
   .sub { color:var(--mut); margin:0 0 16px; font-size:13.5px; max-width:82ch }
   /* The prose lists and the closing line keep the intro's 82ch measure. The page's tables and section rules
      take the wrap's full width, but a bullet drawn across all 1080 px reads past a comfortable line. */
@@ -218,7 +218,7 @@
     </div>
   </div>
 
-  <h2><span class="n">1</span>This week to date by model <span class="win">{{ ctx.to_date.label }}</span></h2>
+  <h2 id="this-week"><span class="n">1</span>This week to date by model <span class="win"><span class="ts">{{ ctx.to_date.start }} &rarr;</span> <span class="ts">{{ ctx.to_date.end }}</span></span></h2>
   <table class="data stack" id="tbl_to_date">
     {% if ctx.to_date.models %}<thead><tr>
       <th>Model</th><th class="l">Platform</th><th>API calls</th><th>Output</th><th>Total</th>

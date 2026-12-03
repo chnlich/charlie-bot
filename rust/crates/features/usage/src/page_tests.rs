@@ -734,7 +734,7 @@ fn this_week_to_date_runs_from_monday_midnight_to_the_capture() {
 /// window's start.
 #[test]
 #[ignore = "integration"]
-fn the_to_date_label_names_no_end_before_its_start() {
+fn the_to_date_window_names_no_end_before_its_start() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());
   add_records(
@@ -746,7 +746,33 @@ fn the_to_date_label_names_no_end_before_its_start() {
   stamp_capture(home.path(), "2026-03-08T20:00:00Z");
   let read = read_ledger_at(&features, at("2026-03-10T20:00:00Z")).expect("the ledger reads");
   let context = token_usage_context(&read, &features.registry).expect("the context builds");
-  assert_eq!(context["ctx"]["to_date"]["label"], "2026-03-09 00:00 PDT → no records this week yet");
+  assert_eq!(context["ctx"]["to_date"]["start"], "2026-03-09 00:00 PDT");
+  assert_eq!(context["ctx"]["to_date"]["end"], "no records this week yet");
+}
+
+/// The section 1 heading carries the `this-week` anchor, and its window breaks only between the start stamp and the
+/// end stamp: each stamp sits in its own `ts` span, so no phone width splits a timestamp. A heading whose whole range
+/// is one unbreakable span fails this test.
+#[tokio::test]
+#[ignore = "integration"]
+async fn this_week_heading_anchors_and_breaks_only_between_its_stamps() {
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  add_records(
+    home.path(),
+    "/logs/cc.jsonl",
+    "sig-cc",
+    &[record("tuesday", CC, "claude-sonnet-4", "2026-03-10T10:00:00Z", 10, "acct-a")],
+  );
+  stamp_capture(home.path(), "2026-03-10T18:00:00Z");
+  let read = read_ledger_at(&features, at("2026-03-10T20:00:00Z")).expect("the ledger reads");
+  let context = token_usage_context(&read, &features.registry).expect("the context builds");
+  let start = context["ctx"]["to_date"]["start"].as_str().expect("the start stamp is text");
+  let end = context["ctx"]["to_date"]["end"].as_str().expect("the end stamp is text");
+  let body = page_body(&features, &read).await;
+  assert!(body.contains("<h2 id=\"this-week\">"), "the section 1 heading carries the this-week anchor");
+  let window = format!("<span class=\"ts\">{start} &rarr;</span> <span class=\"ts\">{end}</span>");
+  assert!(body.contains(&window), "the window renders as one stamp span, a space, and the end stamp span");
 }
 
 #[test]

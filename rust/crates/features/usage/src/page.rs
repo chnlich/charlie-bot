@@ -277,9 +277,9 @@ fn week_context(
   }))
 }
 
-/// The to-date view's label and model count. The label names the window: this week's Monday midnight, then the last
-/// capture, both in Pacific time. A host with no capture yet names no end, and so does one whose last capture predates
-/// this Monday, which leaves the window empty.
+/// The to-date view's window and model count. The window runs from this week's Monday midnight to the last capture,
+/// both in Pacific time, as two separate stamps so the page can break the range between them. A host with no capture
+/// yet names no end, and so does one whose last capture predates this Monday, which leaves the window empty.
 fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
   let end = match read.last_capture {
     None => "no capture yet".to_string(),
@@ -292,7 +292,7 @@ fn to_date_context(read: &LedgerRead, models: usize) -> anyhow::Result<Value> {
       }
     }
   };
-  Ok(json!({"label": format!("{} → {end}", pacific::stamp(read.to_date.start)?), "models": models}))
+  Ok(json!({"start": pacific::stamp(read.to_date.start)?, "end": end, "models": models}))
 }
 
 /// A row of a week (last week or this week to date) as the page's script reads it: its token fields, and its

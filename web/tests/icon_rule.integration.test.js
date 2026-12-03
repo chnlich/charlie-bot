@@ -105,9 +105,6 @@ const EXCEPTIONS = [
     ['Ok(format!("{} → {}", self.monday, last_day))', PROSE_REASON],
     ['t.label().expect("the label formats"), "2026-10-19 → 2026-10-25");', PROSE_REASON],
   ]),
-  ...byFile('rust/crates/features/usage/src/page.rs', [
-    ['format!("{} → {end}", pacific::stamp(read.to_date.start)?)', PROSE_REASON],
-  ]),
   ...byFile('rust/crates/features/usage/src/page_memo.rs', [
     ['week: "2026-11-02 → 2026-11-08".to_string(),', PROSE_REASON],
   ]),
@@ -121,7 +118,7 @@ const EXCEPTIONS = [
   ]),
   ...byFile('rust/crates/features/usage/src/page_tests.rs', [
     ['xt["ctx"]["rows"][0]["window"], json!("2026-02-01 → 2026-02-09"));', PROSE_REASON],
-    ['"2026-03-09 00:00 PDT → no records this week yet");', PROSE_REASON],
+    ['{start} &rarr;</span> <span class=\\"ts\\">{end}</span>', PROSE_REASON],
   ]),
   ...byFile('rust/crates/features/web_reply/src/reply.rs', [
     ['"1. ▸ \\"Keep the phone status toggle sticky while scrolling\\"\\n",', CHAT_TEXT_REASON],
@@ -252,6 +249,7 @@ const EXCEPTIONS = [
   ]),
   ...byFile('web/features/usage/templates/token_usage.html', [
     ['&middot; {{ window[0] }} &rarr; {{ window[1] }} {{ zone }}</span>{', PROSE_REASON],
+    ['<span class="ts">{{ ctx.to_date.start }} &rarr;</span>', PROSE_REASON],
   ]),
   ...byFile('web/features/voice/static/voice-input.js', [
     ['const VOICE_HINT_WAITING = \'Preparing microphone…\';', PROSE_REASON],

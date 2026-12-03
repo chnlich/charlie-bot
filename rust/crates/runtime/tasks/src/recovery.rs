@@ -2063,7 +2063,8 @@ mod tests {
     })
     .expect("no stop request arrived");
     assert_eq!(proved.len(), candidates.len(), "every candidate keeps its proof");
-    for (index, (proved, candidate)) in proved.into_iter().zip(&candidates).enumerate() {
+    let numbered_proofs = proved.into_iter().zip(&candidates).enumerate();
+    for (index, (proved, candidate)) in numbered_proofs {
       let sequential = store.has_no_task_node(&candidate.meta).expect("the sequential proof reads the session");
       assert_eq!(proved.expect("the batch proof reads the session"), sequential, "candidate {index}");
       assert_eq!(sequential, index % 7 != 0 && index % 11 != 0, "candidate {index}");

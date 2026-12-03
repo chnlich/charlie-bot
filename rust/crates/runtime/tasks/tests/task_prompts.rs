@@ -351,7 +351,8 @@ async fn manager_prompt_carries_the_shared_master_rules_in_order() {
   assert!(joined.contains("Repository implementation stays with worker leaves at every manager depth."));
   for filename in ["master.md", "manager_workflows.md"] {
     let text = fs::read_to_string(harness.checkout.join("prompts").join(filename)).expect("template reads");
-    for line in text.lines().filter(|line| line.starts_with("## ")) {
+    let headings = text.lines().filter(|line| line.starts_with("## "));
+    for line in headings {
       assert!(joined.contains(line), "{line}");
     }
   }

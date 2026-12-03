@@ -872,7 +872,8 @@ async fn manager_turn_matches_recorded_event_stream_matrix() -> anyhow::Result<(
   assert_eq!(cases.len(), CASE_COUNT, "turn golden matrix size changed");
   let registry = registry();
   let temp = tempfile::tempdir()?;
-  for (zero_index, case) in cases.iter().enumerate() {
+  let numbered_cases = cases.iter().enumerate();
+  for (zero_index, case) in numbered_cases {
     let index = zero_index + 1;
     let (actual, unread) = if case.mode == "resume" {
       run_resume_case(case, &temp, index, Arc::clone(&registry)).await?

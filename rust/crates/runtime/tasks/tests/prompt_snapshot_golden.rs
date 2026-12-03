@@ -494,11 +494,13 @@ fn snapshots_match_the_recorded_server_output_byte_for_byte() {
   assert_eq!(fixture["placeholders"]["char_count"], "$CHAR_COUNT");
   let checkout_root = repo_root();
   let mut expected = fixture["expected"].clone();
-  for (expected_case, prepared_case) in expected["cases"].as_array_mut().unwrap().iter_mut().zip(&prepared) {
+  let expected_and_prepared = expected["cases"].as_array_mut().unwrap().iter_mut().zip(&prepared);
+  for (expected_case, prepared_case) in expected_and_prepared {
     materialize_paths(expected_case, prepared_case.home.path(), &checkout_root);
     // A block whose text names the checkout hashes that path, so its hash is computed from the materialized text.
     if let Some(blocks) = expected_case.pointer_mut("/snapshot/blocks").and_then(Value::as_array_mut) {
-      for block in blocks.iter_mut().filter(|block| block["body_ref"] == "$BODY_REF") {
+      let placeholder_blocks = blocks.iter_mut().filter(|block| block["body_ref"] == "$BODY_REF");
+      for block in placeholder_blocks {
         block["body_ref"] = json!(sha256_hex(block["text"].as_str().unwrap()));
       }
     }
@@ -530,7 +532,8 @@ fn snapshots_match_the_recorded_server_output_byte_for_byte() {
   let checkout = RepoRoot::new(Some(repo_root().into_os_string())).expect("repo root is valid");
   let mut results = Vec::new();
   let mut damaged = None;
-  for (case, prepared) in cases.iter().zip(&prepared) {
+  let cases_and_prepared = cases.iter().zip(&prepared);
+  for (case, prepared) in cases_and_prepared {
     let home = prepared.home.path();
     let (rendered, snapshot) = rust_case(case, home, &registry, &checkout);
     if case.name == DAMAGED_CASE {

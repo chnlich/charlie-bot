@@ -56,7 +56,8 @@ fn prompt_skill_references_resolve() {
   for path in paths {
     let rel = path.strip_prefix(root).expect("prompts/ file under the repo root").to_string_lossy();
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    for (number, line) in text.lines().enumerate() {
+    let numbered_lines = text.lines().enumerate();
+    for (number, line) in numbered_lines {
       for capture in reference.captures_iter(line) {
         let name = capture.name("name").expect("the name group").as_str();
         if !skill_names.contains(name) {

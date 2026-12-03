@@ -1762,6 +1762,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_agents::foreground::call::GUARD_SUBCOMMAND`; the guard unit's spawn and the CLI's dispatch \
            read it.",
   },
+  OwnerRow { name: "separator", owner: "infra/core", hint: "Use `charliebot_core::event_types::SEPARATOR_ROLE`." },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

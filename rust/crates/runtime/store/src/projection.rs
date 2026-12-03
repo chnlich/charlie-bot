@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_core::config::BackendsConfig;
-use charliebot_core::event_types::STREAM_FRAME;
+use charliebot_core::event_types::{SEPARATOR_ROLE, STREAM_FRAME};
 use serde_json::Value;
 
 use crate::aggregator::MessageAggregator;
@@ -227,7 +227,7 @@ fn fold_messages(
       Some("message") => {
         let message =
           delta.get("message").ok_or_else(|| StoreError::new("message delta is missing its message"))?.clone();
-        if message.get("role").and_then(Value::as_str) == Some("separator") {
+        if message.get("role").and_then(Value::as_str) == Some(SEPARATOR_ROLE) {
           separators.push(messages.len());
         }
         messages.push(message);

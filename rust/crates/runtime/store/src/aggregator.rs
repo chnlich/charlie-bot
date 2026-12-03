@@ -720,7 +720,7 @@ fn render_builtin<E: EventFields>(
 ) -> StoreResult<Option<Value>> {
   let rendered = match event_type {
     ChatEventType::MasterDone => json!({
-      "role": "separator",
+      "role": event_types::SEPARATOR_ROLE,
       event_types::THINKING_SECONDS: event.field(event_types::THINKING_SECONDS).map(EventFields::to_owned_value).unwrap_or(Value::Null),
     }),
     ChatEventType::AssistantError => json!({
@@ -908,7 +908,7 @@ fn render_builtin<E: EventFields>(
     }),
     ChatEventType::RunHeader => render_run_header(event)?,
     ChatEventType::RunEnd => json!({
-      "role": "separator",
+      "role": event_types::SEPARATOR_ROLE,
       "kind": event_types::RUN_END,
       event_types::THINKING_SECONDS: event.field(event_types::RUN_DURATION_SECONDS).map(EventFields::to_owned_value).unwrap_or(Value::Null),
     }),

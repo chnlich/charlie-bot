@@ -1,27 +1,25 @@
-// Tests of the page-load driver: its statistics, its fetch list and the capture window that feeds the fetch list. The
-// cases use fixed arrays and synthetic captures, with no socket, no browser and no subprocess. A test file's name ends
+// Tests of the page-load driver: its statistics, its fetch list, its kit revision, the capture window that feeds the
+// fetch list, and the server-side measure's fields on one procfs sample. The cases use fixed arrays and synthetic
+// captures, with no browser and no subprocess; the measure case starts a loopback HTTP server. A test file's name ends
 // in .test.mjs, so the bench-lock naming check reads it as a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { windowRequests } from './capture-requests.mjs';
-import { fetchListFromCapture, main, median, provenanceOf, quartiles, summarize } from './pageloads.mjs';
+import { main as measureMain } from './measure-server.mjs';
+import {
+  fetchListFromCapture, kitRevisionOf, main, median, quartiles, resultsHeader, summarize,
+} from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';
-const RELAY_FILE = fileURLToPath(new URL('../../poor-network/relay.mjs', import.meta.url));
-const PROVENANCE = {
-  PAGE_LOAD_DRIVER_COMMIT: '0123456789abcdef0123456789abcdef01234567',
-  PERF_SIDE_SHA256: 'ab'.repeat(32),
-  PERF_MD_COMMIT: 'fedcba9876543210fedcba9876543210fedcba98',
-};
-const sha256Of = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const KIT_REVISION = '0123456789abcdef0123456789abcdef01234567';
 
 // A DevTools request record, as capture-requests.mjs collects it.
 const request = (requestPath, timestamp, type = 'XHR') => ({
@@ -131,38 +129,110 @@ test('the synthetic capture keeps the status request and no URL twice', () => {
   assert.deepEqual(paths, ['/chat', '/static/app.js', '/api/sessions/status', '/api/badge', '/api/events']);
 });
 
-test('the provenance carries the caller values and the sha256 of the relay beside the driver', () => {
-  assert.deepEqual(provenanceOf(PROVENANCE, RELAY_FILE), {
-    driver_commit: PROVENANCE.PAGE_LOAD_DRIVER_COMMIT,
-    perf_side_sha256: PROVENANCE.PERF_SIDE_SHA256,
-    relay_sha256: sha256Of(RELAY_FILE),
-    perf_md_commit: PROVENANCE.PERF_MD_COMMIT,
-  });
+test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {
+  const header = resultsHeader('synthetic', { IMPROVE_KIT_REVISION: KIT_REVISION });
+  assert.equal(header.label, 'synthetic');
+  assert.equal(header.kit_revision, KIT_REVISION);
+  assert.deepEqual(Object.keys(header).sort(), ['kit_revision', 'label', 'link', 'load_model']);
 });
 
-test('a provenance value that is missing, empty or malformed is refused, and the error names it', () => {
-  for (const name of Object.keys(PROVENANCE)) {
-    const missing = { ...PROVENANCE };
-    delete missing[name];
-    assert.throws(() => provenanceOf(missing, RELAY_FILE), new RegExp(`${name} must be set`));
-    assert.throws(() => provenanceOf({ ...PROVENANCE, [name]: '' }, RELAY_FILE), new RegExp(`${name} must be set`));
-    assert.throws(() => provenanceOf({ ...PROVENANCE, [name]: 'NOT-HEX' }, RELAY_FILE), new RegExp(`${name} must be`));
+test('a kit revision that is missing or empty is refused, and the error names IMPROVE_KIT_REVISION', () => {
+  assert.throws(() => kitRevisionOf({}), /IMPROVE_KIT_REVISION must be set/);
+  assert.throws(() => kitRevisionOf({ IMPROVE_KIT_REVISION: '' }), /IMPROVE_KIT_REVISION must be set/);
+});
+
+test('a kit revision that is not 40 lowercase hex characters is refused, and the error names it', () => {
+  const malformed = [
+    'NOT-HEX',
+    KIT_REVISION.toUpperCase(),
+    KIT_REVISION.slice(1),
+    `${KIT_REVISION}0`,
+    `${KIT_REVISION}\n`,
+  ];
+  for (const value of malformed) {
+    assert.throws(() => kitRevisionOf({ IMPROVE_KIT_REVISION: value }), /must be 40 lowercase hex/);
   }
 });
 
-test('main refuses a run with a provenance value missing: it writes no row and reads no capture', async () => {
+test('main refuses a run with a missing, empty or malformed kit revision, and writes no row', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
-  const before = Object.fromEntries(Object.keys(PROVENANCE).map((name) => [name, process.env[name]]));
-  Object.assign(process.env, PROVENANCE);
-  delete process.env.PERF_SIDE_SHA256;
+  const before = process.env.IMPROVE_KIT_REVISION;
   try {
-    await assert.rejects(main(['synthetic', dir]), /PERF_SIDE_SHA256 must be set/);
-    assert.deepEqual(fs.readdirSync(dir), []);
+    for (const value of [undefined, '', 'NOT-HEX']) {
+      if (value === undefined) delete process.env.IMPROVE_KIT_REVISION;
+      else process.env.IMPROVE_KIT_REVISION = value;
+      await assert.rejects(main(['synthetic', dir]), /IMPROVE_KIT_REVISION/);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }
+  } finally {
+    if (before === undefined) delete process.env.IMPROVE_KIT_REVISION;
+    else process.env.IMPROVE_KIT_REVISION = before;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The measure fixture: one procfs sample of a serve process (status, stat and statm, 4096-byte pages) and the values
+// that a run of the reference measure, which lives outside the repository, reported on that sample. The values hold the
+// fields the sample and the fixture server fix; latencies and the sampler's count depend on the clock and are left out.
+const MEASURE_FIXTURE = fileURLToPath(new URL('./fixtures/measure-server/', import.meta.url));
+const MEASURE_AUTH = 'Bearer parity-test';
+
+// Answers 200 to each GET that carries the auth header, with a body of 100 bytes plus the path's length, and gzip
+// Content-Encoding on the /api/ routes. Any other GET answers 401.
+function fixtureServer() {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      if (req.headers.authorization !== MEASURE_AUTH) {
+        res.writeHead(401).end();
+        return;
+      }
+      const body = Buffer.alloc(100 + req.url.length, 'x');
+      const headers = { 'content-length': body.length };
+      if (req.url.startsWith('/api/')) headers['content-encoding'] = 'gzip';
+      res.writeHead(200, headers).end(body);
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+// The output without the fields that the clock decides: each route's latencies and the workload's sample count.
+function withoutClockFields(output) {
+  const copy = structuredClone(output);
+  for (const route of Object.values(copy.routes)) {
+    delete route.median_ms;
+    delete route.p90_ms;
+  }
+  delete copy.workload.sampler_samples;
+  return copy;
+}
+
+test('measure-server.mjs reports each fixed field of one procfs sample as the reference measure does', async () => {
+  const server = await fixtureServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-server-test-'));
+  const names = ['CHARLIEBOT_SERVE_PID', 'CHARLIEBOT_SERVE_URL', 'CHARLIEBOT_SERVE_AUTH_HEADER'];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    Object.assign(process.env, {
+      // /proc/<PID>/ resolves a relative PID, so this PID reaches the sample directory through /proc/../..
+      CHARLIEBOT_SERVE_PID: `../..${path.join(MEASURE_FIXTURE, 'sample')}`,
+      CHARLIEBOT_SERVE_URL: `http://127.0.0.1:${server.address().port}`,
+      CHARLIEBOT_SERVE_AUTH_HEADER: `Authorization: ${MEASURE_AUTH}`,
+    });
+    await measureMain(['parity', dir]);
+    const output = JSON.parse(fs.readFileSync(path.join(dir, 'measure-server-parity.json'), 'utf8'));
+    const expected = JSON.parse(fs.readFileSync(path.join(MEASURE_FIXTURE, 'expected.json'), 'utf8'));
+    assert.deepEqual(withoutClockFields(output), expected);
+    for (const route of Object.values(output.routes)) {
+      assert.ok(route.p90_ms >= route.median_ms, `p90 is below the median on ${route.path}`);
+    }
+    assert.ok(Number.isInteger(output.workload.sampler_samples) && output.workload.sampler_samples > 0);
   } finally {
     for (const [name, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+    server.closeAllConnections();
+    server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,247 @@
+//! The landing's shared definitions: the venue and options a landing acts on, the PR text a branch supplies, and the
+//! git and gh reads that supply it. `land.rs` runs the landing, `squash.rs` writes its one commit, and both read the
+//! values here, so neither module imports the other.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use charliebot_store::layout;
+use charliebot_store::metadata::read_session_metadata;
+use charliebot_store::run_records::{self, RunRecord};
+use serde_json::Value;
+
+use super::ci_gate::CiSnapshot;
+use crate::git;
+use crate::github_api::run_gh;
+use crate::land_queue;
+
+pub(super) const GIT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// PR text supplied to `charliebot land`. On a gated path an omitted value derives from the task branch's single
+/// commit. A branch of several commits needs both values on every path: they become the title and body of the one
+/// commit that lands (`squash::squash_landing`). `evidence_dir` holds the demo and the screenshots that a
+/// web page change's body names by file name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LandOptions {
+  pub title: Option<String>,
+  pub body: Option<String>,
+  pub evidence_dir: Option<PathBuf>,
+}
+
+impl LandOptions {
+  /// Explicit titles must contain non-whitespace text, and an explicit evidence directory must exist, before any
+  /// landing work starts.
+  pub fn validate(&self) -> anyhow::Result<()> {
+    if self.title.as_deref().is_some_and(|title| title.trim().is_empty()) {
+      anyhow::bail!("--title must not be empty");
+    }
+    if let Some(dir) = &self.evidence_dir
+      && !dir.is_dir()
+    {
+      anyhow::bail!("--evidence-dir {} is not a directory", dir.display());
+    }
+    Ok(())
+  }
+}
+
+/// The repo, base, branch, worktree and session directory one landing acts on, all from the task record. The worktree
+/// is where the landing's git runs: the session's own, or a queued command's scratch worktree.
+#[derive(Clone)]
+pub(crate) struct TaskLanding {
+  pub(super) session_id: String,
+  pub(super) repo: String,
+  /// Whether origin is a GitHub repository. Only a GitHub origin has PRs to close after a landing.
+  pub(super) origin_on_github: bool,
+  pub(super) worktree: PathBuf,
+  pub(super) repo_path: PathBuf,
+  pub(super) base_branch: String,
+  pub(super) branch_name: String,
+  pub(super) session_dir: PathBuf,
+  /// The program that registers and cancels the queued command's wake.
+  pub(super) queue_program: PathBuf,
+}
+
+impl TaskLanding {
+  /// The queue's git side: the task's worktree, whose `origin` holds the queue refs.
+  pub(super) fn queue_site(&self) -> land_queue::Site {
+    land_queue::Site { worktree: self.worktree.clone() }
+  }
+
+  /// The queue's session side: the waiting entries carry this session, and its wakes are its triggers.
+  pub(super) fn queue_owner(&self) -> land_queue::Owner {
+    land_queue::Owner {
+      session_id: self.session_id.clone(),
+      session_dir: self.session_dir.clone(),
+      worktree: self.worktree.clone(),
+      program: self.queue_program.clone(),
+    }
+  }
+
+  /// The newest run record that carries a branch and worktree names the landing, plus the task
+  /// spec's repo and base. A run record inherits its predecessor's repo fields, so the newest
+  /// record with a branch always names the live landing venue.
+  pub(super) async fn load(home: &Path, task_session_id: &str) -> anyhow::Result<Self> {
+    let session_dir = charliebot_core::config::sessions_dir_in(home).join(task_session_id);
+    if !session_dir.is_dir() {
+      anyhow::bail!("task session {task_session_id} does not exist in {}", home.display());
+    }
+    let meta_path = layout::metadata_path(&session_dir);
+    let meta = read_session_metadata(&meta_path)
+      .map_err(|error| anyhow::anyhow!("{}: {error}", meta_path.display()))?
+      .ok_or_else(|| anyhow::anyhow!("{} has no session metadata", meta_path.display()))?;
+    let task = meta.task.as_ref().ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no task spec"))?;
+    let runs_dir = layout::runs_dir(&session_dir);
+    let mut runs: Vec<RunRecord> = Vec::new();
+    for entry in std::fs::read_dir(&runs_dir).map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))? {
+      let entry = entry.map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))?;
+      let path = entry.path().join(run_records::RUN_METADATA_NAME);
+      match run_records::read_run_record_file(&path) {
+        Ok(run) => runs.push(run),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(anyhow::anyhow!("{}: {error}", path.display())),
+      }
+    }
+    runs.sort_by_key(|run| (run.started_at, run.id.clone()));
+    let latest = runs
+      .iter()
+      .rev()
+      .find(|run| {
+        run.branch_name.as_deref().is_some_and(|branch| !branch.is_empty())
+          && run.worktree_path.as_deref().is_some_and(|path| !path.is_empty())
+      })
+      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} has no run record with a branch and worktree"))?;
+    let repo_path = task
+      .repo_path
+      .clone()
+      .or_else(|| latest.repo_path.clone())
+      .filter(|value| !value.is_empty())
+      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no repository"))?;
+    let base_branch = task
+      .base_branch
+      .clone()
+      .or_else(|| latest.base_branch.clone())
+      .filter(|value| !value.is_empty())
+      .ok_or_else(|| anyhow::anyhow!("task {task_session_id} records no base branch"))?;
+    let worktree = latest.worktree_path.clone().expect("the filter keeps a worktree path");
+    let branch_name = latest.branch_name.clone().expect("the filter keeps a branch name");
+    let (repo, origin_on_github) = git::origin_repo_info(Path::new(&repo_path)).await?;
+    Ok(Self {
+      session_id: task_session_id.to_string(),
+      repo,
+      origin_on_github,
+      worktree: PathBuf::from(worktree),
+      repo_path: PathBuf::from(repo_path),
+      base_branch,
+      branch_name,
+      session_dir,
+      queue_program: PathBuf::from("charliebot"),
+    })
+  }
+}
+
+/// The GitHub reads of a queued landing: the CI verdict of a head sha, and the close of a landed branch's PRs. The
+/// queued command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
+pub(crate) trait LandRemote {
+  fn ci_snapshot(
+    &self,
+    ctx: &TaskLanding,
+    sha: &str,
+    head_pushed_at: Option<&str>,
+  ) -> impl Future<Output = anyhow::Result<CiSnapshot>>;
+  fn close_task_prs(&self, ctx: &TaskLanding, published: &str, sha: &str) -> impl Future<Output = anyhow::Result<()>>;
+  /// The title and body of a draft PR: the squash text of a queued head that holds several commits.
+  fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<ResolvedPrText>>;
+}
+
+pub(super) async fn gh_json(workdir: &Path, args: &[&str]) -> anyhow::Result<Value> {
+  let stdout = gh_stdout(workdir, args).await?;
+  serde_json::from_slice(&stdout).map_err(|error| anyhow::anyhow!("gh {} printed no JSON: {error}", args.join(" ")))
+}
+
+pub(super) async fn gh_stdout(workdir: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+  let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+  let output = run_gh(workdir, &owned).await?;
+  if !output.success {
+    anyhow::bail!("gh {} failed: {}", owned.join(" "), output.stderr.trim());
+  }
+  Ok(output.stdout)
+}
+
+/// One commit's subject and body from the branch range used to derive a gated PR description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CommitMessage {
+  pub(super) subject: String,
+  pub(super) body: String,
+}
+
+/// The genre file path used when a branch holds several commits.
+pub(super) fn pr_text_genre_path() -> String {
+  format!("~/{}/skills/writing-style/genres/commits-and-prs.md", charliebot_core::home::CLAUDE_CONFIG_DIR_NAME)
+}
+
+/// PR text after applying explicit values to the commit-derived defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedPrText {
+  pub(super) title: String,
+  pub(super) body: String,
+}
+
+/// The commits the task branch holds ahead of the published base, each as its subject and body (`commits_ahead`).
+pub(super) async fn commits_ahead(worktree: &Path, published_base: &str) -> anyhow::Result<Vec<CommitMessage>> {
+  let range = format!("origin/{published_base}..HEAD");
+  let (ok, out, err) =
+    git::git_stdout(worktree, &["log", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log").await;
+  if !ok {
+    anyhow::bail!("git log {range} failed: {err}");
+  }
+  Ok(parse_commit_messages(&out))
+}
+
+pub(super) fn parse_commit_messages(output: &str) -> Vec<CommitMessage> {
+  output
+    .split('\0')
+    .filter(|record| !record.trim().is_empty())
+    .map(|record| {
+      let (subject, body) = record.split_once('\n').unwrap_or((record, ""));
+      CommitMessage { subject: subject.to_string(), body: body.trim().to_string() }
+    })
+    .collect()
+}
+
+/// The title and body for a landing: explicit values win, and an omitted value derives from the single
+/// commit. A branch of several commits has no one commit to derive them from, so it takes both values
+/// from the caller.
+pub(super) fn resolve_pr_text(commits: &[CommitMessage], options: &LandOptions) -> anyhow::Result<ResolvedPrText> {
+  options.validate()?;
+  if commits.len() > 1 {
+    return match (&options.title, &options.body) {
+      (Some(title), Some(body)) => Ok(ResolvedPrText { title: title.clone(), body: body.clone() }),
+      _ => anyhow::bail!(
+        "the branch has {} commits ahead of origin: a landing of several commits needs --title and --body \
+         or --body-file, written by {}",
+        commits.len(),
+        pr_text_genre_path()
+      ),
+    };
+  }
+  let commit = commits.first();
+  let title = match (&options.title, commit) {
+    (Some(title), _) => title.clone(),
+    (None, Some(commit)) => {
+      if commit.subject.trim().is_empty() {
+        anyhow::bail!("cannot derive a PR title from an empty commit subject");
+      }
+      commit.subject.clone()
+    }
+    (None, None) => anyhow::bail!("cannot derive a PR title: the branch has no commits ahead of origin"),
+  };
+  let body = match (&options.body, commit) {
+    (Some(body), _) => body.clone(),
+    (None, Some(commit)) => commit.body.trim().to_string(),
+    (None, None) => String::new(),
+  };
+  Ok(ResolvedPrText { title, body })
+}

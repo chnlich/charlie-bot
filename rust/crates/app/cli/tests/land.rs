@@ -438,6 +438,84 @@ fn several_commits_land_with_explicit_title_and_body_file() {
 
 #[test]
 #[ignore = "integration"]
+fn several_commits_on_an_ungated_landing_without_explicit_pr_text_are_refused_before_any_push() {
+  let venue = Venue::new(false);
+  commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  let base = git(&venue.origin, &["rev-parse", "refs/heads/main"]);
+
+  let output = venue.land_output();
+
+  assert_ne!(output.status.code(), Some(0));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("2 commits"), "stderr: {stderr}");
+  assert!(stderr.contains("--title"), "stderr: {stderr}");
+  assert_eq!(git(&venue.origin, &["rev-parse", "refs/heads/main"]), base, "main holds");
+}
+
+#[test]
+#[ignore = "integration"]
+fn several_commits_land_as_one_commit_whose_tree_is_the_branch_head() {
+  let venue = Venue::new(false);
+  commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  let base = git(&venue.origin, &["rev-parse", "refs/heads/main"]);
+  let head_tree = git(&venue.worktree, &["rev-parse", "HEAD^{tree}"]);
+  let body_file = venue.home.join("several-commits.md");
+  fs::write(&body_file, "Both commits make one routing change.\n").expect("the PR description is written");
+  let body_file = body_file.display().to_string();
+
+  let (code, record) = venue.land_with_args(&["--title", "Routing change", "--body-file", &body_file]);
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
+  let main = git(&venue.origin, &["rev-parse", "refs/heads/main"]);
+  assert_eq!(record["sha"].as_str(), Some(main.as_str()), "the record names the commit main holds");
+  assert_eq!(git(&venue.origin, &["rev-parse", "refs/heads/main^"]), base, "main gains one commit over its base");
+  assert_eq!(
+    git(&venue.origin, &["rev-parse", "refs/heads/main^{tree}"]),
+    head_tree,
+    "the commit holds the head's tree"
+  );
+  assert_eq!(
+    git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]),
+    "Routing change\n\nBoth commits make one routing change.\n\n- feature.txt\n- Second change",
+    "the title, the body, then the squashed subjects"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_squashed_web_change_keeps_the_view_trailer_of_its_first_commit_once() {
+  let venue = Venue::with_feature_message(
+    false,
+    "web/static/js/tray.js",
+    "Open the choice tray",
+    "View: /diff?repo=charlie-bot&head=tray",
+  );
+  commit_with_message(&venue.worktree, "second.txt", "Second change", "");
+  let shots = venue.home.join("shots");
+  fs::create_dir(&shots).expect("the screenshot directory is created");
+  let demo = demo_file(&shots);
+  venue.live_server_knows(&["tray"]);
+  let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
+
+  let (code, record) = venue.land_with_args(&[
+    "--title",
+    "Open the choice tray",
+    "--body",
+    &body,
+    "--evidence-dir",
+    &evidence_arg(&shots),
+  ]);
+
+  assert_eq!(code, 0, "record: {record}");
+  let landed = git(&venue.origin, &["log", "-1", "--format=%B", "refs/heads/main"]);
+  for view in ["View: /diff?repo=charlie-bot&head=tray", "View: /?session=tray"] {
+    assert_eq!(landed.lines().filter(|line| *line == view).count(), 1, "{view} appears once in: {landed}");
+  }
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_stale_open_pr_is_updated_to_the_resolved_title_and_body() {
   let venue = Venue::new(true);
   venue.open_worker_pr_with_text("Previous commit title", "Description from an earlier commit.");
@@ -577,7 +655,15 @@ fn a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_v
   venue.live_server_knows(&["tray"]);
   let body = format!("Demo: {demo}\nView: /?session=tray\n{}", write_window_screenshots(&shots).join(" "));
 
-  let (code, record) = venue.land_with_args(&["--body", &body, "--evidence-dir", &evidence_arg(&shots)]);
+  // The branch holds two commits, so the landing needs the title its one squash commit takes.
+  let (code, record) = venue.land_with_args(&[
+    "--title",
+    "Open the choice tray",
+    "--body",
+    &body,
+    "--evidence-dir",
+    &evidence_arg(&shots),
+  ]);
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed-no-ci");

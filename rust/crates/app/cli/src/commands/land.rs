@@ -19,7 +19,9 @@ use clap::{Arg, Command};
 const ABOUT: &str = "Land an implement task: rebase, then move the base branch. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and move the base \
      only after CI passed on the head sha. Elsewhere, open no PR and push no task branch: the base moves and the \
-     landing records landed-no-ci. Either way, leave no PR of the task branch open";
+     landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several commits \
+     lands as one squash commit whose subject is --title and whose body is --body or --body-file followed by the \
+     squashed commit subjects";
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {
@@ -29,9 +31,13 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "A diff that changes a web page needs the PR body to {}",
     charliebot_tasks::web_screenshots::body_requirement()
   );
-  let body_help = format!("PR body; required with --title when the branch holds several commits. {body_requirement}");
-  let body_file_help =
-    format!("PR body from a file; required with --title when the branch holds several commits. {body_requirement}");
+  let body_help = format!(
+    "Landing body; gated PRs use it as their PR body; required with --title for several commits. {body_requirement}"
+  );
+  let body_file_help = format!(
+    "Landing body from a file; gated PRs use it as their PR body; required with --title for several commits. \
+     {body_requirement}"
+  );
   let command = with_infer_long_args(
     Command::new("land")
       .about(ABOUT)
@@ -42,7 +48,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
         Arg::new("title")
           .long("title")
           .value_name("TITLE")
-          .help("PR title on a gated landing; required with a body when the branch holds several commits"),
+          .help("Landing title: the PR title, or a squash commit's subject; required with a body for several commits"),
       )
       .arg(Arg::new("body").long("body").value_name("BODY").conflicts_with("body-file").help(body_help))
       .arg(Arg::new("body-file").long("body-file").value_name("PATH").conflicts_with("body").help(body_file_help))

@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use super::ci_gate::{
   CheckRead, PullRequestWorkflow, ci_passed_at, judge_ci, pull_request_trigger, pull_request_workflows, read_check_runs,
 };
+use super::shared::{parse_commit_messages, pr_text_genre_path};
 use super::*;
 use crate::github_api::GhOutput;
 use serde_json::json;

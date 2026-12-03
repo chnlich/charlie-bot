@@ -3,6 +3,8 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 
+use charliebot_store::{layout, run_records};
+
 use super::*;
 
 /// One synthetic repository with a bare `origin.git` beside it, on branch *branch*.
@@ -888,6 +890,8 @@ struct QueueRemote {
   default_passed_at: String,
   /// Moves main before answering a read of this sha (every sha when empty) at this read count (every read when 0).
   move_main: Option<(String, usize)>,
+  /// The title and body the scripted draft PR holds; a read of PR text with none set fails.
+  pr_text: Option<(String, String)>,
 }
 
 impl QueueRemote {
@@ -906,6 +910,7 @@ impl QueueRemote {
       work: work.to_path_buf(),
       default_passed_at: default_passed_at.to_string(),
       move_main: None,
+      pr_text: None,
     }
   }
 
@@ -968,6 +973,11 @@ impl LandRemote for QueueRemote {
 
   async fn close_task_prs(&self, _ctx: &TaskLanding, _published: &str, _sha: &str) -> anyhow::Result<()> {
     Ok(())
+  }
+
+  async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<ResolvedPrText> {
+    let (title, body) = self.pr_text.clone().ok_or_else(|| anyhow::anyhow!("the scripted PR holds no text"))?;
+    Ok(ResolvedPrText { title, body })
   }
 }
 
@@ -1908,6 +1918,79 @@ async fn a_main_push_from_outside_starts_another_rebase_round() {
     .status()
     .expect("git runs");
   assert!(ancestry.success(), "the outside commit stays under the landing");
+}
+
+/// A queued head of two commits, from a landing that predates the squash, lands as one commit: the title and body of its
+/// draft PR, the squashed subjects, and the head's tree.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_head_of_several_commits_publishes_one_squash_commit_under_its_pr_text() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let ctx = venue(&work, "task", SESSION_F);
+  commit_with_message(&work, "second.txt", "second\n", "Second change");
+  let sha = head(&work);
+  let base = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"]).await.expect("main reads");
+  write_landing_record(&ctx.session_dir, &queue_record(502, &sha)).expect("the landing record is written");
+  let mut remote = QueueRemote::new(&remote_work, &[(&sha, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+  remote.pr_text = Some(("Routing change".to_string(), "Both commits make one routing change.".to_string()));
+
+  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE, Duration::from_secs(60))
+    .await
+    .expect("the queued landing completes");
+
+  let record = landed_record(Ok(end), "A");
+  assert_eq!(record.state, STATE_LANDED);
+  let main = git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main"]).await.expect("main reads");
+  assert_eq!(main, record.sha, "the squash commit is main's tip");
+  let parent =
+    git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^"]).await.expect("parent reads");
+  assert_eq!(parent, base, "main gains one commit over its base");
+  let tree =
+    git_async(&root.path().join("origin.git"), &["rev-parse", "refs/heads/main^{tree}"]).await.expect("tree reads");
+  let head_tree = git_async(&work, &["rev-parse", &format!("{sha}^{{tree}}")]).await.expect("head tree reads");
+  assert_eq!(tree, head_tree, "the squash commit holds the head's tree");
+  let message = git_async(&root.path().join("origin.git"), &["log", "-1", "--format=%B", "refs/heads/main"])
+    .await
+    .expect("the message reads");
+  assert_eq!(
+    message, "Routing change\n\nBoth commits make one routing change.\n\n- task.txt\n- Second change",
+    "the message is the PR's title and body, then the squashed subjects"
+  );
+}
+
+/// A queued head of several commits with no draft PR has no squash text, so its queued landing is refused by name and
+/// main does not move.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_head_of_several_commits_without_a_draft_pr_is_refused_by_name() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let ctx = venue(&work, "task", SESSION_F);
+  commit_with_message(&work, "second.txt", "second\n", "Second change");
+  let sha = head(&work);
+  let origin = root.path().join("origin.git");
+  let base = git_async(&origin, &["rev-parse", "refs/heads/main"]).await.expect("main reads");
+  let record = LandingRecord { pr_url: None, ..queue_record(503, &sha) };
+  write_landing_record(&ctx.session_dir, &record).expect("the landing record is written");
+  let remote = QueueRemote::new(&remote_work, &[(&sha, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+
+  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE, Duration::from_secs(60)).await
+  {
+    Err(error) => format!("{error:#}"),
+    Ok(_) => panic!("a head with no draft PR must not land"),
+  };
+
+  assert!(error.contains(SESSION_F) && error.contains("2 commits") && error.contains("--title"), "{error}");
+  assert_eq!(git_async(&origin, &["rev-parse", "refs/heads/main"]).await.expect("main reads"), base, "main holds");
 }
 
 #[tokio::test]

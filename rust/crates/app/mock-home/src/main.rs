@@ -1,6 +1,6 @@
 //! The `mock-home` program writes the synthetic session home of the improve rounds. It reads a served copy back
-//! against its manifest, resets a task-tree home after a server start, prints the data version, and runs the steps of
-//! the startup lab's recovery check (`recovery_check`).
+//! against its manifest, resets a task-tree home after a server start, prints the data version, copies a seed's usage
+//! ledger for a trial, and runs the steps of the startup lab's recovery check (`recovery_check`).
 //!
 //! Exit codes: 0 on success; 1 when `check` finds a mismatch, or on any error; 2 for a usage error.
 
@@ -11,6 +11,7 @@ use charliebot_mock_home::check::{CheckOutcome, check};
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::recovery_check::{digest, seed};
 use charliebot_mock_home::task_tree::{append_growth, reset};
+use charliebot_mock_home::usage_ledger::copy_seed_ledger;
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, DataVersion, Language, PRODUCTION_SESSIONS, Shape};
 use clap::{Parser, Subcommand};
 
@@ -67,6 +68,9 @@ enum Action {
   RecoverySeed { sessions: PathBuf, live_runs: PathBuf },
   /// Give a live run of the recovery check in SESSIONS the process PID: its pid, start time and a fresh started_at.
   RecoveryAttach { sessions: PathBuf, session_id: String, run_id: String, pid: u32 },
+  /// Write the usage ledger that the seed home SEED holds to OUTPUT, every call moved into the last Pacific week, and
+  /// print the weeks moved. A seed with no ledger is an error.
+  CopyUsageLedger { seed: PathBuf, output: PathBuf },
   /// Print how many live runs in LIVE_RUNS of an open task have no ended_at yet in SESSIONS, a trial's sessions.
   RecoveryUnended { sessions: PathBuf, live_runs: PathBuf },
   /// Print the digest of the files under the trial home HOME that its server wrote after STAMP, against SEED.
@@ -123,6 +127,10 @@ fn main() -> ExitCode {
       println!("{}", DATA_VERSION.as_str());
       Ok(ExitCode::SUCCESS)
     }
+    Action::CopyUsageLedger { seed, output } => copy_seed_ledger(&seed, &output).map(|weeks| {
+      println!("{weeks}");
+      ExitCode::SUCCESS
+    }),
     Action::RecoverySeed { sessions, live_runs } => seed::seed(&sessions, &live_runs).map(|()| ExitCode::SUCCESS),
     Action::RecoveryAttach { sessions, session_id, run_id, pid } => {
       seed::attach_live_run(&sessions, &session_id, &run_id, pid).map(|()| ExitCode::SUCCESS)

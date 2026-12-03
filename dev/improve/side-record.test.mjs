@@ -400,6 +400,25 @@ test('a failing side passes its exit status on and records it', () => {
   assert.equal(record.exit_status, '3');
 });
 
+test('a side whose trial moved a usage ledger records the week shift before its exit status', () => {
+  const run = newRound('ledger-weeks');
+  const binary = binaryOf('server-ledger-weeks', 'server build\n');
+  const writeWeeks = "printf '%s\\n' -3 >\"$CHARLIEBOT_RELEASE_RUN_DIR/usage-ledger-weeks\"";
+  const side = spawnSync(
+    'bash',
+    [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', 'sh', '-c', writeWeeks],
+    { env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }), encoding: 'utf8' },
+  );
+  assert.equal(side.status, 0, side.stderr);
+  const [record] = sideRecords(run);
+  assert.deepEqual(fs.readFileSync(record, 'utf8').trim().split('\n').slice(-2), [
+    'usage_ledger_weeks=-3',
+    'exit_status=0',
+  ]);
+  const [name] = sideRecords(run).map((file) => path.basename(file));
+  assert.equal(checkBody(run, [name], 0).status, 0);
+});
+
 test('a lock-off ux side writes its side record beside its bench-lock record', () => {
   const run = newRound('lockless');
   const binary = binaryOf('server-lockless', 'server build\n');

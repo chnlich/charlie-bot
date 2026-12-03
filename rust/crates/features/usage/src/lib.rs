@@ -25,6 +25,7 @@ pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage
 pub use count::Count;
 pub use entry::register;
 pub use ledger::{LedgerAccount, LedgerRow, UsageLedger, default_ledger_path};
+pub use pacific::Week;
 
 #[cfg(test)]
 mod tests {

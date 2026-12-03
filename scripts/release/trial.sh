@@ -63,10 +63,12 @@
 # directory ${TMPDIR:-/tmp}/t-<first 12 hex of the SHA-256 of "<uid> <commit>"> beside the tree; the cleanup removes
 # both. The temp root holds the tmux socket directory too. --seed-home <dir> copies each session directory of <dir>
 # into the trial home before the server starts, with the boot marker <dir>/boot_recovery.json when present (a task-tree
-# mock home), and the trial keeps its own config.yaml and credentials.yaml; --in-caller-scope keeps the server in the
-# caller's cgroup, which must already cap memory, and skips the scope probe and the scope start and stop. Every read of
-# the release under test goes through the charliebot beside <server binary>: its `charliebot release-helper` verbs parse
-# the responses, the logs and the sessions this script gathers.
+# mock home), and the trial keeps its own config.yaml and credentials.yaml. A seed that holds a usage ledger
+# (usage_ledger.sqlite3 at its root) gets a copy moved into the current Pacific weeks, written by the mock-home beside
+# the server binary; the weeks moved go to usage-ledger-weeks in the evidence directory. --in-caller-scope keeps the
+# server in the caller's cgroup, which must already cap memory, and skips the scope probe and the scope start and stop.
+# Every read of the release under test goes through the charliebot beside <server binary>: its `charliebot
+# release-helper` verbs parse the responses, the logs and the sessions this script gathers.
 #
 # Exit: the command's exit code; 1 a foreign cgroup removal, a remaining child process, a cleanup failure, a server
 # that did not become ready on its own port, a server that stopped before the wait for its runs ended, a server that
@@ -79,9 +81,10 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# The port-holder naming and the side CLI check are sourced from their own modules beside this script.
+# Each sourced module owns one trial responsibility.
 source "$SCRIPT_DIR/trial-holders.sh"
 source "$SCRIPT_DIR/trial-side-cli.sh"
+source "$SCRIPT_DIR/trial-seed-ledger.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -169,6 +172,9 @@ readonly COMMIT
 readonly BINARY
 readonly COMMAND
 readonly TRIAL_CLI="$(dirname "$BINARY")/charliebot"
+# The mock-home beside the server binary copies a seed's usage ledger (copy_seed_ledger). Only a seed that holds the
+# ledger needs it. Version 16 first adds the ledger, so older seed manifests need no mock-home binary.
+readonly TRIAL_MOCK_HOME="$(dirname "$BINARY")/mock-home"
 
 if [[ ! -f $BINARY || ! -x $BINARY ]]; then
   preflight_fail "the server binary is an executable file: $BINARY"
@@ -987,7 +993,8 @@ http_get() {
 # copy_seed_sessions copies each session directory of SEED_HOME into the trial home. A copy, not a link: the server
 # appends to the event logs it serves, and the seed must stay as generated for the next run. A seed's boot marker and
 # skip proof go where the task-tree walk reads them, so the walk compares the copied file times with the seed's marker
-# and serves the seed proof's rows while those times still hold.
+# and serves the seed proof's rows while those times still hold. Its usage ledger, when it holds one, goes last
+# (copy_seed_ledger).
 copy_seed_sessions() {
   local entry
   mkdir -m 700 -p "$SESSIONS_DIR" || return 1
@@ -1549,6 +1556,8 @@ run_serve_mode() {
       printf 'FAIL serve Seed: the sessions of %s did not copy into %s\n' "$SEED_HOME" "$SESSIONS_DIR"
       return 1
     fi
+    trial_seed_ledger_copy "$SEED_HOME" "$TRIAL_MOCK_HOME" "$TRIAL_CB_HOME" "$EVIDENCE_PARENT" \
+      "$TREE/copy-usage-ledger.err" || return 1
     printf 'SERVE seed from=%s into=%s\n' "$SEED_HOME" "$SESSIONS_DIR"
   fi
   # The trial fires no scheduled task. The server seeds the repo's default tasks at its start, so the trial seeds them

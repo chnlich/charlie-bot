@@ -139,7 +139,10 @@ fn assert_both_sides_build_outside_out(case: &Case, round: Option<&str>, root: &
   assert_eq!(targets[0], root.join("poor-network-before").display().to_string());
   assert_eq!(targets[1], root.join("poor-network-after").display().to_string());
   assert!(
-    lines.iter().all(|line| line.ends_with("build --release --locked -p charliebot-server -p charliebot-cli")),
+    lines
+      .iter()
+      .all(|line| line
+        .ends_with("build --release --locked -p charliebot-server -p charliebot-cli -p charliebot-mock-home")),
     "the cargo arguments: {lines:?}"
   );
   assert_out_holds_no_build_product(case);

@@ -871,7 +871,7 @@ const TRIAL_PORT_SPAN: u16 = 20;
 /// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
 /// directory.
 fn copy_trial_scripts(repo: &Path) {
-  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh"] {
+  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh", "trial-seed-ledger.sh"] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
       &repo.join("scripts/release").join(name),
@@ -946,6 +946,7 @@ impl ServeWorld {
     let release = sandbox.dir("release");
     symlink(harness::built_binary("charliebot-server"), release.join("charliebot-server")).expect("the server link");
     symlink(harness::built_binary("charliebot"), release.join("charliebot")).expect("the CLI link");
+    symlink(mock_home(), release.join("mock-home")).expect("the mock-home link");
     let live_home = sandbox.dir("live-home");
     // The live server serves this listener, so its port is held from the pick until the server takes it.
     let live_listener = TcpListener::bind("127.0.0.1:0").expect("a port for the live server");
@@ -1016,6 +1017,17 @@ impl ServeWorld {
     let seed = self.sandbox.dir(name);
     let mut command = harness::command(mock_home(), &self.env);
     command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--shape", shape]);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    seed
+  }
+
+  /// A default-shape synthetic home of `sessions` sessions at data version `version`, generated with
+  /// `mock-home generate` under the sandbox, and its path.
+  fn seed_home_of_version(&self, name: &str, sessions: &str, version: &str) -> PathBuf {
+    let seed = self.sandbox.dir(name);
+    let mut command = harness::command(mock_home(), &self.env);
+    command.arg("generate").arg(&seed).args(["--sessions", sessions, "--seed", "3", "--data-version", version]);
     let run = harness::run(&mut command);
     assert_eq!(run.code, 0, "{}", run.describe());
     seed
@@ -1545,6 +1557,93 @@ fn test_trial_serve_answers_the_chat_page_with_200() {
   assert!(run.stdout.contains("CHAT_PAGE 200\n"), "{}", run.describe());
 }
 
+/// The command that saves the usage page of the trial's server to the file its argument names. `-f` fails on a status
+/// the page does not answer with, so the command fails with the page.
+const FETCH_USAGE_PAGE: &str =
+  r#"curl -s -f -H "$CHARLIEBOT_SERVE_AUTH_HEADER" "$CHARLIEBOT_SERVE_URL/token-usage" -o "$1""#;
+
+/// The `DATA` object that the usage page embeds for its script, as the server's own check reads it.
+fn usage_page_payload(body: &str) -> serde_json::Value {
+  let declared = body.find("const DATA").expect("the usage page embeds its DATA declaration");
+  let rest = &body[declared + "const DATA".len()..];
+  let object = rest.trim_start().strip_prefix('=').expect("the DATA declaration assigns").trim_start();
+  serde_json::Deserializer::from_str(object)
+    .into_iter::<serde_json::Value>()
+    .next()
+    .expect("the embedded data is present")
+    .expect("the embedded data is JSON")
+}
+
+/// The row of the usage page's last-week payload for `model`.
+fn usage_week_row<'a>(week: &'a [serde_json::Value], model: &str) -> &'a serde_json::Value {
+  week.iter().find(|row| row["model"] == model).unwrap_or_else(|| panic!("the week has no row for {model}"))
+}
+
+/// A version 16 seed's usage ledger reaches the trial's usage page: the page's last Pacific week holds the priced model
+/// with a USD value and the unpriced model with its reason. The evidence names the week shift the copy moved by.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_v16_seed_serves_the_usage_page_with_a_usd_value_and_an_unpriced_reason() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home_of_version("seed", "2", "16");
+  let tree_root = world.tree_root();
+  let page = world.sandbox.dir("trial-page").join("token-usage.html");
+  let page_text = page.display().to_string();
+
+  let run = world.serve(tree_root, &seed, &["sh", "-c", FETCH_USAGE_PAGE, "sh", &page_text]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let body = fs::read_to_string(&page).expect("the saved usage page");
+  let payload = usage_page_payload(&body);
+  let week = payload["week"].as_array().expect("the page's last-week rows are an array");
+  let priced = usage_week_row(week, "claude-sonnet-5-5");
+  let unpriced = usage_week_row(week, "synthetic-model-unpriced");
+  assert!(priced["usd"].as_f64().is_some_and(|usd| usd > 0.0), "the priced row carries a USD value: {priced}");
+  assert!(priced["usd_reason"].is_null(), "the priced row carries no reason: {priced}");
+  assert!(unpriced["usd"].is_null(), "the unpriced row carries no USD value: {unpriced}");
+  assert_eq!(unpriced["usd_reason"], "no_published_price", "the unpriced row carries the no-price reason");
+  let weeks = fs::read_to_string(world.sandbox.dir("evidence").join("usage-ledger-weeks")).expect("the week shift");
+  assert!(weeks.trim().parse::<i64>().is_ok(), "the evidence names a whole week shift: {weeks:?}");
+}
+
+/// A version 15 seed holds no usage ledger: the trial copies none, writes no week shift, and runs with no mock-home
+/// beside its server binary.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_v15_seed_copies_no_usage_ledger_and_needs_no_mock_home() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home_of_version("seed", "2", "15");
+  let tree_root = world.tree_root();
+  fs::remove_file(world.release.join("mock-home")).expect("the mock-home link is removed");
+
+  let run = world.serve(tree_root, &seed, &["sh", "-c", "printf 'SERVED_V15\\n'"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("SERVED_V15\n"), "{}", run.describe());
+  assert!(!world.sandbox.dir("evidence").join("usage-ledger-weeks").exists(), "{}", run.describe());
+}
+
+/// A usage ledger copy that fails stops the trial with its cause before the server starts: the trial exits 1, names the
+/// cause and runs no command.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_stops_with_the_cause_when_the_usage_ledger_copy_fails() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "2");
+  let tree_root = world.tree_root();
+  let stub = world.release.join("mock-home");
+  fs::remove_file(&stub).expect("the mock-home link is removed");
+  fs::write(&stub, "#!/bin/sh\nprintf 'stub cause: the ledger is unreadable\\n' >&2\nexit 1\n").expect("the stub");
+  fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+
+  let run = world.serve(tree_root, &seed, &["sh", "-c", "printf 'COMMAND_RAN\\n'"]);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stdout.contains("FAIL serve Seed: the usage ledger of"), "{}", run.describe());
+  assert!(run.stdout.contains("CAUSE serve: stub cause: the ledger is unreadable"), "{}", run.describe());
+  assert!(!run.stdout.contains("COMMAND_RAN"), "{}", run.describe());
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_trial_config_carries_the_live_weight_switches_and_an_absent_one_takes_its_default() {
@@ -1709,12 +1808,12 @@ fn test_trial_serve_disables_every_cron_task_of_its_home_before_its_server_start
     assert!(text.lines().any(|line| line == format!("session_id: {bound}")), "{task} binds the seed session: {text}");
   }
   // The server logs each default it seeds at its start. None was seeded, so the trial's files predated the start.
+  // The evidence directory holds the trial's own directory and, for a seed with a usage ledger, the week shift file.
   let trial_evidence = fs::read_dir(world.sandbox.dir("evidence"))
     .expect("the evidence directory")
-    .next()
-    .expect("the trial's evidence")
-    .expect("an evidence entry")
-    .path();
+    .map(|entry| entry.expect("an evidence entry").path())
+    .find(|path| path.is_dir())
+    .expect("the trial's evidence");
   let log = fs::read_to_string(trial_evidence.join("server-1.log")).expect("the server log");
   assert!(log.contains("server_ready"), "{log}");
   assert!(!log.contains("cron_default_task_seeded"), "the server seeded a default at its start: {log}");
@@ -2391,6 +2490,7 @@ fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_l
   symlink(harness::built_binary("term-ignoring-server"), stub_release.join("charliebot-server"))
     .expect("the stub link");
   symlink(world.release.join("charliebot"), stub_release.join("charliebot")).expect("the CLI link");
+  symlink(world.release.join("mock-home"), stub_release.join("mock-home")).expect("the mock-home link");
   let lock = world.sandbox.root().join("bench.lock");
   let mut trial = harness::command("sh", &world.env);
   trial

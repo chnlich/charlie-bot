@@ -2,7 +2,7 @@
 # The improve trial side record: the one module that writes it and reads it.
 #
 # dev/improve/trial-side.sh writes one record for each serve trial side, and github-post.sh checks the records that a
-# pull request body cites. trial-side.sh's header lists the record's four lines. Each record is a file that mktemp
+# pull request body cites. trial-side.sh's header lists the record's lines. Each record is a file that mktemp
 # creates in the round's evidence directory, so a later side run never names the same file.
 #
 # side_record_check_body is the body's one citation check. It also checks the poor-network run lines of the body, which
@@ -30,6 +30,20 @@ side_record_take_binary() {
   printf 'binary_sha256=%s\n' "${digest%% *}" >>"$1"
 }
 
+# side_record_take_ledger_weeks <record> <output>: append usage_ledger_weeks=<weeks> when the trial wrote its week shift
+# to <output>/usage-ledger-weeks, which scripts/release/trial.sh does when the seed holds a usage ledger. A side whose
+# seed holds none writes no such file, so its record gets no such field.
+side_record_take_ledger_weeks() {
+  local file="$2/usage-ledger-weeks" weeks
+  [[ -e $file ]] || return 0
+  weeks=$(<"$file") || return 1
+  if [[ ! $weeks =~ ^-?[0-9]+$ ]]; then
+    printf 'side record: the week shift in %s is not a whole number: %s\n' "$file" "$weeks" >&2
+    return 1
+  fi
+  printf 'usage_ledger_weeks=%s\n' "$weeks" >>"$1"
+}
+
 # side_record_close <record> <exit status>: append the side's exit status, which ends the record.
 side_record_close() {
   printf 'exit_status=%s\n' "$2" >>"$1"
@@ -44,7 +58,8 @@ side_record_refuse() {
 }
 
 # side_record_check_one <evidence dir> <record name>: pass when the named record is complete. A complete record has one
-# commit, one binary_sha256, an output directory that holds at least one entry, and an exit_status of 0.
+# commit, one binary_sha256, an output directory that holds at least one entry, and an exit_status of 0. Its optional
+# usage_ledger_weeks, when present, is a whole number.
 side_record_check_one() {
   local dir=$1 name=$2 file key value output
   local -A field=()
@@ -56,8 +71,8 @@ side_record_check_one() {
   [[ -f $file ]] || { printf 'side record check: the cited side record is missing: %s\n' "$file" >&2; return 1; }
   while IFS='=' read -r key value; do
     case $key in
-      commit | binary_sha256 | output | exit_status) ;;
-      *) side_record_refuse "$name" "a line is not one of the four record fields: $key" || return 1 ;;
+      commit | binary_sha256 | output | exit_status | usage_ledger_weeks) ;;
+      *) side_record_refuse "$name" "a line is not a record field: $key" || return 1 ;;
     esac
     if [[ -n ${field[$key]+x} ]]; then
       side_record_refuse "$name" "the record holds $key twice" || return 1
@@ -75,6 +90,10 @@ side_record_check_one() {
     || { side_record_refuse "$name" "the raw output location is empty: $output"; return 1; }
   [[ -n ${field[exit_status]+x} ]] || { side_record_refuse "$name" "no exit_status: the side did not end"; return 1; }
   [[ ${field[exit_status]} == 0 ]] || { side_record_refuse "$name" "the side exited ${field[exit_status]}"; return 1; }
+  if [[ -n ${field[usage_ledger_weeks]+x} && ! ${field[usage_ledger_weeks]} =~ ^-?[0-9]+$ ]]; then
+    side_record_refuse "$name" "the week shift is not a whole number: ${field[usage_ledger_weeks]}"
+    return 1
+  fi
   return 0
 }
 

@@ -36,12 +36,13 @@ const IDENTITY: [(&str, &str); 4] = [
 const NAMES: &str = "pub const COMPRESSED: &[&str] = &[\n  \"js/sidebar/groups.js\",\n];\n\n\
   pub const PASS_THROUGH: &[&str] = &[\n];\n";
 const ROUNDS: &str = "const MEMBER_KINDS_TEXT: &str = include_str!(\"../../../../../dev/improve/member_kinds.txt\");\n";
-/// A stand-in for cargo: it writes the two release binaries, each naming the commit that it was built from.
+/// A stand-in for cargo: it writes the release binaries, each naming the commit that it was built from.
 const CARGO: &str = "printf '%s\\n' \"$*\" >>\"$CARGO_LOG\"\n\
   rev=$(git rev-parse HEAD)\n\
   mkdir -p \"$CARGO_TARGET_DIR/release\"\n\
   printf 'server built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/charliebot-server\"\n\
-  printf 'cli built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/charliebot\"\n";
+  printf 'cli built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/charliebot\"\n\\
+  printf 'mock-home built from %s\\n' \"$rev\" >\"$CARGO_TARGET_DIR/release/mock-home\"\n";
 /// A stand-in trial: it records that it started, and exits 0.
 const TRIAL: &str = "printf 'ran\\n' >>\"$TRIAL_LOG\"\n";
 

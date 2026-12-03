@@ -14,6 +14,9 @@
 #   exit_status=<the side's exit status: the command's, 75 when the lock wait runs out, or 128 plus the signal number
 #   when a signal stopped the side>
 #
+# When the seed holds a usage ledger, the trial writes its week shift to usage-ledger-weeks in the side's output
+# directory, and the record holds a fifth line before exit_status: usage_ledger_weeks=<the whole-number week shift>.
+#
 # The command runs with IMPROVE_SIDE_OUTPUT and CHARLIEBOT_RELEASE_RUN_DIR set to the output directory, and it writes
 # its raw output there. The commit and the binary come from the trial's own arguments, so the record names the binary
 # that trial.sh serves. A lock timeout has no binary hash because the trial command never starts. A command without
@@ -193,6 +196,7 @@ open_side_record() {
 # close_side_record <exit status>: end a serve trial's side record with the side's exit status.
 close_side_record() {
   [[ -n $SIDE_RECORD ]] || return 0
+  side_record_take_ledger_weeks "$SIDE_RECORD" "$SIDE_OUTPUT" || exit 1
   side_record_close "$SIDE_RECORD" "$1" || exit 1
 }
 

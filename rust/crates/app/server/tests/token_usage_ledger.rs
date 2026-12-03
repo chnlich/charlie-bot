@@ -12,9 +12,8 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use charliebot_mock_home::usage_ledger::write_shifted_to;
+use charliebot_mock_home::usage_ledger::{weeks_to_last_pacific_week, write_shifted_to};
 use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, Shape, generate::generate};
-use chrono::{Datelike, Days, NaiveDate, Utc};
 use serde_json::{Deserializer, Value};
 use support::Server;
 
@@ -23,19 +22,6 @@ const PRICED_MODEL: &str = "claude-sonnet-5-5";
 const UNPRICED_MODEL: &str = "synthetic-model-unpriced";
 const NO_PRICE_REASON: &str = "no_published_price";
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The Monday of the week the seeded calls start in: they are dated 17 November to 1 December 2026.
-fn seeded_monday() -> NaiveDate {
-  NaiveDate::from_ymd_opt(2026, 11, 23).expect("a valid date")
-}
-
-/// The whole weeks from the seeded Monday to the Pacific Monday before the one the clock is in.
-fn weeks_to_last_pacific_week() -> i64 {
-  let today = Utc::now().with_timezone(&chrono_tz::America::Los_Angeles).date_naive();
-  let this_monday = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
-  let last_monday = this_monday - Days::new(7);
-  (last_monday - seeded_monday()).num_days() / 7
-}
 
 /// A GET of `path` on the server, as HTTP/1.0 so the answer carries no chunked framing. Returns the status and body.
 fn get(server: &Server, path: &str) -> (u16, String) {
@@ -88,7 +74,8 @@ fn the_token_usage_page_prices_the_seeded_ledger_through_the_server() {
   // writes the same calls, moved into the last Pacific week, where the server reads them.
   let usage = home.join("usage");
   fs::create_dir_all(&usage).expect("the usage directory is created");
-  write_shifted_to(&usage.join("ledger.sqlite3"), weeks_to_last_pacific_week()).expect("the ledger is written");
+  write_shifted_to(&usage.join("ledger.sqlite3"), weeks_to_last_pacific_week().expect("the last Pacific week"))
+    .expect("the ledger is written");
 
   let log = root.path().join("server.log");
   let server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);

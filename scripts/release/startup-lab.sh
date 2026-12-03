@@ -352,6 +352,8 @@ prepare_start() {
   mkdir -p "$LAB/start/$build" "$LAB/trials" "$run"
   ln -sfn "$TOOLS/startup-lab-launcher" "$LAB/start/$build/charliebot-server"
   ln -sfn "$LAB/bin-$build/charliebot" "$LAB/start/$build/charliebot"
+  # trial.sh copies the lab home's usage ledger with the mock-home beside its server binary.
+  ln -sfn "$TOOLS/mock-home" "$LAB/start/$build/mock-home"
   cmd_reset
   find "$seed" -type f -exec cat {} + >/dev/null
 }

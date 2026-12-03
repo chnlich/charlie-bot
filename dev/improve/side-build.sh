@@ -5,8 +5,9 @@
 #
 # The clone is $HOME/improve/$IMPROVE_DIRECTION/charlie-bot, the clone that round-cargo.sh builds in. It must be checked
 # out at <commit> with no tracked changes, and the script refuses before cargo runs otherwise. The build goes through
-# round-cargo.sh, into the direction's pinned target directory. The script copies charliebot-server and charliebot into
-# <dir> and writes <dir>/charliebot-server.source-commit, the record that dev/improve/side-binary.sh reads. <dir>
+# round-cargo.sh, into the direction's pinned target directory. The script copies charliebot-server, charliebot and
+# mock-home into <dir>, the mock-home that a trial of a seed with a usage ledger runs, and writes
+# <dir>/charliebot-server.source-commit, the record that dev/improve/side-binary.sh reads. <dir>
 # must not hold a charliebot-server already: each build takes a directory of its own, so no earlier side's binary
 # changes under its record.
 set -euo pipefail
@@ -37,9 +38,10 @@ changes=$(git -C "$clone" status --porcelain --untracked-files=no) || fail "cann
 
 # round-cargo.sh builds into this target directory; the copies below read from it.
 target="$HOME/.cache/improve-target/$IMPROVE_DIRECTION"
-( cd "$clone/rust" && "$SCRIPT_DIR/round-cargo.sh" build --locked --release -p charliebot-server -p charliebot-cli ) \
+( cd "$clone/rust" && "$SCRIPT_DIR/round-cargo.sh" build --locked --release \
+  -p charliebot-server -p charliebot-cli -p charliebot-mock-home ) \
   || fail "the build failed at $commit"
 mkdir -p -- "$dir"
-cp -- "$target/release/charliebot-server" "$target/release/charliebot" "$dir/"
+cp -- "$target/release/charliebot-server" "$target/release/charliebot" "$target/release/mock-home" "$dir/"
 side_binary_record_write "$dir/charliebot-server" "$commit"
 printf 'side-build: built %s into %s\n' "$commit" "$dir"

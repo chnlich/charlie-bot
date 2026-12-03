@@ -1,5 +1,6 @@
 //! The usage ledger that a version 16 home holds: `usage_ledger.sqlite3` at the home's root, beside the sessions. The
-//! usage page reads its ledger at `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`, so a seeded trial copies this file there.
+//! usage page reads its ledger at `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`, so a trial writes a copy of this ledger
+//! there, moved into the last Pacific week (`copy_seed_ledger`).
 //!
 //! The rows go through the usage feature's own writer (`UsageLedger::record_file_at`), so they hold the shape the capture
 //! writes. The writer takes each row's `captured_at` stamp as an argument, and this module passes `CAPTURED_AT`, so one
@@ -10,12 +11,15 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use charliebot_registry::usage::{RecordKind, UsageRecord};
-use charliebot_usage_page::UsageLedger;
+use charliebot_usage_page::{UsageLedger, Week};
 use chrono::{DateTime, TimeDelta};
+use jiff::Timestamp;
+use jiff::civil::{Date, date};
 
-/// The file's name at the home's root. A trial copies it to `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`.
+/// The file's name at the home's root. A trial writes a shifted copy to `<CHARLIEBOT_HOME>/usage/ledger.sqlite3`
+/// (`copy_seed_ledger`).
 pub(crate) const LEDGER_FILE: &str = "usage_ledger.sqlite3";
 /// The host every seeded row names.
 const HOST: &str = "mock-host";
@@ -23,6 +27,13 @@ const HOST: &str = "mock-host";
 const SIGNATURE: &str = "synthetic-v16";
 /// The `captured_at` stamp of every seeded row.
 const CAPTURED_AT: &str = "2026-12-03T00:00:00+00:00";
+
+/// The Monday of the seeded week that holds the priced model's 24 November call and the unpriced model's 26 November
+/// call. A shift of whole weeks moves this Monday to the Monday of the last Pacific week, which puts both calls in the
+/// usage page's last week.
+fn seeded_week_monday() -> Date {
+  date(2026, 11, 23)
+}
 
 /// The sources the ledger holds, each with the origin file its rows come from. A source's name is one of the usage
 /// page's cards.
@@ -127,6 +138,30 @@ pub fn write_shifted_to(path: &Path, weeks: i64) -> Result<()> {
     ledger.record_file_at(HOST, origin, SIGNATURE, &records, CAPTURED_AT)?;
   }
   ledger.close()
+}
+
+/// Writes to `output` the usage ledger that the seed home `seed` holds, every call moved into the last Pacific week, and
+/// returns the weeks moved. A seed without the ledger file is an error: a trial copies a ledger only where the seed has
+/// one.
+pub fn copy_seed_ledger(seed: &Path, output: &Path) -> Result<i64> {
+  if !seed.join(LEDGER_FILE).is_file() {
+    bail!("the seed home {} holds no usage ledger", seed.display());
+  }
+  let weeks = weeks_to_last_pacific_week()?;
+  write_shifted_to(output, weeks)?;
+  Ok(weeks)
+}
+
+/// The whole weeks from the seeded Monday to the Monday of the last Pacific week, the week before the one the server's
+/// clock is in. The usage page's weeks are Pacific calendar weeks, so this shift puts the seeded calls where the page
+/// reads them.
+pub fn weeks_to_last_pacific_week() -> Result<i64> {
+  let last = Week::last_before(Timestamp::now())?;
+  let days = seeded_week_monday()
+    .until(last.monday)
+    .context("the days from the seeded week to the last Pacific week")?
+    .get_days();
+  Ok(i64::from(days / 7))
 }
 
 /// The call time `ts` moved by `shift`, in the RFC 3339 form the seeded calls use.

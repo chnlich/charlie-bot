@@ -860,17 +860,28 @@ printf '{"side":"after","status":"seeded"}\\n' > "$out"
 `;
 const SEED_STUBS = {
   cargo: `#!/usr/bin/env bash
-case " $* " in
-  *" -p charliebot-mock-home "*)
-    mkdir -p target/release
-    printf '#!/usr/bin/env bash\\necho mock-test\\n' > target/release/mock-home
-    chmod +x target/release/mock-home ;;
-  *" -p charliebot-server "*)
-    mkdir -p "$CARGO_TARGET_DIR/release"
-    printf '#!/usr/bin/env bash\\nexit 0\\n' > "$CARGO_TARGET_DIR/release/charliebot-server"
-    chmod +x "$CARGO_TARGET_DIR/release/charliebot-server" ;;
-  *) printf 'cargo stub: no stub for %s\\n' "$*" >&2; exit 98 ;;
-esac
+args=" $* "
+target=target
+if [[ -n $CARGO_TARGET_DIR ]]; then
+  target=$CARGO_TARGET_DIR
+fi
+built=0
+if [[ $args == *" -p charliebot-mock-home "* ]]; then
+  mkdir -p "$target/release"
+  printf '#!/usr/bin/env bash\\necho mock-test\\n' > "$target/release/mock-home"
+  chmod +x "$target/release/mock-home"
+  built=1
+fi
+if [[ $args == *" -p charliebot-server "* ]]; then
+  mkdir -p "$target/release"
+  printf '#!/usr/bin/env bash\\nexit 0\\n' > "$target/release/charliebot-server"
+  chmod +x "$target/release/charliebot-server"
+  built=1
+fi
+if (( built == 0 )); then
+  printf 'cargo stub: no stub for %s\\n' "$*" >&2
+  exit 98
+fi
 `,
   'systemd-run': `#!/usr/bin/env bash
 # Runs the trial script that run.sh names, with the arguments after it.

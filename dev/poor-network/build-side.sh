@@ -38,8 +38,8 @@ build_side_root() {
   printf '%s\n' "$root"
 }
 
-# build_side_server <source directory> <side> <commit> <build root> <run directory>: builds the server and the CLI of
-# the source directory's rust workspace into <build root>/poor-network-<side>, writes
+# build_side_server <source directory> <side> <commit> <build root> <run directory>: builds the server, CLI and
+# mock-home of the source directory's rust workspace into <build root>/poor-network-<side>, writes
 # <run directory>/server-<side>.txt, and prints the server binary's path. A failed build, or one that leaves no
 # executable server, returns 1 after naming it.
 build_side_server() {
@@ -47,7 +47,7 @@ build_side_server() {
   local target=$build_root/poor-network-$side binary sha
   binary=$target/release/charliebot-server
   if ! (cd "$source_dir/rust" && CARGO_TARGET_DIR="$target" \
-    cargo build --release --locked -p charliebot-server -p charliebot-cli); then
+    cargo build --release --locked -p charliebot-server -p charliebot-cli -p charliebot-mock-home); then
     printf 'poor-network: the %s side did not build from %s\n' "$side" "$source_dir" >&2
     return 1
   fi

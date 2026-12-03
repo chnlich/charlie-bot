@@ -73,7 +73,8 @@ fn cron_yaml_writer_matches_pyyaml_safe_c_dumper_for_the_corpus() {
   assert_eq!(fixture["base_commit"], "d4021ce3993d7e36b2709f00caf578e1f8541407");
   let cases = fixture["cases"].as_array().unwrap();
   assert_eq!(cases.len(), corpus.len());
-  for ((value, rust), case) in corpus.iter().zip(&rust).zip(cases) {
+  let paired_cases = corpus.iter().zip(&rust).zip(cases);
+  for ((value, rust), case) in paired_cases {
     assert_eq!(case["request"]["value"], *value);
     assert_eq!(case["request"]["rust"], *rust);
     assert_eq!(

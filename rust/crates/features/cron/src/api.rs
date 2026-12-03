@@ -954,7 +954,8 @@ mod tests {
       ("0 8 * * *", "Mars/Olympus", "\"Mars/Olympus\""),
       ("0 8 * * *", "", "\"\""),
     ];
-    for (index, (cron, timezone, rejected)) in cases.into_iter().enumerate() {
+    let indexed_cases = cases.into_iter().enumerate();
+    for (index, (cron, timezone, rejected)) in indexed_cases {
       let name = format!("refused-{index}");
       let body = json!({"name": name, "cron": cron, "timezone": timezone, "prompt_file": prompt});
       let (status, response) = send(&router, "POST", "/api/cron/tasks", body).await;
@@ -1043,7 +1044,8 @@ mod tests {
       assert_eq!(after["cron"], "35 * * * *");
       assert_eq!(after["timezone"], "America/New_York");
       assert_eq!(after["enabled"], false);
-      for key in before.keys().filter(|key| !["cron", "timezone", "enabled"].contains(&key.as_str())) {
+      let kept_keys = before.keys().filter(|key| !["cron", "timezone", "enabled"].contains(&key.as_str()));
+      for key in kept_keys {
         assert_eq!(after[key], before[key], "{name}: {key} is kept");
       }
     }

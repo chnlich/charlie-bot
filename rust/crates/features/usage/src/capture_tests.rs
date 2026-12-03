@@ -1350,14 +1350,16 @@ fn cumulative_conversation_runs_sum_to_the_last_real_snapshot_and_rebuild_identi
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture_with(&home, &option("devin-test", "devin", "other"));
-  for (index, snapshot) in CONVERSATION_SNAPSHOTS.iter().enumerate() {
+  let indexed_snapshots = CONVERSATION_SNAPSHOTS.iter().enumerate();
+  for (index, snapshot) in indexed_snapshots {
     write_conversation_run(&home, index, *snapshot);
   }
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   capture_round(&mut ledger, &config, &registry);
   let reader = Connection::open(dir.path().join("ledger.sqlite3")).unwrap();
   let mut previous = [0, 0, 0];
-  for (index, snapshot) in CONVERSATION_SNAPSHOTS.iter().enumerate() {
+  let indexed_checks = CONVERSATION_SNAPSHOTS.iter().enumerate();
+  for (index, snapshot) in indexed_checks {
     let actual: (i64, i64, i64) = reader
       .query_row(
         "SELECT in_fresh, cache_read, output FROM usage WHERE record_id = ?",
@@ -1948,7 +1950,8 @@ fn malformed_backend_shapes_capture_nothing_and_mark_every_file() {
     r#"{"model": "vendor/claude-model"}"#,
   ];
   let usage_events = events(&[SHAPE_RESULT, r#"{"session_id": "claude-kept"}"#]);
-  for (index, metadata) in metadatas.into_iter().enumerate() {
+  let indexed_metadatas = metadatas.into_iter().enumerate();
+  for (index, metadata) in indexed_metadatas {
     write_thread_json(&home, "s-falsy", &format!("t{index}"), Some(metadata), &usage_events);
   }
   write_thread_json(&home, "s-falsy", "t-absent", Some(metadatas[5]), &usage_events);

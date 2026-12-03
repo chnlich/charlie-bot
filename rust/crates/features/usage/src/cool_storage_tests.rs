@@ -250,7 +250,8 @@ fn make_opencode_db(path: &Path, session_ids: &[&str]) {
   fs::create_dir_all(path.parent().expect("the store has a directory")).expect("the store directory");
   let connection = rusqlite::Connection::open(path).expect("the store opens");
   connection.execute_batch(OPENCODE_SCHEMA).expect("the schema is created");
-  for (index, session_id) in session_ids.iter().enumerate() {
+  let indexed_session_ids = session_ids.iter().enumerate();
+  for (index, session_id) in indexed_session_ids {
     let data = json!({
       "model": {"id": "vendor/opencode-model", "providerID": "opencode-account"},
       "tokens": {"input": 30, "output": 5, "cache": {"read": 2, "write": 1}},
@@ -471,7 +472,8 @@ fn transport_rule_deletes_reserved_names_and_rotations_inside_managed_dirs_only(
     cold.join("uploads").join("stdout.log"),
     cold.join("uploads").join("agent.raw.ndjson.1"),
   ];
-  for path in deleted.iter().chain(kept.iter()) {
+  let deleted_and_kept = deleted.iter().chain(kept.iter());
+  for path in deleted_and_kept {
     put(path, b"x", Some(ago(days(30))));
   }
 

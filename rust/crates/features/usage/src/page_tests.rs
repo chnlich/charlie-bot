@@ -150,7 +150,8 @@ fn value_end(body: &str, start: usize) -> usize {
   let mut depth = 0usize;
   let mut in_string = false;
   let mut escaped = false;
-  for (offset, &byte) in body.as_bytes()[start..].iter().enumerate() {
+  let indexed_bytes = body.as_bytes()[start..].iter().enumerate();
+  for (offset, &byte) in indexed_bytes {
     if in_string {
       match byte {
         _ if escaped => escaped = false,

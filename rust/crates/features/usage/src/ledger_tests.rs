@@ -381,7 +381,8 @@ fn pre_fix_ledger(raw: &Connection, served: &[UsageRecord], late: &[UsageRecord]
     .execute_batch("DROP TRIGGER IF EXISTS usage_agg_after_insert; DROP TRIGGER IF EXISTS usage_agg_after_update;")
     .unwrap();
   raw.execute_batch(&format!("{PRE_FIX_INSERT_TRIGGER}{PRE_FIX_UPDATE_TRIGGER}")).unwrap();
-  for rec in served.iter().chain(late) {
+  let served_and_late = served.iter().chain(late);
+  for rec in served_and_late {
     write_raw_usage(raw, rec);
   }
   let placeholders = vec!["?"; served.len()].join(",");

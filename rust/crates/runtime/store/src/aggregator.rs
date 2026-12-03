@@ -242,8 +242,8 @@ impl MessageAggregator {
       "id": event_id,
       "timestamp": event.field("timestamp").map(EventFields::to_owned_value).unwrap_or(Value::Null),
     });
-    if let Some(request_id) = event.field("request_id") {
-      message["request_id"] = request_id.to_owned_value();
+    if let Some(request_id) = event.field(event_types::REQUEST_ID) {
+      message[event_types::REQUEST_ID] = request_id.to_owned_value();
     }
     deltas.push(json!({"type": "message", "message": message}));
     Ok(deltas)

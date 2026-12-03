@@ -264,7 +264,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     payload.insert(task_routes::DELEGATE_REPO_PATH_FIELD.to_string(), json!(repo));
   }
   if let Some(request_id) = &cli.request_id {
-    payload.insert(task_routes::DELEGATE_REQUEST_ID_FIELD.to_string(), json!(request_id));
+    payload.insert(event_types::REQUEST_ID.to_string(), json!(request_id));
   }
 
   let readback_session = session_id.clone();

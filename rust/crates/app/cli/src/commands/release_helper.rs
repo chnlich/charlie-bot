@@ -1181,7 +1181,7 @@ fn write_message(args: &[String]) -> Result<i32, String> {
   let prompt = fs::read_to_string(prompt_path).map_err(|error| format!("{prompt_path}: {error}"))?;
   // The message route requires a request_id, which deduplicates a retried send; each trial message is a new send.
   let request_id = format!("trial-{}", uuid::Uuid::new_v4().simple());
-  let body = json!({ "content": prompt, "request_id": request_id });
+  let body = json!({ "content": prompt, (event_types::REQUEST_ID): request_id });
   fs::write(output_path, text_repr::json_dumps(&body, &text_repr::DEFAULT_JSON))
     .map_err(|error| format!("{output_path}: {error}"))?;
   Ok(0)

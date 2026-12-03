@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_core::event_types::{
-  INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED, TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS,
+  self, INPUT_EVENT_ID, OWNER_RUN_ID, TASK_CLOSE_REQUESTED, TURN_HOOKS, WEB_REPLY, WEB_REPLY_NOTICE, WEB_STATUS,
   WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_registry::FeatureContext;
@@ -298,10 +298,13 @@ pub(crate) async fn close_request_pending(store: &Arc<Store>, session_id: &str) 
     let facts = store.facts_of(&session)?;
     let newest = store.newest_run_record_sync(&session)?;
     let newest_run_id = newest.as_ref().map(|run| run.id.as_str());
-    let closed: HashSet<Option<&str>> =
-      facts.close_events.iter().map(|event| event.get("request_id").and_then(CompactValue::as_str)).collect();
+    let closed: HashSet<Option<&str>> = facts
+      .close_events
+      .iter()
+      .map(|event| event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str))
+      .collect();
     Ok(facts.close_requests.iter().any(|request| {
-      let request_id = request.get("request_id").and_then(CompactValue::as_str);
+      let request_id = request.get(event_types::REQUEST_ID).and_then(CompactValue::as_str);
       request.get(OWNER_RUN_ID).and_then(CompactValue::as_str) == newest_run_id && !closed.contains(&request_id)
     }))
   })

@@ -137,7 +137,7 @@ const SWITCH_BODY: BodyModel = BodyModel::required(SWITCH_FIELDS).forbid_extra()
 /// A refused POST gets no echo and sends a null `click_to_echo_ms`.
 const SEND_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&[EventKind::Send.as_str()])),
-  Field::required("request_id", FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
+  Field::required(event_types::REQUEST_ID, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
   Field::optional("click_to_response_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::optional("click_to_echo_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required("retries", FieldType::Integer).ge(Bound::Int(0)),
@@ -314,7 +314,7 @@ impl ClientEvent<'_> {
     let values = self.values;
     tracing::info!(
       kind = EventKind::Send.as_str(),
-      request_id = %text_field(values, "request_id"),
+      request_id = %text_field(values, event_types::REQUEST_ID),
       click_to_response_ms = %LogValue::of_int(integer_field(values, "click_to_response_ms")),
       click_to_echo_ms = %LogValue::of_int(integer_field(values, "click_to_echo_ms")),
       retries = %integer_field(values, "retries").expect("a required integer validates to a value"),

@@ -2988,7 +2988,7 @@ fn fold_task_facts_from(
     let position = offset + index;
     // A close-request replay looks for these lines in the raw history, so they are kept before the id check below.
     let event_type = ChatEventType::of(event.get("type").and_then(CompactValue::as_str));
-    let request_id = event.get("request_id").and_then(CompactValue::as_str);
+    let request_id = event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str);
     match &event_type {
       ChatEventType::TaskCloseRequested => {
         if let Some(request_id) = request_id {

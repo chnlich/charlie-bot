@@ -430,7 +430,7 @@ impl RunFacts {
       ChatEventType::RunLaunchWithheld => {}
       ChatEventType::RunStopRequested => {
         if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
-          let request_id = event.get("request_id").and_then(CompactValue::as_str).map(str::to_string);
+          let request_id = event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str).map(str::to_string);
           self.stop_requests.entry(run_id.to_string()).or_default().insert(request_id);
         }
       }
@@ -1255,7 +1255,7 @@ impl Store {
       Some(&event_id),
       None,
       [
-        ("request_id".to_string(), Value::String(request_id.to_string())),
+        (event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())),
         (event_types::RUN_ID.to_string(), Value::String(run_id.to_string())),
       ],
     );
@@ -1410,7 +1410,8 @@ pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(events: &[T], run_id: &str,
     let event = event.as_ref();
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_STOP_REQUESTED)
       && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-      && request_id.is_none_or(|request_id| event.get("request_id").and_then(CompactValue::as_str) == Some(request_id))
+      && request_id
+        .is_none_or(|request_id| event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id))
   })
 }
 

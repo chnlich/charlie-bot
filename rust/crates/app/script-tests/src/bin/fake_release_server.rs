@@ -601,7 +601,7 @@ fn first_command_lines(kind: &str) -> io::Result<Vec<u8>> {
 
 /// The server answers a message, an archive or a stop only with a request id.
 fn request_id_missing(request: &Value) -> bool {
-  request.get("request_id").and_then(Value::as_str).is_none_or(str::is_empty)
+  request.get(event_types::REQUEST_ID).and_then(Value::as_str).is_none_or(str::is_empty)
 }
 
 fn string_field<'a>(request: &'a Value, name: &str) -> io::Result<&'a str> {

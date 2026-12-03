@@ -185,7 +185,7 @@ fn delegation_request(session: &str, repo: &str, goal: &str) -> String {
     (BASE_BRANCH_FIELD): "main",
     (TASK_TYPE_FIELD): TaskType::ScriptRun.as_str(),
     (KEEP_WORKTREE_FIELD): true,
-    (task_routes::DELEGATE_REQUEST_ID_FIELD): format!("switch-delegation:{session}"),
+    (event_types::REQUEST_ID): format!("switch-delegation:{session}"),
   });
   text_repr::json_dumps(&body, &text_repr::DEFAULT_JSON)
 }

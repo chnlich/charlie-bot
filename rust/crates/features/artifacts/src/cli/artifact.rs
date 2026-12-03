@@ -297,7 +297,7 @@ fn delegate_cold_read(
       (COLD_READ_GENRE_FIELD): args.genre.as_str(),
       (COLD_READ_TRIGGER_FIELD): args.trigger,
     },
-    (task_routes::DELEGATE_REQUEST_ID_FIELD): request_id,
+    (event_types::REQUEST_ID): request_id,
   });
   let home = inputs.home.clone();
   let parent = session_id.to_string();

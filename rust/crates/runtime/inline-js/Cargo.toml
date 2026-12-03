@@ -8,7 +8,6 @@ publish.workspace = true
 # The minifier runs only in build.rs, so the server binary carries the table and none of the minifier. Every oxc
 # crate is pinned to one version: the lock fixes the minifier's output, and a bump is a reviewed change to the table.
 [dependencies]
-charliebot-core.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]

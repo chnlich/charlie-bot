@@ -5,8 +5,6 @@
 
 mod names;
 
-use charliebot_core::text_repr::sha256_bytes_hex;
-
 pub use names::{COMPRESSED, PASS_THROUGH};
 
 /// The pass-through table entry that the server renders by name. The name is written out, so the order of the lists
@@ -25,9 +23,4 @@ include!(concat!(env!("OUT_DIR"), "/inline_js_table.rs"));
 /// The row for `name`, if the table holds one.
 pub fn row(name: &str) -> Option<&'static Row> {
   ROWS.iter().find(|row| row.name == name)
-}
-
-/// The lowercase hex sha256 of `bytes`, the form each row's `sha256` takes.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-  sha256_bytes_hex(bytes)
 }

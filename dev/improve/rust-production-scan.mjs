@@ -3,23 +3,26 @@
 // prints, so a scan's pattern matches production lines only. With `--test`, it yields the other lines instead: the test
 // code that the default leaves out, in the same form.
 //
-// A test element is what an attribute marks as test-only: #[cfg(test)] on an item, a field, a variant, a statement or a
-// match arm, and #[test] or a path ending in ::test (such as #[tokio::test]) on a function. The element runs from its
-// first attribute to its last token, so production code after a test module stays. Also left out: the external module
-// file that a #[cfg(test)] `mod name;` names, the module files that file declares, and every file under a `tests/`
-// directory. The lexer skips strings, raw strings, chars, lifetimes and nested block comments, so a brace inside them
-// moves no element's end.
+// The files are the `.rs` files that git tracks under each directory named (see tracked-rust-files.mjs): ignored and
+// untracked files stay out. A test element is what an attribute marks as test-only: #[cfg(test)] on an item, a field, a
+// variant, a statement or a match arm, and #[test] or a path ending in ::test (such as #[tokio::test]) on a function.
+// The element runs from its first attribute to its last token, so production code after a test module stays. Also left
+// out: the external module file that a #[cfg(test)] `mod name;` names, the module files that file declares, and every
+// file under a `tests/` directory. The lexer skips strings, raw strings, chars, lifetimes and nested block comments, so
+// a brace inside them moves no element's end.
 //
 // A file that does not lex, whose delimiters do not balance, whose test element has no end this scan can find, or whose
 // module file is missing or ambiguous fails with its path and line on stderr and exit 1. Nothing reaches stdout then.
+// A path outside a git work tree, or a file argument that git does not track, fails with its path on stderr and exit 2.
 // The stderr summary line names the tool's revision, a hash of this file's text.
 //
 // Usage: node dev/improve/rust-production-scan.mjs [--test] <file-or-directory>...
 
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TrackedFilesError, trackedRustFiles } from './tracked-rust-files.mjs';
 
 const REVISION = createHash('sha256')
   .update(readFileSync(fileURLToPath(import.meta.url)))
@@ -623,18 +626,6 @@ function readUnit(display) {
   return { display, source, mask: new Uint8Array(source.text.length) };
 }
 
-// Every .rs file under `dir`, sorted. A `tests` directory is skipped unless `withTests` is set.
-function walk(dir, out, withTests) {
-  for (const name of readdirSync(dir).sort()) {
-    const entry = path.join(dir, name);
-    if (statSync(entry).isDirectory()) {
-      if (withTests || name !== 'tests') walk(entry, out, withTests);
-    } else if (name.endsWith('.rs')) {
-      out.push(entry);
-    }
-  }
-}
-
 // Whether a path has a component named `tests`, as the path is given.
 function underTests(p) {
   return path.normalize(p).split(path.sep).includes('tests');
@@ -647,12 +638,8 @@ function scan(args, testMode) {
   for (const arg of args) {
     if (!testMode && underTests(arg)) {
       process.stderr.write(`rust-production-scan: skipped ${arg}: under a tests/ directory\n`);
-    } else if (statSync(arg).isDirectory()) {
-      const found = [];
-      walk(arg, found, testMode);
-      for (const file of found) files.set(path.resolve(file), file);
     } else {
-      files.set(path.resolve(arg), arg);
+      for (const file of trackedRustFiles(arg, testMode)) files.set(path.resolve(file), file);
     }
   }
 
@@ -727,6 +714,10 @@ function run(argv) {
   try {
     return scan(args, testMode);
   } catch (error) {
+    if (error instanceof TrackedFilesError) {
+      process.stderr.write(`rust-production-scan: ${error.message}\n`);
+      return 2;
+    }
     if (!(error instanceof ScanError)) throw error;
     process.stderr.write(`rust-production-scan: ${error.message}\n`);
     return 1;

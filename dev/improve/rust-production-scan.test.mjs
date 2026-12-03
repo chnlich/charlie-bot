@@ -1,6 +1,7 @@
-// Tests of the Rust production scan's test mode, `--test`. The fixture tree holds one case of each test element that
-// the scanner's header comment lists. A fixture line that starts with `@` is test code, and the marker is not part of
-// the file. The default mode must print the unmarked lines, the test mode the marked ones, and the two share no line.
+// Tests of the Rust production scan: its two modes, its file set (the `.rs` files that git tracks) and its git errors.
+// The fixture tree holds one case of each test element that the scanner's header comment lists. A fixture line that
+// starts with `@` is test code, and the marker is not part of the file. The default mode must print the unmarked lines,
+// the test mode the marked ones, and the two share no line.
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +18,12 @@ const TREE = path.join(ROOT, 'tree');
 after(() => {
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
+
+// Runs git in `cwd` and fails the test when git fails.
+function git(cwd, args) {
+  const run = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`);
+}
 
 // The fixture files in the order the scan walks them.
 const FIXTURES = [
@@ -103,7 +110,8 @@ function unmark(marked) {
   );
 }
 
-// Writes the fixture tree under TREE, and returns the `path:line:text` rows that each mode must print.
+// Writes the fixture tree under TREE, tracks it in a git repository, and returns the `path:line:text` rows that each
+// mode must print.
 function buildTree() {
   const expected = { production: [], test: [], all: [] };
   for (const { path: file, marked } of FIXTURES) {
@@ -117,12 +125,15 @@ function buildTree() {
       (line.test ? expected.test : expected.production).push(row);
     });
   }
+  git(TREE, ['init', '-q']);
+  git(TREE, ['add', '--all']);
   return expected;
 }
 
-// Runs the scan on `.` from `cwd` in the given mode, and returns its status, its stdout lines and its stderr.
-function scanDirectory(mode, cwd = TREE) {
-  const args = mode === 'test' ? ['--test', '.'] : ['.'];
+// Runs the scan on `paths` (default `.`) from `cwd` in the given mode, and returns its status, its stdout lines and its
+// stderr.
+function scanDirectory(mode, cwd = TREE, paths = ['.']) {
+  const args = mode === 'test' ? ['--test', ...paths] : paths;
   const run = spawnSync(process.execPath, [SCAN, ...args], { cwd, encoding: 'utf8' });
   return { status: run.status, stdout: run.stdout.split('\n').filter((line) => line !== ''), stderr: run.stderr };
 }
@@ -149,10 +160,54 @@ test('the test mode fails on a file it cannot parse, as the default mode does', 
   const broken = path.join(ROOT, 'broken');
   fs.mkdirSync(path.join(broken, 'src'), { recursive: true });
   fs.writeFileSync(path.join(broken, 'src/bad.rs'), 'pub fn f() {\n  1\n');
+  git(broken, ['init', '-q']);
+  git(broken, ['add', '--all']);
   for (const mode of ['default', 'test']) {
     const run = scanDirectory(mode, broken);
     assert.equal(run.status, 1, mode);
     assert.deepEqual(run.stdout, [], mode);
     assert.match(run.stderr, /src\/bad\.rs:1: /, mode);
+  }
+});
+
+test('the scan reads only the .rs files that git tracks, in both modes', () => {
+  const repo = path.join(ROOT, 'tracked');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'target/\n');
+  fs.writeFileSync(path.join(repo, 'src/lib.rs'), 'pub fn f() -> u8 {\n  1\n}\n\n#[cfg(test)]\nmod tests {\n}\n');
+  fs.writeFileSync(path.join(repo, 'target/gen.rs'), 'pub fn g() {\n  for i in 0..3 {\n    let _ = i;\n  }\n}\n');
+  git(repo, ['init', '-q']);
+  git(repo, ['add', '--all']);
+  fs.writeFileSync(path.join(repo, 'src/untracked.rs'), 'pub fn h() {}\n');
+
+  const production = scanDirectory('default', repo);
+  const testMode = scanDirectory('test', repo);
+  assert.equal(production.status, 0, production.stderr);
+  assert.equal(testMode.status, 0, testMode.stderr);
+  assert.deepEqual(production.stdout, ['src/lib.rs:1:pub fn f() -> u8 {', 'src/lib.rs:2:  1', 'src/lib.rs:3:}']);
+  assert.deepEqual(testMode.stdout, ['src/lib.rs:5:#[cfg(test)]', 'src/lib.rs:6:mod tests {', 'src/lib.rs:7:}']);
+  assert.match(production.stderr, /: 1 files, 3 production lines,/);
+  assert.match(testMode.stderr, /: 1 files, 3 test lines,/);
+
+  // A file named on the command line is scanned when git tracks it, and stops the scan with its path when it does not.
+  const tracked = scanDirectory('default', repo, ['src/lib.rs']);
+  assert.equal(tracked.status, 0, tracked.stderr);
+  assert.deepEqual(tracked.stdout, ['src/lib.rs:1:pub fn f() -> u8 {', 'src/lib.rs:2:  1', 'src/lib.rs:3:}']);
+  const untracked = scanDirectory('default', repo, ['src/untracked.rs']);
+  assert.equal(untracked.status, 2, untracked.stderr);
+  assert.deepEqual(untracked.stdout, []);
+  assert.match(untracked.stderr, /src\/untracked\.rs is not a git-tracked file/);
+});
+
+test('a path outside a git work tree stops the scan and names the path, in both modes', () => {
+  const loose = path.join(ROOT, 'loose');
+  fs.mkdirSync(path.join(loose, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(loose, 'src/lib.rs'), 'pub fn f() {}\n');
+  for (const mode of ['default', 'test']) {
+    const run = scanDirectory(mode, loose, ['src']);
+    assert.equal(run.status, 2, mode);
+    assert.deepEqual(run.stdout, [], mode);
+    assert.match(run.stderr, /rust-production-scan: src is not inside a git work tree/, mode);
   }
 });

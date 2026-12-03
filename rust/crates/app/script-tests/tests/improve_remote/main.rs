@@ -5189,12 +5189,19 @@ fn a_round_prunes_the_tools_of_commits_that_no_live_process_names() {
 
 // The production scan (dev/improve/rust-production-scan.mjs), which the rounds scan Rust production code with.
 
-/// Writes each `(relative path, text)` fixture under `root`.
-fn write_fixtures(root: &Path, files: &[(&str, &str)]) {
+/// Writes each `(relative path, text)` fixture under the sandbox root, and tracks the tree in a git repository: the
+/// scan reads only the `.rs` files that git tracks.
+fn write_fixtures(sandbox: &Sandbox, files: &[(&str, &str)]) {
   for (relative, text) in files {
-    let path = root.join(relative);
+    let path = sandbox.root().join(relative);
     fs::create_dir_all(path.parent().expect("a fixture path has a parent")).expect("the fixture directory");
     fs::write(&path, text).expect("the fixture file");
+  }
+  for args in [["init", "-q"], ["add", "--all"]] {
+    let mut command = harness::command("git", &sandbox.env());
+    command.current_dir(sandbox.root()).args(args);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "git {args:?}: {}", run.describe());
   }
 }
 
@@ -5267,7 +5274,7 @@ pub fn after() -> u8 {
 #[ignore = "integration"]
 fn production_scan_keeps_production_code_after_test_elements_and_names_its_revision() {
   let sandbox = Sandbox::new();
-  write_fixtures(sandbox.root(), &[("src/lib.rs", PRODUCTION_AFTER_TEST_ELEMENTS)]);
+  write_fixtures(&sandbox, &[("src/lib.rs", PRODUCTION_AFTER_TEST_ELEMENTS)]);
   let run = production_scan(&sandbox, &["src/lib.rs"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(
@@ -5303,7 +5310,7 @@ test_item!();
 pub fn after() {}
 ";
   let sandbox = Sandbox::new();
-  write_fixtures(sandbox.root(), &[("src/lib.rs", MACROS), (".private/private.rs", "pub fn hidden() {}\n")]);
+  write_fixtures(&sandbox, &[("src/lib.rs", MACROS), (".private/private.rs", "pub fn hidden() {}\n")]);
   let run = production_scan(&sandbox, &["."]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(scanned_lines(&run.stdout, "src/lib.rs"), (1..=13).chain([16]).collect::<Vec<_>>(), "{}", run.describe());
@@ -5330,7 +5337,7 @@ mod literals {
 pub fn after() {}
 "##;
   let sandbox = Sandbox::new();
-  write_fixtures(sandbox.root(), &[("src/lib.rs", LITERALS)]);
+  write_fixtures(&sandbox, &[("src/lib.rs", LITERALS)]);
   let run = production_scan(&sandbox, &["src/lib.rs"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(scanned_lines(&run.stdout, "src/lib.rs"), vec![1, 15], "{}", run.describe());
@@ -5341,7 +5348,7 @@ pub fn after() {}
 fn production_scan_leaves_out_external_test_modules_and_tests_directories() {
   let sandbox = Sandbox::new();
   write_fixtures(
-    sandbox.root(),
+    &sandbox,
     &[
       (
         "src/lib.rs",
@@ -5378,7 +5385,7 @@ fn production_scan_fails_with_the_file_and_line_of_input_it_cannot_parse() {
   ];
   for (case, text, line) in cases {
     let sandbox = Sandbox::new();
-    write_fixtures(sandbox.root(), &[("src/bad.rs", text)]);
+    write_fixtures(&sandbox, &[("src/bad.rs", text)]);
     let run = production_scan(&sandbox, &["src/bad.rs"]);
     assert_eq!(run.code, 1, "{case}: {}", run.describe());
     assert!(run.stdout.is_empty(), "{case} printed production lines: {}", run.describe());

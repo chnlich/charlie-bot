@@ -65,7 +65,8 @@ The round does not reuse an earlier round's result as its current state.
 
 A round's scan of Rust production code goes through `$IMPROVE_KIT_DIR/dev/improve/rust-production-scan.mjs`.
 The tool yields the production lines of the Rust files or directories that the scan names, each with its file and line,
-and it leaves out the test items and the files under `tests/` directories.
+and it leaves out the test items and the files under `tests/` directories. It reads only the `.rs` files that git
+tracks, so ignored build output under `target/` and untracked files stay out.
 With `--test`, it yields the test lines instead, the lines it leaves out, in the same form.
 It fails with the file and line on input it cannot parse, so an empty result means that no production line matched.
 A round's report names the tool's revision for each scan it cites; the tool's stderr summary line carries that revision.

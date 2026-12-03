@@ -114,6 +114,13 @@ function rustFiles(repo, commit, files) {
       maxBuffer: MAX_BUFFER,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    // The scan reads the files that a git work tree tracks. The scratch tree becomes one whose index holds every
+    // archived file: --force keeps a .gitignore that the archive carries from leaving one out.
+    execFileSync('git', ['-C', scratch, 'init', '-q'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', scratch, 'add', '--force', '--all', '--', 'rust'], {
+      maxBuffer: MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let output;
     try {
       output = execFileSync(process.execPath, [SCAN, path.join(scratch, 'rust')], {

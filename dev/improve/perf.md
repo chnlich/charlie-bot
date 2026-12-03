@@ -74,13 +74,15 @@ shared task-tree load, and preserve both workloads between sides.
 Cold-query latency represents the first query with server content uncached, without changing the shared mock home.
 Take 10 cold samples per round and report their median.
 
-Slow-network page loads use the poor-network bench's shared link profile and shaping proxy. If the required relay cannot
-run on the host, report that defect instead of substituting another link model. A load includes the document, its GET
-API responses and its referenced static files in served order. Cold loads use one connection per fetch; warm loads use
-one kept-alive connection. Measure elapsed time from the document request until the final response byte and count all
-response-body bytes received by the client. The measured pages are the chat page with the largest mock-home session
-open, that session's events viewer and the home page. Each page takes 10 cold loads first, then 5 warm-up loads and
-10 warm loads, and reports the median of the 10 cold loads and of the 10 warm loads.
+Slow-network page loads use the poor-network bench's shared link profile and shaping proxy. The page-load driver is
+`dev/improve/page-load/`, and its relay is `dev/poor-network/relay.mjs`. If the required relay cannot run on the host,
+report that defect instead of substituting another link model. A load includes the document, its GET API responses and
+its referenced static files in served order, under one counting rule: each startup GET counts once; repeats of recurring
+polls (status, badge) do not count; the first status request counts; and each URL counts once. Cold loads use one
+connection per fetch; warm loads use one kept-alive connection. Measure elapsed time from the document request until the
+final response byte and count all response-body bytes received by the client. The measured pages are the chat page with
+the largest mock-home session open, that session's events viewer and the home page. Each page takes 10 cold loads first,
+then 5 warm-up loads and 10 warm loads, and reports the median of the 10 cold loads and of the 10 warm loads.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.
@@ -99,6 +101,9 @@ logs for a reviewer to verify the result. The mock home and host differ from pro
 comparable only within one round and do not represent production measurements. The round's retained evidence includes
 each timing side's raw measurements, in the side output location.
 The pull request cites the side record of each side that produced a figure, as Step 5 of `$IMPROVE_KIT_DIR/dev/improve/landing.md` sets.
+Each row records the driver commit id, the sha256 of `perf-side.sh`, the commit id or sha256 of `relay.mjs`, and the
+commit id of `perf.md`. Rows counted under different counting methods are not compared with each other; a comparison
+re-measures both sides under the current method.
 
 ## Expected Outputs
 - (none)

@@ -17,7 +17,7 @@ use charliebot_cli_common::fields::LIMIT;
 #[cfg(test)]
 use charliebot_compat::compression::gzip_level_one;
 use charliebot_compat::compression::{
-  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, gzip_level_four, json_bytes_response,
+  CompressedEncoding, ResponseEncoding, coded_entity_tag, coded_response, json_bytes_response,
 };
 use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
@@ -590,15 +590,16 @@ async fn events_jsonl(
   let encoding = ResponseEncoding::for_request(request.headers());
   if let Some(tail) = tail {
     let size = metadata.size();
-    // A window is gzip for every client that accepts gzip, whatever else the client accepts, so those clients get the
-    // same bytes. The full file below keeps `encoding`.
-    let wants_gzip = ResponseEncoding::for_gzip_request(request.headers()).compressed().is_some();
+    // A window takes brotli for a client that accepts it, else gzip, else identity (`for_window_request`). The coded
+    // form is kept per file version and request, so a repeat request reads the kept bytes. The full file below keeps
+    // `encoding`.
+    let window_coding = ResponseEncoding::for_window_request(request.headers()).compressed();
     let result = tokio::task::spawn_blocking(move || {
       let (body, start) = events_window(&path, size, tail, before)?;
-      // A window is a run of event rows that repeat their keys. Level 1's short hash chain misses those repeats;
-      // level 4 finds them (see `gzip_level_four`).
-      let compressed = wants_gzip
-        .then(|| CachedEncoding { encoding: CompressedEncoding::Gzip, bytes: Bytes::from(gzip_level_four(&body)) });
+      let compressed = window_coding.map(|coding| CachedEncoding {
+        encoding: coding,
+        bytes: negotiation::window_form(&path, &metadata, tail, before, coding, &body),
+      });
       Ok::<_, StoreError>((body, compressed, start))
     })
     .await;
@@ -883,7 +884,7 @@ mod tests {
   use charliebot_store::run_records::RunKind;
   use charliebot_store::{CompactValue, CreateTask, SESSION_NOT_FOUND_DETAIL, TaskCaller};
 
-  use charliebot_compat::compression::zstd_request_body;
+  use charliebot_compat::compression::{gzip_level_four, zstd_request_body};
 
   use super::*;
   use crate::test_support::{answer, create_node, feature_context, feature_context_with_auto};

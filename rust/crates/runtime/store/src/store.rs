@@ -415,6 +415,7 @@ pub struct Store {
   /// `tree_rows_lock`: one tree page's row computation runs at a time, so concurrent pages never walk the
   /// same histories in parallel.
   pub(crate) tree_rows_lock: StdMutex<()>,
+  pub(crate) tree_rows_lock_acquisitions: AtomicU64,
   pub(crate) history_work: HistoryWorkCounters,
   /// Reads of a node's history, each a call that hands out the live event list, cached or not.
   #[cfg(test)]
@@ -521,6 +522,7 @@ impl Store {
       held_run_lists: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),
       tree_rows_lock: StdMutex::new(()),
+      tree_rows_lock_acquisitions: AtomicU64::new(0),
       history_work: HistoryWorkCounters::default(),
       #[cfg(test)]
       history_reads: AtomicU64::new(0),

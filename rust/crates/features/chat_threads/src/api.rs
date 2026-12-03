@@ -28,6 +28,9 @@ static EMPTY_DERIVED: LazyLock<Arc<DerivedSidebarMap>> = LazyLock::new(|| Arc::n
 /// The controller fields an empty Threads view answers with, shared as [`EMPTY_DERIVED`] is.
 static EMPTY_SEQUENCE_FIELDS: LazyLock<HashMap<String, Map<String, Value>>> = LazyLock::new(HashMap::new);
 
+/// The switch that turns the blocking-thread list scan on or off.
+pub const USE_BLOCKING_CHAT_THREADS: &str = "USE_BLOCKING_CHAT_THREADS";
+
 /// The route table, built with the shared feature context.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new().route("/api/sessions/chat-threads", get_only(list_chat_threads)).with_state(Arc::clone(features))
@@ -44,6 +47,38 @@ pub(crate) fn matches(path: &str) -> bool {
 /// With `ids`, the route answers those named rows alone, as the sidebar's row refresh: the ids the view no longer holds
 /// come back in `gone`, and the rest in the compact column form the full list's rows take.
 async fn list_chat_threads(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+  list_chat_threads_with_mode(features, request, blocking_chat_threads_enabled_from_env()).await
+}
+
+async fn list_chat_threads_with_mode(
+  features: Arc<FeatureContext>,
+  request: Request<Body>,
+  blocking: bool,
+) -> Response {
+  if !blocking {
+    return list_chat_threads_sync(features, request);
+  }
+  tokio::task::spawn_blocking(move || list_chat_threads_sync(features, request))
+    .await
+    .expect("the chat-thread list task completes")
+}
+
+/// Whether the switch leaves the blocking-thread scan on: unset means on, and `0` or `false` (any case) off.
+fn blocking_chat_threads_enabled_from_env() -> bool {
+  blocking_chat_threads_enabled_from_value(std::env::var(USE_BLOCKING_CHAT_THREADS))
+}
+
+fn blocking_chat_threads_enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+  match value {
+    Ok(value) => {
+      let value = value.trim();
+      value != "0" && !value.eq_ignore_ascii_case("false")
+    }
+    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+  }
+}
+
+fn list_chat_threads_sync(features: Arc<FeatureContext>, request: Request<Body>) -> Response {
   let views = match features.store.view_subtree_roots() {
     Ok(views) => views,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
@@ -119,4 +154,107 @@ async fn list_chat_threads(State(features): State<Arc<FeatureContext>>, request:
     &sequence_fields,
     &CHAT_THREADS_MEMOS,
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use std::env::VarError;
+  use std::fs;
+
+  use axum::body::to_bytes;
+  use charliebot_core::config::CREDENTIALS_FILENAME;
+  use charliebot_core::credentials::load_credentials;
+  use charliebot_core::hot_reload::HotReload;
+  use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+  use charliebot_registry::store_hooks::store_hooks;
+  use charliebot_registry::{Registry, StartupState};
+  use charliebot_store::Store;
+  use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+  use serde_json::Value;
+
+  use super::*;
+
+  fn test_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+    let home = tempfile::tempdir().expect("a temporary home is available");
+    fs::write(home.path().join("config.yaml"), "").expect("the config file writes");
+    fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("the credentials file writes");
+    let mut registry = Registry::new();
+    registry.register_package("features.chat_threads", crate::register).expect("the chat threads package registers");
+    registry
+      .register_package("test.discord", |registry| {
+        registry.metadata_slot(MetadataSlot {
+          owner: "discord",
+          on: MetadataFile::Session,
+          after: None,
+          fields: vec![SlotField { name: "discord_origin", default: Value::Null }],
+        })?;
+        registry.thread_origin_field("discord", "discord_origin")
+      })
+      .expect("the test origin slot registers");
+    let registry = Arc::new(registry);
+    let loaded = registry.load_config(home.path()).expect("the synthetic config loads");
+    let store = Arc::new(
+      Store::new(loaded, registry.metadata_slots(), store_hooks(Arc::clone(&registry))).expect("the store opens"),
+    );
+    let config_registry = Arc::clone(&registry);
+    let config_home = home.path().to_path_buf();
+    let config = Arc::new(HotReload::new(
+      home.path().join("config.yaml"),
+      "chat_threads_api_test_config_reload_failed",
+      Box::new(move || config_registry.load_config(&config_home)),
+    ));
+    let credential_home = home.path().to_path_buf();
+    let credentials = Arc::new(HotReload::new(
+      home.path().join(CREDENTIALS_FILENAME),
+      "chat_threads_api_test_credentials_reload_failed",
+      Box::new(move || load_credentials(&credential_home)),
+    ));
+    (
+      home,
+      Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(StartupState::default()) }),
+    )
+  }
+
+  fn seed_thread(features: &FeatureContext) {
+    let mut meta = SessionMetadata::new("thread", "thread", TaskProfile::Manager);
+    meta.set_extra("discord_origin", json!({"guild_id": "guild", "thread_id": "thread"}));
+    let path = features.store.metadata_path(&meta.id);
+    fs::create_dir_all(path.parent().expect("a session file has a directory"))
+      .expect("the session directory is created");
+    fs::write(path, meta.to_json_string(&features.registry.metadata_slots(), true)).expect("the metadata is written");
+  }
+
+  fn list_request() -> Request<Body> {
+    Request::builder()
+      .method("GET")
+      .uri("/api/sessions/chat-threads?ids=thread")
+      .body(Body::empty())
+      .expect("the request builds")
+  }
+
+  async fn response_json(response: Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.expect("the body reads"))
+      .expect("the list response is JSON")
+  }
+
+  #[tokio::test]
+  async fn the_blocking_and_direct_list_paths_answer_the_same_rows() {
+    let (_home, features) = test_features();
+    seed_thread(&features);
+
+    let direct = response_json(list_chat_threads_with_mode(Arc::clone(&features), list_request(), false).await).await;
+    let blocking = response_json(list_chat_threads_with_mode(features, list_request(), true).await).await;
+    assert_eq!(direct, blocking);
+    assert_eq!(direct["sessions"]["name"], json!(["thread"]));
+    assert_eq!(direct["gone"], json!([]));
+  }
+
+  #[test]
+  fn the_blocking_switch_is_on_unless_it_reads_zero_or_false() {
+    assert!(blocking_chat_threads_enabled_from_value(Err(VarError::NotPresent)));
+    assert!(blocking_chat_threads_enabled_from_value(Ok("1".to_string())));
+    assert!(!blocking_chat_threads_enabled_from_value(Ok("0".to_string())));
+    assert!(!blocking_chat_threads_enabled_from_value(Ok(" FALSE ".to_string())));
+  }
 }

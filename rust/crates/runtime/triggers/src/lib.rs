@@ -4,6 +4,7 @@ mod end_record;
 mod entry;
 mod held_session;
 mod trigger_index;
+mod trigger_list;
 pub mod triggers;
 
 pub use entry::register;

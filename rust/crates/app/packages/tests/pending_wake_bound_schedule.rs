@@ -192,6 +192,21 @@ async fn a_malformed_task_file_holds_no_wake_and_blocks() {
   assert!(is_block(&result), "{result:?}");
 }
 
+#[tokio::test]
+async fn a_malformed_bound_session_history_holds_no_wake_and_its_state_read_fails() {
+  let home = Home::new();
+  home.seed_manager("root", None);
+  home.write_task("bound-task", "root", true);
+  let history = home.features.store.chat_events_path("root");
+  fs::create_dir_all(history.parent().expect("the history has a directory")).expect("the data directory");
+  fs::write(&history, "{\"id\":\"bad-import\",\"type\":\"task_imported\",\"pending_inputs\":[{}]}\n")
+    .expect("the malformed history writes");
+  let error = home.features.store.task_state("root").expect_err("the malformed task fold still fails");
+  assert!(error.to_string().contains("without a stable input_id"), "{error}");
+  let result = home.answer("root").await;
+  assert!(is_block(&result), "{result:?}");
+}
+
 /// The check's time for a turn that leaves no wake under 45 open children: the whole subtree is read, and the entry must
 /// answer within 2 s. A task bound to a session outside the subtree keeps the cron read live without a wake. Run with
 /// `--ignored --nocapture` to see the timings.

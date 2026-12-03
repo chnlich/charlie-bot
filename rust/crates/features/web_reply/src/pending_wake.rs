@@ -14,6 +14,7 @@ use charliebot_core::event_types::{TURN_HOOKS, WEB_STATUS};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
+use charliebot_store::TaskTreeSnapshot;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_triggers::triggers::TriggerManager;
@@ -25,6 +26,9 @@ use crate::status_record::WAITING_FIELD;
 
 /// The check's name in the turn-end check list.
 pub const PENDING_WAKE_ENTRY: &str = "pending-wake";
+
+/// The switch that turns the direct snapshot traversal on or off.
+pub const USE_DIRECT_PENDING_WAKE: &str = "USE_DIRECT_PENDING_WAKE";
 
 /// The reason of a turn's first miss: the states a line can be in when its turn ends with the task open.
 const BLOCK_REASON: &str = concat!(
@@ -66,13 +70,36 @@ struct TreePage {
 
 /// Answers the check for one turn of a turn-end run.
 pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<CheckResult> {
-  if !web_turn_checks_apply(input) || wake_found(features, input).await? {
+  if !web_turn_checks_apply(input) {
+    return Ok(CheckResult::Pass);
+  }
+  let wake = if direct_pending_wake_enabled_from_env() {
+    wake_found_blocking(features, input).await?
+  } else {
+    wake_found(features, input).await?
+  };
+  if wake {
     return Ok(CheckResult::Pass);
   }
   if blocked_before(&input.turn) {
     return Ok(CheckResult::Notice(NOTICE.to_string()));
   }
   Ok(CheckResult::Block(BLOCK_REASON.to_string()))
+}
+
+/// Whether the switch leaves the direct snapshot traversal on: unset means on, and `0` or `false` (any case) off.
+fn direct_pending_wake_enabled_from_env() -> bool {
+  direct_pending_wake_enabled_from_value(std::env::var(USE_DIRECT_PENDING_WAKE))
+}
+
+fn direct_pending_wake_enabled_from_value(value: Result<String, std::env::VarError>) -> bool {
+  match value {
+    Ok(value) => {
+      let value = value.trim();
+      value != "0" && !value.eq_ignore_ascii_case("false")
+    }
+    Err(std::env::VarError::NotPresent | std::env::VarError::NotUnicode(_)) => true,
+  }
 }
 
 /// Whether the turn already blocked on this check: one of its `turn_hooks` records holds the block.
@@ -98,6 +125,32 @@ async fn wake_found(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow
     return Ok(true);
   }
   subtree_holds_wake(features, &input.session_id, &scheduled).await
+}
+
+/// The direct wake answer, with every synchronous metadata, schedule, trigger and tree read on a blocking thread.
+async fn wake_found_blocking(features: &Arc<FeatureContext>, input: &TurnInput) -> anyhow::Result<bool> {
+  let features = Arc::clone(features);
+  let session_id = input.session_id.clone();
+  let status = input.status.clone();
+  tokio::task::spawn_blocking(move || wake_found_direct(&features, &session_id, &status))
+    .await
+    .context("join the pending-wake read")?
+}
+
+/// Whether the session or an open descendant holds a wake, read from one task-tree snapshot and no tree-page rows.
+fn wake_found_direct(features: &Arc<FeatureContext>, session_id: &str, status: &Value) -> anyhow::Result<bool> {
+  if waiting_on_user(status)? {
+    return Ok(true);
+  }
+  if dir_wake(features, session_id)? {
+    return Ok(true);
+  }
+  let scheduled = (features.registry.bound_next_fire_reader()?)(features, UtcDateTime::now())?;
+  if scheduled.contains(session_id) || pending_trigger_count_sync(features, session_id)? > 0 {
+    return Ok(true);
+  }
+  let snapshot = features.store.task_tree_snapshot()?;
+  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled)
 }
 
 /// Whether the turn's stored status lists a Waiting on you item. A turn with no stored status lists none.
@@ -130,6 +183,56 @@ async fn pending_trigger_count(features: &FeatureContext, session_id: &str) -> a
   let manager = features.startup.require::<Arc<TriggerManager>>()?;
   let triggers = manager.list_triggers(session_id).await?;
   Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
+}
+
+/// The number of a session's pending delayed triggers, read through the trigger list's blocking form.
+fn pending_trigger_count_sync(features: &FeatureContext, session_id: &str) -> anyhow::Result<usize> {
+  let manager = features.startup.require::<Arc<TriggerManager>>()?;
+  let triggers = manager.list_triggers_sync(session_id)?;
+  Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
+}
+
+/// Whether an open child of `parent_id` holds a wake, matching the inclusion rule of
+/// `tree_page(include_archived=false)` without computing the page's rows. An archived parent keeps an open child only
+/// while running work lives below that child; an unarchived parent keeps every open child without scanning below it.
+fn subtree_holds_wake_direct(
+  features: &Arc<FeatureContext>,
+  snapshot: &TaskTreeSnapshot,
+  parent_id: &str,
+  scheduled: &HashSet<String>,
+) -> anyhow::Result<bool> {
+  snapshot.meta(parent_id)?;
+  let parent_archived = snapshot.archived(parent_id)?;
+  let mut open = Vec::new();
+  for child_id in snapshot.child_ids(Some(parent_id)) {
+    if features.store.task_state_fast(child_id)? != OPEN {
+      continue;
+    }
+    if features.store.task_tree_activity(child_id)?.work_state == RUNNING {
+      return Ok(true);
+    }
+    if !parent_archived || snapshot.has_running_descendant(&features.store, child_id)? {
+      open.push(child_id.clone());
+    }
+  }
+  for child_id in &open {
+    if dir_wake(features, child_id)? || scheduled.contains(child_id) {
+      return Ok(true);
+    }
+  }
+  for child_id in &open {
+    if pending_trigger_count_sync(features, child_id)? > 0 {
+      return Ok(true);
+    }
+  }
+  for child_id in &open {
+    if !snapshot.child_ids(Some(child_id)).is_empty()
+      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled)?
+    {
+      return Ok(true);
+    }
+  }
+  Ok(false)
 }
 
 /// Whether an open child of `parent_id` holds a wake. The children's pages are read to the last page unless a child
@@ -194,6 +297,7 @@ async fn subtree_page(
 
 #[cfg(test)]
 mod tests {
+  use std::env::VarError;
   use std::fs;
 
   use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
@@ -412,5 +516,143 @@ mod tests {
       home.seed_worker(&format!("child-{index:03}"), Some(&root));
     }
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+  }
+
+  async fn close_task(home: &Home, session_id: &str) {
+    home.append(session_id, json!({"type": "task_closed", "outcome": "completed"})).await;
+  }
+
+  /// A closed root, its open child and the child's closed but running worker: the child is archived only by inheritance.
+  async fn archived_open_child_case() -> (Home, String, String) {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let child = home.child(&root, "child").await;
+    let grandchild = home.worker(&child, "grandchild").await;
+    close_task(&home, &grandchild).await;
+    close_task(&home, &root).await;
+    running_run(&home, &grandchild);
+    (home, root, child)
+  }
+
+  #[tokio::test]
+  async fn an_archived_open_child_with_a_running_closed_descendant_keeps_its_own_wakes() {
+    for wake in ["waiting", "trigger", "schedule"] {
+      let (home, root, child) = archived_open_child_case().await;
+      match wake {
+        "waiting" => {
+          update_metadata(&home, &child, |meta| {
+            meta.set_extra(WEB_STATUS, json!({"waiting": [{"text": "an answer"}]}));
+          })
+          .await;
+        }
+        "trigger" => add_pending_trigger(&home, &child, "t0"),
+        _ => {}
+      }
+      let scheduled = if wake == "schedule" { HashSet::from([child.clone()]) } else { HashSet::new() };
+      let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
+      let direct =
+        subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled).expect("the direct subtree answers");
+      let legacy = subtree_holds_wake(&home.features, &root, &scheduled).await.expect("the tree-page subtree answers");
+      assert_eq!(direct, legacy, "{wake}: the direct and tree-page inclusion rules differ");
+      assert!(direct, "{wake}: the retained archived child's own wake is read");
+      if wake != "schedule" {
+        assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass, "{wake}");
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn an_archived_open_child_without_running_descendant_is_skipped() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let child = home.child(&root, "child").await;
+    update_metadata(&home, &child, |meta| {
+      meta.set_extra(WEB_STATUS, json!({"waiting": [{"text": "an answer"}]}));
+    })
+    .await;
+    close_task(&home, &root).await;
+    let snapshot = home.features.store.task_tree_snapshot().expect("the tree snapshot builds");
+    let scheduled = HashSet::new();
+    let direct =
+      subtree_holds_wake_direct(&home.features, &snapshot, &root, &scheduled).expect("the direct subtree answers");
+    let legacy = subtree_holds_wake(&home.features, &root, &scheduled).await.expect("the tree-page subtree answers");
+    assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
+    assert!(!direct);
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+  }
+
+  #[tokio::test]
+  async fn an_unarchived_parent_pays_for_no_descendant_activity_scan() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let child = home.child(&root, "child").await;
+    let grandchild = home.worker(&child, "grandchild").await;
+    close_task(&home, &grandchild).await;
+    let calls = home.features.store.task_tree_activity_call_count();
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(home.features.store.task_tree_activity_call_count() - calls, 1, "only the open child itself is read");
+  }
+
+  #[tokio::test]
+  async fn the_direct_check_returns_while_the_tree_rows_lock_is_held() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let store = std::sync::Arc::clone(&home.features.store);
+    let (acquired_send, acquired) = std::sync::mpsc::channel();
+    let (release_send, release) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+      let _held = store.lock_tree_rows_for_test();
+      acquired_send.send(()).expect("the acquisition is reported");
+      let _ = release.recv();
+    });
+    acquired.recv_timeout(std::time::Duration::from_secs(1)).expect("the holder takes the tree rows lock");
+    let locks = home.features.store.tree_rows_lock_count();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), answer(&home, &web_turn(&root)))
+      .await
+      .expect("the check answers within one second");
+    assert_eq!(result, CheckResult::Block(BLOCK_REASON.to_string()));
+    assert_eq!(home.features.store.tree_rows_lock_count(), locks);
+    drop(release_send);
+    holder.join().expect("the lock holder finishes");
+  }
+
+  #[tokio::test]
+  async fn a_trigger_record_without_a_status_reads_as_pending() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let directory = home.features.store.session_dir(&root).join("triggers");
+    fs::create_dir_all(&directory).expect("the triggers directory");
+    let record = json!({
+      "id": "t0",
+      "session_id": &root,
+      "fire_at": "2026-11-22T00:00:00Z",
+      "message": "wake",
+    });
+    fs::write(directory.join("t0.json"), record.to_string()).expect("the trigger record");
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn an_unreadable_triggers_directory_fails_the_check() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    fs::write(home.features.store.session_dir(&root).join("triggers"), "not a directory").expect("the trigger path");
+    assert!(check_pending_wake(&home.features, &web_turn(&root)).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn the_legacy_page_path_still_finds_a_wake() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    add_pending_trigger(&home, &root, "t0");
+    assert!(wake_found(&home.features, &web_turn(&root)).await.expect("the legacy path answers"));
+  }
+
+  #[test]
+  fn the_direct_switch_is_on_unless_it_reads_zero_or_false() {
+    assert!(direct_pending_wake_enabled_from_value(Err(VarError::NotPresent)));
+    assert!(direct_pending_wake_enabled_from_value(Ok("1".to_string())));
+    assert!(!direct_pending_wake_enabled_from_value(Ok("0".to_string())));
+    assert!(!direct_pending_wake_enabled_from_value(Ok(" FALSE ".to_string())));
   }
 }

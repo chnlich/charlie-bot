@@ -69,7 +69,7 @@ pub(crate) const LIFECYCLE_STATE_TYPES: &[&str] =
 // The facts a node's Run verdicts read: terminal outcomes and stop requests.
 const RUN_FACT_TYPES: &[&str] = &[event_types::RUN_FINISHED, event_types::RUN_STOP_REQUESTED];
 // Bound on the non-archived descendants one subtree walk may hold. Archived ones do not count.
-const TASK_DESCENDANT_NODE_LIMIT: usize = 1000;
+pub(crate) const TASK_DESCENDANT_NODE_LIMIT: usize = 1000;
 const SUCCESSOR_HOP_LIMIT: usize = 100;
 const TASK_FACTS_STOP_CHECK_INTERVAL: usize = 256;
 /// The refusal for an agent create outside its own open manager task (`task_sessions.AGENT_CREATE_SCOPE_REFUSAL`).
@@ -300,7 +300,7 @@ fn history_paths(ids: &[String]) -> StoreResult<Vec<CString>> {
 /// A shared task-tree index snapshot for read-only projections.
 #[derive(Clone)]
 pub struct TaskTreeSnapshot {
-  index: Arc<TreeIndex>,
+  pub(crate) index: Arc<TreeIndex>,
 }
 
 impl TaskTreeSnapshot {
@@ -1152,6 +1152,7 @@ impl Store {
       return Ok(page);
     }
     let _computing = self.tree_rows_lock.lock().expect("tree rows lock is not poisoned");
+    self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     // Another request may have filled the memo while this one waited for the computation lock.
     if let Some(page) = self.memoized_tree_page(key)? {
       return Ok(page);

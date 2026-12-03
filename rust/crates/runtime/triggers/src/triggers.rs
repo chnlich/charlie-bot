@@ -45,6 +45,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::end_record::{self, EndSource, RemoteTargetEnd, SLURM_TERMINAL_STATES};
 use crate::held_session::{self, HeldEnd, HeldSessions, HeldTarget, PRODUCTION_TIMING, SshArgv};
 use crate::trigger_index::{self, TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
+use crate::trigger_list;
 
 /// The maximum number of pending triggers for one session.
 pub const MAX_PENDING_TRIGGERS: usize = 5;
@@ -517,26 +518,14 @@ impl TriggerManager {
   /// One session's trigger files, in newest-first creation order.
   pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
     let directory = self.triggers_dir(session_id);
-    match tokio::fs::metadata(&directory).await {
-      Ok(_) => {}
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-      Err(error) => return Err(error).with_context(|| format!("stat {}", directory.display())),
-    }
-    let directory_for_walk = directory.clone();
-    let files = tokio::task::spawn_blocking(move || trigger_files::iter_trigger_file_stats(directory_for_walk))
+    tokio::task::spawn_blocking(move || trigger_list::list(&directory))
       .await
-      .context("trigger-file stat walk task failed")??;
-    let mut triggers = Vec::new();
-    for (path, _stat) in files {
-      match self.load_trigger_path(&path).await {
-        Ok(trigger) => triggers.push(trigger),
-        Err(error) => {
-          tracing::warn!(target: "charliebot_triggers", path = %path.display(), error = %error, "trigger_load_failed")
-        }
-      }
-    }
-    triggers.sort_by_key(|trigger| std::cmp::Reverse(trigger.created_at));
-    Ok(triggers)
+      .context("trigger-file list task failed")?
+  }
+
+  /// One session's trigger files for a caller already on a blocking thread, through the same list implementation.
+  pub fn list_triggers_sync(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
+    trigger_list::list(&self.triggers_dir(session_id))
   }
 
   /// One pending trigger cancelled, with its waiter stopped. Returns whether this call cancelled it: a trigger that is

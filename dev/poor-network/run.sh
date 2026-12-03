@@ -487,20 +487,60 @@ else
     "$mock_bin" generate "$mock_home" --sessions "$mock_sessions" --shape "$home_shape"
   fi
 fi
-# Both sides read a copy of the home that this run owns: the shared home is also the improve trials' seed, and a change
-# to it would move the newest-row targets between the sides. The copy's content hash is recorded, and each side checks
-# it before the side starts.
-seed_dir="$run_dir/seed"
-mkdir -p "$seed_dir"
-seed_copy="$seed_dir/$(basename "$mock_home")"
-cp -a "$mock_home" "$seed_copy"
-seed_hash=$(seed_content_hash "$seed_copy")
+# Each side reads a copy of the home that this run owns: the shared home is also the improve trials' seed, and a change
+# to it would move the newest-row targets between the sides. Each side copies the home into a scratch directory of its
+# own, under the out directory so that it lies on the run directory's filesystem, and the run removes the scratch
+# directories when it ends. The run records the home's content hash here, and each side checks its copy's hash before
+# the side starts.
+seed_scratch_dirs=()
+remove_seed_scratch() {
+  local scratch
+  for scratch in ${seed_scratch_dirs[@]+"${seed_scratch_dirs[@]}"}; do
+    rm -rf -- "$scratch"
+  done
+}
+trap remove_seed_scratch EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+seed_hash=$(seed_content_hash "$mock_home")
 if [[ -n $before_run && $seed_hash != "$expected_seed_hash" ]]; then
-  die 2 "seed checksum mismatch: $seed_copy has $seed_hash, stored before side $before_run has $expected_seed_hash"
+  die 2 "seed checksum mismatch: $mock_home has $seed_hash, stored before side $before_run has $expected_seed_hash"
 fi
-printf '%s  %s\n' "$seed_hash" "$seed_copy" > "$run_dir/seed.sha256"
-echo "poor-network: seed $mock_home copied to $seed_copy (content sha256 $seed_hash)"
-mock_home=$seed_copy
+printf '%s  %s\n' "$seed_hash" "$mock_home" > "$run_dir/seed.sha256"
+# The source's manifest.json names the test data this run measured: its sha256 goes beside seed.sha256.
+[[ -f $mock_home/manifest.json ]] || die 2 "$mock_home has no manifest.json"
+manifest_hash=$(sha256sum "$mock_home/manifest.json" | cut -d' ' -f1)
+printf '%s  %s\n' "$manifest_hash" "$mock_home/manifest.json" > "$run_dir/seed-manifest.sha256"
+echo "poor-network: seed $mock_home content sha256 $seed_hash"
+
+# stage_side_seed SIDE: copies the home into the side's scratch directory, checks the copy's content hash against the
+# run's, and writes <run dir>/SIDE-seed.sha256 naming the scratch directory. It sets side_seed_home to the copy. The
+# copy runs before the side starts, so it lies outside the side's timed interval.
+stage_side_seed() {
+  local name=$1 scratch copy_hash
+  # The callers run this inside a || list, where bash ignores set -e, so each step that could fail names its own exit.
+  scratch=$(mktemp -d "$out_dir/.seed-$name-XXXXXX") || die 1 "the $name side's scratch directory was not created"
+  seed_scratch_dirs+=("$scratch")
+  side_seed_home=$scratch/$(basename "$mock_home")
+  cp -a "$mock_home" "$side_seed_home" || die 1 "the $name side's seed copy of $mock_home failed"
+  copy_hash=$(seed_content_hash "$side_seed_home") || die 1 "the $name side's seed copy $side_seed_home was not hashed"
+  [[ $copy_hash == "$seed_hash" ]] \
+    || die 1 "the $name side's seed copy $side_seed_home has $copy_hash; the run recorded $seed_hash"
+  printf '%s  %s\n' "$copy_hash" "$scratch" > "$run_dir/$name-seed.sha256"
+  echo "poor-network: $name side seed $mock_home copied to $scratch (content sha256 $copy_hash)"
+}
+
+# run_staged_side SIDE DIR ARGS...: stages the side's seed copy, then runs run_side from DIR in the background and waits.
+# bash starts a background job with INT ignored, so the subshell restores the default: Ctrl-C reaches the side as it
+# does in the foreground, and the job keeps the run's stdin. The wait returns when INT or TERM arrives, so the run's
+# trap removes the scratch directories at once rather than when the side ends.
+run_staged_side() {
+  local name=$1 dir=$2
+  shift 2
+  stage_side_seed "$name"
+  (trap - INT; cd "$dir" && run_side "$name" "$@") <&0 &
+  wait "$!"
+}
 
 node "$BENCH_DIR/reply.mjs" "$run_dir/replies"
 
@@ -545,9 +585,6 @@ run_side() {
   # TMPDIR is short and writable, so Chrome gets it back beside the trial's long one.
   export POOR_NETWORK_CHROME_TMPDIR=${TMPDIR:-/tmp}
   export TRIAL_PORT_MIN=$BENCH_PORT_MIN TRIAL_PORT_MAX=$BENCH_PORT_MAX
-  # The seed copy must still hold the hash recorded at the run's start before this side reads it.
-  [[ $(seed_content_hash "$mock_home") == "$seed_hash" ]] \
-    || die 1 "the seed copy $mock_home changed since the run recorded $seed_hash; the $name side did not start"
   # The after side of one invocation checks its newest-row targets against the before side's JSON.
   local expect_args=() reps_args=() shots_args=()
   [[ -z $scenario_repetitions ]] || reps_args=(--scenario-repetitions "$scenario_repetitions")
@@ -566,10 +603,10 @@ run_side() {
   set +e
   systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 \
     --unit="pn-$run_id-$name" "$trial_script" --serve --in-caller-scope \
-    --tree-root "$trial_root" --seed-home "$mock_home" \
+    --tree-root "$trial_root" --seed-home "$side_seed_home" \
     "$commit" "$server_bin" -- \
     node "$BENCH_DIR/bench.mjs" --side "$name" --out "$run_dir/$name.json" \
-      --mock-home "$mock_home" --mock-home-bin "$mock_bin" --reply-dir "$run_dir/replies" \
+      --mock-home "$side_seed_home" --mock-home-bin "$mock_bin" --reply-dir "$run_dir/replies" \
       --assets "$POOR_NETWORK_ASSETS" --commit "$label" --harness-commit "$harness_commit" \
       --harness-tree "$harness_tree" --sync-commit "$sync_commit" \
       --repetitions "$repetitions" --scenarios "$side_scenarios" --open-conditions "$side_conditions" \
@@ -635,8 +672,8 @@ measure_before() {
   echo "poor-network: before commit $before_commit from $before_clone"
   name_trial_commit "$before_commit" "$before_clone"
   before_bin=$(build_side_server "$before_src" before "$before_commit" "$build_root" "$run_dir")
-  (cd "$before_src" && run_side before "$bench_trial_script" "$before_commit" "$before_bin" \
-    "$side_scenarios" "$side_conditions") \
+  run_staged_side before "$before_src" "$bench_trial_script" "$before_commit" "$before_bin" \
+    "$side_scenarios" "$side_conditions" \
     || die "$?" "the before side failed; see $run_dir/before.json"
 }
 
@@ -740,8 +777,8 @@ fi
 
 if [[ $side == after || $side == both ]]; then
   name_trial_commit "$after_commit" "$after_src"
-  (cd "$after_src" && run_side after "$bench_trial_script" "$after_commit" "$after_bin" \
-    "$scenarios" "$open_conditions") \
+  run_staged_side after "$after_src" "$bench_trial_script" "$after_commit" "$after_bin" \
+    "$scenarios" "$open_conditions" \
     || die "$?" "the after side failed; see $run_dir/after.json"
 fi
 

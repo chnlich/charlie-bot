@@ -595,8 +595,8 @@ test('a marker that a dead side left is named and removed, and it never counts a
 test('both bench sides use the trial script from the bench tree', () => {
   const source = fs.readFileSync(RUN, 'utf8');
   assert.match(source, /bench_trial_script="\$tree\/scripts\/release\/trial\.sh"/);
-  assert.match(source, /run_side before "\$bench_trial_script"/);
-  assert.match(source, /run_side after "\$bench_trial_script"/);
+  assert.match(source, /run_staged_side before "\$before_src" "\$bench_trial_script"/);
+  assert.match(source, /run_staged_side after "\$after_src" "\$bench_trial_script"/);
 });
 
 // trial.sh's preflight refuses a socket path of 108 bytes or more. Its trial tree is <root>/trial-<12 hex>, its temp
@@ -677,9 +677,9 @@ test('run.sh answers the trial\'s probe with the bench home\'s stand-in endpoint
 test('run.sh names each side\'s commit in the bench tree before that side\'s trial starts', () => {
   const source = fs.readFileSync(RUN, 'utf8');
   const beforeNamed = source.indexOf('name_trial_commit "$before_commit"');
-  const beforeRun = source.indexOf('run_side before "$bench_trial_script"');
+  const beforeRun = source.indexOf('run_staged_side before "$before_src" "$bench_trial_script"');
   const afterNamed = source.indexOf('name_trial_commit "$after_commit"');
-  const afterRun = source.indexOf('run_side after "$bench_trial_script"');
+  const afterRun = source.indexOf('run_staged_side after "$after_src" "$bench_trial_script"');
   assert.ok(beforeNamed > 0 && beforeNamed < beforeRun, 'the before commit is named after the before trial starts');
   assert.ok(afterNamed > 0 && afterNamed < afterRun, 'the after commit is named after the after trial starts');
 });
@@ -836,6 +836,219 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     assert.match(runSource, /expect_args=\(--expect-targets "\$before_run\/before\.json"\)/);
     assert.match(runSource, /report\.mjs" "\$before_run\/before\.json" "\$run_dir\/after\.json"/);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The seed-copy fixture. The trial script is a stub: it logs the seed home the side reads, then writes the side's JSON,
+// or holds the side while SIDE_HOLD is set. cargo, systemd-run and the Chrome binary are stubs on PATH.
+const SEED_TRIAL_STUB = `#!/usr/bin/env bash
+seed=
+out=
+while (($#)); do
+  case $1 in
+    --seed-home) seed=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf 'seed %s\\ncontent %s\\n' "$seed" "$(cat "$seed/sessions.json")" >> "$SIDE_LOG"
+if [[ -n \${SIDE_HOLD:-} ]]; then
+  sleep 300
+fi
+printf '{"side":"after","status":"seeded"}\\n' > "$out"
+`;
+const SEED_STUBS = {
+  cargo: `#!/usr/bin/env bash
+case " $* " in
+  *" -p charliebot-mock-home "*)
+    mkdir -p target/release
+    printf '#!/usr/bin/env bash\\necho mock-test\\n' > target/release/mock-home
+    chmod +x target/release/mock-home ;;
+  *" -p charliebot-server "*)
+    mkdir -p "$CARGO_TARGET_DIR/release"
+    printf '#!/usr/bin/env bash\\nexit 0\\n' > "$CARGO_TARGET_DIR/release/charliebot-server"
+    chmod +x "$CARGO_TARGET_DIR/release/charliebot-server" ;;
+  *) printf 'cargo stub: no stub for %s\\n' "$*" >&2; exit 98 ;;
+esac
+`,
+  'systemd-run': `#!/usr/bin/env bash
+# Runs the trial script that run.sh names, with the arguments after it.
+while (($#)) && [[ $1 != */trial.sh ]]; do shift; done
+exec "$@"
+`,
+  chrome: '#!/usr/bin/env bash\nprintf "Chromium 149.0.7827.0\\n"\n',
+};
+
+// Returns the sha256 of a file's content, as sha256sum prints it.
+function sha256Of(file) {
+  return execFileSync('sha256sum', [file], { encoding: 'utf8' }).split(' ')[0];
+}
+
+// The content hash of a seed home, computed as run.sh's seed_content_hash computes it.
+function seedContentHash(home) {
+  return execFileSync(
+    'bash',
+    ['-c', 'cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d" " -f1', 'bash', home],
+    { encoding: 'utf8' },
+  ).trim();
+}
+
+// Builds a synced tree that runs run.sh's side after on a seed home of the test's own. Returns the paths the tests read.
+function seedRunFixture(dir) {
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'bench',
+    GIT_AUTHOR_EMAIL: 'bench@example.invalid',
+    GIT_COMMITTER_NAME: 'bench',
+    GIT_COMMITTER_EMAIL: 'bench@example.invalid',
+  };
+  const git = (...args) =>
+    execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const repo = path.join(dir, 'repo');
+  const pnDir = path.join(repo, 'dev', 'poor-network');
+  for (const sub of [pnDir, path.join(repo, 'rust'), path.join(repo, 'scripts', 'release'), path.join(repo, 'dev', 'improve')]) {
+    fs.mkdirSync(sub, { recursive: true });
+  }
+  fs.copyFileSync(RUN, path.join(pnDir, 'run.sh'));
+  for (const file of [
+    'lock.sh', 'build-side.sh', 'side-commit.sh', 'side-root.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs',
+    'profile.mjs', 'reply.mjs', 'reply-fixture.txt',
+  ]) {
+    fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
+  }
+  fs.copyFileSync(path.join(DEV_DIR, 'improve', 'target-cache.sh'), path.join(repo, 'dev', 'improve', 'target-cache.sh'));
+  fs.writeFileSync(path.join(pnDir, 'bench.mjs'), '// bench\n');
+  fs.writeFileSync(path.join(repo, 'scripts', 'release', 'trial.sh'), SEED_TRIAL_STUB);
+  fs.chmodSync(path.join(repo, 'scripts', 'release', 'trial.sh'), 0o755);
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-q', '-m', 'seed fixture');
+  // harness-identity.mjs reads the origin commit and its tree from the repo's config.
+  git('config', 'remote-run.originCommit', git('rev-parse', 'HEAD'));
+  git('config', 'remote-run.originTree', git('rev-parse', 'HEAD^{tree}'));
+
+  const seedDir = path.join(dir, 'seed');
+  fs.mkdirSync(seedDir);
+  fs.writeFileSync(path.join(seedDir, 'sessions.json'), '[]\n');
+  fs.writeFileSync(path.join(seedDir, 'manifest.json'), '{"seed":1}\n');
+
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir);
+  for (const [name, body] of Object.entries(SEED_STUBS)) {
+    fs.writeFileSync(path.join(binDir, name), body);
+    fs.chmodSync(path.join(binDir, name), 0o755);
+  }
+  const sideLog = path.join(dir, 'side.log');
+  const outDir = path.join(dir, 'out');
+  return {
+    seedDir,
+    seedSha: seedContentHash(seedDir),
+    outDir,
+    sideLog,
+    runArgs: [
+      path.join(pnDir, 'run.sh'), '--side', 'after', '--out-dir', outDir, '--build-dir', path.join(dir, 'build'),
+      '--seed-home', seedDir,
+    ],
+    env: (extra = {}) => ({
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH}`,
+      POOR_NETWORK_CHROME: path.join(binDir, 'chrome'),
+      SIDE_LOG: sideLog,
+      ...extra,
+    }),
+  };
+}
+
+// The record of one sha256 line, as run.sh writes it: the hash and the path it names.
+function recordLine(file) {
+  const [hash, recordPath] = fs.readFileSync(file, 'utf8').trimEnd().split('  ');
+  return { hash, recordPath };
+}
+
+// The seed home and content line that a side logged, read from the fixture's side log.
+function sideReads(sideLog) {
+  const [seedLine, contentLine] = fs.readFileSync(sideLog, 'utf8').trimEnd().split('\n');
+  return { seedHome: seedLine.replace(/^seed /, ''), content: contentLine.replace(/^content /, '') };
+}
+
+test('run.sh gives each side a scratch copy of the seed outside the run directory, and removes it when the run ends', () => {
+  const dir = scratch('pn-seed-scratch-');
+  try {
+    const fixture = seedRunFixture(dir);
+    const result = spawnSync('bash', [...fixture.runArgs, '--seed-only'], { env: fixture.env(), encoding: 'utf8' });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+    const runs = fs.readdirSync(fixture.outDir).filter((name) => /^\d{8}T\d{6}Z$/.test(name));
+    assert.equal(runs.length, 1);
+    const runDir = path.join(fixture.outDir, runs[0]);
+    // The run directory keeps the records, and holds no seed copy.
+    assert.equal(fs.existsSync(path.join(runDir, 'seed')), false);
+    assert.deepEqual(recordLine(path.join(runDir, 'seed.sha256')), { hash: fixture.seedSha, recordPath: fixture.seedDir });
+    const manifest = path.join(fixture.seedDir, 'manifest.json');
+    assert.deepEqual(recordLine(path.join(runDir, 'seed-manifest.sha256')), { hash: sha256Of(manifest), recordPath: manifest });
+
+    // The side record names the scratch directory: a dot-prefixed directory under the out directory.
+    const side = recordLine(path.join(runDir, 'after-seed.sha256'));
+    assert.equal(side.hash, fixture.seedSha);
+    assert.equal(path.dirname(side.recordPath), fixture.outDir);
+    assert.match(path.basename(side.recordPath), /^\.seed-after-/);
+    // The side read its copy from that scratch directory, and the copy held the seed when the side started.
+    assert.deepEqual(sideReads(fixture.sideLog), {
+      seedHome: path.join(side.recordPath, path.basename(fixture.seedDir)),
+      content: '[]',
+    });
+    // The run removed the scratch directory when it ended.
+    assert.equal(fs.existsSync(side.recordPath), false);
+    assert.deepEqual(fs.readdirSync(fixture.outDir).filter((name) => name.startsWith('.seed-')), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('run.sh removes a side\'s scratch copy when TERM ends the run during the side', { timeout: 180000 }, async () => {
+  const dir = scratch('pn-seed-term-');
+  let child;
+  let output = '';
+  try {
+    const fixture = seedRunFixture(dir);
+    // Detached, so the run, its side and the side's sleep share one process group that the cleanup below can end.
+    child = spawn('bash', fixture.runArgs, {
+      env: fixture.env({ SIDE_HOLD: '1' }),
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    const deadline = Date.now() + 150000;
+    while (!(fs.existsSync(fixture.sideLog) && fs.readFileSync(fixture.sideLog, 'utf8').includes('content'))) {
+      assert.ok(child.exitCode === null, `run.sh exited before the side started:\n${output}`);
+      assert.ok(Date.now() < deadline, `the side never started:\n${output}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    child.kill('SIGTERM');
+    const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(30000) });
+    assert.equal(code, 143, output);
+
+    const [runDirName] = fs.readdirSync(fixture.outDir).filter((name) => /^\d{8}T\d{6}Z$/.test(name));
+    const runDir = path.join(fixture.outDir, runDirName);
+    assert.equal(fs.existsSync(path.join(runDir, 'seed')), false);
+    const side = recordLine(path.join(runDir, 'after-seed.sha256'));
+    assert.equal(side.hash, fixture.seedSha);
+    assert.equal(sideReads(fixture.sideLog).seedHome, path.join(side.recordPath, 'seed'));
+    assert.equal(fs.existsSync(side.recordPath), false, 'the scratch directory outlived the TERM');
+  } finally {
+    if (child) {
+      // The side's processes outlive run.sh's TERM trap; this ends them with the run's group.
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') {
+          throw error;
+        }
+      }
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -536,10 +536,12 @@ after side (`--expect-targets`): a repetition whose target differs from the befo
 both ids, before it measures. Rows run on only one side still use the same target rule, but have no cross-side target
 to compare. A single-side run has no expectation and checks nothing.
 
-**The seed.** `run.sh` copies the mock home the run reads (`~/improve/mock-home/<version>-<shape>-<sessions>`) into
-`<run dir>/seed/` and records its content hash in `<run dir>/seed.sha256`. Both sides read the copy. Each side checks
-the copy's hash when it queues for the bench lock, and stops the run on a change. The shared home is the improve
-trials' seed too, so a rewrite of it cannot move a run's targets.
+**The seed.** `run.sh` copies the mock home the run reads (`~/improve/mock-home/<version>-<shape>-<sessions>`) once per
+side into a scratch directory in the out directory, beside the run directory on the same filesystem, so each side reads
+its own copy. Each side checks its copy's hash before the side starts, and stops on a mismatch. The run directory keeps
+`seed.sha256`, the content hash that each copy must match, and the source test data path; each side's
+`<side>-seed.sha256` names its scratch directory. The run removes every scratch directory when it ends, on a normal end
+and on INT and TERM. The shared home is the improve trials' seed too, so a rewrite of it cannot move a run's targets.
 
 **Stored-copy rows.** The shell cache is named for the release. The session-copy cache is named for its copy format,
 so activation keeps copies that the new page can read and drops copies of an older format. A page that receives a reply

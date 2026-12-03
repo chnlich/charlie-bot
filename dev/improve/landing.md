@@ -576,11 +576,15 @@ The write boundary allows the scratch directory, the session directory and the e
 The review's git transport has connect and keepalive timeouts, so a stalled fetch ends the review instead of hanging it.
 The verdict is the review's final text, which the launcher keeps as `verdict.txt` in the scratch directory.
 The raw event stream stays in the review's working directory as `events.ndjson`.
-When each review ends, whether it passed or failed, the launcher records it in the round's evidence directory: `review.status` holds two lines, `exit_status=<n>` and `cause=<one line>`, and `review-events.ndjson` holds a copy of the event stream.
+When each review ends, whether it passed or failed, the launcher records it in the round's evidence directory under the review's order `<n>` in the round, counted from 1.
+`review-<n>-verdict.txt` holds the verdict text, whether or not the review is posted, and `review-<n>-events.ndjson` holds a copy of the event stream.
+`review-<n>.status` holds four lines: `review=<n>`, `head=<sha>` (the pull request's head sha that the launcher read at start), `exit_status=<n>` and `cause=<one line>`.
+A later review of the same round leaves those files of each earlier review in place.
+`review.status` and `review-events.ndjson` are the readers' copies of the round's last review: a review's end writes them and a later review's start clears them, so they never show an earlier review.
 The cause names the backend's error line, the signal that stopped the review, an OOM kill, or an empty verdict.
-A later review of the same round replaces both files, so they are the record of the round's last review.
-The kept copy stays with the evidence directory after the round, and Step 7 reads it at the merge.
-A review that fails names its cause in `review.status`, and the round quotes `review.status` in its final message.
+A review whose job ends before it records its end leaves no record, and the next review of the round takes its order.
+The kept copies stay with the evidence directory after the round, and Step 7 reads the last review's `review-events.ndjson` at the merge.
+A review that fails names its cause in its `review-<n>.status`, and the round quotes `review.status` in its final message.
 Each review's scratch directory and its `events.ndjson` stay on disk until the next round's start (Step 1), whether the review passed or failed.
 A failed review's scratch directory is named in the round's final message.
 

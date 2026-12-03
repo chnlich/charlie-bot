@@ -5,9 +5,10 @@
 #
 # The launcher starts its review as a round job, so the test makes a round cgroup as a round does and runs the launcher
 # under it. The review is a stub `charliebot` that the test puts first on PATH: it records its arguments, working
-# directory, cgroup and git transport, then does what FAKE_MODE names. The cases cover each way a review ends, the wait
-# limit, a job that dies with no status, and a start outside a round cgroup. Every directory the test makes is under its
-# own mktemp root, and the round cgroup is removed on exit.
+# directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha that start
+# reads, from the file GH_HEAD_FILE names. The cases cover each way a review ends, a second review in the same evidence
+# directory, the wait limit, a job that dies with no status, and a start outside a round cgroup. Every directory the
+# test makes is under its own mktemp root, and the round cgroup is removed on exit.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -58,8 +59,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The review stub: `charliebot backend run`, as the launcher runs it. It records what it received, then does what
-# FAKE_MODE names: a verdict, a backend error line, no verdict, or a wait on a grandchild that a stop must end.
+# The review stub: `charliebot backend run`, as the launcher runs it. It records what it received and writes its event
+# stream, then does what FAKE_MODE names: a verdict, a verdict with findings, partial text with a backend error line, a
+# backend error line, no verdict, or a wait on a grandchild that a stop must end.
 mkdir -p -- "$TMP/bin"
 cat >"$TMP/bin/charliebot" <<'STUB'
 #!/usr/bin/env bash
@@ -68,10 +70,18 @@ pwd >"$FAKE_CWD"
 sed -n 's/^0:://p' /proc/self/cgroup >"$FAKE_CGROUP"
 printf '%s\n' "${GIT_SSH_COMMAND-unset}" >"$FAKE_GIT_SSH"
 printf '%s\n' "$$" >"$FAKE_STUB_PID"
+printf '{"event": "start", "mode": "%s"}\n' "$FAKE_MODE" >events.ndjson
 case $FAKE_MODE in
   verdict)
-    printf '{"event": "start"}\n' >events.ndjson
     printf 'Code review: no issues found.\n'
+    ;;
+  findings)
+    printf 'Code review: one finding.\n'
+    ;;
+  partial)
+    printf 'Code review: a verdict cut short\n'
+    printf '%s\n' '{"error": "the run ended with no final text"}' >&2
+    exit 1
     ;;
   error)
     printf 'backend run: synthetic-option (synthetic) session S1\n' >&2
@@ -87,11 +97,24 @@ case $FAKE_MODE in
 esac
 STUB
 chmod +x -- "$TMP/bin/charliebot"
+# The stub gh: start reads the pull request's head with exactly this call, and answers the sha in GH_HEAD_FILE.
+cat >"$TMP/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid --jq .headRefOid' ]] \
+  || { printf 'gh stub: unexpected arguments: %s\n' "$*" >&2; exit 1; }
+cat -- "$GH_HEAD_FILE"
+STUB
+chmod +x -- "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
+HEAD_A=1111111111111111111111111111111111111111
+HEAD_B=2222222222222222222222222222222222222222
+export GH_HEAD_FILE=$TMP/gh-head
+printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
 
 export IMPROVE_LAUNCH_DIR=$TMP/launch
 mkdir -p -- "$IMPROVE_LAUNCH_DIR/review"
 printf '{}\n' >"$IMPROVE_LAUNCH_DIR/review/option.json"
+printf 'github.com/example/charlie-bot\n' >"$IMPROVE_LAUNCH_DIR/repository"
 # A case whose review does not end fails within this many seconds, not the default 600.
 export REVIEW_RUN_WAIT_SECONDS=60
 
@@ -128,6 +151,11 @@ wait_review() {
 # status_line <key>: the value of one line of the case's review.status.
 status_line() {
   sed -n "s/^$1=//p" "$evidence/review.status"
+}
+
+# record_has <file> <line>: the file holds the line, read whole.
+record_has() {
+  grep -qxF -- "$2" "$1" || die "$1 lacks the line $2: $(<"$1")"
 }
 
 # wait_for_file <path>: poll for a non-empty file, up to 10 s.
@@ -188,6 +216,14 @@ wait_review 0
   || die "review.status reads $(<"$evidence/review.status")"
 [[ $(<"$scratch/verdict.txt") == 'Code review: no issues found.' ]] || die "the verdict is $(<"$scratch/verdict.txt")"
 [[ -s $evidence/review-events.ndjson ]] || die 'the event stream was not kept in the evidence directory'
+[[ $(<"$evidence/review-1-verdict.txt") == 'Code review: no issues found.' ]] \
+  || die "the verdict is not kept under its order: $(<"$evidence/review-1-verdict.txt")"
+cmp -s "$evidence/review-1.status" "$evidence/review.status" || die 'review-1.status differs from review.status'
+cmp -s "$evidence/review-1-events.ndjson" "$evidence/review-events.ndjson" \
+  || die 'review-1-events.ndjson differs from review-events.ndjson'
+record_has "$evidence/review-1.status" 'review=1'
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+record_has "$evidence/review-1.status" 'exit_status=0'
 real_scratch=$(realpath -- "$scratch")
 real_evidence=$(realpath -- "$evidence")
 want_argv=$(printf '%s\n' backend run --launch "$IMPROVE_LAUNCH_DIR/review" --task-file "$real_scratch/task.md")
@@ -205,6 +241,48 @@ status=0
 "$LAUNCHER" start "$scratch" 7 "$evidence" 2>"$case_dir/again.err" || status=$?
 (( status == 1 )) || die "a second start exited $status, want 1"
 grep -q 'already started' "$case_dir/again.err" || die 'the refusal does not say the review already started'
+
+case_name='two reviews in one round keep both records'
+new_case two-reviews verdict
+start_review
+wait_review 0
+cp -- "$evidence/review-1.status" "$case_dir/review-1.status.before"
+cp -- "$evidence/review-1-verdict.txt" "$case_dir/review-1-verdict.before"
+cp -- "$evidence/review-1-events.ndjson" "$case_dir/review-1-events.before"
+scratch=$case_dir/scratch-2
+mkdir -p -- "$scratch"
+printf '%s\n' "$HEAD_B" >"$GH_HEAD_FILE"
+export FAKE_MODE=findings
+start_review
+wait_review 0
+cmp -s "$case_dir/review-1.status.before" "$evidence/review-1.status" || die 'the second review changed review-1.status'
+cmp -s "$case_dir/review-1-verdict.before" "$evidence/review-1-verdict.txt" \
+  || die 'the second review changed the first verdict'
+cmp -s "$case_dir/review-1-events.before" "$evidence/review-1-events.ndjson" \
+  || die 'the second review changed the first event copy'
+record_has "$evidence/review-1.status" 'review=1'
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+record_has "$evidence/review-2.status" 'review=2'
+record_has "$evidence/review-2.status" "head=$HEAD_B"
+record_has "$evidence/review-2.status" 'exit_status=0'
+[[ $(<"$evidence/review-2-verdict.txt") == 'Code review: one finding.' ]] \
+  || die "the second verdict is not kept under its order: $(<"$evidence/review-2-verdict.txt")"
+grep -q '"mode": "verdict"' "$evidence/review-1-events.ndjson" || die 'review-1-events.ndjson is not the first review'
+grep -q '"mode": "findings"' "$evidence/review-2-events.ndjson" || die 'review-2-events.ndjson is not the second review'
+cmp -s "$evidence/review.status" "$evidence/review-2.status" || die 'review.status does not hold the second review'
+cmp -s "$evidence/review-events.ndjson" "$evidence/review-2-events.ndjson" \
+  || die 'review-events.ndjson does not hold the second review'
+
+case_name='a failed review keeps the verdict text it wrote'
+new_case partial partial
+start_review
+wait_review 1
+[[ $(<"$evidence/review-1-verdict.txt") == 'Code review: a verdict cut short' ]] \
+  || die "the failed review's verdict is not kept: $(<"$evidence/review-1-verdict.txt")"
+record_has "$evidence/review-1.status" 'review=1'
+record_has "$evidence/review-1.status" 'exit_status=1'
+record_has "$evidence/review-1.status" 'cause={"error": "the run ended with no final text"}'
+cmp -s "$evidence/review.status" "$evidence/review-1.status" || die 'review.status does not hold the failed review'
 
 case_name='a backend error line'
 new_case error error

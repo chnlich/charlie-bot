@@ -770,7 +770,8 @@ mod tests {
       r#"for d in $(ls ~/.charliebot/sessions); do python3 -I -c 'print(1)' $d/metadata.json; done"#,
       "find ~/.charliebot/sessions -name metadata.json | xargs -n1 python3 -I x.py",
     ];
-    for (command, expected) in commands.iter().zip(denied) {
+    let cases = commands.iter().zip(denied);
+    for (command, expected) in cases {
       let forms = scan_forms(command, &home()).unwrap();
       assert_eq!(forms.first(), Some(&expected), "{command}");
     }
@@ -781,7 +782,8 @@ mod tests {
     let denied = [ScanForm::RunLogSearch, ScanForm::RunLogSearch];
     let commands: [&str; 2] =
       [r"rg -l X ~/.charliebot/sessions -g '*.jsonl'", r"rg -l X ~/.charliebot/sessions -g 'agent.raw.ndjson'"];
-    for (command, expected) in commands.iter().zip(denied) {
+    let cases = commands.iter().zip(denied);
+    for (command, expected) in cases {
       let forms = scan_forms(command, &home()).unwrap();
       assert_eq!(forms.first(), Some(&expected), "{command}");
     }
@@ -795,7 +797,8 @@ mod tests {
       // The absolute home form, spelled through the test home.
       &format!("grep -rl '39828874' {}/.charliebot/ 2>/dev/null", home()),
     ];
-    for (command, expected) in commands.iter().zip(denied) {
+    let cases = commands.iter().zip(denied);
+    for (command, expected) in cases {
       let forms = scan_forms(command, &home()).unwrap();
       assert_eq!(forms.first(), Some(&expected), "{command}");
     }

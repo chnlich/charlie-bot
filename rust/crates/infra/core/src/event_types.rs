@@ -167,6 +167,9 @@ pub const RESULT_REFS: &str = "result_refs";
 pub const RUN_ID: &str = "run_id";
 /// The runs whose work a task's close reports. The close request, the close fact and every reader name the field here.
 pub const RUN_IDS: &str = "run_ids";
+/// The caller's id for one write. A write that repeats an id is the same request, so each request event, route body and
+/// delegation payload that carries the id names the field here.
+pub const REQUEST_ID: &str = "request_id";
 /// The outcome a sequence reports for the task it closed. The close fact carries it, and the child report reads it in
 /// place of the close outcome.
 pub const SEQUENCE_OUTCOME: &str = "sequence_outcome";

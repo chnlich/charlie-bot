@@ -63,7 +63,7 @@ fn scan_task_close(events_path: &Path, task_id: &str, request_id: &str) -> Resul
       }))));
     }
     if event_type == Some(event_types::TASK_CLOSE_REQUESTED)
-      && object.get("request_id").and_then(Value::as_str) == Some(request_id)
+      && object.get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id)
     {
       requested = true;
     }

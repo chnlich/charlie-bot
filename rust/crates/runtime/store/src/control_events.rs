@@ -34,7 +34,7 @@ pub const REQUEST_EVENT_CORE_FIELDS: &[&str] = &[
   ACTOR_FIELD,
   SOURCE_SESSION_ID_FIELD,
   "content",
-  "request_id",
+  event_types::REQUEST_ID,
   event_types::UPLOADED_FILES,
   event_types::FROM_SESSION,
   event_types::FROM_SESSION_NAME,
@@ -144,7 +144,7 @@ pub fn replay_request_event<'a, E: EventFields + 'a>(
       &existing_extra_fields == fields
     }
   };
-  let matches = existing.get("request_id").and_then(Value::as_str) == Some(request_id)
+  let matches = existing.get(event_types::REQUEST_ID).and_then(Value::as_str) == Some(request_id)
     && existing.get("type").and_then(Value::as_str) == Some(event_type)
     && existing.get("content").and_then(Value::as_str) == Some(content)
     && extra_fields_match;
@@ -215,7 +215,7 @@ pub fn build_task_created_event(
     event_id,
     timestamp,
     [
-      ("request_id".to_string(), Value::String(request_id.to_string())),
+      (event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())),
       (
         crate::metadata::TASK_PARENT_ID_FIELD.to_string(),
         task_parent_id.map_or(Value::Null, |value| Value::String(value.to_string())),
@@ -248,7 +248,7 @@ pub struct CloseFact<'a> {
 /// field names and order stay the store's.
 pub fn close_event(fact: CloseFact<'_>) -> Value {
   let mut payload = vec![
-    ("request_id".to_string(), json!(fact.request_id)),
+    (event_types::REQUEST_ID.to_string(), json!(fact.request_id)),
     ("outcome".to_string(), json!(fact.outcome)),
     ("summary".to_string(), json!(fact.summary)),
     (event_types::RESULT_REFS.to_string(), json!(fact.result_refs)),

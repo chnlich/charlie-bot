@@ -71,7 +71,7 @@ const CREATE_FIELDS: &[Field] = &[
   Field::optional("name", FieldType::NullableString),
   Field::optional("backend", FieldType::NullableString),
   Field::optional("session_id", FieldType::NullableString),
-  Field::optional("request_id", FieldType::NullableString),
+  Field::optional(event_types::REQUEST_ID, FieldType::NullableString),
   Field::optional(TASK_PARENT_ID_FIELD, FieldType::NullableString),
   Field::optional("profile", FieldType::NullableLiteral(TaskProfile::NAMES)),
   Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &TASK_SPEC }),

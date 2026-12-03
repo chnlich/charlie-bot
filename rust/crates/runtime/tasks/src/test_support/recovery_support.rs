@@ -887,7 +887,7 @@ impl Stack {
       Some(&charliebot_store::control_events::stable_close_event_id(session_id, request_id)),
       None,
       [
-        ("request_id".to_string(), json!(request_id)),
+        (event_types::REQUEST_ID.to_string(), json!(request_id)),
         ("outcome".to_string(), json!("completed")),
         ("summary".to_string(), json!("synthetic close")),
         (event_types::RESULT_REFS.to_string(), json!([])),

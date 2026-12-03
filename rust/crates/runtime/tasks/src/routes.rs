@@ -82,7 +82,6 @@ pub const DELEGATE_BASE_BRANCH_FIELD: &str = BASE_BRANCH_FIELD;
 pub const DELEGATE_TASK_SPEC_FILE_FIELD: &str = "task_spec_file";
 pub const DELEGATE_REVIEWER_CONTEXT_FILE_FIELD: &str = "reviewer_context_file";
 pub const DELEGATE_BACKEND_FIELD: &str = BACKEND_FIELD;
-pub const DELEGATE_REQUEST_ID_FIELD: &str = "request_id";
 /// The scheduled task whose round a delegation starts in its bound session.
 pub const DELEGATE_BOUND_TASK_FIELD: &str = "bound_task";
 
@@ -145,15 +144,17 @@ const SEND_MESSAGE_BODY_FIELDS: &[Field] = &[
   Field::required("content", FieldType::String),
   Field::optional(event_types::UPLOADED_FILES, FieldType::ModelList { model: &UPLOADED_FILE_BODY }),
   Field::optional(event_types::INPUT_MODE, FieldType::NullableString),
-  Field::required("request_id", FieldType::String).min_length(1),
+  Field::required(event_types::REQUEST_ID, FieldType::String).min_length(1),
 ];
 const SEND_MESSAGE_BODY: BodyModel = BodyModel::required(SEND_MESSAGE_BODY_FIELDS);
 
-const RETRY_RUN_BODY_FIELDS: &[Field] =
-  &[Field::required("request_id", FieldType::String), Field::required(event_types::RUN_ID, FieldType::String)];
+const RETRY_RUN_BODY_FIELDS: &[Field] = &[
+  Field::required(event_types::REQUEST_ID, FieldType::String),
+  Field::required(event_types::RUN_ID, FieldType::String),
+];
 const RETRY_RUN_BODY: BodyModel = BodyModel::required(RETRY_RUN_BODY_FIELDS).forbid_extra();
 
-const CANCEL_RUN_BODY_FIELDS: &[Field] = &[Field::required("request_id", FieldType::String)];
+const CANCEL_RUN_BODY_FIELDS: &[Field] = &[Field::required(event_types::REQUEST_ID, FieldType::String)];
 const CANCEL_RUN_BODY: BodyModel = BodyModel::required(CANCEL_RUN_BODY_FIELDS).forbid_extra();
 
 const DELEGATE_TASK_TYPE: &[&str] = TaskType::NAMES;
@@ -192,7 +193,7 @@ const DELEGATE_BODY_FIELDS: &[Field] = &[
     event_types::DELEGATE_INVOCATION,
     FieldType::NullableModel { class_name: "DelegateInvocationMetadata", model: &DELEGATE_INVOCATION_BODY },
   ),
-  Field::optional(DELEGATE_REQUEST_ID_FIELD, FieldType::NullableString),
+  Field::optional(event_types::REQUEST_ID, FieldType::NullableString),
   Field::optional(
     COLD_READ_FIELD,
     FieldType::NullableModel { class_name: COLD_READ_SPEC_CLASS_NAME, model: &COLD_READ_BODY },
@@ -208,7 +209,7 @@ const BOUND_REFUSED_FIELDS: &[&str] = &[
   KEEP_WORKTREE_FIELD,
   DELEGATE_REPO_PATH_FIELD,
   DELEGATE_BASE_BRANCH_FIELD,
-  DELEGATE_REQUEST_ID_FIELD,
+  event_types::REQUEST_ID,
   event_types::DELEGATE_INVOCATION,
   COLD_READ_FIELD,
 ];
@@ -250,7 +251,7 @@ fn parse_delegate_request(body: &RequestBody) -> Result<DelegateRequest, Box<Res
     task_type,
     keep_worktree: values.get(KEEP_WORKTREE_FIELD).and_then(Value::as_bool).unwrap_or(false),
     delegate_invocation: values.get(event_types::DELEGATE_INVOCATION).filter(|value| !value.is_null()).cloned(),
-    request_id: string_field(&values, DELEGATE_REQUEST_ID_FIELD),
+    request_id: string_field(&values, event_types::REQUEST_ID),
     cold_read,
     bound_task: string_field(&values, DELEGATE_BOUND_TASK_FIELD),
     sent_refused_fields,
@@ -813,7 +814,7 @@ fn parse_send_message_request(body: &RequestBody) -> Result<SendMessageRequest, 
     _ => unreachable!("validated uploaded_files is a list"),
   };
   let input_mode = values.get(event_types::INPUT_MODE).map(|value| value.as_str().map(str::to_string));
-  let request_id = values["request_id"].as_str().expect("validated request_id is a string").to_string();
+  let request_id = values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string();
   Ok(SendMessageRequest { content, uploaded_files, input_mode, request_id })
 }
 
@@ -830,7 +831,7 @@ fn parse_retry_run_request(body: &RequestBody) -> Result<RetryRunRequest, Box<Re
   let values = body.validate(&RETRY_RUN_BODY)?;
   let values = values.expect("a required request body validates to an object");
   Ok(RetryRunRequest {
-    request_id: values["request_id"].as_str().expect("validated request_id is a string").to_string(),
+    request_id: values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string(),
     run_id: values[event_types::RUN_ID].as_str().expect("validated run_id is a string").to_string(),
   })
 }
@@ -839,7 +840,7 @@ fn parse_cancel_run_request(body: &RequestBody) -> Result<CancelRunRequest, Box<
   let values = body.validate(&CANCEL_RUN_BODY)?;
   let values = values.expect("a required request body validates to an object");
   Ok(CancelRunRequest {
-    request_id: values["request_id"].as_str().expect("validated request_id is a string").to_string(),
+    request_id: values[event_types::REQUEST_ID].as_str().expect("validated request_id is a string").to_string(),
   })
 }
 
@@ -885,7 +886,7 @@ async fn send_message(
     })
     .collect::<Vec<_>>();
   let fields = json!({
-    "request_id": request.request_id.clone(),
+    (event_types::REQUEST_ID): request.request_id.clone(),
     (event_types::UPLOADED_FILES): files,
     (event_types::FROM_SESSION): from_session,
     (event_types::FROM_SESSION_NAME): from_session_name,
@@ -1040,7 +1041,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     )
   });
   let fields = json!({
-    "request_id": request_id,
+    (event_types::REQUEST_ID): request_id,
     (event_types::FROM_SESSION): caller.id,
     (event_types::FROM_SESSION_NAME): caller.name,
   });
@@ -1229,7 +1230,7 @@ async fn cancel_run(
 
 /// The POST /api/sessions/{session_id}/archive body model.
 const ARCHIVE_TASK_BODY: BodyModel = BodyModel::required(&[
-  Field::required("request_id", FieldType::String),
+  Field::required(event_types::REQUEST_ID, FieldType::String),
   Field::optional("summary", FieldType::String),
   Field::optional(event_types::RESULT_REFS, FieldType::StringList),
   Field::optional(event_types::RUN_IDS, FieldType::StringList),
@@ -1238,13 +1239,13 @@ const ARCHIVE_TASK_BODY: BodyModel = BodyModel::required(&[
 
 /// The POST /api/sessions/{session_id}/cancel body model.
 const CANCEL_TASK_BODY: BodyModel = BodyModel::required(&[
-  Field::required("request_id", FieldType::String),
+  Field::required(event_types::REQUEST_ID, FieldType::String),
   Field::required("reason", FieldType::String),
 ]);
 
 /// The task-inputs/acknowledge body model.
 const ACKNOWLEDGE_TASK_INPUTS_BODY: BodyModel = BodyModel::required(&[
-  Field::required("request_id", FieldType::String),
+  Field::required(event_types::REQUEST_ID, FieldType::String),
   Field::required(event_types::INPUT_IDS, FieldType::StringList),
   Field::optional("note", FieldType::String),
 ]);
@@ -1318,7 +1319,7 @@ async fn archive_task(State(features): State<Arc<FeatureContext>>, request: Requ
   };
   let non_child = fields.get(ARCHIVE_NON_CHILD_FIELD).and_then(Value::as_bool).unwrap_or(false);
   let (status, payload) = match completion
-    .archive_task(&meta.id, &validated_string(&fields, "request_id"), &evidence, &caller, non_child)
+    .archive_task(&meta.id, &validated_string(&fields, event_types::REQUEST_ID), &evidence, &caller, non_child)
     .await
   {
     Ok(result) => result,
@@ -1350,7 +1351,12 @@ async fn cancel_task(State(features): State<Arc<FeatureContext>>, request: Reque
     return responses::internal_error("RuntimeError", "task completion owner is not installed".to_string());
   };
   let result = match completion
-    .cancel_task(&meta.id, &validated_string(&fields, "request_id"), &validated_string(&fields, "reason"), &caller)
+    .cancel_task(
+      &meta.id,
+      &validated_string(&fields, event_types::REQUEST_ID),
+      &validated_string(&fields, "reason"),
+      &caller,
+    )
     .await
   {
     Ok(result) => result,
@@ -1385,7 +1391,7 @@ async fn acknowledge_task_inputs(State(features): State<Arc<FeatureContext>>, re
   match completion
     .acknowledge_inputs(
       &meta.id,
-      &validated_string(&fields, "request_id"),
+      &validated_string(&fields, event_types::REQUEST_ID),
       &validated_string_list(&fields, event_types::INPUT_IDS),
       &optional_validated_string(&fields, "note"),
       &caller,

@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
-use charliebot_core::event_types::EventFields;
+use charliebot_core::event_types::{self, EventFields};
 use charliebot_core::event_types::{
   AGENT_MESSAGE, INPUT_EVENT_ID, NUDGE_OF, RUN_ID, USER, WEB_REPLY, WEB_REPLY_NOTICE,
 };
@@ -518,7 +518,7 @@ pub async fn post_web_reply_with_identity(
     let mut event = json!({"type": WEB_REPLY, "content": text, WEB_REPLY: web_reply});
     if let Some(request_id) = request_id {
       event["id"] = json!(charliebot_store::control_events::stable_request_event_id(session_id, request_id));
-      event["request_id"] = json!(request_id);
+      event[event_types::REQUEST_ID] = json!(request_id);
     }
     if let Some(run_id) = run_id {
       event[RUN_ID] = json!(run_id);

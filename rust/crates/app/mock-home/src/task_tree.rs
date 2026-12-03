@@ -911,7 +911,7 @@ fn write_task_log(
       Some(&control_events::stable_close_event_id(session_id, &close.request_id)),
       Some(closed_at),
       [
-        ("request_id".to_string(), json!(close.request_id)),
+        (event_types::REQUEST_ID.to_string(), json!(close.request_id)),
         ("outcome".to_string(), json!(close.outcome)),
         ("summary".to_string(), json!(close.summary)),
         (event_types::RESULT_REFS.to_string(), json!([])),

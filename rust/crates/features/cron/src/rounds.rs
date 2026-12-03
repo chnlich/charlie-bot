@@ -259,7 +259,7 @@ pub(crate) fn round_task_of(features: &FeatureContext, session_id: &str) -> anyh
     events.iter().find(|event| event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CREATED));
   Ok(
     created
-      .and_then(|event| event.get("request_id"))
+      .and_then(|event| event.get(event_types::REQUEST_ID))
       .and_then(CompactValue::as_str)
       .and_then(round_request_task)
       .map(str::to_string),

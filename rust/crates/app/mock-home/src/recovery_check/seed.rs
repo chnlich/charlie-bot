@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::{
-  INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
+  self, INPUT_EVENT_IDS, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED, TASK_CREATED, TASK_SPEC_REF,
 };
 use charliebot_core::proc_identity::{PID_START_FIELD, try_read_pid_stat};
 use charliebot_store::control_events::{ACTOR_FIELD, REPORT_TO_FIELD, SOURCE_SESSION_ID_FIELD, TASK_SPEC_HASH_FIELD};
@@ -253,7 +253,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
       &stamp(index, 0),
       actor,
       json!({
-        "request_id": uid(&format!("{label}/request")),
+        (event_types::REQUEST_ID): uid(&format!("{label}/request")),
         (TASK_PARENT_ID_FIELD): null,
         (TASK_SPEC_HASH_FIELD): null
       }),
@@ -311,7 +311,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
         &stamp(index, 7),
         "agent",
         json!({
-          "request_id": uid(&format!("{label}/close")),
+          (event_types::REQUEST_ID): uid(&format!("{label}/close")),
           "outcome": "completed",
           "summary": "Closed while its run was live.",
           (RESULT_REFS): [],

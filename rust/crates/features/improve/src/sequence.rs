@@ -19,7 +19,7 @@ use anyhow::{Context, bail};
 use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::event_types::{RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
+use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
 use charliebot_core::parallel_walk;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
@@ -911,7 +911,7 @@ async fn close_ended_loop_child_inner(
 fn has_close_fact(events: &[SharedChatEvent], request_id: &str) -> bool {
   events.iter().any(|event| {
     event.get("type").and_then(CompactValue::as_str) == Some(TASK_CLOSED)
-      && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id)
+      && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
   })
 }
 

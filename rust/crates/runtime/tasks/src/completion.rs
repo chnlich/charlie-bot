@@ -759,7 +759,7 @@ impl TaskCompletion {
       }
       if store.load_all_facts_view_sync(session_id)?.iter().any(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED)
-          && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id.as_str())
+          && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id.as_str())
       }) {
         return Ok(false);
       }
@@ -812,14 +812,14 @@ impl TaskCompletion {
     let events = self.store().load_all_facts_view_sync(session_id)?;
     for event in events.iter() {
       if event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSE_REQUESTED)
-        && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id)
+        && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       {
         return Ok(Some((202, self.pending_close_answer(session_id, request_id)?)));
       }
     }
     for event in events.iter() {
       if event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED)
-        && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id)
+        && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       {
         return Ok(Some((
           200,
@@ -873,7 +873,7 @@ impl TaskCompletion {
       Some(&control_events::stable_close_request_event_id(session_id, request_id)),
       None,
       [
-        ("request_id".to_string(), json!(request_id)),
+        (event_types::REQUEST_ID.to_string(), json!(request_id)),
         (event_types::OWNER_RUN_ID.to_string(), json!(owner_run_id)),
         ("summary".to_string(), json!(evidence.summary)),
         (event_types::RESULT_REFS.to_string(), json!(evidence.result_refs)),
@@ -1382,7 +1382,7 @@ impl TaskCompletion {
     let mut seen = HashSet::new();
     for event in events {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_STOP_REQUESTED)
-        || event.get("request_id").and_then(CompactValue::as_str) != Some(request_id)
+        || event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) != Some(request_id)
       {
         continue;
       }
@@ -1511,7 +1511,7 @@ impl TaskCompletion {
       }
       if latest_lifecycle.is_some_and(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_REOPENED)
-          && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id)
+          && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       }) {
         restored.push(node_id);
         continue;
@@ -1525,7 +1525,7 @@ impl TaskCompletion {
         Some(&control_events::stable_reopen_event_id(&node_id, &event_scope)),
         None,
         [
-          ("request_id".to_string(), json!(request_id)),
+          (event_types::REQUEST_ID.to_string(), json!(request_id)),
           (CLOSED_EVENT_ID_FIELD.to_string(), close_id.map_or(Value::Null, |id| json!(id))),
           ("reason".to_string(), json!(reason)),
         ],
@@ -1599,7 +1599,7 @@ impl TaskCompletion {
         Some(&control_events::stable_input_ack_event_id(session_id, request_id)),
         None,
         [
-          ("request_id".to_string(), json!(request_id)),
+          (event_types::REQUEST_ID.to_string(), json!(request_id)),
           (event_types::INPUT_IDS.to_string(), json!(acked_now)),
           ("note".to_string(), json!(note)),
         ],
@@ -1806,7 +1806,8 @@ impl TaskCompletion {
       if request.get(event_types::OWNER_RUN_ID).and_then(CompactValue::as_str) != Some(run_id) {
         continue;
       }
-      let Some(request_id) = request.get("request_id").and_then(CompactValue::as_str).filter(|value| !value.is_empty())
+      let Some(request_id) =
+        request.get(event_types::REQUEST_ID).and_then(CompactValue::as_str).filter(|value| !value.is_empty())
       else {
         continue;
       };
@@ -2329,7 +2330,7 @@ pub fn pending_archive_answer(meta: Option<&SessionMetadata>, session_id: &str, 
   if meta.is_some_and(waits_for_user_view) {
     return json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW});
   }
-  json!({"session_id": session_id, "request_id": request_id, "status": "pending_run_finish"})
+  json!({"session_id": session_id, (event_types::REQUEST_ID): request_id, "status": "pending_run_finish"})
 }
 
 fn sorted_unique(mut values: Vec<String>) -> Vec<String> {

@@ -24,7 +24,7 @@ const INPUT_EVENT_TYPES: [&str; 4] =
   [event_types::USER, event_types::AGENT_MESSAGE, event_types::SCHEDULED_TRIGGER, event_types::CHILD_REPORT];
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
-  "request_id",
+  event_types::REQUEST_ID,
   event_types::UPLOADED_FILES,
   "timestamp",
   event_types::FROM_SESSION,
@@ -149,7 +149,7 @@ impl Dispatcher {
       }
       let mut payload = vec![("content".to_string(), Value::String(content.to_string()))];
       if let Some(request_id) = fields.request_id.as_deref() {
-        payload.push(("request_id".to_string(), Value::String(request_id.to_string())));
+        payload.push((event_types::REQUEST_ID.to_string(), Value::String(request_id.to_string())));
       }
       if let Some(uploaded_files) = fields.uploaded_files.as_ref().filter(|files| !files.is_empty()) {
         payload.push((event_types::UPLOADED_FILES.to_string(), Value::Array(uploaded_files.clone())));
@@ -1033,7 +1033,7 @@ fn admit_fields(fields: &Value) -> StoreResult<AdmitFields> {
   };
   Ok(AdmitFields {
     input_id: optional_string(event_types::INPUT_ID)?,
-    request_id: optional_string("request_id")?,
+    request_id: optional_string(event_types::REQUEST_ID)?,
     uploaded_files,
     timestamp: optional_string("timestamp")?,
     from_session: optional_string(event_types::FROM_SESSION)?,

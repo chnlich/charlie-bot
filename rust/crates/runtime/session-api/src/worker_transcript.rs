@@ -494,7 +494,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
       let event = held.to_value();
       json!({
         (event_types::RUN_ID): text_repr::truthy_field_text(event.get(event_types::RUN_ID)),
-        "request_id": text_repr::truthy_field_text(event.get("request_id")),
+        (event_types::REQUEST_ID): text_repr::truthy_field_text(event.get(event_types::REQUEST_ID)),
         "timestamp": text_repr::truthy_field_text(event.get("timestamp")),
       })
     })

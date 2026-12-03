@@ -307,8 +307,10 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
     }
     payload.insert(TASK_PARENT_ID_FIELD.to_string(), json!(parent));
     payload.insert("profile".to_string(), json!(profile));
-    payload
-      .insert("request_id".to_string(), json!(args.request_id.clone().unwrap_or_else(control_events::new_request_id)));
+    payload.insert(
+      event_types::REQUEST_ID.to_string(),
+      json!(args.request_id.clone().unwrap_or_else(control_events::new_request_id)),
+    );
     if let Some(approver) = &args.approver {
       payload.insert(APPROVER_FIELD.to_string(), json!(approver));
     }
@@ -342,7 +344,7 @@ fn tree(args: &TreeArgs) -> Result<(), CliExit> {
 
 fn retry(args: &RetryArgs) -> Result<(), CliExit> {
   let payload = json!({
-    "request_id": args.request_id.clone().unwrap_or_else(control_events::new_request_id),
+    (event_types::REQUEST_ID): args.request_id.clone().unwrap_or_else(control_events::new_request_id),
     (event_types::RUN_ID): args.run,
   });
   let result =
@@ -369,10 +371,14 @@ fn archive(args: &ArchiveArgs) -> Result<(), CliExit> {
     .request_id
     .clone()
     .or_else(|| {
-      body.get("request_id").filter(|value| text_repr::is_truthy(value)).and_then(Value::as_str).map(str::to_string)
+      body
+        .get(event_types::REQUEST_ID)
+        .filter(|value| text_repr::is_truthy(value))
+        .and_then(Value::as_str)
+        .map(str::to_string)
     })
     .unwrap_or_else(control_events::new_request_id);
-  body.insert("request_id".to_string(), json!(request_id));
+  body.insert(event_types::REQUEST_ID.to_string(), json!(request_id));
 
   let home = charliebot_home_or_exit()?;
   let task_id = args.session_id.clone();
@@ -394,7 +400,7 @@ fn acknowledge(args: &AcknowledgeArgs) -> Result<(), CliExit> {
     return Err(CliExit::usage("--input-ids must name at least one input event id"));
   }
   let payload = json!({
-    "request_id": args.request_id.clone().unwrap_or_else(control_events::new_request_id),
+    (event_types::REQUEST_ID): args.request_id.clone().unwrap_or_else(control_events::new_request_id),
     (event_types::INPUT_IDS): input_ids,
     "note": args.note,
   });
@@ -410,7 +416,7 @@ fn acknowledge(args: &AcknowledgeArgs) -> Result<(), CliExit> {
 
 fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
   let request_id = args.request_id.clone().unwrap_or_else(control_events::new_request_id);
-  let payload = json!({ "request_id": request_id, "reason": args.reason });
+  let payload = json!({ (event_types::REQUEST_ID): request_id, "reason": args.reason });
 
   let home = charliebot_home_or_exit()?;
   let task_id = args.session_id.clone();

@@ -868,7 +868,7 @@ pub async fn post_reply_with_caller_context(
   let _event = if let (Some(request_id), Some(event_id)) = (request_id, event_id.as_deref()) {
     let event = json!({
       "id": event_id,
-      "request_id": request_id,
+      (event_types::REQUEST_ID): request_id,
       "type": platform.reply_event_type,
       "content": text,
       (platform.reply_event_type): payload,
@@ -978,7 +978,8 @@ async fn persist_request_event(
     )? {
       return Ok(existing.into());
     }
-    let mut event = json!({"id": event_id, "request_id": request_id, "type": event_type, "content": content});
+    let mut event =
+      json!({"id": event_id, (event_types::REQUEST_ID): request_id, "type": event_type, "content": content});
     for (key, value) in fields {
       event[key] = value;
     }
@@ -1183,7 +1184,7 @@ pub async fn audit_failed_turn(
         &text,
         "agent",
         json!({
-          "request_id": format!("{}-nudge:{summon_id}", platform.name),
+          (event_types::REQUEST_ID): format!("{}-nudge:{summon_id}", platform.name),
           (event_types::FROM_SESSION): session_id,
           (event_types::FROM_SESSION_NAME): platform.display_name,
           "fields": {(platform.name): Value::Object(block)},
@@ -1713,7 +1714,7 @@ pub async fn accept_summon(
       &content,
       "agent",
       json!({
-        "request_id": request_id,
+        (event_types::REQUEST_ID): request_id,
         (event_types::FROM_SESSION): session_id,
         (event_types::FROM_SESSION_NAME): platform.display_name,
         "fields": {(platform.name): summon.block},

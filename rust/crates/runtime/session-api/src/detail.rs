@@ -1981,7 +1981,8 @@ backends:
     }
     // This test covers the archive scan, so seed the log in one write instead of syncing each fixture event.
     let mut log = Vec::new();
-    for (index, mut event) in events.into_iter().enumerate() {
+    let indexed_events = events.into_iter().enumerate();
+    for (index, mut event) in indexed_events {
       event["id"] = json!(format!("fixture-{index}"));
       serde_json::to_writer(&mut log, &event).unwrap();
       log.push(b'\n');

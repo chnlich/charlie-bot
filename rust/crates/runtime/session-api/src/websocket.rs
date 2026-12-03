@@ -913,7 +913,8 @@ mod tests {
       charliebot_store::aggregator::MessageAggregator::new(0, true, charliebot_core::config::BackendsConfig::default());
     live.set_omit_streamed_content(true);
     let mut live_frames = Vec::new();
-    for (index, event) in values.iter().enumerate() {
+    let indexed_values = values.iter().enumerate();
+    for (index, event) in indexed_values {
       let deltas = live.feed_at_absolute(event, index).unwrap();
       live_frames.extend(streaming::socket_frames(event, index, deltas).unwrap());
     }

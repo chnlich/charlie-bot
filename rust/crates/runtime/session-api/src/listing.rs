@@ -1209,7 +1209,8 @@ backends:
     }
     // No page client reads these. The sidebar and session views never touch a row's creation time or schema
     // version, and an absent rating map reads like the empty one this row holds.
-    for omitted in UNREAD_PAGE_FIELDS.iter().copied().chain([ROUND_RATINGS]) {
+    let omitted_fields = UNREAD_PAGE_FIELDS.iter().copied().chain([ROUND_RATINGS]);
+    for omitted in omitted_fields {
       assert!(!row.contains_key(omitted), "{omitted} is not a field the page's client reads");
     }
     assert_eq!(row["id"], json!(meta.id));
@@ -1384,7 +1385,8 @@ backends:
         continue;
       }
       let mut running = 0i64;
-      for (index, cell) in cells.as_array().expect("a column is an array").iter().enumerate() {
+      let indexed_cells = cells.as_array().expect("a column is an array").iter().enumerate();
+      for (index, cell) in indexed_cells {
         if cell.is_null() {
           continue;
         }

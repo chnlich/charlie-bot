@@ -271,6 +271,11 @@ fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Result<String
   }
 }
 
+/// The spec of a cold read of `artifact`. It declares no output file: a cold read delivers its conclusion, not a file.
+fn cold_read_description(artifact: &Path) -> String {
+  format!("cold read of {}\n\n## Expected Outputs\n- (none)\n", paths::display(artifact))
+}
+
 /// The POST of the cold-read child, returning the started line.
 fn delegate_cold_read(
   args: &CheckArgs,
@@ -282,7 +287,7 @@ fn delegate_cold_read(
   let digest = text_repr::sha256_bytes_hex(&page_bytes);
   let timestamp = format!("{}Z", timefmt::compact_utc(time::OffsetDateTime::now_utc()));
   let request_id = format!("cold-read:{session_id}:{}:{timestamp}", &digest[..12]);
-  let description = format!("cold read of {}\n\n## Expected Outputs\n- (none)\n", paths::display(artifact));
+  let description = cold_read_description(artifact);
   let payload = json!({
     (SESSION_ID): session_id,
     (task_routes::DELEGATE_DESCRIPTION_FIELD): description,
@@ -515,5 +520,11 @@ mod tests {
     let exit = check(&args, &lazy_host).err().expect("a waiting check without --assertions-only is refused");
     assert_eq!(exit.code, 2);
     assert!(exit.body["error"].as_str().unwrap().contains("charliebot web status set"), "{}", exit.body);
+  }
+
+  #[test]
+  fn cold_read_spec_passes_the_server_validator() {
+    let spec = cold_read_description(Path::new("/synthetic/page.html"));
+    charliebot_tasks::expected_outputs::validate(&spec, None).unwrap();
   }
 }

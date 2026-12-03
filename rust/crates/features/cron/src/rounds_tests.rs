@@ -58,6 +58,42 @@ fn repo_owned_default_scheduled_prompts_declare_their_outputs() {
   }
 }
 
+/// The repo-owned prompts that the improve tasks and the taste task bind as `prompt_file` rounds. A bound round's spec
+/// is its prompt with the session note under it, so each prompt passes the validator that the bound route runs.
+const BOUND_ROUND_PROMPTS: [&str; 6] = [
+  "dev/improve/code_style.md",
+  "dev/improve/dead_code.md",
+  "dev/improve/decoupling.md",
+  "dev/improve/perf.md",
+  "dev/improve/ux.md",
+  "prompts/cron/taste_extract/prompt.md",
+];
+
+#[test]
+fn repo_owned_bound_round_prompts_pass_the_server_validator() {
+  for path in BOUND_ROUND_PROMPTS {
+    let prompt = std::fs::read_to_string(repo_root().join(path)).unwrap();
+    let repo_task = scheduled_task_with_prompt(&prompt, Some("/synthetic/repo"));
+    let repo_less_task = scheduled_task_with_prompt(&prompt, None);
+    let specs = [
+      round_task_spec(&repo_task, None),
+      round_task_spec(&repo_task, Some("Synthetic session note.")),
+      round_task_spec(&repo_less_task, None),
+    ];
+    for spec in specs {
+      if let Err(error) = charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref()) {
+        panic!("{path} refuses as a bound round: {error:#}");
+      }
+    }
+  }
+}
+
+/// A scheduled task whose `prompt` holds the text the loader reads from `prompt_file`, with `repo` if given.
+fn scheduled_task_with_prompt(prompt: &str, repo: Option<&str>) -> ScheduledTaskConfig {
+  serde_json::from_value(json!({"name": "synthetic-round", "cron": "* * * * *", "prompt": prompt, "repo": repo}))
+    .unwrap()
+}
+
 /// Tick the scheduler two minutes past the start, so a task that runs every minute is due once.
 async fn tick(features: &Arc<FeatureContext>) {
   tick_minutes_after_start(features, 2).await;

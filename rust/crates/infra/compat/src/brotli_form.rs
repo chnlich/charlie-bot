@@ -46,8 +46,8 @@ pub fn stream_writer() -> CompressorWriter<Vec<u8>> {
   CompressorWriter::new(Vec::new(), STREAM_BUFFER_BYTES, FAST_QUALITY, LGWIN)
 }
 
-/// The brotli form of `data` at `quality`, at the window every form in this module uses. The output is deterministic for
-/// equal input and quality, so a test recompresses a served body at its table quality to check it.
+/// The brotli form of `data` at `quality`, at the window every form in this module uses. The output is deterministic
+/// for equal input and quality, so a test recompresses a served body at its table quality to check it.
 pub fn with_quality(data: &[u8], quality: u32) -> Vec<u8> {
   let params = brotli::enc::BrotliEncoderParams {
     quality: quality as i32,

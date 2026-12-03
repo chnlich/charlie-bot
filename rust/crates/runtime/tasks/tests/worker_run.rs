@@ -5008,3 +5008,284 @@ async fn returned_claude_worker_relays_through_logins_before_failing_over_to_che
   assert_eq!(claude_labels, vec!["main", "ext-1"], "returned run tried both logins before falling back to cheap");
   Ok(())
 }
+
+/// A task worktree with source and an uncommitted file, and no build directory yet.
+fn worktree_with_source(root: &Path) -> anyhow::Result<PathBuf> {
+  let worktree = root.join("worktree");
+  std::fs::create_dir_all(worktree.join("rust/src"))?;
+  std::fs::write(worktree.join("rust/src/lib.rs"), "pub fn answer() -> u32 {\n  42\n}\n")?;
+  std::fs::write(worktree.join("rust/uncommitted.txt"), "work in progress\n")?;
+  Ok(worktree)
+}
+
+/// Add the build directory a run leaves under the worktree.
+fn add_rust_target(worktree: &Path) -> anyhow::Result<()> {
+  std::fs::create_dir_all(worktree.join("rust/target/debug"))?;
+  std::fs::write(worktree.join("rust/target/debug/build.bin"), vec![0u8; 4096])?;
+  Ok(())
+}
+
+/// The source and the uncommitted file that every removal must leave in place.
+fn assert_source_survives(worktree: &Path) -> anyhow::Result<()> {
+  assert_eq!(std::fs::read_to_string(worktree.join("rust/src/lib.rs"))?, "pub fn answer() -> u32 {\n  42\n}\n");
+  assert_eq!(std::fs::read_to_string(worktree.join("rust/uncommitted.txt"))?, "work in progress\n");
+  Ok(())
+}
+
+fn worktree_run(session_id: &str, run_id: &str, kind: RunKind, worktree: &Path) -> RunRecord {
+  RunRecord {
+    backend: Some(BACKEND_ID.to_string()),
+    model: Some(format!("{BACKEND_ID}-model")),
+    worktree_path: Some(worktree.display().to_string()),
+    ..synthetic_run(session_id, run_id, kind)
+  }
+}
+
+/// The record of `run_id` as the store holds it now.
+fn recorded_run(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<RunRecord> {
+  stack.store().read_run_sync(session_id, run_id)?.context("run is recorded")
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_work_run_end_keeps_the_target_while_its_review_is_queued() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-work-review", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+  stack
+    .register(RunRecord {
+      review_of_run_id: Some("work".to_string()),
+      ..worktree_run(&session.id, "review", RunKind::Review, &worktree)
+    })
+    .await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+  assert!(worktree.join("rust/target").is_dir(), "a queued review keeps the build it reuses");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_run_end_removes_the_target_when_no_other_run_is_live() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-review-end", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+  stack
+    .register(RunRecord {
+      review_of_run_id: Some("work".to_string()),
+      ..worktree_run(&session.id, "review", RunKind::Review, &worktree)
+    })
+    .await?;
+  stack.record_terminal(&session.id, "review", RunOutcomeKind::Success).await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "review")?).await;
+
+  assert!(!worktree.join("rust/target").exists(), "the review's end leaves no live run to reuse the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn every_run_outcome_removes_the_target_when_no_other_run_is_live() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = tempfile::tempdir()?;
+  // A cancelled run ends as an interrupted run; blocked is a report the task sends, over a failed or completed run.
+  for (label, outcome) in [
+    ("completed", RunOutcomeKind::Success),
+    ("failed", RunOutcomeKind::Failed),
+    ("interrupted", RunOutcomeKind::Interrupted),
+  ] {
+    let session = stack.node(&format!("target-{label}"), None, TaskProfile::Worker, None).await?;
+    let worktree = worktree_with_source(&root.path().join(label))?;
+    add_rust_target(&worktree)?;
+    stack.register(worktree_run(&session.id, "run", RunKind::Work, &worktree)).await?;
+    stack.record_terminal(&session.id, "run", outcome).await?;
+
+    stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+
+    assert!(!worktree.join("rust/target").exists(), "a {label} run end removes the build");
+    assert_source_survives(&worktree)?;
+  }
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_kept_worktree_task_end_removes_the_target() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = tempfile::tempdir()?;
+  let repo = root.path().join("repo");
+  std::fs::create_dir(&repo)?;
+  let task = TaskSpec {
+    goal: "keep the worktree".to_string(),
+    repo_path: Some(repo.display().to_string()),
+    base_branch: Some("main".to_string()),
+    task_type: Some(TaskType::Implement),
+    keep_worktree: true,
+    cold_read: None,
+    approver: TaskApprover::User,
+    improve_host: None,
+  };
+  let session = stack.node("target-kept", None, TaskProfile::Worker, Some(task)).await?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+  assert!(!worktree.join("rust/target").exists(), "a kept worktree sheds its build when its last run ends");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn another_queued_run_in_the_worktree_keeps_the_target_until_it_ends() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-other-run", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "first", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "first", RunOutcomeKind::Failed).await?;
+  stack.register(worktree_run(&session.id, "second", RunKind::Work, &worktree)).await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "first")?).await;
+  assert!(worktree.join("rust/target").is_dir(), "a queued run in the worktree keeps the build");
+
+  stack.record_terminal(&session.id, "second", RunOutcomeKind::Interrupted).await?;
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "second")?).await;
+  assert!(!worktree.join("rust/target").exists(), "the last run's end removes the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_run_registered_while_cleanup_waits_for_the_control_lock_keeps_the_target() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-registration-race", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "finished", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "finished", RunOutcomeKind::Failed).await?;
+
+  let guard = stack.store().control_lock().await;
+  let adapter = stack.adapter.clone();
+  let session_id = session.id.clone();
+  let finished = recorded_run(&stack, &session.id, "finished")?;
+  let cleanup = tokio::spawn(async move {
+    adapter.remove_idle_worktree_target(&session_id, &finished).await;
+  });
+  tokio::task::yield_now().await;
+  let queued = worktree_run(&session.id, "queued", RunKind::Work, &worktree);
+  stack.store().register_run_locked(&guard, &session.id, queued, None).await?;
+  drop(guard);
+  cleanup.await?;
+
+  assert!(worktree.join("rust/target").is_dir(), "registration before the locked check keeps the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = tempfile::tempdir()?;
+  let repo = root.path().join("repo");
+  std::fs::create_dir(&repo)?;
+  let task = TaskSpec {
+    goal: "keep the worktree".to_string(),
+    repo_path: Some(repo.display().to_string()),
+    base_branch: Some("main".to_string()),
+    task_type: Some(TaskType::Implement),
+    keep_worktree: true,
+    cold_read: None,
+    approver: TaskApprover::User,
+    improve_host: None,
+  };
+  let session = stack.node("target-closed-queued", None, TaskProfile::Worker, Some(task)).await?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  stack.register(worktree_run(&session.id, "queued", RunKind::Work, &worktree)).await?;
+  stack.close(&session.id, "close-before-launch").await?;
+
+  let settlement = stack.adapter.execute_run(&session.id, "queued").await?;
+
+  assert!(settlement.withheld.is_some(), "the closed task withholds its queued run");
+  assert!(!worktree.join("rust/target").exists(), "the settled queued run releases its build directory");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-refused", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  // The build directory is a symlink to a directory the worktree does not own: the removal refuses it.
+  let elsewhere = root.path().join("elsewhere");
+  std::fs::create_dir_all(worktree.join("rust"))?;
+  std::fs::create_dir(&elsewhere)?;
+  let target = worktree.join("rust/target");
+  std::os::unix::fs::symlink(&elsewhere, &target)?;
+  stack.register(worktree_run(&session.id, "run", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "run", RunOutcomeKind::Failed).await?;
+  let run_dir = stack.store().run_dir(&session.id, "run");
+  std::fs::create_dir_all(&run_dir)?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+
+  assert!(std::fs::symlink_metadata(&target)?.file_type().is_symlink(), "the refused link stays");
+  assert!(elsewhere.is_dir(), "the directory the link names is never touched");
+  let events = std::fs::read_to_string(run_dir.join(run_records::RUN_EVENTS_NAME))?;
+  assert!(events.contains("refusing to remove the symlink"), "the run records the refusal: {events}");
+  assert!(events.contains(&target.display().to_string()), "the run records the path: {events}");
+  let facts = stack.store().node_state(&session.id)?;
+  assert_eq!(facts.runs.terminal_outcome("run")?, Some(RunOutcomeKind::Failed));
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_symlinked_rust_directory_cannot_redirect_target_removal_outside_the_worktree() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-rust-symlink", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = root.path().join("worktree");
+  std::fs::create_dir(&worktree)?;
+  std::fs::write(worktree.join("uncommitted.txt"), "work in progress\n")?;
+  let external = root.path().join("external");
+  add_rust_target(&external)?;
+  std::os::unix::fs::symlink(external.join("rust"), worktree.join("rust"))?;
+  let run = worktree_run(&session.id, "run", RunKind::Work, &worktree);
+  stack.register(run).await?;
+  stack.record_terminal(&session.id, "run", RunOutcomeKind::Failed).await?;
+  let run_dir = stack.store().run_dir(&session.id, "run");
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "run")?).await;
+
+  assert!(external.join("rust/target").is_dir(), "the target behind the parent symlink stays");
+  assert_eq!(std::fs::read_to_string(worktree.join("uncommitted.txt"))?, "work in progress\n");
+  let events = std::fs::read_to_string(run_dir.join(run_records::RUN_EVENTS_NAME))?;
+  assert!(events.contains("refusing to remove rust/target through the symlink"), "the refusal is recorded");
+  assert!(events.contains(&worktree.join("rust/target").display().to_string()), "the target path is recorded");
+  Ok(())
+}

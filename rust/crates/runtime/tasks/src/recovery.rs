@@ -1289,6 +1289,13 @@ async fn replay_followups_with_records(
       adapter.after_review_run(&meta, run, outcome.as_str(), RunEnd::Replay, None, Vec::new()).await?;
     }
   }
+  // Every follow-up has registered its review by now. A replay that crashed before a run's end reached the worktree
+  // target removal, so the session's newest run gets it here.
+  if let Some(newest) = run_records.last()
+    && task_facts.terminal_run_outcome(&newest.id)?.is_some()
+  {
+    adapter.remove_idle_worktree_target(session_id, newest).await;
+  }
   Ok(())
 }
 

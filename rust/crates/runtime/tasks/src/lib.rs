@@ -48,6 +48,7 @@ pub mod verify_trailer;
 pub mod web_screenshots;
 mod work_landing;
 pub mod worker;
+pub mod worktree_target;
 
 pub use entry::register;
 

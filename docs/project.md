@@ -115,7 +115,7 @@ charlie-bot/
 ### 4.3 Git Isolation Strategy
 - **Thread Branch Isolation**: Each Worker operates on its own branch in an isolated git worktree to prevent conflicts
 - **Reviewer Merge-Back**: The review agent rebases the worker's branch onto the remote base branch and pushes it there; git rejects a non-fast-forward push, so the base only fast-forwards
-- **Worktree Cleanup**: The executor removes the worktree once the task actually delivers; failed, blocked and unproven outcomes keep it, and `keep_worktree` pins it
+- **Worktree Cleanup**: The executor removes the worktree once the task actually delivers; failed, blocked and unproven outcomes keep it, and `keep_worktree` pins it. Whatever the outcome, the worktree's `rust/target` build directory goes when its last run ends and no other run of it is queued or running (`rust/crates/runtime/tasks/src/worktree_target.rs`); a work run's review run keeps it to reuse the build
 
 ---
 

@@ -475,7 +475,10 @@ impl TaskExecutionAdapter {
     if let Some((reason, settle_closed)) = withheld {
       self.record_launch_withheld(&meta, &run, &reason).await?;
       if settle_closed {
-        self.features.store.request_stop(session_id, run_id, &closed_task_stop_request_id(run_id)).await?;
+        let stop = self.features.store.request_stop(session_id, run_id, &closed_task_stop_request_id(run_id)).await?;
+        if run.pid.is_none() || stop.outcome.is_some() {
+          self.remove_idle_worktree_target(session_id, &run).await;
+        }
       }
       return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("withheld: {reason}")) });
     }
@@ -1714,6 +1717,8 @@ impl TaskExecutionAdapter {
     durable_outcome: &str,
   ) -> anyhow::Result<()> {
     let result = self.after_worker_run_inner(meta, run, durable_outcome).await;
+    // Every end of a worker run reaches here, after its follow-up has registered any review in the worktree.
+    self.remove_idle_worktree_target(&meta.id, run).await;
     self.dispatch.dispatch_pending(&meta.id).await?;
     result
   }
@@ -2463,7 +2468,12 @@ impl TaskExecutionAdapter {
   }
 
   /// Whether a run of this session other than `run` works in `worktree_path` and has no terminal outcome yet.
-  fn worktree_has_live_run(&self, session_id: &str, run: &RunRecord, worktree_path: &str) -> anyhow::Result<bool> {
+  pub(crate) fn worktree_has_live_run(
+    &self,
+    session_id: &str,
+    run: &RunRecord,
+    worktree_path: &str,
+  ) -> anyhow::Result<bool> {
     for other in self.features.store.list_run_records_sync(session_id)? {
       if other.id != run.id
         && other.worktree_path.as_deref() == Some(worktree_path)

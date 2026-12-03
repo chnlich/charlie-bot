@@ -444,7 +444,8 @@ async fn run_operations_share_record_and_fact_bytes() {
   run_golden_helper("apply_runs", root.path(), &[]);
   let fixed = UtcDateTime::parse(FIXED_TIME).unwrap();
 
-  for operation in RUN_OPS.iter().copied() {
+  let run_ops = RUN_OPS.iter().copied();
+  for operation in run_ops {
     let is_retry = RUN_RETRY_OPS.contains(&operation);
     let operation_root = root.path().join(operation);
     let python_home = operation_root.join("python-result");
@@ -2737,7 +2738,8 @@ fn assert_recorded_drafts(actual: Vec<Value>, recorded: Value) {
   let recorded = without_repeated_snapshots(recorded.as_array().unwrap());
   let mut actual = actual.into_iter();
   let (mut content, mut thinking, mut tools) = (String::new(), String::new(), Value::Null);
-  for (index, frame) in recorded.iter().enumerate() {
+  let indexed_frames = recorded.iter().enumerate();
+  for (index, frame) in indexed_frames {
     let live = actual.next().unwrap_or_else(|| panic!("the feed ended before frame {index}"));
     if frame["type"] != "stream" {
       assert_eq!(live, *frame, "frame {index} differs from the recording");

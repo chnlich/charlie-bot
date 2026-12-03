@@ -341,7 +341,8 @@ mod tests {
   /// One separator-terminated turn per entry: a user, `length - 1` assistant texts, a master_done.
   fn turned_messages_events(turn_lengths: &[usize]) -> Vec<Value> {
     let mut events = Vec::new();
-    for (turn, length) in turn_lengths.iter().enumerate() {
+    let indexed_lengths = turn_lengths.iter().enumerate();
+    for (turn, length) in indexed_lengths {
       events.push(json!({"id": format!("u{turn}"), "type": "user", "content": format!("q{turn}")}));
       for step in 0..length - 1 {
         events.push(assistant_event(&format!("a{turn}-{step}"), &format!("a{turn}-{step}")));

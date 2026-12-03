@@ -421,7 +421,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
 /// separator carries its kind and stays a message of its own.
 fn is_round_separator(frame: &Value) -> bool {
   frame.get("type").and_then(Value::as_str) == Some("message")
-    && frame["message"]["role"] == "separator"
+    && frame["message"]["role"] == event_types::SEPARATOR_ROLE
     && frame["message"].get("kind").is_none()
 }
 

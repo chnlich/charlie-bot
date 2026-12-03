@@ -656,7 +656,7 @@ fn dialog(args: &DialogArgs) -> Result<(), CliExit> {
     let separator_positions: Vec<usize> = ascending
       .iter()
       .enumerate()
-      .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some("separator"))
+      .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE))
       .map(|(index, _)| index)
       .collect();
     // Fewer than N+1 separators means the whole fetched history is N turns or less: print all of
@@ -722,7 +722,7 @@ fn earlier_unit(boot: &Value) -> Result<&'static str, CliExit> {
 }
 
 fn count_separators(page: &[Value]) -> usize {
-  page.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some("separator")).count()
+  page.iter().filter(|message| message.get("role").and_then(Value::as_str) == Some(event_types::SEPARATOR_ROLE)).count()
 }
 
 /// One block per chat message with a body or at least one tool call; `None` when the message has

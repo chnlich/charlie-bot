@@ -6,6 +6,9 @@ pub const INPUT_DELIVERED: &str = "input_delivered";
 pub const ERROR: &str = "error";
 pub const RESULT: &str = "result";
 pub const SYSTEM: &str = "system";
+/// The message role of a turn's separator row. The transcript fold gives it to the row that `master_done` and `run_end`
+/// render as. Readers that split a page at turns match this value.
+pub const SEPARATOR_ROLE: &str = "separator";
 pub const TOOL_USE: &str = "tool_use";
 pub const TOOL_RESULT: &str = "tool_result";
 /// The id that pairs a `tool_result` block with the `tool_use` block it answers.

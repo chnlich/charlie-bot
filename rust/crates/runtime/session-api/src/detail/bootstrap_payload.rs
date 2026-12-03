@@ -70,11 +70,14 @@ pub fn build_bootstrap_payload(
     let separators: Vec<usize> = messages
       .iter()
       .enumerate()
-      .filter(|(_, message)| message["role"] == SEPARATOR_ROLE)
+      .filter(|(_, message)| message["role"] == event_types::SEPARATOR_ROLE)
       .map(|(index, _)| index)
       .collect();
-    let rows =
-      messages.iter().enumerate().filter(|(_, message)| message["role"] != SEPARATOR_ROLE).map(|(index, _)| index);
+    let rows = messages
+      .iter()
+      .enumerate()
+      .filter(|(_, message)| message["role"] != event_types::SEPARATOR_ROLE)
+      .map(|(index, _)| index);
     let newest =
       NewestTurn::of(messages.len(), &separators, rows, |separator| worker_turn_start_after(&messages, separator));
     (Tail::Slots { messages, start: oldest }, pending_draft, event_count, newest)
@@ -107,7 +110,7 @@ pub fn build_bootstrap_payload(
       .collect();
     let rows = messages
       .iter()
-      .filter(|message| message["role"] != SEPARATOR_ROLE)
+      .filter(|message| message["role"] != event_types::SEPARATOR_ROLE)
       .filter_map(|message| message[event_types::EVENT_INDEX].as_u64())
       .map(|index| index as usize - oldest);
     let newest =
@@ -156,7 +159,7 @@ pub fn build_bootstrap_payload(
         .iter()
         .enumerate()
         .skip(drop)
-        .find(|(_, message)| message["role"] == SEPARATOR_ROLE)
+        .find(|(_, message)| message["role"] == event_types::SEPARATOR_ROLE)
         .map(|(index, _)| worker_turn_start_after(messages, index)),
       Tail::Events { events, .. } => events
         .iter()
@@ -231,9 +234,6 @@ impl NewestTurn {
     NewestTurn { start, last_row }
   }
 }
-
-/// The role the fold gives a turn's separator row, which `master_done` and `run_end` render as.
-const SEPARATOR_ROLE: &str = "separator";
 
 /// The first event of the turn after the separator at `index`. The run's `run_finished` closes the run behind its
 /// separator and folds to no message, so the turn starts past it.

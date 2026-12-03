@@ -5,7 +5,8 @@
 //! comments removed, the form the loader served before the table. A name the table lacks, or a source whose sha256
 //! differs from its row, fails the render and names the template, because the table holds no text for that source.
 
-use charliebot_inline_js::{row, sha256_hex};
+use charliebot_core::text_repr::sha256_bytes_hex;
+use charliebot_inline_js::row;
 use minijinja::{Error, ErrorKind};
 
 use crate::inlined_script;
@@ -36,7 +37,8 @@ pub fn served(name: &str, source: &str) -> Result<String, Error> {
       format!("{name} has no row in the minified inline script table; rebuild charliebot-inline-js"),
     ));
   };
-  if sha256_hex(source.as_bytes()) != row.sha256 {
+  // Each row's sha256 is the lowercase hex that build.rs writes, the form that sha256_bytes_hex returns.
+  if sha256_bytes_hex(source.as_bytes()) != row.sha256 {
     return Err(Error::new(
       ErrorKind::InvalidOperation,
       format!("{name} changed after the minified inline script table was built; rebuild charliebot-inline-js"),

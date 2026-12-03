@@ -20,7 +20,6 @@ use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
 use charliebot_compat::routing::get_only;
-use charliebot_compat::session_links::session_page_path;
 use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
@@ -28,9 +27,9 @@ use charliebot_registry::Registry;
 use charliebot_registry::templating::{self, STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
 use charliebot_session_api::api as session_routes;
 use charliebot_session_api::{detail, listing};
+use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
 use charliebot_store::projection::PENDING_DRAFT_FIELD;
-use charliebot_store::{StoreError, StoreResult};
 use futures_util::future::join_all;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
@@ -57,12 +56,6 @@ fn is_page_path(path: &str) -> bool {
   let Some(rest) = path.strip_prefix("/sessions/") else { return false };
   let Some((session_id, page)) = rest.split_once('/') else { return false };
   !session_id.is_empty() && page == "events"
-}
-
-/// The chat page's sidebar outcome: the redirect of a page opened without a session, or the rendered rows as text.
-enum PageListing {
-  Redirect(String),
-  Text(Arc<String>),
 }
 
 /// Stands in for the chat page's sidebar JSON inside the template.
@@ -480,6 +473,17 @@ fn chat_page(
   let mut meta = None;
   let mut bootstrap = None;
   let mut clear_unread = None;
+  // A page opened without a session shows the first row's session, as `/?session=<first>` does, so the page answers
+  // without a redirect. The shell (`?session=` with an empty value) names no session and embeds no sidebar rows: its
+  // list comes from the listing route.
+  let shell = session.as_deref() == Some("");
+  let (session, first_row_error) = match session {
+    None => match listing::first_page_row_id(&state.features.store) {
+      Ok(first) => (first, None),
+      Err(error) => (None, Some(error)),
+    },
+    named => (named, None),
+  };
   if let Some(session_id) = session.as_deref().filter(|session_id| !session_id.is_empty()) {
     match state.features.store.get_session_cached_or_read_sync(session_id) {
       Ok(Some(row)) => {
@@ -505,18 +509,13 @@ fn chat_page(
     }
   }
 
-  // A page opened without a session redirects to the first row before any row renders. The shell (`?session=`
-  // with an empty value) names no session and embeds no sidebar rows: its list comes from the listing route.
-  let redirect_to_first = session.is_none();
-  let shell = session.as_deref() == Some("");
-  let listing_result = if shell {
-    Ok(PageListing::Text(Arc::new(NO_INITIAL_SESSIONS.to_string())))
+  // The sidebar rows. A failed first-row lookup is this page's failed listing: it leaves the page without rows.
+  let listing_result = if let Some(error) = first_row_error {
+    Err(error)
+  } else if shell {
+    Ok(Arc::new(NO_INITIAL_SESSIONS.to_string()))
   } else {
-    (|| -> StoreResult<PageListing> {
-      if redirect_to_first && let Some(first) = listing::first_page_row_id(&state.features.store)? {
-        return Ok(PageListing::Redirect(first));
-      }
-      let page = listing::active_page_rows(&state.features.store, &state.features.registry)?;
+    listing::active_page_rows(&state.features.store, &state.features.registry).and_then(|page| {
       listing::active_page_json_text(
         &state.features.store,
         &page,
@@ -524,12 +523,10 @@ fn chat_page(
         session.as_deref(),
         &PAGE_ROWS_MEMO,
       )
-      .map(PageListing::Text)
-    })()
+    })
   };
   let initial_sessions_json = match listing_result {
-    Ok(PageListing::Redirect(session_id)) => return Ok(responses::redirect(&session_page_path(&session_id))),
-    Ok(PageListing::Text(text)) => text,
+    Ok(text) => text,
     Err(error) => {
       tracing::error!(error = %error, "list_sessions_failed");
       load_errors.push("Failed to load sessions. Check server logs for details.".to_string());
@@ -1849,6 +1846,12 @@ mod tests {
     assert!(body.contains("INITIAL_SESSIONS"), "the sidebar is embedded");
     assert!(body.contains(&session_id), "the open session is named");
     assert!(body.contains(SYNTHETIC_SESSION_NAME), "the open session's name is shown");
+
+    // The root answers the same page with no redirect: the client names the session in the address bar.
+    let response = app.clone().oneshot(page_request("/", Some(TEST_ACCESS_KEY))).await.expect("the root answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::LOCATION).is_none(), "the root names a redirect target");
+    assert_eq!(body_text(response).await, body);
 
     let response = app
       .oneshot(page_request(&format!("/sessions/{session_id}/events"), Some(TEST_ACCESS_KEY)))

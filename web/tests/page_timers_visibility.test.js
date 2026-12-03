@@ -138,13 +138,18 @@ test('stopPageTimer clears the interval and drops the registration', () => {
 // The adaptive sidebar-status poll in app.js
 // ---------------------------------------------------------------------------
 
-function buildAppContext() {
+function buildAppContext(href = 'http://charliebot.test/?session=session-a') {
   const document = createFakeDocument();
   const timers = createTimerHarness();
   const calls = [];
+  const replaced = [];
   const noop = (name) => () => { calls.push(name); };
   const context = {
     document,
+    // The address the page loaded at, and the history API that names its session in that address.
+    location: {href},
+    history: {state: null, replaceState(state, title, url) { replaced.push(url); }},
+    URL,
     registerOfflineShell() {},
     SESSION_ID: 'session-a',
     SESSION_PROFILE: '',
@@ -194,8 +199,14 @@ function buildAppContext() {
   vm.createContext(context);
   vm.runInContext(PAGE_TIMERS_JS, context, {filename: 'page-timers.js'});
   vm.runInContext(APP_JS, context, {filename: 'app.js'});
-  return {context, document, timers, calls};
+  return {context, document, timers, calls, replaced};
 }
+
+test('a root page names its session in the address bar on boot', () => {
+  const {document, replaced} = buildAppContext('http://charliebot.test/');
+  document.dispatch('DOMContentLoaded');
+  assert.deepEqual(replaced, ['http://charliebot.test/?session=session-a']);
+});
 
 test('app.js schedules no sidebar-status poll while the tab loads hidden', () => {
   const {document, timers, calls} = buildAppContext();

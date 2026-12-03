@@ -31,11 +31,17 @@ const FOLLOW_WAKE_CHECK: &str = "follow wake admission";
 const AGENT_WORK_CHECK: &str = "delegation route check";
 const RUN_READ_ONLY_CHECK: &str = "run read-only check";
 
-/// Whether `message` is a human message from one of `ids`.
+/// Whether `message` is a human message from one of `ids`. A plain message, a reply with a file (`file_share`) and a
+/// reply also sent to the channel (`thread_broadcast`) count; every other subtype and every bot message does not.
 pub(crate) fn sent_by(message: &Value, ids: &[String]) -> bool {
-  message.get("subtype").is_none_or(Value::is_null)
+  message.get("subtype").is_none_or(|subtype| subtype.is_null() || subtype.as_str().is_some_and(is_reply_subtype))
     && message.get("bot_id").is_none_or(Value::is_null)
     && message.get("user").and_then(Value::as_str).is_some_and(|user| ids.iter().any(|id| id == user))
+}
+
+/// Whether a message subtype is one that a human reply in a thread carries.
+fn is_reply_subtype(subtype: &str) -> bool {
+  matches!(subtype, "file_share" | "thread_broadcast")
 }
 
 /// The admission check: whether a colleague message in `channel`'s thread `thread_ts` may become agent input. The sender

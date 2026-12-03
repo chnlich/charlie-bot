@@ -122,9 +122,6 @@ pub async fn handle_thread_message(
   features: &Arc<FeatureContext>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
-  if event.get("subtype").is_some_and(|subtype| !subtype.is_null()) {
-    return Ok(None);
-  }
   let Some(thread_ts) = truthy_text(event.get("thread_ts")) else {
     return Ok(None);
   };

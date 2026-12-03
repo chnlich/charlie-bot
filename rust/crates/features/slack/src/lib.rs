@@ -20,6 +20,8 @@ mod turn_contribution;
 pub use entry::register;
 
 #[cfg(test)]
+mod follow_reply_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod ttl_archive_tests;

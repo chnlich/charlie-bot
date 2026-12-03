@@ -29,7 +29,7 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Number, Value};
 
 use crate::count::Count;
-use crate::ledger::{StoredRecord, UsageLedger, default_ledger_path};
+use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
 
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
@@ -159,7 +159,7 @@ pub fn capture_charliebot(
       CharlieLogKind::Thread => thread_records(&path, config, registry, &mut live)?,
       CharlieLogKind::Master => master_records(&path, config, registry)?,
     };
-    written += ledger.record_stored_file(host, path_text, &signature, &records)?;
+    written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
 }
@@ -183,7 +183,7 @@ pub fn capture_runs(
     }
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
-    written += ledger.record_stored_file(host, path_text, &signature, &records)?;
+    written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
   }
   Ok(written)
 }

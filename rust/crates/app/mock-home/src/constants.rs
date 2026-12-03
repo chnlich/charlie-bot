@@ -1,8 +1,14 @@
 //! The synthetic home's constants: its data version, the production session count, the default seed and the search
 //! words.
 
+use crate::DataVersion;
+
 /// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
-/// to the bytes that `generate` writes. Version 15 seeds voice recordings into the serve shape (`voice_recordings`):
+/// to the bytes that `generate` writes. Version 16 adds the usage ledger at the home's root (`usage_ledger`): synthetic
+/// rows in the layout the usage feature reads, for two sources and three models, one model with no published list
+/// price. Apart from the ledger file and the manifest's `data_version`, a version 16 home's files equal those of
+/// version 15 written at the same output path.
+/// Version 15 seeds voice recordings into the serve shape (`voice_recordings`):
 /// four recording runs across three manager sessions, 11 files in all. Each run is one stem under its session's
 /// `voice/` directory: a WAV of synthetic tone and a `.json` part that the voice feature reads. Three of the four runs
 /// also keep a transcript. Apart from those 11 files, every file equals its version 14 counterpart once two values are
@@ -25,7 +31,7 @@
 /// also writes the fixture row that a ux round captures: one sidebar row that carries six row indicators (the child
 /// count, the unread dot, the pending-trigger bell, both waiting boxes and the loader) with a long display name and a
 /// backend whose label is long (`task_tree::ServeFixture`).
-pub const DATA_VERSION: &str = "15";
+pub const DATA_VERSION: DataVersion = DataVersion::V16;
 /// The session count of the production home, and the default of `generate`: the live store's session directories when
 /// it was measured (14,451 at 18:04Z on 2026-11-19).
 pub const PRODUCTION_SESSIONS: usize = 14_451;

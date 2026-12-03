@@ -52,6 +52,9 @@ charliebot-compat = { workspace = true, features = ["hash-count"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
 # The minified inline script check builds its home with the mock home generator.
 charliebot-mock-home.workspace = true
+# The token usage check moves the seeded calls into the last Pacific week, which the page's clock reads.
+chrono.workspace = true
+chrono-tz.workspace = true
 charliebot-shell-harness.workspace = true
 # The thread-rule test assembles a turn through the prompt builder; no server module outside `#[cfg(test)]` names a
 # task type, so this crate's own code does not use the tasks runtime.

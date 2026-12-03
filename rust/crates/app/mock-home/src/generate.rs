@@ -25,16 +25,24 @@ use crate::session::{
 };
 use crate::task_tree;
 use crate::text::{self, SyntheticText};
-use crate::{DATA_VERSION, Language, Shape};
+use crate::usage_ledger;
+use crate::{DataVersion, Language, Shape};
 
-/// Writes a home of `shape` with `sessions` sessions for `seed` into `output`, which must be absent or empty. Every
-/// seeded sentence, title and label reads in `language`. A task-tree shape refuses a count below its minimum before it
-/// writes anything (`task_tree::check_session_count`).
+/// Writes a home of `data_version`, `shape` with `sessions` sessions for `seed` into `output`, which must be absent or
+/// empty. Every seeded sentence, title and label reads in `language`. A task-tree shape refuses a count below its
+/// minimum before it writes anything (`task_tree::check_session_count`).
 ///
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
 /// sees a partial home. Two runs that finish together yield the same bytes; the one that comes second keeps the first's
-/// home when the manifest matches its seed, session count, shape and language.
-pub fn generate(output: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<()> {
+/// home when the manifest matches its seed, session count, shape, language and data version.
+pub fn generate(
+  output: &Path,
+  sessions: usize,
+  seed: u64,
+  shape: Shape,
+  language: Language,
+  data_version: DataVersion,
+) -> Result<()> {
   task_tree::check_session_count(shape, sessions)?;
   if output.exists() && fs::read_dir(output)?.next().is_some() {
     bail!("output directory is not empty: {}", output.display());
@@ -51,10 +59,21 @@ pub fn generate(output: &Path, sessions: usize, seed: u64, shape: Shape, languag
   let home = fs::canonicalize(parent)
     .with_context(|| format!("cannot resolve {}", parent.display()))
     .map(|parent| parent.join(name.as_ref()));
-  let written = home.and_then(|home| match shape {
-    Shape::Default | Shape::View | Shape::Search => write_home(&staging, &home, sessions, seed, shape, language),
-    Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(&staging, &home, sessions, seed, language, shape),
-  });
+  let written = home
+    .and_then(|home| match shape {
+      Shape::Default | Shape::View | Shape::Search => {
+        write_home(&staging, &home, sessions, seed, shape, language, data_version)
+      }
+      Shape::TaskTree | Shape::ServeTaskTree => {
+        task_tree::write_home(&staging, &home, sessions, seed, language, shape, data_version)
+      }
+    })
+    .and_then(|total| {
+      if data_version.seeds_usage_ledger() {
+        usage_ledger::write(&staging)?;
+      }
+      Ok(total)
+    });
   let total = match written {
     Ok(total) => total,
     Err(error) => {
@@ -64,7 +83,7 @@ pub fn generate(output: &Path, sessions: usize, seed: u64, shape: Shape, languag
   };
   if let Err(error) = fs::rename(&staging, output) {
     remove_staging(&staging);
-    if finished_by_another_run(output, sessions, seed, shape, language) {
+    if finished_by_another_run(output, sessions, seed, shape, language, data_version) {
       println!("{} already holds this home: seed {seed}, {sessions} sessions", output.display());
       return Ok(());
     }
@@ -81,14 +100,22 @@ fn remove_staging(staging: &Path) {
   }
 }
 
-/// Whether `output` holds a finished home for this seed, session count, shape and language. A home is renamed into place
-/// only when it is complete, so its manifest is the last file a run leaves there.
-fn finished_by_another_run(output: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> bool {
+/// Whether `output` holds a finished home for this seed, session count, shape, language and data version. A home is
+/// renamed into place only when it is complete, so its manifest is the last file a run leaves there.
+fn finished_by_another_run(
+  output: &Path,
+  sessions: usize,
+  seed: u64,
+  shape: Shape,
+  language: Language,
+  data_version: DataVersion,
+) -> bool {
   Manifest::read(output).is_ok_and(|manifest| {
     manifest.seed == seed
       && manifest.session_count == sessions
       && manifest.shape == shape
       && manifest.language == language
+      && manifest.data_version.as_deref() == Some(data_version.as_str())
   })
 }
 
@@ -259,7 +286,15 @@ fn cron_bound_sessions(listed: &[SessionMetadata]) -> Result<[String; BOUND_SESS
 /// manager sessions (`crate::plan_material`), which add no event-log bytes. The default shape gives the newest rows a
 /// `web_status` goal and binds its cron fixture to four manager sessions. The search shape adds its match sets after the
 /// view's sessions, which the manifest does not list: the bench counts the active sessions, and these are archived.
-fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shape, language: Language) -> Result<u64> {
+fn write_home(
+  home: &Path,
+  links: &Path,
+  sessions: usize,
+  seed: u64,
+  shape: Shape,
+  language: Language,
+  data_version: DataVersion,
+) -> Result<u64> {
   let view = matches!(shape, Shape::View | Shape::Search);
   let (mut rng, text, sizes) = planned_home(sessions, seed, language);
   let mut manifest_sessions = Vec::with_capacity(sessions);
@@ -325,7 +360,7 @@ fn write_home(home: &Path, links: &Path, sessions: usize, seed: u64, shape: Shap
     write_search_matches(home, &mut rng, language)?;
   }
   let manifest = Manifest {
-    data_version: Some(DATA_VERSION.to_string()),
+    data_version: Some(data_version.as_str().to_string()),
     seed,
     session_count: sessions,
     event_log_bytes: total,
@@ -388,7 +423,7 @@ mod tests {
     // generation (144 MB+) runs in the improve integration suite.
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
 
     let task_files = fs::read_dir(home.join(cron::CRON_DIR)).expect("the cron directory").count();
@@ -421,7 +456,7 @@ mod tests {
   fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_cli_diffs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let id = manifest.sessions[0].id.as_str();
     let session_dir = home.join(id);
@@ -457,7 +492,7 @@ mod tests {
   fn the_default_shape_plans_pass_the_plan_assertions() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
+    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let id = manifest.sessions[0].id.as_str();
     let session_dir = home.join(id);
@@ -500,7 +535,8 @@ mod tests {
     for (shape, name, minimum) in [(Shape::TaskTree, "task-tree", 12), (Shape::ServeTaskTree, "serve-task-tree", 43)] {
       let dir = tempfile::tempdir().expect("a temporary directory");
       let home = dir.path().join("home");
-      let error = generate(&home, 1, 1, shape, Language::Mixed).expect_err("one session is below the minimum");
+      let error =
+        generate(&home, 1, 1, shape, Language::Mixed, DataVersion::V16).expect_err("one session is below the minimum");
       let message = format!("{error:#}");
       assert!(message.contains(name), "the refusal names {name}: {message}");
       assert!(message.contains(&minimum.to_string()), "the refusal states {minimum}: {message}");

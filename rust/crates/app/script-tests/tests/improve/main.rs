@@ -15,10 +15,22 @@ fn mock_home() -> PathBuf {
 
 /// A `mock-home generate` run into `output`, which must be empty. The run must succeed.
 fn generate(sandbox: &Sandbox, output: &Path, sessions: &str, seed: &str) {
+  generate_with(sandbox, output, &["--sessions", sessions, "--seed", seed]);
+}
+
+/// A `mock-home generate` run into `output`, which must be empty, with the generator flags `flags`. The run must
+/// succeed.
+fn generate_with(sandbox: &Sandbox, output: &Path, flags: &[&str]) {
   let mut command = harness::command(mock_home(), &sandbox.env());
-  command.arg("generate").arg(output).args(["--sessions", sessions, "--seed", seed]);
+  command.arg("generate").arg(output).args(flags);
   let run = harness::run(&mut command);
   assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+  use sha2::{Digest, Sha256};
+  Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The session directories of a generated home: its visible directories. The default home's `.cron.d` is hidden, as the
@@ -47,6 +59,49 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     }
   }
   found
+}
+
+/// The byte length of a pinned home's canonical output path. A card link embeds the output path, so the event-log bytes
+/// and the manifest's counts follow the path's length, and the digests below hold at this length on every host.
+const PINNED_OUTPUT_PATH_BYTES: usize = 200;
+
+/// The output directory of a pinned home for `version`: a directory the sandbox pads, so that the canonical path of the
+/// home is `PINNED_OUTPUT_PATH_BYTES` long whatever the sandbox root is.
+fn pinned_output(sandbox: &Sandbox, version: &str) -> PathBuf {
+  let root = fs::canonicalize(sandbox.root()).expect("the sandbox root");
+  let padding = PINNED_OUTPUT_PATH_BYTES
+    .checked_sub(root.as_os_str().len() + version.len() + 2)
+    .expect("the sandbox root is shorter than the pinned output path");
+  let output = sandbox.dir(&format!("{}/{version}", "p".repeat(padding)));
+  let canonical = fs::canonicalize(&output).expect("the pinned output directory");
+  assert_eq!(canonical.as_os_str().len(), PINNED_OUTPUT_PATH_BYTES, "the pinned output path length");
+  output
+}
+
+/// Versions 14 and 15 generate the manifests they generated before version 16 existed, for a serve home of 43
+/// sessions at seed 6 and a pinned output path: each manifest's digest is pinned below. Version 14 holds no voice
+/// recordings, and version 15 holds the recordings of three sessions. The digests come from the generator of each
+/// version, version 14 at its own commit.
+#[test]
+#[ignore = "integration"]
+fn test_versions_14_and_15_generate_the_manifests_they_generated_before_version_16() {
+  let pinned = [
+    ("14", "bea70dabb862632ff79aa9c22f6124cee16dea1ea570d11350ff25a95227a8d4", 0usize),
+    ("15", "d7bb6967bbdc5edd1eec4d631c1da4cb7b3f0b0fb4c5604da0d35324067aa44e", 3usize),
+  ];
+  let sandbox = Sandbox::new();
+  for (version, digest, voice_sessions) in pinned {
+    let output = pinned_output(&sandbox, version);
+    generate_with(
+      &sandbox,
+      &output,
+      &["--data-version", version, "--shape", "serve-task-tree", "--sessions", "43", "--seed", "6"],
+    );
+    let manifest = fs::read(output.join("manifest.json")).expect("the manifest");
+    assert_eq!(sha256_hex(&manifest), digest, "version {version}'s manifest digest");
+    let with_voice = session_dirs(&output).iter().filter(|dir| dir.join("voice").is_dir()).count();
+    assert_eq!(with_voice, voice_sessions, "version {version}'s sessions with voice recordings");
+  }
 }
 
 #[test]

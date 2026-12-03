@@ -328,7 +328,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let charliebot_home = dir.path().join("home");
     let sessions = sessions_dir_in(&charliebot_home);
-    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed).unwrap();
+    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION).unwrap();
     let manifest = Manifest::read(&sessions).unwrap();
     let id = manifest.sessions[0].id.clone();
     let log = layout::chat_events_path(&sessions.join(&id));

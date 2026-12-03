@@ -53,6 +53,7 @@ mod tests {
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
   use crate::plan_material;
   use crate::session::first_session_time;
+  use crate::usage_ledger;
   use crate::voice_recordings::{self, Host};
 
   /// Each genre's template marker: the `<title>` that only its template carries, in the head that the page keeps.
@@ -149,8 +150,8 @@ mod tests {
     assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
   }
 
-  /// The genre pages, the plan pages, the plan registries of two sessions and the voice recordings of the serve shape
-  /// carry no value of the generating host.
+  /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape and
+  /// the usage ledger's text columns carry no value of the generating host.
   #[test]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
@@ -202,6 +203,21 @@ mod tests {
           panic!("the voice file {} of host {index} carries this host's {kind}", path.display());
         }
       }
+    }
+    // The usage ledger's text columns, read back from the file the generator writes.
+    let dir = tempfile::tempdir().unwrap();
+    usage_ledger::write(dir.path()).unwrap();
+    let connection = rusqlite::Connection::open(dir.path().join(usage_ledger::LEDGER_FILE)).unwrap();
+    let text: String = connection
+      .query_row(
+        "SELECT group_concat(record_id || ' ' || kind || ' ' || source || ' ' || model || ' ' || account \
+         || ' ' || host || ' ' || ts || ' ' || origin || ' ' || captured_at, char(10)) FROM usage",
+        [],
+        |row| row.get(0),
+      )
+      .unwrap();
+    if let Some(kind) = leaked(&text, &values) {
+      panic!("the usage ledger carries this host's {kind}");
     }
   }
 }

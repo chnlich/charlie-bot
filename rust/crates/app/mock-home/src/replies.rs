@@ -465,7 +465,7 @@ mod tests {
   fn a_generated_one_session_home_holds_its_reply_in_the_live_form() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("sessions");
-    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed).unwrap();
+    generate(&sessions, 1, DEFAULT_SEED, Shape::Default, Language::Mixed, crate::DATA_VERSION).unwrap();
     let manifest = Manifest::read(&sessions).unwrap();
     let log = fs::read_to_string(layout::chat_events_path(&sessions.join(&manifest.sessions[0].id))).unwrap();
     let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();

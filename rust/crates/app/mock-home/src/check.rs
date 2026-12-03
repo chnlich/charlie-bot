@@ -292,7 +292,8 @@ mod tests {
   fn the_generated_home_lists_exactly_its_manifest_sessions() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    crate::generate::generate(&home, 1, 1, Shape::Default, Language::Mixed).expect("the default home");
+    crate::generate::generate(&home, 1, 1, Shape::Default, Language::Mixed, crate::DATA_VERSION)
+      .expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let listed: Vec<String> = manifest.sessions.iter().map(|session| session.id.clone()).collect();
     assert!(session_count_mismatches(&manifest, &listed).is_empty());

@@ -11,7 +11,7 @@ use charliebot_mock_home::check::{CheckOutcome, check};
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::recovery_check::{digest, seed};
 use charliebot_mock_home::task_tree::{append_growth, reset};
-use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, PRODUCTION_SESSIONS, Shape};
+use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, DataVersion, Language, PRODUCTION_SESSIONS, Shape};
 use clap::{Parser, Subcommand};
 
 /// Generate a synthetic session home, or read one back from a running server.
@@ -27,6 +27,10 @@ enum Action {
   /// Write a synthetic session home into OUTPUT, which must be absent or empty.
   Generate {
     output: PathBuf,
+    /// The data version: the bytes the home holds, which its manifest names. `14` holds no voice recordings, `15` adds
+    /// them to the serve shape, and `16` adds the usage ledger.
+    #[arg(long, value_enum, default_value_t = DATA_VERSION)]
+    data_version: DataVersion,
     /// The number of sessions.
     #[arg(long, default_value_t = PRODUCTION_SESSIONS, value_parser = positive_count)]
     sessions: usize,
@@ -109,14 +113,14 @@ fn print(digest: anyhow::Result<String>) -> anyhow::Result<ExitCode> {
 
 fn main() -> ExitCode {
   let result = match Cli::parse().command {
-    Action::Generate { output, sessions, seed, shape, language } => {
-      generate(&output, sessions, seed, shape, language).map(|()| ExitCode::SUCCESS)
+    Action::Generate { output, data_version, sessions, seed, shape, language } => {
+      generate(&output, sessions, seed, shape, language, data_version).map(|()| ExitCode::SUCCESS)
     }
     Action::Check { output, base_url } => check(&output, &base_url).map(check_exit_code),
     Action::Reset { output, allow_growth } => reset(&output, allow_growth).map(|()| ExitCode::SUCCESS),
     Action::AppendGrowth { output, bytes } => append_growth(&output, bytes).map(|()| ExitCode::SUCCESS),
     Action::Version => {
-      println!("{DATA_VERSION}");
+      println!("{}", DATA_VERSION.as_str());
       Ok(ExitCode::SUCCESS)
     }
     Action::RecoverySeed { sessions, live_runs } => seed::seed(&sessions, &live_runs).map(|()| ExitCode::SUCCESS),

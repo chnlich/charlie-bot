@@ -14,8 +14,6 @@ use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
-use std::net::{Ipv4Addr, TcpListener};
-use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -24,18 +22,20 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_mock_home::generate::generate;
-use charliebot_mock_home::{DEFAULT_SEED, Language, Shape};
+use charliebot_mock_home::{DATA_VERSION, DEFAULT_SEED, Language, Shape};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use regex::Regex;
 use serde_json::{Value, json};
 
+#[allow(dead_code)] // Each check uses part of the shared server module.
+mod support;
+use support::Server;
+
 const ACCESS_KEY: &str = "minified-inline-js-check-key";
 /// The sessions of each server's home. The check reads the first one in directory order.
 const SESSIONS: usize = 6;
-const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 const PAGE_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a loaded page runs before its console, exceptions and DOM are read.
 const PAGE_SETTLE: Duration = Duration::from_secs(3);
@@ -71,12 +71,6 @@ fn without_clocks(page: &str) -> String {
   GENERATED_AT.replace_all(&read, "generated · T").into_owned()
 }
 
-fn config_text(port: u16) -> String {
-  format!(
-    "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  session_swap_max_mb: 0\n  session_tasks_max: 0\n  min_free_disk_gib: 0\n  enable_local_work_guard: false\nbackends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n"
-  )
-}
-
 /// The first session of a generated home, in directory order: its id and its name, from its metadata.
 struct Session {
   id: String,
@@ -99,76 +93,18 @@ fn first_session(sessions: &Path) -> Session {
   }
 }
 
-/// A server process on its own home. It is killed when the test ends.
-struct Server {
-  child: Child,
-  port: u16,
-}
-
-impl Server {
-  fn start(root: &Path, mode: &str, server_bin: &Path, repo_root: &Path, minified_switch: Option<&str>) -> Self {
-    let home = root.join(mode);
-    fs::create_dir_all(&home).expect("the server home is created");
-    generate(&home.join("sessions"), SESSIONS, DEFAULT_SEED, Shape::Default, Language::English)
-      .expect("the mock home is generated");
-    // The server serves the listener this test binds, so the port is held from the pick until the server takes it.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
-    let port = listener.local_addr().expect("the listener has an address").port();
-    fs::write(home.join("config.yaml"), config_text(port)).expect("the config is written");
-    fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
-      .expect("the credentials are written");
-    let log_path = root.join(format!("{mode}-server.log"));
-    let log = File::create(&log_path).expect("the server log is created");
-    let mut command = Command::new(server_bin);
-    command
-      .current_dir(repo_root)
-      .env_clear()
-      .env("PATH", "/usr/bin:/bin")
-      .env("HOME", root)
-      .env("CHARLIEBOT_HOME", &home)
-      .env("CHARLIEBOT_REPO_ROOT", repo_root)
-      .env(USE_INHERITED_LISTENER_ENV, "1")
-      .stdin(Stdio::from(OwnedFd::from(listener)))
-      .stdout(Stdio::from(log.try_clone().expect("the server log handle")))
-      .stderr(Stdio::from(log));
-    if let Some(value) = minified_switch {
-      command.env("USE_MINIFIED_INLINE_JS", value);
-    }
-    let child = command.spawn().expect("the server process starts");
-    let mut server = Self { child, port };
-    server.wait_until_ready(&log_path);
-    server
-  }
-
-  /// Returns once the server's log holds `server_ready`. The handed listener accepts connections before the server
-  /// serves them, so a connection proves nothing about readiness.
-  fn wait_until_ready(&mut self, log: &Path) {
-    let deadline = Instant::now() + SERVER_TIMEOUT;
-    loop {
-      let text = fs::read_to_string(log).unwrap_or_default();
-      if text.split_whitespace().any(|word| word == "server_ready") {
-        return;
-      }
-      if let Some(status) = self.child.try_wait().expect("the server status can be read") {
-        panic!("the server exited before it was ready: {status}\n{text}");
-      }
-      assert!(Instant::now() < deadline, "the server logged no server_ready within {SERVER_TIMEOUT:?}: {text}");
-      thread::sleep(Duration::from_millis(50));
-    }
-  }
-
-  fn base(&self) -> String {
-    format!("http://127.0.0.1:{}", self.port)
-  }
-}
-
-impl Drop for Server {
-  fn drop(&mut self) {
-    if self.child.try_wait().expect("the server status can be read").is_none() {
-      let _ = self.child.kill();
-      let _ = self.child.wait();
-    }
-  }
+/// Starts the server on `root/<mode>`, a home generated with the sessions and the access key this check uses.
+/// `minified_switch` sets USE_MINIFIED_INLINE_JS when given.
+fn start_server(root: &Path, mode: &str, server_bin: &Path, repo_root: &Path, minified_switch: Option<&str>) -> Server {
+  let home = root.join(mode);
+  fs::create_dir_all(&home).expect("the server home is created");
+  generate(&home.join("sessions"), SESSIONS, DEFAULT_SEED, Shape::Default, Language::English, DATA_VERSION)
+    .expect("the mock home is generated");
+  fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+    .expect("the credentials are written");
+  let log = root.join(format!("{mode}-server.log"));
+  let env: Vec<(&str, &str)> = minified_switch.map(|value| ("USE_MINIFIED_INLINE_JS", value)).into_iter().collect();
+  Server::start(root, &home, &log, server_bin, repo_root, &env)
 }
 
 /// The DevTools protocol over Chrome's pipe transport. Commands are written to Chrome's fd 3 and its replies come from
@@ -491,8 +427,8 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
 
-  let on = Server::start(root.path(), "on", &server_bin, &repo_root, None);
-  let off = Server::start(root.path(), "off", &server_bin, &repo_root, Some("0"));
+  let on = start_server(root.path(), "on", &server_bin, &repo_root, None);
+  let off = start_server(root.path(), "off", &server_bin, &repo_root, Some("0"));
   let session = first_session(&root.path().join("on").join("sessions"));
   let mut browser = Browser::launch(&chrome, root.path());
 

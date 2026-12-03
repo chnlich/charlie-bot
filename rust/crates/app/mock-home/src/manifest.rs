@@ -91,8 +91,19 @@ mod tests {
   #[test]
   fn read_takes_the_manifest_of_every_data_version_the_homes_carry() {
     let dir = tempfile::tempdir().unwrap();
-    let versions: [Option<&str>; 10] =
-      [None, Some("7"), Some("8"), Some("9"), Some("10"), Some("11"), Some("12"), Some("13"), Some("14"), Some("15")];
+    let versions: [Option<&str>; 11] = [
+      None,
+      Some("7"),
+      Some("8"),
+      Some("9"),
+      Some("10"),
+      Some("11"),
+      Some("12"),
+      Some("13"),
+      Some("14"),
+      Some("15"),
+      Some("16"),
+    ];
     for version in versions {
       let key = version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));
       let manifest = format!("{{{key}\"seed\": 1, \"session_count\": 0, \"event_log_bytes\": 0, \"sessions\": []}}");

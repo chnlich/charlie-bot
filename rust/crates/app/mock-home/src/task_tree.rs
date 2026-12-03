@@ -61,7 +61,7 @@ use crate::rng::Rng;
 use crate::session::{self, EventLog};
 use crate::text::{self, SyntheticText};
 use crate::voice_recordings::{self, Host};
-use crate::{DATA_VERSION, Language, Shape};
+use crate::{DataVersion, Language, Shape};
 
 mod session_count;
 pub(crate) use session_count::check_session_count;
@@ -1087,6 +1087,7 @@ pub(crate) fn write_home(
   seed: u64,
   language: Language,
   shape: Shape,
+  data_version: DataVersion,
 ) -> Result<u64> {
   let (mut rng, text, sizes) = session::planned_home(sessions, seed, language);
   let plan = HomePlan::new(&sizes, seed, language, shape)?;
@@ -1179,7 +1180,9 @@ pub(crate) fn write_home(
     for status in statuses {
       trigger_files::write_trigger(&session_dir, &trigger(&id, session, status, &mut rng, language))?;
     }
-    voice_recordings::write(&session_dir, &voice[index])?;
+    if data_version.seeds_voice_recordings() {
+      voice_recordings::write(&session_dir, &voice[index])?;
+    }
     set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
@@ -1190,7 +1193,7 @@ pub(crate) fn write_home(
   write_marker_seed(staging, &plan)?;
   write_live_runs(staging, &plan)?;
   let manifest = Manifest {
-    data_version: Some(DATA_VERSION.to_string()),
+    data_version: Some(data_version.as_str().to_string()),
     seed,
     session_count: sessions,
     event_log_bytes: total,

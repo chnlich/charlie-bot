@@ -212,6 +212,11 @@ fn fold_rows(groups: Vec<GroupRow>) -> anyhow::Result<Accs> {
   Ok(accs)
 }
 
+/// The current UTC time as a row's `captured_at` stamp: RFC 3339, as the ledger stores it.
+pub(crate) fn clock_stamp() -> String {
+  charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc())
+}
+
 pub fn default_ledger_path(charliebot_home: &Path) -> PathBuf {
   charliebot_home.join("usage").join("ledger.sqlite3")
 }
@@ -296,9 +301,23 @@ impl UsageLedger {
     Ok(())
   }
 
+  /// Records `records` from one file of `host`, stamping each row's `captured_at` with the clock.
   pub fn record_file(&mut self, host: &str, path: &str, sig: &str, records: &[UsageRecord]) -> anyhow::Result<usize> {
+    self.record_file_at(host, path, sig, records, &clock_stamp())
+  }
+
+  /// Records `records` from one file of `host`, stamping each row's `captured_at` with `captured_at`, an RFC 3339 UTC
+  /// time. A caller that needs the same bytes on every run passes one fixed stamp.
+  pub fn record_file_at(
+    &mut self,
+    host: &str,
+    path: &str,
+    sig: &str,
+    records: &[UsageRecord],
+    captured_at: &str,
+  ) -> anyhow::Result<usize> {
     let stored = records.iter().map(StoredRecord::from).collect::<Vec<_>>();
-    self.record_stored_file(host, path, sig, &stored)
+    self.record_stored_file(host, path, sig, &stored, captured_at)
   }
 
   pub(crate) fn record_stored_file(
@@ -307,8 +326,8 @@ impl UsageLedger {
     path: &str,
     sig: &str,
     records: &[StoredRecord],
+    captured_at: &str,
   ) -> anyhow::Result<usize> {
-    let captured_at = charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc());
     self.conn.execute_batch("SAVEPOINT record_file")?;
     let write_result = (|| -> anyhow::Result<()> {
       for record in records {

@@ -1,6 +1,40 @@
-//! The options of `generate`: the kind of home that it writes and the language of its prose.
+//! The options of `generate`: the data version of the home, the kind of home that it writes and the language of its
+//! prose.
 
 use serde::{Deserialize, Serialize};
+
+/// The data version of a home: the bytes it holds, which its manifest names. Version 14 holds no voice recordings;
+/// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, clap::ValueEnum)]
+pub enum DataVersion {
+  #[value(name = "14")]
+  V14,
+  #[value(name = "15")]
+  V15,
+  #[value(name = "16")]
+  V16,
+}
+
+impl DataVersion {
+  /// The version as the manifest writes it.
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      DataVersion::V14 => "14",
+      DataVersion::V15 => "15",
+      DataVersion::V16 => "16",
+    }
+  }
+
+  /// Whether the home holds the voice recordings of the serve shape (`voice_recordings`).
+  pub(crate) fn seeds_voice_recordings(self) -> bool {
+    self >= DataVersion::V15
+  }
+
+  /// Whether the home holds the usage ledger (`usage_ledger`).
+  pub(crate) fn seeds_usage_ledger(self) -> bool {
+    self >= DataVersion::V16
+  }
+}
 
 /// The kind of home that `generate` writes.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
@@ -22,8 +56,8 @@ pub enum Shape {
   /// carries six row indicators (the child count, the unread dot, the pending-trigger bell, both waiting boxes and the
   /// loader) with a long display name and a backend whose label is long (`task_tree::ServeFixture`). It needs at least
   /// 43 sessions, the first count whose keep plan includes two open tasks; a particular seed can still lack the roots
-  /// and children the fixture needs. It also seeds the voice recordings of three manager sessions (`voice_recordings`),
-  /// so it needs three manager sessions with a run and a span of two hours.
+  /// and children the fixture needs. From version 15 on, it also seeds the voice recordings of three manager sessions
+  /// (`voice_recordings`), so it needs three manager sessions with a run and a span of two hours.
   ServeTaskTree,
   /// Sessions of the default size curve, each with a synthetic task spec sized so that its session row matches a live
   /// view's rows. The default shape writes no task spec.

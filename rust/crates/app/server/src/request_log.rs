@@ -204,7 +204,8 @@ mod tests {
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
     let forwarded = ["100.84.122.38", "100.84.122.38", "100.84.122.38", "-"];
-    for (event, forwarded) in events.iter().zip(forwarded) {
+    let pairs = events.iter().zip(forwarded);
+    for (event, forwarded) in pairs {
       assert_eq!(field(event, "forwarded_for"), forwarded, "event: {event:?}");
       // The TCP peer keeps its own address; the forwarded header never reaches it.
       assert_eq!(field(event, "client"), "127.0.0.1", "event: {event:?}");

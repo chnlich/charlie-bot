@@ -334,7 +334,8 @@ impl PageView {
     let mut error_classes = BTreeSet::new();
     let mut page_errors = BTreeSet::new();
     let favicon_url = format!("{base}/favicon.ico");
-    for event in events.iter().filter(|value| value.get("sessionId").and_then(Value::as_str) == Some(session)) {
+    let session_events = events.iter().filter(|value| value.get("sessionId").and_then(Value::as_str) == Some(session));
+    for event in session_events {
       let params = &event["params"];
       match event["method"].as_str() {
         Some("Runtime.consoleAPICalled") => {

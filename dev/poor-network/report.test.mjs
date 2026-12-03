@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { decideCalibrationGate } from './calibration-gate.mjs';
 import { CALIBRATION_HOLD_MS, CALIBRATION_REFERENCE } from './profile.mjs';
 import { METRICS, calibrate, formatProbeFlag, formatSide, probeFlags, regressions, summarize } from './report.mjs';
 
@@ -266,4 +267,54 @@ test('a held row names the origin commit and its tree, and says what a side reco
   assert.match(heldRow({ harnessCommit: 'a1b2c3d', harnessTree: 'e4f5a6b' }), /\(harness a1b2c3d tree e4f5a6b, /);
   assert.match(heldRow({ harnessCommit: 'a1b2c3d' }), /\(harness a1b2c3d tree not recorded, /);
   assert.match(heldRow({}), /\(harness not recorded, /);
+});
+
+// The calibration gate (calibration-gate.mjs) decides the before side's run.sh outcome from the same record `calibrate`
+// builds, so these tests build records with `calibrate` and never with a hand-written reproduced flag.
+test('the reference side with a hold below CALIBRATION_HOLD_MS: exit 3, and no after side', () => {
+  const calibration = calibrate([
+    rep(CALIBRATION_HOLD_MS - 6000, 0),
+    rep(CALIBRATION_HOLD_MS - 5000, 0),
+    rep(CALIBRATION_HOLD_MS - 4000, 0),
+  ]);
+  assert.equal(calibration.reproduced, false);
+  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration }), 'stop');
+});
+
+test('the reference side with a median exactly at CALIBRATION_HOLD_MS reproduces, so the run continues', () => {
+  const calibration = calibrate([
+    rep(CALIBRATION_HOLD_MS - 1000, 0),
+    rep(CALIBRATION_HOLD_MS, 0),
+    rep(CALIBRATION_HOLD_MS + 5000, 0),
+  ]);
+  assert.equal(calibration.reproduced, true);
+  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration }), 'continue');
+});
+
+test('a before side at another commit is never gated, with a short hold or with no calibration record', () => {
+  const shortHold = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
+  assert.equal(decideCalibrationGate({ commit: 'another-commit', calibration: shortHold }), 'continue');
+  assert.equal(decideCalibrationGate({ commit: 'another-commit', calibration: null }), 'continue');
+});
+
+test('a reference side without a calibration record continues: the run stops only on a short hold median', () => {
+  // A stored-mode run whose before side measures no background row holds its calibration in the store, and the
+  // assembled before side reads it after the gate (before-store.mjs `assembleBefore`). Exit 1 names a measurement or
+  // build failure, so the gate does not fail such a run.
+  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, calibration: null }), 'continue');
+});
+
+test('the gate CLI reads the commit and the calibration from a side JSON and prints the decision', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-gate-'));
+  const gate = new URL('./calibration-gate.mjs', import.meta.url).pathname;
+  try {
+    const sidePath = path.join(dir, 'before.json');
+    const calibration = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
+    fs.writeFileSync(sidePath, JSON.stringify(side('before', calibration, CALIBRATION_REFERENCE)));
+    const result = spawnSync(process.execPath, [gate, sidePath], { encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, 'stop\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

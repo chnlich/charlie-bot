@@ -733,6 +733,18 @@ fi
 after_bin=$(build_side_server "$after_src" after "$after_commit" "$build_root" "$run_dir")
 
 
+# gate_calibration: in a --side both run, the before side that measured the calibration reference stops the run when
+# its hold does not reproduce (calibration-gate.mjs decides). The before side's numbers print, and the run exits 3
+# before the after side starts.
+gate_calibration() {
+  local decision
+  decision=$(node "$BENCH_DIR/calibration-gate.mjs" "$run_dir/before.json")
+  if [[ $decision == stop ]]; then
+    node "$BENCH_DIR/report.mjs" "$run_dir/before.json"
+    die 3 "the before side's calibration hold did not reproduce; the after side did not run"
+  fi
+}
+
 # Shares the open CPU rate that the before side derived: the after side runs its open cells at that rate, so the two
 # sides' numbers compare at one CPU speed. The before side has measured (a failure would have stopped above), so its
 # JSON names the rate whenever the open scenario was selected.
@@ -758,6 +770,9 @@ if [[ $side == before || $side == both ]]; then
     measure_before "$before_rev" "$scenarios" "$open_conditions"
   elif [[ -n $before_scenarios || -n $before_conditions ]]; then
     measure_before "$before_rev_resolved" "$before_scenarios" "$before_conditions"
+  fi
+  if [[ $side == both ]] && ((!seed_only)) && [[ -f $run_dir/before.json ]]; then
+    gate_calibration
   fi
   if [[ $side == both && ",$scenarios," == *",open,"* && ${#open_rate_args[@]} -eq 0 ]] && ((!seed_only)); then
     share_open_rate

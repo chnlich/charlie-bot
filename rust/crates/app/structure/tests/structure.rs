@@ -829,6 +829,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_records::RUN_EVENTS_NAME`.",
   },
+  OwnerRow { name: "report.md", owner: "runtime/tasks", hint: "Use `charliebot_tasks::review::REPORT_FILE_NAME`." },
+  OwnerRow { name: "findings.md", owner: "runtime/tasks", hint: "Use `charliebot_tasks::review::FINDINGS_FILE_NAME`." },
   OwnerRow {
     name: "retry_of_run_id",
     owner: "runtime/store",

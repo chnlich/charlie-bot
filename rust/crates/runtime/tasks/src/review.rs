@@ -1,14 +1,20 @@
-//! Review-chain reads: worker log summaries and reviewer backend selection.
+//! Review-chain reads: a run's conclusion, worker log summaries and reviewer backend selection.
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use anyhow::Context;
 use charliebot_agents::backend_pool::BackendRoute;
 use charliebot_agents::model_pool::Selector;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::{ASSISTANT, ERROR, MESSAGE_CONTENT_POINTER, RESULT};
-use charliebot_store::run_records::visit_events_from_end;
+use charliebot_store::run_records::{RUN_EVENTS_NAME, visit_events_from_end};
 use serde_json::Value;
+
+/// The file a worker writes its conclusion to, read before [`FINDINGS_FILE_NAME`].
+pub const REPORT_FILE_NAME: &str = "report.md";
+/// The file a worker writes its conclusion to when it wrote no report.
+pub const FINDINGS_FILE_NAME: &str = "findings.md";
 
 /// A selected backend, its resolved model, and the updated reviewer-attempt list.
 pub type ReviewerBackendSelection = (String, Option<String>, Vec<String>);
@@ -331,6 +337,22 @@ pub fn read_worker_summary_file(worker_log_path: &Path) -> anyhow::Result<Option
     worker_summary_from_events_log(std::slice::from_ref(&event))
   })?;
   Ok(summary)
+}
+
+/// The conclusion of a run: the first report or findings file in its run directory that holds text, else the newest
+/// worker summary in its events log. `None` when none of them holds text.
+pub fn read_run_conclusion(run_dir: &Path) -> anyhow::Result<Option<String>> {
+  for name in [REPORT_FILE_NAME, FINDINGS_FILE_NAME] {
+    let path = run_dir.join(name);
+    if path.is_file() {
+      let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+      if !text.trim().is_empty() {
+        return Ok(Some(text));
+      }
+    }
+  }
+  let events_path = run_dir.join(RUN_EVENTS_NAME);
+  read_worker_summary_file(&events_path).with_context(|| format!("reading {}", events_path.display()))
 }
 
 pub(crate) fn read_worker_error_file(worker_log_path: &Path) -> anyhow::Result<Option<String>> {

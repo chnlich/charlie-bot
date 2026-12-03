@@ -1,13 +1,17 @@
 //! The Rust build directory of a task worktree. A worker run compiles into `<worktree>/rust/target`, and that
-//! directory is removed once no run of the worktree can still reuse it. Only the build directory goes: the worktree's
-//! source, git metadata and uncommitted changes stay, so a continuation resumes in the same tree.
+//! directory is removed once no run of the worktree's session can still reuse it. While the task is open, a pending
+//! trigger also keeps the directory for its wake; a trigger left behind by a closed task does not. Only the build
+//! directory goes: the worktree's source, git metadata and uncommitted changes stay, so a continuation resumes in the
+//! same tree.
 
 use std::path::Path;
 
 use anyhow::Context;
 use charliebot_core::event_types;
+use charliebot_store::layout;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{self, RunRecord};
+use charliebot_store::trigger_files::{self, TriggerStatus};
 use serde_json::{Map, Value, json};
 
 use crate::execution::TaskExecutionAdapter;
@@ -50,12 +54,21 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
+/// Whether the session directory holds a pending trigger. An unreadable trigger state is an error rather than no
+/// trigger, since removal cannot tell whether a wake still needs the build.
+fn session_has_pending_trigger(session_dir: &Path) -> anyhow::Result<bool> {
+  let triggers = trigger_files::read_trigger_files(layout::triggers_dir(session_dir))?;
+  Ok(triggers.into_iter().any(|trigger| trigger.status == TriggerStatus::Pending))
+}
+
 impl TaskExecutionAdapter {
-  /// Remove the run's worktree `rust/target` once no other run of that worktree is running or queued. Every end of a
-  /// worker run reaches this, whatever its outcome.
+  /// Remove the run's worktree `rust/target` once no other run of that worktree is running or queued. While the task
+  /// is open, a pending trigger also keeps the directory; a trigger a closed task leaves behind does not. Every end of
+  /// a worker run reaches this, whatever its outcome.
   ///
-  /// The live-run check and the removal hold the control lock, which every run registration takes. A run registered
-  /// before the check is live and keeps the target. A run registered after the removal compiles afresh.
+  /// The live-run check, the task-state and trigger reads, and the removal hold the control lock, which every run
+  /// registration takes. A run registered before the check is live and keeps the target. A run registered after the
+  /// removal compiles afresh.
   ///
   /// A failure is logged with its path and error, and written to the run's events log as an error event. The run's
   /// outcome is unchanged.
@@ -64,6 +77,11 @@ impl TaskExecutionAdapter {
     let result: anyhow::Result<()> = async {
       let _guard = self.features.store.control_lock().await;
       if self.worktree_has_live_run(session_id, run, worktree_path)? {
+        return Ok(());
+      }
+      if self.features.store.task_state(session_id)? == "open"
+        && session_has_pending_trigger(&self.features.store.session_dir(session_id))?
+      {
         return Ok(());
       }
       remove_rust_target(Path::new(worktree_path)).await

@@ -1930,18 +1930,12 @@ impl TaskCompletion {
   /// never hears about.
   fn pending_triggers(&self, session_id: &str, ended_at: UtcDateTime) -> StoreResult<Vec<PendingTrigger>> {
     let triggers_dir = layout::triggers_dir(&self.store().session_dir(session_id));
-    let files = match trigger_files::iter_trigger_file_stats(&triggers_dir) {
-      Ok(files) => files,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-      Err(error) => return Err(StoreError::new(format!("read {}: {error}", triggers_dir.display()))),
-    };
-    let mut pending = Vec::new();
-    for (path, _) in files {
-      let trigger = trigger_files::read_trigger(&path).map_err(|error| StoreError::new(format!("{error:#}")))?;
-      if trigger.status == TriggerStatus::Pending && trigger.created_at <= ended_at {
-        pending.push(trigger);
-      }
-    }
+    let triggers =
+      trigger_files::read_trigger_files(&triggers_dir).map_err(|error| StoreError::new(format!("{error:#}")))?;
+    let mut pending = triggers
+      .into_iter()
+      .filter(|trigger| trigger.status == TriggerStatus::Pending && trigger.created_at <= ended_at)
+      .collect::<Vec<_>>();
     pending.sort_by_key(|trigger| trigger.fire_at);
     Ok(pending)
   }

@@ -81,6 +81,18 @@ pub fn iter_trigger_file_stats(triggers_dir: impl AsRef<Path>) -> std::io::Resul
   iter_trigger_file_stats_at(triggers_dir, &dir_stat).map(|files| files.as_ref().clone())
 }
 
+/// Read every trigger record in a trigger directory, in file-name order. A missing directory has no records.
+/// An unreadable directory or record is an error.
+pub fn read_trigger_files(triggers_dir: impl AsRef<Path>) -> anyhow::Result<Vec<PendingTrigger>> {
+  let triggers_dir = triggers_dir.as_ref();
+  let files = match iter_trigger_file_stats(triggers_dir) {
+    Ok(files) => files,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) => return Err(error).with_context(|| format!("read {}", triggers_dir.display())),
+  };
+  files.iter().map(|(path, _)| read_trigger(path)).collect()
+}
+
 fn iter_trigger_file_stats_at(
   triggers_dir: &Path,
   dir_stat: &Metadata,

@@ -37,11 +37,12 @@ use charliebot_registry::caller::CallerIdentity;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 
-use charliebot_tasks::{cold_read, handoff, routes, spawner_backends, task_sessions};
+use charliebot_tasks::{cold_read, completion, handoff, routes, spawner_backends, task_sessions};
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, TOKEN_FIELD, cold_read_body, init_repo_with_origin,
@@ -5036,6 +5037,26 @@ fn add_rust_target(worktree: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
+/// One trigger of `session_id` in `status`, as the trigger writer stores it.
+fn write_target_trigger(stack: &Stack, session_id: &str, status: TriggerStatus) -> anyhow::Result<()> {
+  let fired_at = match status {
+    TriggerStatus::Pending | TriggerStatus::Cancelled => None,
+    TriggerStatus::Fired => Some(UtcDateTime::parse("2026-11-19T09:30:00Z")?),
+  };
+  let trigger = PendingTrigger {
+    id: "target-trigger".to_string(),
+    session_id: session_id.to_string(),
+    fire_at: UtcDateTime::parse("2026-11-19T10:22:23Z")?,
+    message: "target wake".to_string(),
+    created_at: UtcDateTime::parse("2026-11-19T09:22:23Z")?,
+    status,
+    fired_at,
+    watch_targets: Vec::new(),
+    fire_reason: None,
+  };
+  trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
+}
+
 /// The source and the uncommitted file that every removal must leave in place.
 fn assert_source_survives(worktree: &Path) -> anyhow::Result<()> {
   assert_eq!(std::fs::read_to_string(worktree.join("rust/src/lib.rs"))?, "pub fn answer() -> u32 {\n  42\n}\n");
@@ -5102,6 +5123,110 @@ async fn a_review_run_end_removes_the_target_when_no_other_run_is_live() -> anyh
   stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "review")?).await;
 
   assert!(!worktree.join("rust/target").exists(), "the review's end leaves no live run to reuse the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pending_trigger_keeps_the_target_at_the_worker_run_end() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-pending-trigger", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  write_target_trigger(&stack, &session.id, TriggerStatus::Pending)?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+  assert!(worktree.join("rust/target").is_dir(), "the trigger's wake reuses the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pending_trigger_on_an_archived_task_leaves_the_target_removable() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-archived-pending-trigger", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  write_target_trigger(&stack, &session.id, TriggerStatus::Pending)?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+  let archived = stack
+    .completion
+    .archive_subtree(
+      &session.id,
+      Some("archive-with-pending-trigger"),
+      "close with the trigger still pending",
+      &[],
+      &[],
+      &completion::ArchiveAuthority::Operator,
+    )
+    .await?;
+  assert_eq!(archived, vec![session.id.clone()]);
+  assert_eq!(stack.store().task_state(&session.id)?, "archived");
+  let triggers = trigger_files::read_trigger_files(stack.store().session_dir(&session.id).join("triggers"))?;
+  assert_eq!(triggers.len(), 1);
+  assert_eq!(triggers[0].status, TriggerStatus::Pending, "the archive leaves the trigger behind");
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+  assert!(!worktree.join("rust/target").exists(), "a closed task's leftover trigger cannot hold the build");
+  assert_source_survives(&worktree)?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_fired_or_cancelled_trigger_leaves_the_target_removable() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = tempfile::tempdir()?;
+  for (label, status) in [("fired", TriggerStatus::Fired), ("cancelled", TriggerStatus::Cancelled)] {
+    let session = stack.node(&format!("target-{label}-trigger"), None, TaskProfile::Worker, None).await?;
+    let worktree = worktree_with_source(&root.path().join(label))?;
+    add_rust_target(&worktree)?;
+    write_target_trigger(&stack, &session.id, status)?;
+    stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+    stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+
+    stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+    assert!(!worktree.join("rust/target").exists(), "a {label} trigger is no wake that reuses the build");
+    assert_source_survives(&worktree)?;
+  }
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unreadable_trigger_state_keeps_the_target_and_writes_an_error() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let session = stack.node("target-unreadable-trigger", None, TaskProfile::Worker, None).await?;
+  let root = tempfile::tempdir()?;
+  let worktree = worktree_with_source(root.path())?;
+  add_rust_target(&worktree)?;
+  let triggers_dir = stack.store().session_dir(&session.id).join("triggers");
+  std::fs::create_dir_all(&triggers_dir)?;
+  std::fs::write(triggers_dir.join("broken.json"), "{\"status\": \"pending\",")?;
+  stack.register(worktree_run(&session.id, "work", RunKind::Work, &worktree)).await?;
+  stack.record_terminal(&session.id, "work", RunOutcomeKind::Success).await?;
+
+  stack.adapter.remove_idle_worktree_target(&session.id, &recorded_run(&stack, &session.id, "work")?).await;
+
+  assert!(worktree.join("rust/target").is_dir(), "an unknown trigger state cannot release the build");
+  let events_path = stack.store().run_dir(&session.id, "work").join(run_records::RUN_EVENTS_NAME);
+  let events = std::fs::read_to_string(events_path)?;
+  let errors = events
+    .lines()
+    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    .filter(|event| event["type"] == event_types::ERROR)
+    .count();
+  assert_eq!(errors, 1, "the failed trigger read writes one error event: {events}");
   assert_source_survives(&worktree)?;
   Ok(())
 }

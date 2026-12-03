@@ -245,7 +245,7 @@ test('the browser parser reads the shared fixture and offers a button per option
       'Array.from(document.querySelectorAll(".__cbc-picks button")).map((button) => button.textContent)');
     assert.deepEqual(buttons, [
       ...fixture[0].options.map((option) => option.name),
-      `${NAQ_LABEL}Recommended: ${recommendedOptionOf(fixture).text}`,
+      `${NAQ_LABEL}Recommended: ${recommendedOptionOf(fixture).name}`,
     ]);
     assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-picks textarea, .__cbc-picks input").length'), 0);
   });
@@ -597,8 +597,8 @@ for (const genre of NAQ_GENRES) {
           'one not-a-question button on the recommended question');
         const lines = await page.evaluate('Array.from(document.querySelector(".__cbc-pick-naq")' +
           '.querySelectorAll("span")).map((span) => span.textContent)');
-        assert.deepEqual(lines.slice(-2), [NAQ_LABEL, `Recommended: ${recommendedOptionOf(fixture).text}`],
-          'the label line, then the recommendation line');
+        assert.deepEqual(lines.slice(-2), [NAQ_LABEL, `Recommended: ${recommendedOptionOf(fixture).name}`],
+          'the label, then the recommended option\'s button label');
       }, {source, pagePath: `/sessions/${OWNER}/artifacts/${genre}_picks.html`,
         url: `/sessions/${OWNER}/artifacts/${genre}_picks.html#cbsession=${VIEWER}`});
     } finally {
@@ -928,6 +928,11 @@ if (TASK_A_SHOTS_PREFIX) {
         await saveTaskAShot(page, viewport, 'checking-session');
         await sleep(SEND_WAIT_MS);
         assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the checked send delivers once the preflight passes');
+        await page.evaluate(SCROLL_TO_NOT_A_QUESTION);
+        await sleep(60);
+        assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").disabled'), true,
+          'the answered question disables its not-a-question button');
+        await saveTaskAShot(page, viewport, 'answered');
       }, {viewport, source: COVER_PAGE_PATH, sessionDetailDelayMs: 500});
 
       await withPlanPage(async (page) => {

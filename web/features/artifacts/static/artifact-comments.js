@@ -564,10 +564,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-pick{border:1px solid #d0d7de;border-radius:6px;padding:4px 9px;background:#f6f8fa;color:#1b2430;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-pick[aria-pressed="true"]{background:#1163c0;border-color:#1163c0;color:#fff}' +
         '.' + GLOBAL_PREFIX + '-pick:disabled{cursor:not-allowed;opacity:.64}' +
-        // The not-a-question button takes its own full-width row under the option buttons; its second
-        // line states the recommendation and wraps under the first.
-        '.' + GLOBAL_PREFIX + '-pick-naq{flex-basis:100%;text-align:left}' +
-        '.' + GLOBAL_PREFIX + '-pick-naq-rec{display:block;font-size:11px;opacity:.78;overflow-wrap:anywhere}' +
+        // The not-a-question button is an ordinary pick beside the option buttons; its recommendation
+        // is the recommended option's button label, which wraps inside the button on narrow windows.
+        '.' + GLOBAL_PREFIX + '-pick-naq-rec{margin-left:6px;opacity:.78;overflow-wrap:anywhere}' +
         '.' + GLOBAL_PREFIX + '-gutter{position:fixed;top:0;left:0;width:300px;overflow-x:hidden;'
           + 'overflow-y:hidden;z-index:2147483644}' +
         '.' + GLOBAL_PREFIX + '-gutter .' + GLOBAL_PREFIX + '-tray-item{position:absolute;left:0;right:0;box-sizing:border-box}';
@@ -1984,10 +1983,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       anchor.parentNode.insertBefore(row, anchor.nextSibling);
     }
 
-    // The not-a-question button, last in the row and full-width: its first line is the label, its
-    // second line the recommendation the option goes with. The recommendation exists on every pickable
-    // question — the page checker refuses a fork whose p.rec quotes no option name — so a question
-    // without one never reaches this button.
+    // The not-a-question button, last in the row: its label, then the recommended option's button
+    // label. The recommendation exists on every pickable question — the page checker refuses a fork
+    // whose p.rec quotes no option name — so a question without one never reaches this button.
     function installNotAQuestionButton(record, row) {
       var mark = makeIconSlot();
       var button = document.createElement('button');
@@ -1997,7 +1995,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       label.textContent = NOT_A_QUESTION_LABEL;
       var rec = document.createElement('span');
       rec.className = GLOBAL_PREFIX + '-pick-naq-rec';
-      rec.textContent = NOT_A_QUESTION_REC_LABEL + record.options[record.rec].text;
+      rec.textContent = NOT_A_QUESTION_REC_LABEL + record.options[record.rec].name;
       button.appendChild(mark);
       button.appendChild(label);
       button.appendChild(rec);

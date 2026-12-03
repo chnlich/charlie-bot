@@ -1481,7 +1481,8 @@ mod tests {
     let selection: Vec<usize> = (0..paths.len()).collect();
     let batch = super::file_signatures(&paths, &selection, Some(&handle));
     assert_eq!(batch.len(), paths.len());
-    for (index, (answer, file)) in batch.iter().zip(paths.iter()).enumerate() {
+    let indexed_answer_files = batch.iter().zip(paths.iter()).enumerate();
+    for (index, (answer, file)) in indexed_answer_files {
       if index % 97 == 0 {
         assert!(answer.is_err(), "path {index} is absent and its answer reports the failed read");
         continue;
@@ -1511,7 +1512,8 @@ mod tests {
       paths.iter().map(|file| super::file_signature_unlogged(&file.path).ok()).collect();
     let answers = super::scan_contents(&paths, &scans, &signatures, "needle");
     assert_eq!(answers.len(), paths.len());
-    for (index, answer) in answers.iter().enumerate() {
+    let indexed_answers = answers.iter().enumerate();
+    for (index, answer) in indexed_answers {
       assert_eq!(answer.as_ref().unwrap(), &(index % 7 == 0), "candidate {index} answers for itself");
     }
   }

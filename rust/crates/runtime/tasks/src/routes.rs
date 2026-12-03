@@ -1212,7 +1212,11 @@ async fn cancel_run(
   let outcome = result.outcome.map(RunOutcomeKind::as_str);
   responses::json(
     StatusCode::OK,
-    &json!({ (event_types::RUN_ID): result.run_id, "stop_requested": result.stop_requested, "outcome": outcome }),
+    &json!({
+      (event_types::RUN_ID): result.run_id,
+      (event_types::STOP_REQUESTED): result.stop_requested,
+      "outcome": outcome,
+    }),
   )
 }
 

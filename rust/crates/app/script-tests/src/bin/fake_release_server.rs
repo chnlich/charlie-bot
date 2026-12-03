@@ -457,7 +457,7 @@ impl Server {
     if self.behavior.cancel == "settles" && !TERMINAL.contains(&run.state.as_str()) {
       run.state = "interrupted".to_string();
     }
-    (200, json!({(event_types::RUN_ID): run_id, "stop_requested": true, "outcome": null}))
+    (200, json!({(event_types::RUN_ID): run_id, (event_types::STOP_REQUESTED): true, "outcome": null}))
   }
 
   /// The archive is refused while a run is unfinished. The follow-up run starts at the first archive, as the web reply
@@ -508,7 +508,7 @@ impl Server {
       if self.behavior.cancel == "settles" && !TERMINAL.contains(&task["state"].as_str().unwrap_or_default()) {
         task["state"] = json!("interrupted");
       }
-      return Ok((200, json!({(event_types::RUN_ID): TASK_RUN, "stop_requested": true, "outcome": null})));
+      return Ok((200, json!({(event_types::RUN_ID): TASK_RUN, (event_types::STOP_REQUESTED): true, "outcome": null})));
     }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[PARENT_SESSION]) {
       return Ok((200, json!({"items": [], "next_cursor": null})));

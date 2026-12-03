@@ -729,7 +729,7 @@ async fn session_runs(
     };
     let object = row.as_object_mut().expect("run record serializes to an object");
     object.insert("state".to_string(), Value::String(state.to_string()));
-    object.insert("stop_requested".to_string(), Value::Bool(node.runs.stop_requested(&run.id, None)));
+    object.insert(event_types::STOP_REQUESTED.to_string(), Value::Bool(node.runs.stop_requested(&run.id, None)));
     items.push(row);
   }
   responses::fast_json(StatusCode::OK, &json!({"items": items, "next_cursor": page.next_cursor}))

@@ -25,6 +25,8 @@ An unset, empty, missing or unwritable round cgroup refuses the job by name and 
 The entry keeps the job's pid across its exec, so the caller keeps the pid of the process it started.
 
 Every text the round writes to GitHub — a pull-request title, body, comment, commit message or branch name — goes through `$IMPROVE_KIT_DIR/dev/improve/github-post.sh`, which checks it against the leak rules and the round's credential values before it sends anything.
+Run ids, and the other identifiers that the leak check refuses, stay out of every pull-request title, body and comment.
+Each run id the round reads goes in the round report (Step 9) and the line note instead.
 Every push and every `gh` call of the round passes the same credential check: the clone's pre-push hook checks each pushed commit's message and diff, and the round's `gh` checks every argument and file argument.
 A credential value never enters any text the round writes, and no write reaches GitHub while the check holds a hit.
 A leak-rule hit is the only hit the round rewrites: the round removes the matched content from the text, rewrites it, and runs the subcommand again.
@@ -702,7 +704,8 @@ Each step either clears the failure or names the main run that blocks the merge.
 5. When the main run failed, run Step 8.
    When the repair merges, start these steps again at step 1.
 6. When the repair returns with main still failed, leave the pull request open with an
-   `improve-waiting: main fails <check> at <sha>, run <run-id>` comment file, posted through the posting script, and end the round.
+   `improve-waiting: main fails <check> at <sha>` comment file, posted through the posting script, and end the round.
+   The failing main run's id goes in the round report and the line note, not in the comment.
 7. When the main run passed, the failure comes from this diff: apply the inside-diff fix steps.
 
 ## Step 8: repair main first when main is red
@@ -789,6 +792,7 @@ It names:
 - each claim that the claim check passed, with its branch, and each claim marked `absent-on-origin-main` that the round passed, as Step 3 requires;
 - the kit revision, which the round reads from `IMPROVE_KIT_REVISION`;
 - the pull-request link;
+- each run id that the round read, such as the failing main run, since the pull request text carries none;
 - the evidence summary;
 - for a pull request that names screenshots, each named screenshot and whether the review read it, as its review record shows;
 - the absolute path of the round's evidence directory on the remote host.

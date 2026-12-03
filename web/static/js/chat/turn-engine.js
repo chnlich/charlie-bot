@@ -1,6 +1,7 @@
 
 (function() {
   const Chat = globalThis.Chat;
+  const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
   // ---------------------------------------------------------------------------
   // Turn window engine — the #messages DOM is a projection of one contiguous
@@ -327,7 +328,7 @@
       let span = [];
       entries.forEach((entry) => {
         span.push(entry);
-        if (isStable(entry.msg) && entry.msg.role === 'separator') {
+        if (isStable(entry.msg) && entry.msg.role === SEPARATOR_ROLE) {
           const closed = this.closeSpan(span);
           segments.push(closed.segment);
           span = closed.carried.slice();
@@ -1701,7 +1702,7 @@
       pending.cachedSig = null;
 
       let closed = null;
-      if (isStable(msg) && msg.role === 'separator') {
+      if (isStable(msg) && msg.role === SEPARATOR_ROLE) {
         const result = this.closeSpan(pending.entries);
         closed = result.segment;
         this.segments[this.segments.length - 1] = closed;

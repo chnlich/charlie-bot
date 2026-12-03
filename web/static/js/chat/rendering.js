@@ -13,6 +13,7 @@
   const platformBadgeHtml = Chat.platformBadgeHtml;
   const platformLabel = Chat.platformLabel;
   const webBadgeHtml = Chat.webBadgeHtml;
+  const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
 // The one branch glyph: the clone_start banner's "Cloned from" marker below
 // and the separator's "Clone to here" button (sidebar/modals.js).
@@ -210,7 +211,7 @@ function collectTurns(root) {
     }
     if (!isTurnSpanNode(el)) return;
     nodes.push(el);
-    if (isStableRenderedMessage(el) && renderedMessageRole(el) === 'separator') {
+    if (isStableRenderedMessage(el) && renderedMessageRole(el) === SEPARATOR_ROLE) {
       const turn = describeTurn(nodes);
       nodes = turn ? turn.carried.slice() : [];
       if (turn) wrapTurn(root, turn);
@@ -1175,7 +1176,7 @@ function renderMessage(msg, sessionId) {
   // A `web_reply_check` line records the audit of one reply's text. The reply and its findings carry what the reader
   // needs, so the marker draws nothing.
   if (msg.role === 'web_reply_check') return '';
-  if (msg.role === 'separator') {
+  if (msg.role === SEPARATOR_ROLE) {
     const eventIndexAttr = msg.event_index != null ? ' data-event-index="' + msg.event_index + '"' : '';
     return '<div class="' + SEPARATOR_ROW_CLASS + '"'
       + messageIdentityAttrs(msg) + eventIndexAttr + '>'
@@ -1210,7 +1211,7 @@ function _appendRenderedMessage(html, forceScroll) {
   container.insertBefore(el, streamEl);
   // A landed separator finishes a turn: derive so it becomes a wrapper and the
   // turn before it folds.
-  if (renderedMessageRole(el) === 'separator') globalThis.applyTurnOutline(container);
+  if (renderedMessageRole(el) === SEPARATOR_ROLE) globalThis.applyTurnOutline(container);
   restoreBottomPin(container, wasAtBottom, forceScroll);
 }
 

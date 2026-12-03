@@ -3,6 +3,7 @@
   const isErrorRow = Chat.isErrorRow;
   const threadReplyOf = Chat.threadReplyOf;
   const summonPlatformOf = Chat.summonPlatformOf;
+  const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
 // ---------------------------------------------------------------------------
 // The For-you view: the session page's reading layer for web and worker sessions.
@@ -112,7 +113,7 @@ function roundButtonRows(entries) {
   entries.forEach((entry) => {
     const msg = entry.msg;
     if (msg.role === 'web_reply') lastReply = entry;
-    if (msg.role !== 'separator' || msg.id == null || msg.id === '') return;
+    if (msg.role !== SEPARATOR_ROLE || msg.id == null || msg.id === '') return;
     if (msg.kind !== 'run_end' && msg.event_index != null && lastReply) rows.set(lastReply, msg);
     lastReply = null;
   });

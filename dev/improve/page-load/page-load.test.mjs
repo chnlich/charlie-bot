@@ -1,27 +1,21 @@
-// Tests of the page-load driver: its statistics, its fetch list and the capture window that feeds the fetch list. The
-// cases use fixed arrays and synthetic captures, with no socket, no browser and no subprocess. A test file's name ends
-// in .test.mjs, so the bench-lock naming check reads it as a test.
+// Tests of the page-load driver: its statistics, its fetch list, its kit revision and the capture window that feeds
+// the fetch list. The cases use fixed arrays and synthetic captures, with no socket, no browser and no subprocess. A
+// test file's name ends in .test.mjs, so the bench-lock naming check reads it as a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { windowRequests } from './capture-requests.mjs';
-import { fetchListFromCapture, main, median, provenanceOf, quartiles, summarize } from './pageloads.mjs';
+import {
+  fetchListFromCapture, kitRevisionOf, main, median, quartiles, resultsHeader, summarize,
+} from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';
-const RELAY_FILE = fileURLToPath(new URL('../../poor-network/relay.mjs', import.meta.url));
-const PROVENANCE = {
-  PAGE_LOAD_DRIVER_COMMIT: '0123456789abcdef0123456789abcdef01234567',
-  PERF_SIDE_SHA256: 'ab'.repeat(32),
-  PERF_MD_COMMIT: 'fedcba9876543210fedcba9876543210fedcba98',
-};
-const sha256Of = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const KIT_REVISION = '0123456789abcdef0123456789abcdef01234567';
 
 // A DevTools request record, as capture-requests.mjs collects it.
 const request = (requestPath, timestamp, type = 'XHR') => ({
@@ -131,38 +125,44 @@ test('the synthetic capture keeps the status request and no URL twice', () => {
   assert.deepEqual(paths, ['/chat', '/static/app.js', '/api/sessions/status', '/api/badge', '/api/events']);
 });
 
-test('the provenance carries the caller values and the sha256 of the relay beside the driver', () => {
-  assert.deepEqual(provenanceOf(PROVENANCE, RELAY_FILE), {
-    driver_commit: PROVENANCE.PAGE_LOAD_DRIVER_COMMIT,
-    perf_side_sha256: PROVENANCE.PERF_SIDE_SHA256,
-    relay_sha256: sha256Of(RELAY_FILE),
-    perf_md_commit: PROVENANCE.PERF_MD_COMMIT,
-  });
+test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {
+  const header = resultsHeader('synthetic', { IMPROVE_KIT_REVISION: KIT_REVISION });
+  assert.equal(header.label, 'synthetic');
+  assert.equal(header.kit_revision, KIT_REVISION);
+  assert.deepEqual(Object.keys(header).sort(), ['kit_revision', 'label', 'link', 'load_model']);
 });
 
-test('a provenance value that is missing, empty or malformed is refused, and the error names it', () => {
-  for (const name of Object.keys(PROVENANCE)) {
-    const missing = { ...PROVENANCE };
-    delete missing[name];
-    assert.throws(() => provenanceOf(missing, RELAY_FILE), new RegExp(`${name} must be set`));
-    assert.throws(() => provenanceOf({ ...PROVENANCE, [name]: '' }, RELAY_FILE), new RegExp(`${name} must be set`));
-    assert.throws(() => provenanceOf({ ...PROVENANCE, [name]: 'NOT-HEX' }, RELAY_FILE), new RegExp(`${name} must be`));
+test('a kit revision that is missing or empty is refused, and the error names IMPROVE_KIT_REVISION', () => {
+  assert.throws(() => kitRevisionOf({}), /IMPROVE_KIT_REVISION must be set/);
+  assert.throws(() => kitRevisionOf({ IMPROVE_KIT_REVISION: '' }), /IMPROVE_KIT_REVISION must be set/);
+});
+
+test('a kit revision that is not 40 lowercase hex characters is refused, and the error names it', () => {
+  const malformed = [
+    'NOT-HEX',
+    KIT_REVISION.toUpperCase(),
+    KIT_REVISION.slice(1),
+    `${KIT_REVISION}0`,
+    `${KIT_REVISION}\n`,
+  ];
+  for (const value of malformed) {
+    assert.throws(() => kitRevisionOf({ IMPROVE_KIT_REVISION: value }), /must be 40 lowercase hex/);
   }
 });
 
-test('main refuses a run with a provenance value missing: it writes no row and reads no capture', async () => {
+test('main refuses a run with a missing, empty or malformed kit revision, and writes no row', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-test-'));
-  const before = Object.fromEntries(Object.keys(PROVENANCE).map((name) => [name, process.env[name]]));
-  Object.assign(process.env, PROVENANCE);
-  delete process.env.PERF_SIDE_SHA256;
+  const before = process.env.IMPROVE_KIT_REVISION;
   try {
-    await assert.rejects(main(['synthetic', dir]), /PERF_SIDE_SHA256 must be set/);
-    assert.deepEqual(fs.readdirSync(dir), []);
-  } finally {
-    for (const [name, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+    for (const value of [undefined, '', 'NOT-HEX']) {
+      if (value === undefined) delete process.env.IMPROVE_KIT_REVISION;
+      else process.env.IMPROVE_KIT_REVISION = value;
+      await assert.rejects(main(['synthetic', dir]), /IMPROVE_KIT_REVISION/);
+      assert.deepEqual(fs.readdirSync(dir), []);
     }
+  } finally {
+    if (before === undefined) delete process.env.IMPROVE_KIT_REVISION;
+    else process.env.IMPROVE_KIT_REVISION = before;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

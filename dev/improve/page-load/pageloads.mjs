@@ -1,7 +1,6 @@
 // Slow-link page loads of the chat page, the events viewer and the home page through the poor-network shaping relay.
 //
-//   PAGE_LOAD_DRIVER_COMMIT=<commit> PERF_SIDE_SHA256=<sha256> PERF_MD_COMMIT=<commit> \
-//     RELAY_PORT=<relay port> CHARLIEBOT_SERVE_URL=<serve url> \
+//   IMPROVE_KIT_REVISION=<40-hex commit id> RELAY_PORT=<relay port> CHARLIEBOT_SERVE_URL=<serve url> \
 //     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' node pageloads.mjs <label> <out dir>
 //
 // The relay is dev/poor-network/relay.mjs, started by the caller on the port RELAY_PORT names. This driver neither
@@ -19,10 +18,8 @@
 // Each cold and warm series reports its median and interquartile range (IQR: Q3 minus Q1, inclusive method) over the
 // 10 loads. Every response must answer 200, or the run stops.
 //
-// The output carries a provenance object: the caller's PAGE_LOAD_DRIVER_COMMIT, PERF_SIDE_SHA256 and PERF_MD_COMMIT,
-// and the sha256 of the relay.mjs beside this driver. A run with one of the three missing or malformed refuses before
-// it reads a capture or writes a row.
-import { createHash } from 'node:crypto';
+// Each row carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a
+// 40-character lowercase hex commit id refuses before it reads a capture or writes a row.
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -36,10 +33,7 @@ const COLD_LOADS = 10;
 const WARM_UP_LOADS = 5;
 const WARM_LOADS = 10;
 const TIMEOUT_MS = 900000;
-const COMMIT_ID = /^[0-9a-f]{40}$/;
-const SHA256 = /^[0-9a-f]{64}$/;
-// The relay this driver's checkout holds: the caller starts the relay from the same kit.
-const RELAY_FILE = fileURLToPath(new URL('../../poor-network/relay.mjs', import.meta.url));
+const KIT_REVISION = /^[0-9a-f]{40}$/;
 
 const round3 = (value) => Math.round(value * 1000) / 1000;
 const text = (bytes) => bytes.toString('latin1');
@@ -50,22 +44,23 @@ function requiredEnv(env, name) {
   return value;
 }
 
-function provenanceValue(env, name, pattern, shape) {
-  const value = requiredEnv(env, name);
-  if (!pattern.test(value)) throw new Error(`${name} must be ${shape}, got ${JSON.stringify(value)}`);
+// The round's kit revision, which every row carries. Nothing has a default: a missing or malformed value throws.
+export function kitRevisionOf(env) {
+  const value = requiredEnv(env, 'IMPROVE_KIT_REVISION');
+  if (!KIT_REVISION.test(value)) {
+    throw new Error(`IMPROVE_KIT_REVISION must be 40 lowercase hex characters, got ${JSON.stringify(value)}`);
+  }
   return value;
 }
 
-// The provenance of one run's rows. Nothing has a default: a missing or malformed value throws.
-export function provenanceOf(env, relayFile) {
-  const driverCommit = provenanceValue(env, 'PAGE_LOAD_DRIVER_COMMIT', COMMIT_ID, 'a 40-hex commit id');
-  const perfSideSha256 = provenanceValue(env, 'PERF_SIDE_SHA256', SHA256, 'a 64-hex sha256');
-  const perfMdCommit = provenanceValue(env, 'PERF_MD_COMMIT', COMMIT_ID, 'a 40-hex commit id');
+// The header of one run's output: the label, the kit revision, and the link and load model that every row shares.
+export function resultsHeader(label, env) {
   return {
-    driver_commit: driverCommit,
-    perf_side_sha256: perfSideSha256,
-    relay_sha256: createHash('sha256').update(fs.readFileSync(relayFile)).digest('hex'),
-    perf_md_commit: perfMdCommit,
+    label,
+    kit_revision: kitRevisionOf(env),
+    link: 'poor-network shaping relay, default profile (CONNECT tunnels, one connection per cold fetch)',
+    load_model: 'served order; cold: one connection per fetch, 10 loads; warm: one kept-alive connection, '
+      + '5 warm-up and 10 loads',
   };
 }
 
@@ -363,16 +358,8 @@ export async function main(argv) {
     console.error('usage: node pageloads.mjs <label> <out dir>');
     return 2;
   }
-  const provenance = provenanceOf(process.env, RELAY_FILE);
+  const results = { ...resultsHeader(label, process.env), pages: {} };
   const serve = serveFromEnv();
-  const results = {
-    label,
-    provenance,
-    link:'poor-network shaping relay, default profile (CONNECT tunnels, one connection per cold fetch)',
-    load_model: 'served order; cold: one connection per fetch, 10 loads; warm: one kept-alive connection, '
-      + '5 warm-up and 10 loads',
-    pages: {},
-  };
   for (const page of PAGES) {
     const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
     const items = fetchListFromCapture(capture);

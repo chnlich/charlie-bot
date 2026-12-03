@@ -26,6 +26,7 @@ The poor-network rule sits in its own section, `## Poor-network scenarios`.
 
 An improve round measures the serve trial.
 A round does not run the poor-network bench.
+A round runs `$IMPROVE_KIT_DIR/dev/improve/page-load/perf-side.sh` for each side.
 The bench's shared scenario definitions and target verdicts live in `dev/poor-network/profile.mjs`.
 The bench's verdict is authoritative; do not copy target values into this direction.
 A scenario that passes before and fails after blocks landing.
@@ -101,9 +102,8 @@ logs for a reviewer to verify the result. The mock home and host differ from pro
 comparable only within one round and do not represent production measurements. The round's retained evidence includes
 each timing side's raw measurements, in the side output location.
 The pull request cites the side record of each side that produced a figure, as Step 5 of `$IMPROVE_KIT_DIR/dev/improve/landing.md` sets.
-Each row records the driver commit id, the sha256 of `perf-side.sh`, the commit id or sha256 of `relay.mjs`, and the
-commit id of `perf.md`. Rows counted under different counting methods are not compared with each other; a comparison
-re-measures both sides under the current method.
+Each row records `kit 修订：<the full 40-character IMPROVE_KIT_REVISION>`. Rows counted under different counting methods
+are not compared with each other; a comparison re-measures both sides under the current method.
 
 ## Expected Outputs
 - (none)

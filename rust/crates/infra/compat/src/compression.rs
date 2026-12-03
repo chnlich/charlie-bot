@@ -1,9 +1,9 @@
 //! The request path's one-shot gzip deflators, and the brotli and zstd forms of a body a memo serves.
 //!
 //! A response pays the deflate once per body it builds, and a memo serves the repeats. The level-1 deflator covers
-//! every per-response gzip body, and its byte count is one counter. The level-4 form serves only the events window
-//! and the history form, where repeated rows need its longer hash chain. A per-response zstd body that no memo keeps
-//! takes the level-3 zstd form.
+//! every per-response gzip body, and its byte count is one counter. The level-4 form serves the history form and the
+//! events window of a client that takes gzip but not brotli, where repeated rows need its longer hash chain. A
+//! per-response zstd body that no memo keeps takes the level-3 zstd form.
 //!
 //! A body a memo keeps also has a brotli form and a zstd form. A client that takes brotli takes the brotli form, and a
 //! client that takes zstd without brotli takes the zstd form. Zstd compresses a page's markup and inline script smaller
@@ -235,6 +235,16 @@ impl ResponseEncoding {
     }
   }
 
+  /// The encoding an events window takes: brotli when the request accepts it, else what
+  /// [`ResponseEncoding::for_gzip_request`] gives. A window's handler negotiates this itself, so the transport passes
+  /// the window through.
+  pub fn for_window_request(headers: &HeaderMap) -> ResponseEncoding {
+    match accepted_weight(headers, "br") {
+      Some(_) => ResponseEncoding::Brotli,
+      None => Self::for_gzip_request(headers),
+    }
+  }
+
   /// The compressed coding when the request accepts compression, or `None` for identity.
   pub fn compressed(self) -> Option<CompressedEncoding> {
     match self {
@@ -300,7 +310,7 @@ pub fn gzip_level_one(data: &[u8]) -> Vec<u8> {
   compress(data, 1)
 }
 
-/// The level-4 gzip form, used by the events window and the history form.
+/// The level-4 gzip form, used by the events window of a gzip client and the history form.
 ///
 /// Level 1 keeps the fastest deflate, but its short hash chain misses the long matches of a large body built from
 /// near-identical rows. Its output can then run well past the level-9 form's. Level 4 recovers that size for a small
@@ -339,7 +349,8 @@ pub fn zstd_fast_body(data: &[u8]) -> Vec<u8> {
 
 /// The zstd level of a dynamic API body a memo keeps: the session listings (whole and compact) and the search and tree
 /// answers. Each of them sets its own `Content-Encoding`, so the transport memo passes it through rather than
-/// compressing it again. The status answer takes gzip, and the events tail takes gzip level four.
+/// compressing it again. The status answer takes gzip, and the events tail takes brotli (`brotli_form::memo_body`) or
+/// gzip level four.
 pub const ZSTD_DYNAMIC_LEVEL: i32 = 9;
 
 /// The level-9 zstd form of a dynamic API body.
@@ -349,8 +360,8 @@ pub fn zstd_dynamic_body(data: &[u8]) -> Vec<u8> {
 
 /// The zstd level of a bootstrap payload and a concurrency history body that a request builds.
 ///
-/// At this level both bodies are smaller than the gzip forms the parent served. The events tail takes gzip level four
-/// (see `gzip_level_four`), so it does not use this level.
+/// At this level both bodies are smaller than the gzip forms the parent served. The events tail does not use this
+/// level: it takes brotli or gzip level four (see `gzip_level_four`).
 pub const ZSTD_REQUEST_LEVEL: i32 = 6;
 
 /// The [`ZSTD_REQUEST_LEVEL`] zstd form of a body a request builds.

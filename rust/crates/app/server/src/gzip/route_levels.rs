@@ -254,7 +254,12 @@ async fn the_json_and_event_routes_answer_the_coding_and_zstd_level_their_table_
       Wire::Zstd(3),
       Wire::Brotli(brotli_form::FAST_QUALITY),
     ),
-    ("events tail", format!("/api/sessions/{session}/events.jsonl?tail=200"), Wire::Identity, Wire::Gzip),
+    (
+      "events tail",
+      format!("/api/sessions/{session}/events.jsonl?tail=200"),
+      Wire::Identity,
+      Wire::Brotli(brotli_form::MEMO_QUALITY),
+    ),
     ("status answer", "/api/sessions/status?filter=all".to_string(), Wire::Identity, Wire::Gzip),
     ("static asset", "/static/css/styles.css".to_string(), Wire::Identity, Wire::Gzip),
     (

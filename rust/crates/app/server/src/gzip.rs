@@ -82,8 +82,9 @@ pub async fn layer(request: Request, next: Next) -> Response {
 /// A static asset takes gzip, the form the parent served, even from a client that also takes zstd. On the three static
 /// assets, zstd at levels 8 and 9 is between 1.0% smaller and 0.3% larger than the gzip form, and level 19 is 5.0% to
 /// 6.6% smaller. Level 19 takes tens of milliseconds per asset, and each new version of an asset pays it again. The
-/// status answer and the events tail window also take gzip alone: their handlers negotiate gzip, and a client that does
-/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the highest-weighted
+/// status answer takes gzip alone, and the events tail window takes brotli, else gzip: their handlers negotiate those,
+/// and a client that takes neither gets identity from them (see [`HandlerNegotiated`]). Every other response takes the
+/// highest-weighted
 /// of the brotli, zstd and gzip forms that the request names, a tie going to brotli and then zstd, and identity when
 /// the request names none of them.
 fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
@@ -790,47 +791,34 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn the_events_tail_window_negotiates_gzip_alone_through_the_transport() {
-    // Each value goes through the composed app, so the transport sees the window the handler returns. The parent's coding
-    // is the expected one for every value except three the head names: `gzip;q=0` and `x-gzip` are identity, since the
-    // parent's substring match served them gzip, and `GZIP` is gzip at level four, where the parent's transport gave
-    // level one.
+  async fn the_events_tail_window_negotiates_brotli_then_gzip_through_the_transport() {
+    // Each value goes through the composed app, so the transport sees the window the handler returns. A client that
+    // takes brotli gets brotli, and a tie in weight goes to brotli. `gzip;q=0` and `x-gzip` are identity, and `GZIP`
+    // is gzip at level four.
     let home = tempfile::tempdir().expect("a temporary home");
     std::fs::write(home.path().join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
       .expect("the credentials file");
     let (app, features) = crate::packages::composed_app(home.path());
-    let session = features
-      .store
-      .create_task(
-        CreateTask {
-          request_id: "synthetic".to_string(),
-          task_parent_id: None,
-          profile: TaskProfile::Manager,
-          task: None,
-          name: Some("Synthetic session".to_string()),
-          backend: Some("synthetic".to_string()),
-          group: None,
-          session_id: None,
-        },
-        TaskCaller::System,
-        Map::new(),
-      )
-      .await
-      .expect("a synthetic session");
-    let events = features.store.chat_events_path(&session.id);
+    // The events route reads the file at the session's path and does not look the session up, so the test writes the
+    // file under a fixed id rather than creating a session through the store.
+    let session_id = "5e551011-0000-4000-8000-00000000c1c1";
+    let events = features.store.chat_events_path(session_id);
     std::fs::create_dir_all(events.parent().expect("the session directory")).expect("create the session directory");
     let window = format!("{{\"type\":\"assistant\",\"content\":\"{}\"}}\n", "w".repeat(MINIMUM_SIZE));
     std::fs::write(&events, format!("{{\"type\":\"user\",\"content\":\"earlier\"}}\n{window}"))
       .expect("the events file");
-    let uri = format!("/api/sessions/{}/events.jsonl?tail=1", session.id);
+    let uri = format!("/api/sessions/{session_id}/events.jsonl?tail=1");
 
-    // (Accept-Encoding, the wire coding the window takes: gzip when the client negotiates it, identity otherwise.)
-    let cases: [(Option<&str>, Option<&str>); 8] = [
+    // (Accept-Encoding, the wire coding the window takes: brotli, then gzip, when the client negotiates it, else
+    // identity.)
+    let cases: [(Option<&str>, Option<&str>); 10] = [
       (None, None),
       (Some("gzip"), Some("gzip")),
       (Some("zstd"), None),
       (Some("zstd, gzip"), Some("gzip")),
-      (Some("br"), None),
+      (Some("br"), Some("br")),
+      (Some("gzip, br"), Some("br")),
+      (Some("br;q=0, gzip"), Some("gzip")),
       (Some("gzip;q=0"), None),
       (Some("x-gzip"), None),
       (Some("GZIP"), Some("gzip")),
@@ -848,6 +836,11 @@ mod tests {
       let bytes = response.into_body().collect().await.expect("the window body").to_bytes();
       let decoded = match wire {
         None => bytes.to_vec(),
+        Some("br") => {
+          let mut unpacked = Vec::new();
+          brotli::BrotliDecompress(&mut &bytes[..], &mut unpacked).expect("the window decodes");
+          unpacked
+        }
         Some(_) => {
           let mut inflated = Vec::new();
           flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut inflated).expect("the window inflates");

@@ -1,5 +1,4 @@
-// Tests of the report's calibration gate: it reads the switch holds that were clicked during a list refresh, not the
-// scored scenario's random-phase holds, and only the reference before side's summary line carries a verdict.
+// Tests of the report's side tables, probe flags and cross-side verdict.
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -8,73 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { decideCalibrationGate } from './calibration-gate.mjs';
-import { CALIBRATION_HOLD_MS, CALIBRATION_REFERENCE } from './profile.mjs';
-import { METRICS, calibrate, formatProbeFlag, formatSide, probeFlags, regressions, summarize } from './report.mjs';
+import { METRICS, deriveSide, formatProbeFlag, formatSide, probeFlags, regressions, summarize } from './report.mjs';
 
-// One background repetition's calibration fields. `random` is the scored scenario's hold, which the gate must not read.
-function rep(duringMs, randomMs) {
-  return { switchDuringRefreshMs: duringMs, switchMs: randomMs };
+function side(name) {
+  return { side: name, commit: 'test', chrome: { version: 'test' }, metrics: {} };
 }
-
-test('the gate reads the during-refresh holds, not the random-phase switch holds', () => {
-  // Random-phase holds above the threshold with during-refresh holds below it must not reproduce. Reading the scored
-  // scenario's holds here is the regression this suite exists to catch.
-  const background = [
-    rep(CALIBRATION_HOLD_MS - 2000, CALIBRATION_HOLD_MS + 4000),
-    rep(CALIBRATION_HOLD_MS - 1000, CALIBRATION_HOLD_MS + 3000),
-    rep(CALIBRATION_HOLD_MS - 3000, CALIBRATION_HOLD_MS + 5000),
-  ];
-  const calibration = calibrate(background);
-  assert.equal(calibration.reproduced, false);
-  assert.equal(calibration.medianMs, CALIBRATION_HOLD_MS - 2000);
-});
-
-test('a median at or above the threshold reproduces', () => {
-  const background = [
-    rep(CALIBRATION_HOLD_MS, 0),
-    rep(CALIBRATION_HOLD_MS + 5000, 0),
-    rep(CALIBRATION_HOLD_MS + 1000, 0),
-  ];
-  assert.equal(calibrate(background).reproduced, true);
-});
-
-test('the holds carry their count of repetitions recorded at the cap', () => {
-  const background = [rep(CALIBRATION_HOLD_MS + 1000, 0), rep(CALIBRATION_HOLD_MS + 2000, 0)];
-  background[1].switchDuringRefreshCapped = true;
-  assert.equal(calibrate(background).cappedCount, 1);
-});
-
-function side(name, calibration, commit = 'test') {
-  return { side: name, commit, chrome: { version: 'test' }, metrics: {}, calibration };
-}
-
-function calibrationLine(aSide) {
-  return formatSide(aSide).split('\n').find((row) => row.startsWith('calibration:'));
-}
-
-test("the reference before side's line prints the raw holds and the verdict", () => {
-  const calibration = calibrate([rep(CALIBRATION_HOLD_MS + 500, 0), rep(CALIBRATION_HOLD_MS + 1500, 0)]);
-  const line = calibrationLine(side('before', calibration, CALIBRATION_REFERENCE));
-  assert.match(line, /holds 10\.50 s, 11\.50 s, median 10\.50 s/);
-  assert.match(line, /reproduced$/);
-});
-
-test("a before side at another commit prints the raw holds without the verdict run.sh does not apply there", () => {
-  const calibration = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
-  const line = calibrationLine(side('before', calibration, 'another-commit'));
-  assert.match(line, /holds 4\.00 s, 5\.00 s, median 4\.00 s/);
-  assert.match(line, /the gate reads the reference before side only$/);
-  assert.doesNotMatch(line, /NOT reproduced/);
-});
-
-test("the after side's line prints the raw holds without a gate verdict", () => {
-  const calibration = calibrate([rep(CALIBRATION_HOLD_MS - 5000, 0), rep(CALIBRATION_HOLD_MS - 4000, 0)]);
-  const line = calibrationLine(side('after', calibration));
-  assert.match(line, /holds 5\.00 s, 6\.00 s, median 5\.00 s/);
-  assert.match(line, /the gate reads the reference before side only$/);
-  assert.doesNotMatch(line, /reproduced/);
-});
 
 // One side of a cross-side comparison, with the switch metric's summary. `switchMs - switchFloorMs` is the value the
 // bench holds against `TARGETS.switchExtraMs`.
@@ -269,115 +206,87 @@ test('a held row names the origin commit and its tree, and says what a side reco
   assert.match(heldRow({}), /\(harness not recorded, /);
 });
 
-// The calibration gate (calibration-gate.mjs) decides the before side's run.sh outcome from the run's scenario list and
-// the same record `calibrate` builds, so these tests build records with `calibrate` and never with a hand-written
-// reproduced flag. A run that selects the background scenario is the run whose record the gate reads.
-const RUN_WITH_BACKGROUND = ['background', 'held'];
+// The pin of a normal run's output: every line the report prints for a side's own scenarios, byte for byte. The
+// golden is origin/main's output for this side with the calibration line taken out — the line and the JSON
+// `calibration` field are the only run output the gate's removal dropped. A change here needs that check rerun
+// against origin/main before the golden moves.
+const pinSide = {
+  side: 'before',
+  commit: 'abcd1234',
+  chrome: { version: '150' },
+  status: 'measured',
+  harnessCommit: 'abc1234',
+  harnessTree: 'def5678',
+  reps: {
+    background: [
+      {
+        startedAt: '2026-12-02T01:00:00.000Z', finishedAt: '2026-12-02T01:01:15.000Z', otherTrials: [],
+        receivedKbPerMin: 210, sentKbPerMin: 40, switchMs: 5000, switchFloorMs: 1000, switchCapped: false,
+        switchListRefreshes: ['2026-12-02T01:00:10.000Z'], sendMs: 3000, sendFloorMs: 800, sendCapped: false,
+        switchDuringRefreshMs: 11000, switchDuringRefreshCapped: false,
+        receivedByEndpoint: { statusPolls: 1200, fullList: 90000 },
+        statusPoll: {
+          perMinute: 27, answered200: 20, answered304: 3, noWireStatus: 0, bytes200: 5700, bytes304: null,
+          changedBodies: 1, unchangedBodies: 18, changedFields: { has_pending_trigger: 2 },
+          changedRows: { has_pending_trigger: 1 },
+        },
+      },
+      {
+        startedAt: '2026-12-02T01:01:15.000Z', finishedAt: '2026-12-02T01:02:30.000Z', otherTrials: [],
+        receivedKbPerMin: 209, sentKbPerMin: 41, switchMs: 5100, switchFloorMs: 1000, switchCapped: false,
+        switchListRefreshes: [], sendMs: 3050, sendFloorMs: 800, sendCapped: false,
+        switchDuringRefreshMs: 11500, switchDuringRefreshCapped: false,
+        receivedByEndpoint: { statusPolls: 1201, fullList: 90001 },
+        statusPoll: {
+          perMinute: 27, answered200: 20, answered304: 3, noWireStatus: 0, bytes200: 5700, bytes304: null,
+          changedBodies: 1, unchangedBodies: 18, changedFields: { has_pending_trigger: 2 },
+          changedRows: { has_pending_trigger: 1 },
+        },
+      },
+    ],
+    held: [
+      {
+        startedAt: '2026-12-02T01:01:01.431Z', finishedAt: '2026-12-02T01:01:01.431Z', otherTrials: [],
+        restoreToRenderedMs: 2000, lastFloorMs: 1000, shownMs: 1000, socketMs: 500, catchupMs: 1500,
+        failedRequests: [],
+      },
+    ],
+  },
+  units: [],
+  view: { rows: 124, rawRowMedianBytes: 3260 },
+  statusChurn: { windowMs: 75000, turnFlipsPerWindow: 14, triggerFlipsPerWindow: 51 },
+};
 
-test('the reference side with a hold below CALIBRATION_HOLD_MS: exit 3, and no after side', () => {
-  const calibration = calibrate([
-    rep(CALIBRATION_HOLD_MS - 6000, 0),
-    rep(CALIBRATION_HOLD_MS - 5000, 0),
-    rep(CALIBRATION_HOLD_MS - 4000, 0),
-  ]);
-  assert.equal(calibration.reproduced, false);
-  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, scenarios: RUN_WITH_BACKGROUND, calibration }),
-    'stop');
-});
-
-test('the reference side with a median exactly at CALIBRATION_HOLD_MS reproduces, so the run continues', () => {
-  const calibration = calibrate([
-    rep(CALIBRATION_HOLD_MS - 1000, 0),
-    rep(CALIBRATION_HOLD_MS, 0),
-    rep(CALIBRATION_HOLD_MS + 5000, 0),
-  ]);
-  assert.equal(calibration.reproduced, true);
-  assert.equal(decideCalibrationGate({ commit: CALIBRATION_REFERENCE, scenarios: RUN_WITH_BACKGROUND, calibration }),
-    'continue');
-});
-
-test('a before side at another commit is never gated, with a short hold or with no calibration record', () => {
-  const shortHold = calibrate([rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)]);
-  const another = { commit: 'another-commit', scenarios: RUN_WITH_BACKGROUND };
-  assert.equal(decideCalibrationGate({ ...another, calibration: shortHold }), 'continue');
-  assert.equal(decideCalibrationGate({ ...another, calibration: null }), 'continue');
-});
-
-// The gate CLI as run.sh runs it: the decision on stdout; a missing record exits 1 with its message on stderr.
-function runGate(args) {
-  const gate = new URL('./calibration-gate.mjs', import.meta.url).pathname;
-  return spawnSync(process.execPath, [gate, ...args], { encoding: 'utf8' });
-}
-
-function withScratchDir(body) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-gate-'));
-  try {
-    body(dir);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-// A stored row as before-store.mjs writes it: `reps` are the row's repetitions, empty when it holds none.
-function storedRow(dir, row, reps) {
-  const file = path.join(dir, `${row}.json`);
-  fs.writeFileSync(file, JSON.stringify({ row, key: { rev: CALIBRATION_REFERENCE }, reps }));
-  return file;
-}
-
-test('the reference side that ran the background scenario and wrote no record: exit 1, naming side and record', () => {
-  withScratchDir((dir) => {
-    const sidePath = path.join(dir, 'before.json');
-    fs.writeFileSync(sidePath, JSON.stringify(side('before', null, CALIBRATION_REFERENCE)));
-    const result = runGate(['--scenarios', 'background,held', '--side', sidePath]);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /the before side at /);
-    assert.ok(result.stderr.includes(CALIBRATION_REFERENCE));
-    assert.ok(result.stderr.includes(sidePath));
-  });
-});
-
-test('the reference side that did not run the background scenario continues, with no record required', () => {
-  withScratchDir((dir) => {
-    const sidePath = path.join(dir, 'before.json');
-    fs.writeFileSync(sidePath, JSON.stringify(side('before', null, CALIBRATION_REFERENCE)));
-    const result = runGate(['--scenarios', 'held,reset,stream', '--side', sidePath]);
-    assert.equal(result.status, 0);
-    assert.equal(result.stdout, 'continue\n');
-    assert.equal(result.stderr, '');
-    // A stored row list without the background scenario continues the same way.
-    const heldPath = storedRow(dir, 'held', []);
-    const stored = runGate(['--scenarios', 'held', '--stored', heldPath]);
-    assert.equal(stored.status, 0);
-    assert.equal(stored.stdout, 'continue\n');
-  });
-});
-
-test('a store-mode reference whose stored background row has no record: exit 1, naming side and record', () => {
-  withScratchDir((dir) => {
-    const rowPath = storedRow(dir, 'background', []);
-    const result = runGate(['--scenarios', 'background,held', '--stored', rowPath]);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /the before side at /);
-    assert.ok(result.stderr.includes(CALIBRATION_REFERENCE));
-    assert.ok(result.stderr.includes(rowPath));
-  });
-});
-
-test('the gate CLI reads the commit, the run and the record, and prints the decision', () => {
-  withScratchDir((dir) => {
-    const holds = [rep(CALIBRATION_HOLD_MS - 6000, 0), rep(CALIBRATION_HOLD_MS - 5000, 0)];
-    const sidePath = path.join(dir, 'before.json');
-    fs.writeFileSync(sidePath, JSON.stringify(side('before', calibrate(holds), CALIBRATION_REFERENCE)));
-    const result = runGate(['--scenarios', 'background,held', '--side', sidePath]);
-    assert.equal(result.status, 0);
-    assert.equal(result.stdout, 'stop\n');
-    // A store-mode run reads the record of its stored background row the same way.
-    const rowPath = storedRow(dir, 'background', holds);
-    const stored = runGate(['--scenarios', 'background,held', '--stored', rowPath]);
-    assert.equal(stored.status, 0);
-    assert.equal(stored.stdout, 'stop\n');
-  });
+test("a normal run's side lines are byte-identical with origin/main's, the calibration line aside", () => {
+  assert.equal(formatSide(deriveSide(pinSide)), [
+    'side before  commit abcd1234  chrome 150',
+    '| metric | median | p90 | raw median | at cap | target | verdict |',
+    '|---|---|---|---|---|---|---|',
+    '| background.received background, received (KB/min) | 209.0 | 210.0 | - | - | <= 75.0 | FAIL |',
+    '| background.sent background, sent (KB/min) | 40.0 | 41.0 | - | - | <= 75.0 | PASS |',
+    '| switch switch during background, over floor (ms) | 4.00 s | 4.10 s | 5.00 s | 0 of 2 | <= 1.00 s | FAIL ' +
+      '|',
+    '| send send during background, over floor (ms) | 2.20 s | 2.25 s | 3.00 s | 0 of 2 | <= 500 ms | FAIL |',
+    '| held-blackout held blackout, restore to last switch, over floor (ms) | 1.00 s | 1.00 s | 2.00 s | - | <= ' +
+      '2.00 s | PASS |',
+    'view: 124 rows, raw median row 3260 B (live view: 124 rows, 3260 B)',
+    'status churn per 75 s window: a held turn starts and is cancelled 14 times (11.2 a minute, broadcast), and ' +
+      'a delayed trigger appears and is cancelled 51 times (40.8 a minute, silent)',
+    'background received by endpoint, KB/min (median): statusPolls 1200.0, fullList 90000.0',
+    'background status poll, visible tab (median): 27.0 per min, 20 answered 200 (share 0.87, live 0.72), 3 ' +
+      'answered 304, 0 with no wire status; received per answer 5700 B on a 200 and - on a 304; of the 200s, 1 ' +
+      'moved a row, 18 repeated the state and undefined answered a row set the tab held no state for; polls per ' +
+      'changed field: has_pending_trigger 2; per changed row: has_pending_trigger 1',
+    'background switch raw, overlapping a sidebar list refresh: 5.00 s',
+    'background switch raw, between sidebar list refreshes: 5.10 s',
+    'held repetition 1 (harness abc1234 tree def5678, 2026-12-02T01:01:01.431Z to 2026-12-02T01:01:01.431Z), ' +
+      'other trials: none: timed',
+    'held recovery (harness abc1234 tree def5678), ms from the restore (median): last switch shown 1.00 s, ' +
+      'socket 500 ms, caught up 2.00 s',
+    'held recoveries (harness abc1234 tree def5678), ms from the restore (per repetition): 1 2.00 s (shown 1.00 ' +
+      's, caught up 1.50 s)',
+    'background repetition 1 (2026-12-02T01:00:00.000Z to 2026-12-02T01:01:15.000Z), other trials: none',
+    'background repetition 2 (2026-12-02T01:01:15.000Z to 2026-12-02T01:02:30.000Z), other trials: none',
+    'live readback: received 206 KB/min; background received median 209.0 KB/min (gap 3.0 KB/min)',
+  ].join('\n'));
 });

@@ -1,7 +1,9 @@
-//! The poor-network side builds of dev/poor-network/build-side.sh, and run.sh's refusal when a run names no build location.
-//! Each case runs the script for real, with a stub cargo that writes the server binary into CARGO_TARGET_DIR and records
-//! the target it was given. The out directory must hold no cargo target directory and no build product, and each side's
-//! record must name the commit, the binary's path and the binary's sha256. No case starts a bench or a server.
+//! The poor-network side builds of dev/poor-network/build-side.sh, run.sh's refusal when a run names no build location,
+//! and run.sh's serve refusal of a before side. Each case runs the script for real, with a stub cargo that writes the
+//! server binary into CARGO_TARGET_DIR and records the target it was given. The out directory must hold no cargo target
+//! directory and no build product, and each side's record must name the commit, the binary's path and the binary's
+//! sha256, and its <binary>.source-commit must name the commit. The serve cases run run.sh up to the before side's
+//! trial, with a stub systemd-run that starts no trial, so no case starts a bench or a server.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -10,13 +12,39 @@ use std::path::{Path, PathBuf};
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use sha2::{Digest as _, Sha256};
 
-/// The stand-in cargo: it logs the target directory and the arguments, then writes the two release binaries.
+/// The stand-in cargo: it logs the target directory and the arguments, then writes the release binaries into the target
+/// directory, or into ./target when none is set. A source whose rust directory holds a built fixture hands that fixture
+/// over as its CLI or mock-home; a source without one gets a plain CLI.
 const CARGO: &str = r#"printf '%s %s\n' "$CARGO_TARGET_DIR" "$*" >>"$CARGO_LOG"
-mkdir -p "$CARGO_TARGET_DIR/release"
-printf 'server built into %s\n' "$CARGO_TARGET_DIR" >"$CARGO_TARGET_DIR/release/charliebot-server"
-chmod 755 "$CARGO_TARGET_DIR/release/charliebot-server"
-printf 'cli\n' >"$CARGO_TARGET_DIR/release/charliebot"
+target=${CARGO_TARGET_DIR:-target}
+mkdir -p "$target/release"
+printf 'server built into %s\n' "$target" >"$target/release/charliebot-server"
+chmod 755 "$target/release/charliebot-server"
+printf 'cli\n' >"$target/release/charliebot"
+if [ -f built-charliebot ]; then
+  cp built-charliebot "$target/release/charliebot"
+  chmod 755 "$target/release/charliebot"
+fi
+if [ -f built-mock-home ]; then
+  cp built-mock-home "$target/release/mock-home"
+  chmod 755 "$target/release/mock-home"
+fi
 "#;
+
+/// The stand-in systemd-run: it logs its arguments and starts no trial.
+const SYSTEMD_RUN: &str = r#"printf '%s\n' "$*" >>"$SYSTEMD_RUN_LOG"
+"#;
+
+/// The stand-in mock-home that run.sh asks for its version.
+const MOCK_HOME: &str = "#!/bin/sh\necho 'mock-home test'\n";
+
+/// The CLI a built side carries. Its usage lists the serve verb only when `serve_verb` is set, which is the line the
+/// serve check reads: a commit older than 2ee8aab9ca builds a CLI without it.
+fn cli_fixture(serve_verb: bool) -> String {
+  let verb =
+    if serve_verb { "  serve-on-free-port MIN MAX CONFIG_PATH SERVER [SERVER_ARGS...]" } else { "  session-weights" };
+  format!("#!/bin/sh\necho 'usage: charliebot release-helper <verb>'\necho '{verb}'\n")
+}
 
 /// The test's driver: it sources the library and runs the function named by the arguments after it.
 const DRIVER: &str = r#"set -euo pipefail
@@ -36,11 +64,16 @@ struct Case {
   out: PathBuf,
   run_dir: PathBuf,
   cargo_log: PathBuf,
+  builds: PathBuf,
+  seed: PathBuf,
+  systemd_log: PathBuf,
 }
 
 fn new_case() -> Case {
   let sandbox = Sandbox::new();
   sandbox.stub("cargo", CARGO);
+  sandbox.stub("systemd-run", SYSTEMD_RUN);
+  sandbox.stub("chrome", "echo 'Chromium 150.0.0.0'\n");
   // run.sh passes the out directory resolved, so the cases pass it resolved too.
   let out = canonical(&sandbox.dir("out"));
   let run_dir = out.join("20261129T000000Z");
@@ -51,13 +84,18 @@ fn new_case() -> Case {
   fs::write(&driver, DRIVER).expect("the driver");
   let library = harness::repo_root().join("dev/poor-network/build-side.sh");
   let cargo_log = sandbox.root().join("cargo.log");
-  Case { sandbox, driver, library, out, run_dir, cargo_log }
+  let builds = sandbox.root().join("builds");
+  let seed = sandbox.dir("seed");
+  fs::write(seed.join("manifest.json"), "{}\n").expect("the seed manifest");
+  let systemd_log = sandbox.root().join("systemd-run.log");
+  Case { sandbox, driver, library, out, run_dir, cargo_log, builds, seed, systemd_log }
 }
 
 /// The environment of a call: HOME is the sandbox, and the round's IMPROVE_DIRECTION is set only when `round` names one.
 fn env_for(case: &Case, round: Option<&str>) -> Env {
   let mut env = case.sandbox.env();
   env.remove("IMPROVE_DIRECTION");
+  env.remove("CARGO_TARGET_DIR");
   if let Some(direction) = round {
     env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
   }
@@ -116,8 +154,9 @@ fn assert_out_holds_no_build_product(case: &Case) {
   }
 }
 
-/// Builds both sides under `root`, and checks that each side's target lies there, that the out directory is clean, and
-/// that each side's record names its commit, its binary and the binary's sha256.
+/// Builds both sides under `root`, and checks that each side's target lies there, that the out directory is clean, that
+/// each side's record names its commit, its binary and the binary's sha256, and that its source-commit record names the
+/// commit.
 fn assert_both_sides_build_outside_out(case: &Case, round: Option<&str>, root: &Path) {
   let root = canonical(root);
   for (side, commit) in [("before", BEFORE_COMMIT), ("after", AFTER_COMMIT)] {
@@ -131,6 +170,10 @@ fn assert_both_sides_build_outside_out(case: &Case, round: Option<&str>, root: &
     let record = fs::read_to_string(case.run_dir.join(format!("server-{side}.txt"))).expect("the side's record");
     let expected = format!("commit {commit}\nbinary {}\nsha256 {:x}\n", binary.display(), Sha256::digest(&bytes));
     assert_eq!(record, expected, "the record of the {side} side");
+
+    let source_commit = PathBuf::from(format!("{}.source-commit", binary.display()));
+    let source_commit_text = fs::read_to_string(&source_commit).expect("the source-commit record");
+    assert_eq!(source_commit_text, format!("{commit}\n"), "the source-commit record of the {side} side");
   }
 
   let lines = cargo_lines(case);
@@ -222,4 +265,105 @@ fn run_sh_without_a_build_location_exits_two_and_names_what_is_missing() {
   assert!(run.stderr.contains("--build-dir"), "the refusal names --build-dir: {}", run.describe());
   assert!(run.stderr.contains("IMPROVE_DIRECTION"), "the refusal names the round's variable: {}", run.describe());
   assert!(fs::read_dir(&out).expect("the out directory").next().is_none(), "a run directory was started");
+}
+
+/// Copies a directory tree, keeping each file's permission bits, which fs::copy carries over.
+fn copy_dir(from: &Path, to: &Path) {
+  fs::create_dir_all(to).unwrap_or_else(|error| panic!("create {}: {error}", to.display()));
+  for entry in fs::read_dir(from).unwrap_or_else(|error| panic!("read {}: {error}", from.display())) {
+    let entry = entry.expect("a directory entry");
+    let target = to.join(entry.file_name());
+    if entry.file_type().expect("a file type").is_dir() {
+      copy_dir(&entry.path(), &target);
+    } else {
+      fs::copy(entry.path(), &target).unwrap_or_else(|error| panic!("copy {}: {error}", entry.path().display()));
+    }
+  }
+}
+
+/// Runs git in `tree` with the case's environment and a fixed identity, and returns its trimmed stdout.
+fn git(case: &Case, tree: &Path, args: &[&str]) -> String {
+  let mut command = harness::command("git", &env_for(case, None));
+  command.arg("-C").arg(tree).args(["-c", "commit.gpgsign=false", "-c", "user.name=bench"]);
+  command.args(["-c", "user.email=bench@example.invalid"]).args(args);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "git {args:?}: {}", run.describe());
+  run.stdout.trim().to_string()
+}
+
+/// A bench tree that run.sh runs from: a git repository holding the current dev/poor-network, the two repository files
+/// it sources, and a rust directory whose built fixtures the stand-in cargo hands over. Its CLI lists the serve verb
+/// only when `serve_verb` is set. The tree is committed and its origin record names that commit, so the harness check
+/// passes. Returns the tree and its commit.
+fn bench_tree(case: &Case, serve_verb: bool) -> (PathBuf, String) {
+  let tree = case.sandbox.root().join("bench");
+  let repo = harness::repo_root();
+  copy_dir(&repo.join("dev/poor-network"), &tree.join("dev/poor-network"));
+  for file in ["dev/improve/target-cache.sh", "scripts/release/trial-side-cli.sh"] {
+    let to = tree.join(file);
+    fs::create_dir_all(to.parent().expect("a parent directory")).expect("the bench directory");
+    fs::copy(repo.join(file), &to).unwrap_or_else(|error| panic!("copy {file}: {error}"));
+  }
+  let rust = tree.join("rust");
+  fs::create_dir_all(&rust).expect("the rust directory");
+  fs::write(rust.join("built-charliebot"), cli_fixture(serve_verb)).expect("the CLI fixture");
+  fs::write(rust.join("built-mock-home"), MOCK_HOME).expect("the mock-home fixture");
+  git(case, &tree, &["init", "-q"]);
+  git(case, &tree, &["add", "-A"]);
+  git(case, &tree, &["commit", "-q", "-m", "bench"]);
+  let commit = git(case, &tree, &["rev-parse", "HEAD"]);
+  let tree_id = git(case, &tree, &["rev-parse", "HEAD^{tree}"]);
+  git(case, &tree, &["config", "remote-run.originCommit", commit.as_str()]);
+  git(case, &tree, &["config", "remote-run.originTree", tree_id.as_str()]);
+  (tree, commit)
+}
+
+/// Runs run.sh for its before side at `before_commit`, from the bench tree, with the stand-in Chrome and systemd-run.
+fn run_bench(case: &Case, tree: &Path, before_commit: &str) -> Run {
+  let mut env = env_for(case, None);
+  env.insert("POOR_NETWORK_CHROME".to_string(), case.sandbox.bin().join("chrome").display().to_string());
+  env.insert("SYSTEMD_RUN_LOG".to_string(), case.systemd_log.display().to_string());
+  let mut command = harness::command("bash", &env);
+  command
+    .arg(tree.join("dev/poor-network/run.sh"))
+    .args(["--side", "before", "--out-dir"])
+    .arg(&case.out)
+    .arg("--build-dir")
+    .arg(&case.builds)
+    .arg("--before-clone")
+    .arg(tree)
+    .arg("--before-rev")
+    .arg(before_commit)
+    .arg("--seed-home")
+    .arg(&case.seed);
+  harness::run(&mut command)
+}
+
+/// A before side whose CLI lacks the serve verb is refused by the serve check before its trial starts: run.sh exits 2,
+/// and its message names the before commit's full sha. Runs run.sh with real git, so it runs only as an integration
+/// test: a unit run would sit far over the 0.1 s gate.
+#[test]
+#[ignore = "integration"]
+fn a_before_side_the_serve_check_refuses_exits_two_and_names_its_commit() {
+  let case = new_case();
+  let (tree, commit) = bench_tree(&case, false);
+  let run = run_bench(&case, &tree, &commit);
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains(&commit), "the refusal names the before commit's full sha: {}", run.describe());
+  assert!(!case.systemd_log.exists(), "a trial started for a refused side: {}", run.describe());
+}
+
+/// A before side whose CLI has the serve verb passes the serve check and starts its trial. The stand-in systemd-run
+/// starts no trial and writes no side JSON, so the run ends the way it ends for any side that writes none. Runs run.sh
+/// with real git, so it runs only as an integration test: a unit run would sit far over the 0.1 s gate.
+#[test]
+#[ignore = "integration"]
+fn a_before_side_the_serve_check_accepts_starts_its_trial() {
+  let case = new_case();
+  let (tree, commit) = bench_tree(&case, true);
+  let run = run_bench(&case, &tree, &commit);
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("wrote no JSON"), "the side wrote no JSON: {}", run.describe());
+  let started = fs::read_to_string(&case.systemd_log).expect("the trial was started");
+  assert!(started.contains("--serve"), "the trial serves the before side: {started}");
 }

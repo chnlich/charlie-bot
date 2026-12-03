@@ -166,8 +166,8 @@ function receivedByEndpoint(pages, from, to, minutes) {
 // The sidebar list refreshes in flight in [from, to]: a refresh the window overlaps is requested at
 // or before `to` and finishes at or after `from`. With fix A the Workspace refreshes changed rows by
 // id and still refetch the whole list for the starred and Threads views, so both count as a list
-// refresh. A switch's hold inside a refresh burst is what the calibration names, so the report tells
-// those switches apart.
+// refresh. A switch's hold inside a refresh burst is the during-refresh hold the bench records beside the scored
+// switch's, so the records tell those switches apart.
 function overlappingListRefreshes(tab, from, to) {
   const overlapping = [];
   for (const request of tab.requests.values()) {
@@ -311,10 +311,10 @@ export function statusPollCounts(tab, from, to, minutes, roles = new Map()) {
   return counts;
 }
 
-// The calibration's switch: clicked while the list refresh that a task_tree_changed frame has just triggered is in
-// flight, the condition the plan's gate names. The bench reads the frame and the refresh from its own records, clicks
-// at once, and then proves the condition: a refresh of that frame's batch was still in flight when the switch's
-// bootstrap request started. A click that misses the refresh is an error, not a hold to score.
+// The during-refresh switch: clicked while the list refresh that a task_tree_changed frame has just triggered is in
+// flight. The bench reads the frame and the refresh from its own records, clicks at once, and then proves the
+// condition: a refresh of that frame's batch was still in flight when the switch's bootstrap request started. A click
+// that misses the refresh is an error, not a hold to score.
 async function clickDuringListRefresh(tab, sessionId) {
   const framesSeen = tab.frames.filter((frame) => frame.type === 'task_tree_changed').length;
   const frame = await waitFor(
@@ -489,7 +489,7 @@ export async function backgroundRep(ctx, repetition) {
     const echoed = echoAt === null ? { at: sentAt + SHOW_TIMEOUT_MS, capped: true } : { at: echoAt, capped: false };
     const sendState = echoed.capped ? await tab.diagnose(sentAt) : null;
 
-    // The calibration's switch: a second switch in the same background, whose click the bench times to land while the
+    // The during-refresh switch: a second switch in the same background, whose click the bench times to land while the
     // list refresh a task_tree_changed frame has just triggered is in flight. The scored switch above keeps its random
     // phase, so its numbers stay comparable with the baseline. The target is a held session, which the page has not
     // loaded and whose bootstrap has the live view's wire size.

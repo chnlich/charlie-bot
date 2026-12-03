@@ -127,8 +127,16 @@ node = ["web/tests/*.integration.test.*"]
 paths = ["rust/crates/**/*.rs", "prompts/*_template.html"]
 node = ["web/tests/icon_rule.integration.test.js"]
 
+# run.sh sources the trial's serve-check library, and the poor-network build binary's two run.sh-driven tests read it;
+# they run real git, so they are integration tests and this entry selects them for a poor-network change or a change to
+# the library or the tests themselves.
 [[entry]]
-paths = ["dev/poor-network/**"]
+paths = [
+  "dev/poor-network/**",
+  "scripts/release/trial-side-cli.sh",
+  "rust/crates/app/script-tests/tests/poor_network_build/**",
+]
+rust = "binary_id(charliebot-script-tests::poor_network_build)"
 node = ["dev/poor-network/*.integration.test.*", "dev/poor-network/lock.integration.test.mjs"]
 
 # web/tests/frontend_structure.integration.test.js runs web/tests/frontend_structure_graph.js, which reads the

@@ -24,11 +24,8 @@
 #                on its own base.
 #                The open scenario runs both sides at one CPU rate: the after side runs its open cells at the rate the
 #                before side's reference cell derived, or at the stored rows' rate, so the sides' numbers compare.
-#                If the before side measures the calibration reference (CALIBRATION_REFERENCE in profile.mjs) and the
-#                run selects the background scenario, the before side's calibration record must exist (in the stored
-#                mode, the stored background row): a missing record exits 1 before the after side starts. A reference
-#                before side that does not reproduce the switch-during-refresh hold stops after before, prints its
-#                numbers, and exits 3.
+#                A before side whose CLI the serve check refuses (its commit predates 2ee8aab9ca) exits 2 before the
+#                trial starts, and the message names its full commit.
 # --scenarios auto   the rows the change's files reach (scenario-map.mjs), with the default four always included. The
 #                files come from --change-patch in the stored mode, or from --change-files FILE (one path per line)
 #                with --before-rev.
@@ -74,10 +71,9 @@
 # caller's upload recorded (harness-identity.mjs). Each side's JSON names that origin commit (harnessCommit), the tree
 # (harnessTree) and the synthetic commit of the sync (syncCommit), which is not the origin.
 #
-# Exit: 0 both sides measured; 1 a measurement or build failed, or the reference before side ran the background scenario
-# and has no calibration record; 2 a precondition failed, nothing started, or the change does not apply to R; 3 the
-# baseline calibration did not reproduce, so the after side did not run; 4 a scenario that passed on the before side
-# fails on the after side; 5 a segment's CPU probe failed the rate gate twice; 75 a side's wait for the lock ran out.
+# Exit: 0 both sides measured; 1 a measurement or build failed; 2 a precondition failed, nothing started, or the
+# change does not apply to R; 4 a scenario that passed on the before side fails on the after side; 5 a segment's CPU
+# probe failed the rate gate twice; 75 a side's wait for the lock ran out.
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -195,6 +191,8 @@ fi
 
 tree=$(git -C "$BENCH_DIR" rev-parse --show-toplevel) || die 2 "$BENCH_DIR is not in a git tree"
 bench_trial_script="$tree/scripts/release/trial.sh"
+# side_cli_check: the serve check the trial runs on a side's CLI; measure_before runs it on the before side's build.
+source "$tree/scripts/release/trial-side-cli.sh"
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
 # Resolved before the cd below, so a relative --build-dir names the caller's directory.
@@ -675,6 +673,13 @@ measure_before() {
   echo "poor-network: before commit $before_commit from $before_clone"
   name_trial_commit "$before_commit" "$before_clone"
   before_bin=$(build_side_server "$before_src" before "$before_commit" "$build_root" "$run_dir")
+  # The trial refuses a side whose CLI lacks serve-on-free-port, which a commit older than 2ee8aab9ca lacks. The same
+  # check runs here, before the trial starts, so the refusal exits 2 and names the commit.
+  if ! serve_refusal=$(side_cli_check "$(dirname "$before_bin")/charliebot" "$before_bin"); then
+    printf '%s\n' "$serve_refusal" >&2
+    die 2 "the before side at $before_commit is refused by the serve check: its charliebot has no serve-on-free-port" \
+      "verb, which 2ee8aab9ca added; a before commit older than 2ee8aab9ca cannot be measured"
+  fi
   run_staged_side before "$before_src" "$bench_trial_script" "$before_commit" "$before_bin" \
     "$side_scenarios" "$side_conditions" \
     || die "$?" "the before side failed; see $run_dir/before.json"
@@ -736,24 +741,6 @@ fi
 after_bin=$(build_side_server "$after_src" after "$after_commit" "$build_root" "$run_dir")
 
 
-# gate_calibration: in a --side both run, calibration-gate.mjs decides from the run's scenario list and the before
-# side's calibration record: the measured side's, or the stored background row a store-mode run reuses. A missing
-# record exits 1 from the gate, with its message. A before side whose hold does not reproduce prints its numbers and
-# exits 3 before the after side starts.
-gate_calibration() {
-  local decision gate_args=(--scenarios "$scenarios")
-  [[ -f $run_dir/before.json ]] && gate_args+=(--side "$run_dir/before.json")
-  ((${#stored_files[@]} == 0)) || gate_args+=(--stored "$(IFS=,; echo "${stored_files[*]}")")
-  decision=$(node "$BENCH_DIR/calibration-gate.mjs" "${gate_args[@]}") || exit $?
-  if [[ $decision == stop ]]; then
-    # A pure stored run reuses every row and measures no before side, so it has no before.json to report.
-    if [[ -f $run_dir/before.json ]]; then
-      node "$BENCH_DIR/report.mjs" "$run_dir/before.json"
-    fi
-    die 3 "the before side's calibration hold did not reproduce; the after side did not run"
-  fi
-}
-
 # Shares the open CPU rate that the before side derived: the after side runs its open cells at that rate, so the two
 # sides' numbers compare at one CPU speed. The before side has measured (a failure would have stopped above), so its
 # JSON names the rate whenever the open scenario was selected.
@@ -779,9 +766,6 @@ if [[ $side == before || $side == both ]]; then
     measure_before "$before_rev" "$scenarios" "$open_conditions"
   elif [[ -n $before_scenarios || -n $before_conditions ]]; then
     measure_before "$before_rev_resolved" "$before_scenarios" "$before_conditions"
-  fi
-  if [[ $side == both ]] && ((!seed_only)) && { [[ -f $run_dir/before.json ]] || ((${#stored_files[@]})); }; then
-    gate_calibration
   fi
   if [[ $side == both && ",$scenarios," == *",open,"* && ${#open_rate_args[@]} -eq 0 ]] && ((!seed_only)); then
     share_open_rate

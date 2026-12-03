@@ -108,13 +108,19 @@ test('a synced tree with no recorded origin fails rather than naming its own syn
   assert.match(run.stderr, /no origin commit is recorded/);
 });
 
-// A synced tree laid out as the bench host has it: this directory, the target-cache library that build-side.sh sources
-// and a Cargo workspace. Its origin is its own commit, so the tree matches until a case changes it.
+// A synced tree laid out as the bench host has it: this directory, the target-cache library that build-side.sh sources,
+// the serve-check library that run.sh sources, and a Cargo workspace. Its origin is its own commit, so the tree matches
+// until a case changes it.
 function benchTree() {
   const dir = fs.mkdtempSync(path.join(SCRATCH, 'bench-'));
   fs.cpSync(BENCH_DIR, path.join(dir, 'dev/poor-network'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'dev/improve'), { recursive: true });
   fs.copyFileSync(path.join(BENCH_DIR, '../improve/target-cache.sh'), path.join(dir, 'dev/improve/target-cache.sh'));
+  fs.mkdirSync(path.join(dir, 'scripts/release'), { recursive: true });
+  fs.copyFileSync(
+    path.join(BENCH_DIR, '../../scripts/release/trial-side-cli.sh'),
+    path.join(dir, 'scripts/release/trial-side-cli.sh'),
+  );
   fs.mkdirSync(path.join(dir, 'rust'));
   fs.writeFileSync(path.join(dir, 'rust/Cargo.toml'), '[workspace]\n');
   git(dir, ['init', '-q', '-b', 'main']);

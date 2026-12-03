@@ -249,7 +249,6 @@ function blankSide(template, stored) {
     units: [],
     yields: [],
     metrics: {},
-    calibration: null,
     search: null,
     open: { cpu: null, reference: null, cells: [], releases: 0 },
   });

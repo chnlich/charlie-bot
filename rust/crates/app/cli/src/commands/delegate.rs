@@ -59,6 +59,7 @@ Bound task (--bound-task <name>):
   Starts a round of a scheduled prompt task that this session binds. The server builds the worker
   from the task file: its prompt, repo, base branch, and backend.
   --note adds a session note under the prompt; the task must name a repo.
+  The prompt or the note declares `## Expected Outputs`, or the server answers 400.
   Refused with --bound-task:
   - --task-spec-file, --keep-worktree, --task-type, --repo, --base-branch, --backend, --request-id
   The server answers 409 while a round of the task is in flight or the host awaits login approval.

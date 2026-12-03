@@ -57,3 +57,6 @@ The pull request's body names each rule it applies on its own line, in this form
 The words are the cited lines joined with one space, with each run of whitespace collapsed to one space and both ends
 trimmed.
 `pr-create` refuses a body that names no rule, and a body whose quote differs from the cited lines.
+
+## Expected Outputs
+- (none)

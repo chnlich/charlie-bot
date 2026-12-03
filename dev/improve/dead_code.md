@@ -48,3 +48,6 @@ Write the command and its output that show no caller remains for the deleted nam
 Add the grep output for each name that the change removes.
 Let CI run the full suite, because a green run proves that the deletion broke nothing.
 The evidence shows the reviewer that the deletion is safe.
+
+## Expected Outputs
+- (none)

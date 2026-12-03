@@ -50,3 +50,6 @@ For a control that starts a delayed write, the round also clicks it and leaves t
 
 Evidence names the defect visible before and the resulting state after at each required width. For a click defect, the
 before evidence shows the screen before and after the click, with the recorded click result that shows no effect.
+
+## Expected Outputs
+- (none)

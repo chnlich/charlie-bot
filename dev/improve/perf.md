@@ -98,3 +98,6 @@ logs for a reviewer to verify the result. The mock home and host differ from pro
 comparable only within one round and do not represent production measurements. The round's retained evidence includes
 each timing side's raw measurements, in the side output location.
 The pull request cites the side record of each side that produced a figure, as Step 5 of `$IMPROVE_KIT_DIR/dev/improve/landing.md` sets.
+
+## Expected Outputs
+- (none)

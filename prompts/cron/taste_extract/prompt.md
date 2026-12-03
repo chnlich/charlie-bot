@@ -150,3 +150,6 @@ When the user says yes to a pattern:
 - mark each row behind the pattern as covered: `charliebot taste mark <id> --covered-by <entry>`.
 
 When the user says no to a pattern, its rows stay active and nothing changes.
+
+## Expected Outputs
+- (none)

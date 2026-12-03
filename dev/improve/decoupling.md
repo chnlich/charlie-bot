@@ -88,3 +88,6 @@ request's diff.
 Write the counts in the pull request's `## Evidence` section.
 Let CI run the structure tests and the full suite, because a green run proves that the layout still holds.
 The count shows the reviewer that the coupling fell.
+
+## Expected Outputs
+- (none)

@@ -9,10 +9,12 @@
 //! remote command unless `-n` is given, and the remote command may drop what it never reads.
 //!
 //! Every path this world hands out is under its own `mkdtemp` sandbox, and the sandbox removes it when it drops. A
-//! test that needs an absent input removes that one fixture path inside the sandbox. No test removes the profile home,
-//! and no delete names a path outside the sandbox.
+//! test that needs an absent input removes that one fixture path inside the sandbox. No test removes the profile home.
+//! The one exception is the real-boundary test: the boundary fixes its round scratch under `/tmp`, so that test names
+//! and removes its own `/tmp/improve-<direction>` paths.
 
-use std::fs::{self, File};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -29,7 +31,7 @@ const IDENTITY: [(&str, &str); 4] = [
   ("GIT_COMMITTER_EMAIL", "improve-test@example.invalid"),
 ];
 
-/// The direction of every test round. Uses a synthetic name so host tests never touch real rounds' `/tmp/improve-*`.
+/// The direction of every test round. Uses a synthetic name so no test round shares a real direction's scope or cgroup.
 pub const DIRECTION: &str = "test_perf";
 /// The GitHub origin of the launcher's checkout, as a live host's checkout names it.
 pub const GITHUB_ORIGIN: &str = "https://github.com/fixture-owner/fixture-repo.git";
@@ -740,6 +742,28 @@ esac
 exit 0
 "#;
 
+/// The user id of this test process, read from its own proc entry, which its owner holds.
+pub fn own_uid() -> u32 {
+  fs::metadata("/proc/self").expect("the test process's proc entry").uid()
+}
+
+/// A `systemd-run` command under `env` that starts the program named after its `--` in a transient scope of its own.
+/// `systemd-run --scope` replaces itself with that program, so a kill of the command reaches the program itself.
+///
+/// The runner's leftover-review check reads the cgroup of its own process, and the test processes of one run share one
+/// cgroup: the integration job starts the whole Rust run in a single scope (`.github/workflows/integration.yml`). A
+/// review that one test's round leaves running would then fail another test's round, so each runner start names a scope
+/// of its own.
+pub fn scoped_command(env: &Env) -> Command {
+  let mut scoped = env.clone();
+  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", own_uid()));
+  scoped.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), format!("unix:path={runtime}/bus"));
+  scoped.insert("XDG_RUNTIME_DIR".to_string(), runtime);
+  let mut command = harness::command("/usr/bin/systemd-run", &scoped);
+  command.args(["--user", "--scope", "--quiet", "--collect", "--"]);
+  command
+}
+
 /// The current time in whole seconds since the epoch.
 pub fn now_seconds() -> i64 {
   std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after the epoch").as_secs()
@@ -768,24 +792,13 @@ pub fn codex_login_json(exp: i64) -> String {
   .to_string()
 }
 
-/// The file every world locks for its lifetime. Each round of a direction writes under `/tmp/improve-<direction>`, and
-/// its start removes an idle direction's Codex login from there, so two worlds never run together: one test's round
-/// would otherwise remove the login another test's codex round is reading. Nextest runs each test in its own process, so
-/// the lock is a file lock that every process shares, not an in-process mutex.
-const TMP_ROOT_LOCK_PATH: &str = "/tmp/improve-tests.lock";
-
-/// Holds the shared tmp-root lock until the world is dropped.
-fn lock_tmp_root() -> File {
-  let file = File::create(TMP_ROOT_LOCK_PATH).expect("the improve tests' tmp-root lock file");
-  file.lock().expect("the improve tests' tmp-root lock");
-  file
-}
-
 /// One test's repository, both homes and stub directory.
 pub struct World {
-  _tmp_root: File,
   direction: &'static str,
   pub sandbox: Sandbox,
+  /// The directory that holds this world's round scratch, `improve-<direction>` and `improve-<direction>-tmp`. The
+  /// runner takes it from `IMPROVE_SCRATCH_ROOT`, so no two worlds share a scratch path.
+  pub scratch_root: PathBuf,
   /// The launcher's checkout, with its own `origin/main`.
   pub repo: PathBuf,
   /// The commit that the launcher's checkout holds.
@@ -871,7 +884,6 @@ impl World {
   }
 
   fn new_with_round_merges(direction: &'static str, round_merges_on: bool) -> Self {
-    let tmp_root = lock_tmp_root();
     let sandbox = Sandbox::new();
     let repo = sandbox.dir("repo");
     let scripts = sandbox.dir("repo/dev/improve");
@@ -920,6 +932,7 @@ impl World {
     let browser_dir = sandbox.dir(&format!("remote/.cache/ms-playwright/{BROWSER_BUILD}/{BROWSER_LAYOUT}"));
     harness::write_executable(&browser_dir.join("chrome"), BROWSER_PAGE);
     let profile_home = sandbox.dir("profile");
+    let scratch_root = sandbox.dir("scratch");
     let git_env: Env = IDENTITY.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
     git(&sandbox, &git_env, &repo, &["init", "-q", "-b", "main"]);
     // The round loads the rule files of the commit's skills/ tree, so the commit carries one of them.
@@ -1022,8 +1035,8 @@ impl World {
     }
 
     let world = Self {
-      _tmp_root: tmp_root,
       direction,
+      scratch_root,
       ssh_args: sandbox.root().join("ssh-arguments.log"),
       claude_argv: evidence.join("claude-argv.txt"),
       claude_env: evidence.join("claude-env.txt"),
@@ -1254,6 +1267,7 @@ impl World {
     env.insert("CHARLIEBOT_SESSION_ID".to_string(), SESSION_ID.to_string());
     env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), RUN_TOKEN.to_string());
     env.insert("IMPROVE_REMOTE_HOST".to_string(), REMOTE_HOST.to_string());
+    env.insert("IMPROVE_SCRATCH_ROOT".to_string(), self.scratch_root.display().to_string());
     env.insert("IMPROVE_EVIDENCE_COPY_SECONDS".to_string(), "30".to_string());
     env.insert("ANTHROPIC_BASE_URL".to_string(), "https://gateway.example".to_string());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), GATEWAY_TOKEN.to_string());
@@ -1367,8 +1381,8 @@ impl World {
 
   /// One launcher command with the world's environment and the given command line.
   pub fn launcher_command_for(&self, env: &Env, command_line: &[String]) -> std::process::Command {
-    let mut command = harness::command("bash", env);
-    command.arg(self.launcher()).args(command_line);
+    let mut command = scoped_command(env);
+    command.arg("bash").arg(self.launcher()).args(command_line);
     command
   }
 
@@ -1535,9 +1549,19 @@ impl World {
     fs::write(codex_home.join("auth.json"), codex_login_json(exp)).expect("the Codex login");
   }
 
-  /// The CODEX_HOME that a codex round of this world uses on the host: a directory under the direction's /tmp root.
+  /// The round scratch directory of `direction` under this world's scratch root, which the runner makes there.
+  pub fn round_tmp(&self, direction: &str) -> PathBuf {
+    self.scratch_root.join(format!("improve-{direction}"))
+  }
+
+  /// The round TMPDIR of `direction` under this world's scratch root: the session TMPDIR that each scope empties.
+  pub fn round_tmpdir(&self, direction: &str) -> PathBuf {
+    self.scratch_root.join(format!("improve-{direction}-tmp"))
+  }
+
+  /// The CODEX_HOME that a codex round of this world uses on the host: a directory under the direction's round root.
   pub fn codex_home_directory(&self) -> PathBuf {
-    PathBuf::from(format!("/tmp/improve-{}/codex-home", self.direction))
+    self.round_tmp(self.direction).join("codex-home")
   }
 
   /// A launch directory the runner reads, created as the launcher's payload creates it: the member kind list, the clone

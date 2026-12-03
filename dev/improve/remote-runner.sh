@@ -52,6 +52,10 @@
 # vendor install or the installed `--version` check fails, and stderr names the local version and the version the host
 # runs. Nothing starts on 4, 5 and 7.
 #
+# The round's scratch directories are /tmp/improve-<direction> and /tmp/improve-<direction>-tmp. IMPROVE_SCRATCH_ROOT
+# names the directory that holds them in place of /tmp. The launcher passes it to the main run only when its own
+# environment sets it, which a test world does; the write boundary allows only /tmp, so no production round sets it.
+#
 # The round reads its direction from this invocation, so the scope name, the boundary and TMPDIR
 # name one direction only. Two rounds of one direction never run together: the scope name refuses
 # the second one. A killed round leaves its scope in the failed state, so the runner clears a
@@ -210,8 +214,15 @@ readonly MEMBER_CREDENTIAL="$LAUNCH_DIR/member-credential"
 if [[ $mode == run || $mode == in_scope ]]; then
   [[ -d $LAUNCH_DIR ]] || fail 1 "the launch directory is missing: $LAUNCH_DIR"
   readonly ROUND_ROOT="$HOME_DIR/improve/$direction"
-  readonly ROUND_TMP="/tmp/improve-$direction"
-  readonly ROUND_TMPDIR="/tmp/improve-$direction-tmp"
+  # The directory that holds the round's two scratch directories. Production leaves IMPROVE_SCRATCH_ROOT unset, so they
+  # sit in /tmp, where the write boundary allows them. A test world names a directory of its own, so no two worlds share
+  # a scratch path. An explicit value that is not an absolute path to a writable directory stops the run.
+  readonly SCRATCH_ROOT=${IMPROVE_SCRATCH_ROOT-/tmp}
+  [[ $SCRATCH_ROOT == /* ]] || fail 1 "IMPROVE_SCRATCH_ROOT is not an absolute path: $SCRATCH_ROOT"
+  [[ -d $SCRATCH_ROOT && -w $SCRATCH_ROOT ]] \
+    || fail 1 "IMPROVE_SCRATCH_ROOT names a missing or unwritable directory: $SCRATCH_ROOT"
+  readonly ROUND_TMP="$SCRATCH_ROOT/improve-$direction"
+  readonly ROUND_TMPDIR="$SCRATCH_ROOT/improve-$direction-tmp"
   if [[ $mode == run ]]; then
     TMPDIR=$(mktemp -d -- "$LAUNCH_DIR/preflight-tmp.XXXXXXXX") \
       || fail 1 "cannot make preflight TMPDIR under the launch directory: $LAUNCH_DIR"

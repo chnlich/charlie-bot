@@ -152,6 +152,14 @@ readonly REMOTE_HOST=${IMPROVE_REMOTE_HOST:-}
 readonly SESSION_ID=${CHARLIEBOT_SESSION_ID:-}
 readonly TEMP_ROOT=${TMPDIR:-/tmp}
 [[ $TEMP_ROOT == /* ]] || fail 1 'TMPDIR must be an absolute path'
+# The runner's scratch root. A test world sets IMPROVE_SCRATCH_ROOT to a directory of its own; the main run sends it to
+# the runner as a shell assignment on the remote command, so the host's environment never supplies it. Unset, the remote
+# command is the one production sends, and the runner keeps its scratch in /tmp.
+scratch_assignment=
+if [[ -n ${IMPROVE_SCRATCH_ROOT+x} ]]; then
+  [[ $IMPROVE_SCRATCH_ROOT == /* ]] || fail 1 'IMPROVE_SCRATCH_ROOT must be an absolute path'
+  printf -v scratch_assignment 'IMPROVE_SCRATCH_ROOT=%q ' "$IMPROVE_SCRATCH_ROOT"
+fi
 [[ -n $REMOTE_HOST ]] || fail 7 'IMPROVE_REMOTE_HOST is not set; it names the improve host in host config'
 [[ -n $SESSION_ID ]] || fail 6 'CHARLIEBOT_SESSION_ID is not set, so the round has no direction'
 # The least access-token life, in seconds, that a round may start with. The server sets it beside IMPROVE_REMOTE_HOST.
@@ -755,7 +763,7 @@ fi
 : >"$round_stream"
 set +e
 map_skill_roots <"$prompt_copy" | "${SSH[@]}" "$REMOTE_HOST" \
-  "bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction $cli_commit $kind $member_version $review_kind $review_version" \
+  "${scratch_assignment}bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction $cli_commit $kind $member_version $review_kind $review_version" \
   3>&- | tee -a -- "$round_stream"
 run_status=${PIPESTATUS[1]}
 set -e

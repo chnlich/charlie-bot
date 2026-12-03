@@ -622,7 +622,7 @@ fn the_round_environment_hands_its_browser_to_each_tool_input() {
   let browser = world.browser_path().display().to_string();
   let browser_tmpdir =
     PathBuf::from(fs::read_to_string(browser_tmpdir_record).expect("the browser recorded its TMPDIR").trim_end());
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{DIRECTION}-tmp"));
+  let session_tmpdir = world.round_tmpdir(DIRECTION);
   assert_eq!(browser_tmpdir.parent(), Some(session_tmpdir.as_path()), "{}", run.describe());
   assert!(
     browser_tmpdir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("scope.")),
@@ -712,7 +712,7 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   let world = World::new();
   let task = world.sandbox.root().join("review-task.md");
   fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n").expect("the review task file");
-  let round_tmpdir = PathBuf::from(format!("/tmp/improve-{DIRECTION}-tmp"));
+  let round_tmpdir = world.round_tmpdir(DIRECTION);
   let sandbox_name = world.sandbox.root().file_name().expect("the sandbox directory's name");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_REVIEW_TASK".to_string(), task.display().to_string());
@@ -1220,12 +1220,12 @@ fi
 exit 0
 "#;
 
-/// The direction of the focused export checks. Its TMPDIR name no real direction's round shares.
+/// The direction of the focused export checks.
 const FOCUS_DIRECTION: &str = "focused";
 const SYMLINK_DIRECTION: &str = "symlink_review";
-/// The directions of the session TMPDIR tests. Each names a session TMPDIR that no real direction's round shares.
-/// `TMPDIR_DIRECTION` is the round that starts after an earlier one, `LIVE_DIRECTION` the one a live round holds, and
-/// `REFUSAL_DIRECTION` the one whose session TMPDIR a failed removal or a symlink refuses.
+/// The directions of the session TMPDIR tests. `TMPDIR_DIRECTION` is the round that starts after an earlier one,
+/// `LIVE_DIRECTION` the one a live round holds, and `REFUSAL_DIRECTION` the one whose session TMPDIR a failed removal
+/// or a symlink refuses.
 const TMPDIR_DIRECTION: &str = "tmpdir_round";
 const LIVE_DIRECTION: &str = "tmpdir_live";
 const REFUSAL_DIRECTION: &str = "tmpdir_refusal";
@@ -1248,8 +1248,7 @@ fn run_in_scope_with(world: &World, launch_id: &str, kind: &str, extra: &[(&str,
   run_in_scope_for(world, launch_id, FOCUS_DIRECTION, kind, extra)
 }
 
-/// [`run_in_scope_with`] for an explicit direction, so a test that asserts on `/tmp/improve-<direction>-tmp` does not
-/// race with the `FOCUS_DIRECTION` tests.
+/// [`run_in_scope_with`] for an explicit direction.
 fn run_in_scope_for(
   world: &World,
   launch_id: &str,
@@ -1258,41 +1257,16 @@ fn run_in_scope_for(
   extra: &[(&str, String)],
 ) -> harness::Run {
   let env = in_scope_env(world, launch_id, direction, extra);
-  let mut command = harness::command("bash", &env);
-  command.arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
+  // The start runs in a scope of its own: the leftover-review check reads the cgroup of its own process, and a review's
+  // move into the round cgroup needs the user manager's cgroup tree.
+  let mut command = world::scoped_command(&env);
+  command.arg("bash").arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
     "--in-scope",
     launch_id,
     direction,
     kind,
   ]);
   harness::run(&mut command)
-}
-
-/// [`run_in_scope_for`] under a real systemd scope, as a round's agent runs. The scope's cgroup sits under the user
-/// manager, which a review's move into the round cgroup needs. The user manager is reached through the session's
-/// runtime directory and bus, which `harness::command` would otherwise clear.
-fn run_in_systemd_scope(
-  world: &World,
-  launch_id: &str,
-  direction: &str,
-  kind: &str,
-  extra: &[(&str, String)],
-) -> harness::Run {
-  let mut env = in_scope_env(world, launch_id, direction, extra);
-  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", own_uid()));
-  env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), format!("unix:path={runtime}/bus"));
-  env.insert("XDG_RUNTIME_DIR".to_string(), runtime);
-  let mut command = harness::command("/usr/bin/systemd-run", &env);
-  command
-    .args(["--user", "--scope", "--quiet", "--collect", "--", "bash"])
-    .arg(harness::repo_root().join("dev/improve/remote-runner.sh"))
-    .args(["--in-scope", launch_id, direction, kind]);
-  harness::run(&mut command)
-}
-
-/// The user id of this test process, read from its own proc entry, which its owner holds.
-fn own_uid() -> u32 {
-  fs::metadata("/proc/self").expect("the test process's proc entry").uid()
 }
 
 /// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
@@ -1304,7 +1278,7 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
     write_member_credential(&launch, &[("ANTHROPIC_AUTH_TOKEN", FOCUSED_MEMBER_TOKEN)]);
   }
   fs::write(launch.join("args"), "").expect("the launch arguments file");
-  fs::create_dir_all(format!("/tmp/improve-{direction}-tmp")).expect("the round's TMPDIR");
+  fs::create_dir_all(world.round_tmpdir(direction)).expect("the round's TMPDIR");
   fs::create_dir_all(world.remote_home.join("improve").join(direction).join("evidence"))
     .expect("the round's evidence root");
   let bin = world.remote_home.join("improve/runner/bin");
@@ -1313,6 +1287,7 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
   let mut env = harness::Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
+  env.insert("IMPROVE_SCRATCH_ROOT".to_string(), world.scratch_root.display().to_string());
   env.insert("IMPROVE_BROWSER".to_string(), world.browser_path().display().to_string());
   env.insert("IMPROVE_SKILLS_DIR".to_string(), round_skills_dir(world).display().to_string());
   env.insert("IMPROVE_KIT_DIR".to_string(), world.repo.display().to_string());
@@ -1586,18 +1561,11 @@ fn scope_tmpdir(world: &World) -> PathBuf {
   PathBuf::from(scope_record(world, "SCOPE_TMPDIR"))
 }
 
-/// Removes a session TMPDIR that a test made, whatever it holds: a symlink goes as a link, not with what it points to.
-fn remove_session_tmpdir(path: &Path) {
-  let _ = fs::remove_file(path);
-  let _ = fs::remove_dir_all(path);
-}
-
 #[test]
 #[ignore = "integration"]
 fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_file() {
   let world = World::new();
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{TMPDIR_DIRECTION}-tmp"));
-  remove_session_tmpdir(&session_tmpdir);
+  let session_tmpdir = world.round_tmpdir(TMPDIR_DIRECTION);
   let leftover = session_tmpdir.join("commit-msg.txt");
 
   // The earlier round's agent writes a file into the session TMPDIR by its path, which the agent can name.
@@ -1613,7 +1581,6 @@ fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_
   let scope_entries = scope_record(&world, "SCOPE_TMPDIR_ENTRIES");
   let leftover_exists = leftover.exists();
   let first_exists = first_tmpdir.exists();
-  remove_session_tmpdir(&session_tmpdir);
 
   assert_eq!(second.code, 0, "{}", second.describe());
   assert!(!leftover_exists, "the earlier round's file reached the next round: {}", leftover.display());
@@ -1631,8 +1598,7 @@ fn a_round_starts_with_an_empty_session_tmpdir_so_an_earlier_round_leaves_it_no_
 #[ignore = "integration"]
 fn a_concurrent_launch_leaves_a_live_rounds_tmpdir_alone() {
   let world = World::new_with_direction(LIVE_DIRECTION);
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{LIVE_DIRECTION}-tmp"));
-  remove_session_tmpdir(&session_tmpdir);
+  let session_tmpdir = world.round_tmpdir(LIVE_DIRECTION);
   // The live round's TMPDIR, with the file its agent is writing.
   let live_tmpdir = session_tmpdir.join("scope.live-round");
   fs::create_dir_all(&live_tmpdir).expect("the live round's TMPDIR");
@@ -1647,7 +1613,6 @@ fn a_concurrent_launch_leaves_a_live_rounds_tmpdir_alone() {
   let run = world.run(&env);
   stop_live_round(&mut leader);
   let data = fs::read_to_string(live_tmpdir.join("working.txt"));
-  remove_session_tmpdir(&session_tmpdir);
 
   assert_eq!(run.code, 5, "{}", run.describe());
   assert!(stderr(&run).contains("previous round"), "{}", run.describe());
@@ -1658,19 +1623,17 @@ fn a_concurrent_launch_leaves_a_live_rounds_tmpdir_alone() {
 #[ignore = "integration"]
 fn a_failed_removal_of_an_earlier_round_entry_stops_the_round_with_its_path() {
   let world = World::new();
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{REFUSAL_DIRECTION}-tmp"));
+  let session_tmpdir = world.round_tmpdir(REFUSAL_DIRECTION);
   let locked = session_tmpdir.join("locked");
   // A directory without write permission keeps its file: no removal can unlink it, so the earlier round's entry stays.
-  let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
-  remove_session_tmpdir(&session_tmpdir);
   fs::create_dir_all(&locked).expect("an earlier round's directory");
   fs::write(locked.join("held.txt"), "held").expect("an earlier round's file");
   fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("the directory's write permission goes");
 
   let run = run_in_scope_for(&world, "20261202T090000Z-1-330", REFUSAL_DIRECTION, "claude", &[]);
   let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
+  // The sandbox removes its directories when the test ends, and a directory left without write permission would stay.
   let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
-  remove_session_tmpdir(&session_tmpdir);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
@@ -1685,17 +1648,15 @@ fn a_failed_removal_of_an_earlier_round_entry_stops_the_round_with_its_path() {
 #[ignore = "integration"]
 fn a_session_tmpdir_that_is_a_symlink_stops_the_round_and_keeps_what_it_points_to() {
   let world = World::new();
-  let session_tmpdir = PathBuf::from(format!("/tmp/improve-{REFUSAL_DIRECTION}-tmp"));
+  let session_tmpdir = world.round_tmpdir(REFUSAL_DIRECTION);
   // The runner empties the session TMPDIR, so a link in its place must not send the removal to the directory it names.
   let target = world.sandbox.dir("session-target");
   fs::write(target.join("precious.txt"), "precious").expect("a file outside the session TMPDIR");
-  remove_session_tmpdir(&session_tmpdir);
   std::os::unix::fs::symlink(&target, &session_tmpdir).expect("the session TMPDIR as a symbolic link");
 
   let run = run_in_scope_for(&world, "20261202T090000Z-1-340", REFUSAL_DIRECTION, "claude", &[]);
   let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
   let precious = fs::read_to_string(target.join("precious.txt"));
-  remove_session_tmpdir(&session_tmpdir);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("is not a plain directory"), "{}", run.describe());
@@ -1765,7 +1726,7 @@ fn outlived_review_fails_the_round(world: &World, launch_id: &str, start: Review
       let cgroup = make_round_cgroup(launch_id);
       extra.push(("CHARLIEBOT_SESSION_CGROUP", cgroup.display().to_string()));
       extra.push(("FAKE_ROUND_JOB", harness::repo_root().join("dev/improve/round-job.sh").display().to_string()));
-      (run_in_systemd_scope(world, launch_id, FOCUS_DIRECTION, "claude", &extra), Some(cgroup))
+      (run_in_scope_for(world, launch_id, FOCUS_DIRECTION, "claude", &extra), Some(cgroup))
     }
   };
 
@@ -1798,7 +1759,7 @@ fn start_name(start: ReviewStart) -> &'static str {
 fn make_round_cgroup(launch_id: &str) -> PathBuf {
   let path = PathBuf::from(format!(
     "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/charliebot-test-{pid}-{launch_id}",
-    uid = own_uid(),
+    uid = world::own_uid(),
     pid = std::process::id(),
   ));
   fs::create_dir(&path).expect("a round cgroup under the user manager, which needs a systemd user session");
@@ -1860,8 +1821,8 @@ fn a_round_without_its_review_login_exits_7_before_inventory_or_scope() {
   let mut env = world.env();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("FAKE_CARGO_LOG".to_string(), cargo_log.display().to_string());
-  let mut command = harness::command("bash", &env);
-  command.arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
+  let mut command = world::scoped_command(&env);
+  command.arg("bash").arg(harness::repo_root().join("dev/improve/remote-runner.sh")).args([
     launch_id,
     DIRECTION,
     &world.commit,
@@ -2220,8 +2181,7 @@ fn codex_in_scope_fixture(world: &World, launch_id: &str, forwarded: &str) {
 #[ignore = "integration"]
 fn the_in_scope_codex_round_runs_under_a_codex_home_holding_its_login_at_mode_600() {
   let world = World::new();
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{FOCUS_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(FOCUS_DIRECTION);
   let launch_id = "20261101T090300Z-1-303";
   let forwarded = forwarded_codex_login(world::now_seconds() + 200 * 3600);
   codex_in_scope_fixture(&world, launch_id, &forwarded);
@@ -2239,7 +2199,6 @@ fn the_in_scope_codex_round_runs_under_a_codex_home_holding_its_login_at_mode_60
 
   let scope_env = fs::read_to_string(world.sandbox.root().join("scope-env.txt")).unwrap_or_default();
   let found = fs::read_to_string(world.sandbox.root().join("scope-auth.json")).ok();
-  let _ = fs::remove_dir_all(&round_tmp);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(scope_env.contains(&format!("CODEX_HOME={}\n", round_tmp.join("codex-home").display())), "{scope_env}");
   assert!(scope_env.contains("CODEX_AUTH_MODE=600\n"), "the login is not mode 600:\n{scope_env}");
@@ -2255,8 +2214,7 @@ fn the_in_scope_codex_round_runs_under_a_codex_home_holding_its_login_at_mode_60
 #[ignore = "integration"]
 fn a_codex_round_refuses_a_round_directory_that_is_a_symbolic_link() {
   let world = World::new();
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{FOCUS_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(FOCUS_DIRECTION);
   let target = world.sandbox.dir("elsewhere");
   std::os::unix::fs::symlink(&target, &round_tmp).expect("the symbolic link");
   let launch_id = "20261101T090400Z-1-304";
@@ -2264,7 +2222,6 @@ fn a_codex_round_refuses_a_round_directory_that_is_a_symbolic_link() {
 
   let run = run_in_scope(&world, launch_id, "codex");
 
-  let _ = fs::remove_file(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains(&format!("{} is a symbolic link", round_tmp.display())), "{}", run.describe());
   assert!(!target.join("codex-home").exists(), "a Codex home was made through the link");
@@ -2274,8 +2231,7 @@ fn a_codex_round_refuses_a_round_directory_that_is_a_symbolic_link() {
 #[ignore = "integration"]
 fn a_codex_round_refuses_a_codex_home_that_is_a_symbolic_link() {
   let world = World::new();
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{FOCUS_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(FOCUS_DIRECTION);
   fs::create_dir(&round_tmp).expect("the round's directory");
   let target = world.sandbox.dir("elsewhere");
   let codex_home = round_tmp.join("codex-home");
@@ -2285,7 +2241,6 @@ fn a_codex_round_refuses_a_codex_home_that_is_a_symbolic_link() {
 
   let run = run_in_scope(&world, launch_id, "codex");
 
-  let _ = fs::remove_dir_all(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains(&format!("{} is a symbolic link", codex_home.display())), "{}", run.describe());
   assert!(!target.join("auth.json").exists(), "a login was written through the link");
@@ -2295,8 +2250,7 @@ fn a_codex_round_refuses_a_codex_home_that_is_a_symbolic_link() {
 #[ignore = "integration"]
 fn a_codex_round_refuses_a_codex_home_another_user_owns() {
   let world = World::new();
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{FOCUS_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(FOCUS_DIRECTION);
   fs::create_dir_all(round_tmp.join("codex-home")).expect("the Codex home");
   // A stat that reports another owner for the Codex home only; the round's own directory keeps its real owner.
   let stub = world.sandbox.dir("owner-stub");
@@ -2317,7 +2271,6 @@ fi
 
   let run = run_in_scope_with(&world, launch_id, "codex", &[("PATH", path)]);
 
-  let _ = fs::remove_dir_all(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("codex-home is not owned by the runner's user"), "{}", run.describe());
 }
@@ -2326,8 +2279,7 @@ fi
 #[ignore = "integration"]
 fn a_codex_round_refuses_a_parent_directory_another_user_owns() {
   let world = World::new();
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{FOCUS_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(FOCUS_DIRECTION);
   fs::create_dir(&round_tmp).expect("the round's directory");
   let stub = world.sandbox.dir("owner-stub");
   harness::write_executable(
@@ -2350,7 +2302,6 @@ fi
 
   let run = run_in_scope_with(&world, launch_id, "codex", &[("PATH", path)]);
 
-  let _ = fs::remove_dir_all(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("is not owned by the runner's user"), "{}", run.describe());
 }
@@ -2359,8 +2310,7 @@ fi
 #[ignore = "integration"]
 fn a_start_refuses_a_codex_parent_symlink_before_removing_its_target_login() {
   let world = World::new_with_direction(SYMLINK_DIRECTION);
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{SYMLINK_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(SYMLINK_DIRECTION);
   let target = world.sandbox.dir("elsewhere");
   let auth = target.join("codex-home/auth.json");
   fs::create_dir_all(auth.parent().expect("the target Codex home")).expect("the target Codex home");
@@ -2370,7 +2320,6 @@ fn a_start_refuses_a_codex_parent_symlink_before_removing_its_target_login() {
   let run = world.run(&world.env());
 
   let login_kept = fs::read_to_string(&auth).expect("the target login remains readable");
-  let _ = fs::remove_file(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("is a symbolic link"), "{}", run.describe());
   assert!(login_kept == "synthetic-codex-auth", "the start sweep changed the target login");
@@ -2380,8 +2329,7 @@ fn a_start_refuses_a_codex_parent_symlink_before_removing_its_target_login() {
 #[ignore = "integration"]
 fn a_start_refuses_a_codex_home_symlink_before_removing_its_target_login() {
   let world = World::new_with_direction(SYMLINK_DIRECTION);
-  let round_tmp = PathBuf::from(format!("/tmp/improve-{SYMLINK_DIRECTION}"));
-  assert!(!round_tmp.exists(), "{} exists, so the test does not own it", round_tmp.display());
+  let round_tmp = world.round_tmp(SYMLINK_DIRECTION);
   fs::create_dir(&round_tmp).expect("the round directory");
   let target = world.sandbox.dir("elsewhere");
   let auth = target.join("auth.json");
@@ -2392,8 +2340,6 @@ fn a_start_refuses_a_codex_home_symlink_before_removing_its_target_login() {
   let run = world.run(&world.env());
 
   let login_kept = fs::read_to_string(&auth).expect("the target login remains readable");
-  let _ = fs::remove_file(&codex_home);
-  let _ = fs::remove_dir(&round_tmp);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(stderr(&run).contains("is a symbolic link"), "{}", run.describe());
   assert!(login_kept == "synthetic-codex-auth", "the start sweep changed the target login");
@@ -2688,7 +2634,7 @@ fn the_forwarded_variables_reach_the_round_and_the_run_token_and_this_hosts_conf
   assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(config_dir.as_str()));
   let tmpdir = value("TMPDIR").expect("the round's TMPDIR");
   assert!(
-    tmpdir.starts_with(&format!("/tmp/improve-{DIRECTION}-tmp/")),
+    tmpdir.starts_with(&format!("{}/", world.round_tmpdir(DIRECTION).display())),
     "the round's TMPDIR is not under the session TMPDIR: {tmpdir}"
   );
   assert!(!text.contains("CHARLIEBOT_RUN_TOKEN"), "the run token reached the round:\n{text}");
@@ -3139,6 +3085,9 @@ fn a_round_names_one_cgroup_for_its_boundary_and_its_member_and_removes_it_when_
   assert_eq!(member_cgroup.as_deref(), Some(cgroup.as_str()), "the member does not run in the round cgroup");
 }
 
+// The subject of this test is the production sandbox on its real paths: it runs the real improve-sandbox, whose
+// allow-list fixes /tmp/improve-<direction> and its TMPDIR. A round's write boundary is that allow-list, so rounds
+// leave this test to CI.
 #[test]
 #[ignore = "integration"]
 fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left() {
@@ -3148,6 +3097,9 @@ fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_roun
   world.use_real_round_tools();
   let call_output = world.evidence_dir().join("guarded-call.txt");
   let mut env = world.env();
+  // The real boundary allows writes only under `/tmp/improve-<direction>` and its TMPDIR (paths.rs
+  // `tmp_directories`), so this round's scratch stays in /tmp, where the test removes it after the round.
+  env.insert("IMPROVE_SCRATCH_ROOT".to_string(), "/tmp".to_string());
   // The command leaves a background job running after the call ends, so the round's end has a call cgroup to remove.
   env.insert(
     "FAKE_CLAUDE_GUARDED_COMMAND".to_string(),
@@ -4018,8 +3970,8 @@ fn a_round_reads_and_runs_the_kit_of_its_charliebots_commit_when_origin_main_is_
 fn run_round_wrapper(world: &World, launch_id: &str) -> harness::Run {
   let mut env = world.env();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
-  let mut command = harness::command("bash", &env);
-  command.arg(world.repo.join("dev/improve/remote-runner.sh")).args([
+  let mut command = world::scoped_command(&env);
+  command.arg("bash").arg(world.repo.join("dev/improve/remote-runner.sh")).args([
     launch_id,
     DIRECTION,
     world.commit.as_str(),
@@ -4174,10 +4126,11 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     fs::write(launch.join("repository"), format!("{}\n", world::GITHUB_REPOSITORY)).expect("the launch repository");
     harness::copy_file(&harness::repo_root().join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
     fs::write(launch.join("skills_leak_patterns.local.txt"), "fictionalmarker\n").expect("the leak patterns");
-    fs::create_dir_all(format!("/tmp/improve-{direction}-tmp")).expect("the round's TMPDIR");
+    fs::create_dir_all(world.round_tmpdir(direction)).expect("the round's TMPDIR");
     let records = world.sandbox.dir(&format!("records-{direction}"));
     let mut env = harness::Env::new();
     env.insert("HOME".to_string(), world.remote_home.display().to_string());
+    env.insert("IMPROVE_SCRATCH_ROOT".to_string(), world.scratch_root.display().to_string());
     env.insert(
       "PATH".to_string(),
       format!(
@@ -4208,8 +4161,8 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     env.insert("FAKE_CARGO_SLEEP".to_string(), "2".to_string());
     env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
     env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
-    let mut command = harness::command("bash", &env);
-    command.arg(launch.join("remote-runner.sh")).args([
+    let mut command = world::scoped_command(&env);
+    command.arg("bash").arg(launch.join("remote-runner.sh")).args([
       &launch_id,
       direction,
       &commit,

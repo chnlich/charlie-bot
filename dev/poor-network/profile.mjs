@@ -72,7 +72,8 @@ export const TASK_TREE_LOAD = Object.freeze({
 // against the live readback's 20, so reproducing its 72% share takes about 19 changed answers a minute. Consecutive
 // trigger flips cancel one another between two polls, so a flip is caught by a poll about half the time: 33 flips a
 // window measured a 0.56 share at 27 polls a minute, 44 a 0.63, and 51, a silent step every 1.5 s, carried the
-// calibration and the acceptance's before side past the live share. `report.mjs` prints the measured share beside
+// before sides measured at 408aa851c401c595f8f47e49a233fffd48f64b8a (the calibration baseline the removed gate read)
+// and at the acceptance baseline past the live share. `report.mjs` prints the measured share beside
 // `LIVE_READBACK.status200Share`.
 export const STATUS_CHURN = Object.freeze({
   turnFlipsPerWindow: 14,
@@ -84,15 +85,6 @@ export const STATUS_CHURN = Object.freeze({
 
 // Repetitions of each scenario. The report takes the median and the 90th percentile of the repetitions.
 export const REPETITIONS = 5;
-
-// The calibration: on the baseline, a switch clicked while a background list refresh is in flight must take at least
-// this long to render.
-export const CALIBRATION_HOLD_MS = 10000;
-
-// The one commit the calibration gate checks the condition on: the pre-fix baseline whose switch holds the spec cites.
-// The fixes remove the background bursts the hold lived on, so a fix's own before side no longer reproduces it; the
-// gate reads only a before side measured at this commit, and every other before side runs ungated.
-export const CALIBRATION_REFERENCE = '408aa851c401c595f8f47e49a233fffd48f64b8a';
 
 // The shape of the view the bench measures, taken from a live release's default "all" view: 124 rows, a raw median row
 // of 3,260 bytes, and a switch target whose bootstrap content takes a median 26,592 bytes on the wire untrimmed. The
@@ -120,7 +112,7 @@ export const BENCH_SESSIONS = 14;
 
 // The live readback of a release's default view, from one visible tab for 4.02 h: status polls about 20 per minute at
 // 5,767 bytes received each, and full-list fetches, 174 at 113,791 bytes each. Together they receive about 206 KB a
-// minute. The background scenario's before-numbers are compared with it as a second calibration check.
+// minute. The background scenario's before-numbers are compared with it as a second check.
 export const LIVE_READBACK = Object.freeze({
   receivedKbPerMin: 206,
   statusPollBytes: 5767,

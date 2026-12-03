@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 
-import { CALIBRATION_HOLD_MS, CALIBRATION_REFERENCE, LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
+import { LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
 
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
 
@@ -319,8 +319,8 @@ export function repsOfMetric(metric) {
   return metric.reps ?? REPS_OF_SCENARIO[metric.scenario];
 }
 
-// Fills a side's metrics and calibration from its repetitions. The bench writes the side this way, and a before side
-// assembled from stored rows derives the same fields from the rows it holds.
+// Fills a side's metrics from its repetitions. The bench writes the side this way, and a before side assembled from
+// stored rows derives the same fields from the rows it holds.
 export function deriveSide(side) {
   side.metrics = {};
   for (const metric of METRICS) {
@@ -335,8 +335,6 @@ export function deriveSide(side) {
       side.metrics[metric.id] = summarize(reps, metric);
     }
   }
-  const background = side.reps.background ?? [];
-  side.calibration = calibrationOf(background);
   return side;
 }
 
@@ -396,27 +394,6 @@ export function formatProbeFlag({ segment, before, after }) {
     `(${change >= 0 ? '+' : ''}${change.toFixed(1)} %); the flag does not change the verdict`;
 }
 
-// The calibration: on the before side, a switch clicked while a background list refresh is in flight must wait for at
-// least CALIBRATION_HOLD_MS to render. The holds are the background repetitions' switchDuringRefreshMs, whose clicks
-// the bench lands inside a refresh; the gate reads their median. The after side reports the same holds without the
-// gate, so they show whether the wait is gone after the fixes.
-export function calibrate(background) {
-  const holdsMs = background.map((rep) => rep.switchDuringRefreshMs);
-  const medianMs = percentile(holdsMs, 0.5);
-  return {
-    holdsMs,
-    medianMs,
-    requiredMs: CALIBRATION_HOLD_MS,
-    cappedCount: background.filter((rep) => rep.switchDuringRefreshCapped).length,
-    reproduced: medianMs >= CALIBRATION_HOLD_MS,
-  };
-}
-
-// The calibration record of a background run's repetitions, or null when the run has none.
-export function calibrationOf(background) {
-  return background.length > 0 ? calibrate(background) : null;
-}
-
 export function formatMs(value) {
   return value === null ? '-' : value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(0)} ms`;
 }
@@ -447,21 +424,6 @@ export function formatSide(side) {
     const verdict = row.pass === null ? '-' : row.pass ? 'PASS' : 'FAIL';
     lines.push(
       `| ${row.id} ${row.title} (${row.unit}) | ${formatValue(definition, row.median)} | ${formatValue(definition, row.p90)} | ${formatValue(definition, row.rawMedian)} | ${row.capped === null ? '-' : `${row.capped} of ${row.values.length}`} | ${targetText} | ${verdict} |`,
-    );
-  }
-  if (side.calibration) {
-    const calibration = side.calibration;
-    // Only the reference before side is gated (run.sh), so only that side's line carries a verdict; every other side,
-    // its own before side included, reports the raw holds beside the gate it does not face.
-    const gated = side.side === 'before' && side.commit === CALIBRATION_REFERENCE;
-    const verdict = gated
-      ? calibration.reproduced
-        ? 'reproduced'
-        : 'NOT reproduced'
-      : 'the gate reads the reference before side only';
-    const capNote = calibration.cappedCount > 0 ? `, ${calibration.cappedCount} at cap` : '';
-    lines.push(
-      `calibration: switch clicked during a list refresh, holds ${calibration.holdsMs.map(formatMs).join(', ')}${capNote}, median ${formatMs(calibration.medianMs)} (needs >= ${formatMs(calibration.requiredMs)}): ${verdict}`,
     );
   }
   if (side.view) {

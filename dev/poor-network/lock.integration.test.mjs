@@ -709,6 +709,12 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     // build-side.sh sources the round's target-cache.sh, which run.sh reaches through the same relative path.
     fs.mkdirSync(path.join(repo, 'dev', 'improve'), { recursive: true });
     fs.copyFileSync(path.join(DEV_DIR, 'improve', 'target-cache.sh'), path.join(repo, 'dev', 'improve', 'target-cache.sh'));
+    // run.sh sources the trial's serve-check library before any side starts.
+    fs.mkdirSync(path.join(repo, 'scripts', 'release'), { recursive: true });
+    fs.copyFileSync(
+      path.join(DEV_DIR, '..', 'scripts', 'release', 'trial-side-cli.sh'),
+      path.join(repo, 'scripts', 'release', 'trial-side-cli.sh'),
+    );
     fs.writeFileSync(path.join(pnDir, 'bench.mjs'), '// bench\n');
     fs.writeFileSync(path.join(pnDir, 'README.md'), '# readme\n');
     fs.writeFileSync(path.join(pnDir, 'open.test.mjs'), '// test\n');
@@ -929,6 +935,11 @@ function seedRunFixture(dir) {
     fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
   }
   fs.copyFileSync(path.join(DEV_DIR, 'improve', 'target-cache.sh'), path.join(repo, 'dev', 'improve', 'target-cache.sh'));
+  // run.sh sources the trial's serve-check library before any side starts.
+  fs.copyFileSync(
+    path.join(DEV_DIR, '..', 'scripts', 'release', 'trial-side-cli.sh'),
+    path.join(repo, 'scripts', 'release', 'trial-side-cli.sh'),
+  );
   fs.writeFileSync(path.join(pnDir, 'bench.mjs'), '// bench\n');
   fs.writeFileSync(path.join(repo, 'scripts', 'release', 'trial.sh'), SEED_TRIAL_STUB);
   fs.chmodSync(path.join(repo, 'scripts', 'release', 'trial.sh'), 0o755);

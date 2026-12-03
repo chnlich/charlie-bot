@@ -383,7 +383,6 @@ function buildSide({
     units,
     yields,
     metrics: {},
-    calibration: null,
   };
   return deriveSide(side);
 }

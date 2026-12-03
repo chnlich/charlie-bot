@@ -7,6 +7,9 @@
 # and remote-runner.sh trims at the round's start, under its size cap and free-space floor. Outside a round nothing
 # defaults: the caller names the root with --build-dir.
 #
+# Beside each binary, <binary>.source-commit holds the full sha of the commit the side was built from. The serve check
+# of the trial (scripts/release/trial-side-cli.sh) reads it and names that commit in its refusal.
+#
 # The run directory keeps each side's record, server-<side>.txt: the commit the binary was built from, the binary's path
 # and its sha256. The binary itself stays in the build root.
 
@@ -40,8 +43,9 @@ build_side_root() {
 
 # build_side_server <source directory> <side> <commit> <build root> <run directory>: builds the server, CLI and
 # mock-home of the source directory's rust workspace into <build root>/poor-network-<side>, writes
-# <run directory>/server-<side>.txt, and prints the server binary's path. A failed build, or one that leaves no
-# executable server, returns 1 after naming it.
+# <run directory>/server-<side>.txt, writes <binary>.source-commit, and prints the server binary's path. The commit is
+# the full 40-character sha the side was built from. A failed build, or one that leaves no executable server, returns 1
+# after naming it.
 build_side_server() {
   local source_dir=$1 side=$2 commit=$3 build_root=$4 run_dir=$5
   local target=$build_root/poor-network-$side binary sha
@@ -55,6 +59,7 @@ build_side_server() {
     printf 'poor-network: the %s side build left no executable %s\n' "$side" "$binary" >&2
     return 1
   }
+  printf '%s\n' "$commit" >"$binary.source-commit"
   sha=$(sha256sum -- "$binary" | cut -d' ' -f1)
   printf 'commit %s\nbinary %s\nsha256 %s\n' "$commit" "$binary" "$sha" >"$run_dir/server-$side.txt"
   printf '%s\n' "$binary"

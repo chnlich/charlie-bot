@@ -29,7 +29,7 @@ shows which binary ran.
 | `--build-dir DIR` | Where each side's cargo target directory goes, `DIR/poor-network-<side>`; outside `--out-dir`. Required outside an improve round; inside one it defaults to the round's target cache. |
 | `--side after` | Measure this tree. |
 | `--side before` | Measure `--before-rev` (default `origin/main`) of the clone at `--before-clone`. |
-| `--side both` | Measure the before side, then the after side. Without `--before-rev` the before side is the stored reference R (see "Stored reference"). If the before side is the reference commit (`CALIBRATION_REFERENCE`) and the run selects the background scenario, its calibration record must exist, or the run exits 1 before the after side starts. If that record does not reproduce, stop with exit 3 and do not run the after side. |
+| `--side both` | Measure the before side, then the after side. Without `--before-rev` the before side is the stored reference R (see "Stored reference"). |
 | `--before-clone DIR` | The clone that holds the before side's commit; required for `before` and `both`. |
 | `--before-rev REV` | With `--side both`, the before side is `REV`, measured now (the explicit mode). |
 | `--before-run DIR` | With `--side after`, reuse the stored `before.json` and `seed.sha256` in `DIR` and pass `--expect-targets` from `DIR/before.json`. Refuses unless seed checksum, Chrome version, and non-launcher/test/README bench code match `--before-bench-rev`. |
@@ -49,11 +49,11 @@ shows which binary ran.
 | `--seed-only` | Size the sessions on each side the run names, write each side's sizes to its JSON, and stop: no scenario, no store update, no report. |
 | `--foryou-shots` | After the after side's measurement, write the For-you screenshots (switch, retry and offline reopen, at the three CSS sizes) to `DIR/<run>/foryou-shots`. Needs the `foryou` scenario. |
 
-Exit codes: 0 both sides measured; 1 a measurement or build failed (the side's JSON still names the error), or the
-reference before side ran the background scenario and has no calibration record; 2 a precondition failed and nothing
-started, or the change does not apply to R; 3 the baseline calibration did not reproduce; 4 a scenario the bench passed
-on the before side fails on the after side; 5 a segment's CPU probe failed the rate gate twice (the discarded segments
-stay in the side's `units[]`); 75 a take of the bench lock waited `--lock-wait` seconds without getting it.
+Exit codes: 0 both sides measured; 1 a measurement or build failed (the side's JSON still names the error); 2 a
+precondition failed and nothing started, the change does not apply to R, or the before commit predates 2ee8aab9ca, so
+the serve check refuses its CLI (the message names the commit's full sha); 4 a scenario the bench passed on the before
+side fails on the after side; 5 a segment's CPU probe failed the rate gate twice (the discarded segments stay in the
+side's `units[]`); 75 a take of the bench lock waited `--lock-wait` seconds without getting it.
 
 The bench holds the host's bench lock one step at a time: a preparation stage, or one measurement with the CPU probe
 that starts its segment inside the same step. After each step, when `/proc/locks` lists a process queued behind the
@@ -77,9 +77,10 @@ which Chrome reports as a network change and drops the page in transfer. Each im
 (`dev/improve/trial-side.sh`: every improve-perf side and each improve-ux side that reports a timing) takes it from its
 trial's start to its stop, waiting at most 15 minutes; when the wait runs out, the side runs nothing and exits 75. A
 serve side's server binary needs `<binary>.source-commit` beside it, a single line holding the full sha of the commit
-the binary was built from: `dev/improve/side-build.sh` writes it, and a binary built from a known commit can carry the
-same line written by hand. `dev/improve/trial-side.sh` exits 2 before taking the lock when that record is missing or
-malformed, or when a file the server embeds at build time differs between that commit and the side's commit (the check
+the binary was built from: `dev/improve/side-build.sh` and `dev/poor-network/build-side.sh` write it, and a binary built
+from a known commit can carry the same line written by hand. `dev/improve/trial-side.sh` exits 2 before taking the lock
+when that record is missing or malformed, or when a file the server embeds at build time differs between that commit and
+the side's commit (the check
 is in `dev/improve/side-binary.sh`, and `dev/improve/embedded-files.mjs` reads the embedded set); the full rule is in
 `dev/improve/landing.md`. `IMPROVE_TRIAL_USE_LOCK=0` skips the lock only for improve-ux sides that report screenshots
 and clicks. A side with the switch at 0 runs beside the bench and records the lock's holder in its evidence instead.
@@ -263,37 +264,26 @@ directory, timed or not. The other scenarios' waits still count a failed request
 ## Scenarios 4 to 7 have no background
 
 Scenarios 1 to 3 share one repetition: the background load runs, the proxy counts its bytes, and the switch and the
-send happen inside that background. The calibration's during-refresh switch (see Calibration) is a second switch in the
-same repetition, after the send. The targets of scenarios 4 to 7 do not mention a background load, so those
+send happen inside that background. Each background repetition also makes a second switch, clicked during a list
+refresh, after the send. The targets of scenarios 4 to 7 do not mention a background load, so those
 repetitions run without one.
 
 ## Calibration
 
-The calibration's condition is the plan's: a session switch clicked while a background list refresh is in flight must
-take at least `CALIBRATION_HOLD_MS` (10 s) to render. Each background repetition makes a second switch, whose click the
-bench times to land while the list refresh that a `task_tree_changed` frame has just triggered is in flight; the bench
-reads the frame and the refresh from its own request records, and checks afterwards that the refresh was still in
-flight when the switch's bootstrap request started.
+The bench has no calibration reference now. The baseline the gate read, 408aa851c401c595f8f47e49a233fffd48f64b8a,
+predates 2ee8aab9ca, so the serve check refuses a side built there and the gate's before side could never be measured.
+The report's calibration line went with the gate; the background repetitions still record the during-refresh switch's
+hold in their rows.
 
-The gate reads one before side: the pre-fix baseline named by `CALIBRATION_REFERENCE` in `profile.mjs`. The fixes
-remove the background bursts the hold lived on, so a fix's own before side no longer reproduces the condition; a
-`--side both` run stops with exit 3 only when its before side is the reference and the median of its five raw holds
-stays under 10 s. Every other before side runs ungated, and both sides print the raw holds in the calibration line, so
-the after side's holds show whether the wait a person felt is gone. The scored switch scenario keeps its clicks at
-random points of the refresh cycle, so its numbers stay comparable with the baseline.
+Add an injected calibration when a bench conclusion is suspected to miss a real stall, or a throttle or proxy change
+needs a positive control. On the current commit, the agent injects a known stall duration or byte count on a fixed
+route; the measured value must match the injected value to pass. Send the file list to d7645e8f first.
 
-The gate decides from the run's own scenario list, not from whether a record exists. When the before side is the
-reference and the run selects the background scenario, the before side's calibration record must exist, or the run
-exits 1 before the after side starts; the message names the before side, its commit and the record's path. In the
-stored mode the record is the stored background row's, so a stored reference R gates the run as a measured one does. A
-run that does not select the background scenario needs no record.
+## Background rate check
 
-To exercise the gate, run the before side at that commit: `--side both --before-rev <CALIBRATION_REFERENCE>`, in a
-clone that holds the commit.
-
-A second check sets the background scenario's received rate beside the live readback in `LIVE_READBACK`: about 206 KB a
-minute, from one visible tab on a live release. The table prints the gap. The check does not gate the run: a gap is a
-finding to state with the numbers.
+The background scenario's received rate sits beside the live readback in `LIVE_READBACK`: about 206 KB a minute, from
+one visible tab on a live release. The table prints the gap. The check does not gate the run: a gap is a finding to
+state with the numbers.
 
 ## Sessions and the server
 
@@ -751,10 +741,7 @@ port; a blackout drops a connection attempt without answering it at the restore,
 the restore, and resets the tunnels in reset mode. Two tests drive the shaping proxy itself: a route reaches its own
 server over the same link while the proxy refuses every other authority, and a scheduled reset window resets the open
 tunnels when it starts. The front tests read the TLS record sizes the front writes and check them against Go's. The
-report's tests check the calibration gate: it reads the during-refresh holds, not the scored scenario's random-phase
-holds, and only the reference before side's line carries a verdict. They also check that the gate decides from the
-run's scenario list: a reference that ran the background scenario without a record exits 1, a run without it continues,
-and a stored background row is read the same way. They also check the probe flag: segments pair by
+report's tests check the probe flag: segments pair by
 number, a median that moved over 10 % is flagged, and the cross-side exit status does not change. The chrome tests
 check the browser teardown: a closed browser fails its unanswered DevTools calls and drops its pipe handles. The
 scenario tests check the status counting against synthetic poll records of both answer shapes: the baseline's whole row

@@ -63,8 +63,47 @@ pub fn with_quality(data: &[u8], quality: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
   use std::io::Write;
+  use std::path::{Path, PathBuf};
 
   use super::*;
+
+  /// The brotli copies under `directory`, at any depth.
+  fn brotli_copies_under(directory: &Path, copies: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("the web tree reads") {
+      let path = entry.expect("a directory entry reads").path();
+      if path.is_dir() {
+        brotli_copies_under(&path, copies);
+      } else if path.extension().is_some_and(|extension| extension == "br") {
+        copies.push(path);
+      }
+    }
+  }
+
+  /// Every brotli copy under the web app's static trees decodes to the file beside it. The static file route serves a
+  /// copy to a client that takes brotli, so a copy that an edit left behind would serve the old bytes. The copies are
+  /// written by `dev/static-brotli.mjs`.
+  #[test]
+  fn every_static_brotli_copy_decodes_to_its_file() {
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../web");
+    let mut copies = Vec::new();
+    for tree in ["static", "features"] {
+      brotli_copies_under(&web.join(tree), &mut copies);
+    }
+    assert!(!copies.is_empty(), "the web trees hold brotli copies");
+    for copy in copies {
+      let file = copy.with_extension("");
+      let compressed = std::fs::read(&copy).expect("a brotli copy reads");
+      let original = std::fs::read(&file).expect("the file beside a brotli copy reads");
+      let mut decoded = Vec::new();
+      brotli::BrotliDecompress(&mut compressed.as_slice(), &mut decoded).expect("a brotli copy decodes");
+      assert!(
+        decoded == original,
+        "{} is not the brotli form of {}: run node dev/static-brotli.mjs",
+        copy.display(),
+        file.display()
+      );
+    }
+  }
 
   #[test]
   fn memo_and_stream_forms_decode_to_their_input() {

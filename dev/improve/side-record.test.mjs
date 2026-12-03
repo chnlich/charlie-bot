@@ -664,3 +664,121 @@ test('pr-create without --evidence-dir refuses a body that cites a side record, 
   assert.match(result.stderr, /needs --evidence-dir/);
   assert.deepEqual(result.calls, []);
 });
+
+// The poor-network run citations below name a run that dev/poor-network/run.sh writes. The before side records its
+// commit in `commit`. The after side records a tree label in `commit` and its commit in `harnessCommit`, which the check
+// accepts only when the label's tree matches `harnessTree`. The evidence directory holds the run's files under
+// extra/poor-network-rows/<run id>/.
+const NETWORK_RUN = '20261203T021711Z';
+const AFTER_COMMIT = 'abcdef0123456789abcdef0123456789abcdef01';
+const RUN_SIDES = {
+  before: { side: 'before', commit: COMMIT, harnessCommit: 'e'.repeat(40) },
+  after: {
+    side: 'after',
+    commit: `tree ${'1'.repeat(40)}`,
+    harnessCommit: AFTER_COMMIT,
+    harnessTree: '1'.repeat(40),
+  },
+};
+const ACCEPTED_RUN_FORM = 'Poor-network run: <run id> <before or after> <full commit sha>';
+
+// writeNetworkRun: write the JSON of each named side of one poor-network run under the evidence directory.
+function writeNetworkRun(evidence, runId, sides, records = RUN_SIDES) {
+  const dir = path.join(evidence, 'extra', 'poor-network-rows', runId);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const side of sides) {
+    fs.writeFileSync(path.join(dir, `${side}.json`), `${JSON.stringify(records[side])}\n`);
+  }
+}
+
+test('the record check passes a poor-network run line whose side file records the cited commit', () => {
+  const evidence = newRound('network-complete');
+  writeNetworkRun(evidence, NETWORK_RUN, ['before', 'after']);
+  const body = [
+    `Poor-network run: ${NETWORK_RUN} before ${COMMIT}`,
+    `Poor-network run: ${NETWORK_RUN} after ${AFTER_COMMIT}`,
+  ].join('\n');
+  assert.equal(checkBodyText(evidence, `${body}\n`, 0).status, 0);
+  assert.equal(checkBodyText(evidence, `${body}\n`, 1).status, 0);
+});
+
+test('the record check refuses a poor-network run line whose run files are absent, and names the line', () => {
+  const evidence = newRound('network-absent');
+  const line = `Poor-network run: ${NETWORK_RUN} before ${COMMIT}`;
+  const noRun = checkBodyText(evidence, `${line}\n`, 0);
+  assert.equal(noRun.status, 1);
+  assert.ok(noRun.stderr.includes(`"${line}"`), noRun.stderr);
+  assert.match(noRun.stderr, /cites run files that are absent/);
+  writeNetworkRun(evidence, NETWORK_RUN, ['after']);
+  const noSide = checkBodyText(evidence, `${line}\n`, 0);
+  assert.equal(noSide.status, 1);
+  assert.ok(noSide.stderr.includes(`"${line}"`), noSide.stderr);
+  assert.match(noSide.stderr, /cites run files that are absent/);
+});
+
+test('the record check refuses a poor-network run line whose commit differs from its side file', () => {
+  const evidence = newRound('network-mismatch');
+  writeNetworkRun(evidence, NETWORK_RUN, ['before', 'after']);
+  const wrong = [
+    `Poor-network run: ${NETWORK_RUN} before ${AFTER_COMMIT}`,
+    `Poor-network run: ${NETWORK_RUN} after ${COMMIT}`,
+  ];
+  for (const line of wrong) {
+    const result = checkBodyText(evidence, `${line}\n`, 0);
+    assert.equal(result.status, 1, line);
+    assert.ok(result.stderr.includes(`"${line}"`), result.stderr);
+    assert.match(result.stderr, /names commit .* but .* records/);
+  }
+});
+
+test('the record check refuses a stored-reference after side without a measured commit', () => {
+  const evidence = newRound('network-stored-after');
+  const records = {
+    ...RUN_SIDES,
+    after: { ...RUN_SIDES.after, commit: `${COMMIT} + change 123456789abc` },
+  };
+  writeNetworkRun(evidence, NETWORK_RUN, ['after'], records);
+  const line = `Poor-network run: ${NETWORK_RUN} after ${AFTER_COMMIT}`;
+  const result = checkBodyText(evidence, `${line}\n`, 0);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`"${line}"`), result.stderr);
+  assert.match(result.stderr, /does not record a full measured commit for the after side/);
+});
+
+test('the record check refuses each near-miss poor-network run line, and names the form', () => {
+  const evidence = newRound('network-near-miss');
+  writeNetworkRun(evidence, NETWORK_RUN, ['before']);
+  const nearMisses = [
+    `- Poor-network run: ${NETWORK_RUN} before ${COMMIT}`,
+    `Poor-network run: ${NETWORK_RUN} before ${COMMIT} (touch)`,
+    `Poor-network run: ${NETWORK_RUN} before ${COMMIT.slice(0, 12)}`,
+    `Poor-network run: ../${NETWORK_RUN} before ${COMMIT}`,
+    `Poor-network run: ${NETWORK_RUN} during ${COMMIT}`,
+    'Poor-network run:',
+  ];
+  for (const line of nearMisses) {
+    for (const draft of [0, 1]) {
+      const result = checkBodyText(evidence, `${line}\n`, draft);
+      assert.equal(result.status, 1, `${line} with draft ${draft}`);
+      assert.ok(result.stderr.includes(`"${line}"`), result.stderr);
+      assert.ok(result.stderr.includes(ACCEPTED_RUN_FORM), result.stderr);
+    }
+  }
+});
+
+test('the record check refuses a poor-network run line without --evidence-dir', () => {
+  const result = checkBodyText('', `Poor-network run: ${NETWORK_RUN} before ${COMMIT}\n`, 0);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /a side record or a poor-network run, which needs --evidence-dir/);
+});
+
+test('pr-merge refuses a body whose poor-network run line names a commit its side file does not record', () => {
+  const evidence = newRound('merge-network');
+  writeNetworkRun(evidence, NETWORK_RUN, ['before', 'after']);
+  const line = `Poor-network run: ${NETWORK_RUN} before ${AFTER_COMMIT}`;
+  const result = post(['pr-merge', '--evidence-dir', evidence, '7'], `## Evidence\n\n${line}\n`);
+  assert.equal(result.status, 2);
+  assert.ok(result.stderr.includes(`"${line}"`), result.stderr);
+  assert.match(result.stderr, /names commit/);
+  assert.equal(result.calls.filter((call) => call.startsWith('pr merge')).length, 0);
+});

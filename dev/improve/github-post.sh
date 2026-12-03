@@ -51,11 +51,11 @@
 # passes. A web page change must pass the evidence layout and the merge's screenshot check, so a fault stops the round
 # before the review instead of at the merge. landing.md (Web page evidence) states the layout.
 #
-# pr-create and pr-merge check the side record citations of the body (dev/improve/side-record.sh): a line that
-# contains `Side record:` outside the accepted form is refused. The cited records are checked against the round's
-# evidence directory when they receive --evidence-dir, and a body that cites a record without it is refused.
-# pr-create catches a bad citation before the pull request exists. pr-merge runs the check on the body as it will
-# merge, so an edit made after creation is checked too; pr-edit does not check.
+# pr-create and pr-merge check the citations of the body (dev/improve/side-record.sh): a line that contains
+# `Side record:` or `Poor-network run:` outside its accepted form is refused. The cited side records and poor-network
+# runs are checked against the round's evidence directory when they receive --evidence-dir, and a body that cites
+# either without it is refused. pr-create catches a bad citation before the pull request exists. pr-merge runs the check
+# on the body as it will merge, so an edit made after creation is checked too; pr-edit does not check.
 #
 # pr-create of the code-style direction (IMPROVE_DIRECTION=code_style) refuses a body whose rule lines do not quote the
 # cited lines of the pinned Google style guide in the kit's dev/improve/google-styleguide/, and a body with no rule
@@ -617,14 +617,14 @@ case "$subcommand" in
         "$pr_selector" "$merge_head" >&2
       exit 2
     fi
-    # The body is read once: the side record check and the View lines below both use this copy, which is the
+    # The body is read once: the citation check and the View lines below both use this copy, which is the
     # text the squash commit carries.
     gh pr view "$pr_selector" "${repo_args[@]}" --json body --jq .body > "$tmp_dir/pr-body" || {
       printf 'Cannot read the body of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
     side_record_check_body "$evidence_dir" "$tmp_dir/pr-body" 0 || {
-      printf 'PR %s does not pass the side record check; nothing was merged.\n' "$pr_selector" >&2
+      printf 'PR %s does not pass the citation check; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
     changed=$(gh pr diff --name-only "$pr_selector" "${repo_args[@]}") || {

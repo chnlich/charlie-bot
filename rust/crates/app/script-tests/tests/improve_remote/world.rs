@@ -891,6 +891,7 @@ impl World {
       "gh-shim.sh",
       "github-post.sh",
       "side-record.sh",
+      "poor-network-run.sh",
       "code-style-rules.sh",
       "moved-references.sh",
       "live-sessions.sh",

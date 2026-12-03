@@ -5,7 +5,12 @@
 # pull request body cites. trial-side.sh's header lists the record's four lines. Each record is a file that mktemp
 # creates in the round's evidence directory, so a later side run never names the same file.
 #
-# This file defines functions only. A caller sources it.
+# side_record_check_body is the body's one citation check. It also checks the poor-network run lines of the body, which
+# poor-network-run.sh defines.
+#
+# This file defines functions only, and it sources poor-network-run.sh. A caller sources it.
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/poor-network-run.sh"
 
 # side_record_open <run dir> <commit>: create the side record and its output directory under the run directory, write
 # the commit and output lines, and set SIDE_RECORD and SIDE_OUTPUT to their paths.
@@ -73,19 +78,23 @@ side_record_check_one() {
   return 0
 }
 
-# side_record_check_body <evidence dir> <body file> <draft>: check the side records that one pull request body cites.
-# A citation is a line that starts with `Side record:` and ends with one record file name. Any other line that contains
-# `Side record:` is refused, not skipped, because a skipped line would pass a body whose author meant to cite a record.
-# Each citation names one record file in the evidence directory, and each named record must pass side_record_check_one.
-# The body must name a record when the pull request is ready (draft 0) and the evidence directory holds side records.
-# draft is 1 for a draft pull request, 0 for a ready one. An empty evidence directory means the caller gave none: the
-# body passes only when it cites no record, since no record can be checked without one.
+# side_record_check_body <evidence dir> <body file> <draft>: check the citations that one pull request body makes.
+# A side record citation is a line that starts with `Side record:` and ends with one record file name. A poor-network
+# run citation is a line that starts with `Poor-network run:`, and poor_network_run_check_line checks its form. Any
+# other line that contains either phrase is refused, not skipped, because a skipped line would pass a body whose author
+# meant to cite a record or a run. Each side record citation names one record file in the evidence directory, and each
+# named record must pass side_record_check_one. Each run citation must pass poor_network_run_check_line.
+# The body must name a side record when the pull request is ready (draft 0) and the evidence directory holds side
+# records. draft is 1 for a draft pull request, 0 for a ready one. An empty evidence directory means the caller gave
+# none: the body passes only when it cites no record or run, since no record or run can be checked without one.
 side_record_check_body() {
   local dir=$1 body=$2 draft=$3 line name status=0
-  local -a cited=()
+  local -a cited=() runs=()
   while IFS= read -r line; do
     if [[ $line =~ ^Side\ record:[[:space:]]+([^[:space:]]+)$ ]]; then
       cited+=("${BASH_REMATCH[1]}")
+    elif [[ $line == *"Poor-network run:"* ]]; then
+      runs+=("$line")
     elif [[ $line == *"Side record:"* ]]; then
       printf 'side record check: "%s" is not the accepted citation form, %s\n' "$line" \
         '"Side record: <record file name>", with nothing before "Side record:" or after the file name.' >&2
@@ -93,8 +102,8 @@ side_record_check_body() {
     fi
   done <"$body"
   if [[ -z $dir ]]; then
-    if (( ${#cited[@]} > 0 )); then
-      printf 'side record check: the body cites a side record, which needs --evidence-dir.\n' >&2
+    if (( ${#cited[@]} + ${#runs[@]} > 0 )); then
+      printf 'side record check: the body cites a side record or a poor-network run, which needs --evidence-dir.\n' >&2
       return 1
     fi
     return "$status"
@@ -107,6 +116,9 @@ side_record_check_body() {
   fi
   for name in "${cited[@]}"; do
     side_record_check_one "$dir" "$name" || status=1
+  done
+  for line in "${runs[@]}"; do
+    poor_network_run_check_line "$dir" "$line" || status=1
   done
   return "$status"
 }

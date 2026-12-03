@@ -16,9 +16,10 @@ const EMBEDDED_WEB: &str = "web/static/js/sidebar/groups.js";
 const PLAIN_WEB: &str = "web/static/css/site.css";
 /// A file that production Rust code includes with include_str!.
 const EMBEDDED_RUST: &str = "dev/improve/member_kinds.txt";
-const KIT_FILES: [&str; 8] = [
+const KIT_FILES: [&str; 9] = [
   "trial-side.sh",
   "side-record.sh",
+  "poor-network-run.sh",
   "side-binary.sh",
   "side-build.sh",
   "embedded-files.mjs",

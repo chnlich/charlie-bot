@@ -525,10 +525,14 @@ The record fields are listed in the header of `$IMPROVE_KIT_DIR/dev/improve/tria
 
 The pull request names each screenshot by its file name and width, at the widths and states that the Web UI Screenshots rule in `prompts/task_base.md` sets.
 The pull request names no link to an evidence file and no host path; the evidence text stands on its own.
-A pull request that cites a timing or memory figure names each side record that produced the figure.
-Each cited record has its own line, which starts with `Side record:` and ends with the record's file name.
+A pull request that cites a timing or memory figure names each record that produced the figure: a side record for a serve trial side, or a poor-network run for a poor-network bench figure.
+A poor-network run is one run directory that `dev/poor-network/run.sh` writes.
+Each cited side record has its own line, which starts with `Side record:` and ends with the record's file name.
+Each side of a cited poor-network run has its own line, which starts with `Poor-network run:` and carries the run id, the side, and the full commit sha that side measured.
+The round's evidence directory holds each cited run's result files under `extra/poor-network-rows/<run id>/`.
+The merge gate refuses a `Poor-network run:` line when those result files are absent from the evidence directory, or when they record a different commit for that side, and it names the line in its refusal.
 The sentence that states a figure names the side that produced it.
-Each cited record is complete, and its raw output location holds the side's output.
+Each cited side record is complete, and its raw output location holds the side's output.
 A ready pull request names at least one side record when the round's evidence directory holds side records.
 Step 9 carries the evidence files to the user.
 

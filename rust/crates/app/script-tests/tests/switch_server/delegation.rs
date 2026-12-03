@@ -46,9 +46,9 @@ fn release_calls(world: &World, sha: &str) -> Vec<String> {
     .collect()
 }
 
-/// The exact task spec in the switch's delegate body, through the validator the server's delegate route applies.
+/// The exact task spec in the switch's delegate body, through the validator the server's delegate route applies. The
+/// check runs in the default test lane, so a change to the validator or to the probe fails there, not at a switch.
 #[test]
-#[ignore = "integration"]
 fn test_delegation_task_spec_passes_the_delegate_validator() {
   let sandbox = Sandbox::new();
   let env = sandbox.env();

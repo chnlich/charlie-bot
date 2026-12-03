@@ -25,6 +25,7 @@ use anyhow::{Context, anyhow};
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED};
+use charliebot_core::fsutil;
 use charliebot_core::model_id;
 use charliebot_core::paths;
 use charliebot_core::proc_identity;
@@ -59,7 +60,9 @@ const SCORE_TIE: f64 = 0.02;
 pub const RESERVED_HEADROOM_PER_RUN: f64 = 0.05;
 /// How long a placement's reservation counts, from the moment it was placed, even while its handle lives.
 pub const RESERVATION_HOLD: Duration = Duration::minutes(30);
-const STAGING_SUFFIX: &str = ".staging";
+/// The access bits a transcript's sibling is created with. The copy then takes the source's own bits, as `fs::copy`
+/// does, so the published file carries the source's mode.
+const SIBLING_MODE: u32 = 0o600;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RateLimitReading {
@@ -1223,10 +1226,6 @@ fn refusal_detail(src: &Path, dst: &Path) -> anyhow::Result<String> {
   ))
 }
 
-fn is_staging_name(name: &std::ffi::OsStr) -> bool {
-  name.to_string_lossy().ends_with(STAGING_SUFFIX)
-}
-
 fn walk_files(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
   let mut files = Vec::new();
   for entry in WalkDir::new(root).follow_links(false) {
@@ -1249,7 +1248,7 @@ fn sidecar_files(root: &Path) -> anyhow::Result<BTreeSet<PathBuf>> {
   Ok(
     walk_files(root)?
       .into_iter()
-      .filter(|path| !path.file_name().is_some_and(is_staging_name))
+      .filter(|path| !path.file_name().is_some_and(fsutil::is_sibling_name))
       .map(|path| path.strip_prefix(root).expect("walked path is under root").to_path_buf())
       .collect(),
   )
@@ -1295,31 +1294,25 @@ fn move_sidecar(src: &Path, dst: &Path) -> anyhow::Result<Option<(usize, usize, 
   if !src.is_dir() {
     return Ok(None);
   }
-  let mut staged = Vec::new();
   let result = (|| -> anyhow::Result<()> {
     for src_file in walk_files(src)? {
       let relative = src_file.strip_prefix(src).expect("walked path is under source sidecar");
       let dst_file = dst.join(relative);
       fs::create_dir_all(dst_file.parent().expect("sidecar file has parent"))?;
-      let temporary =
-        dst_file.with_file_name(format!("{}{}", dst_file.file_name().unwrap().to_string_lossy(), STAGING_SUFFIX));
-      copy2(&src_file, &temporary)?;
-      staged.push(temporary.clone());
-      if file_size(&temporary)? != file_size(&src_file)? {
-        return Err(anyhow!("transcript sidecar copy size mismatch: {} -> {}", src_file.display(), dst_file.display()));
-      }
-      fs::rename(&temporary, &dst_file)?;
-      staged.pop();
+      fsutil::atomic_build_mode(&dst_file, SIBLING_MODE, |temporary| -> anyhow::Result<()> {
+        copy2(&src_file, temporary)?;
+        if file_size(temporary)? != file_size(&src_file)? {
+          return Err(anyhow!(
+            "transcript sidecar copy size mismatch: {} -> {}",
+            src_file.display(),
+            dst_file.display()
+          ));
+        }
+        Ok(())
+      })?;
     }
     Ok(())
   })();
-  for temporary in staged {
-    if let Err(error) = fs::remove_file(&temporary)
-      && error.kind() != std::io::ErrorKind::NotFound
-    {
-      tracing::warn!(target: AGENTS_LOG_TARGET, path = %temporary.display(), error = %error, "claude_account_transcript_staging_remove_failed");
-    }
-  }
   if let Err(error) = result {
     let detail = sidecar_file_diff(src, dst)?;
     return Err(anyhow!(
@@ -1363,23 +1356,13 @@ pub fn move_transcript(session_id: &str, src_dir: &Path, dst_dir: &Path) -> anyh
     );
     return Err(anyhow!("{GUARD_REFUSAL_MARKER}: {}", refusal_detail(&src, &dst)?));
   }
-  let staged = dst.with_file_name(format!("{}{}", dst.file_name().unwrap().to_string_lossy(), STAGING_SUFFIX));
-  let move_result = (|| -> anyhow::Result<()> {
-    copy2(&src, &staged)?;
-    if file_size(&staged)? != file_size(&src)? {
+  fsutil::atomic_build_mode(&dst, SIBLING_MODE, |temporary| -> anyhow::Result<()> {
+    copy2(&src, temporary)?;
+    if file_size(temporary)? != file_size(&src)? {
       return Err(anyhow!("transcript copy size mismatch: {} -> {}", src.display(), dst.display()));
     }
-    fs::rename(&staged, &dst)?;
     Ok(())
-  })();
-  if let Err(error) = move_result {
-    if let Err(remove_error) = fs::remove_file(&staged)
-      && remove_error.kind() != std::io::ErrorKind::NotFound
-    {
-      tracing::warn!(target: AGENTS_LOG_TARGET, path = %staged.display(), error = %remove_error, "claude_account_transcript_staging_remove_failed");
-    }
-    return Err(error);
-  }
+  })?;
   let sidecar_report = move_sidecar(&src.with_extension(""), &dst.with_extension(""))?;
   tracing::info!(
     target: AGENTS_LOG_TARGET,

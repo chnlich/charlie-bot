@@ -1,8 +1,8 @@
 //! Transport compression.
 //!
-//! A request negotiates `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`], and a static asset under
-//! `/static/` negotiates `gzip` or `identity` (`negotiated_encoding`). Both compressed encodings
-//! pass a response through untouched when it already sets `Content-Encoding` or its type is excluded: compressed
+//! A request negotiates `br`, `zstd`, `gzip`, or `identity` via [`ResponseEncoding::for_request`], and a static asset
+//! under `/static/` negotiates `gzip` or `identity` (`negotiated_encoding`). Every compressed encoding
+//! passes a response through untouched when it already sets `Content-Encoding` or its type is excluded: compressed
 //! responders exclude the media types of [`SKIP_MEDIA_PREFIXES`], the identity responder only `text/event-stream`.
 //! Otherwise the first body message decides: shorter than [`MINIMUM_SIZE`] and complete passes untouched; complete and
 //! longer gains `Vary: Accept-Encoding` and, under compression, a compressed body with a new `Content-Length`; a
@@ -83,8 +83,8 @@ pub async fn layer(request: Request, next: Next) -> Response {
 /// assets, zstd at levels 8 and 9 is between 1.0% smaller and 0.3% larger than the gzip form, and level 19 is 5.0% to
 /// 6.6% smaller. Level 19 takes tens of milliseconds per asset, and each new version of an asset pays it again. The
 /// status answer and the events tail window also take gzip alone: their handlers negotiate gzip, and a client that does
-/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the zstd form when the
-/// client takes it.
+/// not take gzip gets identity from them (see [`HandlerNegotiated`]). Every other response takes the brotli form when
+/// the client takes it, and the zstd form when it does not.
 fn negotiated_encoding(uri: &Uri, headers: &HeaderMap) -> ResponseEncoding {
   if uri.path().starts_with(STATIC_URL_PREFIX) {
     ResponseEncoding::for_gzip_request(headers)

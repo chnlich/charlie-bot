@@ -62,7 +62,7 @@ impl ListingForm {
 }
 
 impl CompactListingMemo {
-  /// The compact listing for this corpus, compressed when the request negotiates gzip or zstd.
+  /// The compact listing for this corpus, compressed when the request negotiates brotli, zstd or gzip.
   ///
   /// `screen` answers the rows the sidebar paints before the reader expands a group, with each group's whole row
   /// count under `$screen`. The reader who expands one asks for the full form. `active` names the session the page

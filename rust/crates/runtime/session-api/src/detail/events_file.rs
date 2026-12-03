@@ -86,9 +86,7 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
       vary_accept_encoding: false,
     });
   }
-  let mut brotli = path.as_os_str().to_os_string();
-  brotli.push(".br");
-  let brotli = PathBuf::from(brotli);
+  let brotli = brotli_path(path);
   if headers.contains_key(&header::RANGE) {
     let vary_accept_encoding = match std::fs::metadata(&brotli) {
       Ok(_) => true,
@@ -121,6 +119,23 @@ fn identity_source(path: &Path, file: File, metadata: Metadata, headers: &Header
     })
   } else {
     Ok(IdentitySource { path: path.to_path_buf(), file, metadata, precompressed: false, vary_accept_encoding: true })
+  }
+}
+
+/// The `.br` sibling path of the events file.
+fn brotli_path(path: &Path) -> PathBuf {
+  let mut brotli = path.as_os_str().to_os_string();
+  brotli.push(".br");
+  PathBuf::from(brotli)
+}
+
+/// The `.br` sibling of the events file, when a regular file holds it. A request that accepts brotli takes its bytes.
+pub(super) fn brotli_sibling(path: &Path) -> StoreResult<Option<PathBuf>> {
+  let brotli = brotli_path(path);
+  match std::fs::metadata(&brotli) {
+    Ok(metadata) => Ok(metadata.is_file().then_some(brotli)),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(path_error(&brotli, error)),
   }
 }
 

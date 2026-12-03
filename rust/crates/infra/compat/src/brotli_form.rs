@@ -68,9 +68,8 @@ mod tests {
 
   #[test]
   fn memo_and_stream_forms_decode_to_their_input() {
-    let body: Vec<u8> = (0..400u32)
-      .flat_map(|index| format!("row {index} {}\n", "x".repeat(index as usize % 40)).into_bytes())
-      .collect();
+    let body: Vec<u8> =
+      (0..400u32).flat_map(|index| format!("row {index} {}\n", "x".repeat(index as usize % 40)).into_bytes()).collect();
     let mut decoded = Vec::new();
     brotli::BrotliDecompress(&mut memo_body(&body).as_slice(), &mut decoded).expect("the memo form decodes");
     assert_eq!(decoded, body);

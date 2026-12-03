@@ -1,0 +1,21 @@
+{
+  "argv": [
+    "compaction-context",
+    "--session",
+    "sess-non-object",
+    "--slot",
+    "1"
+  ],
+  "cwd": "{root}",
+  "files": {
+    "home/skills/small/SKILL.md": "A small skill.\n",
+    "home/sessions/sess-non-object/data/chat_events.jsonl": "{\"type\": \"assistant\", \"timestamp\": \"2026-01-01T00:00:00Z\", \"message\": {\"content\": [{\"type\": \"tool_use\", \"name\": \"Skill\", \"input\": {\"skill\": \"small\"}}]}}\n[1, 2]\n"
+  },
+  "responses": [],
+  "expect": {
+    "stdout": "",
+    "stderr": "session=sess-non-object slot=1 characters=0 skills=- error={root}/home/sessions/sess-non-object/data/chat_events.jsonl: line 2: not a JSON object\n",
+    "exit": 1,
+    "requests": []
+  }
+}

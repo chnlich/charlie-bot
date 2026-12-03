@@ -13,6 +13,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_trigger;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
@@ -28,12 +29,9 @@ use charliebot_core::event_types;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_session_api::api as session_routes;
-use charliebot_store::chat_events::{self, LineRule};
-use charliebot_store::metadata::{
-  APPROVER_FIELD, ARCHIVE_OFFSET, TASK_PARENT_ID_FIELD, TASK_STATE, TaskProfile, UtcDateTime, read_session_metadata,
-};
-use charliebot_store::{CALLER_SESSION_ID_FIELD, control_events, layout};
-use charliebot_tasks::completion::{CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, pending_archive_answer};
+use charliebot_store::metadata::{APPROVER_FIELD, ARCHIVE_OFFSET, TASK_PARENT_ID_FIELD, TaskProfile, UtcDateTime};
+use charliebot_store::{control_events, layout};
+use charliebot_tasks::completion::STOPPED_RUNS_FIELD;
 use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Map, Value, json};
@@ -484,8 +482,7 @@ fn reparent(args: &ReparentArgs) -> Result<(), CliExit> {
   let parent_id = args.parent.clone();
   let caller_session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
   let sent_at = UtcDateTime::now();
-  let readback =
-    move || Ok(find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at));
+  let readback = move || find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at);
   let result = client::patch(
     &route::fill(session_routes::SESSION_PATH, &[args.session_id.as_str()]),
     json!({ (TASK_PARENT_ID_FIELD): args.parent }),
@@ -518,99 +515,6 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
   )?;
   json_out::print_result(&result);
   Ok(())
-}
-
-/// `find_local_task_close`: the close fact THIS request's own identity binds to — the event whose
-/// id derives from (task id, request id) via `stable_close_event_id`. A missing file or an
-/// unreadable line proves nothing (`None`), never a borrowed answer; the closed fact outranks the
-/// deferral. A deferral answers as the server's archive answer does, which names the approver from
-/// the session's metadata; metadata that does not decode fails loud rather than choosing an approver.
-fn find_local_task_close(home: &Path, task_id: &str, request_id: &str) -> Result<Option<Value>, CliExit> {
-  let session_dir = config::sessions_dir_in(home).join(task_id);
-  match scan_task_close(&layout::chat_events_path(&session_dir), task_id, request_id) {
-    Some(LocalClose::Closed(closed)) => Ok(Some(closed)),
-    Some(LocalClose::Requested) => {
-      let metadata_path = layout::metadata_path(&session_dir);
-      let meta = read_session_metadata(&metadata_path).map_err(|error| {
-        CliExit::error(format!("cannot read the task's approver from {}: {error}", metadata_path.display()))
-      })?;
-      Ok(Some(pending_archive_answer(meta.as_ref(), task_id, request_id)))
-    }
-    None => Ok(None),
-  }
-}
-
-/// What a session's chat events record for one request: its closed fact, or only its deferral.
-enum LocalClose {
-  Closed(Value),
-  Requested,
-}
-
-/// Scan the events in file order. A closed fact returns at once, so it outranks a deferral written
-/// before or after it.
-fn scan_task_close(events_path: &Path, task_id: &str, request_id: &str) -> Option<LocalClose> {
-  let closed_id = control_events::stable_close_event_id(task_id, request_id);
-  let mut requested = false;
-  for line in chat_events::read_lines(events_path, LineRule::Lines).ok()? {
-    let event = line.ok()?.decode().ok()?;
-    let object = event.as_object()?;
-    let event_type = object.get("type").and_then(Value::as_str);
-    if event_type == Some(event_types::TASK_CLOSED)
-      && object.get("id").and_then(Value::as_str) == Some(closed_id.as_str())
-    {
-      let outcome = object
-        .get("outcome")
-        .filter(|outcome| text_repr::is_truthy(outcome))
-        .map(text_repr::value_str)
-        .unwrap_or_else(|| "completed".to_string());
-      return Some(LocalClose::Closed(json!({
-        "session_id": task_id,
-        TASK_STATE: outcome,
-        CLOSED_EVENT_ID_FIELD: closed_id,
-      })));
-    }
-    if event_type == Some(event_types::TASK_CLOSE_REQUESTED)
-      && object.get("request_id").and_then(Value::as_str) == Some(request_id)
-    {
-      requested = true;
-    }
-  }
-  requested.then_some(LocalClose::Requested)
-}
-
-/// The `task_reparented` fact THIS request wrote: the same caller session (`None` for an operator
-/// caller), the same new parent, and a timestamp no earlier than the send. A parent that already
-/// sat there proves nothing, so the readback reads the fact and never the metadata. A missing file
-/// or an unreadable line proves nothing (`None`).
-fn find_local_task_reparent(
-  home: &Path,
-  task_id: &str,
-  parent_id: &str,
-  caller_session_id: Option<&str>,
-  sent_at: UtcDateTime,
-) -> Option<Value> {
-  let session_dir = config::sessions_dir_in(home).join(task_id);
-  let events_path = layout::chat_events_path(&session_dir);
-  for line in chat_events::read_lines(&events_path, LineRule::Lines).ok()? {
-    let event = line.ok()?.decode().ok()?;
-    let object = event.as_object()?;
-    let written_after_send = object
-      .get("timestamp")
-      .and_then(Value::as_str)
-      .and_then(|timestamp| UtcDateTime::parse(timestamp).ok())
-      .is_some_and(|timestamp| timestamp >= sent_at);
-    if object.get("type").and_then(Value::as_str) == Some(event_types::TASK_REPARENTED)
-      && object.get(TASK_PARENT_ID_FIELD).and_then(Value::as_str) == Some(parent_id)
-      && object.get(CALLER_SESSION_ID_FIELD).and_then(Value::as_str) == caller_session_id
-      && written_after_send
-    {
-      let event_id = object.get("id").cloned().unwrap_or(Value::Null);
-      return Some(
-        json!({ "session_id": task_id, (TASK_PARENT_ID_FIELD): parent_id, "reparented_event_id": event_id }),
-      );
-    }
-  }
-  None
 }
 
 fn dialog(args: &DialogArgs) -> Result<(), CliExit> {
@@ -950,6 +854,62 @@ mod tests {
     let closed_id = control_events::stable_close_event_id(TASK_ID, REQUEST_ID);
     let closed = json!({"type": event_types::TASK_CLOSED, "id": closed_id});
     let home = home_with_session(&metadata("user"), &[close_requested(), closed]);
+
+    let readback = find_local_task_close(home.path(), TASK_ID, REQUEST_ID);
+
+    assert_eq!(
+      readback,
+      Ok(Some(json!({"session_id": TASK_ID, "task_state": "completed", "closed_event_id": closed_id})))
+    );
+  }
+
+  /// Append one raw line to the session's live chat log, as a torn write would leave it.
+  fn append_raw_event_line(home: &TempDir, bytes: &[u8]) {
+    let events_path = layout::chat_events_path(&config::sessions_dir_in(home.path()).join(TASK_ID));
+    let mut file = fs::OpenOptions::new().append(true).open(&events_path).expect("the live log opens");
+    std::io::Write::write_all(&mut file, bytes).expect("the raw line is appended");
+  }
+
+  #[test]
+  fn a_torn_line_stops_the_archive_readback_naming_the_file_and_line() {
+    let home = home_with_session(&metadata("user"), &[close_requested()]);
+    append_raw_event_line(&home, b"{\"type\": \"task_clo\n");
+
+    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID).expect_err("the torn line stops the readback");
+
+    let text = error.body.to_string();
+    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+  }
+
+  #[test]
+  fn a_line_that_is_not_utf8_stops_the_archive_readback_naming_the_line() {
+    let home = home_with_session(&metadata("user"), &[close_requested()]);
+    append_raw_event_line(&home, b"\xff\xfe\n");
+
+    let error = find_local_task_close(home.path(), TASK_ID, REQUEST_ID).expect_err("the bad line stops the readback");
+
+    let text = error.body.to_string();
+    assert!(text.contains("chat_events.jsonl: line 2"), "the error names the file and line: {text}");
+  }
+
+  #[test]
+  fn a_line_that_is_not_an_object_stops_the_reparent_readback_naming_the_line() {
+    let home = home_with_session(&metadata("user"), &[close_requested()]);
+    append_raw_event_line(&home, b"[1, 2]\n");
+
+    let error = find_local_task_reparent(home.path(), TASK_ID, "parent-1", None, UtcDateTime::now())
+      .expect_err("the non-object line stops the readback");
+
+    let text = error.body.to_string();
+    assert!(text.contains("chat_events.jsonl: line 2 is not a JSON object"), "the error names the line: {text}");
+  }
+
+  #[test]
+  fn a_closed_fact_before_a_torn_line_answers_without_reading_the_torn_line() {
+    let closed_id = control_events::stable_close_event_id(TASK_ID, REQUEST_ID);
+    let closed = json!({"type": event_types::TASK_CLOSED, "id": closed_id});
+    let home = home_with_session(&metadata("user"), &[closed]);
+    append_raw_event_line(&home, b"{\"torn\n");
 
     let readback = find_local_task_close(home.path(), TASK_ID, REQUEST_ID);
 

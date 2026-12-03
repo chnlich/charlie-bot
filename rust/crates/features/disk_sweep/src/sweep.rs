@@ -549,19 +549,16 @@ fn latest_closed_at(session_dir: &Path) -> Result<Option<DateTime<Utc>>> {
     .with_context(|| format!("reading directory {}", layout::archives_dir(session_dir).display()))?;
   let mut latest = None;
   for event_path in event_paths {
-    let lines = chat_events::read_lines(&event_path, LineRule::PerLine)
+    let lines = chat_events::read_chat_lines(&event_path, LineRule::PerLine)
       .with_context(|| format!("reading chat events {}", event_path.display()))?;
     for line in lines {
       let line = match line {
         Ok(line) => line,
-        Err(LogReadError::Line { number, error }) => {
+        Err(LogReadError::Line { number, error, .. }) => {
           return Err(error).with_context(|| format!("reading {}:{number}", event_path.display()));
         }
         Err(error) => return Err(error.into()),
       };
-      if line.text.trim().is_empty() {
-        continue;
-      }
       let event: Value =
         line.decode().with_context(|| format!("invalid chat event at {}:{}", event_path.display(), line.number))?;
       event

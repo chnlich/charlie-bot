@@ -14,7 +14,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "session=sess-bad slot=1 characters=0 skills=- error=Expecting value: line 1 column 1 (char 0)\n",
+    "stderr": "session=sess-bad slot=1 characters=0 skills=- error={root}/home/sessions/sess-bad/data/chat_events.jsonl: line 2: Expecting value: line 1 column 1 (char 0)\n",
     "exit": 1,
     "requests": []
   }

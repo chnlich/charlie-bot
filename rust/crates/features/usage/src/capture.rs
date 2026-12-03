@@ -38,14 +38,14 @@ const CLC_MASTER_ACCOUNT: &str = "clc-master";
 const CACHED_TOKENS: &str = "cached_tokens";
 const THREAD_MARKERS: [&[u8]; 2] = [b"\"type\": \"result\"", b"\"session_id\""];
 const MASTER_MARKERS: [&[u8]; 2] = [b"\"type\": \"context\"", b"\"type\": \"result\""];
-/// The `type` markers of the run-log lines that can contribute a record: a result, a codex turn's close or a line
-/// naming the session. Two markers quote the codex event names their owner defines, so they are built at first use.
-static RUN_MARKERS: LazyLock<[String; 5]> = LazyLock::new(|| {
+/// Markers for result events, session identifiers and ACP responses that can contribute to a run record.
+static RUN_MARKERS: LazyLock<[String; 6]> = LazyLock::new(|| {
   [
     "\"type\": \"result\"".to_string(),
     "\"type\":\"result\"".to_string(),
     format!("\"{CODEX_TURN_COMPLETED}\""),
     "\"session_id\"".to_string(),
+    "\"id\"".to_string(),
     format!("\"{CODEX_THREAD_STARTED}\""),
   ]
 });
@@ -175,11 +175,25 @@ pub fn capture_runs(
   let mut live = LiveSessions::default();
   let mut written = 0;
   let mut conversations = ConversationRuns::new(sessions_dir);
+  let origins = ledger.run_origins(host)?;
   for (path, metadata) in run_logs(sessions_dir)? {
-    let signature = file_signature(&metadata);
     let path_text = paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
+    let stat = file_signature(&metadata);
+    let signature = if captured.get(path_text).is_some_and(|sig| sig.starts_with("p2:")) || !origins.contains(path_text)
+    {
+      format!("p2:{stat}")
+    } else {
+      stat.clone()
+    };
     if captured.get(path_text) == Some(&signature) {
       continue;
+    }
+    if captured.get(path_text) == Some(&stat) && !origins.contains(path_text) {
+      let responses = ndjson::parse_marker_lines(&path, &[b"\"id\""])?;
+      if crate::acp_capture::run_counts(&path, &responses)?.is_none() {
+        ledger.record_stored_file(host, path_text, &signature, &[], &clock_stamp())?;
+        continue;
+      }
     }
     let records = run_file_records(&path, config, registry, &mut live, &mut conversations)
       .with_context(|| format!("capturing run {}", run_id(&path).unwrap_or("unknown")))?;
@@ -527,52 +541,63 @@ fn run_record(
   let Some((verdict, source)) = backend_verdict(backend, config, registry)? else {
     return Ok(None);
   };
-  let (in_fresh, cache_write, cache_read, output, kind, sessions) = match verdict {
-    Verdict::Native => {
-      let Some(result) = last_result(objects)? else {
+  let (in_fresh, cache_write, cache_read, output, kind, sessions) =
+    if let Some((input, write, read, output)) = crate::acp_capture::run_counts(path, objects)? {
+      let ids = run_session_ids(objects, metadata)?;
+      if !admitted(verdict, source, &ids, live)? {
         return Ok(None);
-      };
-      let usage = usage_object(result.get("usage"))?;
-      let mut counts = native_counts(usage, source)?;
-      if source.native_scope == NativeScope::Conversation
-        && let Some((previous, previous_objects)) =
-          conversations.previous(path, objects, metadata, source, config, registry)?
-      {
-        let result = last_result(&previous_objects)?.expect("previous returns a run with a result");
-        let previous_counts = native_counts(usage_object(result.get("usage"))?, source)?;
-        let pairs = counts.iter_mut().zip(previous_counts);
-        for (current, prior) in pairs {
-          if current.compare(prior).is_lt() {
-            bail!("run {id} has a lower cumulative snapshot than predecessor run {}", run_id(&previous)?);
+      }
+      let kind = if verdict == Verdict::Native { RecordKind::Native } else { RecordKind::Fallback };
+      let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
+      (input, write, read, output, kind, sessions)
+    } else {
+      match verdict {
+        Verdict::Native => {
+          let Some(result) = last_result(objects)? else {
+            return Ok(None);
+          };
+          let usage = usage_object(result.get("usage"))?;
+          let mut counts = native_counts(usage, source)?;
+          if source.native_scope == NativeScope::Conversation
+            && let Some((previous, previous_objects)) =
+              conversations.previous(path, objects, metadata, source, config, registry)?
+          {
+            let result = last_result(&previous_objects)?.expect("previous returns a run with a result");
+            let previous_counts = native_counts(usage_object(result.get("usage"))?, source)?;
+            let pairs = counts.iter_mut().zip(previous_counts);
+            for (current, prior) in pairs {
+              if current.compare(prior).is_lt() {
+                bail!("run {id} has a lower cumulative snapshot than predecessor run {}", run_id(&previous)?);
+              }
+              *current = current.sub(prior, "cumulative usage")?;
+            }
           }
-          *current = current.sub(prior, "cumulative usage")?;
+          (counts[0], Count::Int(0), counts[1], counts[2], RecordKind::Native, Vec::new())
+        }
+        Verdict::CodexRule => {
+          let Some((in_fresh, cache_read, output)) = turn_sums(objects)? else {
+            return Ok(None);
+          };
+          let ids = run_session_ids(objects, metadata)?;
+          if !admitted(verdict, source, &ids, live)? {
+            return Ok(None);
+          }
+          (in_fresh, Count::Int(0), cache_read, output, RecordKind::Fallback, sorted_ids(&ids))
+        }
+        Verdict::Fallback => {
+          let Some(result) = last_result(objects)? else {
+            return Ok(None);
+          };
+          let usage = usage_object(result.get("usage"))?;
+          let (in_fresh, cache_write, cache_read, output) = usage_counts(usage)?;
+          let ids = run_session_ids(objects, metadata)?;
+          if !admitted(verdict, source, &ids, live)? {
+            return Ok(None);
+          }
+          (in_fresh, cache_write, cache_read, output, RecordKind::Fallback, sorted_ids(&ids))
         }
       }
-      (counts[0], Count::Int(0), counts[1], counts[2], RecordKind::Native, Vec::new())
-    }
-    Verdict::CodexRule => {
-      let Some((in_fresh, cache_read, output)) = turn_sums(objects)? else {
-        return Ok(None);
-      };
-      let ids = run_session_ids(objects, metadata)?;
-      if !admitted(verdict, source, &ids, live)? {
-        return Ok(None);
-      }
-      (in_fresh, Count::Int(0), cache_read, output, RecordKind::Fallback, sorted_ids(&ids))
-    }
-    Verdict::Fallback => {
-      let Some(result) = last_result(objects)? else {
-        return Ok(None);
-      };
-      let usage = usage_object(result.get("usage"))?;
-      let (in_fresh, cache_write, cache_read, output) = usage_counts(usage)?;
-      let ids = run_session_ids(objects, metadata)?;
-      if !admitted(verdict, source, &ids, live)? {
-        return Ok(None);
-      }
-      (in_fresh, cache_write, cache_read, output, RecordKind::Fallback, sorted_ids(&ids))
-    }
-  };
+    };
   let model = thread_row_model(metadata, config, registry, backend)?;
   Ok(Some(StoredRecord {
     record_id: format!("run:{id}"),

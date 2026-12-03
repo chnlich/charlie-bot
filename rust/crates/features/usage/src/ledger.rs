@@ -269,6 +269,12 @@ impl UsageLedger {
     rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().map_err(Into::into)
   }
 
+  pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<std::collections::HashSet<String>> {
+    let mut statement = self.conn.prepare("SELECT origin FROM usage WHERE host = ? AND record_id LIKE 'run:%'")?;
+    let rows = statement.query_map([host], |row| row.get(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+  }
+
   /// The `(record_id, origin)` of every native run record the host's rows hold, in record order.
   pub fn native_run_origins(&self, host: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut statement = self.conn.prepare(

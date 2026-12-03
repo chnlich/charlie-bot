@@ -1758,6 +1758,7 @@ dependencies = [
  "anyhow",
  "axum",
  "caseless",
+ "charliebot-acp",
  "charliebot-claude-code",
  "charliebot-codex",
  "charliebot-compat",

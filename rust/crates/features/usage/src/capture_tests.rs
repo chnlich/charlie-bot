@@ -2404,3 +2404,105 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
   capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap();
   assert_eq!(page_rows(&mut ledger), before, "the compressed log yields the same totals, none counted twice");
 }
+
+#[test]
+fn acp_response_usage_is_captured_once_after_an_empty_capture() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture(&home);
+  let raw = write_run(
+    &home,
+    "session",
+    "run-acp",
+    "agy-gemini-flash",
+    Some("gemini-4-hydrogen-high"),
+    None,
+    &events(&[
+      r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":498781,"outputTokens":6931,"cachedReadTokens":1956197,"cachedWriteTokens":0,"thoughtTokens":1208,"totalTokens":2461909}}}"#,
+    ]),
+  );
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(&ledger_path).unwrap();
+  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  let conn = Connection::open(&ledger_path).unwrap();
+  let counts: (i64, i64, i64, i64) = conn
+    .query_row(
+      "SELECT in_fresh, output, cache_read, cache_write FROM usage WHERE record_id = 'run:run-acp'",
+      [],
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap();
+  assert_eq!(counts, (498781, 6931, 1956197, 0));
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+}
+
+#[test]
+fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture(&home);
+  let raw = write_run(
+    &home,
+    "session",
+    "run-acp-rotated",
+    "agy-gemini-flash",
+    Some("gemini-4-hydrogen-high"),
+    None,
+    &events(&[
+      r#"{"jsonrpc":"2.0","id":4,"result":{"usage":{"inputTokens":10,"outputTokens":1,"cachedReadTokens":5,"cachedWriteTokens":2}}}"#,
+    ]),
+  );
+  let rotated = raw.with_file_name("agent.raw.ndjson.1");
+  fs::rename(&raw, &rotated).unwrap();
+  let compressed = charliebot_store::run_logs::compressed_path(&rotated);
+  fs::write(&compressed, zstd::stream::encode_all(fs::read(&rotated).unwrap().as_slice(), 3).unwrap()).unwrap();
+  fs::remove_file(&rotated).unwrap();
+  fs::write(
+    &raw,
+    events(&[
+      r#"{"jsonrpc":"2.0","id":4,"result":{"usage":{"inputTokens":100,"outputTokens":7,"cachedReadTokens":50,"cachedWriteTokens":3}}}"#,
+    ]),
+  )
+  .unwrap();
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(&ledger_path).unwrap();
+  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 1);
+  let conn = Connection::open(&ledger_path).unwrap();
+  let counts: (i64, i64, i64, i64) = conn
+    .query_row(
+      "SELECT in_fresh, output, cache_read, cache_write FROM usage WHERE record_id = 'run:run-acp-rotated'",
+      [],
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap();
+  assert_eq!(counts, (110, 8, 55, 5));
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+}
+
+#[test]
+fn revisiting_empty_captures_does_not_admit_unchanged_legacy_runs() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture(&home);
+  let raw = write_run(
+    &home,
+    "session",
+    "run-legacy",
+    "charlie-code-native",
+    Some("vendor/native-model"),
+    None,
+    &events(&[r#"{"type":"result","usage":{"input_tokens":30,"output_tokens":5}}"#]),
+  );
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  ledger.record_file(HOST, raw.to_str().unwrap(), &file_signature(&fs::metadata(&raw).unwrap()), &[]).unwrap();
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(), 0);
+}

@@ -22,26 +22,19 @@ use charliebot_registry::midturn_delivery::{EncodedInput, MidturnCodec, MidturnS
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Value, json};
 
+use crate::usage::Usage;
+
+pub use crate::usage::FIRST_PROMPT_ID;
+
 /// The request id of `initialize`, the first line the handshake writes.
 pub const INITIALIZE_ID: u64 = 1;
 /// The request id of `session/load` or `session/new`.
 pub const SESSION_ID: u64 = 2;
 /// The request id of `session/set_model`, written only when the session selects a model.
 pub const MODEL_ID: u64 = 3;
-/// The first request id of a prompt: the run's initial prompt. Each later prompt counts up from it.
-pub const FIRST_PROMPT_ID: u64 = 4;
 
 /// The session the prompts go to. The handshake fills it before the first prompt is written.
 pub type SharedSession = Arc<Mutex<Option<String>>>;
-
-/// The turn's usage sums, one request's values added once.
-#[derive(Default)]
-struct Usage {
-  input: i64,
-  output: i64,
-  cache_read: i64,
-  cache_creation: i64,
-}
 
 /// The codec of one ACP session: the requests it wrote and the turn state their answers have moved.
 pub struct AcpCodec {
@@ -164,7 +157,7 @@ impl AcpCodec {
           let keys = std::mem::take(&mut self.undelivered).iter().map(u64::to_string).collect();
           signals.push(MidturnSignal::Delivered(keys));
         }
-        self.add_usage(raw);
+        self.usage.add_response(raw);
         self.final_prompt = Some(self.final_prompt.map_or(id, |last| last.max(id)));
         if id == FIRST_PROMPT_ID {
           self.initial_succeeded = Some(true);
@@ -228,19 +221,6 @@ impl AcpCodec {
   /// The prompt id of the most recent prompt written, or `None` before the first one.
   fn latest_prompt(&self) -> Option<u64> {
     (self.next_id > FIRST_PROMPT_ID).then(|| self.next_id - 1)
-  }
-
-  /// Adds one response's usage. Every response is one request, so each is added once. `outputTokens` already includes
-  /// `thoughtTokens`.
-  fn add_usage(&mut self, raw: &Value) {
-    let Some(usage) = raw.pointer("/result/usage") else {
-      return;
-    };
-    let count = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
-    self.usage.input += count("inputTokens");
-    self.usage.output += count("outputTokens");
-    self.usage.cache_read += count("cachedReadTokens");
-    self.usage.cache_creation += count("cachedWriteTokens");
   }
 
   /// The turn's result event: the final answer and the summed usage.

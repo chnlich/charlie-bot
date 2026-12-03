@@ -172,6 +172,9 @@ pub const TASK_REOPENED: &str = "task_reopened";
 /// A task moved to another parent. The moved task's chat events carry it; the chat renders nothing for it.
 pub const TASK_REPARENTED: &str = "task_reparented";
 pub const RUN_STOP_REQUESTED: &str = "run_stop_requested";
+/// The field that a run's stop response and run detail row carry: whether a stop was requested for the run. The stop
+/// route and the run detail write it, and every reader names it here. It is not the `RUN_STOP_REQUESTED` event.
+pub const STOP_REQUESTED: &str = "stop_requested";
 pub const RUN_FINISHED: &str = "run_finished";
 pub const RUN_LAUNCH_WITHHELD: &str = "run_launch_withheld";
 pub const CHILD_REPORT: &str = "child_report";

@@ -403,7 +403,8 @@ fn archived_in_patch(
       None => break false,
     }
   };
-  for node in chain.into_iter().rev() {
+  let nodes_root_first = chain.into_iter().rev();
+  for node in nodes_root_first {
     let task_state = refreshed_states.get(node).map(String::as_str).or_else(|| indexed_task_state(index, node))?;
     inherited = inherited || task_state != "open";
     memo.insert(node.to_string(), inherited);

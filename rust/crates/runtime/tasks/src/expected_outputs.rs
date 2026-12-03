@@ -8,7 +8,7 @@ use tokio::process::Command;
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RunRecord};
+use charliebot_store::run_records::RunRecord;
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
@@ -253,20 +253,7 @@ pub async fn assess_automatic_delivery(
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
   let checked = check_expected_outputs(store, meta, run).await;
-  let mut conclusion = None;
-  for name in ["report.md", "findings.md"] {
-    let path = run_dir.join(name);
-    if path.is_file() {
-      let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-      if !text.trim().is_empty() {
-        conclusion = Some(text);
-        break;
-      }
-    }
-  }
-  if conclusion.is_none() {
-    conclusion = crate::review::read_worker_summary_file(&run_dir.join(RUN_EVENTS_NAME))?;
-  }
+  let conclusion = crate::review::read_run_conclusion(&run_dir)?;
   let mut notes = Vec::new();
   let mut blockers = match checked {
     Ok(check) => {

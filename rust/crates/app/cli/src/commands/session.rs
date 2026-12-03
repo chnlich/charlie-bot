@@ -826,30 +826,7 @@ fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<String, CliE
 }
 
 fn extract_run_conclusion(run_dir: &Path) -> Result<Option<String>, CliExit> {
-  let report = run_dir.join("report.md");
-  if report.is_file() {
-    let content = std::fs::read_to_string(&report)
-      .map_err(|error| CliExit::error(format!("reading {}: {error}", report.display())))?;
-    if !content.trim().is_empty() {
-      return Ok(Some(content));
-    }
-  }
-
-  let findings = run_dir.join("findings.md");
-  if findings.is_file() {
-    let content = std::fs::read_to_string(&findings)
-      .map_err(|error| CliExit::error(format!("reading {}: {error}", findings.display())))?;
-    if !content.trim().is_empty() {
-      return Ok(Some(content));
-    }
-  }
-
-  let events_path = run_dir.join(charliebot_store::run_records::RUN_EVENTS_NAME);
-  match charliebot_tasks::review::read_worker_summary_file(&events_path) {
-    Ok(Some(text)) if !text.trim().is_empty() => Ok(Some(text)),
-    Ok(_) => Ok(None),
-    Err(error) => Err(CliExit::error(format!("reading {}: {error}", events_path.display()))),
-  }
+  charliebot_tasks::review::read_run_conclusion(run_dir).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn print_conclusion(text: &str) {

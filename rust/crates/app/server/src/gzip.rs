@@ -10,10 +10,10 @@
 //!
 //! A complete body that carries an ETag has one version named by that ETag, so the memo keeps its compressed bytes and
 //! serves them to every repeat request. A body the memo can hold compresses once per version and encoding
-//! (`gzip_memoized_body`, or `zstd_data_memo_body` at `DATA_MEMO_LEVEL` for zstd, whatever the body's kind).
-//! A body longer than the memo's input bound, and a response compressed per request, keep the fast level
-//! (`gzip_level_one` or `zstd_fast_body`). A page body never reaches the memo: the page layer codes each page body the
-//! transport would compress, and [`apply`] passes a coded response through.
+//! (`gzip_memoized_body`, `zstd_data_memo_body` at `DATA_MEMO_LEVEL` for zstd, or `brotli_form::memo_body` for brotli,
+//! whatever the body's kind). A body longer than the memo's input bound, and a response compressed per request, keep
+//! the fast level (`gzip_level_one`, `zstd_fast_body` or `brotli_form::fast_body`). A page body never reaches the memo:
+//! the page layer codes each page body the transport would compress, and [`apply`] passes a coded response through.
 //!
 //! The ETag names the identity body, so a compressed form takes its own tag, the identity tag with the coding's name
 //! (`coded_entity_tag`). A handler that compresses its own body sets that tag, and a request that names the tag of a
@@ -274,8 +274,9 @@ static BODY_MEMO: LazyLock<Mutex<BodyMemo<BodyKey>>> =
 /// The compressed body the transport sends for one complete response: the bytes memoized for this request's
 /// resource, ETag and encoding, or a fresh compression that the memo keeps for the next request.
 ///
-/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`, or
-/// `zstd_data_memo_body` for zstd), and every repeat request reads the smaller bytes. A body longer than the memo's
+/// A body the memo can hold compresses once per version and encoding (`gzip_memoized_body`,
+/// `zstd_data_memo_body` for zstd, or `brotli_form::memo_body` for brotli), and every repeat request reads the smaller
+/// bytes. A body longer than the memo's
 /// input bound compresses at the fast level, and the memo keeps that form only when it fits the memo's cap. A response
 /// with no ETag to key on compresses at the fast level and is not kept.
 fn compressed_body(uri: &Uri, parts: &http::response::Parts, body: &[u8], encoding: CompressedEncoding) -> Bytes {

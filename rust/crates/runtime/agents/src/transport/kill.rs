@@ -4,9 +4,12 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::future::Future;
 use std::time::Duration;
 
+use anyhow::Context;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::{self, Pid};
 use tokio::task::JoinHandle;
+
+use super::identity::{self, ProcessIdentity};
 
 pub use super::spawn::{detach, terminate_child};
 
@@ -38,6 +41,76 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
       false
     }
   }
+}
+
+/// Verify that the same pinned process still owns a private process group; surface identity-read failures.
+pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Result<bool> {
+  let expected_start = identity.pid_start.as_deref().context("process identity has no pinned start time")?;
+  let stat = match identity::try_read_pid_stat(identity.pid) {
+    Ok(stat) => stat,
+    Err(charliebot_core::proc_identity::PidStatError::Unreadable(error))
+      if error.kind() == std::io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) =>
+    {
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
+      return Ok(false);
+    }
+    Err(error) => {
+      return Err(anyhow::Error::new(error).context(format!("reading process identity for pid {}", identity.pid)));
+    }
+  };
+  if stat.pid_start != expected_start {
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_changed");
+    anyhow::bail!("process identity changed for pid {}", identity.pid);
+  }
+  if stat.state == "Z" {
+    tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
+    return Ok(false);
+  }
+  let process = Pid::from_raw(i32::try_from(identity.pid).expect("process id fits pid_t"));
+  match unistd::getpgid(Some(process)) {
+    Ok(group) if group == process => Ok(true),
+    Ok(_) => anyhow::bail!("pid {} no longer owns its private process group", identity.pid),
+    Err(nix::errno::Errno::ESRCH) => {
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
+      Ok(false)
+    }
+    Err(error) => Err(anyhow::Error::from(error).context(format!("reading process group for pid {}", identity.pid))),
+  }
+}
+
+/// Signal only the process group of the same pinned, session-leading process that the runner spawned.
+pub fn kill_process_group_for_identity(identity: &ProcessIdentity, sig: Signal) -> anyhow::Result<bool> {
+  if !process_group_matches_identity(identity)? {
+    return Ok(false);
+  }
+  let group = Pid::from_raw(i32::try_from(identity.pid).expect("process id fits pid_t"));
+  match signal::killpg(group, sig) {
+    Ok(()) => Ok(true),
+    Err(nix::errno::Errno::ESRCH) => {
+      tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, sig = ?sig, "kill_pg_gone");
+      Ok(false)
+    }
+    Err(error) => Err(anyhow::Error::from(error).context(format!("signalling process group of pid {}", identity.pid))),
+  }
+}
+
+/// Escalate TERM to KILL using the same pinned, private process group for both signals.
+pub async fn kill_group_escalating_for_identity(
+  identity: &ProcessIdentity,
+  mut is_alive: impl FnMut() -> bool,
+) -> anyhow::Result<bool> {
+  if !is_alive() || !kill_process_group_for_identity(identity, Signal::SIGTERM)? {
+    return Ok(false);
+  }
+  let deadline = tokio::time::Instant::now() + KILL_ESCALATION_GRACE;
+  while is_alive() && tokio::time::Instant::now() < deadline {
+    tokio::time::sleep(KILL_ESCALATION_POLL).await;
+  }
+  if is_alive() {
+    kill_process_group_for_identity(identity, Signal::SIGKILL)?;
+  }
+  Ok(true)
 }
 
 /// A SIGTERM followed by escalation only when the caller's liveness proof still holds after five seconds.
@@ -93,5 +166,21 @@ mod tests {
     let stderr = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(60)).await });
     let result = wait_or_kill_group(async { "done" }, None, 1, stderr).await.unwrap();
     assert_eq!(result, "done");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn identity_signal_rejects_stale_and_shared_process_groups() {
+    let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pinned = identity::pin_process_identity(child.id());
+    let stale = ProcessIdentity { pid: pinned.pid, pid_start: Some("stale-start-tick".to_string()) };
+    let stale_result = kill_process_group_for_identity(&stale, Signal::SIGKILL);
+    let shared_result = kill_process_group_for_identity(&pinned, Signal::SIGKILL);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(pinned.pid_start.is_some());
+    assert!(stale_result.is_err());
+    assert!(shared_result.is_err());
   }
 }

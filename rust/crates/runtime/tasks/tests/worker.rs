@@ -1148,7 +1148,7 @@ async fn test_a_resumed_worker_run_rejected_on_main_relays_to_ext1_and_completes
   spec.held_native_id = Some(CC_ID.to_string());
   let task_worker = setup.worker(spec)?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
 
   let builds = scripts.builds();
   assert_eq!(builds.len(), 3);
@@ -1214,7 +1214,7 @@ async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement(
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, POOLED)?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1231,7 +1231,7 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "claude-plain")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1247,7 +1247,7 @@ async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> any
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "codex-keyed")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1266,7 +1266,7 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, POOLED, &lost, true)?;
 
-  let error = task_worker.resume(Arc::new(|| false), None).await.expect_err("the lost token ends the run");
+  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
@@ -1288,7 +1288,7 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, "claude-plain", &lost, false)?;
 
-  let error = task_worker.resume(Arc::new(|| false), None).await.expect_err("the refused token ends the run");
+  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
@@ -1673,6 +1673,7 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
         pid_start: None,
         started_at: UtcDateTime::now(),
         raw_log,
+        native_session_id: None,
         user_event_ids: Vec::new(),
       },
       callbacks,
@@ -1884,7 +1885,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
     agent.try_wait().expect("the agent's exit status reads").is_none()
   });
 
-  let exit_code = task_worker.resume(is_alive, None).await?;
+  let exit_code = task_worker.resume(is_alive).await?;
 
   assert_eq!(exit_code, 0, "the raw log's result is a success");
   assert!(data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(), "the diagnostics are written beside the events log");
@@ -1905,6 +1906,53 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let completion = broadcast.last().context("the thread channel carries the completion")?;
   assert_eq!(completion["type"], ET::COMPLETE);
   assert_eq!(completion["exit_code"], exit_code);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
+  let data = root.data_dir();
+  fs::create_dir_all(&data)?;
+  let raw_path = data.join(RAW_LOG_NAME);
+  fs::write(&raw_path, [])?;
+  let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_path, Duration::from_millis(150))?;
+  let child = Command::new("/bin/sleep").arg(HOLD_SECONDS.to_string()).process_group(0).spawn()?;
+  let pid = child.id();
+  setup.guard.track(pid);
+  let child = Arc::new(Mutex::new(child));
+  let identity = charliebot_agents::transport::identity::pin_process_identity(pid);
+  let mut spec = setup.spec(&root, Some("worker"), None)?;
+  spec.thread.pid = Some(pid);
+  spec.thread.pid_start = identity.pid_start;
+  spec.thread.started_at = Some(UtcDateTime::now());
+  tokio::time::sleep(Duration::from_millis(250)).await;
+
+  let child_for_probe = Arc::clone(&child);
+  let error = setup
+    .worker(spec)?
+    .resume(Arc::new(move || {
+      child_for_probe
+        .lock()
+        .expect("the fake worker mutex is not poisoned")
+        .try_wait()
+        .expect("the fake worker exit status reads")
+        .is_none()
+    }))
+    .await
+    .expect_err("reattachment keeps the original raw-log silence budget");
+
+  let message = error
+    .downcast_ref::<charliebot_agents::transport::silence::SilentTurnError>()
+    .expect("the reattached silence ending keeps its type");
+  assert!(message.to_string().contains("silence limit"), "{message}");
+  assert!(message.to_string().contains("last progress at"), "{message}");
+  assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, -1);
+  assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
   Ok(())
 }
 

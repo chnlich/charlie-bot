@@ -122,15 +122,6 @@ pub fn read_turn_record(directory: &Path) -> anyhow::Result<Option<TurnRecord>> 
   }
 }
 
-/// The OpenCode progress deadline when following a recovered turn: the timeout and the message a silent follow fails
-/// with. `None` when the directory holds no turn record.
-pub fn recovery_silence(directory: &Path) -> anyhow::Result<Option<(Duration, String)>> {
-  let Some(turn) = read_turn_record(directory)? else { return Ok(None) };
-  let timeout = super::opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT;
-  let message = format!("OpenCode session {} produced no event for {} s", turn.session_id, timeout.as_secs_f64());
-  Ok(Some((timeout, message)))
-}
-
 /// The connection record directory under the CharlieBot profile home.
 pub fn server_directory() -> anyhow::Result<PathBuf> {
   if let Some(directory) = std::env::var_os(protocol::SERVER_DIRECTORY_VAR) {

@@ -16,7 +16,7 @@ use axum::extract::{Query, State};
 use axum::response::Response;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, validation};
-use charliebot_core::config::{CharlieBotConfig, PathsConfig};
+use charliebot_core::config::{CharlieBotConfig, PathsConfig, SectionModel};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths;
 use charliebot_core::proc_status;
@@ -52,7 +52,7 @@ pub(crate) fn matches(path: &str) -> bool {
 /// The template global `code_server_enabled()`: whether the current config resolves an executable.
 pub(crate) fn code_server_enabled(features: &FeatureContext) -> Result<TemplateValue, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
-  let section = cfg.section::<CodeServerConfig>("code_server");
+  let section = cfg.section::<CodeServerConfig>(CodeServerConfig::KEY);
   let executable = executable(section).map_err(|error| error.to_string())?;
   Ok(TemplateValue::from(executable.is_some()))
 }
@@ -95,7 +95,7 @@ async fn open_code_server_with_listener(
   folder: &str,
   listener: Option<OwnedFd>,
 ) -> Response {
-  let section = cfg.section::<CodeServerConfig>("code_server").clone();
+  let section = cfg.section::<CodeServerConfig>(CodeServerConfig::KEY).clone();
   let paths = cfg.paths.clone();
   let repo_root = repo_root.to_path_buf();
   let folder = folder.to_owned();

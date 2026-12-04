@@ -3,16 +3,30 @@
 //
 // The netlog names each event's type, source and phase through its own constants table, so each name is looked up
 // there and no number is assumed. A URL request source begins at its REQUEST_ALIVE begin event and ends at its
-// REQUEST_ALIVE end event, which follows the final response byte.
+// REQUEST_ALIVE end event, which follows the final response byte. Its request type is the one that its
+// URL_REQUEST_START_JOB begin event names.
 //
-// The page-load interval is the wall-clock length from the document request's start to the final response byte of the
-// counted requests; idle gaps between requests count in it. A request that overlaps another shares the time they both
-// cover, so concurrent requests never add up; a request that outlasts the others extends the interval by the part after
-// their end.
+// The page-load interval (dev/improve/perf.md, M3) runs from the start that M3 gives the navigation to the final
+// response byte of the counted requests. Idle gaps between requests count in it, and a request that overlaps another
+// shares the time they both cover, so concurrent requests never add up.
+
+import {
+  devtoolsRequestsFor, documentRequestOf, isStatusHref, netlogRequestFor,
+} from './devtools-netlog-correlation.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
 // The read event that carries the encoded body bytes when a content coding applies.
 const CODED_READ_EVENT = 'URL_REQUEST_JOB_BYTES_READ';
+// The request type that a navigation's own request carries in the netlog.
+const MAIN_FRAME = 'main frame';
+// The media type of a document: the page route's 200 answer is HTML.
+const DOCUMENT_MEDIA_TYPE = 'text/html';
+
+// The media type of an answer, lowercase and without its parameters, or null when the answer names no Content-Type.
+function mediaTypeOf(headers) {
+  const line = headers.find((header) => /^content-type:/i.test(header));
+  return line === undefined ? null : line.slice(line.indexOf(':') + 1).split(';')[0].trim().toLowerCase();
+}
 
 function constantOf(netlog, group, name) {
   const value = netlog.constants?.[group]?.[name];
@@ -22,15 +36,18 @@ function constantOf(netlog, group, name) {
   return value;
 }
 
-// Every URL request of the netlog, with its href, its span in milliseconds, its HTTP status and its body bytes. The
-// body bytes are the encoded bytes the network delivered: the netlog logs them as URL_REQUEST_JOB_BYTES_READ when a
-// content coding applies, and as URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the same count, when none does.
+// Every URL request of the netlog, with its href, its span in milliseconds, its request type, its HTTP status, its
+// media type and its body bytes. The request type is undefined when the netlog has no start event for the request. The
+// status and the media type are null when the answer has no response headers. The body bytes are the encoded bytes the
+// network delivered: the netlog logs them as URL_REQUEST_JOB_BYTES_READ when a content coding applies, and as
+// URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the same count, when none does.
 export function requestsOf(netlog) {
   const eventType = (name) => constantOf(netlog, 'logEventTypes', name);
   const sourceType = constantOf(netlog, 'logSourceType', 'URL_REQUEST');
   const phaseBegin = constantOf(netlog, 'logEventPhase', 'PHASE_BEGIN');
   const phaseEnd = constantOf(netlog, 'logEventPhase', 'PHASE_END');
   const alive = eventType('REQUEST_ALIVE');
+  const start = eventType('URL_REQUEST_START_JOB');
   const headers = eventType('HTTP_TRANSACTION_READ_RESPONSE_HEADERS');
   const codedRead = eventType(CODED_READ_EVENT);
   const filteredRead = eventType('URL_REQUEST_JOB_FILTERED_BYTES_READ');
@@ -41,7 +58,10 @@ export function requestsOf(netlog) {
     }
     let request = bySource.get(event.source.id);
     if (request === undefined) {
-      request = { href: null, begin: null, end: null, status: null, codedBytes: 0, hasCoded: false, filteredBytes: 0 };
+      request = {
+        href: null, begin: null, end: null, requestType: undefined, status: null, mediaType: null,
+        codedBytes: 0, hasCoded: false, filteredBytes: 0,
+      };
       bySource.set(event.source.id, request);
     }
     if (event.type === alive) {
@@ -51,8 +71,13 @@ export function requestsOf(netlog) {
       } else if (event.phase === phaseEnd) {
         request.end = Number(event.time);
       }
-    } else if (event.type === headers) {
-      request.status ??= Number(event.params.headers[0].split(' ')[1]);
+    } else if (event.type === start) {
+      if (event.phase === phaseBegin) {
+        request.requestType = event.params.request_type;
+      }
+    } else if (event.type === headers && request.status === null) {
+      request.status = Number(event.params.headers[0].split(' ')[1]);
+      request.mediaType = mediaTypeOf(event.params.headers);
     } else if (event.type === codedRead) {
       request.hasCoded = true;
       request.codedBytes += event.params.byte_count;
@@ -65,57 +90,208 @@ export function requestsOf(netlog) {
 
 const bytesOf = (request) => (request.hasCoded ? request.codedBytes : request.filteredBytes);
 const sumOf = (values) => values.reduce((total, value) => total + value, 0);
+const isHtmlAnswer = (request) => request.status === 200 && request.mediaType === DOCUMENT_MEDIA_TYPE;
 
-// The page-load interval of load `load` of the document path (0 is the first document request in the netlog), with the
+function requestBelongsToNavigation(request, navigation, devtoolsNavigations, toleranceMs) {
+  const devtoolsRequests = devtoolsRequestsFor(request, devtoolsNavigations, toleranceMs);
+  return devtoolsRequests.length === 0 || devtoolsRequests.some((devtoolsRequest) => (
+    devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
+  ));
+}
+
+function requestMatchesNavigation(request, navigation, devtoolsNavigations, toleranceMs) {
+  return devtoolsRequestsFor(request, devtoolsNavigations, toleranceMs).some((devtoolsRequest) => (
+    devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
+  ));
+}
+
+// A navigation's NetLog requests are the route requests from its main-frame start to the next main-frame start.
+// DevTools loader ids remove a late request from an earlier page from that span. A route 200 HTML fetched by a service
+// worker answers the navigation only when its main-frame Document response came from that worker. Every navigation
+// must resolve to exactly one document.
+function navigationsOf(routed, documentPath, devtoolsNavigations, toleranceMs) {
+  const mainFrame = routed.filter((request) => request.requestType === MAIN_FRAME);
+  if (mainFrame.length !== devtoolsNavigations.length) {
+    throw new Error(`the netlog has ${mainFrame.length} navigations for ${documentPath}, but DevTools has `
+      + `${devtoolsNavigations.length}`);
+  }
+  return mainFrame.map((navigation, index) => {
+    const trace = devtoolsNavigations[index];
+    const documentHref = navigation.href;
+    const devtoolsDocument = documentRequestOf(trace, documentHref, index);
+    const offsetMs = navigation.begin - devtoolsDocument.startMs;
+    if (Math.abs(offsetMs) > toleranceMs) {
+      throw new Error(`navigation ${index} of ${documentPath} has a NetLog/DevTools start offset of `
+        + `${offsetMs} ms, beyond ${toleranceMs} ms`);
+    }
+    const next = mainFrame[index + 1];
+    const issued = routed.filter((request) => request.begin >= navigation.begin
+      && (next === undefined || request.begin < next.begin)
+      && requestBelongsToNavigation(request, trace, devtoolsNavigations, toleranceMs));
+    const documents = issued.filter((request) => {
+      if (request === navigation) {
+        return request.status === 304 || isHtmlAnswer(request)
+          || (request.status === null && devtoolsDocument.fromServiceWorker);
+      }
+      return request.requestType !== MAIN_FRAME && isHtmlAnswer(request) && devtoolsDocument.fromServiceWorker;
+    });
+    if (documents.length !== 1) {
+      throw new Error(`navigation ${index} of ${documentPath} has ${documents.length} documents, not one`);
+    }
+    return { begin: navigation.begin, document: documents[0], trace, loaderId: trace.loaderId, nextBegin: next?.begin };
+  });
+}
+
+// The page-load interval of navigation `load` of the document path (0 is the first navigation in the netlog), with the
 // bytes of the counted requests and the idle voice prefetch's background cost.
 //
 //   origin         the page's origin, as the netlog names its URLs
-//   documentPath   the document's path and query, the first request of the counted list
-//   counted        the counted paths: each is the first request for its URL inside the load
+//   documentPath   the page route's path and query, the first request of the counted list
+//   counted        the counted paths: each is the first request for its URL inside the navigation, and the status path
+//                  is the first status request from the navigation's DevTools loader, whatever its query
 //   background     the paths of the idle voice prefetch: they stay out of the interval
-//   load           which document request in the netlog starts the load
+//   load           which navigation in the netlog the load is
+//   devtoolsNavigations the requests observed by DevTools for each navigation, in navigation order
+//   toleranceMs    the measured maximum difference between corresponding DevTools and NetLog start times
 //
-// A load's requests run from its document request up to the next document request. A counted path with no request in
-// its load, one that never ends, or one that answers neither 200 nor 304 is refused by name.
-export function pageLoadFromNetlog(netlog, { origin, documentPath, counted, background, load }) {
+// Every navigation of the netlog must have exactly one document, and a navigation with zero or several is refused by
+// name. A status request must match exactly one NetLog request by URL and start time. A captured path absent from
+// NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage response; its network
+// bytes are zero, and its end is used only after the clocks are aligned. Other missing paths, unfinished requests, and
+// answers other than 200 or 304 are refused.
+export function pageLoadFromNetlog(netlog, {
+  origin, documentPath, counted, background, load, devtoolsNavigations, toleranceMs,
+}) {
   if (counted.length === 0) {
     throw new Error(`the counted list of ${documentPath} is empty, so the load has no page-load interval`);
   }
+  if (!Array.isArray(devtoolsNavigations) || !Number.isFinite(toleranceMs) || toleranceMs < 0) {
+    throw new Error(`the DevTools navigation traces and measured clock tolerance are required for ${documentPath}`);
+  }
   const requests = requestsOf(netlog).sort((a, b) => a.begin - b.begin);
   const hrefOf = (path) => new URL(path, origin).href;
-  const documents = requests.filter((request) => request.href === hrefOf(documentPath));
-  if (load >= documents.length) {
-    throw new Error(`the netlog has ${documents.length} requests for ${documentPath}, so it has no load ${load}`);
+  const routed = requests.filter((request) => request.href === hrefOf(documentPath));
+  if (routed.some((request) => request.requestType === undefined)) {
+    throw new Error(`a request for ${documentPath} has no request type in the netlog`);
   }
-  const document = documents[load];
-  const nextDocument = documents[load + 1];
-  const inLoad = (request) => request.begin >= document.begin
-    && (nextDocument === undefined || request.begin < nextDocument.begin);
+  const navigations = navigationsOf(routed, documentPath, devtoolsNavigations, toleranceMs);
+  if (load >= navigations.length) {
+    throw new Error(
+      `the netlog has ${navigations.length} navigations for ${documentPath}, so it has no navigation ${load}`,
+    );
+  }
+  const { begin, document, trace, nextBegin } = navigations[load];
+  const inLoad = (request) => request.begin >= begin && (nextBegin === undefined || request.begin < nextBegin);
+  const currentLoaderRequests = trace.requests.filter((request) => request.loaderId === trace.loaderId);
+  const firstStatus = currentLoaderRequests.filter((request) => isStatusHref(request.href))
+    .sort((a, b) => a.startMs - b.startMs)[0];
+  const statusRequest = () => {
+    if (firstStatus === undefined) {
+      throw new Error(`navigation ${load} of ${documentPath} has no status request from its main-frame loader`);
+    }
+    const request = netlogRequestFor(firstStatus, requests, toleranceMs);
+    if (request === null) {
+      throw new Error(`navigation ${load} of ${documentPath} has no unique NetLog match for its first status request `
+        + `by exact URL and start time`);
+    }
+    if (!inLoad(request) || !requestBelongsToNavigation(request, navigations[load], devtoolsNavigations, toleranceMs)) {
+      throw new Error(`navigation ${load} of ${documentPath} has a status request outside its navigation`);
+    }
+    return completedNetlogRequest(request, `/api/sessions/status`, load, documentPath);
+  };
+  const needsStatus = counted.some((requestPath) => isStatusHref(hrefOf(requestPath)));
+  const selectedStatus = needsStatus ? statusRequest() : null;
+  const cacheOnly = new Map();
+
   const requestFor = (path) => {
-    const found = requests.find((request) => request.href === hrefOf(path) && inLoad(request));
-    if (found === undefined) {
-      throw new Error(`load ${load} of ${documentPath} has no request for ${path}`);
+    if (path === documentPath) {
+      return document;
     }
-    if (found.end === null) {
-      throw new Error(`the request for ${path} never ends in the netlog`);
+    const href = hrefOf(path);
+    if (isStatusHref(href)) return selectedStatus;
+
+    const traceRequest = currentLoaderRequests.filter((request) => request.href === href)
+      .sort((a, b) => a.startMs - b.startMs)[0];
+    if (traceRequest !== undefined && cacheOnly.has(href)) return cacheOnly.get(href);
+
+    // Ordinary requests are assigned by URL and their DevTools loader within the navigation window. Status requests
+    // have the stricter unique URL/start rule; a Service Worker may start a fetch after its page request begins.
+    const candidates = requests.filter((request) => request.href === href && inLoad(request));
+    const found = candidates.find((request) => requestMatchesNavigation(
+      request, navigations[load], devtoolsNavigations, toleranceMs,
+    ));
+    if (found !== undefined && found.status !== null) {
+      return completedNetlogRequest(found, path, load, documentPath);
     }
-    if (!OK_STATUSES.has(found.status)) {
-      throw new Error(`the request for ${path} answers ${found.status ?? 'no status'}, not 200 or 304`);
+    if (traceRequest !== undefined) {
+      const cached = cachedRequestOf(traceRequest, path, load, documentPath);
+      cacheOnly.set(href, cached);
+      return cached;
     }
-    return found;
+    const unobserved = candidates.find((request) => (
+      devtoolsRequestsFor(request, devtoolsNavigations, toleranceMs).length === 0
+    ));
+    if (unobserved !== undefined) {
+      return completedNetlogRequest(unobserved, path, load, documentPath);
+    }
+    if (candidates.length === 0) {
+      throw new Error(`navigation ${load} of ${documentPath} has no request for ${path}`);
+    }
+    throw new Error(`navigation ${load} of ${documentPath} has no request for ${path} from its main-frame loader`);
   };
   if (document.end === null) {
-    throw new Error(`the document request for ${documentPath} never ends in the netlog`);
+    throw new Error(`the document of ${documentPath} never ends in the netlog`);
   }
-  const countedRequests = counted.map(requestFor);
+  // Paths that name one request, such as the status path's entries of one capture, count that request once.
+  const countedRequests = [...new Set(counted.map((requestPath) => requestFor(requestPath)))];
   const final = countedRequests.reduce((latest, request) => (request.end > latest.end ? request : latest));
-  const voice = background.map(requestFor);
+  const voice = background.map((requestPath) => requestFor(requestPath));
   return {
-    interval_ms: final.end - document.begin,
-    bytes: sumOf(countedRequests.map(bytesOf)),
+    interval_ms: final.end - begin,
+    bytes: sumOf(countedRequests.map((request) => (
+      request === document && request.status === 304 ? 0 : bytesOf(request)
+    ))),
     document_ms: document.end - document.begin,
     last_path: new URL(final.href).pathname + new URL(final.href).search,
     voice_bytes: sumOf(voice.map(bytesOf)),
     voice_ms: voice.length === 0 ? 0 : Math.max(...voice.map((r) => r.end)) - Math.min(...voice.map((r) => r.begin)),
+  };
+}
+
+function completedNetlogRequest(request, path, load, documentPath) {
+  if (request.end === null) {
+    throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} never ends in the netlog`);
+  }
+  if (!OK_STATUSES.has(request.status)) {
+    throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} answers `
+      + `${request.status ?? 'no status'}, not 200 or 304`);
+  }
+  return request;
+}
+
+function cachedRequestOf(request, path, load, documentPath) {
+  const cacheStorage = request.serviceWorkerResponseSource === 'cache-storage';
+  if ((!request.fromServiceWorker && !cacheStorage) || !request.finished || request.failed || request.endMs === null) {
+    throw new Error(`navigation ${load} of ${documentPath}: the request for ${path} is absent from the netlog and `
+      + `DevTools did not report a finished Service Worker or Cache Storage response `
+      + `(requestId=${request.requestId}, loaderId=${request.loaderId}, type=${request.type}, status=${request.status}, `
+      + `startMs=${request.startMs}, fromServiceWorker=${request.fromServiceWorker}, `
+      + `source=${request.serviceWorkerResponseSource}, fromDiskCache=${request.fromDiskCache}, `
+      + `fromPrefetchCache=${request.fromPrefetchCache}, servedFromCache=${request.servedFromCache}, `
+      + `finished=${request.finished}, failed=${request.failed})`);
+  }
+  if (!OK_STATUSES.has(request.status)) {
+    throw new Error(`navigation ${load} of ${documentPath}: the cached request for ${path} answers `
+      + `${request.status ?? 'no status'}, not 200 or 304`);
+  }
+  return {
+    href: request.href,
+    begin: request.startMs,
+    end: request.endMs,
+    status: request.status,
+    hasCoded: false,
+    codedBytes: 0,
+    filteredBytes: 0,
+    fromDevToolsCache: true,
   };
 }

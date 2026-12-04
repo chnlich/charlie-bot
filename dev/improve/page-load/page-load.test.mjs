@@ -1,8 +1,9 @@
 // Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
-// revision, the capture window that feeds the fetch list, and the server-side measure's fields on one procfs sample.
-// The cases use fixed arrays and synthetic captures, with no browser; the measure case starts a loopback HTTP server.
-// The page-load interval itself is tested in netlog-page-load-interval.test.mjs. A test file's name ends in
-// .test.mjs, so the bench-lock naming check reads it as a test.
+// revision, the capture window that feeds the fetch list, the navigation watch's settle rule, and the server-side
+// measure's fields on one procfs sample. The cases use fixed arrays, synthetic captures and synthetic DevTools events,
+// with no browser; the measure case starts a loopback HTTP server. The page-load interval itself is tested in
+// netlog-page-load-interval.test.mjs. A test file's name ends in .test.mjs, so the bench-lock naming check reads it as
+// a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';
@@ -13,6 +14,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { NavigationWatch } from './browser-load.mjs';
 import { windowRequests } from './capture-requests.mjs';
 import { main as measureMain } from './measure-server.mjs';
 import {
@@ -141,6 +143,50 @@ test('the synthetic capture keeps the status request and no URL twice', () => {
   assert.ok(paths.some((itemPath) => itemPath.startsWith('/api/sessions/status')), `no status request in ${paths}`);
   assert.equal(new Set(paths).size, paths.length, `a URL repeats in ${paths}`);
   assert.deepEqual(paths, ['/chat', '/static/app.js', '/api/sessions/status', '/api/badge', '/api/events']);
+});
+
+// Resolves to 'waiting' once `ms` has passed: a navigation that is still waiting at that time has not settled.
+const waitingAfter = (ms) => new Promise((resolve) => setTimeout(() => resolve('waiting'), ms));
+
+test('a new loader ignores an unfinished status request from the previous page', async () => {
+  const document = `${ORIGIN}/chat?session=s1`;
+  const watch = new NavigationWatch('tab');
+  watch.begin(document, [document, `${ORIGIN}/static/app.js`, `${ORIGIN}/api/sessions/status?filter=all&ids=captured`]);
+  const settled = watch.settled().then((trace) => ({ state: 'settled', trace }));
+  const send = (method, params) => watch.onMessage({ sessionId: 'tab', method, params });
+  send('Network.requestWillBeSent', {
+    requestId: 'doc', loaderId: 'new-loader', type: 'Document', timestamp: 1,
+    request: { url: document },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'app', loaderId: 'new-loader', type: 'Script', timestamp: 1.1,
+    request: { url: `${ORIGIN}/static/app.js` },
+  });
+  // The previous page's poll starts after the new main-frame request and never finishes. Its loader keeps it out.
+  send('Network.requestWillBeSent', {
+    requestId: 'old', loaderId: 'old-loader', type: 'XHR', timestamp: 1.2,
+    request: { url: `${ORIGIN}/api/sessions/status?ids=old` },
+  });
+  const status = (ids) => `${ORIGIN}/api/sessions/status?filter=all&ids=${ids}`;
+  send('Network.requestWillBeSent', {
+    requestId: 'painted', loaderId: 'new-loader', type: 'XHR', timestamp: 1.3,
+    request: { url: status('painted') },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'later', loaderId: 'new-loader', type: 'XHR', timestamp: 1.4,
+    request: { url: status('later') },
+  });
+  send('Page.loadEventFired', {});
+  for (const [requestId, timestamp] of [['doc', 1.1], ['app', 1.2]]) {
+    send('Network.loadingFinished', { requestId, timestamp });
+  }
+  assert.equal(await Promise.race([settled, waitingAfter(20)]), 'waiting', 'the first status request is still pending');
+  send('Network.loadingFinished', { requestId: 'painted', timestamp: 1.5 });
+  const result = await settled;
+  assert.equal(result.state, 'settled');
+  const oldStatus = result.trace.requests.find((entry) => entry.requestId === 'old');
+  assert.equal(oldStatus.loaderId, 'old-loader');
+  assert.equal(oldStatus.finished, false);
 });
 
 test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {

@@ -11,13 +11,14 @@ import path from 'node:path';
 import { launchBrowser } from '../../poor-network/chrome.mjs';
 import { startFront } from '../../poor-network/front.mjs';
 import { ShapingProxy } from '../../poor-network/proxy.mjs';
+import { isStatusHref, STATUS_PATH } from './devtools-netlog-correlation.mjs';
 
 // The serve's access key is kept in this local storage item, as the bench's tabs and the capture keep it.
 const ACCESS_KEY_NAME = 'charliebot_access_key';
 // A navigation that has not settled in this time names the requests it still waits for and stops the run.
 const NAVIGATION_TIMEOUT_MS = 120000;
-// The DevTools events that end a request.
-const FINISHED_EVENTS = new Set(['Network.loadingFinished', 'Network.loadingFailed', 'Network.requestServedFromCache']);
+// A request is finished only when DevTools reports a terminal loading event. A cache notification is not completion.
+const FINISHED_EVENTS = new Set(['Network.loadingFinished', 'Network.loadingFailed']);
 
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name.
 // The same openssl call as dev/poor-network/bench.mjs's makeCertificate, which that file does not export.
@@ -74,14 +75,13 @@ export async function startLink({ serve, dir }) {
   };
 }
 
-// The page's own requests and load event, from the tab's DevTools events. A navigation settles when its load event has
-// fired and each expected request has finished inside that navigation. Events from an earlier navigation are ignored.
-class NavigationWatch {
+// The page's own requests and load event, from the tab's DevTools events. Expected requests belong to the main-frame
+// navigation only when their loaderId matches its Document request. The trace also retains requests from old loaders
+// that begin late, so the netlog reader can exclude them from the new navigation.
+export class NavigationWatch {
   #sessionId;
-  #generation = 0;
   #requests = new Map();
-  #pending = new Set();
-  #loaded = false;
+  #navigation = null;
   #wake = null;
 
   constructor(sessionId) {
@@ -93,43 +93,149 @@ class NavigationWatch {
       return;
     }
     const { method, params } = message;
+    if (this.#navigation === null) return;
     if (method === 'Page.loadEventFired') {
-      this.#loaded = true;
+      this.#navigation.loaded = true;
     } else if (method === 'Network.requestWillBeSent') {
-      this.#requests.set(params.requestId, { href: new URL(params.request.url).href, generation: this.#generation });
-    } else if (FINISHED_EVENTS.has(method)) {
+      this.#requestWillBeSent(params);
+    } else if (method === 'Network.responseReceived') {
       const request = this.#requests.get(params.requestId);
-      if (request !== undefined && request.generation === this.#generation) {
-        this.#pending.delete(request.href);
+      if (request !== undefined) {
+        request.status = params.response.status;
+        request.fromServiceWorker = params.response.fromServiceWorker === true;
+        request.serviceWorkerResponseSource = params.response.serviceWorkerResponseSource ?? null;
+        request.fromDiskCache = params.response.fromDiskCache === true;
+        request.fromPrefetchCache = params.response.fromPrefetchCache === true;
       }
+    } else if (method === 'Network.requestServedFromCache') {
+      const request = this.#requests.get(params.requestId);
+      if (request !== undefined) request.servedFromCache = true;
+    } else if (FINISHED_EVENTS.has(method)) {
+      this.#requestFinished(method, params);
     } else {
       return;
     }
     this.#wake?.();
   }
 
-  // Starts a navigation's wait: the load event and each expected request are pending until the navigation settles.
-  begin(expectedHrefs) {
-    this.#generation += 1;
-    this.#loaded = false;
-    this.#pending = new Set(expectedHrefs);
+  #requestWillBeSent(params) {
+    const href = new URL(params.request.url).href;
+    const request = {
+      requestId: params.requestId,
+      loaderId: params.loaderId ?? '',
+      href,
+      type: params.type ?? 'Other',
+      startMs: params.timestamp * 1000,
+      endMs: null,
+      status: null,
+      fromServiceWorker: false,
+      serviceWorkerResponseSource: null,
+      fromDiskCache: false,
+      fromPrefetchCache: false,
+      servedFromCache: false,
+      finished: false,
+      failed: false,
+      navigation: this.#navigation,
+      pendingKey: null,
+    };
+    this.#navigation.requests.push(request);
+    this.#requests.set(params.requestId, request);
+
+    if (request.type === 'Document' && href === this.#navigation.documentHref) {
+      if (this.#navigation.loaderId !== null) {
+        this.#navigation.error = new Error(`the navigation to ${href} sent more than one Document request`);
+      } else if (request.loaderId === '') {
+        this.#navigation.error = new Error(`the navigation to ${href} has no DevTools loaderId`);
+      } else {
+        this.#navigation.loaderId = request.loaderId;
+      }
+    }
+
+    if (request.loaderId !== '' && request.loaderId === this.#navigation.loaderId) {
+      request.pendingKey = this.#pendingKeyOf(href);
+    }
+  }
+
+  #pendingKeyOf(href) {
+    const navigation = this.#navigation;
+    if (isStatusHref(href)) {
+      if (![...navigation.expected].some(isStatusHref)) return null;
+      if (navigation.statusRequestSeen) return null;
+      navigation.statusRequestSeen = true;
+      return STATUS_PATH;
+    }
+    return navigation.expected.has(href) ? href : null;
+  }
+
+  #requestFinished(method, params) {
+    const request = this.#requests.get(params.requestId);
+    if (request === undefined) return;
+    request.finished = method === 'Network.loadingFinished';
+    request.failed = method === 'Network.loadingFailed';
+    request.endMs = params.timestamp === undefined ? null : params.timestamp * 1000;
+    if (request.navigation === this.#navigation && request.pendingKey !== null) {
+      this.#navigation.pending.delete(request.pendingKey);
+    }
+  }
+
+  // Starts a navigation's wait: the load event and each expected request are pending until the navigation settles. The
+  // status request is the first request from the navigation's main-frame loader, matched by path.
+  begin(documentHref, expectedHrefs) {
+    this.#navigation = {
+      documentHref,
+      loaderId: null,
+      requests: [],
+      expected: new Set(expectedHrefs),
+      pending: new Set(expectedHrefs.map((href) => (isStatusHref(href) ? STATUS_PATH : href))),
+      statusRequestSeen: false,
+      loaded: false,
+      error: null,
+    };
   }
 
   settled() {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#wake = null;
-        const state = this.#loaded ? 'fired' : 'not fired';
+        const state = this.#navigation.loaded ? 'fired' : 'not fired';
         reject(new Error(`the load did not settle within ${NAVIGATION_TIMEOUT_MS} ms: the load event has ${state}, `
-          + `still waiting for ${[...this.#pending].join(', ') || 'nothing'}`));
+          + `still waiting for ${[...this.#navigation.pending].join(', ') || 'nothing'}`));
       }, NAVIGATION_TIMEOUT_MS);
       this.#wake = () => {
-        if (!this.#loaded || this.#pending.size > 0) {
+        if (this.#navigation.error !== null) {
+          clearTimeout(timer);
+          this.#wake = null;
+          reject(this.#navigation.error);
+          return;
+        }
+        if (!this.#navigation.loaded || this.#navigation.pending.size > 0) {
           return;
         }
         clearTimeout(timer);
         this.#wake = null;
-        resolve();
+        if (this.#navigation.loaderId === null) {
+          reject(new Error(`the navigation to ${this.#navigation.documentHref} has no main-frame Document request`));
+          return;
+        }
+        resolve({
+          loaderId: this.#navigation.loaderId,
+          requests: this.#navigation.requests.map((request) => ({
+            requestId: request.requestId,
+            loaderId: request.loaderId,
+            href: request.href,
+            type: request.type,
+            startMs: request.startMs,
+            endMs: request.endMs,
+            status: request.status,
+            fromServiceWorker: request.fromServiceWorker,
+            serviceWorkerResponseSource: request.serviceWorkerResponseSource,
+            fromDiskCache: request.fromDiskCache,
+            fromPrefetchCache: request.fromPrefetchCache,
+            servedFromCache: request.servedFromCache,
+            finished: request.finished,
+            failed: request.failed,
+          })),
+        });
       };
       this.#wake();
     });
@@ -148,12 +254,12 @@ async function openTab(browser, { accessKey, origin }) {
   const watch = new NavigationWatch(page.sessionId);
   browser.onMessage((message) => watch.onMessage(message));
   return async (url, expectedPaths) => {
-    watch.begin(expectedPaths.map((expected) => new URL(expected, origin).href));
+    watch.begin(new URL(url).href, expectedPaths.map((expected) => new URL(expected, origin).href));
     const navigation = await page.send('Page.navigate', { url });
     if (navigation.errorText) {
       throw new Error(`the navigation to ${url} failed: ${navigation.errorText}`);
     }
-    await watch.settled();
+    return watch.settled();
   };
 }
 
@@ -161,6 +267,7 @@ async function openTab(browser, { accessKey, origin }) {
 // needs. The browser then shuts down, which completes the network log at `netLogPath`; the profile is removed.
 export async function recordSession({ link, binary, accessKey, profileDir, logPath, netLogPath }, drive) {
   const proxy = await link.startProxy();
+  let result;
   try {
     const browser = await launchBrowser({
       binary,
@@ -171,7 +278,7 @@ export async function recordSession({ link, binary, accessKey, profileDir, logPa
       netLogPath,
     });
     try {
-      await drive(await openTab(browser, { accessKey, origin: link.origin }));
+      result = await drive(await openTab(browser, { accessKey, origin: link.origin }));
     } finally {
       await browser.shutdown();
     }
@@ -182,4 +289,5 @@ export async function recordSession({ link, binary, accessKey, profileDir, logPa
   if (!fs.existsSync(netLogPath)) {
     throw new Error(`Chrome wrote no network log at ${netLogPath}`);
   }
+  return result;
 }

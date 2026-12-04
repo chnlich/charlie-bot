@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
+import { DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
 import { pageLoadFromNetlog } from './netlog-page-load-interval.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -73,7 +74,7 @@ async function main() {
     const target = { host: '127.0.0.1', port: server.address().port };
     const link = await startLink({ serve: target, dir: path.join(scratch, 'tls') });
     try {
-      await recordSession({
+      const [devtoolsNavigation] = await recordSession({
         link,
         binary,
         accessKey: crypto.randomBytes(8).toString('hex'),
@@ -82,11 +83,12 @@ async function main() {
         netLogPath,
       }, async (navigate) => {
         const url = new URL('/', link.origin).href;
-        await navigate(url, [...COUNTED, ...BACKGROUND]);
+        return [await navigate(url, [...COUNTED, ...BACKGROUND])];
       });
       const netlog = redactSearchDomains(JSON.parse(fs.readFileSync(netLogPath, 'utf8')));
       const values = pageLoadFromNetlog(netlog, {
         origin: link.origin, documentPath: '/', counted: COUNTED, background: BACKGROUND, load: 0,
+        devtoolsNavigations: [devtoolsNavigation], toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
       });
       fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
       const redacted = Buffer.from(JSON.stringify(netlog));

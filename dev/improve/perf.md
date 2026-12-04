@@ -102,9 +102,17 @@ the earlier visit. The candidate passes only when both its cold load and its rep
 baseline. A gain on one visit never offsets a regression on the other.
 
 M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. A load's
-page-load interval is the wall-clock length from the start of its document request to the final response byte of the
-counted requests: time that two or more requests share counts once, so concurrent requests never add up, and idle gaps
-count. Each side computes the interval of each load from its own browser netlog, by the same method.
+page-load interval is the wall-clock length from the start of its navigation to the final response byte of the counted
+requests: time that two or more requests share counts once, so concurrent requests never add up, and idle gaps count.
+Each side computes the interval of each load from its own browser netlog, by the same method. A navigation has exactly
+one document: the response that answers its main-frame navigation, whether a network 200 HTML, a 200 HTML fetched by a
+service worker and handed to the navigation, the service worker's headerless answer, or a main-frame 304 that hands
+cached HTML to it (zero network body bytes); a navigation-preload 204 and other service-worker fetches are never
+documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
+request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
+The counted status request is the first `/api/sessions/status` request from the navigation's main-frame loader, matched
+by path and by the unique NetLog request with the same URL and a start within the validated clock tolerance; its end
+and bytes count as any counted request's do.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

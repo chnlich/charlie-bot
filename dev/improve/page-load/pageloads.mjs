@@ -29,14 +29,14 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
-import { pageLoadFromNetlog } from './netlog-page-load-interval.mjs';
+import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
+import { pageLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
 const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
 // The idle voice prefetch: the voice module's static files, which the page requests after its load event.
 const VOICE_PREFETCH_PREFIX = '/static/features/voice/';
 const KIT_REVISION = /^[0-9a-f]{40}$/;
-
 const round3 = (value) => Math.round(value * 1000) / 1000;
 
 function requiredEnv(env, name) {
@@ -61,9 +61,9 @@ export function resultsHeader(label, env) {
     kit_revision: kitRevisionOf(env),
     link: 'poor-network shaping proxy (dev/poor-network/proxy.mjs, LINK profile) in front of the TLS front '
       + '(dev/poor-network/front.mjs), one Chrome session per sample',
-    load_model: 'browser netlog page-load interval: the document request to the final response byte of the counted '
-      + 'requests; cold: a new Chrome session, 10 loads; warm: one session, 5 warm-up and 10 loads; repeat: a new '
-      + 'session with one unmeasured and one measured load, 10 loads',
+    load_model: 'browser netlog page-load interval (dev/improve/perf.md, M3); cold: a new Chrome session, 10 loads; '
+      + 'warm: one session, 5 warm-up and 10 loads; repeat: a new session with one unmeasured and one measured '
+      + 'load, 10 loads',
   };
 }
 
@@ -163,13 +163,56 @@ function netlogPath(outDir, label, page, kind, index) {
   return path.join(outDir, `netlog-${label}-${page}-${kind}-${index}.json`);
 }
 
-// The page-load interval and the rest of one load, read from one netlog file.
-function sampleOf(netlog, file, load, counting) {
-  return { ...pageLoadFromNetlog(netlog, { ...counting, load }), netlog: path.basename(file) };
+// The page-load interval and the rest of one load, read from one netlog file. A refusal names the file, whose name
+// carries the class and the session, and the reader names the navigation.
+function sampleOf(netlog, file, load, counting, devtoolsNavigations) {
+  try {
+    return {
+      ...pageLoadFromNetlog(netlog, {
+        ...counting, load, devtoolsNavigations, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+      }),
+      netlog: path.basename(file),
+    };
+  } catch (error) {
+    throw new Error(`${path.basename(file)}: ${error.message}`, { cause: error });
+  }
 }
 
 function readNetlog(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function verifyClockOffsets(runs, counting) {
+  const observations = [];
+  const failures = [];
+  for (const { kind, file, traces } of runs) {
+    try {
+      const offsets = clockOffsetsOf(requestsOf(readNetlog(file)), {
+        origin: counting.origin,
+        documentPath: counting.documentPath,
+        devtoolsNavigations: traces,
+      });
+      const values = offsets.map((entry) => entry.offsetMs);
+      const rendered = values.map((value) => value.toFixed(3)).join(',');
+      console.log(`CLOCK ${path.basename(file)} navigation_offsets_ms=${rendered} `
+        + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
+      for (const offset of offsets) {
+        observations.push({ kind, file: path.basename(file), ...offset });
+        if (Math.abs(offset.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
+          failures.push(`${kind} navigation ${offset.navigation} in ${path.basename(file)}: ${offset.offsetMs} ms`);
+        }
+      }
+    } catch (error) {
+      failures.push(`${kind} ${path.basename(file)}: ${error.message}`);
+    }
+  }
+  if (failures.length > 0) {
+    const offsets = observations.map((entry) => `${entry.kind} navigation ${entry.navigation} `
+      + `in ${entry.file}: ${entry.offsetMs} ms`).join('; ');
+    throw new Error(`the NetLog and DevTools clock check failed at tolerance ${DEVTOOLS_CLOCK_TOLERANCE_MS} ms: `
+      + `${failures.join('; ')}. Observed offsets: ${offsets || 'none'}`);
+  }
+  return observations;
 }
 
 // Measures one page's cold, warm and repeat samples. Each session's profile is fresh and removed after the session.
@@ -181,47 +224,61 @@ async function measurePage({ page, label, outDir, link, binary, accessKey, items
   const expected = items.map((item) => item.path);
   const session = async (file, drive) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
-    await recordSession({
+    return recordSession({
       link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
     }, drive);
   };
 
   const cold = [];
+  const coldRuns = [];
   for (let i = 0; i < samples.cold; i += 1) {
     const file = netlogPath(outDir, label, page, 'cold', i);
-    await session(file, async (navigate) => navigate(url, expected));
-    cold.push(sampleOf(readNetlog(file), file, 0, counting));
+    const traces = await session(file, async (navigate) => [await navigate(url, expected)]);
+    coldRuns.push({ kind: 'cold', file, traces });
+    cold.push({ file, traces });
   }
 
   const warmLoads = samples.warmUp + samples.warm;
   const warmFile = netlogPath(outDir, label, page, 'warm', 0);
-  await session(warmFile, async (navigate) => {
-    for (let i = 0; i < warmLoads; i += 1) await navigate(url, expected);
+  const warmTraces = await session(warmFile, async (navigate) => {
+    const traces = [];
+    for (let i = 0; i < warmLoads; i += 1) traces.push(await navigate(url, expected));
+    return traces;
   });
+  const warmRun = { kind: 'warm', file: warmFile, traces: warmTraces };
+  const warmRuns = [warmRun];
   const warmNetlog = readNetlog(warmFile);
   const warm = [];
   for (let load = samples.warmUp; load < warmLoads; load += 1) {
-    warm.push(sampleOf(warmNetlog, warmFile, load, counting));
+    warm.push(load);
   }
 
+  const repeatRuns = [];
   const repeat = [];
   for (let i = 0; i < samples.repeat; i += 1) {
     const file = netlogPath(outDir, label, page, 'repeat', i);
-    await session(file, async (navigate) => {
-      await navigate(url, expected);
-      await navigate(url, expected);
+    const traces = await session(file, async (navigate) => {
+      const unmeasured = await navigate(url, expected);
+      const measured = await navigate(url, expected);
+      return [unmeasured, measured];
     });
-    repeat.push(sampleOf(readNetlog(file), file, 1, counting));
+    repeatRuns.push({ kind: 'repeat', file, traces });
+    repeat.push({ file, traces });
   }
+
+  verifyClockOffsets([...coldRuns, ...warmRuns, ...repeatRuns], counting);
+  const coldSamples = cold.map(({ file, traces }) => sampleOf(readNetlog(file), file, 0, counting, traces));
+  const warmSamples = warm.map((load) => sampleOf(warmNetlog, warmFile, load, counting, warmTraces));
+  const repeatSamples = repeat.map(({ file, traces }) => sampleOf(readNetlog(file), file, 1, counting, traces));
 
   return {
     fetch_list: expected,
-    cold: seriesSummary(cold),
-    warm: seriesSummary(warm),
-    repeat: seriesSummary(repeat),
+    cold: seriesSummary(coldSamples),
+    warm: seriesSummary(warmSamples),
+    repeat: seriesSummary(repeatSamples),
     voice_prefetch: {
-      bytes: summarize(cold.map((rep) => rep.voice_bytes)),
-      ms: summarize(cold.map((rep) => rep.voice_ms)),
+      bytes: summarize(coldSamples.map((rep) => rep.voice_bytes)),
+      ms: summarize(coldSamples.map((rep) => rep.voice_ms)),
     },
   };
 }

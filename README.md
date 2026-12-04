@@ -166,7 +166,7 @@ release. By workflow:
 
 - `charliebot triage` — scan a window of failed runs and error logs for grouped failure signatures
 - `charliebot gc-trash` — inspect and purge quarantined worktree trash
-- `charliebot disk-sweep list` — print every disk-sweep candidate with its action and reason; removes nothing
+- `charliebot disk-sweep list` — print every disk-sweep candidate with its action and reason, then the standing classes (`disk_sweep.classes`) with the children they would select; removes nothing
 - `charliebot backup restore` — restore one snapshot of the profile home into an empty directory
 
 `charliebot --help` lists every subcommand the binary carries, including the internal hooks and

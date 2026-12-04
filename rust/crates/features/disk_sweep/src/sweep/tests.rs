@@ -13,6 +13,7 @@ use tempfile::tempdir;
 use walkdir::WalkDir;
 
 use super::{SweepAction, SweepMode, SweepRoots, run_sweep};
+use crate::config::DiskSweepConfig;
 
 fn fixture(base: &Path) -> SweepRoots {
   let roots = SweepRoots {
@@ -20,7 +21,7 @@ fn fixture(base: &Path) -> SweepRoots {
     scratch_root: base.join("scripts"),
     sessions_root: base.join("sessions"),
     proc_root: base.join("proc"),
-    reference_command: None,
+    disk_sweep: DiskSweepConfig::default(),
   };
   for path in [&roots.worktree_root, &roots.scratch_root, &roots.sessions_root, &roots.proc_root] {
     fs::create_dir_all(path).unwrap();
@@ -1014,7 +1015,7 @@ async fn test_reference_command_keeps_the_named_worktree_and_not_one_whose_name_
   let ten = closed_worktree(&roots, &repo, "wt-10");
   let records = root.path().join("records.json");
   fs::write(&records, json!([{"submit_cwd": ten.to_str().unwrap(), "state": "RUNNING"}]).to_string()).unwrap();
-  roots.reference_command = Some(format!("cat {}", records.display()));
+  roots.disk_sweep.reference_command = Some(format!("cat {}", records.display()));
 
   let report = run(&roots, SweepMode::List, utc("2026-01-20T00:00:00Z")).await;
   assert_eq!(row_reason(&report, &ten), (SweepAction::Skip, "external-reference".to_string()));
@@ -1031,7 +1032,7 @@ async fn test_failing_or_non_array_reference_command_fails_the_sweep_and_removes
   let now = utc("2026-01-20T00:00:00Z");
 
   for command in ["exit 1", "echo '{}'"] {
-    roots.reference_command = Some(command.to_string());
+    roots.disk_sweep.reference_command = Some(command.to_string());
     let result = run_sweep(roots.clone(), SweepMode::Apply, now, remove_worktree).await;
     assert!(result.is_err(), "reference command {command:?} must fail the sweep");
     assert!(worktree.is_dir(), "reference command {command:?} must not remove anything");

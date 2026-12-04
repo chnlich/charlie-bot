@@ -1,0 +1,76 @@
+//! The tree scan a candidate passes through, and the age line a tree must cross. A tree's age is the newest
+//! modification time of any entry in it, so one changed file renews the whole tree.
+
+use std::collections::HashSet;
+use std::fs::Metadata;
+use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use walkdir::WalkDir;
+
+/// What one walk of a candidate's tree finds. The walk does not follow symbolic links.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TreeScan {
+  /// The newest modification time of any entry, in nanoseconds since the Unix epoch.
+  pub newest_nanos: i128,
+  /// The allocated bytes of the tree, each inode counted once.
+  pub bytes: u64,
+  /// Whether any entry is a socket, listening or not.
+  pub has_socket: bool,
+}
+
+impl TreeScan {
+  /// Walks the tree at `path`, or returns `None` when its root vanished before the walk reached it. An entry that
+  /// vanishes during the walk is gone and contributes nothing. Any other read failure is an error for the whole run.
+  pub(super) fn of(path: &Path) -> Result<Option<Self>> {
+    let mut newest: Option<i128> = None;
+    let mut bytes = 0;
+    let mut has_socket = false;
+    let mut inodes = HashSet::new();
+    for entry in WalkDir::new(path) {
+      let entry = match entry {
+        Ok(entry) => entry,
+        Err(error) if error.io_error().is_some_and(is_gone) => continue,
+        Err(error) => {
+          return Err(error).with_context(|| format!("walking {}", path.display()));
+        }
+      };
+      let metadata = match entry.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.io_error().is_some_and(is_gone) => continue,
+        Err(error) => {
+          return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
+        }
+      };
+      newest = Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
+      has_socket |= metadata.file_type().is_socket();
+      if inodes.insert((metadata.dev(), metadata.ino())) {
+        bytes += metadata.blocks() * 512;
+      }
+    }
+    Ok(newest.map(|newest_nanos| TreeScan { newest_nanos, bytes, has_socket }))
+  }
+}
+
+/// Whether a tree whose newest entry changed at `newest_nanos` has been unchanged for longer than `hours` at `now`.
+pub(super) fn unchanged_longer_than(now: DateTime<Utc>, hours: u64, newest_nanos: i128) -> bool {
+  now_nanos(now) - newest_nanos > i128::from(hours) * 3_600 * NANOS_PER_SECOND
+}
+
+/// Whether a read error says the entry no longer exists.
+pub(super) fn is_gone(error: &io::Error) -> bool {
+  error.kind() == io::ErrorKind::NotFound
+}
+
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+fn now_nanos(now: DateTime<Utc>) -> i128 {
+  i128::from(now.timestamp()) * NANOS_PER_SECOND + i128::from(now.timestamp_subsec_nanos())
+}
+
+fn mtime_nanos(metadata: &Metadata) -> i128 {
+  i128::from(metadata.mtime()) * NANOS_PER_SECOND + i128::from(metadata.mtime_nsec())
+}

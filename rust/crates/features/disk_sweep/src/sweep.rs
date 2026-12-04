@@ -18,7 +18,7 @@ use serde_json::Value;
 use walkdir::{DirEntry, WalkDir};
 
 use crate::config::{self, DiskSweepConfig};
-use crate::{archive, git, linked, process, references};
+use crate::{archive, git, linked, process, references, standing};
 
 const CLOSED_WORKTREE_DAYS: i64 = 3;
 const KEPT_WORKTREE_DAYS: i64 = 14;
@@ -30,8 +30,8 @@ pub struct SweepRoots {
   pub scratch_root: PathBuf,
   pub sessions_root: PathBuf,
   pub proc_root: PathBuf,
-  /// The `disk_sweep.reference_command`, run once per scan. `None` runs no external reference check.
-  pub reference_command: Option<String>,
+  /// The `disk_sweep:` section: its standing classes, and its `reference_command`, which runs once per scan.
+  pub disk_sweep: DiskSweepConfig,
 }
 
 impl SweepRoots {
@@ -41,7 +41,7 @@ impl SweepRoots {
       scratch_root: PathBuf::from(&cfg.paths.scratch_dir),
       sessions_root: cfg.sessions_dir(),
       proc_root: PathBuf::from(proc_identity::PROC_ROOT),
-      reference_command: cfg.section::<DiskSweepConfig>(config::NAME).reference_command.clone(),
+      disk_sweep: cfg.section::<DiskSweepConfig>(config::NAME).clone(),
     }
   }
 }
@@ -226,6 +226,8 @@ pub struct SweepReport {
   pub rows: Vec<SweepRow>,
   pub unreadable_proc_count: usize,
   pub failures: Vec<SweepFailure>,
+  /// The standing classes' selection. Selection only: no apply step removes these candidates yet.
+  pub standing: Vec<standing::ClassSelection>,
 }
 
 impl SweepReport {
@@ -244,10 +246,12 @@ impl SweepReport {
     self.rows.iter().filter(|row| row.action == SweepAction::Skip).count()
   }
 
-  /// The `charliebot disk-sweep list` output: every candidate as a TSV row, then the total line.
+  /// The `charliebot disk-sweep list` output: every candidate as a TSV row, then the total line, then the standing
+  /// classes' lines. The total counts the rows only.
   pub fn list_lines(&self) -> String {
     let mut lines: Vec<String> = self.rows.iter().map(SweepRow::to_tsv).collect();
     lines.push(self.total_line());
+    lines.extend(standing::list_lines(&self.standing));
     lines.join("\n") + "\n"
   }
 
@@ -336,6 +340,8 @@ struct ScanResult {
 }
 
 fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
+  // First, so a standing class that fails its guards stops the whole run before any path is looked at.
+  let standing = standing::select(&roots.disk_sweep, standing::Inputs { now, uid: standing::current_uid() })?;
   let worktree_root = absolute(&roots.worktree_root)?;
   let scratch_root = absolute(&roots.scratch_root)?;
   let groups = load_run_groups(&roots.sessions_root)?;
@@ -352,7 +358,7 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
     }
   }
   // The command runs once per scan. Its failure returns here, before any removal, so the whole sweep removes nothing.
-  if let Some(command) = &roots.reference_command {
+  if let Some(command) = &roots.disk_sweep.reference_command {
     let records = references::load(command)?;
     for row in &mut rows {
       if row.action != SweepAction::Skip && references::names(&records, &row.path) {
@@ -382,7 +388,7 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
     }
   }
   Ok(ScanResult {
-    report: SweepReport { rows, unreadable_proc_count: unreadable.len(), failures: Vec::new() },
+    report: SweepReport { rows, unreadable_proc_count: unreadable.len(), failures: Vec::new(), standing },
     unreadable,
   })
 }

@@ -22,6 +22,7 @@ use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::reply_order;
 use charliebot_store::{ChatEvent, Store};
+use charliebot_tasks::session_turn::RECEIVED_AT_FIELD;
 use charliebot_tasks::task_input_prompt::input_text;
 use charliebot_tasks::turn_hooks::{last_received_index, received_receipts};
 use serde_json::{Value, json};
@@ -198,7 +199,7 @@ fn list_names(unset: &[StatusList]) -> String {
 /// text the prompt renders for it, and the item count of each list left unset.
 fn reread_reason(input: &TurnInput, last: usize, unset: &[StatusList]) -> String {
   let event = &input.turn[last];
-  let received = event["received_at"].as_str().unwrap_or_default();
+  let received = event[RECEIVED_AT_FIELD].as_str().unwrap_or_default();
   let text = input_text(event, input.last_input_provenance.as_deref());
   let opening = reply::message_opening(&text);
   let counts: Vec<String> = unset

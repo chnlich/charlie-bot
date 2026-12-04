@@ -29,6 +29,7 @@ use charliebot_store::reply_order::Receipt;
 use serde_json::{Value, json};
 
 use crate::completion::TaskCompletion;
+use crate::session_turn::RECEIVED_AT_FIELD;
 
 /// The file that holds the turn-end check list, relative to the served repo.
 pub const HOOKS_FILE: &str = "hooks/turn_end.json";
@@ -154,7 +155,7 @@ async fn last_input_provenance(features: &FeatureContext, turn: &[Value]) -> any
 pub fn received_receipts(turn: &[Value]) -> anyhow::Result<Vec<Receipt>> {
   let mut receipts = Vec::new();
   for event in turn {
-    let Some(received_at) = event["received_at"].as_str() else { continue };
+    let Some(received_at) = event[RECEIVED_AT_FIELD].as_str() else { continue };
     let at = UtcDateTime::parse(received_at).with_context(|| format!("parse received_at {received_at}"))?;
     let input_event_id = event["id"].as_str().unwrap_or_default().to_string();
     receipts.push(Receipt { input_event_id, run_id: String::new(), at });

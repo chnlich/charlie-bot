@@ -23,6 +23,8 @@ pub const TURN_TEXT_HEAD: usize = 700;
 pub const TURN_TEXT_TAIL: usize = 300;
 /// The most content characters the turn text carries; the bound drops the oldest tool events first.
 pub const TURN_TEXT_BOUND: usize = 32_000;
+/// The field [`split_turn`] stamps on each input event of a turn: the moment the running run received the input.
+pub const RECEIVED_AT_FIELD: &str = "received_at";
 
 /// The time prefix of one line: the first 19 characters of the event's timestamp.
 const TIMESTAMP_CHARS: usize = 19;
@@ -54,7 +56,7 @@ pub fn split_turn(
   for event in &mut turn {
     let Some(id) = event["id"].as_str() else { continue };
     if let Some(receipt) = receipts.iter().find(|receipt| receipt.input_event_id == id) {
-      event["received_at"] = json!(receipt.at.to_str());
+      event[RECEIVED_AT_FIELD] = json!(receipt.at.to_str());
     }
   }
   Ok(turn)
@@ -70,12 +72,12 @@ pub fn values_from(loaded: &[SharedChatEvent], start: usize) -> Vec<Value> {
 /// event has no moment, and its checks look back to the previous `master_done` instead.
 pub fn last_input_at(turn: &[Value]) -> Option<UtcDateTime> {
   let index = last_received_index(turn)?;
-  UtcDateTime::parse(turn[index]["received_at"].as_str()?).ok()
+  UtcDateTime::parse(turn[index][RECEIVED_AT_FIELD].as_str()?).ok()
 }
 
 /// The index of the turn's last event that the running run stamped `received_at` on: its last input.
 pub fn last_received_index(turn: &[Value]) -> Option<usize> {
-  turn.iter().rposition(|event| event["received_at"].is_string())
+  turn.iter().rposition(|event| event[RECEIVED_AT_FIELD].is_string())
 }
 
 /// The kind of one rendered entry. A tool entry is droppable when the text exceeds the bound.
@@ -146,7 +148,7 @@ fn turn_entries(turn: &[Value]) -> Vec<Entry> {
   for event in turn {
     let at = time_prefix(event);
     let event_type = event["type"].as_str().unwrap_or_default();
-    if event.get("received_at").is_some_and(Value::is_string) {
+    if event.get(RECEIVED_AT_FIELD).is_some_and(Value::is_string) {
       entries.push(Entry::new(Kind::Core, format!("{at}{event_type}: "), input_body(event)));
       continue;
     }

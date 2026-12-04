@@ -10,7 +10,7 @@ use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, WEEKLY_WINDOW_MINUTES, member_reading_from_windows,
+  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, WEEKLY_WINDOW_MINUTES, member_reading_from_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -56,7 +56,7 @@ impl OpenCodeQuotaAccount {
     let mut state = self.state.current.lock().expect("the OpenCode quota state is not poisoned");
     if state.last_error != note {
       let reason = format!("the OpenCode credential store {} does not exist", self.db.display());
-      tracing::error!(provider = PROVIDER, account = DEFAULT_ACCOUNT_LABEL, error = %reason, "ext_usage_poll_error");
+      tracing::error!(provider = PROVIDER, account = DEFAULT_ACCOUNT_LABEL, error = %reason, "{}", POLL_ERROR_EVENT);
     }
     state.last_error = note.to_string();
     None
@@ -240,11 +240,7 @@ mod tests {
     let events = charliebot_core::test_support::RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(events.clone()));
     let reports = |events: &charliebot_core::test_support::RecordedEvents| {
-      events
-        .events()
-        .iter()
-        .filter(|event| event.get("message").is_some_and(|text| text == "ext_usage_poll_error"))
-        .count()
+      events.events().iter().filter(|event| event.get("message").is_some_and(|text| text == POLL_ERROR_EVENT)).count()
     };
 
     for _ in 0..3 {

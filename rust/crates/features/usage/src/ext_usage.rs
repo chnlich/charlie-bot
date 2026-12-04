@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use charliebot_registry::usage::{PANEL_PROVIDER, PANEL_PROVIDER_LABEL, QuotaAccount};
+use charliebot_registry::usage::{PANEL_PROVIDER, PANEL_PROVIDER_LABEL, POLL_ERROR_EVENT, QuotaAccount};
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -129,7 +129,7 @@ fn cache_key(account: &dyn QuotaAccount) -> String {
 pub async fn poll_loop(panel: Arc<Panel>, host: Arc<dyn PollHost>) {
   loop {
     if let Err(error) = poll_round(&panel, host.as_ref()).await {
-      tracing::error!(error = %format!("{error:#}"), "ext_usage_poll_error");
+      tracing::error!(error = %format!("{error:#}"), "{}", POLL_ERROR_EVENT);
       tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
     }
   }
@@ -151,7 +151,8 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
           provider = account.provider(),
           account = account.label(),
           error = %format!("{error:#}"),
-          "ext_usage_poll_error"
+          "{}",
+          POLL_ERROR_EVENT
         );
         None
       }

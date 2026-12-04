@@ -950,6 +950,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_registry::usage::SWEEP_FILE_DELETE_FAILED_EVENT`.",
   },
   OwnerRow {
+    name: "ext_usage_poll_error",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::usage::POLL_ERROR_EVENT`; every usage source logs a failed fetch under that name.",
+  },
+  OwnerRow {
     name: "claude-transcripts",
     owner: "runtime/registry",
     hint: "Use `charliebot_registry::usage::CLAUDE_TRANSCRIPTS_CATEGORY`.",

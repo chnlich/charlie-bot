@@ -89,6 +89,10 @@ pub const CODEX_TURN_COMPLETED: &str = "turn.completed";
 /// matches this one name.
 pub const UNKNOWN_LIMIT_SHAPE_EVENT: &str = "ext_usage_unknown_limit_shape";
 
+/// The log event that an external usage source emits when one fetch fails. The usage poll loop and each source emit
+/// it, so one alert name covers every account.
+pub const POLL_ERROR_EVENT: &str = "ext_usage_poll_error";
+
 /// The log event a cold-storage sweep source emits when it cannot list one of its directories.
 pub const SWEEP_DIR_SCAN_FAILED_EVENT: &str = "storage_cool_dir_scan_failed";
 /// The log event a sweep source emits when it cannot read one file's metadata.

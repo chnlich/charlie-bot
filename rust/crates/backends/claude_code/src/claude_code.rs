@@ -57,15 +57,17 @@ fn receives_agent_tool(run_kind: RunKind) -> bool {
 }
 
 /// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
-/// and the run kind receives it.
+/// and the run kind receives it. A review run also denies `Read` of image and PDF files, so its request stays text.
 fn headless_disallowed_tools(run_kind: RunKind, enable_subagents: bool) -> String {
-  let mut tools = vec![HEADLESS_DISALLOWED_TOOLS];
+  let mut tools = vec![HEADLESS_DISALLOWED_TOOLS.to_string()];
   match run_kind {
-    RunKind::Review => tools.push(SKILL_TOOL),
-    RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => tools.push("ReportFindings"),
+    RunKind::Review => tools.extend([SKILL_TOOL.to_string(), claude_launch::review_non_text_read_rules()]),
+    RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration | RunKind::ScheduledStep => {
+      tools.push("ReportFindings".to_string())
+    }
   }
   if !(enable_subagents && receives_agent_tool(run_kind)) {
-    tools.push(AGENT_TOOL);
+    tools.push(AGENT_TOOL.to_string());
   }
   tools.join(",")
 }
@@ -1533,6 +1535,19 @@ mod tests {
           "{run_kind:?} with enable_subagents {enable_subagents}: {tools}"
         );
       }
+    }
+  }
+
+  /// A review run denies `Read` of image and PDF files and keeps the rest of its list. No other run kind carries a
+  /// `Read` rule.
+  #[test]
+  fn only_the_review_list_denies_reading_image_and_pdf_files() {
+    let review = disallowed_tools_value(&headless_command(RunKind::Review, false));
+    let rest = review.split(',').filter(|tool| !tool.starts_with("Read(")).collect::<Vec<_>>().join(",");
+    assert_eq!(rest, format!("{HEADLESS_DISALLOWED_TOOLS},{SKILL_TOOL},{AGENT_TOOL}"));
+    assert!(review.contains("Read(//**/*.png)"), "{review}");
+    for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Iteration, RunKind::ScheduledStep] {
+      assert!(!disallowed_tools_value(&headless_command(run_kind, false)).contains("Read("), "{run_kind:?}");
     }
   }
 

@@ -23,7 +23,7 @@ pub const SKIP_PERMISSIONS_FLAG: &str = "--dangerously-skip-permissions";
 const GOOGLE_API_KEY_VARS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 
 /// The image extensions a backend passes as image input (`base.IMAGE_MIME_BY_EXT`).
-const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 /// The MIME type of an upload filename's extension, or `None` when the backend does not pass it as an image. The
 /// extension is the text after the last dot, lowercased.

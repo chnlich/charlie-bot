@@ -11,7 +11,9 @@ the server's `charliebot-web` MCP tool instead, which `features/web_search` serv
 The package registers the `claude_code:` section. `enable_subagents` (default false) gives manager turns, work runs
 and improve iterations Claude Code's own subagents (the `Agent` tool): `headless_disallowed_tools` leaves `Agent` off
 those run kinds' `--disallowed-tools` value. Review runs, scheduled steps, one-shot runs and compaction always
-disallow `Agent`, and the setup check reads the work-run list with the switch on. The server re-reads
+disallow `Agent`, and the setup check reads the work-run list with the switch on. Review runs also disallow `Read` of
+image and PDF files (`review_non_text_read_rules`): such a Read returns a non-text content block, and a review request
+carries text blocks only. The server re-reads
 `config.yaml` for each run, so an edit reaches the next run without a restart.
 
 ## Public API

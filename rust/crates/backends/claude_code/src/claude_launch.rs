@@ -1,5 +1,6 @@
 //! Claude CLI command settings and headless environment names.
 
+use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
 pub use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use charliebot_registry::backend::Env;
@@ -164,6 +165,20 @@ fn add_read_budget_hooks(
   session_start.push(json!({"matcher": "compact", "hooks": [hook]}));
 }
 
+/// The `--disallowed-tools` rules a review run carries: `Read` of each image or PDF file, in lower and upper case. A
+/// `Read` of those files returns an image or document content block, and a review request carries text blocks only, so
+/// the Read is denied and its result is text instead.
+pub fn review_non_text_read_rules() -> String {
+  IMAGE_EXTENSIONS
+    .iter()
+    .copied()
+    .chain(["pdf"])
+    .flat_map(|extension| [extension.to_string(), extension.to_uppercase()])
+    .map(|extension| format!("Read(//**/*.{extension})"))
+    .collect::<Vec<_>>()
+    .join(",")
+}
+
 /// The one settings object every headless Claude process receives for its run kind. A manager turn
 /// passes its run id, which the read-budget hook entries need.
 pub fn headless_claude_settings(
@@ -248,4 +263,21 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
     }
   }
   result
+}
+
+#[cfg(test)]
+mod tests {
+  use super::review_non_text_read_rules;
+
+  #[test]
+  fn review_rules_deny_each_image_and_pdf_extension_in_both_cases() {
+    let rules = review_non_text_read_rules();
+    let rules = rules.split(',').collect::<Vec<_>>();
+    for extension in ["png", "jpg", "jpeg", "gif", "webp", "pdf"] {
+      for case in [extension.to_string(), extension.to_uppercase()] {
+        let rule = format!("Read(//**/*.{case})");
+        assert!(rules.contains(&rule.as_str()), "missing {rule} in {rules:?}");
+      }
+    }
+  }
 }

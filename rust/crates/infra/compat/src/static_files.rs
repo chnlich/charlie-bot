@@ -158,31 +158,7 @@ pub fn serve(
   if !metadata.is_file() {
     return responses::http_exception(StatusCode::NOT_FOUND);
   }
-  file_response(&full_path, &metadata, mime_types, None, served.etag, method, headers)
-}
-
-/// Serve one known file with its validators and a caller-selected media type.
-pub fn serve_file(path: &Path, content_type: &str, method: &Method, headers: &HeaderMap) -> Response {
-  if method != Method::GET && method != Method::HEAD {
-    return responses::http_exception(StatusCode::METHOD_NOT_ALLOWED);
-  }
-  let metadata = match std::fs::metadata(path) {
-    Ok(metadata) => metadata,
-    Err(error) => {
-      return match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename => {
-          responses::http_exception(StatusCode::NOT_FOUND)
-        }
-        std::io::ErrorKind::InvalidInput => responses::http_exception(StatusCode::NOT_FOUND),
-        std::io::ErrorKind::PermissionDenied => responses::http_exception(StatusCode::UNAUTHORIZED),
-        _ => responses::internal_error("OSError", format!("{}: {error}", path.display())),
-      };
-    }
-  };
-  if !metadata.is_file() {
-    return responses::http_exception(StatusCode::NOT_FOUND);
-  }
-  file_response(path, &metadata, &MimeTypes::builtin(), Some(content_type), EtagSource::Identity, method, headers)
+  file_response(&full_path, &metadata, mime_types, served.etag, method, headers)
 }
 
 /// The 500 a mount answers while its directory is missing or not a directory.
@@ -217,17 +193,11 @@ impl FileHeaders {
     path: &Path,
     metadata: &std::fs::Metadata,
     mime_types: &MimeTypes,
-    override_content_type: Option<&str>,
     content_encoding: Option<&'static str>,
     etag_source: EtagSource,
   ) -> std::io::Result<FileHeaders> {
-    let content_type = override_content_type.map_or_else(
-      || {
-        let guessed = mime_types.guess_type(&paths::display(path)).unwrap_or(TEXT_PLAIN);
-        mimetypes::with_utf8_charset(guessed)
-      },
-      str::to_string,
-    );
+    let guessed = mime_types.guess_type(&paths::display(path)).unwrap_or(TEXT_PLAIN);
+    let content_type = mimetypes::with_utf8_charset(guessed);
     let mtime = timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec());
     let etag = match etag_source {
       EtagSource::Identity => file_identity_etag(metadata, content_encoding.is_some()),
@@ -293,17 +263,15 @@ fn file_response(
   path: &Path,
   metadata: &std::fs::Metadata,
   mime_types: &MimeTypes,
-  override_content_type: Option<&str>,
   etag_source: EtagSource,
   method: &Method,
   headers: &HeaderMap,
 ) -> Response {
   let (path, metadata, encoding, vary) = precompressed(path, metadata, headers);
-  let mut file_headers =
-    match FileHeaders::of(&path, &metadata, mime_types, override_content_type, encoding, etag_source) {
-      Ok(headers) => headers,
-      Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
-    };
+  let mut file_headers = match FileHeaders::of(&path, &metadata, mime_types, encoding, etag_source) {
+    Ok(headers) => headers,
+    Err(error) => return responses::internal_error("OSError", format!("{}: {error}", path.display())),
+  };
   if vary {
     file_headers.vary_accept_encoding = true;
   }
@@ -584,7 +552,7 @@ fn identity_etag(mtime: f64, size: u64, precompressed: bool) -> String {
   format!("\"{:x}\"", Md5::digest(etag_base.as_bytes()))
 }
 
-/// The identity ETag of a file version, as [`serve_file`] and the static tree serve it. A handler whose coded form of
+/// The identity ETag of a file version, as the static tree serves it. A handler whose coded form of
 /// the file names the identity answer's tag starts from this one.
 pub fn file_identity_etag(metadata: &std::fs::Metadata, precompressed: bool) -> String {
   identity_etag(timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()), metadata.size(), precompressed)

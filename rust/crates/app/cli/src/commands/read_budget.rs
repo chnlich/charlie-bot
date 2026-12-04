@@ -10,11 +10,12 @@
 //! replaces the text the model reads with the withhold notice, and the result counts nothing. A
 //! failure or another tool's output passes whole, is counted, and carries the over-budget notice as
 //! `additionalContext`. Exempt material — whole reads of rule and skill files, child conclusions and
-//! session status, approval objects, the user's decisions, and the outcome of a CharlieBot write command that is the
-//! only command of its call — is never counted and never withheld, unless a glob or a `$` word names its decision
-//! path: the hook cannot resolve that word, so the read counts. A write's outcome stays exempt whatever its
-//! arguments name. A Bash command is judged as the agent wrote it: the foreground cap rewrites it into a call line
-//! before this hook reads it, and `foreground_call::judged_input` decodes that line first.
+//! session status, approval objects, the user's decisions, and the outcome of a CharlieBot write command whose call has
+//! no other material — is never counted and never withheld, unless a glob or a `$` word names its decision path: the
+//! hook cannot resolve that word, so the read counts. A write's outcome stays exempt whatever its arguments name. A
+//! Bash call's `cd`, a command whose output is discarded to `/dev/null` or a file, and a stdin-only filter of an exempt
+//! read's output bring no material (`material.rs`). A Bash command is judged as the agent wrote it: the foreground cap
+//! rewrites it into a call line before this hook reads it, and `foreground_call::judged_input` decodes that line first.
 //!
 //! The session's own rule files are the markdown files its `CLAUDE.md` names in backticks and the
 //! rule files those files name in backticks, transitively. A partial read of one of them counts.
@@ -58,6 +59,7 @@ use serde_json::{Map, Value, json};
 
 mod foreground_call;
 use foreground_call::judged_input;
+mod material;
 
 /// The small-material budget of one turn, in characters (Direct Work, `prompts/master.md`).
 pub const BUDGET_CHARS: usize = 16_000;
@@ -106,9 +108,10 @@ const SESSION_DIALOG: &str = "dialog";
 const SESSION_CONCLUSION: &str = "conclusion";
 
 /// The CharlieBot verbs whose call writes its record and prints that write's own outcome. A call of one of them, as
-/// the only command of its Bash call, passes uncounted and unwithheld. A `--help` call is not a write: it prints
-/// static help. `artifact wrap` prints a whole page and `artifact check` prints a page check's report, so neither is
-/// listed. The `plan` verbs print plan records, which this list does not measure, so they keep the coordination class.
+/// the only command of its Bash call that brings material, passes uncounted and unwithheld. A `--help` call is not a
+/// write: it prints static help. `artifact wrap` prints a whole page and `artifact check` prints a page check's report,
+/// so neither is listed. The `plan` verbs print plan records, which this list does not measure, so they keep the
+/// coordination class.
 const WRITE_VERBS: &[&[&str]] = &[
   &["web", "reply"],
   &["web", "status", "set"],
@@ -142,10 +145,6 @@ const DECISION_NAME: &str = concat!(
   r#"(plan|understanding)_[^\s/'"]*\.html|(report|findings)\.md|"#,
   r#"SKILL\.md|LESSONS\.md|CLAUDE\.md|AGENTS\.md|prompts/|\.claude/rules/"#,
 );
-
-/// A stream duplicated into another (`2>&1`), and a stream written to a file (`>f`, `2>f`, `>>f`, `&>f`).
-const STREAM_DUP: &str = r"\d*>&(\d+|-)";
-const STREAM_FILE: &str = r"(\d*|&)>>?[ \t]*[^\s&;|<>()`]+";
 
 #[derive(Parser)]
 #[command(
@@ -507,16 +506,20 @@ fn read_class(
   (whole && is_session_rule_file(path, cwd, session_rules)).then_some("rule_skill")
 }
 
-/// Whether the command reads one rule file whole: `cat` with that one path, and no pipe or other
-/// shell syntax.
+/// Whether the command reads one rule file whole: `cat` with that one path, and no other command of material. A `cd`
+/// prefix or a discarded output does not change it, and a pipe or a second command does.
 fn is_whole_cat_of_rule_file(command: &str, cwd: Option<&str>, session_rules: &[String]) -> bool {
-  if has_shell_control(command) {
+  let Some(commands) = material::material_commands(command, is_exempt_read) else {
     return false;
-  }
-  match command.split_whitespace().collect::<Vec<&str>>().as_slice() {
-    ["cat", path] => {
-      let path = path.trim_matches(['\'', '"']);
-      path_class(path, cwd) == Some("rule_skill") || is_session_rule_file(path, cwd, session_rules)
+  };
+  let [only] = commands.as_slice() else {
+    return false;
+  };
+  match only.words.as_slice() {
+    [cat, path] => {
+      only.modelled
+        && cat == "cat"
+        && (path_class(path, cwd) == Some("rule_skill") || is_session_rule_file(path, cwd, session_rules))
     }
     _ => false,
   }
@@ -591,11 +594,8 @@ fn path_class(path: &str, cwd: Option<&str>) -> Option<&'static str> {
 }
 
 fn bash_class(command: &str, cwd: Option<&str>) -> Option<&'static str> {
-  if is_standalone_conclusion(command) {
-    return Some("child_conclusion");
-  }
-  if is_standalone_user_dialog(command) {
-    return Some("user_words");
+  if let Some(class) = standalone_read_class(command) {
+    return Some(class);
   }
   match charlie_calls(command) {
     CharlieCalls::Writes => return Some("write_outcome"),
@@ -640,152 +640,23 @@ enum CharlieCalls {
 }
 
 fn charlie_calls(command: &str) -> CharlieCalls {
-  let Some(segments) = command_segments(command) else {
+  let Some(commands) = material::material_commands(command, is_exempt_read) else {
     return CharlieCalls::Other;
   };
-  let args: Vec<Option<&[String]>> = segments.iter().map(|words| charliebot_args(words)).collect();
+  let args: Vec<Option<&[String]>> = commands.iter().map(|command| charliebot_args(&command.words)).collect();
   let writes = args.iter().filter(|args| args.is_some_and(is_write_segment)).count();
   let coordination = args.iter().filter(|args| args.is_some_and(is_coordination_segment)).count();
-  if segments.is_empty() {
+  if commands.is_empty() {
     CharlieCalls::Other
-  } else if writes == segments.len() {
+  } else if writes == commands.len() {
     CharlieCalls::Writes
   } else if writes > 0 {
     CharlieCalls::MixedWrite
-  } else if coordination == segments.len() {
+  } else if coordination == commands.len() {
     CharlieCalls::Coordination
   } else {
     CharlieCalls::Other
   }
-}
-
-/// The words of a Bash command's segments: each run of words that the shell runs as one command. A list (`;`, `&&`,
-/// `||`), a pipe, a background `&` or a newline outside quotes ends a segment. Quotes and escapes are removed from the
-/// words, and a heredoc body joins no segment. `None` for a subshell, a substitution, a backtick or an unclosed quote,
-/// which this split does not model.
-fn command_segments(command: &str) -> Option<Vec<Vec<String>>> {
-  let chars: Vec<char> = command.chars().collect();
-  let mut segments: Vec<Vec<String>> = Vec::new();
-  let mut words: Vec<String> = Vec::new();
-  let mut word = String::new();
-  let mut quote: Option<char> = None;
-  let mut heredocs: Vec<String> = Vec::new();
-  let mut i = 0;
-  while i < chars.len() {
-    let c = chars[i];
-    let next = chars.get(i + 1).copied();
-    if let Some(open) = quote {
-      if c == open {
-        quote = None;
-      } else if open == '"' && matches!(c, '(' | ')' | '`') {
-        return None;
-      } else if open == '"' && c == '\\' && matches!(next, Some('"' | '\\' | '$' | '`')) {
-        word.push(chars[i + 1]);
-        i += 1;
-      } else {
-        word.push(c);
-      }
-      i += 1;
-      continue;
-    }
-    match c {
-      '\'' | '"' => quote = Some(c),
-      '(' | ')' | '`' => return None,
-      '\\' if next == Some('\n') => i += 1,
-      '\\' if next.is_some() => {
-        word.push(chars[i + 1]);
-        i += 1;
-      }
-      ' ' | '\t' => end_word(&mut word, &mut words),
-      ';' => end_segment(&mut word, &mut words, &mut segments),
-      '|' => {
-        end_segment(&mut word, &mut words, &mut segments);
-        if next == Some('|') {
-          i += 1;
-        }
-      }
-      '&' if next == Some('&') => {
-        end_segment(&mut word, &mut words, &mut segments);
-        i += 1;
-      }
-      // `2>&1` and `&>file` are redirections, not a background operator.
-      '&' if next == Some('>') || (i > 0 && chars[i - 1] == '>') => word.push(c),
-      '&' => end_segment(&mut word, &mut words, &mut segments),
-      '<' if next == Some('<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') => {
-        let delimiter = heredoc_delimiter(&chars, i + 2);
-        if delimiter.is_empty() {
-          return None;
-        }
-        heredocs.push(delimiter);
-        word.push_str("<<");
-        i += 1;
-      }
-      '\n' => {
-        end_segment(&mut word, &mut words, &mut segments);
-        let mut resume = i + 1;
-        for delimiter in heredocs.drain(..) {
-          resume = skip_heredoc_body(&chars, resume, &delimiter);
-        }
-        i = resume;
-        continue;
-      }
-      _ => word.push(c),
-    }
-    i += 1;
-  }
-  if quote.is_some() {
-    return None;
-  }
-  end_segment(&mut word, &mut words, &mut segments);
-  Some(segments)
-}
-
-fn end_word(word: &mut String, words: &mut Vec<String>) {
-  if !word.is_empty() {
-    words.push(std::mem::take(word));
-  }
-}
-
-fn end_segment(word: &mut String, words: &mut Vec<String>, segments: &mut Vec<Vec<String>>) {
-  end_word(word, words);
-  if !words.is_empty() {
-    segments.push(std::mem::take(words));
-  }
-}
-
-/// The delimiter word of a heredoc whose operator ends before `start`: an optional `-`, blanks, an optional quote,
-/// then the word.
-fn heredoc_delimiter(chars: &[char], start: usize) -> String {
-  let mut j = start;
-  if chars.get(j) == Some(&'-') {
-    j += 1;
-  }
-  while matches!(chars.get(j), Some(' ' | '\t')) {
-    j += 1;
-  }
-  if matches!(chars.get(j), Some('\'' | '"')) {
-    j += 1;
-  }
-  chars[j..]
-    .iter()
-    .take_while(|&&c| !c.is_whitespace() && !matches!(c, '\'' | '"' | ';' | '&' | '|' | '<' | '>' | '(' | ')'))
-    .collect()
-}
-
-/// The index after the delimiter line of a heredoc body that starts at `start`. The body runs to the end of the
-/// command when no delimiter line closes it.
-fn skip_heredoc_body(chars: &[char], start: usize, delimiter: &str) -> usize {
-  let mut line_start = start;
-  while line_start < chars.len() {
-    let line_end =
-      chars[line_start..].iter().position(|&c| c == '\n').map_or(chars.len(), |offset| line_start + offset);
-    let line: String = chars[line_start..line_end].iter().collect();
-    line_start = line_end + 1;
-    if line.trim() == delimiter {
-      break;
-    }
-  }
-  line_start.min(chars.len())
 }
 
 /// The arguments of a segment after its `charliebot` word, past any leading `NAME=value` assignments. `None` when the
@@ -819,13 +690,6 @@ fn is_coordination_segment(args: &[String]) -> bool {
   }
 }
 
-/// The command with its stream redirects removed, for the standalone check. A stream duplicated into another
-/// (`2>&1`) and a stream written to a file (`>f`, `2>f`, `>>f`, `&>f`) are not shell controls.
-fn without_stream_redirects(command: &str) -> String {
-  let duplicated = stream_dup_pattern().replace_all(command, " ");
-  stream_file_pattern().replace_all(&duplicated, " ").into_owned()
-}
-
 /// Whether a token of the command or the path names a decision path while it carries a glob (`*`, `?`, `[`) or a
 /// `$` word. The hook cannot resolve such a word to the path a read opens, so the decision path's exemption does
 /// not hold. The test is per token: a glob or `$` in another token (a sed regex, an unrelated variable) does not
@@ -836,12 +700,6 @@ fn names_unresolved_decision_path(text: &str) -> bool {
 
 /// Whether the command has shell syntax beyond one command: a pipeline (`|`), command list (`;`, `&&`, `||`),
 /// background operator (`&`), newline, redirection in (`<`), or subshell or substitution (`(`, `)`, a backtick).
-/// Each one can run a second read beside the exempt one. The standalone checks remove stream redirects first
-/// (`without_stream_redirects`).
-fn has_shell_control(command: &str) -> bool {
-  command.contains(['&', ';', '<', '|', '(', ')', '`', '\n']) || command.contains("||")
-}
-
 /// Whether the command names a run log, `events.jsonl` or `agent.raw.ndjson`. Quotes and backslashes go
 /// first, as the shell would remove them, so `ev""ents.jsonl` names one too.
 fn names_run_log(command: &str) -> bool {
@@ -849,32 +707,37 @@ fn names_run_log(command: &str) -> bool {
   words.contains(RUN_EVENTS_NAME) || words.contains(RAW_LOG_NAME)
 }
 
-fn is_standalone_conclusion(command: &str) -> bool {
-  let command = without_stream_redirects(command);
-  if has_shell_control(&command) {
-    return false;
+/// The class of a Bash call that is one exempt session read once its decoration is removed: a child's conclusion or the
+/// user's words. A call with an input redirect passes as written, so it is not one.
+fn standalone_read_class(command: &str) -> Option<&'static str> {
+  let commands = material::material_commands(command, is_exempt_read)?;
+  let [only] = commands.as_slice() else {
+    return None;
+  };
+  if !only.modelled {
+    return None;
   }
-  let words: Vec<&str> = command.split_whitespace().collect();
-  if words.len() < 3 || words[0] != "charliebot" || words[1] != "session" || words[2] != "conclusion" {
-    return false;
-  }
-  true
+  session_read_class(charliebot_args(&only.words)?)
 }
 
-fn is_standalone_user_dialog(command: &str) -> bool {
-  let command = without_stream_redirects(command);
-  if has_shell_control(&command) {
-    return false;
+/// Whether a CharlieBot call is an exempt read: a coordination read, a child's conclusion or the user's words.
+fn is_exempt_read(words: &[String]) -> bool {
+  charliebot_args(words).is_some_and(|args| {
+    !is_write_segment(args) && (is_coordination_segment(args) || session_read_class(args).is_some())
+  })
+}
+
+/// The class of a session read that is its own CharlieBot call: a child's conclusion, or `session dialog --from user`.
+fn session_read_class(args: &[String]) -> Option<&'static str> {
+  match args {
+    [verb, subcommand, ..] if verb == SESSION_VERB && subcommand == SESSION_CONCLUSION => Some("child_conclusion"),
+    [verb, subcommand, rest @ ..] if verb == SESSION_VERB && subcommand == SESSION_DIALOG => {
+      let from_user =
+        rest.windows(2).any(|w| w[0] == "--from" && w[1] == "user") || rest.iter().any(|a| a == "--from=user");
+      from_user.then_some("user_words")
+    }
+    _ => None,
   }
-  let words: Vec<&str> = command.split_whitespace().collect();
-  if words.len() < 3 || words[0] != "charliebot" || words[1] != "session" || words[2] != "dialog" {
-    return false;
-  }
-  let has_from_user = words.windows(2).any(|w| w[0] == "--from" && w[1] == "user") || words.contains(&"--from=user");
-  if !has_from_user {
-    return false;
-  }
-  true
 }
 
 fn resolve_token(tok: &str, base: Option<&str>) -> Option<String> {
@@ -1129,12 +992,11 @@ hook_pattern!(cd_pattern, r"^\s*cd\s+([^\s]+)\s*$");
 hook_pattern!(segment_split_pattern, r"&&|\|\||;|\n|\|");
 hook_pattern!(token_split_pattern, r#"[^\s'"'`|;&<>()=,]+"#);
 hook_pattern!(decision_name_pattern, DECISION_NAME);
-hook_pattern!(stream_dup_pattern, STREAM_DUP);
-hook_pattern!(stream_file_pattern, STREAM_FILE);
 
 #[cfg(test)]
 mod tests {
   mod atomic_write_tests;
+  mod material_tests;
 
   use std::io::Cursor;
   use std::path::PathBuf;
@@ -1886,8 +1748,11 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     // 7. `charliebot session conclusion --session s` is exempt
     assert_eq!(bash_class("charliebot session conclusion --session s", Some(cwd_str)), Some("child_conclusion"));
 
-    // 8. A pipe makes even a conclusion read non-standalone.
-    assert_eq!(bash_class("charliebot session conclusion --session s | head -c 3000", Some(cwd_str)), None);
+    // 8. A stdin-only filter narrows a conclusion read, which keeps its class.
+    assert_eq!(
+      bash_class("charliebot session conclusion --session s | head -c 3000", Some(cwd_str)),
+      Some("child_conclusion")
+    );
 
     // 9. `charliebot session conclusion --session s; cat events.jsonl` is counted
     assert_eq!(bash_class("charliebot session conclusion --session s; cat events.jsonl", Some(cwd_str)), None);
@@ -1903,7 +1768,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
 
     // 11. `charliebot session dialog --from user` is exempt
     assert_eq!(bash_class("charliebot session dialog --from user", Some(cwd_str)), Some("user_words"));
-    assert_eq!(bash_class("charliebot session dialog s --from user | head -n 20", Some(cwd_str)), None);
+    assert_eq!(bash_class("charliebot session dialog s --from user | head -n 20", Some(cwd_str)), Some("user_words"));
 
     // 12. `charliebot session dialog --turns 5` is counted
     assert_eq!(bash_class("charliebot session dialog --turns 5", Some(cwd_str)), None);
@@ -1942,14 +1807,16 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
   }
 
   /// A stream redirect is not a shell control: a standalone conclusion or dialog read keeps its exemption through
-  /// `2>&1` and a redirect of either stream to a file. A background `&`, a pipe and a substitution still count it.
+  /// `2>&1` and a redirect of either stream to a file. A background `&`, a pipe into anything but a stdin-only filter,
+  /// and a substitution still count it.
   #[test]
   fn a_stream_redirect_keeps_a_standalone_read_exempt() {
-    let exempt: [(&str, &str); 5] = [
+    let exempt: [(&str, &str); 6] = [
       ("charliebot session conclusion --session s 2>&1", "child_conclusion"),
       ("charliebot session conclusion --session s > tmp/out.txt 2>&1", "child_conclusion"),
       ("charliebot session conclusion --session s 2>tmp/err.txt", "child_conclusion"),
       ("charliebot session conclusion --session s &>tmp/both.txt", "child_conclusion"),
+      ("charliebot session conclusion --session s 2>&1 | head -c 3000", "child_conclusion"),
       ("charliebot session dialog --from user 2>&1", "user_words"),
     ];
     for (command, class) in exempt {
@@ -1959,7 +1826,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
       "charliebot session conclusion --session s 2>&1 & cat /abs/data/x.md",
       "charliebot session conclusion --session s 2>&1 && cat /abs/data/x.md",
       "charliebot session conclusion --session s 2>&1 || cat /abs/data/x.md",
-      "charliebot session conclusion --session s 2>&1 | head -c 3000",
+      "charliebot session conclusion --session s 2>&1 | cat /abs/data/x.md",
       "charliebot session conclusion --session s 2>&1; cat /abs/data/x.md",
       "charliebot session conclusion --session \"$(cat /abs/x)\" 2>&1",
     ] {
@@ -2146,7 +2013,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
       ("charliebot taste query --domain app", Some("status_decision")),
       ("charliebot taste query --domain app; charliebot web status show", Some("status_decision")),
       ("charliebot web reply --help", Some("status_decision")),
-      ("charliebot session tree --root s | head -5", None),
+      ("charliebot session tree --root s | head -5", Some("status_decision")),
       ("charliebot session dialog --turns 2", None),
       ("charliebot session dialog --from user", Some("user_words")),
       ("charliebot session conclusion --session s", Some("child_conclusion")),

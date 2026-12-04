@@ -62,7 +62,15 @@ fn each_exemption_class_holds_on_the_rewritten_form() {
     ("cat prompts/master.md", Some("rule_skill")),
     ("charliebot web status set --file x; cat big.txt", None),
     ("cat a && charliebot web status set --file x.json", None),
-    ("charliebot session tree --root s | head -5", None),
+    ("charliebot session tree --root s | head -5", Some("status_decision")),
+    ("cd /s && charliebot web status show | head -n 3", Some("status_decision")),
+    (
+      "charliebot web status show > /dev/null && charliebot web status set --file tmp/status.json",
+      Some("write_outcome"),
+    ),
+    ("charliebot session conclusion --session s | head -c 3000", Some("child_conclusion")),
+    ("charliebot web status show | grep x somefile", None),
+    ("charliebot web status show && cat somefile", None),
   ];
   for (command, expected) in cases {
     for written in [command.to_string(), call_command(command)] {
@@ -71,4 +79,22 @@ fn each_exemption_class_holds_on_the_rewritten_form() {
   }
   let call_then_read = format!("{} && cat big.txt", call_command("charliebot web reply --file x"));
   assert_eq!(exemption(&call_then_read), None);
+}
+
+/// The status flow at a spent budget passes whole in the rewritten form too: the call line decodes to the command, and
+/// the decorated command keeps its exemption.
+#[test]
+fn the_status_flow_forms_pass_whole_on_the_rewritten_form_at_a_spent_budget() {
+  let home = RunHome::new();
+  home.seed_counted(BUDGET_CHARS);
+  for command in [
+    "cd /charliebot/sessions/s && charliebot web status show | head -n 3",
+    "charliebot web status show > /dev/null && charliebot web status set --file tmp/status_1418.json",
+  ] {
+    let (result, output) = run_event(&home, &bash_event(call_command(command), "s".repeat(5_000)));
+    result.unwrap();
+    assert!(output.is_empty(), "{command}");
+  }
+  assert_eq!(home.state().counted, BUDGET_CHARS);
+  assert!(home.state().withheld.is_empty());
 }

@@ -14,10 +14,12 @@ mod poller;
 mod probe;
 mod process_tree;
 mod readers;
+mod redirect;
 mod route_paths;
 mod rows;
 mod ssh_config;
 mod state_file;
+mod terminal_controls;
 mod timestamps;
 
 pub use config::check_labels;

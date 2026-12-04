@@ -22,6 +22,7 @@ use crate::browser_login::{self, InputRefused, StartFailed};
 use crate::config::{self, BrowserLoginConfig};
 use crate::host_auth::{self, RoundSlot};
 use crate::page;
+use crate::redirect::{see_other, see_other_to, unusable_link};
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::rows;
 use crate::timestamps;
@@ -199,7 +200,7 @@ async fn manual_round(_slot: RoundSlot, logins: Vec<BrowserLoginConfig>) {
 
 /// `POST /api/host-auth/logins/{name}/start`: start the named login and redirect to its approval link. It answers 409
 /// with the concurrent-wait page when another Okta authorization holds the router, and 502 with the failure body when
-/// the login gives no link for any other reason.
+/// the login gives no link for any other reason, or gives a link that cannot be a redirect location.
 async fn browser_login_start(
   State(features): State<Arc<FeatureContext>>,
   RoutePath(name): RoutePath<String>,
@@ -210,7 +211,10 @@ async fn browser_login_start(
     Err(error) => return failure(error),
   };
   match browser_login::start_login(&login).await {
-    Ok(link) => see_other_to(&link),
+    Ok(link) => match see_other_to(&link) {
+      Ok(redirect) => redirect,
+      Err(error) => unusable_link(&name, &error),
+    },
     Err(StartFailed::ConcurrentWait) => concurrent_wait_page(),
     Err(StartFailed::Failed(body)) => responses::plain_text(StatusCode::BAD_GATEWAY, &body),
   }
@@ -289,21 +293,6 @@ fn no_such_login(name: &str) -> Response {
 /// The 404 answer for a row id the table does not hold.
 fn no_such_row(id: &str) -> Response {
   responses::http_exception_with_detail(StatusCode::NOT_FOUND, &format!("no host-auth row named '{id}'"))
-}
-
-/// A 303 redirect to `location`: an empty body, its length and its location.
-fn see_other_to(location: &str) -> Response {
-  Response::builder()
-    .status(StatusCode::SEE_OTHER)
-    .header(header::CONTENT_LENGTH, "0")
-    .header(header::LOCATION, location)
-    .body(Body::empty())
-    .expect("the redirect builds")
-}
-
-/// The redirect back to the standing page.
-fn see_other() -> Response {
-  see_other_to(PAGE_PATH)
 }
 
 /// `ServerErrorMiddleware`'s answer to a handler that raised.

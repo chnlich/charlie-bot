@@ -34,6 +34,7 @@ use crate::config::BrowserLoginConfig;
 use crate::host_auth;
 use crate::login_state::{self, AttemptRecord, LinkMatch, Outcome};
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX};
+use crate::terminal_controls::strip_control_sequences;
 use crate::timestamps::{self, isoformat};
 use time::OffsetDateTime;
 
@@ -489,11 +490,11 @@ fn claim_link_probe(name: &str) -> io::Result<LinkProbeGuard> {
   Ok(LinkProbeGuard(name.to_string()))
 }
 
-/// Whether a line or partial line of the login's output matches the approval-link pattern. The output is read until it
-/// matches or ends, without answering an enter prompt.
+/// Whether a line or partial line of the login's output matches the approval-link pattern, with its terminal control
+/// sequences removed. The output is read until it matches or ends, without answering an enter prompt.
 async fn link_printed(matcher: &Regex, output: &mut LoginReader) -> io::Result<bool> {
   loop {
-    if output.seen_text().lines().any(|line| matcher.is_match(line)) {
+    if strip_control_sequences(&output.seen_text()).lines().any(|line| matcher.is_match(line)) {
       return Ok(true);
     }
     if !output.read_chunk().await? {
@@ -608,7 +609,8 @@ async fn record_link_pass(core: &Arc<Mutex<AttemptCore>>) {
 }
 
 /// The approval link from the first matching output line, with the login's user code appended when its
-/// `user_code_pattern` matches. It is `None` when no link prints within the start timeout.
+/// `user_code_pattern` matches. It is `None` when no link prints within the start timeout. The line is matched without
+/// its terminal control sequences, so a link the CLI wraps in an OSC 8 hyperlink is captured bare.
 ///
 /// Once a link prints, the wait continues only for a user code the pattern has yet to capture, and the timeout then
 /// answers the link it already has. The enter prompt is answered as the output arrives, in either wait.
@@ -625,7 +627,7 @@ async fn read_until_link(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReade
     if link.is_none() {
       let matched = {
         let state = core.lock().expect("the attempt record lock is never poisoned");
-        state.approval_url_matcher.find(&line).map(|matched| matched.as_str().to_string())
+        state.approval_url_matcher.find(&strip_control_sequences(&line)).map(|matched| matched.as_str().to_string())
       };
       link = matched;
     }
@@ -641,12 +643,12 @@ async fn read_until_link(core: &Arc<Mutex<AttemptCore>>, output: &mut LoginReade
   Ok(link.map(|link| with_user_code(link, user_code.as_deref())))
 }
 
-/// The user code the login's `user_code_pattern` captures from `text`. It is `None` when the pattern is unset or
-/// the text holds no match.
+/// The user code the login's `user_code_pattern` captures from `text`, matched without its terminal control sequences.
+/// It is `None` when the pattern is unset or the text holds no match.
 fn user_code_in(core: &Arc<Mutex<AttemptCore>>, text: &str) -> Option<String> {
   let state = core.lock().expect("the attempt record lock is never poisoned");
   let matcher = state.user_code_matcher.as_ref()?;
-  matcher.captures(text)?.get(1).map(|group| group.as_str().to_string())
+  matcher.captures(&strip_control_sequences(text))?.get(1).map(|group| group.as_str().to_string())
 }
 
 /// The approval link with the user code as the `user_code` query parameter that the login card reads.
@@ -1352,6 +1354,23 @@ mod tests {
       Some(LoginStatus::Broken),
       "a check that fails after the login approved breaks the row"
     );
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_link_printed_as_an_osc_8_hyperlink_starts_with_its_bare_link() {
+    let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+    // CLI 2.1.333 prints its link as an OSC 8 hyperlink, closed by BEL, with the link as its text.
+    let osc = LoginStub::new(
+      "osc-link",
+      &format!("printf '\\033]8;;%s\\007%s\\033]8;;\\007\\n' '{LINK}' '{LINK}'\n"),
+      "exit 0\n",
+    );
+    let paths = osc.paths();
+    let link = start_login_with_paths(&osc.login, paths.clone()).await.expect("the login gives its link");
+    assert_eq!(link, LINK);
+    recorded_outcome(&paths, "osc-link", Outcome::Approved).await;
   }
 
   #[tokio::test]

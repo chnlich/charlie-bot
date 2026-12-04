@@ -169,7 +169,7 @@ pub(crate) fn session_with_registry(session_id: &str, registry: &str) -> (tempfi
 pub(crate) fn plan_session(session_id: &str, registry: Option<&str>) -> (tempfile::TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("a temporary home is available");
   let chrome = chrome_program(home.path(), json!([{"exit": 0}]));
-  headless_render::set_test_height(&chrome, 800);
+  headless_render::set_test_height(&chrome, "800");
   let config = format!("headless_chrome_bin: {}\n", json!(chrome.display().to_string()));
   fs::write(home.path().join(CONFIG_FILENAME), config).expect("the config is written");
   let features = features_in(home.path());

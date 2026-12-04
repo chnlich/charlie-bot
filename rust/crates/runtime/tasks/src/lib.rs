@@ -7,6 +7,7 @@ pub mod autonamer;
 mod backend_retry;
 mod boot_marker;
 pub mod cold_read;
+pub mod cold_read_trim;
 pub mod completion;
 pub mod completion_evidence;
 pub mod delegate_origin;

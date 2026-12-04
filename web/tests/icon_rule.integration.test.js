@@ -25,6 +25,7 @@ const PLAN_COPY_REASON = 'the plan template\'s copy of the icon module\'s flow a
 const DIAGRAM_REASON = 'a data diagram in a prompt template: a chart of frames, not an icon';
 const CHART_REASON = 'the concurrency chart\'s SVG: a data chart, not an icon';
 const FIXTURE_REASON = 'an artifact check fixture: the SVG or flow text the check reads';
+const COLD_READ_FIXTURE_REASON = 'cold-read sanitizer test data: markup the sanitizer reads, not an icon';
 const CHAT_TEXT_REASON = '▸ or ↳ text that a chat message carries: text sent to the chat, not drawn as an icon';
 const TIMES_REASON = 'a count written as ×N in text';
 const BREADCRUMB_REASON = 'the › between a comment heading and its question: text, not an icon';
@@ -82,6 +83,22 @@ const EXCEPTIONS = [
     ['r#"<line x1="30" y1="15" x2="60" y2="15"/><text x="62" y="20">guar', FIXTURE_REASON],
     ['r#"<svg viewBox="0 0 10 10"></svg>"#,', FIXTURE_REASON],
     ['r#"<svg viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="5"', FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read.rs', [
+    ['<body><svg viewBox="0 0 10 10"><rect', COLD_READ_FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read_trim.rs', [
+    ['let rect = r#"<rect', COLD_READ_FIXTURE_REASON],
+    ['let page = format!(r#"<svg viewBox=', COLD_READ_FIXTURE_REASON],
+    ['r#"<svg viewBox="0 0 10 10"><title>Flow</title><!--[{} B svg omitted]-->', COLD_READ_FIXTURE_REASON],
+    ['let circle = r#"<circle', COLD_READ_FIXTURE_REASON],
+    ['let page = format!(r#"<svg><foreignObject>', COLD_READ_FIXTURE_REASON],
+    ['format!(r#"<svg><foreignObject>', COLD_READ_FIXTURE_REASON],
+    ['let page = format!("<svg>{path}</svg>");', COLD_READ_FIXTURE_REASON],
+    ['format!("<svg><!--[{} B svg omitted]--></svg>"', COLD_READ_FIXTURE_REASON],
+    ['let page = r#"<svg data-note=', COLD_READ_FIXTURE_REASON],
+    ['let geometry = r#"<rect', COLD_READ_FIXTURE_REASON],
+    ['<svg data-note="a > b"><text data-note="</svg>">图表</text>', COLD_READ_FIXTURE_REASON],
   ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_view.rs', [
     [' = inject_artifact_ui("<body>page</body>", "计划😀", "v1", "v2", "window.CB_ICON_TABLE = {};");', TEST_DATA_REASON],

@@ -8,6 +8,7 @@ mod artifact_view;
 pub mod cli;
 mod entry;
 mod headless_render;
+mod height_report;
 pub mod plan_diff;
 mod plan_paths;
 mod plan_verbs;

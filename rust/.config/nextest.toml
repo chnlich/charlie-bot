@@ -11,7 +11,14 @@ filter = 'binary_id(=charliebot-script-tests::release) and (test(/^test_trial_se
 test-group = 'release-trials'
 
 [[profile.default.overrides]]
-filter = '(package(=charliebot-artifacts) and (test(/headless_render/) or test(=artifact_check::tests::test_warm_renderer_measures_real_page_height) or test(=artifact_check::tests::plan_page_height_probe_is_removed_after_a_renderer_launch_failure))) or binary_id(=charliebot-cli::artifact_renderer) or binary_id(=charliebot-server::startup_signal)'
+filter = '''
+(package(=charliebot-artifacts) and (
+  test(/headless_render/) or
+  test(=height_report::tests::the_probe_names_the_tallest_open_block_and_skips_the_closed_details) or
+  test(=height_report::tests::test_warm_renderer_measures_real_page_height) or
+  test(=artifact_check::tests::plan_page_height_probe_is_removed_after_a_renderer_launch_failure)
+)) or binary_id(=charliebot-cli::artifact_renderer) or binary_id(=charliebot-server::startup_signal)
+'''
 test-group = 'headless-renderer'
 
 # The profile CI runs nextest with (`cargo nextest run --profile ci`). A failure cancels nothing so the

@@ -3,11 +3,10 @@
   const PREFIX = 'cbdc';
   const FILE_BODY_SELECTOR = '[data-cbdc-file-path]';
   const QUOTE_LIMIT = 400;
-  // The tray's offset from the viewport's bottom edge, and the gap in px between an open editor's bottom edge and the
-  // tray's top edge.
-  const TRAY_BOTTOM = 14;
+  // The gap in px between an open editor's bottom edge and the tray's top edge.
   const TRAY_CLEARANCE = 12;
   const outputEl = document.getElementById('diff-output');
+  const trayBar = window.__cbdcTrayBar;
 
   let currentComparison = window.__cbdiffPage.getComparison();
   let batchContext = null;
@@ -211,26 +210,11 @@
       }
       .${PREFIX}-tray button:disabled { cursor: not-allowed; opacity: .55; }
     ` +
-      /* The tray stays within half the viewport. keepEditorAboveTray scrolls an open editor up to the tray's top
-         edge, so the band above the tray must hold the editor, about 150 px with its footer. A 680 px tray on an
-         844 px phone leaves about 100 px below the top bar, and the editor's footer then stays under the tray. */
-      `
-      .${PREFIX}-tray {
-        position: fixed; right: ${TRAY_BOTTOM}px; bottom: ${TRAY_BOTTOM}px; z-index: 20;
-        width: min(360px, calc(100vw - 28px)); max-height: min(680px, 50vh);
-        display: none; flex-direction: column; gap: 8px; overflow: hidden;
-        border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px;
-        background: white; color: #0f172a; box-shadow: 0 18px 50px rgba(15, 23, 42, .22);
-        font: 12px/1.4 system-ui, sans-serif;
-      }
-    ` +
       /* The header names the target session, which the select below also names. A long name
          stays on this one clamped line: wrapped, it takes more height than the tray has and
-         pushes the list and actions past the tray's overflow clip. */
-      `
-    ` +
-      /* The header's overflow clip gives it no minimum height, so under the tray's half-viewport cap the flex column
-         would shrink it below its line. flex: none keeps the line; the list, which scrolls, takes the shrink. */
+         pushes the list and actions past the tray's overflow clip. The open tray's half-viewport cap gives the
+         header no minimum height in its flex column, so flex: none keeps the line; the list, which scrolls, takes
+         the shrink. The tray's box and its folded line are diff_tray_bar.js's. */
       `
       .${PREFIX}-tray-header {
         flex: none; font-weight: 650; color: #334155;
@@ -267,7 +251,8 @@
       .${PREFIX}-reason { display: none; padding: 6px 7px; border-radius: 6px; background: #fef2f2; color: #b91c1c; }
       .${PREFIX}-reason-loading { background: none; color: #64748b; }
       .${PREFIX}-toast {
-        position: fixed; left: 50%; bottom: 18px; z-index: 30; transform: translateX(-50%);
+        position: fixed; left: 50%; bottom: calc(18px + var(--cbdc-tray-h, 0px)); z-index: 30;
+        transform: translateX(-50%);
         max-width: min(400px, calc(100vw - 24px)); border-radius: 999px; padding: 8px 12px;
         background: #166534; color: white; box-shadow: 0 10px 30px rgba(15, 23, 42, .25);
         font: 12px system-ui, sans-serif;
@@ -535,12 +520,19 @@
     keepEditorAboveTray(editor);
   }
 
-  // The tray is fixed over the lower part of the page. The focus scroll can leave the textarea at the viewport's bottom
-  // edge, which puts the editor's footer under the tray. Scroll up by the overlap, so the whole editor clears the tray.
+  // The tray sits below the page's scroll area, whose bottom edge is the tray's top edge. The focus scroll can leave
+  // the textarea at that edge, which puts the editor's footer under the tray. Scroll the page up by the overlap, so
+  // the whole editor clears the tray.
   function keepEditorAboveTray(editor) {
     if (tray.style.display === 'none') return;
     const overlap = editor.getBoundingClientRect().bottom - (tray.getBoundingClientRect().top - TRAY_CLEARANCE);
-    if (overlap > 0) window.scrollBy(0, overlap);
+    if (overlap > 0) document.getElementById('diff-scroll').scrollBy(0, overlap);
+  }
+
+  // Folding or opening the list changes the scroll area's height, so an open editor is cleared of the tray again.
+  function toggleTray() {
+    refreshTray();
+    if (editorRow) keepEditorAboveTray(editorRow.querySelector(`.${PREFIX}-editor`));
   }
 
   function closeEditor() {
@@ -672,6 +664,7 @@
     actions.className = `${PREFIX}-tray-actions`;
     clearButton = document.createElement('button');
     clearButton.type = 'button';
+    clearButton.className = `${PREFIX}-tray-clear`;
     clearButton.textContent = 'Clear';
     clearButton.addEventListener('click', clearAll);
     sendButton = document.createElement('button');
@@ -680,7 +673,7 @@
     sendButton.addEventListener('click', sendBatch);
     actions.append(clearButton, sendButton);
 
-    tray.append(trayHeader, target, noticeEl, overall, trayList, reasonEl, actions);
+    tray.append(trayBar.mountHeader(trayHeader, toggleTray), target, noticeEl, overall, trayList, reasonEl, actions);
     document.body.appendChild(tray);
     refreshTray();
   }
@@ -868,10 +861,7 @@
     // The picker waits while the URL's session is unresolved, because the URL's choice wins; otherwise it stays enabled
     // while the list is absent, so a press retries a failed list load.
     targetSelect.disabled = sending || querySessionStatus === 'loading' || querySessionStatus === 'error';
-    // While the tray shows, the page extends below its last row by the tray's height and offsets. Without that
-    // extension, an editor on the last rows scrolls up only as far as the page continues below it.
-    const trayBand = tray.offsetHeight + TRAY_BOTTOM + TRAY_CLEARANCE;
-    document.body.style.paddingBottom = pending.length > 0 ? `${trayBand}px` : '';
+    trayBar.sync(tray, pending.length);
   }
 
   function removeEntry(index) {

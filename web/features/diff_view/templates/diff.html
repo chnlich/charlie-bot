@@ -124,9 +124,17 @@
        commit ids is as wide as both ids and pushes the page past a phone's edge. anywhere lets the line wrap
        inside an id. */
     #summary .break-words { overflow-wrap: anywhere; }
+    /* The page scrolls inside #diff-scroll, and the pending tray is a bar below it. The scroll area's bottom edge is the
+       bar's top edge, so no code line passes under the bar. The main's bottom padding leaves room above the bar for an
+       editor on the last rows. */
+    html, body { height: 100%; }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+    #diff-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    #diff-scroll > main { padding-bottom: 12rem; }
   </style>
 </head>
-<body class="bg-white text-slate-900 min-h-screen">
+<body class="bg-white text-slate-900">
+  <div id="diff-scroll">
 
   <!-- Top bar -->
   <header class="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 flex items-center gap-3 px-4 py-3">
@@ -212,6 +220,7 @@
     <div id="summary" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3 hidden"></div>
     <div id="diff-output"></div>
   </main>
+  </div>
 
   {# The page's own scripts travel inside the document, so the first paint waits for no second request and their
      text compresses against the document's. Each keeps its own element, so one script's throw does not stop the
@@ -221,6 +230,7 @@
   <script>{% include 'js/comment_post.js' %}</script>
   <script>{% include 'js/release-notice.js' %}</script>
   <script>{% include 'js/utils.js' %}</script>
+  <script>{% include 'diff_tray_bar.js' %}</script>
   <script>{% include 'diff_comments.js' %}</script>
 </body>
 </html>

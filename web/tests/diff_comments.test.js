@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const { readStatic, readPackageStatic, runIconModule } = require('./read_static');
 
 const DIFF_COMMENTS_JS = readPackageStatic('features', 'diff_view', 'diff_comments.js');
+const DIFF_TRAY_BAR_JS = readPackageStatic('features', 'diff_view', 'diff_tray_bar.js');
 const COMMENT_POST_JS = readStatic('comment_post.js');
 // The page loads utils.js before diff_comments.js, whose session picker reads expandSessionColumns there.
 const UTILS_JS = readStatic('utils.js');
@@ -17,7 +18,7 @@ function makeElement() {
     className: '',
     dataset: {},
     disabled: false,
-    style: {},
+    style: {setProperty() {}},
     textContent: '',
     value: '',
     classList: {
@@ -101,6 +102,7 @@ function loadDiffCommentsScript(fetched = [], search = '', respond = sessionResp
   runIconModule(context);
   vm.runInContext(COMMENT_POST_JS, context, {filename: 'comment_post.js'});
   vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+  vm.runInContext(DIFF_TRAY_BAR_JS, context, {filename: 'diff_tray_bar.js'});
   vm.runInContext(DIFF_COMMENTS_JS, context, {filename: 'diff_comments.js'});
   return window;
 }
@@ -267,4 +269,32 @@ test('mostRecentSessionId reads epoch minutes from the column form and an ISO st
     {id: 'newer', updated_at: 29_566_090},
     {id: 'iso', updated_at: '2025-10-17T06:42:38Z'},
   ]), 'newer');
+});
+
+test('the pending tray folds to one line: Show list opens it, Hide list folds it, and an empty tray folds', () => {
+  const window = loadDiffCommentsScript();
+  const bar = window.__cbdcTrayBar;
+  const tray = makeElement();
+  let toggles = 0;
+  const head = bar.mountHeader(makeElement(), () => { toggles += 1; });
+  const button = head.children[1];
+  const label = () => button.children[1].textContent;
+
+  bar.sync(tray, 1);
+  assert.equal(tray.dataset.cbdcMode, 'collapsed');
+  assert.equal(label(), 'Show list');
+
+  button._listeners.click();
+  assert.equal(toggles, 1, 'Show list reports the toggle so an open editor is cleared of the tray');
+  bar.sync(tray, 1);
+  assert.equal(tray.dataset.cbdcMode, 'expanded');
+  assert.equal(label(), 'Hide list');
+
+  button._listeners.click();
+  bar.sync(tray, 1);
+  assert.equal(tray.dataset.cbdcMode, 'collapsed', 'Hide list folds the list again');
+
+  button._listeners.click();
+  bar.sync(tray, 0);
+  assert.equal(tray.dataset.cbdcMode, 'collapsed', 'an empty tray folds, so the next comment shows one line');
 });

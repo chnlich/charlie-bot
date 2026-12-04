@@ -695,13 +695,11 @@ Linux with user systemd, `node` 20 or later, `cargo`, `git`, `openssl`, `flock`,
 16 GB memory scope and about 1 GB of free space in `/tmp` for its copy of the mock home. Each run deletes its trial
 tree when it ends; a run that is killed leaves the tree, which the next person removes by hand.
 
-## Relay for the perf loop
+## Shaping-proxy command for `relay.mjs`
 
-`relay.mjs` runs the same shaping proxy as a command, so a trial server's loads cross the bench's link without the
-browser. `perf-side.sh` starts `relay.mjs` only as a startup check (`dev/improve/page-load/perf-side.sh:80`), and the
-page loads cross the bench's link through the in-process link (`startLink` in
-`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:369`). Both facts were read
-at origin/main 024acae526.
+`relay.mjs` runs the shaping proxy as a command. It serves a target URL under the link profile.
+
+The command starts the proxy against a target URL, passed with `--target`:
 
 ```sh
 node dev/poor-network/relay.mjs --target "$CHARLIEBOT_SERVE_URL"
@@ -711,6 +709,11 @@ It prints its own address, `http://127.0.0.1:<port>`, as its first stdout line, 
 which stops it and every tunnel it holds. Its tunnels reach the target's port only, and they share the link's budget per
 direction, as the bench's connections do. A target without an `http` port or with a path exits non-zero and prints no
 address.
+
+In the perf loop, `perf-side.sh` starts `relay.mjs` only as a startup check (`dev/improve/page-load/perf-side.sh:80`),
+and its page loads cross the bench's link through the in-process link (`startLink` in
+`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:369`). Both facts were read
+at origin/main 024acae526.
 
 ## Perf loop
 

@@ -38,7 +38,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::listener::place::ListenerPlace;
 use crate::listener::{arrival, attach, backfill, convert};
-use crate::thread_base::{FOLLOW_QUIET_SECONDS, batch_delay_seconds};
+use crate::thread_base::{FOLLOW_QUIET_SECONDS, ThreadReplyError, batch_delay_seconds};
 use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_store::listener_files::{self, ListenerFile};
 use std::collections::BTreeMap;
@@ -239,10 +239,6 @@ struct FakeChatListener;
 impl ListenerPlatform for FakeChatListener {
   fn place(&self) -> &'static ListenerPlace {
     &FAKECHAT.listener
-  }
-
-  fn marks_own_posts(&self) -> bool {
-    true
   }
 
   fn session_reopened<'a>(
@@ -763,8 +759,14 @@ impl ThreadAdapter for FakeAdapter {
     })
   }
 
-  fn own_post_session(&self, message: &ThreadMessage) -> Option<String> {
-    message.metadata.as_ref()?["event_payload"]["session_id"].as_str().map(str::to_string)
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
+    Ok(
+      message
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata["event_payload"]["session_id"].as_str())
+        .map(str::to_string),
+    )
   }
 
   fn find_own_post_by_key<'a>(
@@ -1657,93 +1659,8 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
   }
 }
 
-#[tokio::test]
-async fn follow_message_drops_below_the_watermark_and_arms_above_it() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  let (old, mark, later) = (fresh_snowflake(0), fresh_snowflake(1), fresh_snowflake(2));
-  home.set_watermark("s1", &mark).await;
-  let adapter: Arc<dyn ThreadAdapter> =
-    FakeAdapter::with_thread(&[(old.as_str(), "old"), (mark.as_str(), "watermark"), (later.as_str(), "later")]);
-  let expected = origin();
-  let origin_matches = |candidate: &Value| *candidate == expected;
-
-  // Integer order: the old id sits below the watermark even though the string sorts above.
-  let dropped = follow_message(&adapter, &home.features, "s1", &old, origin_matches).await.unwrap();
-  assert_eq!(dropped, None);
-  assert!(home.triggers("s1").await.is_empty());
-
-  let armed = follow_message(&adapter, &home.features, "s1", &later, origin_matches).await.unwrap();
-
-  assert_eq!(armed.as_deref(), Some("s1"));
-  let labels: Vec<String> = home.triggers("s1").await.into_iter().map(|record| record.message).collect();
-  assert_eq!(labels, ["fakechat-thread-follow"]);
-}
-
-#[tokio::test]
-async fn follow_message_skips_an_archived_session_without_reopening_it() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  home.features.store.archive_session("s1").await.unwrap();
-  let mut sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
-  let expected = origin();
-
-  let armed = follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
-
-  assert_eq!(armed, None);
-  assert_eq!(home.meta("s1").await.status, SessionStatus::Archived);
-  let frames = home.sidebar_frames(&mut sidebar).await;
-  assert!(frames.iter().all(|frame| !is_unarchive_frame(frame)), "{frames:?}");
-  assert!(home.triggers("s1").await.is_empty());
-}
-
-#[tokio::test]
-async fn follow_message_skips_a_session_archived_by_an_ancestor() {
-  let home = Home::new();
-  home.archived_ancestor_session().await;
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
-  let expected = origin();
-
-  let armed = follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
-
-  assert_eq!(armed, None);
-  assert!(home.features.store.archived_of("s1").unwrap());
-  assert!(home.triggers("s1").await.is_empty());
-}
-
 /// The sequence that lost a follow-up: the session is archived, an unmentioned follow-up is skipped, then a bare
 /// mention reopens the session. The round input carries the follow-up, and the watermark moves to the mention.
-#[tokio::test]
-async fn accept_summon_after_a_skipped_archived_follow_up_delivers_the_follow_up() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  home.set_watermark("s1", "50").await;
-  home.features.store.archive_session("s1").await.unwrap();
-  let adapter =
-    FakeAdapter::with_thread(&[("50", "first question"), ("60", "你能帮我填吗"), ("70", ""), ("80", "later")]);
-  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-  let expected = origin();
-
-  let skipped =
-    follow_message(&dyn_adapter, &home.features, "s1", "60", |candidate| *candidate == expected).await.unwrap();
-  assert_eq!(skipped, None);
-
-  let block = json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "70"});
-  let sid = accept_summon(&dyn_adapter, &home.features, summon(&origin(), &block)).await.unwrap();
-
-  assert_eq!(sid, "s1");
-  settle(|| home.launches().len() == 1).await;
-  let (_, pending) = home.launches().remove(0);
-  let content = pending[0]["content"].as_str().expect("the admitted input carries its content");
-  assert!(content.contains("你能帮我填吗"), "{content}");
-  assert!(!content.contains("first question") && !content.contains("later"), "{content}");
-  assert!(content.ends_with("fakechat summon"), "{content}");
-  let meta = home.meta("s1").await;
-  assert_eq!(home.watermark("s1").await, Some("70".to_string()));
-  assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")));
-}
-
 /// The backlog holds the eligible messages strictly between the watermark and the mention, under each platform's id
 /// ordering. Messages at or below the watermark and above the mention stay out.
 #[tokio::test]
@@ -1792,58 +1709,6 @@ async fn accept_summon_unarchive_broadcasts_the_task_tree_change() {
   let frames = home.sidebar_frames(&mut sidebar).await;
   assert!(frames.iter().any(is_unarchive_frame), "{frames:?}");
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
-}
-
-#[tokio::test]
-async fn backfill_skips_an_archived_session_with_unread_messages() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  home.features.store.archive_session("s1").await.unwrap();
-  let mut sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
-  let adapter = FakeAdapter::with_thread(&[("105", "posted while the socket was down")]);
-  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-
-  let armed_count = backfill_followed_threads(&dyn_adapter, &home.features).await.unwrap();
-
-  assert_eq!(armed_count, 0);
-  assert_eq!(home.meta("s1").await.status, SessionStatus::Archived);
-  let frames = home.sidebar_frames(&mut sidebar).await;
-  assert!(frames.iter().all(|frame| !is_unarchive_frame(frame)), "{frames:?}");
-  assert!(home.triggers("s1").await.is_empty());
-}
-
-#[tokio::test]
-async fn backfill_arms_an_active_session_without_a_revival() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  let mut sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
-  let recent = fresh_snowflake(5);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
-
-  let armed_count = backfill_followed_threads(&adapter, &home.features).await.unwrap();
-
-  assert_eq!(armed_count, 1);
-  assert!(home.sidebar_frames(&mut sidebar).await.iter().all(|frame| !is_unarchive_frame(frame)));
-  assert_eq!(home.triggers("s1").await.len(), 1);
-}
-
-#[tokio::test]
-async fn backfill_leaves_an_archived_session_without_unread_archived() {
-  let home = Home::new();
-  let mut archived = SessionMetadata::new("s1", "session s1", TaskProfile::Manager);
-  archived.status = SessionStatus::Archived;
-  archived.set_extra("fakechat_origin", origin());
-  let path = home.features.store.metadata_path("s1");
-  fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let slots = home.features.registry.metadata_slots();
-  fs::write(&path, archived.to_json_string(&slots, true)).unwrap();
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
-
-  let armed_count = backfill_followed_threads(&adapter, &home.features).await.unwrap();
-
-  assert_eq!(armed_count, 0);
-  assert_eq!(home.meta("s1").await.status, SessionStatus::Archived);
-  assert!(home.triggers("s1").await.is_empty());
 }
 
 #[tokio::test]
@@ -1903,28 +1768,6 @@ async fn summon_existing_open_and_archived_sessions_write_the_configured_archive
     assert_eq!(meta.extra(session_archive::MODE_FIELD), Some(&json!("ttl")), "archived={archived}");
     assert!(meta.extra(session_archive::INBOUND_FIELD).is_some_and(Value::is_string), "archived={archived} {meta:?}");
   }
-}
-
-#[tokio::test]
-async fn follow_and_backfill_record_their_inbound_time() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  let recent = fresh_snowflake(5);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
-  let expected = origin();
-
-  follow_message(&adapter, &home.features, "s1", &recent, |candidate| *candidate == expected).await.unwrap();
-  let followed = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
-  assert!(followed.is_string(), "{followed}");
-
-  // Backfill records the same admission path when a restart re-arms an unread thread.
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  let recent = fresh_snowflake(5);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
-  assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
-  let backfilled = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
-  assert!(backfilled.is_string(), "{backfilled}");
 }
 
 #[tokio::test]
@@ -2350,71 +2193,6 @@ async fn a_ttl_thread_session_and_a_web_manager_refuse_self_archive_and_the_scan
   assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 2);
   assert_eq!(home.features.store.task_state("s1").unwrap(), "archived");
   assert_eq!(home.features.store.task_state(&web.id).unwrap(), "archived");
-}
-
-#[tokio::test]
-async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
-  // Follow first: the follow writes its inbound time and arms its trigger before the gate reads, so the gate defers.
-  // The hold table is process-wide, so each case names a session no other test uses.
-  let sid = "race-follow-first";
-  let home = Home::new();
-  home.thread_session(sid, origin()).await;
-  make_due_ttl(&home, sid).await;
-  let recent = fresh_snowflake(5);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
-  let (features, adapter_for_hold, expected) = (Arc::clone(&home.features), Arc::clone(&adapter), origin());
-  let recent_for_hold = recent.clone();
-  session_archive::interleave::hold(session_archive::point::ARCHIVE_BEFORE_COMMIT, sid, move || {
-    Box::pin(async move {
-      let armed =
-        follow_message(&adapter_for_hold, &features, sid, &recent_for_hold, |candidate| *candidate == expected)
-          .await
-          .unwrap();
-      assert_eq!(armed.as_deref(), Some(sid));
-    })
-  });
-
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
-
-  assert_eq!(home.features.store.task_state(sid).unwrap(), "open");
-  assert_eq!(home.triggers(sid).await.len(), 1);
-
-  // Archive first: the archive commits, and the follow's admission finds the session archived under the lock.
-  let sid = "race-archive-first";
-  let home = Home::new();
-  home.thread_session(sid, origin()).await;
-  make_due_ttl(&home, sid).await;
-  let features = Arc::clone(&home.features);
-  let expected = origin();
-  session_archive::interleave::hold(session_archive::point::FOLLOW_BEFORE_ADMISSION, sid, move || {
-    Box::pin(async move {
-      assert_eq!(archive_scanner::scan_once(&features).await.unwrap(), 1);
-    })
-  });
-
-  let armed = follow_message(&adapter, &home.features, sid, &recent, |candidate| *candidate == expected).await.unwrap();
-
-  assert_eq!(armed, None);
-  assert_eq!(home.features.store.task_state(sid).unwrap(), "archived");
-  assert!(home.triggers(sid).await.is_empty());
-}
-
-#[tokio::test]
-async fn backfill_after_a_crash_between_the_inbound_write_and_the_re_arm_arms_the_follow() {
-  let home = Home::new();
-  home.thread_session("s1", origin()).await;
-  make_due_ttl(&home, "s1").await;
-  // The admission wrote its inbound time, and the process died before it armed the trigger.
-  assert!(archive_policy::record_inbound(&home.features, "s1").await.unwrap());
-
-  let home = home.restarted("");
-  let recent = fresh_snowflake(5);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
-  assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
-
-  assert_eq!(home.triggers("s1").await.len(), 1);
-  assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 0);
-  assert_eq!(home.meta("s1").await.status, SessionStatus::Active);
 }
 
 // The listener conversion, the attach routes and the connect backfill over listener files.

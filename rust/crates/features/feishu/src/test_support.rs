@@ -22,7 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 const TOKEN_PATH: &str = "/open-apis/auth/v3/tenant_access_token/internal";
-const TEST_BACKEND: &str = "synthetic-feishu-test";
+pub const TEST_BACKEND: &str = "synthetic-feishu-test";
 
 /// One request the stub received.
 #[derive(Clone, Debug)]

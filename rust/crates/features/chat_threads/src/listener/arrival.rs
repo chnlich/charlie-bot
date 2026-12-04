@@ -258,7 +258,7 @@ pub async fn land(
     if !newer {
       return Ok(None);
     }
-    let own_post = adapter.own_post_session(message).as_deref() == Some(target.session_id.as_str());
+    let own_post = adapter.own_post_session(message)?.as_deref() == Some(target.session_id.as_str());
     let stored = if own_post {
       None
     } else {

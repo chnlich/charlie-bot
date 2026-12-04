@@ -349,6 +349,7 @@ impl Home {
     let discord = Arc::new(Mutex::new(fake_discord));
     let fake = Arc::clone(&discord);
     let api = serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request)).await;
+    features.startup.insert(crate::api_base::ApiEndpoint(api.clone())).expect("the endpoint inserts once");
     Self { _dir: dir, features, api, discord }
   }
 

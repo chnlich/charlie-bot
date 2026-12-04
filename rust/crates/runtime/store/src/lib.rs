@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod layout;
 pub mod listener_files;
 pub mod listener_moved;
+pub mod listener_posts;
 mod listener_render;
 mod listing;
 mod lock;

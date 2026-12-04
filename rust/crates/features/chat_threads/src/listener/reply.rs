@@ -175,12 +175,15 @@ pub async fn assert_fresh(
     }
     None => newest_stored_in_thread(features, platform, &meta, &thread_id)?,
   };
-  let mut new_messages: Vec<Value> = messages
-    .iter()
-    .filter(|message| bound.as_deref().is_none_or(|point| id_after(platform, &message.id, point)))
-    .filter(|message| takes(adapter.as_ref(), gated, session_id, message))
-    .map(|message| message_view(platform, &message.id, message.user.as_deref(), &message.text))
-    .collect();
+  let mut new_messages: Vec<Value> = Vec::new();
+  for message in messages {
+    if bound.as_deref().is_some_and(|point| !id_after(platform, &message.id, point)) {
+      continue;
+    }
+    if takes(adapter.as_ref(), gated, session_id, message)? {
+      new_messages.push(message_view(platform, &message.id, message.user.as_deref(), &message.text));
+    }
+  }
   new_messages.extend(waiting_inputs(features, platform, session_id, &thread_id)?);
   if new_messages.is_empty() {
     return Ok(());

@@ -1,8 +1,7 @@
-//! The `im.message.receive_v1` event: its parsing, and the drop rules that decide whether it is a summon, a thread
-//! follow or traffic to drop. A summon is a group message that mentions the bot from a human sender. A follow is a
-//! message from a human sender inside a thread of a group. Whether the group is admitted at all is decided after this
-//! module, from the group's members (`owners`). Every other event is dropped before the shared core runs. Those drops
-//! are bot and app messages, one-to-one chats, and group messages that neither mention the bot nor sit in a thread.
+//! The `im.message.receive_v1` event: its parsing, and the verdict on each event. A person's `@` of the bot in a group is a
+//! summon, unless a listened place takes it. Every other group message, from a person or from an app, is a listened
+//! message: a listened place takes it, and nothing else does. Those drops are other event types and one-to-one chats.
+//! Whether a summon's group is admitted is decided after this module, from the group's members (`owners`).
 
 use anyhow::{Context, bail};
 use serde_json::Value;
@@ -25,8 +24,10 @@ pub struct Message {
   pub thread_id: Option<String>,
   /// The creation time in milliseconds, as Feishu writes it.
   pub create_time: String,
-  /// The sender's open_id.
-  pub sender_open_id: String,
+  /// The sender's id: the open_id of a person, the app id of a bot's post.
+  pub sender_id: String,
+  /// Whether the sender is an app (a bot's post), not a person.
+  pub bot: bool,
   pub mentions: Vec<Mention>,
   /// The text the message shows, with its mentions named. None for a message that carries no text, such as an attachment.
   pub text: Option<String>,
@@ -43,10 +44,10 @@ pub struct Mention {
 /// The verdict on one event.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Inbound {
-  /// A human mentioned the bot in a group.
+  /// A person mentioned the bot in a group: a summon, unless a listened place takes the mention.
   Summon(Message),
-  /// A human posted in a thread of a group, without a mention of the bot.
-  Follow(Message),
+  /// A group message that is not a summon: the listened place it reaches takes it, or nothing does.
+  Listened(Message),
   /// The event is not for the thread entrypoint.
   Drop(Drop),
 }
@@ -56,15 +57,10 @@ pub enum Inbound {
 pub enum Drop {
   /// The event is another type.
   OtherEvent,
-  /// The sender is a bot or the app itself, not a user.
-  NotUser,
+  /// The sender is neither a person nor an app.
+  UnknownSender,
   /// The message comes from a one-to-one chat.
   NotGroup,
-  /// The group message neither mentions the bot nor sits in a thread.
-  NoMentionOutsideThread,
-  /// The group has no person listed in `feishu.allowed_users` among its members. Set by the listener, after
-  /// classification.
-  NoOwnerInChat,
 }
 
 /// The classification of one event against the bot's open_id (`classify`). A malformed event fails.
@@ -74,10 +70,12 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
   }
   let body = event.get("event").context("the event has no event object")?;
   let sender = body.get(SENDER).context("the event has no sender")?;
-  if text_at(sender, &[SENDER_TYPE])? != "user" {
-    return Ok(Inbound::Drop(Drop::NotUser));
-  }
-  let sender_open_id = text_at(sender, &["sender_id", "open_id"])?;
+  let bot = match text_at(sender, &[SENDER_TYPE])? {
+    "user" => false,
+    "app" => true,
+    _ => return Ok(Inbound::Drop(Drop::UnknownSender)),
+  };
+  let sender_id = sender_id_of(sender, bot)?;
   let raw = body.get("message").context("the event has no message")?;
   if text_at(raw, &["chat_type"])? != "group" {
     return Ok(Inbound::Drop(Drop::NotGroup));
@@ -94,17 +92,28 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
     root_id: optional_text(raw, ROOT_ID)?,
     thread_id: optional_text(raw, THREAD_ID)?,
     create_time: text_at(raw, &[CREATE_TIME])?.to_string(),
-    sender_open_id: sender_open_id.to_string(),
+    sender_id,
+    bot,
     mentions,
     text,
   };
-  if mentioned {
+  if mentioned && !bot {
     return Ok(Inbound::Summon(message));
   }
-  if message.thread_id.is_none() {
-    return Ok(Inbound::Drop(Drop::NoMentionOutsideThread));
+  Ok(Inbound::Listened(message))
+}
+
+/// The id of an event's sender: a person's open_id, or an app's app id (or open_id, where Feishu names the app by it).
+fn sender_id_of(sender: &Value, bot: bool) -> anyhow::Result<String> {
+  if !bot {
+    return Ok(text_at(sender, &["sender_id", "open_id"])?.to_string());
   }
-  Ok(Inbound::Follow(message))
+  for field in ["app_id", "open_id"] {
+    if let Some(id) = sender.get("sender_id").and_then(|id| id.get(field)).and_then(Value::as_str) {
+      return Ok(id.to_string());
+    }
+  }
+  bail!("a bot's event names neither an app_id nor an open_id as its sender")
 }
 
 impl Message {
@@ -224,18 +233,49 @@ mod tests {
   }
 
   #[test]
-  fn a_thread_message_without_a_mention_from_a_human_is_a_follow() {
+  fn a_thread_message_without_a_mention_is_a_listened_message_of_its_thread() {
     let extra = json!({"thread_id": "omt_1", "root_id": "om_50", "mentions": []});
     let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
-    let Inbound::Follow(message) = inbound else { panic!("expected a follow") };
+    let Inbound::Listened(message) = inbound else { panic!("expected a listened message, got {inbound:?}") };
     assert_eq!(message.thread_root().unwrap(), "om_50");
+    assert!(!message.bot);
+    assert_eq!(message.sender_id, HUMAN);
+  }
+
+  #[test]
+  fn a_top_level_group_message_without_a_mention_is_listened_too() {
+    let extra = json!({"mentions": []});
+    let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
+    let Inbound::Listened(message) = inbound else { panic!("expected a listened message, got {inbound:?}") };
+    assert_eq!(message.thread_root().unwrap(), "om_100");
+  }
+
+  #[test]
+  fn an_app_message_is_a_listened_bot_post_named_by_its_app_id() {
+    let mut app = event("app", BOT, "group", json!({"mentions": []}));
+    app["event"]["sender"]["sender_id"] = json!({"app_id": "cli_synthetic_alert"});
+    let Inbound::Listened(message) = classify(&app, BOT).unwrap() else { panic!("expected a listened bot post") };
+    assert!(message.bot);
+    assert_eq!(message.sender_id, "cli_synthetic_alert");
+  }
+
+  #[test]
+  fn a_bot_mention_in_a_group_is_listened_and_never_a_summon() {
+    let inbound = classify(&event("app", BOT, "group", json!({})), BOT).unwrap();
+    assert!(matches!(inbound, Inbound::Listened(ref message) if message.bot), "got {inbound:?}");
+  }
+
+  #[test]
+  fn an_unknown_sender_type_is_dropped() {
+    let inbound = classify(&event("anonymous", HUMAN, "group", json!({})), BOT).unwrap();
+    assert_eq!(inbound, Inbound::Drop(Drop::UnknownSender));
   }
 
   #[test]
   fn a_mention_inside_a_thread_summons_that_thread() {
     let extra = json!({"thread_id": "omt_1", "root_id": "om_50"});
     let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
-    let Inbound::Summon(message) = inbound else { panic!("expected a summon") };
+    let Inbound::Summon(message) = inbound else { panic!("expected a summon, got {inbound:?}") };
     assert_eq!(message.thread_root().unwrap(), "om_50");
   }
 
@@ -249,19 +289,6 @@ mod tests {
   fn a_one_to_one_message_is_dropped_even_from_a_human() {
     let inbound = classify(&event("user", HUMAN, "p2p", json!({})), BOT).unwrap();
     assert_eq!(inbound, Inbound::Drop(Drop::NotGroup));
-  }
-
-  #[test]
-  fn the_bots_own_and_other_app_messages_are_dropped() {
-    let inbound = classify(&event("app", BOT, "group", json!({})), BOT).unwrap();
-    assert_eq!(inbound, Inbound::Drop(Drop::NotUser));
-  }
-
-  #[test]
-  fn a_group_message_neither_mentioning_the_bot_nor_in_a_thread_is_dropped() {
-    let extra = json!({"mentions": []});
-    let inbound = classify(&event("user", HUMAN, "group", extra), BOT).unwrap();
-    assert_eq!(inbound, Inbound::Drop(Drop::NoMentionOutsideThread));
   }
 
   #[test]

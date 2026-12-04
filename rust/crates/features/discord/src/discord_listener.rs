@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_chat_threads::channel_service::ChannelListener;
+use charliebot_chat_threads::listener::own_post;
 use charliebot_chat_threads::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
 use charliebot_chat_threads::summon::{self, DISCORD_NAMESPACE};
-use charliebot_chat_threads::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform};
+use charliebot_chat_threads::thread_entry::{
+  self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
+};
 use charliebot_compat::http_client;
 use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Options, Receiver, Sender};
 use charliebot_core::config::CharlieBotConfig;
@@ -24,8 +27,10 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
+use crate::api_base::api_base_of;
 use crate::config::DiscordConfig;
-use crate::discord_client::{DiscordClient, Message};
+use crate::discord_client::{DiscordClient, is_not_found, nonce_of};
+use crate::listener_intake::{self, eligible_message, thread_message};
 use crate::metadata::DiscordOrigin;
 pub use crate::thread_contract::{DISCORD, FOLLOW_TRIGGER_PREFIX, MAX_POST_CHARS, READ_COMMAND, REPLY_COMMAND};
 
@@ -50,20 +55,16 @@ pub fn summon_session_id(guild_id: &str, thread_id: &str) -> String {
   summon::summon_session_id(DISCORD_NAMESPACE, &DISCORD, &[guild_id, thread_id])
 }
 
-/// Whether a message counts for the thread: a human's plain message or reply, from an account in `allowed_users`
-/// (`eligible_message`). The follow path and the readback apply the same rule.
-pub fn eligible_message(message: &Message, allowed_users: &BTreeMap<String, String>) -> bool {
-  !message.author.bot
-    && message.webhook_id.is_none()
-    && matches!(message.kind, Some(0 | 19))
-    && allowed_users.contains_key(&message.author.id)
-}
-
 /// The client that posts to `base_url` through `credentials.discord.bot_token`. A missing token fails the call.
 pub fn client_of(features: &FeatureContext, base_url: &str) -> anyhow::Result<DiscordClient> {
   let credentials = features.credentials.get()?;
   let token = crate::config::require_bot_token(&credentials)?;
   Ok(DiscordClient::new(http_client::client(&http_client::Settings::from_env())?, base_url.to_string(), token))
+}
+
+/// The adapter the listener's intake hands the shared core, reading through `client`.
+pub(crate) fn listener_adapter(features: &Arc<FeatureContext>, client: DiscordClient) -> Arc<dyn ThreadAdapter> {
+  Arc::new(DiscordThreadAdapter::with_client(Bot::new(Arc::clone(features), api_base_of(features)), client))
 }
 
 /// The bot's handle on Discord: the feature context that reads the config and the credentials on each call, and the
@@ -133,7 +134,7 @@ impl DiscordThreadAdapter {
     Self { bot, client: OnceCell::new(), bot_user_id: OnceCell::new() }
   }
 
-  fn with_client(bot: Bot, client: DiscordClient) -> Self {
+  pub(crate) fn with_client(bot: Bot, client: DiscordClient) -> Self {
     let cell = OnceCell::new();
     assert!(cell.set(client).is_ok(), "the Discord REST client is inserted into an empty slot");
     Self { bot, client: cell, bot_user_id: OnceCell::new() }
@@ -150,22 +151,36 @@ impl ThreadAdapter for DiscordThreadAdapter {
     &DISCORD
   }
 
+  /// Post the reply into its thread, which is started from its message first when a whole-channel reply answers a
+  /// message that has no thread yet. The nonce and the posted message are recorded as the session's own posts.
   fn post<'a>(
     &'a self,
     address: &'a Value,
     text: &'a str,
     post_key: &'a str,
-    _session_id: &'a str,
+    session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      self.client().await?.create_message_with_post_key(str_field(address, "thread_id")?, text, post_key).await?;
+      let thread = str_field(address, "thread_id")?;
+      own_post::record_post(&self.bot.features, &DISCORD, &nonce_of(post_key), session_id).await?;
+      let client = self.client().await?;
+      ensure_thread(client, address).await?;
+      let created = client.create_message_with_post_key(thread, text, post_key).await?;
+      let posted = created["id"].as_str().context("the created Discord message names no id")?;
+      own_post::record_post(&self.bot.features, &DISCORD, posted, session_id).await?;
       Ok(())
     })
   }
 
-  /// Discord's posts carry no session mark yet (W4), so none is read; `marks_own_posts` keeps its places unattached.
-  fn own_post_session(&self, _message: &ThreadMessage) -> Option<String> {
-    None
+  /// The session that posted `message`: a live gateway message is matched by the nonce its post was sent with, and any
+  /// message by its id. A message neither record names is someone else's post.
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
+    if let Some(nonce) = message.metadata.as_ref().and_then(|metadata| metadata["nonce"].as_str())
+      && let Some(session) = own_post::posted_session(&self.bot.features, &DISCORD, nonce)?
+    {
+      return Ok(Some(session));
+    }
+    own_post::posted_session(&self.bot.features, &DISCORD, &message.id)
   }
 
   fn find_own_post_by_key<'a>(
@@ -237,30 +252,41 @@ impl ThreadAdapter for DiscordThreadAdapter {
       let origin = origin_of(origin)?;
       let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
       let messages = self.client().await?.all_messages(&origin.thread_id).await?;
-      Ok(
-        messages
-          .iter()
-          .map(|message| ThreadMessage {
-            id: message.id.clone(),
-            user: Some(message.author.id.clone()),
-            text: message.content.clone().unwrap_or_default(),
-            created_at: Some(message.timestamp.clone()),
-            metadata: None,
-            bot_id: message.author.bot.then(|| message.author.id.clone()),
-            eligible: eligible_message(message, allowed_users),
-          })
-          .collect(),
-      )
+      Ok(messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect())
     })
   }
 
   fn address_of(&self, origin: &Value) -> Value {
-    let origin = origin_of(origin).expect("a stored discord_origin names its guild, parent channel and thread");
-    json!({"guild_id": origin.guild_id, "thread_id": origin.thread_id})
+    let parsed = origin_of(origin).expect("a stored discord_origin names its guild, parent channel and thread");
+    let channel = origin.get("channel_id").and_then(Value::as_str).unwrap_or(&parsed.thread_id);
+    json!({
+      "guild_id": parsed.guild_id,
+      "parent_channel_id": parsed.parent_channel_id,
+      "thread_id": parsed.thread_id,
+      "channel_id": channel,
+    })
   }
 
   fn log_fields(&self, address: &Value) -> Value {
     json!({"guild": address["guild_id"], "thread": address["thread_id"]})
+  }
+}
+
+/// The name of a thread a whole-channel reply starts from its message.
+const REPLY_THREAD_NAME: &str = "CharlieBot";
+
+/// Start the thread a reply answers, when the address's thread does not exist yet. A thread started from a message has
+/// that message's id, so a channel's message names its thread before anyone replies in it.
+async fn ensure_thread(client: &DiscordClient, address: &Value) -> anyhow::Result<()> {
+  let thread = str_field(address, "thread_id")?;
+  match client.get_channel(thread).await {
+    Ok(_) => Ok(()),
+    Err(error) if is_not_found(&error) => {
+      let parent = str_field(address, "parent_channel_id")?;
+      client.start_thread_from_message(parent, thread, REPLY_THREAD_NAME).await?;
+      Ok(())
+    }
+    Err(error) => Err(error),
   }
 }
 
@@ -287,7 +313,8 @@ impl ChannelListener for DiscordListener {
   }
 }
 
-/// One gateway `MESSAGE_CREATE` payload accepted or dropped (`handle_message_create`).
+/// One gateway `MESSAGE_CREATE` payload accepted or dropped (`handle_message_create`). A message in a place a session
+/// listens to lands there, from anyone (`listener_intake`). Otherwise an `@` from an allowed person is a summon.
 pub async fn handle_message_create(
   message: &Value,
   features: &Arc<FeatureContext>,
@@ -296,10 +323,6 @@ pub async fn handle_message_create(
 ) -> anyhow::Result<Option<String>> {
   let config = features.config.get()?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-  if !eligible_gateway_message(message, allowed_users) {
-    return Ok(None);
-  }
-
   let channel_id = required_text(message, "channel_id")?;
   let message_id = required_text(message, "id")?;
   let author_id = message.get("author").and_then(|author| author.get("id")).and_then(Value::as_str);
@@ -307,6 +330,9 @@ pub async fn handle_message_create(
   let guild_id = message.get("guild_id").and_then(Value::as_str);
 
   let Some(guild_id) = guild_id else {
+    if !eligible_gateway_message(message, allowed_users) {
+      return Ok(None);
+    }
     if mentioned {
       client.create_message_with_post_key(channel_id, DM_NOTICE, &format!("discord-dm:{message_id}#1")).await?;
       // The eligibility check admits only an author listed in `allowed_users`, so the id is present. The log
@@ -317,19 +343,14 @@ pub async fn handle_message_create(
     return Ok(None);
   };
 
-  let bot = Bot::new(Arc::clone(features), crate::discord_client::BASE_URL);
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(DiscordThreadAdapter::with_client(bot, client.as_ref().clone()));
-  if !mentioned {
-    return Ok(
-      thread_entry::follow_message(
-        &adapter,
-        features,
-        &summon_session_id(guild_id, channel_id),
-        message_id,
-        |origin| origin.get("thread_id").and_then(Value::as_str) == Some(channel_id),
-      )
-      .await?,
-    );
+  let adapter = listener_adapter(features, client.as_ref().clone());
+  if let Some(session) =
+    listener_intake::accept_gateway_message(&adapter, features, &client, message, guild_id, mentioned).await?
+  {
+    return Ok(Some(session));
+  }
+  if !mentioned || !eligible_gateway_message(message, allowed_users) {
+    return Ok(None);
   }
 
   let channel = client.get_channel(channel_id).await?;
@@ -427,19 +448,19 @@ pub async fn show_turn_notice(
   turn: &[Value],
   message: &str,
 ) -> anyhow::Result<bool> {
-  let bot = Bot::new(Arc::clone(features), crate::discord_client::BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   Ok(thread_entry::show_turn_notice(&bot.adapter(), features, session_id, turn, message).await?)
 }
 
 /// Runs the existing thread nudge or notice behavior for an errored Discord turn.
 pub async fn after_failed_turn(features: &Arc<FeatureContext>, session_id: &str, done: &Value) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(features), crate::discord_client::BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   thread_entry::audit_failed_turn(&bot.adapter(), features, session_id, done).await?;
   Ok(())
 }
 /// The queued Discord summons reported lost across a restart (`backfill_lost_summons`).
 pub async fn backfill_lost_summons(features: &Arc<FeatureContext>) -> anyhow::Result<usize> {
-  let bot = Bot::new(Arc::clone(features), crate::discord_client::BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   Ok(thread_entry::backfill_lost_summons(&bot.adapter(), features).await?)
 }
 
@@ -463,7 +484,7 @@ async fn preflight(client: &DiscordClient) -> anyhow::Result<bool> {
 
 /// The Discord gateway listener's run, until a stop close code arrives (`run_listener`).
 async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(&features), crate::discord_client::BASE_URL);
+  let bot = Bot::new(Arc::clone(&features), api_base_of(&features));
   let client = Arc::new(bot.client()?);
   let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
   let credentials = features.credentials.get()?;
@@ -663,7 +684,8 @@ async fn run_connection(
               .context("Discord READY has no bot user id")?
               .to_string();
             tracing::info!(event = "discord_listener_connected");
-            backfill_followed_threads(features, Arc::clone(&client)).await?;
+            let adapter = listener_adapter(features, client.as_ref().clone());
+            listener_intake::backfill_on_connect(&adapter, features, &client).await?;
           }
           Some(0) if payload.get("t").and_then(Value::as_str) == Some("MESSAGE_CREATE") => {
             let message = payload.get("d").context("Discord MESSAGE_CREATE has no data")?;
@@ -745,18 +767,6 @@ fn heartbeat_delay(interval: Duration) -> anyhow::Result<Duration> {
 
 fn reconnect_backoff_after_drop(backoff: Duration, saw_ready: bool, initial_backoff: Duration) -> Duration {
   if saw_ready { initial_backoff } else { backoff }
-}
-
-/// The shared thread follow backfill re-run after each gateway READY.
-async fn backfill_followed_threads(
-  features: &Arc<FeatureContext>,
-  client: Arc<DiscordClient>,
-) -> anyhow::Result<usize> {
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(DiscordThreadAdapter::with_client(
-    Bot::new(Arc::clone(features), crate::discord_client::BASE_URL),
-    client.as_ref().clone(),
-  ));
-  Ok(thread_entry::backfill_followed_threads(&adapter, features).await?)
 }
 
 #[cfg(test)]

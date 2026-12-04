@@ -242,6 +242,11 @@ impl FeishuClient {
     page_of(&data)
   }
 
+  /// One group's chat object (`GET /open-apis/im/v1/chats/:chat_id`): its name and tenant key.
+  pub async fn chat(&self, chat_id: &str) -> anyhow::Result<Value> {
+    self.call(Method::GET, &format!("{CHATS_PATH}/{}", path_segment(chat_id)?), &[], None).await
+  }
+
   /// One message by id (`GET /open-apis/im/v1/messages/:id`), the first of its items.
   pub async fn message(&self, message_id: &str) -> anyhow::Result<Value> {
     let data = self.call(Method::GET, &format!("{MESSAGES_PATH}/{}", path_segment(message_id)?), &[], None).await?;

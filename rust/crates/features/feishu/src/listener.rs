@@ -1,12 +1,11 @@
 //! The Feishu long-connection listener reads the bot's identity once for a service start, then connects to the
 //! endpoint Feishu names and pings at the interval Feishu sets. It acknowledges each event before it handles the
 //! event, and hands the parsed event to the shared core through the adapter. A dropped connection reconnects with
-//! backoff, and every connection runs the thread follow backfill.
+//! backoff, and every connection runs the listened places' backfill.
 //!
 //! The ack comes first because the core may read a whole thread before it answers, and Feishu re-pushes an event that
 //! is not acknowledged within three seconds.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,11 +20,12 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::adapter::{self, Bot, FeishuThreadAdapter};
-use crate::client::{BASE_URL, BOT_CAPABILITY_CODE, FeishuAPIError, FeishuClient};
+use crate::api_base::api_base_of;
+use crate::client::{BOT_CAPABILITY_CODE, FeishuAPIError, FeishuClient};
 use crate::config::FeishuConfig;
-use crate::event::{self, Drop, Inbound};
+use crate::event::{self, Inbound};
 use crate::frame::{Frame, METHOD_DATA, Reassembler, TYPE_EVENT};
-use crate::owners;
+use crate::listener_intake;
 use crate::package::NAME;
 
 /// The listener implementation passed to the shared `ChannelService` (`run_listener`).
@@ -53,7 +53,7 @@ struct Connection {
 /// The long-connection listener, which runs until the process stops it (`run_listener`). The bot's identity is read
 /// once for the service start. A missing bot capability stops the listener before it opens the long connection.
 async fn run_listener(features: Arc<FeatureContext>) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(&features), BASE_URL);
+  let bot = Bot::new(Arc::clone(&features), api_base_of(&features));
   let client = bot.client()?;
   let _trigger_manager = features.startup.require::<Arc<TriggerManager>>()?;
   let options = Options {
@@ -150,7 +150,7 @@ async fn run_connection(
   connection: &Connection,
   ping_interval: Duration,
 ) -> anyhow::Result<()> {
-  adapter::backfill_followed_threads(&connection.features, connection.client.clone()).await?;
+  listener_intake::backfill_on_connect(&connection.features, connection.client.clone()).await?;
   let mut ping = tokio::time::interval(ping_interval);
   let mut reassembler = Reassembler::default();
   loop {
@@ -200,30 +200,17 @@ async fn handle_event(payload: &[u8], connection: &Connection) -> anyhow::Result
   let event: Value = serde_json::from_slice(payload).context("the event payload is not JSON")?;
   let config = connection.features.config.get()?;
   let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
-  let inbound = admit(event::classify(&event, &connection.bot_open_id)?, &connection.client, allowed).await?;
+  let inbound = event::classify(&event, &connection.bot_open_id)?;
   if let Inbound::Drop(reason) = inbound {
     tracing::debug!(event = "feishu_listener_event_dropped", reason = ?reason);
     return Ok(());
   }
-  let bot = Bot::new(Arc::clone(&connection.features), BASE_URL);
+  let bot = Bot::new(Arc::clone(&connection.features), api_base_of(&connection.features));
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(bot, connection.client.clone()));
-  let session = adapter::route_inbound(&adapter, &connection.features, inbound).await?;
+  let session =
+    listener_intake::route_inbound(&adapter, &connection.features, &connection.client, allowed, inbound).await?;
   tracing::info!(event = "feishu_listener_message_handled", session = ?session);
   Ok(())
-}
-
-/// The admission of a classified summon or follow only when its group has a listed person among its members. The
-/// member list is read fresh, so a failed read is an error and the event is not handled. Other verdicts pass through
-/// unchanged.
-async fn admit(inbound: Inbound, client: &FeishuClient, allowed: &BTreeMap<String, String>) -> anyhow::Result<Inbound> {
-  let (Inbound::Summon(message) | Inbound::Follow(message)) = &inbound else {
-    return Ok(inbound);
-  };
-  if owners::chat_has_owner(client, allowed, &message.chat_id).await? {
-    Ok(inbound)
-  } else {
-    Ok(Inbound::Drop(Drop::NoOwnerInChat))
-  }
 }
 
 /// The service id the endpoint URL names in its `service_id` query parameter.
@@ -240,40 +227,18 @@ fn service_id_of(url: &str) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::event::Message;
+  use crate::owners;
   use crate::test_support::{Answer, Home, serve};
   use charliebot_compat::http_client;
   use charliebot_core::test_support::LogCapture;
   use serde_json::json;
+  use std::collections::BTreeMap;
 
   const OWNER: &str = "ou_synthetic_owner";
   const UNLISTED: &str = "ou_synthetic_member";
 
   fn allowed() -> BTreeMap<String, String> {
     BTreeMap::from([(OWNER.to_string(), "Owner".to_string())])
-  }
-
-  /// A message from `sender`, as the classifier hands it on.
-  fn message_from(sender: &str, root_id: Option<&str>, thread_id: Option<&str>) -> Message {
-    Message {
-      tenant_key: "tk_synthetic".to_string(),
-      chat_id: "oc_synthetic_admit".to_string(),
-      message_id: "om_admit".to_string(),
-      root_id: root_id.map(str::to_string),
-      thread_id: thread_id.map(str::to_string),
-      create_time: "1700000000000".to_string(),
-      sender_open_id: sender.to_string(),
-      mentions: Vec::new(),
-      text: None,
-    }
-  }
-
-  fn summon_from(sender: &str) -> Inbound {
-    Inbound::Summon(message_from(sender, None, None))
-  }
-
-  fn follow_from(sender: &str) -> Inbound {
-    Inbound::Follow(message_from(sender, Some("om_synthetic_root"), Some("omt_synthetic_thread")))
   }
 
   fn client(base_url: &str, app_id: &str) -> FeishuClient {
@@ -289,28 +254,24 @@ mod tests {
   #[tokio::test]
   async fn a_listed_person_in_the_chat_admits_an_unlisted_members_summon() {
     let stub = serve(move |_| Answer::json(members(&[UNLISTED, OWNER]))).await;
-    let inbound = admit(summon_from(UNLISTED), &client(&stub.base_url, "cli_admit_present"), &allowed()).await.unwrap();
-    assert!(matches!(inbound, Inbound::Summon(_)), "got {inbound:?}");
+    let admitted =
+      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_present"), &allowed(), "oc_synthetic_admit").await;
+    assert!(admitted.unwrap());
   }
 
   #[tokio::test]
-  async fn a_listed_person_in_the_chat_admits_an_unlisted_members_follow() {
-    let stub = serve(move |_| Answer::json(members(&[UNLISTED, OWNER]))).await;
-    let inbound = admit(follow_from(UNLISTED), &client(&stub.base_url, "cli_admit_follow"), &allowed()).await.unwrap();
-    assert!(matches!(inbound, Inbound::Follow(_)), "got {inbound:?}");
-  }
-
-  #[tokio::test]
-  async fn a_chat_with_no_listed_person_drops_the_summon() {
+  async fn a_chat_with_no_listed_person_refuses_the_summon() {
     let stub = serve(move |_| Answer::json(members(&[UNLISTED]))).await;
-    let inbound = admit(summon_from(UNLISTED), &client(&stub.base_url, "cli_admit_absent"), &allowed()).await.unwrap();
-    assert_eq!(inbound, Inbound::Drop(Drop::NoOwnerInChat));
+    let admitted =
+      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_absent"), &allowed(), "oc_synthetic_admit").await;
+    assert!(!admitted.unwrap());
   }
 
   #[tokio::test]
   async fn a_member_list_error_is_an_error_not_a_verdict() {
     let stub = serve(|_| Answer::json(json!({"code": 99991672, "msg": "no permission"}))).await;
-    let result = admit(summon_from(UNLISTED), &client(&stub.base_url, "cli_admit_error"), &allowed()).await;
+    let result =
+      owners::chat_has_owner(&client(&stub.base_url, "cli_admit_error"), &allowed(), "oc_synthetic_admit").await;
     assert!(result.is_err());
   }
 

@@ -2,6 +2,7 @@
 //! contribution for the Discord thread entrypoint.
 
 mod api;
+mod api_base;
 pub mod cli;
 mod config;
 pub mod discord_client;
@@ -9,6 +10,7 @@ mod discord_commands;
 pub mod discord_listener;
 mod entry;
 mod event_types;
+mod listener_intake;
 mod listener_platform;
 pub mod metadata;
 mod service;
@@ -17,5 +19,7 @@ mod turn_contribution;
 
 pub use entry::register;
 
+#[cfg(test)]
+mod listener_acceptance_tests;
 #[cfg(test)]
 mod test_support;

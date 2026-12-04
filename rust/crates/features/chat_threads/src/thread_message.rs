@@ -44,6 +44,12 @@ impl IdOrdering {
     }
   }
 
+  /// The smallest Discord snowflake posted at or after `millis` (epoch milliseconds): its timestamp bits name that time
+  /// and its worker and sequence bits are zero. A channel's messages after this id are the ones posted since that time.
+  pub fn snowflake_at(millis: i64) -> String {
+    (((millis - DISCORD_EPOCH_MILLIS) as u64) << 22).to_string()
+  }
+
   /// The ordering key of `id`. A snowflake that is not an unsigned integer, or a composite without its
   /// `<milliseconds>-` prefix, panics.
   pub fn key(self, id: &str) -> IdKey<'_> {

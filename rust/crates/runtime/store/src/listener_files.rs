@@ -29,12 +29,18 @@ pub struct ListenerFile {
   pub read_points: BTreeMap<String, String>,
 }
 
-/// The file path of one place: `<home>/listeners/<platform>/<place_key>.json`. The place key is the address fields
-/// joined by `-`, so the key is checked to be a plain file name.
-pub fn listener_path(home: &Path, platform: &str, place_key: &str) -> StoreResult<PathBuf> {
+/// Refuse a place key that is not a plain file name. A place key is the address fields joined by `-`, and a platform's
+/// message ids and post nonces are plain names too, so every key under `listeners/` shares this check.
+pub fn check_plain_key(place_key: &str) -> StoreResult<()> {
   if place_key.is_empty() || !place_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_') {
     return Err(StoreError::invalid(format!("listener place key {place_key:?} is not a plain file name")));
   }
+  Ok(())
+}
+
+/// The file path of one place: `<home>/listeners/<platform>/<place_key>.json`.
+pub fn listener_path(home: &Path, platform: &str, place_key: &str) -> StoreResult<PathBuf> {
+  check_plain_key(place_key)?;
   Ok(home.join(LISTENERS_DIR).join(platform).join(format!("{place_key}.json")))
 }
 

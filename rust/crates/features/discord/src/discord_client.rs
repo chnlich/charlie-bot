@@ -150,6 +150,17 @@ pub struct Message {
   pub kind: Option<i64>,
   #[serde(default)]
   pub webhook_id: Option<String>,
+  /// The thread started from this message, when one was (`thread`). Its id is the message's id.
+  #[serde(default)]
+  pub thread: Option<StartedThread>,
+}
+
+/// The thread a message started, as the message object names it: its id and its newest message's id.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartedThread {
+  pub id: String,
+  #[serde(default)]
+  pub last_message_id: Option<String>,
 }
 
 /// A channel or thread object of the REST API.
@@ -312,11 +323,10 @@ impl DiscordClient {
     content: &str,
     post_key: &str,
   ) -> anyhow::Result<Value> {
-    let nonce = &charliebot_core::text_repr::sha256_hex(post_key)[..25];
     let body = json!({
       "content": content,
       "allowed_mentions": {"parse": []},
-      "nonce": nonce,
+      "nonce": nonce_of(post_key),
       "enforce_nonce": true,
     });
     self.request_body(Method::POST, &format!("/channels/{channel_id}/messages"), Some(body), &[]).await
@@ -361,11 +371,11 @@ impl DiscordClient {
     Ok(messages)
   }
 
-  /// Every message of one channel, oldest first, read 100 at a time from id "0": a page shorter than the limit ends
-  /// the read.
-  pub async fn all_messages(&self, channel_id: &str) -> anyhow::Result<Vec<Message>> {
+  /// Every message of one channel sent after `after`, oldest first, read 100 at a time: a page shorter than the limit
+  /// ends the read.
+  pub async fn messages_after(&self, channel_id: &str, after: &str) -> anyhow::Result<Vec<Message>> {
     let mut messages = Vec::new();
-    let mut after = "0".to_string();
+    let mut after = after.to_string();
     loop {
       let page = self.get_messages(channel_id, Some(&after), MESSAGE_PAGE_LIMIT).await?;
       let short = page.len() < MESSAGE_PAGE_LIMIT;
@@ -378,6 +388,27 @@ impl DiscordClient {
       }
     }
   }
+
+  /// Every message of one channel, oldest first.
+  pub async fn all_messages(&self, channel_id: &str) -> anyhow::Result<Vec<Message>> {
+    self.messages_after(channel_id, "0").await
+  }
+}
+
+/// The nonce a keyed post is sent with: the first 25 hex digits of its key's SHA-256. Discord echoes it on the gateway's
+/// `MESSAGE_CREATE` for the post, so the listener finds the post record a reply wrote before sending.
+pub fn nonce_of(post_key: &str) -> String {
+  charliebot_core::text_repr::sha256_hex(post_key)[..25].to_string()
+}
+
+/// Whether a channel type is a thread: announcement, public or private.
+pub fn is_thread_kind(kind: i64) -> bool {
+  matches!(kind, 10..=12)
+}
+
+/// Whether a failed call answered 404, so the object it names does not exist.
+pub fn is_not_found(error: &anyhow::Error) -> bool {
+  error.downcast_ref::<DiscordAPIError>().is_some_and(|error| error.status == StatusCode::NOT_FOUND.as_u16())
 }
 
 /// The reaction path of one message, the emoji percent-encoded with the safe set above.

@@ -1,5 +1,6 @@
 //! The Discord listener hook: the links a Discord channel or thread takes, and the reading of its place when a listener
 //! attaches. A thread's listener file key is `<guild>-<parent channel>-<thread>`; a channel's is `<guild>-<channel>`.
+//! A Discord place's messages are read by `listener_intake`, which the gateway and the reopen call.
 
 use std::sync::Arc;
 
@@ -9,13 +10,11 @@ use charliebot_registry::FeatureContext;
 use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use futures_util::future::BoxFuture;
 
+use crate::api_base::api_base_of;
 use crate::config::{DiscordConfig, NAME};
-use crate::discord_client::{BASE_URL, DiscordClient};
-use crate::discord_listener::client_of;
+use crate::discord_client::{DiscordClient, is_thread_kind};
+use crate::discord_listener::{client_of, listener_adapter};
 use crate::thread_contract::{DISCORD, FOLLOW_TRIGGER_PREFIX};
-
-/// Discord's channel types of a thread: announcement, public and private.
-const THREAD_KINDS: [i64; 3] = [10, 11, 12];
 
 /// The Discord listener hook, registered under `discord`.
 pub struct DiscordListenerPlatform;
@@ -52,19 +51,17 @@ impl ListenerPlatform for DiscordListenerPlatform {
     follow_wake_label(&DISCORD)
   }
 
-  /// Discord's posts carry no session mark until W4, so its places cannot be attached yet.
-  fn marks_own_posts(&self) -> bool {
-    false
-  }
-
-  /// The reopen catch-up of Discord places lands with W4; a reopened Discord session catches up at the next connect, as
-  /// it did before the listener.
+  /// Catch the reopened session's listened Discord place up (`listener_intake::catch_up_session`).
   fn session_reopened<'a>(
     &'a self,
-    _features: &'a Arc<FeatureContext>,
-    _session_id: &'a str,
+    features: &'a Arc<FeatureContext>,
+    session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async { Ok(()) })
+    Box::pin(async move {
+      let client = client_of(features, &api_base_of(features))?;
+      let adapter = listener_adapter(features, client.clone());
+      crate::listener_intake::catch_up_session(&adapter, &client, features, session_id).await
+    })
   }
 
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> Result<bool> {
@@ -103,11 +100,11 @@ fn snowflake(part: &str) -> Option<String> {
 /// Read the place from Discord: the channel object, and the newest message in the channel or the thread. A thread's key
 /// names its parent channel, which the channel object carries.
 async fn read_place(features: &FeatureContext, guild: &str, channel: &str) -> Result<ResolvedPlace> {
-  let client = client_of(features, BASE_URL)?;
+  let client = client_of(features, &api_base_of(features))?;
   let found = client.get_channel(channel).await.with_context(|| format!("read Discord channel {channel}"))?;
   let name = found.name.as_deref().unwrap_or(channel);
   let newest = newest_message(&client, channel).await?;
-  if THREAD_KINDS.contains(&found.kind) {
+  if is_thread_kind(found.kind) {
     let parent = found.parent_id.as_deref().context("the Discord thread names no parent channel")?;
     return Ok(ResolvedPlace {
       key: format!("{guild}-{parent}-{channel}"),

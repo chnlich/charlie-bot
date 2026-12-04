@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use charliebot_chat_threads::listener::arrival::{self, Target};
+use charliebot_chat_threads::listener::arrival;
 use charliebot_chat_threads::listener::backfill::{self, BACKFILL_WINDOW_MILLIS};
 use charliebot_chat_threads::listener::mention;
 use charliebot_chat_threads::listener::place::split_key;
@@ -64,17 +64,6 @@ pub(crate) fn event_team(event: &Value) -> Result<&str, ThreadReplyError> {
     .ok_or_else(|| ThreadReplyError::failure("Slack message has no team id"))
 }
 
-/// Whether the target is a thread listener whose session took the thread from its `@`: the roster rules apply to it.
-async fn roster_gated(features: &FeatureContext, target: &Target, origin: &Value) -> Result<bool, ThreadReplyError> {
-  if !target.thread {
-    return Ok(false);
-  }
-  let meta = features.store.get_session(&target.session_id).await?.ok_or_else(|| {
-    ThreadReplyError::failure(format!("the listener names session {} which is missing", target.session_id))
-  })?;
-  Ok(backfill::roster_gated(&SLACK, meta.extra(SLACK.origin_field), origin))
-}
-
 /// The acceptance of one message event that reached a listened place, and the owner's DM when it fails.
 pub(crate) async fn handle_message(
   event: &Value,
@@ -107,7 +96,7 @@ async fn accept_message(
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
   let eligible = sent_by(event, &slack_config.allowed_user_ids) || sent_by(event, &slack_config.colleague_user_ids);
-  let gated = roster_gated(features, &target, &origin).await?;
+  let gated = backfill::gated_target(features, &SLACK, &target, &origin).await?;
   if gated {
     if !eligible {
       return Ok(None);
@@ -147,7 +136,7 @@ pub(crate) async fn handle_mention(
   let Some(target) = arrival::resolve(features, &SLACK, &origin, is_reply)? else {
     return Ok(None);
   };
-  let gated = roster_gated(features, &target, &origin).await?;
+  let gated = backfill::gated_target(features, &SLACK, &target, &origin).await?;
   let roster_sender = if slack_config.allowed_user_ids.iter().any(|id| id == sender) {
     true
   } else if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
@@ -244,7 +233,7 @@ async fn catch_up_channel(
     let ts = required_text(post, "ts")?;
     if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point)) && is_new_message(post) {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": ts});
-      if land_arrival(adapter, features, &origin, false, &thread_message(post, false)?).await?.is_some() {
+      if backfill::accept_arrival(adapter, features, &origin, false, &thread_message(post, false)?).await?.is_some() {
         landed += 1;
       }
     }
@@ -268,27 +257,6 @@ async fn catch_up_channel(
     landed += backfill::catch_up_target(adapter, features, &target, &origin).await?;
   }
   Ok(landed)
-}
-
-/// Land one channel-level message in the place it resolves to: the thread's listener when one exists, else the
-/// channel's (`arrival::resolve`). The batch wake is armed once it is stored.
-async fn land_arrival(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  origin: &Value,
-  is_reply: bool,
-  message: &ThreadMessage,
-) -> Result<Option<String>, ThreadReplyError> {
-  let Some(target) = arrival::resolve(features, &SLACK, origin, is_reply)? else {
-    return Ok(None);
-  };
-  let gated = roster_gated(features, &target, origin).await?;
-  if backfill::land_taken(adapter, features, &target, origin, message, gated).await?.is_none() {
-    return Ok(None);
-  }
-  let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  arm_follow_trigger(&SLACK, features, &target.session_id, &log_fields).await?;
-  Ok(Some(target.session_id))
 }
 
 fn required_text<'a>(event: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError> {

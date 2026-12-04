@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use charliebot_chat_threads::thread_base::{ThreadAdapter, ThreadPlatform};
+use charliebot_chat_threads::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use charliebot_chat_threads::thread_entry::ThreadMessage;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::is_truthy;
@@ -66,12 +66,14 @@ impl ThreadAdapter for SlackThreadAdapter {
     })
   }
 
-  fn own_post_session(&self, message: &ThreadMessage) -> Option<String> {
-    let metadata = message.metadata.as_ref()?;
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
+    let Some(metadata) = message.metadata.as_ref() else {
+      return Ok(None);
+    };
     if metadata.get("event_type").and_then(Value::as_str) != Some("charliebot_post") {
-      return None;
+      return Ok(None);
     }
-    metadata.pointer("/event_payload/session_id").and_then(Value::as_str).map(str::to_string)
+    Ok(metadata.pointer("/event_payload/session_id").and_then(Value::as_str).map(str::to_string))
   }
 
   fn find_own_post_by_key<'a>(

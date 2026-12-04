@@ -49,10 +49,6 @@ impl ListenerPlatform for SlackListenerPlatform {
     follow_wake_label(&SLACK)
   }
 
-  fn marks_own_posts(&self) -> bool {
-    true
-  }
-
   fn session_reopened<'a>(
     &'a self,
     features: &'a Arc<FeatureContext>,

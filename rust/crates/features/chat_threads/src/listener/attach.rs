@@ -204,14 +204,6 @@ pub async fn attach(
     })?
     .name;
   let (name, platform, place) = place_of_link(features, link, wanted).await?;
-  // A place can be listened to only when its platform's posts carry the posting session, which is how a listener
-  // skips the session's own posts. A platform without that mark attaches nothing yet.
-  if !platform.marks_own_posts() {
-    return Err(ThreadReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      format!("a {name} place cannot be attached yet; this release attaches Slack places"),
-    ));
-  }
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
   let guard = store.control_lock().await;

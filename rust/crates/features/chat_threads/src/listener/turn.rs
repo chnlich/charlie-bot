@@ -314,10 +314,6 @@ mod tests {
       "turnchat-follow".to_string()
     }
 
-    fn marks_own_posts(&self) -> bool {
-      false
-    }
-
     fn session_reopened<'a>(
       &'a self,
       _features: &'a Arc<FeatureContext>,

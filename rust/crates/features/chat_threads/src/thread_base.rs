@@ -110,9 +110,10 @@ pub trait ThreadAdapter: Send + Sync {
     session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>>;
 
-  /// The session that posted `message`, when the platform's post carries that mark. A message without the mark is
-  /// another person's or another bot's post.
-  fn own_post_session(&self, message: &ThreadMessage) -> Option<String>;
+  /// The session that posted `message`, when the platform's post carries that mark: the mark the platform's post carries
+  /// (Slack's message metadata), or the post record a reply wrote for it (`listener::own_post`). A message without the
+  /// mark is another person's or another bot's post. A failed read of the record fails.
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError>;
 
   /// Find this bot's message for `post_key`, using its content and lower timestamp bound when the platform needs them.
   fn find_own_post_by_key<'a>(

@@ -64,10 +64,6 @@ pub trait ListenerPlatform: Send + Sync {
   /// The label of a thread wake record. A wake only wakes: the messages it batches are already stored as inputs.
   fn wake_label(&self) -> String;
 
-  /// Whether this platform's posts carry the session that posted them, so a listened place skips its own posts.
-  /// A place of a platform without that mark cannot be attached.
-  fn marks_own_posts(&self) -> bool;
-
   /// Catch the session's listened places of this platform up, after the session was reopened from archive. A session
   /// that listens to no place of the platform does nothing.
   fn session_reopened<'a>(

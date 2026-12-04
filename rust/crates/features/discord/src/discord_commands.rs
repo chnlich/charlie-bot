@@ -19,7 +19,8 @@ use crate::config::DiscordConfig;
 use crate::discord_client::{
   DiscordAPIError, Message, message_content_intent_enabled, missing_permissions, parse_message_link,
 };
-use crate::discord_listener::{Bot, DISCORD, DiscordThreadAdapter, eligible_message};
+use crate::discord_listener::{Bot, DISCORD, DiscordThreadAdapter};
+use crate::listener_intake::eligible_message;
 use crate::metadata::DiscordOrigin;
 
 /// The readback's `message` view of one thread message: ids, the author's name and configured person,

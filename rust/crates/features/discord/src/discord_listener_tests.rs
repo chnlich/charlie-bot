@@ -224,9 +224,10 @@ fn message(id: &str, channel: &str) -> Value {
     "id": id,
     "guild_id": GUILD,
     "channel_id": channel,
-    "author": {"id": ALLOWED_USER, "bot": false},
+    "author": {"id": ALLOWED_USER, "username": "synthetic-user", "bot": false},
     "type": 0,
     "content": format!("<@{BOT_USER}> plan the release"),
+    "timestamp": "2026-08-26T00:00:00Z",
     "mentions": [{"id": BOT_USER}],
   })
 }
@@ -838,9 +839,12 @@ async fn test_allowed_dm_mention_gets_the_notice_only() {
 #[tokio::test]
 async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   let home = Home::new(true).await;
+  home
+    .fake()
+    .channel_objects
+    .insert(THREAD.to_string(), json!({"id": THREAD, "type": 11, "name": "release-thread", "parent_id": PARENT}));
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
-  // The follow reads the thread above its read point, so the message it names is in the thread.
   let recent = recent_snowflake(100);
   home.fake().channels.insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "the follow-up")]);
   let mut payload = message(&recent, THREAD);
@@ -878,7 +882,9 @@ fn long_ago() -> charliebot_store::metadata::UtcDateTime {
 
 #[tokio::test]
 async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_reopens_it_with_the_follow_up() {
-  const FOLLOW: &str = "900000000000000035";
+  // Recent ids: the backfill window reads a thread by its newest message, and a reopen catches up only inside it.
+  let follow_id = recent_snowflake(35);
+  let mention_id = recent_snowflake(40);
   let home = Home::new(true).await;
   home
     .fake()
@@ -891,7 +897,7 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   assert_eq!(archive_scanner::scan_once(&home.features).await.unwrap(), 1);
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "archived");
 
-  let mut follow = message(FOLLOW, THREAD);
+  let mut follow = message(&follow_id, THREAD);
   follow["mentions"] = json!([]);
   follow["content"] = json!("the follow-up");
   assert_eq!(handle_message_create(&follow, &home.features, discord_client(&home), BOT_USER).await.unwrap(), None);
@@ -901,12 +907,13 @@ async fn test_ttl_archived_thread_skips_an_unmentioned_follow_up_and_a_mention_r
   home.fake().channels.insert(
     THREAD.to_string(),
     vec![
-      thread_message(FOLLOW, ALLOWED_USER, false, "the follow-up"),
-      thread_message(MENTION, ALLOWED_USER, false, "plan the release"),
+      thread_message(&follow_id, ALLOWED_USER, false, "the follow-up"),
+      thread_message(&mention_id, ALLOWED_USER, false, "plan the release"),
     ],
   );
-  let accepted =
-    handle_message_create(&message(MENTION, THREAD), &home.features, discord_client(&home), BOT_USER).await.unwrap();
+  let accepted = handle_message_create(&message(&mention_id, THREAD), &home.features, discord_client(&home), BOT_USER)
+    .await
+    .unwrap();
 
   assert_eq!(accepted, Some(sid.clone()));
   assert_eq!(home.features.store.task_state(&sid).unwrap(), "open");

@@ -3,6 +3,7 @@
 
 mod adapter;
 mod api;
+mod api_base;
 pub mod cli;
 mod client;
 mod commands;
@@ -13,6 +14,9 @@ mod event_types;
 mod fields;
 mod frame;
 mod listener;
+#[cfg(test)]
+mod listener_acceptance_tests;
+mod listener_intake;
 mod listener_platform;
 pub mod metadata;
 mod owners;

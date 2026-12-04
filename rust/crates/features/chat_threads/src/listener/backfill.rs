@@ -34,11 +34,16 @@ pub fn in_window(platform: &ThreadPlatform, messages: &[ThreadMessage], now_mill
 
 /// Whether the listener takes `message` for its session. In a thread that an `@` opened, the roster decides (fork 1,
 /// one switch point). Every other new message the listener takes, except the session's own posts.
-pub fn takes(adapter: &dyn ThreadAdapter, roster_gated: bool, session_id: &str, message: &ThreadMessage) -> bool {
+pub fn takes(
+  adapter: &dyn ThreadAdapter,
+  roster_gated: bool,
+  session_id: &str,
+  message: &ThreadMessage,
+) -> Result<bool, ThreadReplyError> {
   if roster_gated {
-    return message.eligible;
+    return Ok(message.eligible);
   }
-  adapter.own_post_session(message).as_deref() != Some(session_id)
+  Ok(adapter.own_post_session(message)?.as_deref() != Some(session_id))
 }
 
 /// Whether the session's listener of this thread is gated by the roster: the thread is the one the session's `@`
@@ -46,6 +51,23 @@ pub fn takes(adapter: &dyn ThreadAdapter, roster_gated: bool, session_id: &str, 
 pub fn roster_gated(platform: &ThreadPlatform, origin_of_session: Option<&Value>, origin: &Value) -> bool {
   USE_SUMMON_ROSTER_GATE
     && origin_of_session.is_some_and(|stored| (platform.listener.key_of)(stored) == (platform.listener.key_of)(origin))
+}
+
+/// Whether the listener `target` names gates its messages by the roster for `origin`: only a thread listener whose
+/// session took that thread from its `@` (`roster_gated`).
+pub async fn gated_target(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  target: &Target,
+  origin: &Value,
+) -> Result<bool, ThreadReplyError> {
+  if !target.thread {
+    return Ok(false);
+  }
+  let meta = features.store.get_session(&target.session_id).await?.ok_or_else(|| {
+    ThreadReplyError::failure(format!("the listener names session {} which is missing", target.session_id))
+  })?;
+  Ok(roster_gated(platform, meta.extra(platform.origin_field), origin))
 }
 
 /// Land one message into its target when the listener takes it: the take rule passes, and the session takes inbound (an
@@ -58,13 +80,37 @@ pub async fn land_taken(
   message: &ThreadMessage,
   gated: bool,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
-  if !takes(adapter.as_ref(), gated, &target.session_id, message) {
+  if !takes(adapter.as_ref(), gated, &target.session_id, message)? {
     return Ok(None);
   }
   if !archive_policy::record_inbound(features, &target.session_id).await? {
     return Ok(None);
   }
   arrival::land(adapter, features, target, origin, message).await
+}
+
+/// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
+/// the channel's) takes it, and the session's wake is armed once it is stored. Returns the session that took it, or None
+/// when no listened place names it or the listener takes nothing. The platform's own event shape is read by its intake;
+/// the decision and the store are the same on every platform.
+pub async fn accept_arrival(
+  adapter: &Arc<dyn ThreadAdapter>,
+  features: &Arc<FeatureContext>,
+  origin: &Value,
+  is_reply: bool,
+  message: &ThreadMessage,
+) -> Result<Option<String>, ThreadReplyError> {
+  let platform = adapter.platform();
+  let Some(target) = arrival::resolve(features, platform, origin, is_reply)? else {
+    return Ok(None);
+  };
+  let gated = gated_target(features, platform, &target, origin).await?;
+  if land_taken(adapter, features, &target, origin, message, gated).await?.is_none() {
+    return Ok(None);
+  }
+  let log_fields = adapter.log_fields(&adapter.address_of(origin));
+  arm_follow_trigger(platform, features, &target.session_id, &log_fields).await?;
+  Ok(Some(target.session_id))
 }
 
 /// Catch the thread `origin` names up into `session_id` through the session's own thread listener file. A session that
@@ -108,11 +154,13 @@ pub async fn catch_up_target(
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
   let gated = target.thread && roster_gated(platform, meta.extra(platform.origin_field), origin);
   let read_point = arrival::read_point_of(features, platform, target)?;
-  let unread: Vec<ThreadMessage> = messages
-    .into_iter()
-    .filter(|message| read_point.as_deref().is_none_or(|point| id_after(platform, &message.id, point)))
-    .filter(|message| takes(adapter.as_ref(), gated, session_id, message))
-    .collect();
+  let mut unread = Vec::new();
+  for message in messages {
+    let above = read_point.as_deref().is_none_or(|point| id_after(platform, &message.id, point));
+    if above && takes(adapter.as_ref(), gated, session_id, &message)? {
+      unread.push(message);
+    }
+  }
   if unread.is_empty() {
     return Ok(0);
   }

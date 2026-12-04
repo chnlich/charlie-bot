@@ -22,7 +22,7 @@
 //!   `backfill_lost_summons`.
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
-//!   `archived_for_follow`, `follow_message`, `backfill_followed_threads`.
+//!   `archived_for_follow`.
 //! - Link checks: `assert_no_file_server_links`, `application_route_links`, `operator_only_note`.
 //!
 //! Runtime handles come from `FeatureContext`: the store (sessions, chat events, slots, task creation), the
@@ -72,7 +72,6 @@ use crate::summon_backlog::{unread_before_mention, with_backlog};
 use charliebot_store::listener_files;
 
 use crate::listener::arrival;
-use crate::listener::backfill;
 use crate::listener::reply;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
@@ -1363,7 +1362,7 @@ pub async fn accept_summon(
   let dispatcher =
     features.startup.require::<charliebot_tasks::dispatch::Dispatcher>().map_err(ThreadReplyError::failure)?;
   // A mention reopens an archived chain, an archived ancestor's included, before its input is admitted. A non-mention
-  // message never reaches this path, so an archived session takes no input from one (`follow_message`).
+  // message never reaches this path, so an archived session takes no input from one (`backfill::land_taken`).
   // The backlog is read before the watermark moves. The round input carries it, and the mention consumes the watermark
   // only once that input is admitted.
   let backlog = summon_backlog(adapter.as_ref(), features, session_id, summon.origin, mention_id).await?;
@@ -1402,46 +1401,6 @@ pub async fn accept_summon(
   let block = summon.block.clone();
   spawn_logged(format!("{}-ack-{session_id}", platform.name), async move { adapter_for_ack.add_ack(&block).await });
   Ok(session_id.to_string())
-}
-
-/// Arm the session's follow trigger for one eligible thread message. The session id when armed (`follow_message`).
-/// The session must exist, its origin must pass `origin_matches`, the message id must sort above the watermark, and the
-/// session must not be archived: a non-mention message never reopens an archived session.
-pub async fn follow_message(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  session_id: &str,
-  message_id: &str,
-  origin_matches: impl Fn(&Value) -> bool,
-) -> Result<Option<String>, ThreadReplyError> {
-  let platform = adapter.platform();
-  let Some(meta) = features.store.get_session(session_id).await? else {
-    return Ok(None);
-  };
-  let Some(origin) = origin_of(&meta, platform) else {
-    return Ok(None);
-  };
-  if !origin_matches(origin) {
-    return Ok(None);
-  }
-  // The read point is the cheap early-out: a message at or below it is already stored.
-  if arrival::read_point(features, platform, origin)?
-    .is_some_and(|point| !arrival::id_after(platform, message_id, &point))
-  {
-    return Ok(None);
-  }
-  if !arrival::listened_by(features, platform, origin, session_id)? || archived_for_follow(features, &meta).await? {
-    return Ok(None);
-  }
-  Ok((backfill::catch_up_thread(adapter, features, session_id, origin).await? > 0).then(|| session_id.to_string()))
-}
-
-/// Catch every listened thread of the platform up on a socket connection (`backfill_followed_threads`).
-pub async fn backfill_followed_threads(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-) -> Result<usize, ThreadReplyError> {
-  backfill::catch_up_listened_threads(adapter, features).await
 }
 
 /// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use charliebot_chat_threads::listener::own_post;
 use charliebot_chat_threads::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
 use charliebot_chat_threads::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform};
 use charliebot_compat::http_client;
@@ -21,9 +22,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::OnceCell;
 
-use crate::client::{BASE_URL, FeishuAPIError, FeishuClient, Page};
+use crate::api_base::api_base_of;
+use crate::client::{FeishuAPIError, FeishuClient, Page};
 use crate::config::FeishuConfig;
-use crate::event::{self, Inbound, Message};
+use crate::event::{self, Message};
 use crate::fields::{CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, THREAD_ID};
 use crate::metadata::{FEISHU_ORIGIN, FeishuOrigin};
 use crate::owners;
@@ -60,7 +62,7 @@ pub fn is_millis(text: &str) -> bool {
 }
 
 /// The RFC 3339 time of a millisecond string, as the core's timestamp compare reads it.
-pub(super) fn rfc3339_of_millis(millis: &str) -> anyhow::Result<String> {
+pub(crate) fn rfc3339_of_millis(millis: &str) -> anyhow::Result<String> {
   let millis: i128 = millis.parse().with_context(|| format!("create_time is not milliseconds: {millis:?}"))?;
   let time = OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000)
     .with_context(|| format!("create_time is out of range: {millis}"))?;
@@ -82,11 +84,7 @@ impl Bot {
 
   /// The app's client, built on `credentials.feishu.app_id` and `app_secret`. A missing value fails the call.
   pub fn client(&self) -> anyhow::Result<FeishuClient> {
-    let credentials = self.features.credentials.get()?;
-    let app_id = credentials.require(NAME, "app_id")?;
-    let app_secret = credentials.require(NAME, "app_secret")?;
-    let http = http_client::client(&http_client::Settings::from_env())?;
-    Ok(FeishuClient::new(http, self.base_url.clone(), app_id, app_secret))
+    client_from(&self.features, &self.base_url)
   }
 
   /// The app id, which is the sender id of every message the bot posts.
@@ -98,6 +96,15 @@ impl Bot {
   pub(crate) fn config(&self) -> anyhow::Result<Arc<CharlieBotConfig>> {
     Ok(self.features.config.get()?)
   }
+}
+
+/// The app's client for `base_url`, built on `credentials.feishu.app_id` and `app_secret`. A missing value fails the call.
+pub fn client_from(features: &FeatureContext, base_url: &str) -> anyhow::Result<FeishuClient> {
+  let credentials = features.credentials.get()?;
+  let app_id = credentials.require(NAME, "app_id")?;
+  let app_secret = credentials.require(NAME, "app_secret")?;
+  let http = http_client::client(&http_client::Settings::from_env())?;
+  Ok(FeishuClient::new(http, base_url.to_string(), app_id, app_secret))
 }
 
 /// The Feishu thread's `ThreadAdapter` (`FeishuThreadAdapter`). The client is built on the first platform call and reused.
@@ -210,9 +217,11 @@ impl ThreadAdapter for FeishuThreadAdapter {
     &FEISHU
   }
 
-  /// Feishu's posts carry no session mark until W4, so none is read.
-  fn own_post_session(&self, _message: &ThreadMessage) -> Option<String> {
-    None
+  /// The session that posted `message`, by the post record its reply wrote under the message's id (`listener::own_post`).
+  /// Feishu's posts carry no mark of their own that the message list or the event returns.
+  fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, thread_entry::ThreadReplyError> {
+    let message_id = message_id_of(&message.id).map_err(thread_entry::ThreadReplyError::failure)?;
+    own_post::posted_session(&self.bot.features, &FEISHU, message_id)
   }
 
   fn post<'a>(
@@ -220,7 +229,7 @@ impl ThreadAdapter for FeishuThreadAdapter {
     address: &'a Value,
     text: &'a str,
     post_key: &'a str,
-    _session_id: &'a str,
+    session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID)?;
@@ -231,7 +240,9 @@ impl ThreadAdapter for FeishuThreadAdapter {
         bail!("chat {chat_id} has no listed owner among its members, so the reply is refused");
       }
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
-      client.reply_in_thread(str_field(address, ROOT_ID)?, text, &uuid).await?;
+      let created = client.reply_in_thread(str_field(address, ROOT_ID)?, text, &uuid).await?;
+      let posted = created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
+      own_post::record_post(&self.bot.features, &FEISHU, posted, session_id).await?;
       Ok(())
     })
   }
@@ -416,27 +427,20 @@ pub async fn show_turn_notice(
   turn: &[Value],
   message: &str,
 ) -> anyhow::Result<bool> {
-  let bot = Bot::new(Arc::clone(features), BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   Ok(thread_entry::show_turn_notice(&bot.adapter(), features, session_id, turn, message).await?)
 }
 
 /// Runs the existing thread nudge or notice behavior for an errored Feishu turn.
 pub async fn after_failed_turn(features: &Arc<FeatureContext>, session_id: &str, done: &Value) -> anyhow::Result<()> {
-  let bot = Bot::new(Arc::clone(features), BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   thread_entry::audit_failed_turn(&bot.adapter(), features, session_id, done).await?;
   Ok(())
 }
 /// The report of queued Feishu summons lost across a restart (`backfill_lost_summons`).
 pub async fn backfill_lost_summons(features: &Arc<FeatureContext>) -> anyhow::Result<usize> {
-  let bot = Bot::new(Arc::clone(features), BASE_URL);
+  let bot = Bot::new(Arc::clone(features), api_base_of(features));
   Ok(thread_entry::backfill_lost_summons(&bot.adapter(), features).await?)
-}
-
-/// The shared thread follow backfill (`backfill_followed_threads`), re-run over the adapter `client` serves.
-pub async fn backfill_followed_threads(features: &Arc<FeatureContext>, client: FeishuClient) -> anyhow::Result<usize> {
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(FeishuThreadAdapter::with_client(Bot::new(Arc::clone(features), BASE_URL), client));
-  Ok(thread_entry::backfill_followed_threads(&adapter, features).await?)
 }
 
 /// The summon's arguments, built from a parsed message and dispatched to the shared core (`accept_summon`).
@@ -469,43 +473,23 @@ pub async fn accept_summon(
       origin: &origin,
       block: &block,
       content: &content,
-      user: Some(message.sender_open_id.as_str()),
+      user: Some(message.sender_id.as_str()),
     },
   )
   .await?;
   Ok(Some(accepted))
 }
 
-/// The routing of one parsed event to the shared core: a summon opens or reattaches the session, a follow arms the
-/// thread's follow trigger. Returns the session the event reached, or None when no session took it.
-pub async fn route_inbound(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  inbound: Inbound,
-) -> anyhow::Result<Option<String>> {
-  match inbound {
-    Inbound::Drop(_) => Ok(None),
-    Inbound::Summon(message) => accept_summon(adapter, features, &message).await,
-    Inbound::Follow(message) => {
-      let root = message.thread_root()?.to_string();
-      let session_id = summon_session_id(&message.tenant_key, &message.chat_id, &root);
-      let composite = composite_id(&message.create_time, &message.message_id);
-      let origin_matches = |origin: &Value| {
-        origin.get(CHAT_ID).and_then(Value::as_str) == Some(message.chat_id.as_str())
-          && origin.get(ROOT_ID).and_then(Value::as_str) == Some(root.as_str())
-      };
-      Ok(thread_entry::follow_message(adapter, features, &session_id, &composite, origin_matches).await?)
-    }
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::event::Inbound;
+  use crate::listener_intake::route_inbound;
   use crate::test_support::{Answer, Home, serve};
   use charliebot_compat::http_client;
   use charliebot_tasks::archive_scanner;
   use charliebot_tasks::session_archive;
+  use std::collections::BTreeMap;
 
   #[test]
   fn a_composite_id_splits_into_its_message_id() {
@@ -588,7 +572,8 @@ mod tests {
       root_id: Some("om_root".to_string()),
       thread_id: Some("omt_thread".to_string()),
       create_time: create_time.to_string(),
-      sender_open_id: "ou_synthetic_member".to_string(),
+      sender_id: "ou_synthetic_member".to_string(),
+      bot: false,
       mentions: Vec::new(),
       text: Some(text.to_string()),
     }
@@ -596,13 +581,18 @@ mod tests {
 
   #[tokio::test]
   async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
+    // Recent create times: the backfill window reads a thread by its newest message, and a reopen catches up only inside it.
+    let now =
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_millis()
+        as u64;
+    let (follow_time, mention_time) = ((now - 2_000).to_string(), (now - 1_000).to_string());
     let history = json!({
       "code": 0,
       "data": {
         "items": [
           thread_item("om_root", "1700000000000", "first question"),
-          thread_item("om_follow", "1700000000100", "follow-up without a mention"),
-          thread_item("om_mention", "1700000000300", "please answer"),
+          thread_item("om_follow", &follow_time, "follow-up without a mention"),
+          thread_item("om_mention", &mention_time, "please answer"),
         ],
         "has_more": false,
       },
@@ -627,15 +617,26 @@ mod tests {
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
     let http = http_client::client(&http_client::Settings::from_env()).expect("the HTTP client builds");
     let client = FeishuClient::new(http, stub.base_url.clone(), "cli_thread", "synthetic-secret");
-    let adapter: Arc<dyn ThreadAdapter> =
-      Arc::new(FeishuThreadAdapter::with_client(Bot::new(Arc::clone(&home.features), stub.base_url.clone()), client));
+    home
+      .features
+      .startup
+      .insert(crate::api_base::ApiEndpoint(stub.base_url.clone()))
+      .expect("the endpoint inserts once");
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
+      Bot::new(Arc::clone(&home.features), stub.base_url.clone()),
+      client.clone(),
+    ));
+    let allowed = BTreeMap::new();
 
-    let follow = Inbound::Follow(thread_event("om_follow", "1700000000100", "follow-up without a mention"));
-    assert_eq!(route_inbound(&adapter, &home.features, follow).await.unwrap(), None);
+    let follow = Inbound::Listened(thread_event("om_follow", &follow_time, "follow-up without a mention"));
+    assert_eq!(route_inbound(&adapter, &home.features, &client, &allowed, follow).await.unwrap(), None);
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
-    let mention = Inbound::Summon(thread_event("om_mention", "1700000000300", "please answer"));
-    assert_eq!(route_inbound(&adapter, &home.features, mention).await.unwrap(), Some(session_id.clone()));
+    let mention = Inbound::Summon(thread_event("om_mention", &mention_time, "please answer"));
+    assert_eq!(
+      route_inbound(&adapter, &home.features, &client, &allowed, mention).await.unwrap(),
+      Some(session_id.clone())
+    );
 
     assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
     let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();

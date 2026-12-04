@@ -26,6 +26,7 @@ use charliebot_agents::transport::spawn::{ChildStdin, SpawnSetup, SpawnSpec, spa
 use charliebot_core::event_types::{self, SKILL_TOOL};
 use charliebot_core::headers::AUTHORIZATION;
 use charliebot_core::int_text;
+use charliebot_core::paths::HOME_ENV;
 use charliebot_core::proc_status;
 use charliebot_core::run_token;
 use charliebot_core::subagent::AGENT_TOOL;
@@ -343,7 +344,7 @@ impl ClaudeCodeBackend {
   /// Point `CLAUDE_CONFIG_DIR` at the entry's account directory, when the entry names one.
   fn insert_config_dir(&self, env: &mut Env) -> anyhow::Result<()> {
     if let Some(config_dir) = &self.claude_config_dir {
-      let home = env.get("HOME").map(String::as_str);
+      let home = env.get(HOME_ENV).map(String::as_str);
       env.insert(
         login_dirs::CLAUDE_CONFIG_DIR_ENV.to_string(),
         login_dirs::config_dir_path(config_dir, home)?.to_string_lossy().into_owned(),

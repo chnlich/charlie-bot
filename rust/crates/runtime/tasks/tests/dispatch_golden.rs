@@ -208,7 +208,8 @@ fn normalize_output(output: &mut Value) {
 /// compared.
 fn drop_claimed_at(output: &mut Value) {
   for node in output["nodes"].as_array_mut().expect("golden output has nodes") {
-    for run in node["runs"].as_array_mut().into_iter().flatten() {
+    let runs = node["runs"].as_array_mut().into_iter().flatten();
+    for run in runs {
       run.as_object_mut().expect("a run record is an object").remove("claimed_at");
     }
   }

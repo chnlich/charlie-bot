@@ -380,9 +380,9 @@ main > header a[title="View JSONL events"]:hover {
 /* A badge with no backend to name does not render. A no-copy open never writes one (session-view.js), so the
    header shows no empty pill where a stored session shows its backend. */
 #backend-badge:empty { display: none; }
-/* The session name, backend badge and controls group are separate header items. The badge reserves on the title line
-   the room left by the controls on their own line; the title block's auto margin places the badge at the title line's
-   right edge when it fits, while a longer title leaves it beside the controls. */
+/* The session name, the usage cell, the backend badge and the controls group are separate header items. The usage cell
+   and the badge take the title line's right end when the title leaves room for them, and a longer title leaves the
+   badge beside the controls. */
 main > header { flex-wrap: wrap; }
 main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 /* The 40rem basis reserves the controls line's width before the picker joins a title line. Its grow factor lets the
@@ -393,6 +393,8 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
     flex: 1 1 auto; min-width: 8rem; max-width: calc(100% - 3.5rem);
     margin-right: auto; padding-right: 0.5rem;
   }
+  /* A shown usage cell keeps 15rem beside the title, so it stays on the title line at 1400 and 1536 px. */
+  main > header:has(#usage-indicator:not(.hidden)) > .flex-1.min-w-0 { max-width: calc(100% - 15rem); }
   /* The active tab's fill would otherwise touch the concurrency badge's outline. The gap matches the events link's. */
   #tab-buttons { margin-right: 0.5rem; }
   #backend-badge {

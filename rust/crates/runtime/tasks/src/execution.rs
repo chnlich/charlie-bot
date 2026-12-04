@@ -43,7 +43,7 @@ use charliebot_store::run_records::{
   OBSERVATION_RESULT_REF, OBSERVATION_WORKTREE_PATH, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
   visit_events_from_end,
 };
-use charliebot_store::{ChatEventHistory, ControlGuard, NodeFacts, RunFacts, StoreError, StoreResult, TaskFacts};
+use charliebot_store::{ChatEventHistory, NodeFacts, RunFacts, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -178,8 +178,7 @@ enum Failover {
   Moved,
   /// No member of the run's pool is selectable; the message lists every member.
   Exhausted(String),
-  /// No pool serves the run: its backend was named by the request or by the session, so the run ends with its quota
-  /// error after the member is recorded out.
+  /// The session is bound to one model, so no pool serves the run: the run ends failed after the model is recorded out.
   NoMember,
 }
 
@@ -221,12 +220,13 @@ impl TaskExecutionAdapter {
     launch_run_id: Option<&str>,
   ) -> StoreResult<Option<String>> {
     let mut scheduled = None;
-    let mut member_events: Vec<ChatEvent> = Vec::new();
+    let mut member_event: Option<ChatEvent> = None;
     // A manager's turn-start switch persists its intent under the control lock and records its event after the lock,
     // once the handoff is assembled outside it.
     let mut switch_intent: Option<(SessionMetadata, Value)> = None;
-    // An Auto set with no selectable member ends the turn here, after the end of this lock.
-    let mut exhausted_turn: Option<(String, String)> = None;
+    // An Auto set with no selectable member ends the turn here, after the end of this lock. The flag marks a single-model
+    // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
+    let mut exhausted_turn: Option<(String, String, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
     // manager's after its handoff is assembled. The epoch primes the live aggregator the announce after the lock feeds.
     let member_epoch = self.features.store.prime_aggregator(session_id).await?;
@@ -264,10 +264,6 @@ impl TaskExecutionAdapter {
           return Ok(None);
         }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-        let task = state.task()?;
-        if let Some(event) = self.maybe_return_routed_worker_locked(&guard, &cfg, &mut meta, task, &state.runs).await? {
-          member_events.push(event);
-        }
         // Turn start runs before the run is built, so the run records the member this turn runs on.
         let (change, exhausted) = match model_pool::start_turn(&self.features, &cfg, &mut meta)
           .await
@@ -322,11 +318,12 @@ impl TaskExecutionAdapter {
             handoff::write_pending_switch(&run_dir, &intent).map_err(|error| StoreError::new(format!("{error:#}")))?;
             switch_intent = Some((meta.clone(), intent));
           } else {
-            member_events.push(self.features.store.append_control_fact(&guard, session_id, change.event()).await?);
+            member_event = Some(self.features.store.append_control_fact(&guard, session_id, change.event()).await?);
           }
         }
         if let Some(message) = exhausted {
-          exhausted_turn = Some((run_id.clone(), message));
+          let single_model_worker = meta.profile == TaskProfile::Worker && cfg.backends.pool(&meta.backend).is_none();
+          exhausted_turn = Some((run_id.clone(), message, single_model_worker));
         }
       }
       if exhausted_turn.is_none() {
@@ -342,7 +339,7 @@ impl TaskExecutionAdapter {
     }
     if let Some((meta, intent)) = switch_intent {
       match self.record_turn_start_switch(&meta, &run_id, &intent).await {
-        Ok((_, event)) => member_events.push(event),
+        Ok((_, event)) => member_event = Some(event),
         Err(error) => {
           if let Some(key) = &scheduled {
             self.release_launch(key);
@@ -351,10 +348,10 @@ impl TaskExecutionAdapter {
         }
       }
     }
-    for event in member_events {
+    if let Some(event) = member_event {
       self.features.store.announce_appended_event(session_id, &event, member_epoch).await?;
     }
-    if let Some((run_id, message)) = exhausted_turn {
+    if let Some((run_id, message, single_model_worker)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member
       // to run on either. The run lands terminal first, so no reader mistakes it for one waiting to launch.
       let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
@@ -377,6 +374,18 @@ impl TaskExecutionAdapter {
         .report_lost_trigger(session_id, &run_id, &message)
         .await
         .map_err(|error| StoreError::new(format!("{error:#}")))?;
+      if single_model_worker {
+        // The parent learns the model and its recovery time from the same report a run's failure sends.
+        let run = self
+          .features
+          .store
+          .read_run_sync(session_id, &run_id)?
+          .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(&run_id, session_id)))?;
+        self
+          .report_failure_to_parent(session_id, &run, RunOutcomeKind::Failed.as_str(), Some(&message))
+          .await
+          .map_err(|error| StoreError::new(format!("{error:#}")))?;
+      }
       return Ok(Some(run_id));
     }
     if let Some(key) = scheduled {
@@ -1109,101 +1118,6 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  /// Restore a routed worker child that failed over to `worker_pool_id` back to its routed concrete model when
-  /// `Selector::ordered` selects it again. Returns the appended `quota_failover` event so the caller broadcasts it once
-  /// the control lock releases.
-  async fn maybe_return_routed_worker_locked(
-    &self,
-    guard: &ControlGuard,
-    cfg: &CharlieBotConfig,
-    meta: &mut SessionMetadata,
-    task: &TaskFacts,
-    runs: &RunFacts,
-  ) -> StoreResult<Option<ChatEvent>> {
-    if meta.profile != TaskProfile::Worker || backend_runs_beyond_this_host(meta) {
-      return Ok(None);
-    }
-    let Some(worker_pool_id) = spawner_backends::worker_pool_id(cfg, meta).filter(|pool_id| *pool_id == meta.backend)
-    else {
-      return Ok(None);
-    };
-    let Some(routed) = meta
-      .extra("route")
-      .and_then(|route| route.get(backend_pool::ROUTER_BACKENDS_FIELD))
-      .and_then(Value::as_array)
-      .and_then(|backends| match backends.as_slice() {
-        [single] => single.as_str(),
-        _ => None,
-      })
-      .filter(|routed| cfg.backends.pool(routed).is_none() && cfg.get_backend_option(routed).is_some())
-      .map(str::to_string)
-    else {
-      return Ok(None);
-    };
-    let mut failed_over_from_routed = false;
-    for event in self.features.store.load_chat_events_sync(&meta.id)? {
-      match event.get("type").and_then(CompactValue::as_str) {
-        Some(event_types::QUOTA_FAILOVER)
-          if event.get("from").and_then(CompactValue::as_str) == Some(routed.as_str())
-            && event.get(event_types::QUOTA_FAILOVER_SET).and_then(CompactValue::as_str) == Some(worker_pool_id) =>
-        {
-          failed_over_from_routed = true;
-        }
-        Some(event_types::BACKEND_SWITCHED)
-          if event.get("to").and_then(CompactValue::as_str) == Some(worker_pool_id) =>
-        {
-          failed_over_from_routed = false;
-        }
-        _ => {}
-      }
-    }
-    if !failed_over_from_routed || self.is_review_continuation(meta, task, runs)? {
-      return Ok(None);
-    }
-    let selector = model_pool::Selector::from_features(&self.features, cfg)
-      .map_err(|error| StoreError::invalid(error.to_string()))?;
-    if selector
-      .ordered(std::slice::from_ref(&routed), &[])
-      .map_err(|error| StoreError::invalid(error.to_string()))?
-      .is_none()
-    {
-      return Ok(None);
-    }
-    let from = meta
-      .extra(model_pool::POOL_MEMBER_FIELD)
-      .and_then(Value::as_str)
-      .filter(|member| !member.is_empty())
-      .unwrap_or(&meta.backend)
-      .to_string();
-    self.features.store.set_node_backend_locked(guard, &meta.id, &routed).await?;
-    meta.backend = routed.clone();
-    let change = model_pool::MemberChange {
-      pool: routed.clone(),
-      from,
-      to: routed,
-      reason: event_types::QUOTA_REASON_SUBSCRIPTION_RESET.to_string(),
-      recovers_at: None,
-      summary: None,
-    };
-    let event = self.features.store.append_control_fact(guard, &meta.id, change.event()).await?;
-    Ok(Some(event))
-  }
-
-  /// Whether the worker's next run continues a successful `Review` run. The routed return and
-  /// `inherit_worker_continuation` both read this one check, so a return never fires on a run the continuation makes a
-  /// `Review`.
-  fn is_review_continuation(&self, meta: &SessionMetadata, task: &TaskFacts, runs: &RunFacts) -> StoreResult<bool> {
-    let Some(latest) = self.features.store.list_run_records_sync(&meta.id)?.last().cloned() else {
-      return Ok(false);
-    };
-    Ok(
-      task.close_events.is_empty()
-        && latest.kind == RunKind::Review
-        && runs.terminal_outcome(&latest.id)? == Some(RunOutcomeKind::Success)
-        && !self.blocked_report_sent(meta)?,
-    )
-  }
-
   async fn inherit_worker_continuation(&self, meta: &SessionMetadata, run: &mut RunRecord) -> StoreResult<()> {
     let Some(latest) = self.features.store.list_run_records_sync(&meta.id)?.last().cloned() else {
       return Ok(());
@@ -1216,7 +1130,10 @@ impl TaskExecutionAdapter {
     run.base_branch = latest.base_branch.clone();
     run.branch_name = latest.branch_name.clone();
     run.worktree_path = latest.worktree_path.clone();
-    if self.is_review_continuation(meta, facts.task()?, &facts.runs)? {
+    if latest.kind == RunKind::Review
+      && facts.runs.terminal_outcome(&latest.id)? == Some(RunOutcomeKind::Success)
+      && !self.blocked_report_sent(meta)?
+    {
       let work_run_id = latest
         .review_of_run_id
         .as_deref()
@@ -1751,6 +1668,19 @@ impl TaskExecutionAdapter {
       .insert((session_id.to_string(), run_id.to_string()), failure);
   }
 
+  /// Test hook: the member failure of one class (`reason`, a `backend_availability` reason) that a run's end records,
+  /// with no stated reset.
+  #[cfg(feature = "test-hooks")]
+  pub fn record_failure_class_for_test(&self, session_id: &str, run_id: &str, reason: &str) {
+    let failure =
+      QuotaFailure { resets_at: None, message: format!("synthetic {reason} error"), reason: Some(reason.to_string()) };
+    self
+      .quota_failures
+      .lock()
+      .expect("worker quota failure map is not poisoned")
+      .insert((session_id.to_string(), run_id.to_string()), failure);
+  }
+
   async fn after_worker_run_inner(
     &self,
     meta: &SessionMetadata,
@@ -1827,7 +1757,7 @@ impl TaskExecutionAdapter {
         match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
           Failover::Moved => return Ok(()),
           Failover::Exhausted(message) => summary = Some(message),
-          Failover::NoMember => {}
+          Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
         }
       }
       self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
@@ -2098,7 +2028,7 @@ impl TaskExecutionAdapter {
               match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
                 Failover::Moved => return Ok(()),
                 Failover::Exhausted(message) => summary = Some(message),
-                Failover::NoMember => {}
+                Failover::NoMember => summary = Some(self.single_model_failure_summary(meta, run).await?),
               }
             }
             self.report_failure_to_parent(session_id, run, durable_outcome, summary.as_deref()).await?;
@@ -2261,22 +2191,6 @@ impl TaskExecutionAdapter {
       .remove(&(session_id.to_string(), run_id.to_string()))
   }
 
-  /// Whether a run whose member spent its quota can move to a member of another pool. A pool-id session switches in its
-  /// own pool and never reaches this test. A run the router routed to a concrete model moves its session into the
-  /// `backends.calls.worker` pool; a run whose backend the request named stays where it is.
-  fn fails_over(&self, meta: &SessionMetadata, run: &RunRecord) -> bool {
-    run.kind == RunKind::Work
-      && matches!(
-        meta.task.as_ref().and_then(|task| task.task_type),
-        Some(TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun | TaskType::Verify)
-      )
-      && meta
-        .extra("route")
-        .and_then(|route| route.get(backend_pool::ROUTER_BACKENDS_FIELD))
-        .and_then(Value::as_array)
-        .is_some_and(|backends| !backends.is_empty())
-  }
-
   /// The request id of the retry one run's quota failover registers. The store derives the retry's id from it.
   pub(crate) fn failover_request_id(session_id: &str, run_id: &str) -> String {
     control_events::stable_run_id(session_id, &format!("quota-failover:{run_id}"))
@@ -2326,10 +2240,9 @@ impl TaskExecutionAdapter {
   }
 
   /// Continue a failed run on the next member of its pool, as one retry run. A session whose backend is a pool id
-  /// switches in that pool. A run the router routed to a concrete model moves its session into the
-  /// `backends.calls.worker` pool. The session then stores that pool id as backend and the member as `pool_member`.
-  /// The caller has already recorded a member that records out. `left` are the members the failover chain left before
-  /// this run; this run's member joins them.
+  /// switches in that pool; a session bound to one model has no pool here, so the result is `NoMember`. The caller has
+  /// already recorded a member that records out. `left` are the members the failover chain left before this run; this
+  /// run's member joins them.
   async fn fail_over_quota(
     &self,
     meta: &SessionMetadata,
@@ -2347,11 +2260,7 @@ impl TaskExecutionAdapter {
     let pool_id = if run.kind == RunKind::Review {
       self.review_failover_pool_id(&cfg, meta, from)?
     } else {
-      match cfg.backends.pool(&meta.backend) {
-        Some(pool) => Some(pool.id.clone()),
-        None if self.fails_over(meta, run) => spawner_backends::worker_pool_id(&cfg, meta).map(str::to_string),
-        None => None,
-      }
+      cfg.backends.pool(&meta.backend).map(|pool| pool.id.clone())
     };
     let Some(pool_id) = pool_id else { return Ok(Failover::NoMember) };
     left.push(from.to_string());
@@ -2360,15 +2269,6 @@ impl TaskExecutionAdapter {
       MemberSwitch::Moved { member } => member,
       MemberSwitch::Exhausted(message) => return Ok(Failover::Exhausted(message)),
     };
-    // A session whose backend is a concrete model takes the id of the pool it moved into. The member is recorded first:
-    // a pool id with no `pool_member` makes the next turn select fresh and write no switch event. A review run keeps
-    // the worker session's own backend and member untouched.
-    if run.kind != RunKind::Review && cfg.backends.pool(&meta.backend).is_none() {
-      model_pool::set_current_member(&self.features, &meta.id, &member).await?;
-      let guard = self.features.store.control_lock().await;
-      self.features.store.set_node_backend_locked(&guard, &meta.id, &pool_id).await?;
-      drop(guard);
-    }
     let retry = crate::task_sessions::create_retry(
       &self.features.store,
       &cfg,
@@ -2464,6 +2364,21 @@ impl TaskExecutionAdapter {
     let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
     completion.archive_unsuccessful_worker(session_id, &archive_run.id, outcome).await?;
     Ok(())
+  }
+
+  /// The failure summary of a run whose backend is one model: that model's exhausted line with its recovery time, a blank
+  /// line, then the run's own error text.
+  async fn single_model_failure_summary(&self, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<String> {
+    let backend = run
+      .backend
+      .as_deref()
+      .filter(|backend| !backend.is_empty())
+      .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
+    let cfg = self.features.config.get()?;
+    let selector = model_pool::Selector::from_features(&self.features, &cfg)?;
+    let exhausted = selector.exhausted_message(backend)?;
+    let own = self.worker_failure_summary(&meta.id, run).await?;
+    Ok(format!("{exhausted}\n\n{own}"))
   }
 
   async fn worker_failure_summary(&self, session_id: &str, run: &RunRecord) -> anyhow::Result<String> {

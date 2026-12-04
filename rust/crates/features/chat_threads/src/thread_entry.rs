@@ -1225,7 +1225,7 @@ async fn route_thread_session(
     }
   };
   let backend = match decided.target {
-    backend_pool::RouteTarget::NotRouted => unrouted_backend(&cfg),
+    backend_pool::RouteTarget::NotRouted | backend_pool::RouteTarget::Cooling(_) => unrouted_backend(&cfg),
     backend_pool::RouteTarget::Backend(backend_id) => Some(backend_id),
   };
   Ok((backend, Some(decided.route)))

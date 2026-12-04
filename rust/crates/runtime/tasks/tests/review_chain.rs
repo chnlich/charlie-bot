@@ -1153,6 +1153,49 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   Ok(())
 }
 
+/// Acceptance B1, first review: `calls.review` names one model, and the first review of a work run runs on it and spends
+/// its quota. The report stays `blocked`, and its summary names that model with its recovery time.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery_time() -> anyhow::Result<()> {
+  let stack = Stack::start_with(
+    vec![script_option("fake", &result_script("implemented")), script_option("fake2", &spent_quota_script())],
+    vec!["fake".to_string(), "fake2".to_string()],
+  )
+  .await?;
+  set_access_key(&stack)?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
+  let mut cfg = (*stack.cfg).clone();
+  cfg.backends.calls = [(CallClass::Review, CallTarget::Backend("fake2".to_string()))].into_iter().collect();
+  stack.replace_config(cfg)?;
+  stack.dispatch.set_executor(None);
+  let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
+  pool.availability().record(
+    &*stack.features.config.get()?,
+    &pool.registry(),
+    "fake",
+    None,
+    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    "synthetic quota error",
+  )?;
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, "run-work").await?, RunOutcomeKind::Success);
+  let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
+  assert_eq!(review_run.backend.as_deref(), Some("fake2"));
+  assert_eq!(wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?, RunOutcomeKind::Failed);
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  assert_eq!(reports.len(), 1);
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
+  assert!(summary.contains("failed and no reviewer backend is selectable"), "{summary}");
+  assert!(summary.contains("- fake2: failed reviewer; quota_error, recovers at"), "{summary}");
+  assert!(summary.contains("- fake: writer backend; quota_error, recovers at"), "{summary}");
+  Ok(())
+}
+
 /// A review that ends on its member's spent quota records that member out, and the review moves to the next reviewer as
 /// a failed review does.
 #[tokio::test]

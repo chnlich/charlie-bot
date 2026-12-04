@@ -520,6 +520,44 @@ async fn restart_after_launch_reattaches_live_process() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// Acceptance A1(d): a single-model worker whose live run is re-attached and ends on quota reports the model and its
+/// recovery time to its parent. The quota failure is the hook's, recorded before the process ends.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattached_single_model_run_on_quota_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  stack.queue_run(&worker.id, "run-live", RunKind::Work).await?;
+
+  let mut live = Command::new("/bin/sleep").arg("30").process_group(0).spawn()?;
+  guard.track(live.id());
+  let identity = identity::pin_process_identity(live.id());
+  let pid_start = identity.pid_start.expect("the live process has a stat line");
+  stack.launch(&worker.id, "run-live", live.id(), &pid_start).await?;
+  let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
+  stack.adapter.record_quota_failure_for_test(&worker.id, "run-live", Some(resets_at));
+
+  stack.node_pass(&worker.id).await?;
+  let key = (worker.id.clone(), "run-live".to_string());
+  settle_until(|| Ok(stack.adapter.resume_follows().contains(&key))).await?;
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(!stack.adapter.resume_follows().contains(&key))).await?;
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains(&format!("pool '{BACKEND_ID}' has no selectable member:"))
+      && summary.contains("quota_error, recovers at 2030-01-02T03:04"),
+    "{reports:?}"
+  );
+  Ok(())
+}
+
 /// The branch a worktree has checked out, or `HEAD` once its HEAD is detached.
 fn checked_out_branch(worktree: &Path) -> anyhow::Result<String> {
   let output = Command::new("git").arg("-C").arg(worktree).args(["rev-parse", "--abbrev-ref", "HEAD"]).output()?;

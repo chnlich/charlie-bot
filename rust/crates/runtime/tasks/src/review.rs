@@ -239,21 +239,17 @@ fn reviewer_unavailable_reason(
   }
   let mut lines = Vec::with_capacity(members.len());
   for backend in members {
+    let availability = selector.member_state_reason(&backend)?;
     let state = if tried_backends.iter().any(|tried| tried == &backend) {
-      if backend == worker_backend {
-        "failed reviewer (writer backend)".to_string()
-      } else {
-        "failed reviewer".to_string()
-      }
+      // A tried reviewer that is out names its recovery time, as the writer backend does below.
+      let role = if backend == worker_backend { "failed reviewer (writer backend)" } else { "failed reviewer" };
+      if availability == "not selectable" { role.to_string() } else { format!("{role}; {availability}") }
+    } else if backend == worker_backend && availability == "not selectable" {
+      "writer backend".to_string()
+    } else if backend == worker_backend {
+      format!("writer backend; {availability}")
     } else {
-      let availability = selector.member_state_reason(&backend)?;
-      if backend == worker_backend && availability == "not selectable" {
-        "writer backend".to_string()
-      } else if backend == worker_backend {
-        format!("writer backend; {availability}")
-      } else {
-        availability
-      }
+      availability
     };
     lines.push(format!("- {backend}: {state}"));
   }

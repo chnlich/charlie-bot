@@ -4007,7 +4007,7 @@ pub(crate) mod tests {
       archived_listing.iter().all(|meta| meta.status == SessionStatus::Archived),
       "a derived-archived row is labelled archived in an archived listing"
     );
-    let archived_page = store.list_archived_page(None, 10, None, None).unwrap();
+    let archived_page = store.list_archived_page(None, 10, None).unwrap();
     let archived_page_ids: Vec<String> = archived_page.sessions.into_iter().map(|meta| meta.id).collect();
     assert!(archived_page_ids.contains(&root.id));
     assert!(archived_page_ids.contains(&child.id));

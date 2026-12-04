@@ -8,6 +8,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::timefmt;
 use serde_json::Value;
 
+use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use crate::store::{CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames};
 use crate::{Store, StoreError, StoreResult};
@@ -460,12 +461,8 @@ impl Store {
     &self,
     group: Option<&str>,
     limit: usize,
-    before: Option<&str>,
-    before_id: Option<&str>,
+    cursor: Option<&ArchiveCursor>,
   ) -> StoreResult<ArchivedPage> {
-    if before.is_some() != before_id.is_some() {
-      return Err(StoreError::new("before and before_id form one cursor: pass both or neither"));
-    }
     let limit = limit.clamp(1, 500);
     let mut metas = self
       .apply_derived_archive(self.load_session_metas(Some(SessionStatus::Archived))?, Some(SessionStatus::Archived))?;
@@ -492,15 +489,10 @@ impl Store {
       })
       .collect();
     rows.sort_by(|left, right| right.updated_at.cmp(&left.updated_at).then_with(|| right.id.cmp(&left.id)));
-    if let Some(before) = before {
-      let cursor_time = UtcDateTime::parse(before)
-        .map_err(|error| StoreError::new(format!("before is not a valid ISO timestamp: {error}")))?;
-      if !has_timezone(before) {
-        return Err(StoreError::new("before must be a timezone-aware ISO timestamp"));
-      }
-      let before_id = before_id.expect("cursor pair validation requires an id");
+    if let Some(cursor) = cursor {
       rows.retain(|meta| {
-        meta.updated_at < cursor_time || (meta.updated_at == cursor_time && meta.id.as_str() < before_id)
+        meta.updated_at < cursor.updated_at
+          || (meta.updated_at == cursor.updated_at && meta.id.as_str() < cursor.id.as_str())
       });
     }
     let has_more = rows.len() > limit;
@@ -608,11 +600,6 @@ fn stat_signature(path: &std::path::Path) -> Option<(i64, i64)> {
   use std::os::unix::fs::MetadataExt;
   let metadata = fs::metadata(path).ok()?;
   Some((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64, metadata.size() as i64))
-}
-
-fn has_timezone(value: &str) -> bool {
-  let time = value.split_once('T').map_or("", |(_, time)| time);
-  time.ends_with('Z') || time.contains('+') || time.rfind('-').is_some()
 }
 
 #[cfg(test)]
@@ -966,37 +953,41 @@ mod tests {
       })
       .collect();
 
-    let first = store.list_archived_page(None, 2, None, None).unwrap();
+    let first = store.list_archived_page(None, 2, None).unwrap();
     assert_eq!(first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [&ids[4], &ids[3]]);
     assert!(first.has_more);
     assert_eq!(first.next_before.as_deref(), Some("2026-08-01T12:03:00+00:00"));
     assert_eq!(first.next_before_id.as_deref(), Some(ids[3].as_str()));
 
-    let second =
-      store.list_archived_page(None, 2, first.next_before.as_deref(), first.next_before_id.as_deref()).unwrap();
+    let second = store.list_archived_page(None, 2, cursor_after(&first).as_ref()).unwrap();
     assert_eq!(second.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [&ids[2], &ids[1]]);
     assert!(second.has_more);
 
-    let third =
-      store.list_archived_page(None, 2, second.next_before.as_deref(), second.next_before_id.as_deref()).unwrap();
+    let third = store.list_archived_page(None, 2, cursor_after(&second).as_ref()).unwrap();
     assert_eq!(third.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [&ids[0]]);
     assert!(!third.has_more);
     assert_eq!(third.next_before, None);
     assert_eq!(third.next_before_id, None);
   }
 
-  /// A bad archive cursor fails loudly.
+  /// The cursor that a page's next-page fields name, as the route reads it.
+  fn cursor_after(page: &ArchivedPage) -> Option<ArchiveCursor> {
+    ArchiveCursor::parse(page.next_before.as_deref(), page.next_before_id.as_deref()).unwrap()
+  }
+
+  /// A bad archive cursor fails loudly as an invalid request: an unreadable offset, a naive time, and half a pair.
   #[test]
-  fn archived_page_cursor_fails_loudly() {
-    let home = tempfile::tempdir().unwrap();
-    let store = test_store(home.path());
-    write_metadata(&store, "s0", SessionStatus::Archived, "2026-08-01T12:00:00Z", None);
-    assert!(store.list_archived_page(None, 2, Some("not-a-timestamp"), Some("x")).is_err());
-    assert!(store.list_archived_page(None, 2, Some("2026-08-01T12:00:00"), Some("x")).is_err());
-    let error = store
-      .list_archived_page(None, 2, Some("2026-08-01T12:00:00+00:00"), None)
-      .expect_err("half a cursor must refuse");
-    assert!(error.to_string().contains("both or neither"), "{error}");
+  fn archive_cursor_refuses_a_bad_pair_as_an_invalid_request() {
+    for (before, before_id) in [
+      (Some("not-a-timestamp"), Some("x")),
+      (Some("2026-08-01T12:00:00+8:00"), Some("x")),
+      (Some("2026-08-01T12:00:00"), Some("x")),
+    ] {
+      let error = ArchiveCursor::parse(before, before_id).expect_err("a bad archive cursor must refuse");
+      assert_eq!(error.status_code(), Some(400), "{error}");
+    }
+    let half = ArchiveCursor::parse(Some("2026-08-01T12:00:00+00:00"), None).expect_err("half a cursor must refuse");
+    assert!(half.to_string().contains("both or neither"), "{half}");
   }
 
   /// Each status listing returns exactly that status's sessions.

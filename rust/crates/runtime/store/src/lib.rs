@@ -2,6 +2,7 @@
 
 pub mod aggregator;
 mod aggregator_hold;
+mod archive_cursor;
 mod boot_lifecycle;
 pub mod boot_proof;
 mod chat_event_type;
@@ -64,6 +65,7 @@ pub mod write_faults;
 
 pub use aggregator::{MessageAggregator, TOOL_PREVIEW_CHARS};
 pub use aggregator_hold::hold_aggregator_builds;
+pub use archive_cursor::ArchiveCursor;
 pub use chat_event_type::UnnamedPass;
 pub use compact::CompactValue;
 pub use control::ControlGuard;

@@ -24,6 +24,7 @@ use charliebot_compat::{responses, validation};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
+use charliebot_store::ArchiveCursor;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, RUN_BACKEND,
   SessionMetadata, THINKING_SINCE, UtcDateTime, WORK_STATE,
@@ -401,16 +402,19 @@ async fn list_active(State(features): State<Arc<FeatureContext>>, request: Reque
   response.unwrap_or_else(store_error)
 }
 
-async fn list_archived(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
+pub(crate) async fn list_archived(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
   let query = Query::new(&request);
   let group = query.get("group").map(str::to_string);
   let limit = match query.parse_int(LIMIT, Some(100), None, None) {
     Ok(limit) => limit.clamp(1, 500) as usize,
     Err(response) => return *response,
   };
-  let before = query.get("before").map(str::to_string);
-  let before_id = query.get("before_id").map(str::to_string);
-  match archived_page(features, group, limit, before, before_id).await {
+  // The cursor is read here, at the request boundary: a cursor that does not parse answers 400 with its reason.
+  let cursor = match ArchiveCursor::parse(query.get("before"), query.get("before_id")) {
+    Ok(cursor) => cursor,
+    Err(error) => return store_error(error),
+  };
+  match archived_page(features, group, limit, cursor).await {
     Ok(response) => response,
     Err(error) => store_error(error),
   }
@@ -420,13 +424,10 @@ async fn archived_page(
   features: Arc<FeatureContext>,
   group: Option<String>,
   limit: usize,
-  before: Option<String>,
-  before_id: Option<String>,
+  cursor: Option<ArchiveCursor>,
 ) -> Result<Response, charliebot_store::StoreError> {
   let store = Arc::clone(&features.store);
-  let page =
-    blocking_store(move || store.list_archived_page(group.as_deref(), limit, before.as_deref(), before_id.as_deref()))
-      .await?;
+  let page = blocking_store(move || store.list_archived_page(group.as_deref(), limit, cursor.as_ref())).await?;
   let rows = page.sessions;
   let context = features.store.archived_context_rows(&rows).await?;
   let tail = ArchivedPageTail {

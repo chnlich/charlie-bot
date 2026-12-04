@@ -1,6 +1,8 @@
 //! Session listing routes and the shared listing helpers.
 
 pub mod api;
+#[cfg(test)]
+mod archived_cursor_tests;
 mod backend_routes;
 mod concurrency;
 pub mod detail;

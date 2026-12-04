@@ -426,14 +426,15 @@ fn listing_filters_status_and_builds_stable_archived_pages() {
   assert_eq!(store.list_sessions(None, None, Some(false)).unwrap().rows.len(), 4);
   assert_eq!(store.list_group_names().unwrap(), ["Alpha", "Beta"]);
 
-  let first = store.list_archived_page(None, 2, None, None).unwrap();
+  let first = store.list_archived_page(None, 2, None).unwrap();
   assert!(first.has_more);
   assert_eq!(first.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["session-c", "session-b"]);
   assert_eq!(first.groups, [(Some("Alpha".to_string()), 1), (Some("Beta".to_string()), 1), (None, 1)]);
-  let next = store.list_archived_page(None, 2, first.next_before.as_deref(), first.next_before_id.as_deref()).unwrap();
+  let cursor = charliebot_store::ArchiveCursor::parse(first.next_before.as_deref(), first.next_before_id.as_deref());
+  let next = store.list_archived_page(None, 2, cursor.unwrap().as_ref()).unwrap();
   assert_eq!(next.sessions.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["session-a"]);
   assert!(!next.has_more);
-  assert!(store.list_archived_page(None, 2, Some("2025-02-03T00:00:00Z"), None).is_err());
+  assert!(charliebot_store::ArchiveCursor::parse(Some("2025-02-03T00:00:00Z"), None).is_err());
 }
 
 #[tokio::test]

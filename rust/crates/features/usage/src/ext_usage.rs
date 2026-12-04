@@ -46,7 +46,7 @@ pub struct Panel {
 
 #[derive(Default)]
 struct PanelState {
-  /// Entries in insertion order, which is the order of the broadcast and of the route body.
+  /// Entries in the latest round's account order, which is the order of the broadcast and of the route body.
   cached: Map<String, Value>,
   /// The latest round's accounts by cache key. Every cached key has one.
   accounts: HashMap<String, Arc<dyn QuotaAccount>>,
@@ -57,17 +57,20 @@ impl Panel {
     self.state.lock().expect("the panel lock is never poisoned")
   }
 
-  /// The start of one round: the round's accounts adopted, the entries of dropped accounts pruned, and a pending
-  /// marker seeded for each account not yet read, in derivation order.
+  /// The start of one round: the round's accounts adopted, and the cache rebuilt in derivation order. Each kept account
+  /// keeps its entry, a pending marker is seeded for each account not yet read, and the entries of dropped accounts
+  /// are pruned.
   fn begin_round(&self, cycle: &[Arc<dyn QuotaAccount>]) {
     let mut state = self.lock();
     let PanelState { cached, accounts } = &mut *state;
     *accounts = cycle.iter().map(|account| (cache_key(account.as_ref()), Arc::clone(account))).collect();
-    cached.retain(|key, _| accounts.contains_key(key));
+    let mut previous = std::mem::take(cached);
     for account in cycle {
-      cached
-        .entry(cache_key(account.as_ref()))
-        .or_insert_with(|| json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}));
+      let key = cache_key(account.as_ref());
+      let entry = previous
+        .remove(&key)
+        .unwrap_or_else(|| json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}));
+      cached.entry(key).or_insert(entry);
     }
   }
 
@@ -365,6 +368,36 @@ mod tests {
 
     assert_eq!(keys(&panel.lock().cached), ["claude:main"]);
     assert_eq!(keys(providers(&host.frames()[2])), ["claude:main"]);
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn an_account_the_config_inserts_takes_its_position_at_the_next_round() {
+    let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, ""), reading(1.0, "")]);
+    let ext_1 = account("claude", "Claude", "ext-1", "no data", vec![reading(2.0, ""), reading(2.0, "")]);
+    let ext_5 = account("claude", "Claude", "ext-5", "no data", vec![reading(5.0, "")]);
+    let dataset = account("claude", "Claude", "dataset", "no data", vec![reading(3.0, ""), reading(3.0, "")]);
+    let host = StubHost::new(
+      move |round| match round {
+        0 => Ok(vec![Arc::clone(&main), Arc::clone(&ext_1), Arc::clone(&dataset)]),
+        _ => Ok(vec![Arc::clone(&main), Arc::clone(&ext_1), Arc::clone(&ext_5), Arc::clone(&dataset)]),
+      },
+      "2026-01-01T00:00:00Z",
+    );
+    let panel = Arc::new(Panel::default());
+    let mut poll = start_loop(&panel, &host);
+    let start = Instant::now();
+
+    run_until(&mut poll, start, Duration::from_secs(370)).await;
+
+    let frames = host.frames();
+    assert_eq!(frames.len(), 7);
+    assert_eq!(keys(providers(&frames[2])), ["claude:main", "claude:ext-1", "claude:dataset"]);
+    for frame in &frames[3..] {
+      assert_eq!(keys(providers(frame)), ["claude:main", "claude:ext-1", "claude:ext-5", "claude:dataset"]);
+    }
+    assert_eq!(providers(&frames[6])["claude:dataset"]["windows"][0]["utilization"], 3.0);
+    let body = panel.annotated(UtcDateTime::now()).unwrap();
+    assert_eq!(keys(&body), ["claude:main", "claude:ext-1", "claude:ext-5", "claude:dataset"]);
   }
 
   #[tokio::test(start_paused = true)]

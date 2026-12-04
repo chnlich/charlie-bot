@@ -23,6 +23,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::task_input_prompt::compose_input_prompt;
+use crate::turn_merge;
 
 /// True for a manager session (`charliebot_registry::midturn_delivery::is_manager_session`).
 pub use charliebot_registry::midturn_delivery::is_manager_session;
@@ -42,7 +43,7 @@ pub async fn offer(
   }
   let mut inputs = Vec::new();
   for event in pending {
-    if event.get("type").and_then(CompactValue::as_str) != Some(event_types::USER) {
+    if !turn_merge::joins_running_turn(event) {
       continue;
     }
     let (content, _uploads) = compose_input_prompt(features, meta, std::slice::from_ref(event), &Map::new())?;

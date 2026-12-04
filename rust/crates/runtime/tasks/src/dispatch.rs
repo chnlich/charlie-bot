@@ -20,6 +20,8 @@ use charliebot_store::{
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
+use crate::turn_merge;
+
 const INPUT_EVENT_TYPES: [&str; 4] =
   [event_types::USER, event_types::AGENT_MESSAGE, event_types::SCHEDULED_TRIGGER, event_types::CHILD_REPORT];
 const ADMIT_FIELDS: [&str; 8] = [
@@ -294,15 +296,11 @@ impl Dispatcher {
     if state.runs.stop_requested(run_id, None) {
       return Err(StoreError::conflict(vec![format!("run {run_id} has a durable stop request; it never launches")]));
     }
-    let pending_ids = self
-      .pending_inputs(session_id)?
-      .iter()
-      .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
-      .collect::<Vec<_>>();
+    let claimable = turn_merge::claimed_at_start(&self.pending_inputs(session_id)?);
     let batch = match input_ids {
-      None => pending_ids,
+      None => claimable,
       Some(input_ids) => {
-        let unknown = input_ids.iter().filter(|id| !pending_ids.contains(id)).cloned().collect::<Vec<_>>();
+        let unknown = input_ids.iter().filter(|id| !claimable.contains(id)).cloned().collect::<Vec<_>>();
         if !unknown.is_empty() {
           return Err(StoreError::conflict(vec![inputs_not_pending_conflict(session_id, &unknown)]));
         }

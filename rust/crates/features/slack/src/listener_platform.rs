@@ -8,6 +8,7 @@ use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPla
 use charliebot_store::layout::ARCHIVES_DIR_NAME;
 use futures_util::future::BoxFuture;
 
+use crate::config::{NAME, SlackConfig};
 use crate::slack_client::SlackClient;
 use crate::thread_contract::{FOLLOW_TRIGGER_PREFIX, SLACK};
 
@@ -44,6 +45,11 @@ impl ListenerPlatform for SlackListenerPlatform {
 
   fn wake_label(&self, floor: &str) -> String {
     follow_wake_label(&SLACK, floor)
+  }
+
+  fn is_operator(&self, features: &FeatureContext, sender: &str) -> Result<bool> {
+    let config = features.config.get().context("load config")?;
+    Ok(config.section::<SlackConfig>(NAME).allowed_user_ids.iter().any(|id| id == sender))
   }
 }
 

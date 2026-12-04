@@ -12,5 +12,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.router(listener::api::routes, listener::api::matches)?;
   archive_policy::register(registry)?;
   registry.pre_recovery_step("thread_listener_conversion", listener::convert::convert_step)?;
+  registry.pre_recovery_step("listener_turn_gate", listener::turn::gate_step)?;
   registry.sidebar_contribution("chat_threads", Arc::new(sidebar::ChatThreadsSidebar))
 }

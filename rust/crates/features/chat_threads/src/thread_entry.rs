@@ -1338,6 +1338,8 @@ pub async fn accept_summon(
   fields.insert(format!("{}_user", platform.name), json!(summon.user));
   let thread = Value::Object(fields);
   let session_id = summon.session_id;
+  // The block the input stores, the replay's comparison included: a replay must match what the first admission stored.
+  let admitted_block = arrival::summon_block(summon.block, summon.user);
   let mention_id = summon
     .block
     .get(platform.mention_key)
@@ -1349,7 +1351,7 @@ pub async fn accept_summon(
   if existing_session.is_some() {
     let events = features.store.load_all_facts_view_sync(session_id)?;
     let mut fields = Map::new();
-    fields.insert(platform.name.to_string(), summon.block.clone());
+    fields.insert(platform.name.to_string(), admitted_block.clone());
     let extra_fields = Value::Object(fields);
     if charliebot_store::control_events::replay_request_event(
       events.iter(),
@@ -1434,7 +1436,7 @@ pub async fn accept_summon(
         (event_types::REQUEST_ID): request_id,
         (event_types::FROM_SESSION): session_id,
         (event_types::FROM_SESSION_NAME): platform.display_name,
-        "fields": {(platform.name): summon.block},
+        "fields": {(platform.name): admitted_block},
       }),
     )
     .await?;

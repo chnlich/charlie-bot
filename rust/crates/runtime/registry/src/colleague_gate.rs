@@ -1,6 +1,7 @@
-//! The colleague gate: the chat platform's check on which requests may start agent work in a thread a colleague posted
-//! in, and which wakes may start a run. A platform registers one `ColleagueGate` in startup state. With none registered
-//! no chat platform is active, so no session holds a colleague message and every request and wake passes.
+//! The colleague gate: which agent-work requests a read-only run may not make, and which thread-session wakes may start
+//! a run. The session listener registers `ColleagueGate` at startup: it judges each run by the chat inputs the run
+//! claims, on every platform. A platform registers `WakeGate` when it admits thread wakes (Slack's colleague admission).
+//! With no gate registered, no chat input is read-only and every wake passes.
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use serde_json::json;
 use crate::FeatureContext;
 use crate::caller::{self, CallerIdentity};
 
-/// The platform's colleague check. Both methods run on every request or wake and decide it.
+/// The turn rule. Both methods run on every request and decide it.
 pub trait ColleagueGate: Send + Sync {
   /// The refusal detail when `caller`'s request to start, queue or schedule agent work must be refused, or None when
   /// the request may proceed. An operator caller always proceeds.
@@ -23,15 +24,7 @@ pub trait ColleagueGate: Send + Sync {
     caller: &'a CallerIdentity,
   ) -> BoxFuture<'a, Option<&'static str>>;
 
-  /// Whether a wake of `session_id` by the trigger `label` may start a run.
-  fn admits_wake<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    session_id: &'a str,
-    label: &'a str,
-  ) -> BoxFuture<'a, bool>;
-
-  /// Whether run `run_id` of `session_id` is colleague-started: the run's requests to start agent work and to write are
+  /// Whether run `run_id` of `session_id` is read-only: the run's requests to start agent work and to write are
   /// refused. This is the predicate `refuse_agent_work` applies to the run's own claims, read for the run as a whole, so
   /// a turn-end check and a refused request decide the same run the same way.
   fn run_read_only<'a>(
@@ -42,7 +35,17 @@ pub trait ColleagueGate: Send + Sync {
   ) -> BoxFuture<'a, bool>;
 }
 
-/// Whether run `run_id` of `session_id` is colleague-started. Without a registered gate no run is.
+/// A platform's wake admission: whether a wake of `session_id` by the trigger `label` may start a run.
+pub trait WakeGate: Send + Sync {
+  fn admits_wake<'a>(
+    &'a self,
+    features: &'a FeatureContext,
+    session_id: &'a str,
+    label: &'a str,
+  ) -> BoxFuture<'a, bool>;
+}
+
+/// Whether run `run_id` of `session_id` is read-only. Without a registered gate no run is.
 pub async fn run_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> bool {
   match features.startup.get::<Arc<dyn ColleagueGate>>() {
     Some(gate) => gate.run_read_only(features, session_id, run_id).await,
@@ -67,9 +70,9 @@ pub async fn guard_agent_work(features: &FeatureContext, headers: &HeaderMap) ->
   refuse_colleague_work(features, &caller).await
 }
 
-/// Whether a wake of `session_id` by `label` may start a run. Without a registered gate every wake may start one.
+/// Whether a wake of `session_id` by `label` may start a run. Without a registered wake gate every wake may start one.
 pub async fn admits_wake(features: &FeatureContext, session_id: &str, label: &str) -> bool {
-  match features.startup.get::<Arc<dyn ColleagueGate>>() {
+  match features.startup.get::<Arc<dyn WakeGate>>() {
     Some(gate) => gate.admits_wake(features, session_id, label).await,
     None => true,
   }

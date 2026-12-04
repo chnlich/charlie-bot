@@ -4077,27 +4077,10 @@ mod tests {
     );
   }
 
-  /// A colleague gate that refuses every wake, so the fire path's check is the only one the test reaches.
+  /// A wake gate that refuses every wake, so the fire path's check is the only one the test reaches.
   struct RefusingWakeGate;
 
-  impl charliebot_registry::colleague_gate::ColleagueGate for RefusingWakeGate {
-    fn run_read_only<'a>(
-      &'a self,
-      _features: &'a charliebot_registry::FeatureContext,
-      _session_id: &'a str,
-      _run_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-      Box::pin(async { false })
-    }
-
-    fn refuse_agent_work<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _caller: &'a charliebot_registry::caller::CallerIdentity,
-    ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
-      Box::pin(async { None })
-    }
-
+  impl charliebot_registry::colleague_gate::WakeGate for RefusingWakeGate {
     fn admits_wake<'a>(
       &'a self,
       _features: &'a FeatureContext,
@@ -4113,8 +4096,8 @@ mod tests {
     let (_home, features) = feature_context();
     add_task_node(&features, SESSION_ID).await;
     install_dispatcher(&features);
-    let gate: Arc<dyn charliebot_registry::colleague_gate::ColleagueGate> = Arc::new(RefusingWakeGate);
-    features.startup.insert(gate).expect("insert the colleague gate");
+    let gate: Arc<dyn charliebot_registry::colleague_gate::WakeGate> = Arc::new(RefusingWakeGate);
+    features.startup.insert(gate).expect("insert the wake gate");
     let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
     let mut trigger = pending_trigger("synthetic-follow-trigger", SESSION_ID, near_future(-1), Vec::new());
     trigger.message = "slack-thread-follow floor=1700000000.000100".to_string();
@@ -4153,15 +4136,6 @@ mod tests {
       _caller: &'a CallerIdentity,
     ) -> BoxFuture<'a, Option<&'static str>> {
       Box::pin(async { Some("refused: synthetic colleague thread") })
-    }
-
-    fn admits_wake<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _session_id: &'a str,
-      _label: &'a str,
-    ) -> BoxFuture<'a, bool> {
-      Box::pin(async { true })
     }
   }
 

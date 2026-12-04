@@ -203,6 +203,19 @@ pub async fn store_messages(
   Ok(appended)
 }
 
+/// The key of a platform block that names the platform user id of the message's author. The turn rule reads it: a block
+/// without it, or with another id than the operator's, is not the operator's input.
+pub const SENDER_USER_ID: &str = "sender_user_id";
+
+/// The platform block of a summon input: the summon's block with the sender's id under `SENDER_USER_ID`.
+pub fn summon_block(block: &Value, user: Option<&str>) -> Value {
+  let mut block = block.clone();
+  if let (Some(object), Some(user)) = (block.as_object_mut(), user) {
+    object.insert(SENDER_USER_ID.to_string(), json!(user));
+  }
+  block
+}
+
 /// The `agent_message` input a thread message stores as: its text under the author's name, and the platform block that
 /// names the place and the message. The event id derives from the message id, so storing the message twice keeps one.
 fn arrival_event(adapter: &dyn ThreadAdapter, origin: &Value, session_id: &str, message: &ThreadMessage) -> Value {
@@ -220,9 +233,10 @@ fn arrival_event(adapter: &dyn ThreadAdapter, origin: &Value, session_id: &str, 
     block.insert("place".to_string(), json!(key));
   }
   if let Some(user) = &message.user {
-    block.insert("sender_user_id".to_string(), json!(user));
+    block.insert(SENDER_USER_ID.to_string(), json!(user));
   }
   let event_id = control_events::stable_request_event_id(session_id, &request_id);
+  // The block sits under the platform's name at the event's top level, where a summon input carries it too.
   control_events::build_control_event(
     event_types::AGENT_MESSAGE,
     control_events::ACTOR_AGENT,
@@ -232,7 +246,7 @@ fn arrival_event(adapter: &dyn ThreadAdapter, origin: &Value, session_id: &str, 
     [
       ("content".to_string(), Value::String(content)),
       (event_types::REQUEST_ID.to_string(), Value::String(request_id)),
-      ("fields".to_string(), json!({platform.name: Value::Object(block)})),
+      (platform.name.to_string(), Value::Object(block)),
     ],
   )
 }

@@ -629,7 +629,13 @@ async fn test_text_channel_summon_starts_thread_and_session() {
   assert_eq!(summon["content"], format!("<@{BOT_USER}> plan the release"));
   assert_eq!(
     summon["discord"],
-    json!({"guild_id": GUILD, "channel_id": PARENT, "thread_id": "900000000000000003", "mention_id": MENTION})
+    json!({
+      "guild_id": GUILD,
+      "channel_id": PARENT,
+      "thread_id": "900000000000000003",
+      "mention_id": MENTION,
+      "sender_user_id": ALLOWED_USER,
+    })
   );
   let fake = home.fake();
   let calls = &fake.calls;

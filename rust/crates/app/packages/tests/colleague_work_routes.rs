@@ -140,15 +140,6 @@ impl ColleagueGate for RefuseAgentWork {
       async move { matches!(caller, charliebot_registry::caller::CallerIdentity::Agent { .. }).then_some(REFUSAL) },
     )
   }
-
-  fn admits_wake<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _session_id: &'a str,
-    _label: &'a str,
-  ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-    Box::pin(async { true })
-  }
 }
 
 #[tokio::test]

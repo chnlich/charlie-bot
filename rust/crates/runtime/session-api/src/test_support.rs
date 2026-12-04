@@ -420,15 +420,6 @@ impl charliebot_registry::colleague_gate::ColleagueGate for RefuseAgentWork {
   ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
     Box::pin(async { Some("refused: synthetic colleague thread") })
   }
-
-  fn admits_wake<'a>(
-    &'a self,
-    _features: &'a FeatureContext,
-    _session_id: &'a str,
-    _label: &'a str,
-  ) -> futures_util::future::BoxFuture<'a, bool> {
-    Box::pin(async { true })
-  }
 }
 
 /// Writes the access key into the home's credentials, launches run `run_id` of `session_id`, and returns the run token

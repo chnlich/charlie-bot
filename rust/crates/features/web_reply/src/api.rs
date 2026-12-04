@@ -599,15 +599,6 @@ mod tests {
       })
     }
 
-    fn admits_wake<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _session_id: &'a str,
-      _label: &'a str,
-    ) -> BoxFuture<'a, bool> {
-      Box::pin(async { true })
-    }
-
     fn run_read_only<'a>(
       &'a self,
       _features: &'a FeatureContext,

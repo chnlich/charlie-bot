@@ -7,6 +7,7 @@ use charliebot_registry::FeatureContext;
 use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use futures_util::future::BoxFuture;
 
+use crate::config::{DiscordConfig, NAME};
 use crate::discord_client::{BASE_URL, DiscordClient};
 use crate::discord_listener::client_of;
 use crate::thread_contract::{DISCORD, FOLLOW_TRIGGER_PREFIX};
@@ -47,6 +48,11 @@ impl ListenerPlatform for DiscordListenerPlatform {
 
   fn wake_label(&self, floor: &str) -> String {
     follow_wake_label(&DISCORD, floor)
+  }
+
+  fn is_operator(&self, features: &FeatureContext, sender: &str) -> Result<bool> {
+    let config = features.config.get().context("load config")?;
+    Ok(config.section::<DiscordConfig>(NAME).allowed_users.contains_key(sender))
   }
 }
 

@@ -1,6 +1,7 @@
 //! The Discord part of the thread reply contract: the read sentences. The shared contract supplies the platform line
 //! and joins the part with the common docs.
 
+use charliebot_chat_threads::listener::arrival::SENDER_USER_ID;
 use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
@@ -34,7 +35,7 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   watermark_field: DISCORD_WATERMARK_ID,
   id_label: "id",
   mention_key: MENTION_ID,
-  block_keys: &["guild_id", "channel_id", "thread_id", MENTION_ID],
+  block_keys: &["guild_id", "channel_id", "thread_id", MENTION_ID, SENDER_USER_ID],
   summon_line: "Discord 线程召唤",
   listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
 };

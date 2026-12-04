@@ -767,15 +767,6 @@ mod tests {
     ) -> futures_util::future::BoxFuture<'a, Option<&'static str>> {
       Box::pin(async { Some("refused: synthetic colleague thread") })
     }
-
-    fn admits_wake<'a>(
-      &'a self,
-      _features: &'a FeatureContext,
-      _session_id: &'a str,
-      _label: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, bool> {
-      Box::pin(async { true })
-    }
   }
 
   #[tokio::test]

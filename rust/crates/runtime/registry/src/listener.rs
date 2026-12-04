@@ -58,6 +58,10 @@ pub trait ListenerPlatform: Send + Sync {
 
   /// The label of a thread wake record whose first unread message is `floor`.
   fn wake_label(&self, floor: &str) -> String;
+
+  /// Whether `sender`, the platform user id of a message's author, is the operator's account on this platform. The
+  /// turn rule reads a message from any other sender, or from none (a bot's post), as not the operator's.
+  fn is_operator(&self, features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
 }
 
 /// The registered listener hooks, in registration order (`LISTENER_PLATFORMS`).

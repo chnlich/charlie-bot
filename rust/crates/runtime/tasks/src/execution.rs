@@ -68,6 +68,7 @@ use crate::session_anchors;
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::task_input_prompt::compose_input_prompt;
+use crate::turn_merge;
 use crate::worker::{self, Worker, WorkerSpec};
 
 /// The launch result visible to sequence callers.
@@ -281,10 +282,7 @@ impl TaskExecutionAdapter {
           None => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
             .map_err(|error| StoreError::invalid(error.to_string()))?,
         };
-        let mut input_ids = pending_now
-          .iter()
-          .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
-          .collect::<Vec<_>>();
+        let mut input_ids = turn_merge::claimed_at_start(&pending_now);
         input_ids.sort();
         let request_id = format!("dispatch:{}", text_repr::sha256_hex(&input_ids.join("\0")));
         run_id = control_events::stable_run_id(session_id, &request_id);

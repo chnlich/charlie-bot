@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_chat_threads::channel_service::ChannelListener;
+use charliebot_chat_threads::listener::arrival::SENDER_USER_ID;
 use charliebot_chat_threads::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
 use charliebot_chat_threads::summon::{self, SLACK_NAMESPACE};
 use charliebot_chat_threads::thread_entry::{
@@ -19,7 +20,7 @@ use futures_util::future::BoxFuture;
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 
-use crate::colleague::{SENDER_USER_ID, colleague_admitted, notify_handler_failure, sent_by};
+use crate::colleague::{colleague_admitted, notify_handler_failure, sent_by};
 use crate::config::SlackConfig;
 pub use crate::slack_client::SlackClient;
 use crate::thread_contract::SLACK;
@@ -537,8 +538,8 @@ mod tests {
   use serde_json::json;
 
   use super::*;
-  use crate::test_support::{FakeApi, FixedClientGate, Home, SocketPlan};
-  use charliebot_registry::colleague_gate::ColleagueGate;
+  use crate::test_support::{FakeApi, FixedClientWakeGate, Home, SocketPlan};
+  use charliebot_registry::colleague_gate::WakeGate;
 
   const TS: &str = "1700000000.000100";
   /// The workspace id in these tests: the envelope's top-level `team_id` for an app_mention, which Slack sends with no
@@ -869,7 +870,7 @@ mod tests {
     let api = FakeApi::start(&[]).await;
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
-    home.features.startup.insert(Arc::new(FixedClientGate(Arc::clone(&api.client))) as Arc<dyn ColleagueGate>).unwrap();
+    home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
     api.set_thread_messages(vec![json!({"ts": TS, "user": COLLEAGUE, "text": "help"})]);
 
@@ -900,7 +901,7 @@ mod tests {
       .append_chat_event(&session_id, json!({"type": "agent_message", "slack": {"sender_user_id": COLLEAGUE}}))
       .await
       .unwrap();
-    home.features.startup.insert(Arc::new(FixedClientGate(Arc::clone(&api.client))) as Arc<dyn ColleagueGate>).unwrap();
+    home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
     api.set_thread_messages(vec![
       json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
       json!({"ts": LATER_TS, "user": COLLEAGUE, "text": "help"}),

@@ -17,7 +17,7 @@ use axum::{Json, serve};
 use charliebot_core::config::BackendOption;
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
-use charliebot_registry::colleague_gate::ColleagueGate;
+use charliebot_registry::colleague_gate::WakeGate;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
 use charliebot_store::listener_files::{self, ListenerFile};
@@ -34,28 +34,11 @@ use tokio::sync::Notify;
 
 use crate::slack_client::SlackClient;
 
-/// A gate that reads Slack through the given fake client, so the production wake and refusal checks run against the
-/// fake. Its wake check applies the same follow-label test as the production gate.
-pub(crate) struct FixedClientGate(pub(crate) Arc<SlackClient>);
+/// A wake gate that reads Slack through the given fake client, so the production wake check runs against the fake. Its
+/// check applies the same follow-label test as the production gate.
+pub(crate) struct FixedClientWakeGate(pub(crate) Arc<SlackClient>);
 
-impl ColleagueGate for FixedClientGate {
-  fn run_read_only<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    session_id: &'a str,
-    run_id: &'a str,
-  ) -> BoxFuture<'a, bool> {
-    Box::pin(async move { crate::colleague::run_read_only_with(features, Some(&self.0), session_id, run_id).await })
-  }
-
-  fn refuse_agent_work<'a>(
-    &'a self,
-    features: &'a FeatureContext,
-    caller: &'a charliebot_registry::caller::CallerIdentity,
-  ) -> BoxFuture<'a, Option<&'static str>> {
-    Box::pin(async move { crate::colleague::refuse_work_with(features, Some(&self.0), caller).await })
-  }
-
+impl WakeGate for FixedClientWakeGate {
   fn admits_wake<'a>(
     &'a self,
     features: &'a FeatureContext,
@@ -209,25 +192,6 @@ impl Home {
     }
 
     Self { _dir: dir, features, executor, owner_dms }
-  }
-
-  pub(crate) fn clear_slack_credentials(&self) {
-    std::fs::write(self._dir.path().join("credentials.yaml"), "slack: {}\n")
-      .expect("the empty Slack credentials write");
-  }
-
-  pub(crate) async fn plain_session(&self, session_id: &str) -> SessionMetadata {
-    let request = CreateTask {
-      request_id: format!("plain-session-{session_id}"),
-      task_parent_id: None,
-      profile: TaskProfile::Manager,
-      task: None,
-      name: Some(format!("Plain session {session_id}")),
-      backend: Some("synthetic-slack".to_string()),
-      group: None,
-      session_id: Some(session_id.to_string()),
-    };
-    self.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("the plain session creates")
   }
 
   pub(crate) async fn thread_session(&self, session_id: &str, thread_ts: &str) -> SessionMetadata {
@@ -393,10 +357,6 @@ impl FakeApi {
   pub(crate) fn set_replies_error_on_call(&self, call: usize, error: Value) {
     *self.state.replies_error.lock().expect("the replies error slot is never poisoned") = Some(error);
     self.state.replies_error_on_call.store(call, Ordering::SeqCst);
-  }
-
-  pub(crate) fn set_replies_http_failure(&self, status: u16) {
-    self.state.replies_http_status.store(status as usize, Ordering::SeqCst);
   }
 
   pub(crate) fn calls(&self) -> Vec<(String, String, Value)> {

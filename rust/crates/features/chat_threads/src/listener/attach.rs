@@ -76,7 +76,7 @@ fn waiting_inputs_of_place(
     waiting
       .iter()
       .map(ChatEvent::to_value)
-      .filter(|event| event.pointer(&format!("/fields/{platform}/place")).and_then(Value::as_str) == Some(key))
+      .filter(|event| event.pointer(&format!("/{platform}/place")).and_then(Value::as_str) == Some(key))
       .collect(),
   )
 }
@@ -230,7 +230,7 @@ pub async fn attach(
   }
   let moved_count = moved.len();
   if let Some(first) = moved.first() {
-    let floor = first.pointer(&format!("/fields/{name}/message_id")).and_then(Value::as_str).unwrap_or_default();
+    let floor = first.pointer(&format!("/{name}/message_id")).and_then(Value::as_str).unwrap_or_default();
     cancel_wakes(features, session_id, platform.wake_prefix()).await?;
     arm_wake(features, session_id, &platform.wake_label(floor)).await?;
   }

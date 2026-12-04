@@ -1,8 +1,9 @@
 //! The listener routes: `PUT /api/sessions/{id}/listener` attaches a place to the session, and `DELETE` on the same path
 //! removes the session's listener.
 //!
-//! An agent may attach only to its own session, and the colleague gate refuses an agent's work in a round that other
-//! people started (`guard_agent_work`). The operator's web requests pass both checks.
+//! An agent may attach only to its own session, and the turn rule refuses an agent's work in a read-only run, one whose
+//! input includes a chat message the operator did not send (`guard_agent_work`). The operator's web requests pass both
+//! checks.
 
 use std::sync::Arc;
 
@@ -71,8 +72,7 @@ async fn delete_listener(
   answer(attach::remove(&features, &session_id).await)
 }
 
-/// The 403 for an agent caller that names another session, or for a colleague-started round. None when the request may
-/// proceed.
+/// The 403 for an agent caller that names another session, or for a read-only run. None when the request may proceed.
 async fn refuse_other_session(features: &FeatureContext, headers: &HeaderMap, session_id: &str) -> Option<Response> {
   let caller = match caller::resolve_caller(headers, features) {
     Ok(caller) => caller,

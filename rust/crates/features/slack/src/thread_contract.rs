@@ -1,6 +1,7 @@
 //! The Slack part of the thread reply contract: the thread's address and the read and ack sentences. The shared
 //! contract supplies the platform line and joins the part with the common docs.
 
+use charliebot_chat_threads::listener::arrival::SENDER_USER_ID;
 use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
   watermark_field: SLACK_WATERMARK_TS,
   id_label: "ts",
   mention_key: "mention_ts",
-  block_keys: &["channel_id", "thread_ts", "mention_ts"],
+  block_keys: &["channel_id", "thread_ts", "mention_ts", SENDER_USER_ID],
   summon_line: "Slack 线程召唤",
   listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
 };

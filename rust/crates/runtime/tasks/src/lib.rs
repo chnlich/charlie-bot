@@ -48,6 +48,7 @@ pub mod task_sessions;
 pub mod text_length;
 pub mod tool_line;
 pub mod turn_hooks;
+pub mod turn_merge;
 pub mod upload;
 pub mod verify_trailer;
 pub mod web_screenshots;

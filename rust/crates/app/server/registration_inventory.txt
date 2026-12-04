@@ -227,6 +227,7 @@ pre-recovery step	runtime.usage	session_usage
 pre-recovery step	runtime.tasks	task_execution
 pre-recovery step	features.chat_threads	thread_archive_policy
 pre-recovery step	features.chat_threads	thread_listener_conversion
+pre-recovery step	features.chat_threads	listener_turn_gate
 pre-recovery step	features.slack	slack_colleague_gate
 recovery step	runtime.tasks	task_recovery
 recovery step	features.artifacts	headless_renderer_orphans

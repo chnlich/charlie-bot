@@ -109,6 +109,11 @@ fn summon_block() -> Value {
   json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"})
 }
 
+/// The summon block as the admitted input stores it: the sent block with the summon's sender (`summon` sends `u1`).
+fn stored_summon_block() -> Value {
+  json!({"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1", "sender_user_id": "u1"})
+}
+
 /// A fakechat summon injection as the log holds it.
 fn summon_event(event_id: &str) -> Value {
   json!({"id": event_id, "type": event_types::AGENT_MESSAGE, "content": "summon", "fakechat": {"thread": "t1"}})
@@ -247,6 +252,10 @@ impl ListenerPlatform for FakeChatListener {
 
   fn wake_label(&self, floor: &str) -> String {
     follow_wake_label(&FAKECHAT, floor)
+  }
+
+  fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
+    Ok(sender == "fakechat-operator")
   }
 }
 
@@ -1819,7 +1828,7 @@ async fn accept_summon_reopens_an_archived_ancestor_chain_and_admits_the_mention
   assert_eq!(launched_session, "s1");
   assert_eq!(pending.len(), 1);
   assert_eq!(pending[0]["content"], "fakechat summon");
-  assert_eq!(pending[0]["fakechat"], block);
+  assert_eq!(pending[0]["fakechat"], stored_summon_block());
 }
 
 #[tokio::test]
@@ -2009,7 +2018,7 @@ async fn accept_summon_creates_the_session_and_spawns_the_round_and_ack() {
   let summon_event = home
     .events("s1")
     .into_iter()
-    .find(|ev| ev["fakechat"] == summon_block())
+    .find(|ev| ev["fakechat"] == stored_summon_block())
     .expect("the summon is persisted under the platform's key");
   assert_eq!(summon_event["type"], event_types::AGENT_MESSAGE);
   assert_eq!(summon_event["from_session_name"], "Fakechat");
@@ -2485,7 +2494,7 @@ impl Home {
     self
       .events(session_id)
       .iter()
-      .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["fields"]["fakechat"]["place"] == key)
+      .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["fakechat"]["place"] == key)
       .count()
   }
 }
@@ -2628,7 +2637,7 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
     .expect("the dispatcher is in startup")
     .pending_inputs("s1")
     .expect("the pending inputs read");
-  assert!(waiting_in_s1.iter().all(|event| event.to_value()["fields"]["fakechat"]["place"] != "c1-t1"));
+  assert!(waiting_in_s1.iter().all(|event| event.to_value()["fakechat"]["place"] != "c1-t1"));
 }
 
 #[tokio::test]

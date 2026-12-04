@@ -73,14 +73,20 @@ pub(super) async fn run_terminal_attachment(mut socket: WebSocket, grid: pty::Gr
 }
 
 /// The serving of one attachment. Its end is logged: `terminal_ws_disconnected` from the disconnect guard,
-/// then the exception that escaped the handler.
+/// then the exception that escaped the handler. A peer that resets the socket without a close frame is a
+/// disconnect, so that exception is logged at debug, not as an error.
 pub(super) async fn serve_attachment(socket: WebSocket, grid: pty::Grid) {
   let outcome = {
     let _disconnected = DisconnectLog;
     run_terminal_attachment(socket, grid).await
   };
-  if let Err(error) = outcome {
-    tracing::error!(error = %error, "{}", REQUEST_EXCEPTION_EVENT);
+  match outcome {
+    // The relay keeps the transport error as its text, so the peer's reset is recognised by that text.
+    Err(error) if error == "WebSocket protocol error: Connection reset without closing handshake" => {
+      tracing::debug!(error = %error, "terminal_peer_reset");
+    }
+    Err(error) => tracing::error!(error = %error, "{}", REQUEST_EXCEPTION_EVENT),
+    Ok(()) => {}
   }
 }
 

@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::Router;
@@ -9,7 +10,9 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::home;
+use charliebot_core::test_support::{EventSink, install_events};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +21,8 @@ use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::{Error, Message};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level};
 
 use crate::{pty, register, terminal};
 
@@ -379,4 +384,138 @@ async fn receive_frame_until_exit(socket: &mut WebSocketStream<TcpStream>) -> bo
       return frame.get("error").is_none();
     }
   }
+}
+
+/// An event's fields as text, keyed by field name.
+type EventFields = BTreeMap<String, String>;
+
+/// Each event the test thread emits: its level and its fields as text, oldest first.
+#[derive(Clone, Default)]
+struct LevelledEvents(Arc<Mutex<Vec<(Level, EventFields)>>>);
+
+impl LevelledEvents {
+  /// The fields of each event at `level`.
+  fn at(&self, level: Level) -> Vec<EventFields> {
+    self
+      .0
+      .lock()
+      .expect("the event recorder lock")
+      .iter()
+      .filter(|(recorded, _)| *recorded == level)
+      .map(|(_, fields)| fields.clone())
+      .collect()
+  }
+}
+
+impl EventSink for LevelledEvents {
+  fn event(&self, event: &Event<'_>) {
+    let mut fields = BTreeMap::new();
+    event.record(&mut FieldText(&mut fields));
+    self.0.lock().expect("the event recorder lock").push((*event.metadata().level(), fields));
+  }
+}
+
+struct FieldText<'a>(&'a mut EventFields);
+
+impl Visit for FieldText<'_> {
+  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+    self.0.insert(field.name().to_string(), format!("{value:?}"));
+  }
+}
+
+fn message_of(fields: &EventFields) -> &str {
+  fields["message"].as_str()
+}
+
+/// Waits until the test thread has emitted an event at `level` whose message is `message`.
+async fn wait_for_event(events: &LevelledEvents, level: Level, message: &str) {
+  timeout(Duration::from_secs(5), async {
+    while !events.at(level).iter().any(|fields| message_of(fields) == message) {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .unwrap_or_else(|_| panic!("{level} {message} is logged within five seconds"));
+}
+
+/// Points the profile home and `PATH` at a scratch tree. The stub `tmux` comes first on `PATH`: it reports the
+/// terminal session present and attaches by running `cat` on the pty, so the attachment relays with no tmux server.
+fn stub_terminal_env(root: &Path) -> ScopedEnv {
+  let home_dir = root.join("operator-home");
+  let profile = root.join("profile");
+  let stub_bin = root.join("stub-bin");
+  std::fs::create_dir(&home_dir).unwrap();
+  std::fs::create_dir(&profile).unwrap();
+  std::fs::create_dir(&stub_bin).unwrap();
+  charliebot_shell_harness::write_executable(
+    &stub_bin.join("tmux"),
+    "#!/bin/sh
+for argument in \"$@\"; do
+  if [ \"$argument\" = attach ]; then exec cat; fi
+done
+exit 0
+",
+  );
+  let env = ScopedEnv::new(&["HOME", home::CHARLIEBOT_HOME_ENV, "PATH"]);
+  let mut path = stub_bin.into_os_string();
+  path.push(":");
+  path.push(std::env::var_os("PATH").expect("the test runs with PATH set"));
+  env.set("HOME", Some(home_dir.as_os_str()));
+  env.set(home::CHARLIEBOT_HOME_ENV, Some(profile.as_os_str()));
+  env.set("PATH", Some(path.as_os_str()));
+  env
+}
+
+/// Connects a client to a loopback server whose only route is `serve_attachment`, the handler `/ws/terminal` uses.
+async fn connect_attachment() -> (WebSocketStream<TcpStream>, AbortOnDrop) {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let app = Router::new().route("/ws", get(test_socket));
+  let server = tokio::spawn(async move {
+    axum::serve(listener, app).await.unwrap();
+  });
+  let stream = TcpStream::connect(address).await.unwrap();
+  let (socket, _) =
+    tokio_tungstenite::client_async(format!("ws://{address}/ws?cols=100&rows=30"), stream).await.unwrap();
+  (socket, AbortOnDrop(server))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn peer_reset_without_close_frame_is_logged_as_a_disconnect() {
+  let root = tempfile::tempdir().unwrap();
+  let _env = stub_terminal_env(root.path());
+  let events = LevelledEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  let (socket, _server) = connect_attachment().await;
+
+  // Dropping the socket ends the TCP stream without a close frame, which the server reads as the peer's reset.
+  drop(socket);
+
+  wait_for_event(&events, Level::DEBUG, "terminal_peer_reset").await;
+  let disconnects =
+    events.at(Level::INFO).into_iter().filter(|fields| message_of(fields) == "terminal_ws_disconnected");
+  assert_eq!(disconnects.count(), 1, "the disconnect is logged at info level");
+  assert!(
+    events.at(Level::ERROR).is_empty(),
+    "a peer reset is not logged at error level: {:?}",
+    events.at(Level::ERROR)
+  );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn other_attachment_errors_stay_at_error_level() {
+  let root = tempfile::tempdir().unwrap();
+  let _env = stub_terminal_env(root.path());
+  let events = LevelledEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  let (mut socket, _server) = connect_attachment().await;
+
+  // A binary frame is not a text frame, so the relay ends with its own error rather than a peer reset.
+  socket.send(Message::Binary(vec![0_u8].into())).await.unwrap();
+
+  wait_for_event(&events, Level::ERROR, REQUEST_EXCEPTION_EVENT).await;
+  let errors = events.at(Level::ERROR);
+  assert_eq!(errors.len(), 1, "the exception is logged once at error level: {errors:?}");
+  assert_eq!(errors[0]["error"], "Expected a text WebSocket message");
+  assert!(events.at(Level::DEBUG).iter().all(|fields| message_of(fields) != "terminal_peer_reset"));
 }

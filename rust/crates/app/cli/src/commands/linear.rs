@@ -1,4 +1,6 @@
 mod comment_guard;
+mod english_text;
+mod graphql_lex;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -93,6 +95,7 @@ fn execute_graphql_with_window(
   dedup_window: Duration,
 ) -> Result<Vec<u8>, CliExit> {
   let request_value = validate_request_body(body)?;
+  english_text::refuse_cjk_in_write(&request_value)?;
   let api_key = read_api_key(home)?;
   let comment_guard = PendingCommentGuard::acquire(&request_value, home, dedup_window)?;
   let runtime = tokio::runtime::Builder::new_current_thread()
@@ -438,6 +441,43 @@ mod tests {
     std::fs::write(&ledger_path, serde_json::to_string(&entries).unwrap()).unwrap();
 
     assert!(execute_graphql_with_window(req, &endpoint, home.path(), Duration::from_secs(60)).is_ok());
+    let _ = server.next_request();
+    let _ = server.next_request();
+    assert!(server.no_request());
+  }
+
+  #[test]
+  fn writes_carrying_cjk_text_are_refused_before_the_request() {
+    let home = credentials_home(Some(API_KEY));
+    let server = LoopbackServer::start(vec![]);
+    let endpoint = format!("{}/graphql", server.base());
+    // A comment body and a title in variables, a description in a literal, and a comment body in a literal whose
+    // GraphQL unicode escapes spell the same characters.
+    let refused: [&str; 4] = [
+      r#"{"query":"mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }","variables":{"input":{"issueId":"issue-1","body":"中文评论"}}}"#,
+      r#"{"query":"mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }","variables":{"input":{"teamId":"team-1","title":"中文标题"}}}"#,
+      r#"{"query":"mutation { issueUpdate(id: \"issue-1\", input: {description: \"中文描述\"}) { success } }"}"#,
+      r#"{"query":"mutation { commentCreate(input: {issueId: \"issue-1\", body: \"\\u4e2d\\u6587\"}) { success } }"}"#,
+    ];
+    for body in refused {
+      let error = execute_graphql(body.as_bytes(), &endpoint, home.path()).unwrap_err();
+      assert_eq!(error.code, 2);
+    }
+    assert!(server.no_request(), "a refused write must not reach Linear");
+  }
+
+  #[test]
+  fn english_writes_and_cjk_reads_pass_the_english_check() {
+    let home = credentials_home(Some(API_KEY));
+    let comment_ok = br#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c-1"}}}}"#.to_vec();
+    let search_ok = br#"{"data":{"searchIssues":{"nodes":[]}}}"#.to_vec();
+    let server = LoopbackServer::start(vec![(200, comment_ok.clone()), (200, search_ok.clone())]);
+    let endpoint = format!("{}/graphql", server.base());
+    let english_write = br#"{"query":"mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }","variables":{"input":{"issueId":"issue-1","body":"Looks good"}}}"#;
+    let cjk_read = r#"{"query":"query($term: String!) { searchIssues(term: $term, first: 5) { nodes { id } } }","variables":{"term":"中文"}}"#;
+
+    assert_eq!(execute_graphql(english_write, &endpoint, home.path()).unwrap(), comment_ok);
+    assert_eq!(execute_graphql(cjk_read.as_bytes(), &endpoint, home.path()).unwrap(), search_ok);
     let _ = server.next_request();
     let _ = server.next_request();
     assert!(server.no_request());

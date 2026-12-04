@@ -12,7 +12,7 @@ Read, create, update, and search issues in Linear using the Linear GraphQL API.
 
 - API endpoint: `https://api.linear.app/graphql`
 - Key: a Personal API Key, which the operator stores in the profile home's `credentials.yaml` under `linear.api_key`.
-- Send every Linear request through `charliebot linear request`.
+- Send every Linear request through `charliebot linear request`, including a request that a script builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client.
   The command is the one reader of the key, so the key stays out of session commands, output and run records.
 
 ## API Reference
@@ -202,7 +202,7 @@ query($teamId: String!) {
 ## Rules
 
 - **Subtree rules:** When subtree rules define a project's Linear language, record format, or authenticated CLI wrapper, follow those subtree rules inside that project.
-- **English only:** All ticket titles and descriptions must be written in English, regardless of conversation language.
+- **English only:** Every Linear text an agent writes (issue titles, issue descriptions and comments) is English, whatever language the conversation uses. `charliebot linear request` refuses a write whose title, description or comment body holds CJK characters.
 - **Default assignee:** Use the host-configured default assignee if one is set (host-specific skill / MEMORY); otherwise leave unassigned and ask the user.
 - **Issue writes:** In a sub session (any session with a parent task, at any depth), issue creation, updates, and
   comment posts proceed directly and are reported with the issue identifier and link; issue and comment deletion

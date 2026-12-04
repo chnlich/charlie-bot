@@ -72,6 +72,11 @@ readonly PREFLIGHT_SECONDS=4
 # The copy-back limit. The server stops following 90 seconds after output goes silent, so a slow
 # copy stops here and the next launch of this direction copies the rest.
 readonly EVIDENCE_COPY_SECONDS=${IMPROVE_EVIDENCE_COPY_SECONDS:-60}
+# An evidence copy's ssh call that exits 255 (its own transport failed) runs again after
+# EVIDENCE_SSH_PAUSE_SECONDS, up to EVIDENCE_SSH_ATTEMPTS attempts in all. The copy limit above still bounds the
+# whole copy, retries included.
+readonly EVIDENCE_SSH_ATTEMPTS=3
+readonly EVIDENCE_SSH_PAUSE_SECONDS=${IMPROVE_EVIDENCE_SSH_PAUSE_SECONDS:-5}
 # The reattach bounds. A launch whose connection dropped asks the host every REATTACH_POLL_SECONDS, and stops waiting once the
 # host has stayed unreachable for REATTACH_SECONDS. A host call that runs past REATTACH_CALL_SECONDS counts as unreachable.
 readonly REATTACH_SECONDS=${IMPROVE_REATTACH_SECONDS:-1800}
@@ -173,6 +178,8 @@ readonly TOKEN_MIN_SECONDS=${IMPROVE_TOKEN_MIN_SECONDS:-}
 [[ $TOKEN_MIN_SECONDS =~ ^[0-9]+$ ]] || fail 7 'IMPROVE_TOKEN_MIN_SECONDS is not set to a whole number of seconds'
 [[ $REATTACH_SECONDS =~ ^[0-9]+$ ]] || fail 1 'IMPROVE_REATTACH_SECONDS is not a whole number of seconds'
 [[ $REATTACH_POLL_SECONDS =~ ^[0-9]+$ ]] || fail 1 'IMPROVE_REATTACH_POLL_SECONDS is not a whole number of seconds'
+[[ $EVIDENCE_SSH_PAUSE_SECONDS =~ ^[0-9]+$ ]] \
+  || fail 1 'IMPROVE_EVIDENCE_SSH_PAUSE_SECONDS is not a whole number of seconds'
 
 # The value of one top-level YAML key in a file, unquoted, without a trailing comment.
 yaml_value() {
@@ -225,7 +232,9 @@ resolve_round_merge() {
 # The host lists its tree first, and only the entries that the local copy lacks transfer: an absent
 # directory, a file whose local copy is absent or of another size, and any other kind of entry.
 # A copy that the bound stops therefore leaves the local tree closer, and the next copy transfers
-# only what is still missing; a tree that is already complete costs one listing.
+# only what is still missing; a tree that is already complete costs one listing. Each ssh call of the copy runs
+# again when it exits 255 (EVIDENCE_SSH_ATTEMPTS, EVIDENCE_SSH_PAUSE_SECONDS); a remote command's other failure
+# keeps its one attempt.
 copy_evidence() {
   local limit=$1
   local local_evidence="$HOME_DIR/improve/$direction/evidence"
@@ -237,6 +246,35 @@ copy_evidence() {
   set +e
   timeout --kill-after=5 "$limit" bash -c '
     set -euo pipefail
+    # The ssh attempts and the pause between them, from the launcher. retry_transport reads them.
+    ssh_attempts=$7 ssh_pause=$8
+    # Run the command, then run it again while it exits 255, which ssh uses when its own transport fails, up to
+    # ssh_attempts attempts in all. Any other status ends the call at once, so a remote command keeps one attempt.
+    retry_transport() {
+      local attempt status=0
+      for (( attempt = 1; ; attempt++ )); do
+        status=0
+        "$@" || status=$?
+        (( status == 255 && attempt < ssh_attempts )) || return "$status"
+        sleep "$ssh_pause"
+      done
+    }
+    # The remote listing: $1 is the host, $2 the remote evidence and $3 the file that receives the listing. Each
+    # attempt truncates that file.
+    list_remote() {
+      ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
+        "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%y\0%s\0%P\0\"; fi" >"$3"
+    }
+    # The transfer of the names in $4 from the remote evidence $2 into the local evidence $3. The status is the one
+    # of ssh when ssh failed: tar fails on the cut stream of a dropped ssh, and the pipeline status would name tar.
+    send_missing() {
+      local statuses
+      ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
+        "tar -C \"$2\" -cf - --null --no-recursion -T -" <"$4" | tar -C "$3" -xf -
+      statuses=("${PIPESTATUS[@]}")
+      (( statuses[0] == 0 )) || return "${statuses[0]}"
+      return "${statuses[1]}"
+    }
     # The local tree as kind, size and relative path, each field NUL-terminated, so a name with a
     # space or a newline stays one field.
     find "$3" -mindepth 1 -printf "%y\0%s\0%P\0" >"$4"
@@ -244,8 +282,7 @@ copy_evidence() {
     while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
       if [[ $kind == f ]]; then sizes["$name"]=$size; fi
     done <"$4"
-    ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
-      "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%y\0%s\0%P\0\"; fi" >"$5"
+    retry_transport list_remote "$1" "$2" "$5"
     : >"$6"
     while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
       if [[ $kind == d ]]; then
@@ -257,11 +294,11 @@ copy_evidence() {
       fi
     done <"$5"
     if [[ -s $6 ]]; then
-      ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
-        "tar -C \"$2\" -cf - --null --no-recursion -T -" <"$6" | tar -C "$3" -xf -
+      retry_transport send_missing "$1" "$2" "$3" "$6"
     fi
   ' copy "$REMOTE_HOST" "$remote_evidence" "$local_evidence" \
-        "$work/local.list" "$work/remote.list" "$work/transfer.list" 3>&-
+        "$work/local.list" "$work/remote.list" "$work/transfer.list" \
+        "$EVIDENCE_SSH_ATTEMPTS" "$EVIDENCE_SSH_PAUSE_SECONDS" 3>&-
   status=$?
   set -e
   rm -rf -- "$work"

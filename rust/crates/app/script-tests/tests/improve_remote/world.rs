@@ -134,6 +134,22 @@ if [[ ${SSH_FAIL_EVIDENCE_LISTING:-0} == 1 && $remote == *'-mindepth 1 -printf'*
   printf 'stub ssh: the evidence listing failed\n' >&2
   exit 7
 fi
+# The first SSH_EVIDENCE_LISTING_FAILURES evidence listings, counting this call, fail at the transport with 255.
+if [[ -n ${SSH_EVIDENCE_LISTING_FAILURES:-} && $remote == *'-mindepth 1 -printf'* ]]; then
+  listings=$(grep -cF -- '-mindepth 1 -printf' "$SSH_ARG_LOG")
+  if (( listings <= SSH_EVIDENCE_LISTING_FAILURES )); then
+    printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
+    exit 255
+  fi
+fi
+# The same for the evidence transfer: its tar stream, which carries the names of the files to send.
+if [[ -n ${SSH_EVIDENCE_TRANSFER_FAILURES:-} && $remote == *'--no-recursion -T -'* ]]; then
+  transfers=$(grep -cF -- '--no-recursion -T -' "$SSH_ARG_LOG")
+  if (( transfers <= SSH_EVIDENCE_TRANSFER_FAILURES )); then
+    printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
+    exit 255
+  fi
+fi
 if [[ ${SSH_HANG_TAR:-0} == 1 && $remote == *'tar '*'-cf -'* ]]; then
   sleep 30
 fi

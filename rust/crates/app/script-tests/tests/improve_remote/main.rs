@@ -2208,6 +2208,63 @@ fn a_failed_evidence_copy_reports_the_copys_status_and_the_round_still_starts() 
     message.contains("the evidence copy stopped (status 7)"),
     "the copy's own status did not reach stderr: {message}"
   );
+  // A status other than 255 is the remote command's own failure, so each copy lists once: at the start and at the end.
+  assert_eq!(evidence_listing_calls(&world), 2, "a remote failure was retried:\n{}", world.ssh_arguments());
+}
+
+/// The evidence listings that the launcher's ssh calls made, read from the fake ssh's argument log.
+fn evidence_listing_calls(world: &World) -> usize {
+  world.ssh_arguments().matches("-mindepth 1 -printf").count()
+}
+
+/// The evidence transfers that the launcher's ssh calls made, each one a tar stream of the names it sends.
+fn evidence_transfer_calls(world: &World) -> usize {
+  world.ssh_arguments().matches("--no-recursion -T -").count()
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_evidence_copy_whose_ssh_fails_at_the_transport_retries_and_completes() {
+  let world = World::new();
+  let previous = world.remote_home.join("improve").join(DIRECTION).join("evidence").join("20261101T090000Z");
+  fs::create_dir_all(&previous).expect("the previous round's evidence directory");
+  fs::write(previous.join("measure.txt"), "measurement\n").expect("the previous round's evidence");
+  let mut env = world.env();
+  env.insert("SSH_EVIDENCE_LISTING_FAILURES".to_string(), "2".to_string());
+  env.insert("SSH_EVIDENCE_TRANSFER_FAILURES".to_string(), "1".to_string());
+  env.insert("IMPROVE_EVIDENCE_SSH_PAUSE_SECONDS".to_string(), "0".to_string());
+  let run = world.run(&env);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    !stderr(&run).contains("the evidence copy stopped"),
+    "a copy that retried still stopped:\n{}",
+    run.describe()
+  );
+  let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
+  assert_eq!(fs::read_to_string(&copied).expect("the evidence arrived"), "measurement\n");
+  // The start copy lists three times, the first two failing, and the end copy lists once more.
+  assert_eq!(evidence_listing_calls(&world), 4, "{}", world.ssh_arguments());
+  // The start copy's first transfer failed before the one that carried the file.
+  assert!(evidence_transfer_calls(&world) >= 2, "the failed transfer was not retried:\n{}", world.ssh_arguments());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_evidence_copy_whose_ssh_always_fails_stops_after_three_attempts_with_status_255() {
+  let world = World::new();
+  let mut env = world.env();
+  env.insert("SSH_EVIDENCE_LISTING_FAILURES".to_string(), "100".to_string());
+  env.insert("IMPROVE_EVIDENCE_SSH_PAUSE_SECONDS".to_string(), "0".to_string());
+  let run = world.run(&env);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the failed copy stopped the round itself:\n{}", run.describe());
+  assert!(
+    stderr(&run).contains("improve launch: the evidence copy stopped (status 255); the next launch copies the rest"),
+    "the stopped copy did not report its status:\n{}",
+    run.describe()
+  );
+  // The start and the end copy each make three attempts, then stop.
+  assert_eq!(evidence_listing_calls(&world), 6, "{}", world.ssh_arguments());
 }
 
 #[test]

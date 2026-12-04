@@ -63,10 +63,11 @@
 # directory ${TMPDIR:-/tmp}/t-<first 12 hex of the SHA-256 of "<uid> <commit>"> beside the tree; the cleanup removes
 # both. The temp root holds the tmux socket directory too. --seed-home <dir> copies each session directory of <dir>
 # into the trial home before the server starts, with the boot marker <dir>/boot_recovery.json when present (a task-tree
-# mock home), and the trial keeps its own config.yaml and credentials.yaml. A seed that holds a usage ledger
-# (usage_ledger.sqlite3 at its root) gets a copy moved into the current Pacific weeks, written by the mock-home beside
-# the server binary; the weeks moved go to usage-ledger-weeks in the evidence directory. --in-caller-scope keeps the
-# server in the caller's cgroup, which must already cap memory, and skips the scope probe and the scope start and stop.
+# mock home), and the trial keeps its own config.yaml and credentials.yaml. The command runs with IMPROVE_MOCK_HOME set
+# to <dir>, as given. A seed that holds a usage ledger (usage_ledger.sqlite3 at its root) gets a copy moved into the
+# current Pacific weeks, written by the mock-home beside the server binary; the weeks moved go to usage-ledger-weeks in
+# the evidence directory. --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and
+# skips the scope probe and the scope start and stop.
 # Every read of the release under test goes through the charliebot beside <server binary>: its `charliebot
 # release-helper` verbs parse the responses, the logs and the sessions this script gathers.
 #
@@ -1586,6 +1587,10 @@ run_serve_mode() {
   export CHARLIEBOT_SERVE_AUTH_HEADER="Authorization: Bearer $ACCESS_KEY"
   export CHARLIEBOT_SERVE_PID="$SERVER_PID"
   export CHARLIEBOT_SERVE_PID_FILE="$SERVER_PID_FILE"
+  # The command's driver reads the shared mock home that the trial was seeded from. Without --seed-home no value is set.
+  if [[ -n $SEED_HOME ]]; then
+    export IMPROVE_MOCK_HOME=$SEED_HOME
+  fi
   printf 'SERVE command start: %s\n' "${COMMAND[*]}"
   "${COMMAND[@]}"
   cmd_rc=$?

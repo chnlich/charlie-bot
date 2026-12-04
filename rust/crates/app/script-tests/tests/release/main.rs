@@ -856,6 +856,28 @@ impl Drop for LiveServer {
   }
 }
 
+/// The marker root that a locked trial-side run makes at /tmp/improve-<direction>. The guard removes it when the test's
+/// run has ended, so no marker root outlives the test.
+struct MarkerRoot {
+  path: PathBuf,
+}
+
+impl MarkerRoot {
+  fn new(direction: &str) -> Self {
+    Self { path: PathBuf::from("/tmp").join(format!("improve-{direction}")) }
+  }
+}
+
+impl Drop for MarkerRoot {
+  fn drop(&mut self) {
+    match fs::remove_dir_all(&self.path) {
+      Ok(()) => {}
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(error) => eprintln!("removing {}: {error}", self.path.display()),
+    }
+  }
+}
+
 /// The lower bound for this world's trial range. The server's actual port comes from the helper's held listener.
 fn trial_port_range_start() -> u16 {
   TcpListener::bind("127.0.0.1:0")
@@ -1052,6 +1074,42 @@ impl ServeWorld {
     let mut trial = harness::command("bash", &self.env);
     trial.env("MOCK_HOME_SEED", seed).env("MOCK_HOME_TOOL", mock_home()).args(arguments);
     harness::run(&mut trial)
+  }
+
+  /// One serve trial started through dev/improve/trial-side.sh, as a round starts its sides: the trial script and its
+  /// arguments are the side's command, and `command` runs once the server answers. `seed` is the --seed-home when it is
+  /// given. The side takes the world's scratch bench lock and names a marker root of its own, which the guard removes
+  /// when this call returns.
+  fn trial_side(&self, seed: Option<&Path>, command: &[&str]) -> Run {
+    let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let direction = format!("seedhome_{}", std::process::id());
+    let _marker_root = MarkerRoot::new(&direction);
+    // The side's binary check reads this record: the binary is built from the side's own commit.
+    fs::write(self.release.join("charliebot-server.source-commit"), format!("{}\n", self.commit))
+      .expect("the server's source record");
+    let mut arguments: Vec<OsString> = vec![
+      self.repo.join("scripts/release/trial.sh").into_os_string(),
+      "--serve".into(),
+      "--tree-root".into(),
+      self.tree_root().into(),
+    ];
+    if let Some(seed) = seed {
+      arguments.push("--seed-home".into());
+      arguments.push(seed.into());
+    }
+    arguments.extend([
+      "--in-caller-scope".into(),
+      self.commit.clone().into(),
+      self.release.join("charliebot-server").into_os_string(),
+      "--".into(),
+    ]);
+    arguments.extend(command.iter().map(OsString::from));
+    let mut env = self.env.clone();
+    env.insert("IMPROVE_DIRECTION".to_string(), direction);
+    env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.dir("bench").join("bench.lock").display().to_string());
+    let mut side = harness::command(harness::repo_root().join("dev/improve/trial-side.sh"), &env);
+    side.args(arguments);
+    harness::run(&mut side)
   }
 
   /// The arguments of one serve trial in the caller's scope: the script's path, then the tree root, the seed, the
@@ -1503,6 +1561,42 @@ fn test_trial_serve_seeded_home_passes_the_mock_home_check() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("check passed: 30 sessions"), "{}", run.describe());
   assert_eq!(fs::read_dir(tree_root).expect("the tree root").count(), 0, "{}", run.describe());
+}
+
+/// The command of a trial side's driver stand-in: it prints the IMPROVE_MOCK_HOME that the trial exported to it.
+const PRINT_IMPROVE_MOCK_HOME: &str = r#"printf 'IMPROVE_MOCK_HOME=%s\n' "$IMPROVE_MOCK_HOME""#;
+
+/// A side that dev/improve/trial-side.sh starts with --seed-home receives that directory, unchanged, as
+/// IMPROVE_MOCK_HOME.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_side_through_trial_side_receives_the_seed_home_as_improve_mock_home() {
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "2");
+
+  let run = world.trial_side(Some(&seed), &["sh", "-c", PRINT_IMPROVE_MOCK_HOME]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let received = format!("IMPROVE_MOCK_HOME={}", seed.display());
+  assert!(run.stdout.lines().any(|line| line == received), "{}", run.describe());
+}
+
+/// A side that dev/improve/trial-side.sh starts without --seed-home gets no IMPROVE_MOCK_HOME: the shoot side stops at
+/// its own check of that variable, exits 1 and names it.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_side_without_seed_home_exits_1_and_names_improve_mock_home() {
+  let world = ServeWorld::new();
+  let shoot_side = harness::repo_root().join("dev/improve/shoot-side.sh");
+  let evidence = world.sandbox.dir("shoot-evidence");
+
+  let run = world.trial_side(
+    None,
+    &["bash", shoot_side.to_str().expect("the shoot side's path is UTF-8"), "label", evidence.to_str().expect("UTF-8")],
+  );
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(run.stderr.contains("IMPROVE_MOCK_HOME"), "{}", run.describe());
 }
 
 /// A serve trial on a seed with no cron fixture (the bench's view shape) binds each seeded default to the seed's first

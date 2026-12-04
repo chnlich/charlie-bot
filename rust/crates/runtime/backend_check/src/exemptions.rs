@@ -3,8 +3,8 @@
 //! repository rows exempt repository files, and the host rows exempt files under the profile home.
 //!
 //! A row exempts a hit by its path and its value, never by its line, so another value in the same file still refuses.
-//! A row's path is a file, or a directory that ends in `/` and covers every file under it. Each row names the owner that
-//! keeps the value.
+//! A row's path is a file, or a directory that ends in `/` and covers every file under it. Each row names the owner
+//! that keeps the value.
 //!
 //! Rules that are not owned values stay out of the table. Files under `configs/` and mock or fixture trees are not
 //! scanned. Code comments are left unread (`text_scan`, `rust_scan`).
@@ -95,11 +95,18 @@ static REPO_EXEMPTIONS: [Exemption; 7] = [
 ];
 
 /// The profile home's reviewed rows: the host's files that the owner keeps. No repository row exempts them.
-static HOME_EXEMPTIONS: [Exemption; 1] = [Exemption {
-  path: "scripts/host-auth/claude_host2_readback.py",
-  values: Values::Invocation { command: "claude", marker: "-p" },
-  owner: "host login readback: one turn on the local login, with no model",
-}];
+static HOME_EXEMPTIONS: [Exemption; 2] = [
+  Exemption {
+    path: "scripts/host-auth/claude_host2_readback.py",
+    values: Values::Invocation { command: "claude", marker: "-p" },
+    owner: "host login readback: one turn on the local login, with no model",
+  },
+  Exemption {
+    path: "scripts/host-auth/claude_account_login.py",
+    values: Values::Words(&["claude"]),
+    owner: "host login sign-in: the claude CLI path that `claude auth login` runs, a sign-in with no model call",
+  },
+];
 
 /// The rows of a root kind. This is the one place that a root's kind picks its exemption set.
 fn rows(root: RootKind) -> &'static [Exemption] {
@@ -145,8 +152,8 @@ impl Values {
   }
 }
 
-/// Whether a backend crate's directory owns a CLI name: the directory with dashes for its underscores, as `charlie-code`
-/// for `charlie_code`, or its first word, as `claude` for `claude_code`.
+/// Whether a backend crate's directory owns a CLI name: the directory with dashes for its underscores, as
+/// `charlie-code` for `charlie_code`, or its first word, as `claude` for `claude_code`.
 fn owns_command(dir: &str, command: &str) -> bool {
   command == dir.replace('_', "-") || dir.split('_').next() == Some(command)
 }
@@ -192,6 +199,23 @@ mod tests {
       Class::FixedCommand,
       "claude -p",
       &[(Class::FixedCommand, "claude -p --model claude-opus-5"), (Class::FixedCommand, "codex")],
+    );
+  }
+
+  /// The sign-in script names the claude CLI in one constant, and `claude auth login` runs it with no model call. The
+  /// bare name is exempt in that file, and a call with a marker in the same file stays a hit.
+  #[test]
+  fn host_sign_in_row_exempts_the_bare_command_constant_only() {
+    assert_row(
+      RootKind::Home,
+      "scripts/host-auth/claude_account_login.py",
+      Class::FixedCommand,
+      "claude",
+      &[
+        (Class::FixedCommand, "claude -p"),
+        (Class::FixedCommand, "claude -p --model claude-opus-5"),
+        (Class::ModelId, "claude-opus-5"),
+      ],
     );
   }
 
@@ -288,11 +312,11 @@ mod tests {
     }
   }
 
-  /// Every row names an owner, and the reviewed rows are eight: seven repository rows and the host's one row.
+  /// Every row names an owner, and the reviewed rows are nine: seven repository rows and the host's two rows.
   #[test]
   fn every_row_names_its_owner() {
     assert_eq!(REPO_EXEMPTIONS.len(), 7);
-    assert_eq!(HOME_EXEMPTIONS.len(), 1);
+    assert_eq!(HOME_EXEMPTIONS.len(), 2);
     assert!(REPO_EXEMPTIONS.iter().chain(&HOME_EXEMPTIONS).all(|row| !row.owner.is_empty()));
   }
 }

@@ -13,7 +13,7 @@ use anyhow::Context;
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::foreground::devin_config::{
-  session_devin_config_path, user_devin_config_path, write_devin_config,
+  devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
 use charliebot_registry::backend::{
@@ -164,6 +164,14 @@ impl AgentBackend for DevinBackend {
 
   fn transport(&self) -> TransportKind {
     TransportKind::FinalStdout
+  }
+
+  fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
+    Ok(Some(devin_session_database()?))
+  }
+
+  fn session_store_model(&self) -> Option<&str> {
+    Some(&self.model)
   }
 
   fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {

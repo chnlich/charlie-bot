@@ -33,6 +33,8 @@ use crate::transport::kill;
 use crate::transport::rotation::rotate_stale_transport;
 use crate::transport::spawn::{self, AgentChild, RawStdin, SpawnSetup, SpawnSpec, read_stderr_tail};
 
+mod watchdog;
+
 pub const DEFAULT_POST_RESULT_TIMEOUT: Duration = Duration::from_secs(90);
 pub const DEFAULT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
@@ -135,6 +137,7 @@ impl RunOutcome {
 
 struct ActiveProcess {
   pid: u32,
+  identity: ProcessIdentity,
   exit: watch::Receiver<Option<Result<i32, String>>>,
   detached: AtomicBool,
   /// The serve transport of a serve run, which finishes the turn on terminate. `None` for the other transports.
@@ -325,7 +328,13 @@ impl AgentRunner {
     let pid = identity.pid;
     let (sender, receiver) = watch::channel(None);
     tokio::spawn(reap_child(child, sender));
-    let active = Arc::new(ActiveProcess { pid, exit: receiver, detached: AtomicBool::new(false), serve: None });
+    let active = Arc::new(ActiveProcess {
+      pid,
+      identity: identity.clone(),
+      exit: receiver,
+      detached: AtomicBool::new(false),
+      serve: None,
+    });
     if self.register_active(Arc::clone(&active)) {
       self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
     }
@@ -357,51 +366,46 @@ impl AgentRunner {
     drop(backend);
 
     let mut translator = self.backend.lock().await.translator();
-    let translate = move |raw| translator.translate(raw);
-    let exit_receiver = active.exit.clone();
-    let follow_active = Arc::clone(&active);
-    let follow_turn_stopped = Arc::clone(&turn_stopped);
-    let follow_stdin_failed = Arc::clone(&stdin_failed);
-    let is_alive = move || {
-      !follow_active.detached.load(Ordering::Acquire)
-        && exit_receiver.borrow().is_none()
-        && !follow_turn_stopped.load(Ordering::Acquire)
-        && !follow_stdin_failed.load(Ordering::Acquire)
+    let mut translate = |raw| translator.translate(raw);
+    let is_alive = || {
+      !active.detached.load(Ordering::Acquire)
+        && active.exit.borrow().is_none()
+        && !turn_stopped.load(Ordering::Acquire)
+        && !stdin_failed.load(Ordering::Acquire)
     };
     let handler = request.on_event.clone();
     let hook_backend = &self.backend;
     let handler_state = midturn_state.clone();
     let handler_turn_stopped = Arc::clone(&turn_stopped);
-    follow::tail_follow_events(
-      &raw_path,
-      translate,
-      move |event| {
-        let handler = handler.clone();
-        let handler_state = handler_state.clone();
-        let handler_turn_stopped = Arc::clone(&handler_turn_stopped);
-        async move {
-          {
-            // The backend hook runs before the consumer sees the event, like `tail_follow_events(on_event=...)`.
-            let backend = hook_backend.lock().await;
-            if let Some(hook) = backend.on_event(&event) {
-              hook.await.map_err(|error| std::io::Error::other(error.to_string()))?;
-            }
+    let mut handle_event = move |event| {
+      let handler = handler.clone();
+      let handler_state = handler_state.clone();
+      let handler_turn_stopped = Arc::clone(&handler_turn_stopped);
+      async move {
+        {
+          // The backend hook runs before the consumer sees the event, like `tail_follow_events(on_event=...)`.
+          let backend = hook_backend.lock().await;
+          if let Some(hook) = backend.on_event(&event) {
+            hook.await.map_err(|error| std::io::Error::other(error.to_string()))?;
           }
-          handler(event).await.map_err(|error| std::io::Error::other(error.to_string()))?;
-          if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
-            handler_turn_stopped.store(true, Ordering::Release);
-          }
-          Ok(())
         }
-      },
-      is_alive,
-      Some(&cursor_path),
-      0,
+        handler(event).await.map_err(|error| std::io::Error::other(error.to_string()))?;
+        if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
+          handler_turn_stopped.store(true, Ordering::Release);
+        }
+        Ok(())
+      }
+    };
+    watchdog::follow_raw_log(
+      self,
+      &active,
+      &raw_path,
+      &cursor_path,
       request.post_result_timeout,
       buffer_limit,
-      follow::TAIL_POLL_INTERVAL,
-      None,
-      Duration::ZERO,
+      &mut translate,
+      &mut handle_event,
+      is_alive,
     )
     .await?;
 
@@ -533,20 +537,21 @@ impl AgentRunner {
     tokio::spawn(reap_child(spawned.child, sender));
     let active = Arc::new(ActiveProcess {
       pid: identity.pid,
+      identity: identity.clone(),
       exit: receiver,
       detached: AtomicBool::new(false),
-      serve: Some(serve),
+      serve: Some(Arc::clone(&serve)),
     });
     if self.register_active(Arc::clone(&active)) {
       self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
     }
 
-    let run_result = serve_turn
-      .run(ServeTurnArgs {
+    let (run_result, silence_message) = watchdog::supervise_serve_turn(
+      serve_turn.run(ServeTurnArgs {
         prompt: request.prompt,
         cwd: request.cwd,
         run_directory: run_directory.to_path_buf(),
-        raw_log: raw_path,
+        raw_log: raw_path.clone(),
         raw_cursor: cursor_path,
         buffer_limit: self.launch.buffer_limit.unwrap_or(follow::DEFAULT_BUFFER_LIMIT),
         post_result_timeout: request.post_result_timeout,
@@ -556,8 +561,13 @@ impl AgentRunner {
         cgroup_path: cgroup.as_ref().map(|state| state.path.clone()),
         exit: active.exit.clone(),
         on_event: request.on_event.clone(),
-      })
-      .await;
+      }),
+      &raw_path,
+      &active,
+      Arc::clone(&serve),
+      || self.terminated.load(Ordering::Acquire),
+    )
+    .await?;
 
     if wait_for_exit(&active, Duration::ZERO).await?.is_none() {
       self.graceful_shutdown(&active, request.cleanup_timeout, "backend_terminate_timeout").await?;
@@ -574,6 +584,7 @@ impl AgentRunner {
       cgroup.and_then(|state| state.classify_exit(Some(process_exit)))
     };
     self.clear_active(&active);
+    watchdog::check_serve_silence(&run_result, silence_message)?;
     run_result?;
     Ok(RunOutcome { exit_code: Some(exit_code), stderr_text, cgroup_exit_report, hang_diagnostics: None })
   }
@@ -586,6 +597,7 @@ impl AgentRunner {
     stdin_prompt: Option<String>,
   ) -> anyhow::Result<RunOutcome> {
     let mut spec = final_stdout::prepare(spec, log_dir, &self.launch, request.final_stdout_supervisor.as_deref())?;
+    let watch = watchdog::new_final_stdout_watch(self, log_dir, &request.cwd).await?;
     if request.child_waits_for_spawn_callback {
       let mut args = vec!["-c".into(), "kill -STOP $$; exec \"$@\"".into(), "charliebot-run-gate".into(), spec.program];
       args.extend(spec.args);
@@ -626,14 +638,17 @@ impl AgentRunner {
     let cgroup = spawned.cgroup.take();
     let (sender, receiver) = watch::channel(None);
     tokio::spawn(reap_child(spawned.child, sender));
-    let active =
-      Arc::new(ActiveProcess { pid: identity.pid, exit: receiver, detached: AtomicBool::new(false), serve: None });
+    let active = Arc::new(ActiveProcess {
+      pid: identity.pid,
+      identity: identity.clone(),
+      exit: receiver,
+      detached: AtomicBool::new(false),
+      serve: None,
+    });
     if self.register_active(Arc::clone(&active)) {
       self.graceful_shutdown(&active, kill::KILL_ESCALATION_GRACE, "backend_terminate_timeout").await?;
     }
-    while active.exit.borrow().is_none() && !active.detached.load(Ordering::Acquire) {
-      tokio::time::sleep(follow::TAIL_POLL_INTERVAL).await;
-    }
+    watchdog::wait_final_stdout(self, &active, watch).await?;
     if active.detached.load(Ordering::Acquire) {
       self.clear_active(&active);
       return Ok(RunOutcome {
@@ -664,8 +679,6 @@ impl AgentRunner {
       request.post_result_timeout,
       usize::MAX,
       follow::TAIL_POLL_INTERVAL,
-      None,
-      Duration::ZERO,
     )
     .await?;
     let stderr_text = read_stderr_tail(&log_dir.join(STDERR_LOG_NAME))?;
@@ -715,16 +728,20 @@ impl AgentRunner {
     active: &ActiveProcess,
     timeout: Duration,
     timeout_event: &'static str,
-  ) -> anyhow::Result<()> {
-    if !kill::kill_process_group(active.pid, nix::sys::signal::Signal::SIGTERM) {
-      return Ok(());
+  ) -> anyhow::Result<bool> {
+    if active.exit.borrow().is_some()
+      || !kill::kill_process_group_for_identity(&active.identity, nix::sys::signal::Signal::SIGTERM)?
+    {
+      return Ok(false);
     }
     if wait_for_exit(active, timeout).await?.is_none() {
       log_timeout(timeout_event, active.pid);
-      kill::kill_process_group(active.pid, nix::sys::signal::Signal::SIGKILL);
+      if active.exit.borrow().is_none() {
+        kill::kill_process_group_for_identity(&active.identity, nix::sys::signal::Signal::SIGKILL)?;
+      }
       wait_for_exit(active, Duration::from_secs(30)).await?;
     }
-    Ok(())
+    Ok(true)
   }
 
   fn record_exit_code(&self, exit_code: i32) {
@@ -942,6 +959,11 @@ mod tests {
 
   use charliebot_registry::backend::{FinalStdoutOutcome, RemoteLaunch};
   use serde_json::json;
+
+  #[path = "gated_final_stdout.rs"]
+  mod gated_final_stdout;
+  #[path = "runner_silence_tests.rs"]
+  mod silence;
 
   use super::*;
 
@@ -1224,75 +1246,6 @@ mod tests {
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!marker.exists(), "the agent command never ran");
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
-  async fn gated_final_stdout_child_waits_until_spawn_callback_finishes() {
-    use tokio::sync::oneshot;
-
-    let root = tempfile::tempdir().unwrap();
-    let marker = root.path().join("final-stdout-started");
-    let runner = AgentRunner::new(
-      "shell",
-      Box::new(FinalStdoutShell::new("touch \"$MARKER\"; printf 'answer'", None, None)),
-      LaunchArgs {
-        log_dir: Some(root.path().join("logs")),
-        extra_flags: Vec::new(),
-        buffer_limit: None,
-        instructions_content: None,
-        instructions_file: None,
-        resume_session_id: None,
-        cgroup_session_id: None,
-        remote_launch: None,
-        backend_kwargs: serde_json::Map::new(),
-        manager_turn: false,
-      },
-    );
-    let mut request = test_request(
-      "prompt".to_string(),
-      root.path().to_path_buf(),
-      Env::from([
-        ("PATH".to_string(), "/bin".to_string()),
-        ("MARKER".to_string(), marker.to_string_lossy().into_owned()),
-      ]),
-      root.path().join("cgroups"),
-    );
-    request.gate_child_until_on_spawn();
-    let (callback_entered, callback_entered_rx) = oneshot::channel();
-    let (callback_release, callback_release_rx) = oneshot::channel();
-    let callback_entered = Arc::new(Mutex::new(Some(callback_entered)));
-    let callback_release_rx = Arc::new(Mutex::new(Some(callback_release_rx)));
-    request.on_spawn = Some(Arc::new({
-      let callback_entered = Arc::clone(&callback_entered);
-      let callback_release_rx = Arc::clone(&callback_release_rx);
-      move |_| {
-        let callback_entered = callback_entered
-          .lock()
-          .expect("spawn callback channel state is not poisoned")
-          .take()
-          .expect("spawn callback runs once");
-        let callback_release_rx = callback_release_rx
-          .lock()
-          .expect("spawn callback channel state is not poisoned")
-          .take()
-          .expect("spawn callback runs once");
-        Box::pin(async move {
-          callback_entered.send(()).expect("test waits for spawn callback");
-          callback_release_rx.await.expect("test releases spawn callback");
-          Ok(())
-        })
-      }
-    }));
-
-    let run = tokio::spawn(async move { runner.run(request).await });
-    callback_entered_rx.await.expect("spawn callback starts");
-    assert!(!marker.exists());
-    callback_release.send(()).expect("spawn callback is waiting");
-    let outcome = tokio::time::timeout(Duration::from_secs(30), run).await.unwrap().unwrap().unwrap();
-
-    assert!(marker.exists());
-    assert_eq!(outcome.exit_code, Some(0));
   }
 
   #[tokio::test]
@@ -2061,11 +2014,17 @@ mod tests {
     script: String,
     guard_error: Option<String>,
     exit_override: Option<i32>,
+    session_store: Option<PathBuf>,
   }
 
   impl FinalStdoutShell {
     fn new(script: &str, guard_error: Option<&str>, exit_override: Option<i32>) -> Self {
-      Self { script: script.to_string(), guard_error: guard_error.map(str::to_string), exit_override }
+      Self {
+        script: script.to_string(),
+        guard_error: guard_error.map(str::to_string),
+        exit_override,
+        session_store: None,
+      }
     }
   }
 
@@ -2073,7 +2032,18 @@ mod tests {
     fn instructions_target(&self) -> Option<(&'static str, &'static str)> {
       None
     }
-    fn prepare_transport(&mut self, _: &Path) -> anyhow::Result<()> {
+    fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
+      let session_store = log_dir.join("test-sessions.db");
+      let connection = rusqlite::Connection::open(&session_store)?;
+      connection.execute_batch(
+        "CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          working_directory TEXT NOT NULL,
+          model TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );",
+      )?;
+      self.session_store = Some(session_store);
       Ok(())
     }
     fn build_command(&self, _: &str) -> anyhow::Result<Vec<String>> {
@@ -2090,6 +2060,12 @@ mod tests {
     }
     fn transport(&self) -> TransportKind {
       TransportKind::FinalStdout
+    }
+    fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
+      Ok(self.session_store.clone())
+    }
+    fn session_store_model(&self) -> Option<&str> {
+      Some("test-model")
     }
     fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
       FinalStdoutOutcome {

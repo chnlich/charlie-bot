@@ -64,6 +64,7 @@ pub struct MasterResumeRecord {
   pub pid_start: Option<String>,
   pub started_at: UtcDateTime,
   pub raw_log: PathBuf,
+  pub native_session_id: Option<String>,
   pub user_event_ids: Vec<String>,
 }
 

@@ -519,8 +519,6 @@ async fn follow_from_cursor(
     Duration::from_secs(1),
     follow::DEFAULT_BUFFER_LIMIT,
     follow::TAIL_POLL_INTERVAL,
-    None,
-    Duration::ZERO,
   )
   .await
 }
@@ -692,7 +690,6 @@ async fn heavy_server_stops_at_the_checkpoint_when_its_rss_is_above_the_limit() 
     heavy_rss_mb: 400.0,
     heavy_rss_override: Some(401.0),
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
@@ -722,7 +719,6 @@ async fn server_at_the_rss_limit_runs_on_to_the_idle_exit() {
     heavy_rss_mb: 400.0,
     heavy_rss_override: Some(400.0),
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
@@ -759,7 +755,6 @@ async fn a_claimed_directory_keeps_the_server_running() {
     heavy_rss_mb: 0.0,
     heavy_rss_override: None,
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness = Harness::with_settings(held_script(&["held"]), None, timeouts, None);
   let directory = harness.root.path().join("work").display().to_string();
@@ -802,7 +797,6 @@ async fn dropping_the_last_claim_rearms_the_idle_exit() {
     heavy_rss_mb: 1_000_000.0,
     heavy_rss_override: None,
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   let directory = harness.root.path().join("claimed").display().to_string();
@@ -834,7 +828,6 @@ async fn a_turn_claimed_during_heavy_shutdown_starts_after_the_old_server_stops(
     heavy_rss_mb: 0.0,
     heavy_rss_override: None,
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness = Harness::with_settings(
     json!({"prompts": {"first": {"events": [text_event("one")]}, "next": {"events": [text_event("two")]}}}),
@@ -1842,7 +1835,6 @@ async fn idle_server_exits_after_the_idle_limit() {
     heavy_rss_mb: 1_000_000.0,
     heavy_rss_override: None,
     interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness =
     Harness::with_settings(json!({"prompts": {"idle": {"events": [text_event("ok")]}}}), None, timeouts, None);
@@ -1926,31 +1918,6 @@ async fn missing_join_script_fails_before_the_environment_is_set() {
   assert_eq!(error["type"], event_types::ERROR);
   assert!(error["message"].as_str().unwrap().contains("join script is missing"));
   assert!(!harness.logs().iter().any(|entry| entry["method"] == "PUT"));
-  harness.stop().await.unwrap();
-  harness.clear_finished_turn_pids();
-}
-
-#[ignore = "integration"]
-#[tokio::test]
-async fn silent_session_fails_after_the_progress_timeout() {
-  let timeouts = ServerTimeouts {
-    start: opencode_limits::OPENCODE_SERVER_START_TIMEOUT,
-    stop: opencode_limits::OPENCODE_SERVER_STOP_TIMEOUT,
-    stream_exit_grace: opencode_limits::OPENCODE_STREAM_EXIT_GRACE,
-    idle_exit: opencode_limits::OPENCODE_SERVER_IDLE_EXIT_SECONDS,
-    heavy_check: opencode_limits::OPENCODE_SERVER_HEAVY_CHECK_SECONDS,
-    heavy_rss_mb: opencode_limits::OPENCODE_SERVER_HEAVY_RSS_MB,
-    heavy_rss_override: None,
-    interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-    progress: Duration::from_millis(50),
-  };
-  let harness = Harness::with_settings(held_script(&["quiet"]), None, timeouts, None);
-  let (_, output, task) = harness.start_run("quiet", LaunchArgs::default(), None, vec![], Env::new());
-  let outcome = tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap().unwrap();
-  assert_eq!(outcome.exit_code, Some(1));
-  let error = collected_events(&output).last().unwrap().clone();
-  assert_eq!(error["type"], event_types::ERROR);
-  assert!(error["message"].as_str().unwrap().contains("produced no event"));
   harness.stop().await.unwrap();
   harness.clear_finished_turn_pids();
 }
@@ -2349,7 +2316,6 @@ async fn earlier_interrupt_wait_times_out_with_the_session_id() {
     heavy_rss_mb: opencode_limits::OPENCODE_SERVER_HEAVY_RSS_MB,
     heavy_rss_override: None,
     interrupt_settle: Duration::from_millis(20),
-    progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
   };
   let harness = Harness::with_settings(json!({}), None, timeouts, None);
   harness.server.add_pending_test("ses_x");

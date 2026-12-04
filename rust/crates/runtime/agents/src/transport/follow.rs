@@ -7,7 +7,7 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::Path;
-use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::event_types;
@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::time::Instant;
 
 use super::cursor::RawCursorWriter;
+use super::silence::{self, SilenceWatch};
 use super::spawn;
 
 pub const DEFAULT_BUFFER_LIMIT: usize = 1024 * 1024 * 1024;
@@ -29,9 +30,6 @@ thread_local! {
   static FOLLOW_METADATA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
   static FOLLOW_EVENT_METADATA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-
-/// Async callback invoked once when the raw log exceeds its silence threshold.
-pub type SilenceCallback = Box<dyn FnMut() -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> + Send>;
 
 /// An event-handler error that ended the run after its event was persisted. The follow checkpoints past that line and
 /// returns the error, so a later boot does not replay it.
@@ -75,8 +73,6 @@ pub async fn tail_follow_events<T, H, Fut, L>(
   post_result_timeout: Duration,
   buffer_limit: usize,
   poll_interval: Duration,
-  mut on_silence: Option<SilenceCallback>,
-  silence_threshold: Duration,
 ) -> anyhow::Result<FollowSummary>
 where
   T: FnMut(Value) -> anyhow::Result<Vec<Value>>,
@@ -102,9 +98,6 @@ where
   let mut oversized_line = false;
   let mut saw_result = false;
   let mut last_growth = Instant::now();
-  let initial_mtime = file_metadata(&file).await?.modified().ok();
-  let mut last_output_at = subtract_age(Instant::now(), initial_mtime);
-  let mut silence_reported = false;
   let mut pending_tool_calls = HashSet::new();
   let mut cursor_writer = cursor_path.map(RawCursorWriter::new);
   let mut bytes = vec![0; READ_CHUNK_BYTES];
@@ -112,10 +105,7 @@ where
   loop {
     let size = file_metadata(&file).await?.len();
     if size > read_to {
-      let now = Instant::now();
-      last_growth = now;
-      let mtime = file_metadata(&file).await?.modified().ok();
-      last_output_at = subtract_age(now, mtime);
+      last_growth = Instant::now();
       while read_to < size {
         let limit = usize::try_from((size - read_to).min(READ_CHUNK_BYTES as u64)).expect("bounded read length");
         let count = file.read(&mut bytes[..limit]).await?;
@@ -224,13 +214,6 @@ where
       }
       continue;
     }
-    if let Some(callback) = on_silence.as_mut()
-      && !silence_reported
-      && Instant::now().duration_since(last_output_at) > silence_threshold
-    {
-      silence_reported = true;
-      callback().await?;
-    }
     tokio::time::sleep(poll_interval).await;
   }
 
@@ -241,6 +224,57 @@ where
     writer.close()?;
   }
   Ok(FollowSummary { final_offset: offset, saw_result })
+}
+
+/// Follow events until the process ends, the post-result window closes, or a fresh silence check still ends the turn.
+/// If progress clears a pending silence judgment, resume from the last handled byte instead of treating that judgment
+/// as a process exit.
+#[allow(clippy::too_many_arguments)]
+pub async fn tail_follow_events_with_silence<T, H, Fut, L>(
+  raw_path: &Path,
+  translate: &mut T,
+  handle_event: &mut H,
+  watch: Option<Arc<SilenceWatch>>,
+  is_alive: L,
+  cursor_path: Option<&Path>,
+  start_offset: u64,
+  post_result_timeout: Duration,
+  buffer_limit: usize,
+  poll_interval: Duration,
+) -> anyhow::Result<FollowSummary>
+where
+  T: FnMut(Value) -> anyhow::Result<Vec<Value>>,
+  H: FnMut(Value) -> Fut,
+  Fut: Future<Output = io::Result<()>>,
+  L: Fn() -> bool,
+{
+  let mut offset = start_offset;
+  loop {
+    let followed = tail_follow_events(
+      raw_path,
+      &mut *translate,
+      &mut *handle_event,
+      silence::judged_alive(watch.clone(), &is_alive),
+      cursor_path,
+      offset,
+      post_result_timeout,
+      buffer_limit,
+      poll_interval,
+    )
+    .await;
+    let Some(watch) = watch.as_ref().filter(|watch| watch.end().message().is_some()) else { return followed };
+    if watch.confirm_end().is_some() {
+      return followed;
+    }
+    let summary = match followed {
+      Ok(summary) => summary,
+      Err(error) => return Err(error),
+    };
+    if !is_alive() {
+      return Ok(summary);
+    }
+    offset = cursor_path.map(super::cursor::read_raw_cursor).unwrap_or(summary.final_offset);
+  }
 }
 
 async fn file_metadata(file: &tokio::fs::File) -> io::Result<std::fs::Metadata> {
@@ -256,11 +290,6 @@ fn event_file_metadata(file: &tokio::fs::File) -> io::Result<std::fs::Metadata> 
   // SAFETY: the Tokio file owns this stable descriptor for the borrow. ManuallyDrop prevents a second close.
   let borrowed = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(file.as_raw_fd()) });
   borrowed.metadata()
-}
-
-fn subtract_age(now: Instant, mtime: Option<SystemTime>) -> Instant {
-  let age = mtime.and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or(Duration::ZERO);
-  now.checked_sub(age).unwrap_or(now)
 }
 
 fn track_pending_tool_calls(event: &Value, pending: &mut HashSet<String>) {
@@ -346,8 +375,6 @@ mod tests {
       Duration::from_secs(30),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(3600),
     )
   }
 
@@ -406,8 +433,6 @@ mod tests {
         Duration::from_secs(1),
         DEFAULT_BUFFER_LIMIT,
         Duration::from_millis(2),
-        None,
-        Duration::from_secs(1),
       )
       .await
     });
@@ -465,8 +490,6 @@ mod tests {
           Duration::from_secs(1),
           DEFAULT_BUFFER_LIMIT,
           Duration::from_millis(1),
-          None,
-          Duration::from_secs(1),
         )
         .await
       }
@@ -497,8 +520,6 @@ mod tests {
       Duration::ZERO,
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
@@ -517,8 +538,6 @@ mod tests {
       Duration::ZERO,
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
@@ -546,8 +565,6 @@ mod tests {
       Duration::from_secs(1),
       20,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
@@ -572,8 +589,6 @@ mod tests {
       Duration::from_secs(1),
       8,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
@@ -596,47 +611,10 @@ mod tests {
       Duration::from_millis(5),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
     assert!(summary.saw_result);
-  }
-
-  #[tokio::test]
-  async fn silence_callback_uses_initial_mtime_and_runs_once() {
-    let root = tempfile::tempdir().unwrap();
-    let raw = root.path().join("agent.raw.ndjson");
-    fs::write(&raw, b"{\"type\":\"assistant\"}\n").unwrap();
-    let old = std::time::UNIX_EPOCH + Duration::from_secs(1);
-    fs::File::open(&raw).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_for_callback = Arc::clone(&calls);
-    let calls_for_liveness = Arc::clone(&calls);
-    let callback: SilenceCallback = Box::new(move || {
-      let calls = Arc::clone(&calls_for_callback);
-      Box::pin(async move {
-        calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-      })
-    });
-    tail_follow_events(
-      &raw,
-      |event| Ok(vec![event]),
-      |_| async { Ok(()) },
-      move || calls_for_liveness.load(Ordering::SeqCst) == 0,
-      None,
-      0,
-      Duration::from_secs(1),
-      DEFAULT_BUFFER_LIMIT,
-      Duration::from_millis(1),
-      Some(callback),
-      Duration::from_millis(1),
-    )
-    .await
-    .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
   }
 
   #[tokio::test]
@@ -655,8 +633,6 @@ mod tests {
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap_err();
@@ -680,8 +656,6 @@ mod tests {
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap_err();
@@ -706,8 +680,6 @@ mod tests {
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap_err();
@@ -730,8 +702,6 @@ mod tests {
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap_err();
@@ -762,14 +732,12 @@ mod tests {
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
       Duration::from_millis(1),
-      None,
-      Duration::from_secs(1),
     )
     .await
     .unwrap();
 
     assert_eq!(handled.load(Ordering::Relaxed), 5000);
-    FOLLOW_METADATA_CALLS.with(|count| assert_eq!(count.get(), 5));
+    FOLLOW_METADATA_CALLS.with(|count| assert_eq!(count.get(), 3));
     FOLLOW_EVENT_METADATA_CALLS.with(|count| assert_eq!(count.get(), 5000));
   }
 }

@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Runs github-post.sh pr-merge inside a round against stub gh and stub charliebot on PATH, so no call reaches GitHub or
+# the landing queue. The round's holder job runs in place (MERGE_TURN_JOB_LAUNCHER, merge-turn.sh), so the case needs
+# no cgroup; round-job.test.sh proves the job's move into the round cgroup.
+#
+# The stub charliebot answers the landing queue's acquire with the turn when the case creates TURN_FILE, and with the
+# queue's bound when the case creates BOUND_FILE. Each call is logged, so a case reads the entry's life: one acquire,
+# and a release only when the holder ends. The stub gh keeps the pull request's head and state in files the case
+# changes, and its merge is pinned to --match-head-commit as GitHub's is.
+#
+#   dev/improve/merge-turn.test.sh
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+POST=$SCRIPT_DIR/github-post.sh
+
+TMP_ROOT=$(mktemp -d)
+# The round's scope TMPDIR: a holder's state sits under it, so the test's own directory keeps it.
+export TMPDIR=$TMP_ROOT/tmp
+mkdir -p -- "$TMPDIR"
+
+cleanup() {
+  # A case that fails can leave its holder waiting; the holders this test started are ended here.
+  local pid_file
+  for pid_file in "$TMPDIR"/merge-turn/*/*/pid; do
+    [[ -f $pid_file ]] && kill -KILL "$(<"$pid_file")" 2>/dev/null || true
+  done
+  rm -rf -- "$TMP_ROOT"
+}
+trap cleanup EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export HOME=$TMP_ROOT/home
+export CHARLIEBOT_HOME=$TMP_ROOT/profile
+export GH_LOG=$TMP_ROOT/gh.log
+export CALLS_LOG=$TMP_ROOT/charliebot.log
+export TURN_FILE=$TMP_ROOT/turn
+export BOUND_FILE=$TMP_ROOT/bound
+export GH_STATE=$TMP_ROOT/gh-state
+export IMPROVE_SKILLS_DIR=$TMP_ROOT/skills
+export MERGE_SHA=3f1a0c2b9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
+# The claim check reads each head in the clone, so the two heads are commits of this repository.
+REVIEWED_HEAD=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD^{commit})
+MOVED_HEAD=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD~1^{commit})
+export REVIEWED_HEAD MOVED_HEAD
+mkdir -p -- "$HOME/bin" "$CHARLIEBOT_HOME" "$GH_STATE" "$IMPROVE_SKILLS_DIR"
+export PATH=$HOME/bin:$PATH
+# The posting script requires one leak pattern before any text leaves.
+printf 'improve-test-pattern-never-present\n' >"$CHARLIEBOT_HOME/skills_leak_patterns.local.txt"
+# The holder starts in place here: round-job.sh's cgroup move needs a cgroup the test user can write, which the build
+# host's user lacks, and round-job.test.sh proves the move on the improve host.
+printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
+chmod 755 -- "$TMP_ROOT/launcher"
+export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
+
+# The stub gh answers the reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state and mcommit.
+cat >"$HOME/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+head=$(<"$GH_STATE/head")
+state=$(<"$GH_STATE/state")
+mcommit=$(<"$GH_STATE/mcommit")
+case "$*" in
+  *'--json isDraft'*) printf 'false\n' ;;
+  *'--json headRefOid --jq'*) printf '%s\n' "$head" ;;
+  *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$REVIEWED_HEAD" ;;
+  *'--json body'*) printf 'No screenshot is named.\n' ;;
+  *'--json number --jq'*) printf '5\n' ;;
+  *'--json headRefName'*) printf 'improve/test/topic\n' ;;
+  *'/files'*) ;;
+  *'pr merge'*)
+    case "$*" in
+      *"--match-head-commit $head"*) ;;
+      *) printf 'GitHub refused the merge: the head moved\n' >&2; exit 1 ;;
+    esac
+    [[ $state == OPEN ]] || { printf 'the pull request is %s\n' "$state" >&2; exit 1; }
+    if [[ ${GH_NO_MERGE:-0} != 1 ]]; then
+      printf '%s\n' MERGED >"$GH_STATE/state"
+      printf '%s\n' "$MERGE_SHA" >"$GH_STATE/mcommit"
+    fi
+    ;;
+  *'--json number,state,headRefOid,mergeCommit'*) printf '5\t%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
+  *'--json state,headRefOid,mergeCommit'*) printf '%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
+  *) printf 'stub gh: unexpected call: %s\n' "$*" >&2; exit 1 ;;
+esac
+EOF
+chmod 755 -- "$HOME/bin/gh"
+
+# The stub charliebot logs each call. The queue's acquire waits for the turn or for the bound, whichever the case makes.
+cat >"$HOME/bin/charliebot" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CALLS_LOG"
+case "$*" in
+  'land queue '*'--help') ;;
+  'land queue acquire --pr'*)
+    while [[ ! -e $TURN_FILE && ! -e $BOUND_FILE ]]; do
+      sleep 0.2
+    done
+    [[ -e $TURN_FILE ]] || exit 75
+    ;;
+  'land queue release '*) ;;
+  'screenshots check '*) ;;
+  *) printf 'stub charliebot: unexpected call: %s\n' "$*" >&2; exit 1 ;;
+esac
+EOF
+chmod 755 -- "$HOME/bin/charliebot"
+
+# The round's launch directory: the facts a round's pr-merge reads. Its last path part is the owner of the queue entry.
+round=$TMP_ROOT/round/20261204T0400Z-merge-turn
+mkdir -p -- "$round"
+printf 'github.com/owner/repo\n' >"$round/repository"
+: >"$round/inflight-files.txt"
+: >"$round/live-sessions.tsv"
+: >"$round/round-events.ndjson"
+export IMPROVE_LAUNCH_DIR=$round
+export OWNER=20261204T0400Z-merge-turn
+
+case_name=
+fail_case() {
+  printf 'FAIL %s: %s\n' "$case_name" "$*" >&2
+  for file in "$TMP_ROOT/out" "$TMP_ROOT/err"; do
+    [[ -e $file ]] && { printf -- '--- %s\n' "$file" >&2; cat -- "$file" >&2; }
+  done
+  exit 1
+}
+
+# reset_case: the queue turn and bound are absent, the pull request is open at the reviewed head, and the logs are empty.
+reset_case() {
+  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$GH_LOG" "$CALLS_LOG"
+  printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
+  printf '%s\n' OPEN >"$GH_STATE/state"
+  : >"$GH_STATE/mcommit"
+  : >"$GH_LOG"
+  : >"$CALLS_LOG"
+}
+
+# The case's pr-merge call: the status goes to got, the output to $TMP_ROOT/out and $TMP_ROOT/err. The call runs
+# with the foreground bound the case sets, and the holder it starts inherits the same environment.
+run_call() {  # <foreground bound in seconds> [background]
+  local bound=$1 status=0
+  if [[ ${2-} == background ]]; then
+    (
+      MERGE_TURN_WAIT_SECS=$bound MERGE_TURN_WATCH_SECS=1 "$POST" pr-merge 5 >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+    ) &
+    call_pid=$!
+    return 0
+  fi
+  MERGE_TURN_WAIT_SECS=$bound MERGE_TURN_WATCH_SECS=1 "$POST" pr-merge 5 >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" \
+    || status=$?
+  got=$status
+}
+
+# wait_for_acquire: waits until the holder has entered the queue, so a case acts on a wait that has begun.
+wait_for_acquire() {
+  local tries=0
+  until grep -qF 'land queue acquire --pr' "$CALLS_LOG" 2>/dev/null; do
+    tries=$((tries + 1))
+    (( tries <= 300 )) || fail_case "the holder never entered the queue"
+    sleep 0.1
+  done
+}
+
+wait_background() {
+  local status=0
+  wait "$call_pid" || status=$?
+  got=$status
+}
+
+count_lines() {  # <pattern> <file>: the number of lines in <file> that match <pattern>
+  grep -c -- "$1" "$2" || true
+}
+
+# case 1: the turn arrives after the foreground bound. The first call ends at its bound with the holder still waiting, so
+# the entry stays queued; a second call attaches to that holder, the turn arrives, and the holder merges the reviewed
+# head and releases the entry. The queue sees one acquire, the review's verdict is read once, and the merge is pinned.
+case_name='the turn arrives after the foreground bound'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+grep -qF 'Rerun this pr-merge' "$TMP_ROOT/err" || fail_case "the bound does not name the rerun"
+wait_for_acquire
+(( $(count_lines 'land queue acquire --pr' "$CALLS_LOG") == 1 )) || fail_case "the holder's acquire count is not 1"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the entry was released at the bound"
+sleep 1
+run_call 60 background
+sleep 1
+touch -- "$TURN_FILE"
+wait_background
+(( got == 0 )) || fail_case "the attached call exits $got, want 0 after the merge"
+(( $(count_lines 'land queue acquire --pr' "$CALLS_LOG") == 1 )) || fail_case "a second acquire: the entry was re-entered"
+(( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent exactly once"
+grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the merge is not pinned to the reviewed head"
+(( $(count_lines 'json comments' "$GH_LOG") == 1 )) || fail_case "the verdict was read more than once: a second review"
+grep -qF "Reviewed head: $REVIEWED_HEAD" "$TMP_ROOT/out" || fail_case "the merged report names no reviewed head"
+grep -qF "Merge commit: $MERGE_SHA" "$TMP_ROOT/out" || fail_case "the merged report names no merge commit"
+grep -qxF 'State: MERGED' "$TMP_ROOT/out" || fail_case "the merged report's state line is not MERGED"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) || fail_case "the holder did not release its entry once"
+
+# case 2: GitHub returns success, but its readback still says OPEN. The report carries that state and the reviewed head.
+case_name='the merge readback remains open'
+reset_case
+export GH_NO_MERGE=1
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+touch -- "$TURN_FILE"
+wait_background
+(( got == 4 )) || fail_case "the call exits $got, want 4 for an unconfirmed merge"
+grep -qF "Reviewed head: $REVIEWED_HEAD" "$TMP_ROOT/out" || fail_case "the open report names no reviewed head"
+grep -qF "GitHub head: $REVIEWED_HEAD" "$TMP_ROOT/out" || fail_case "the open report names no GitHub head"
+grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the report's state line is not OPEN"
+grep -qF 'readback shows state OPEN' "$TMP_ROOT/err" || fail_case "the open report names no reason"
+unset GH_NO_MERGE
+
+# case 3: the head moves during the wait. The holder notices the new head, ends its queue wait and releases the entry.
+# Nothing merges, and the report reads the open state back with the reason.
+case_name='the head moves during the wait'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+printf '%s\n' "$MOVED_HEAD" >"$GH_STATE/head"
+wait_background
+(( got == 1 )) || fail_case "the call exits $got, want 1: nothing merged"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after the head moved"
+grep -qF "GitHub head: $MOVED_HEAD" "$TMP_ROOT/out" || fail_case "the report names no new head"
+grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the report's state line is not OPEN"
+grep -qF 'Merge commit' "$TMP_ROOT/out" && fail_case "the report names a merge commit for an open pull request"
+grep -qF 'its head moved' "$TMP_ROOT/err" || fail_case "the reason for the refusal is not named"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) || fail_case "the holder did not release its entry"
+
+# case 4: the queue's bound. The holder ends with the queue's exit 75: the queue removed the entry, nothing merged, and
+# the report carries GitHub's state readback.
+case_name="the queue's bound ends the holder with 75"
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+touch -- "$BOUND_FILE"
+wait_background
+(( got == 75 )) || fail_case "the call exits $got, want 75 at the queue's bound"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent at the bound"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the holder released an entry the queue had removed"
+grep -qF 'the entry was removed' "$TMP_ROOT/err" || fail_case "the bound does not say the entry was removed"
+grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the queue-bound report's state line is not OPEN"
+grep -qF 'GitHub reads state OPEN' "$TMP_ROOT/err" || fail_case "the queue-bound report names no readback state"
+
+printf 'PASS merge-turn: the turn after the bound, open readback, a head move, and the queue bound\n'

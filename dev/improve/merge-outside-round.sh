@@ -18,8 +18,10 @@
 # check reads that head, and runs the live revision's github-post.sh pr-merge in that setup. That call's exit code is
 # the script's own.
 #
-# Exit codes: 2 a refusal (nothing sent); otherwise pr-merge's exit code (75: no landing-queue turn within the wait,
-# nothing merged; 4: sent, but GitHub does not show it merged).
+# Exit codes: 2 a refusal (nothing sent); otherwise pr-merge's exit code (0 merged; 1 nothing merged, GitHub refused the
+# merge or the head moved; 75: no landing-queue turn within the wait and no merge sent; 4: GitHub does not confirm a
+# merge at the reviewed head). pr-merge reports its GitHub readback after a merge attempt or queue bound (landing.md,
+# Step 7).
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

@@ -3,6 +3,8 @@
 //! `dev/improve/github-post-outside-round.sh`, `dev/improve/merge-outside-round.sh`), `dev/check-skills-host-leak.sh`,
 //! `dev/leak-patterns.sh` and `dev/git-hooks/`.
 
+mod round_cgroup;
+
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use regex::Regex;
+
+use round_cgroup::RoundCgroup;
 
 const HOME_PATH_TEXT: &str = "the notes live under /home/someone/notes";
 const TAILNET_TEXT: &str = "measured on example.ts.net";
@@ -2193,6 +2197,9 @@ struct MergeWorld {
   round_events: PathBuf,
   /// The `TMPDIR` of every run: pr-merge's temp directory is made here, so each exit path must leave this empty.
   scratch: PathBuf,
+  /// The cgroup that `CHARLIEBOT_SESSION_CGROUP` names: an in-round merge's holder job moves into it. The world holds it
+  /// until its drop ends and removes it.
+  _round_cgroup: RoundCgroup,
 }
 
 impl MergeWorld {
@@ -2261,6 +2268,9 @@ impl MergeWorld {
     env.insert("GH_READBACK".to_string(), readback.display().to_string());
     let scratch = sandbox.dir("scratch-tmp");
     env.insert("TMPDIR".to_string(), scratch.display().to_string());
+    // A round's merge runs its holder job through round-job.sh, which starts the job only in the cgroup this names.
+    let round_cgroup = RoundCgroup::new();
+    env.insert("CHARLIEBOT_SESSION_CGROUP".to_string(), round_cgroup.path().display().to_string());
     let world = MergeWorld {
       sandbox,
       env,
@@ -2274,6 +2284,7 @@ impl MergeWorld {
       readback,
       round_events,
       scratch,
+      _round_cgroup: round_cgroup,
     };
     world.set_comments(&[verdict_comment(&world.head, CLEAN_REVIEW)]);
     world.set_readback("MERGED", &world.head);
@@ -2287,6 +2298,7 @@ impl MergeWorld {
     let mut world = MergeWorld::new(changed, pr_body);
     world.env.remove("IMPROVE_LAUNCH_DIR");
     world.env.remove("IMPROVE_SKILLS_DIR");
+    world.env.remove("CHARLIEBOT_SESSION_CGROUP");
     std::fs::write(world.evidence.join("inflight-files.txt"), "").unwrap();
     std::fs::write(world.evidence.join("repository"), format!("{ROUND_REPOSITORY}\n")).unwrap();
     let revision = runner_checkout(&world.sandbox, &world.env, &["the round's kit rule\n"]).remove(0);
@@ -2327,18 +2339,35 @@ impl MergeWorld {
   }
 
   /// Asserts that pr-merge removed its temp directory, which holds the credential values. `context` names the exit.
+  /// A round's TMPDIR also holds the merge's holder directory (merge-turn.sh), which a call that a signal cuts leaves:
+  /// it holds the holder's relay files and no credential values, and the next pr-merge for the pull request removes it.
   fn assert_temp_dirs_removed(&self, context: &str) {
-    let left = self.scratch_entries();
+    let left: Vec<String> = self
+      .scratch_entries()
+      .into_iter()
+      .filter(|name| !(name == "merge-turn" && self.env.contains_key("CHARLIEBOT_SESSION_CGROUP")))
+      .collect();
     assert!(left.is_empty(), "pr-merge left {left:?} in its TMPDIR; {context}");
   }
 
-  /// Writes the pull request as GitHub reads it after the merge: its state, its head and its merge commit.
+  /// Whether the holder of the merge's directory has written its result, which its exit trap writes last: its temp
+  /// directory is gone and its entry is released once it has.
+  fn holder_result_written(&self) -> bool {
+    std::fs::read_dir(self.scratch.join("merge-turn"))
+      .map(|launches| launches.filter_map(Result::ok).any(|launch| launch.path().join("5046").join("done").exists()))
+      .unwrap_or(false)
+  }
+
+  /// Writes the pull request as GitHub reads it after the merge: its state, its head and, for a merged pull request
+  /// only, its merge commit.
   fn set_readback(&self, state: &str, head: &str) {
+    let merge_commit =
+      if state == "MERGED" { serde_json::json!({ "oid": MERGE_SHA }) } else { serde_json::Value::Null };
     let readback = serde_json::json!({
       "number": 5046,
       "state": state,
       "headRefOid": head,
-      "mergeCommit": { "oid": MERGE_SHA },
+      "mergeCommit": merge_commit,
     });
     std::fs::write(&self.readback, readback.to_string()).unwrap();
   }
@@ -2804,7 +2833,7 @@ fn a_pr_merge_prints_the_pr_number_reviewed_head_merge_commit_and_state_read_bac
   // The title and body checks of a web change print nothing on a pass, so stdout is the merge result alone.
   assert_eq!(
     run.stdout,
-    format!("PR 5046\nReviewed head: {}\nMerge commit: {MERGE_SHA}\nState: MERGED\n", world.head),
+    format!("PR 5046\nReviewed head: {0}\nGitHub head: {0}\nMerge commit: {MERGE_SHA}\nState: MERGED\n", world.head),
     "{}",
     run.describe()
   );
@@ -2820,7 +2849,9 @@ fn a_pr_merge_whose_readback_does_not_show_the_merge_exits_4_and_claims_no_resul
 
   assert_eq!(run.code, 4, "{}", run.describe());
   assert!(run.stderr.contains("OPEN"), "the readback's state is named: {}", run.describe());
-  assert!(run.stdout.is_empty(), "no merge result is claimed: {}", run.describe());
+  // The report carries the readback: GitHub reads the pull request open, so it names no merge commit.
+  assert!(run.stdout.contains("State: OPEN\n"), "the report names the open state: {}", run.describe());
+  assert!(!run.stdout.contains("Merge commit:"), "an open pull request names no merge commit: {}", run.describe());
   assert_eq!(world.merge_calls().len(), 1, "the merge was sent once: {}", run.describe());
 }
 
@@ -2834,7 +2865,12 @@ fn a_pr_merge_whose_merged_head_is_not_the_reviewed_head_exits_4() {
 
   assert_eq!(run.code, 4, "{}", run.describe());
   assert!(run.stderr.contains(OLDER_SHA), "the merged head is named: {}", run.describe());
-  assert!(run.stdout.is_empty(), "no merge result is claimed: {}", run.describe());
+  // The report states GitHub's head, which is not the reviewed head, so no reviewed-head merge is claimed.
+  assert!(
+    run.stdout.contains(&format!("GitHub head: {OLDER_SHA}\n")),
+    "the report names GitHub's head: {}",
+    run.describe()
+  );
 }
 
 #[test]
@@ -3157,11 +3193,13 @@ fn a_pr_merge_outside_a_round_needs_an_evidence_directory() {
 }
 
 /// The fast cadence and a short bound a queue test uses: the production intervals and the production bound are too
-/// long for a test, and the round's tool call is not shortened by them.
-const FAST_QUEUE: [(&str, &str); 3] = [
+/// long for a test, and the round's tool call is not shortened by them. The merge's head watch reads every second, so
+/// a turn that frees reaches the merge within the test's wait.
+const FAST_QUEUE: [(&str, &str); 4] = [
   ("CHARLIEBOT_LAND_QUEUE_POLL_MS", "50"),
   ("CHARLIEBOT_LAND_QUEUE_BEAT_MS", "100"),
   ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "120"),
+  ("MERGE_TURN_WATCH_SECS", "1"),
 ];
 
 #[test]
@@ -3211,11 +3249,34 @@ fn an_in_round_pr_merge_waits_with_heartbeats_for_the_turn_and_merges_when_it_fr
 
 #[test]
 #[ignore = "integration"]
+fn an_in_round_pr_merge_without_a_round_cgroup_exits_naming_the_variable() {
+  let mut world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // round-job.sh starts the merge's holder job only in the cgroup that CHARLIEBOT_SESSION_CGROUP names. Without it the
+  // holder never starts: the call relays the launcher's error and exits 2, and nothing merges or queues.
+  world.env.remove("CHARLIEBOT_SESSION_CGROUP");
+
+  let run = world.merge(&["5046"]);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(
+    run.stderr.contains("CHARLIEBOT_SESSION_CGROUP is unset"),
+    "the error names the variable: {}",
+    run.describe()
+  );
+  assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
+  assert!(world.queue_refs().is_empty(), "no entry is queued: {:?}", world.queue_refs());
+}
+
+#[test]
+#[ignore = "integration"]
 fn an_in_round_pr_merge_that_reaches_its_bound_removes_its_entry_and_exits_75() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // No merge is sent at the bound, so GitHub reads the pull request open.
+  world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
+  // A holder's bound is MERGE_TURN_HOLD_BOUND_SECS, which the script passes to the queue verb as --bound.
   let mut extra = FAST_QUEUE.to_vec();
-  extra[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+  extra.push(("MERGE_TURN_HOLD_BOUND_SECS", "2"));
 
   let run = world.merge_with_env(&["5046"], &extra);
 
@@ -3242,11 +3303,14 @@ fn an_outside_round_pr_merge_takes_the_turn_merges_and_releases_it() {
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_the_turn_frees() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // No merge is sent at the bound, so GitHub reads the pull request open.
+  world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
   let evidence = world.evidence.display().to_string();
   let args = ["--evidence-dir", evidence.as_str(), "5046"];
+  // An outside-round call's bound is MERGE_TURN_WAIT_SECS, which the script passes to the queue verb as --bound.
   let mut bounded = FAST_QUEUE.to_vec();
-  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+  bounded.push(("MERGE_TURN_WAIT_SECS", "2"));
 
   let waited = run(&mut world.merge_command(&args, &bounded));
 
@@ -3256,7 +3320,8 @@ fn an_outside_round_pr_merge_without_the_turn_exits_75_and_a_retry_merges_once_t
   assert!(world.entry_refs().is_empty(), "the bound removed the entry: {:?}", world.entry_refs());
   assert_eq!(world.turn_holder().as_deref(), Some("another writer"), "another writer's turn is untouched");
 
-  // The caller retries later; the turn is free now, so the retry merges once.
+  // The caller retries later; the turn is free now, so the retry merges once, and GitHub then reads the merge.
+  world.set_readback("MERGED", &world.head);
   world.delete_ref("refs/land-turn/main");
   let retried = run(&mut world.merge_command(&args, &FAST_QUEUE));
 
@@ -3301,6 +3366,8 @@ fn an_in_round_pr_merge_removes_its_temp_directory_on_success() {
 #[ignore = "integration"]
 fn an_in_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // GitHub refused the merge, so the pull request reads open after it: no merged readback counts as the merge.
+  world.set_readback("OPEN", &world.head);
   let mut extra = FAST_QUEUE.to_vec();
   extra.push(("GH_MERGE_REFUSED", "1"));
 
@@ -3316,9 +3383,12 @@ fn an_in_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge
 #[ignore = "integration"]
 fn an_in_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
   let world = MergeWorld::new("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // No merge is sent at the bound, so GitHub reads the pull request open.
+  world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
+  // A holder's bound is MERGE_TURN_HOLD_BOUND_SECS, which the script passes to the queue verb as --bound.
   let mut bounded = FAST_QUEUE.to_vec();
-  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+  bounded.push(("MERGE_TURN_HOLD_BOUND_SECS", "2"));
 
   let run = world.merge_with_env(&["5046"], &bounded);
 
@@ -3336,6 +3406,13 @@ fn a_signalled_in_round_pr_merge_removes_its_temp_directory() {
   let (_, status) = terminate_waiting_merge(&world, world.merge_command(&["5046"], &FAST_QUEUE));
 
   assert_eq!(status.code(), Some(143), "the shell exits through its TERM trap");
+  // The cut call's holder cleans its own state as it dies, and it writes its result last (merge-turn.sh): the done
+  // marker says both its temp directory and the entry are gone.
+  let start = Instant::now();
+  while !world.holder_result_written() {
+    assert!(start.elapsed() < Duration::from_secs(20), "the holder outlived the signalled call with no result");
+    std::thread::sleep(Duration::from_millis(50));
+  }
   world.assert_temp_dirs_removed("a TERM signal");
 }
 
@@ -3354,6 +3431,8 @@ fn an_outside_round_pr_merge_removes_its_temp_directory_on_success() {
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_merge() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // GitHub refused the merge, so the pull request reads open after it: no merged readback counts as the merge.
+  world.set_readback("OPEN", &world.head);
   let mut extra = FAST_QUEUE.to_vec();
   extra.push(("GH_MERGE_REFUSED", "1"));
 
@@ -3369,9 +3448,12 @@ fn an_outside_round_pr_merge_removes_its_temp_directory_when_github_refuses_the_
 #[ignore = "integration"]
 fn an_outside_round_pr_merge_removes_its_temp_directory_at_the_bound_exit_75() {
   let world = MergeWorld::outside_round("rust/crates/x/src/lib.rs\n", "## Evidence\nno screenshot needed.\n");
+  // No merge is sent at the bound, so GitHub reads the pull request open.
+  world.set_readback("OPEN", &world.head);
   world.hold_turn("another writer");
+  // An outside-round call's bound is MERGE_TURN_WAIT_SECS, which the script passes to the queue verb as --bound.
   let mut bounded = FAST_QUEUE.to_vec();
-  bounded[2] = ("CHARLIEBOT_LAND_QUEUE_BOUND_SECS", "2");
+  bounded.push(("MERGE_TURN_WAIT_SECS", "2"));
 
   let run = world.merge_from_evidence_with_env(&["5046"], &bounded);
 

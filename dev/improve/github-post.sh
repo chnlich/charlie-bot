@@ -41,7 +41,9 @@
 # round the entry points are dev/improve/github-post-outside-round.sh (every verb but pr-merge) and
 # dev/improve/merge-outside-round.sh (pr-merge); each checks the round host's items before this script runs.
 # After the merge, pr-merge reads the pull request back from GitHub and prints its number, reviewed head, merge commit
-# and state; a readback that does not show the merge at the reviewed head exits 4.
+# and state; a readback that does not show the merge at the reviewed head exits 4. A merge that GitHub refuses, or whose
+# head moved while it waited, reads back too and exits 1 with its State line. Inside a round the whole merge runs as a
+# holder job that keeps the landing-queue entry (merge-turn.sh).
 #
 # pr-edit does not call gh pr edit: on gh 2.45 that fails on the Projects
 # (classic) lookup. It reads the PR's URL with gh pr view, then sends the
@@ -80,10 +82,13 @@
 #   github-post.sh push [git push args...]
 #
 # Exit codes: 0 sent, 1 leak hit (nothing sent), 2 setup refusal (nothing sent),
-# 3 credential hit (nothing sent; the round stops), 4 merge sent but its readback does not confirm it,
-# 75 nothing merged: the foreground wait for the landing queue's turn reached its bound and the entry was removed, so
-# the pull request stays open with its clean verdict. An adoption round retries an in-round merge; the caller reruns an
-# out-of-round merge (landing.md, Step 7).
+# 3 credential hit (nothing sent; the round stops), 4 a merge was sent without a matching MERGED readback, or a
+# different merged head was read back.
+# pr-merge exits 1 when GitHub refuses the merge or the head moves during the wait and no matching merge is read back.
+# It reports GitHub's state. Its exit 75 means the landing queue's turn did not come within the bound and the entry was
+# removed; no merge was sent, and the result includes GitHub's state readback. Its exit 76 means a round's holder job
+# still waits and keeps the entry:
+# nothing merged yet, and the caller reruns the same pr-merge (merge-turn.sh; landing.md, Step 7).
 set -euo pipefail
 
 usage() {
@@ -102,12 +107,15 @@ source "$repo_root/dev/improve/claim-check.sh"
 source "$repo_root/dev/improve/kit-skills.sh"
 source "$repo_root/dev/improve/github-repo.sh"
 source "$repo_root/dev/improve/round-merge.sh"
+source "$repo_root/dev/improve/merge-turn.sh"
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
-# releases pr-merge's landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge).
+# releases pr-merge's landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge). A holder
+# job writes its result last, after the release (merge-turn.sh).
 holds_queue_refs=0
 on_exit() {
+  local exit_status=$?
   rm -rf "$tmp_dir"
   if [[ $holds_queue_refs -eq 1 ]]; then
     charliebot land queue release --pr "$pr_number" --owner "$owner" || {
@@ -116,6 +124,7 @@ on_exit() {
     }
     holds_queue_refs=0
   fi
+  merge_turn_finish "$exit_status"
 }
 trap on_exit EXIT
 
@@ -522,10 +531,15 @@ case "$subcommand" in
     # show a read of each screenshot the body names. The View lines go into the squash
     # commit message as trailers, which the release switch reads back to capture
     # the live page.
-    evidence_dir='' review_record='' pr_selector='' pr_repo=''
+    evidence_dir='' review_record='' pr_selector='' pr_repo='' merge_hold_dir=''
     set -- "${orig_args[@]}"
     while [[ $# -gt 0 ]]; do
       case "$1" in
+        --merge-hold-dir)
+          [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused --merge-hold-dir without a directory.\n' >&2; exit 2; }
+          merge_hold_dir=$2
+          shift 2
+          ;;
         --evidence-dir)
           [[ $# -ge 2 && -n "$2" ]] || { printf 'Refused --evidence-dir without a directory.\n' >&2; exit 2; }
           evidence_dir=$2
@@ -570,6 +584,11 @@ case "$subcommand" in
       esac
     done
     [[ -n "$pr_selector" ]] || { usage; exit 2; }
+    # Inside a round the merge runs as a holder job that keeps the queue entry; this call waits for its result
+    # (merge-turn.sh). The holder itself carries on below.
+    if [[ -n ${IMPROVE_LAUNCH_DIR-} && -z $merge_hold_dir ]]; then
+      merge_turn_foreground "$pr_selector" "$repo_root/dev/improve/github-post.sh" "${orig_args[@]}"
+    fi
     merge_facts
     [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
     repo_args=(--repo "$pr_repo")
@@ -766,16 +785,39 @@ case "$subcommand" in
       holds_queue_refs=1
       trap 'exit 130' INT
       trap 'exit 143' TERM
-      set +e
-      charliebot land queue acquire --pr "$pr_number" --owner "$owner"
-      acquire_status=$?
-      set -e
+      acquire_status=0
+      merge_turn_acquire "$pr_number" "$owner" "$merge_head" "$pr_repo" "$(merge_turn_bound)" || acquire_status=$?
       if [[ $acquire_status -eq 75 ]]; then
         # The verb removed the entry at the bound, so the exit trap has nothing to release.
         holds_queue_refs=0
-        printf 'PR %s: the landing queue turn did not come within the wait; the entry was removed and nothing was merged. The pull request stays open with its clean verdict.\n' \
+        readback=$(merge_turn_readback "$pr_selector" "$pr_repo") || {
+          printf 'PR %s: the queue bound was reached and GitHub readback failed; no merge was sent.\n' \
+            "$pr_selector" >&2
+          exit 75
+        }
+        IFS=$'\t' read -r merged_number merged_state merged_head merge_commit <<< "$readback"
+        merge_turn_report "$merged_number" "$merge_head" "$merged_state" "$merged_head" "$merge_commit"
+        if [[ $merged_state == MERGED ]]; then
+          if [[ $merged_head == "$merge_head" && -n $merge_commit ]]; then
+            exit 0
+          fi
+          printf 'PR %s: GitHub reads MERGED at head %s with merge commit %s; the reviewed-head merge is not confirmed.\n' \
+            "$pr_selector" "$merged_head" "${merge_commit:-none}" >&2
+          exit 4
+        fi
+        if [[ $merged_head != "$merge_head" ]]; then
+          printf 'PR %s: its head moved to %s while it waited; the queue bound removed the entry and no merge was sent.\n' \
+            "$pr_selector" "$merged_head" >&2
+          exit 1
+        fi
+        printf 'PR %s: the landing queue bound was reached; the entry was removed and no merge was sent. ' \
           "$pr_selector" >&2
+        printf 'GitHub reads state %s at head %s.\n' "$merged_state" "$merged_head" >&2
         exit 75
+      fi
+      if [[ $acquire_status -eq 1 ]]; then
+        merge_turn_refuse "$pr_selector" "$merge_head" "$pr_repo" \
+          "its head moved to $merge_turn_moved_head while it waited for the landing queue turn"
       fi
       [[ $acquire_status -eq 0 ]] || {
         printf 'Cannot take the landing queue turn for PR %s (status %s); nothing was merged.\n' \
@@ -783,8 +825,10 @@ case "$subcommand" in
         exit 2
       }
     fi
-    # gh's own merge line goes to stderr, so stdout carries the readback below and nothing else.
-    gh "${merge_args[@]}" >&2
+    # gh's own merge line goes to stderr, so stdout carries the readback below and nothing else. A refused merge still
+    # reads back: the readback decides between a merge that GitHub did make and a refusal.
+    merge_status=0
+    gh "${merge_args[@]}" >&2 || merge_status=$?
     # The readback is GitHub's state of the pull request after the merge. The merge counts only when GitHub shows it
     # merged at the head the verdict reviewed. A failure after the merge was sent exits 4: nothing is retried.
     readback=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number,state,headRefOid,mergeCommit \
@@ -793,14 +837,25 @@ case "$subcommand" in
       exit 4
     }
     IFS=$'\t' read -r merged_number merged_state merged_head merge_commit <<< "$readback"
-    if [[ "$merged_state" != MERGED || "$merged_head" != "$merge_head" || -z "$merge_commit" ]]; then
-      printf 'PR %s: the merge was sent, but the readback shows state %s at head %s, merge commit %s; ' \
-        "$pr_selector" "$merged_state" "$merged_head" "${merge_commit:-none}" >&2
-      printf 'the merge is not confirmed at the reviewed head %s.\n' "$merge_head" >&2
-      exit 4
+    if [[ "$merged_state" == MERGED && "$merged_head" == "$merge_head" && -n "$merge_commit" ]]; then
+      merge_turn_report "$merged_number" "$merge_head" "$merged_state" "$merged_head" "$merge_commit"
+      exit 0
     fi
-    printf 'PR %s\nReviewed head: %s\nMerge commit: %s\nState: %s\n' \
-      "$merged_number" "$merged_head" "$merge_commit" "$merged_state"
+    if [[ $merge_status -ne 0 ]]; then
+      merge_turn_report "$merged_number" "$merge_head" "$merged_state" "$merged_head" "$merge_commit"
+      printf 'PR %s: GitHub refused the merge (status %s); the readback shows state %s at head %s.\n' \
+        "$pr_selector" "$merge_status" "$merged_state" "$merged_head" >&2
+      if [[ $merged_state == MERGED ]]; then
+        printf 'PR %s: the readback does not confirm the reviewed-head merge.\n' "$pr_selector" >&2
+        exit 4
+      fi
+      exit 1
+    fi
+    merge_turn_report "$merged_number" "$merge_head" "$merged_state" "$merged_head" "$merge_commit"
+    printf 'PR %s: the merge was sent, but the readback shows state %s at head %s, merge commit %s; ' \
+      "$pr_selector" "$merged_state" "$merged_head" "${merge_commit:-none}" >&2
+    printf 'the merge is not confirmed at the reviewed head %s.\n' "$merge_head" >&2
+    exit 4
     ;;
   push)
     # The pushed text is checked in-process before git push runs, so a clone without the hooks path is covered

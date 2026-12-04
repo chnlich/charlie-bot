@@ -202,10 +202,9 @@ side takes no screenshot or measurement. The round reports no result from an inc
 pull request, and names the held bench lock in its stop reason. The round reports the stop, and a later fire takes the
 topic again.
 
-Two waits in the kit end with exit 75, and no caller reads one for the other: this bench-lock wait leaves no side
-record and no pull request, and `pr-merge`'s landing-queue wait merges nothing and leaves its pull request open with its
-clean verdict. An adoption round retries an in-round merge (Step 2 runs Step 7 again); the caller reruns an out-of-round
-merge.
+Two waits in the kit end with exit 75, and no caller reads one for the other. The bench-lock wait leaves no side record
+and no pull request. The landing-queue bound sends no merge, and pr-merge reports the pull request state that GitHub
+reads back (Step 7).
 
 ### Input profile, clicks and writes
 
@@ -676,12 +675,22 @@ A claim check that cannot find the round head in the clone names `missing object
   The check reads the record for a web page change, and it refuses a web page change whose body names no screenshot.
 - A pull request whose body names no screenshot file merges without `--review-record`.
 
-On success, pr-merge prints the PR number, the reviewed head, the merge commit and the state that GitHub reports after the merge. Exit 4 means the merge was sent and GitHub does not show it merged at the reviewed head.
+After the merge attempt or the queue bound, pr-merge reports the state and head that GitHub reads back.
+A `MERGED` result names the reviewed head and merge commit; an `OPEN` result names the current head and reason.
+A round report names a merged head only when GitHub reads `MERGED` at that head.
+An unreadable readback names its failure and leaves the merge state unconfirmed.
+Exit 0 means merged at the reviewed head. Exit 1 means nothing merged: GitHub refused the merge, or the head moved while the merge waited.
+Exit 4 means GitHub does not confirm a merge at the reviewed head; the report includes the readback state.
 
 Every merge holds the landing queue's turn, so merges reach the base branch in the order their checks passed.
-Inside and outside a round the merge waits in the foreground for the turn, at most 780 seconds, below the round's 900-second foreground tool-call limit.
-Exit 75 means that bound was reached: the entry was removed, nothing was merged, and the pull request stays open with its clean verdict. An adoption round retries an in-round merge; the caller reruns an out-of-round merge.
-Every merge also pins GitHub's merge to the head that the verdict reviewed (`--match-head-commit`), inside a round and outside one alike, so a push during the turn wait cannot merge unreviewed code. When the head moved, GitHub refuses the merge: pr-merge exits 1 with nothing merged, and the pull request stays open at the new head, which needs its own review before a merge.
+A merge's queue entry is ordered by the CI-pass time of its head. While the merge waits, the entry stays queued and keeps that place until the merge, a head move or the end of the wait.
+Inside a round, the wait runs in a holder job that the round's cgroup keeps alive past the call. The call waits in the foreground for the job's result for at most 780 seconds, below the round's 900-second tool-call limit.
+Exit 76 means the holder still waits at that bound: nothing merged, the entry stays queued, and the round reruns the same pr-merge, which resumes the wait with no second review of an unchanged head.
+Exit 75 means the queue's four-hour bound was reached: the entry was removed, and no merge was sent.
+When GitHub reads `OPEN` at the reviewed head, an adoption round retries the merge.
+The report includes GitHub's readback state, because the pull request may have changed while it waited.
+Outside a round the call itself waits in the foreground for at most 780 seconds. Exit 75 at that bound removes the entry, and the caller reruns the merge.
+Every merge also pins GitHub's merge to the head that the verdict reviewed (`--match-head-commit`), inside a round and outside one alike, so a push during the turn wait cannot merge unreviewed code. A head move during the wait ends the wait: the entry is released, nothing merges, and pr-merge exits 1 with the pull request open at the new head, which needs its own review before a merge. GitHub's refusal of a merge at a moved head gives the same exit.
 
 When the newest verdict comment has no `Round start:` line, or that directory is missing, or the body names a screenshot file and the record is missing, the merge needs a new review.
 A merge outside a round also needs a new review when that directory lacks one of the four facts; the entry point names the missing file and sends nothing.
@@ -807,6 +816,7 @@ It names:
 - each claim that the claim check passed, with its branch, and each claim marked `absent-on-origin-main` that the round passed, as Step 3 requires;
 - the kit revision, which the round reads from `IMPROVE_KIT_REVISION`;
 - the pull-request link;
+- the merge state from pr-merge's readback (Step 7): `MERGED` with the merge commit, `OPEN` with the reason, or unconfirmed when the readback failed. A report names a merged head only for a pull request that reads `MERGED` at that head, and it reports a pull request that reads `OPEN` as open;
 - each run id that the round read, such as the failing main run, since the pull request text carries none;
 - the evidence summary;
 - for a pull request that names screenshots, each named screenshot and whether the review read it, as its review record shows;

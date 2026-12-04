@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
 import {
-  devtoolsRequestsFor, isStatusHref, missReportOf, netlogRequestFor, startDifferenceOf,
+  devtoolsRequestsFor, isStatusHref, missReportOf, pairingOf, startDifferenceOf,
 } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { hostStateOf } from './host-state.mjs';
@@ -47,7 +47,9 @@ function netlogOf(requests) {
     const status = request.status === undefined ? 200 : request.status;
     const requestType = request.type ?? (request.path === '/' ? 'main frame' : 'other');
     events.push({ source, type: 1, phase: 1, time: time(request.begin), params: { url: `${ORIGIN}${request.path}` } });
-    events.push({ source, type: 6, phase: 1, time: time(request.begin), params: { request_type: requestType } });
+    events.push({
+      source, type: 6, phase: 1, time: time(request.begin), params: { method: 'GET', request_type: requestType },
+    });
     if (status !== null) {
       const mediaType = request.mediaType ?? 'text/html; charset=utf-8';
       events.push({
@@ -82,6 +84,7 @@ function devtoolsNavigationsOf(netlog, {
       requestId: `${index}-${requestIndex}`,
       loaderId,
       href: request.href,
+      method: request.method,
       type: request === navigation ? 'Document' : isStatusHref(request.href) ? 'XHR' : 'Other',
       startMs: request.begin,
       endMs: request.end,
@@ -491,7 +494,7 @@ test('a 10 ms request-start mismatch writes its dump first, then refuses the loa
     };
     assert.throws(
       () => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST),
-      /navigation 0 of \/ has no unique NetLog match for its first status request by exact URL and start time/,
+      /navigation 0 of \/ has no NetLog match for its first status request by URL, method and start time/,
     );
     const dumps = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
     assert.deepEqual(dumps, ['gate-dump-synthetic-chat-cold-0-nav0-match.json']);
@@ -549,6 +552,7 @@ test('a clean load writes the matching-delta file with every counted request and
       assert.equal(row.delta_ms, 0.5);
       assert.equal(row.corrected_delta_ms, 0);
       assert.equal(row.navigation_offset_ms, 0.5);
+      assert.equal(row.candidate_count, 1);
       // Each row carries the host state of its navigation: the fixture's load and its other serve trial.
       assert.equal(row.host_loadavg_1m, 1.25);
       assert.equal(row.other_trial_serve_running, true);
@@ -558,105 +562,211 @@ test('a clean load writes the matching-delta file with every counted request and
   }
 });
 
-// The start matching. A navigation's clock is { netlogStartMs, devtoolsStartMs }: the NetLog begin and the DevTools
-// start of its document. A request pairs when its corrected start difference, which subtracts that clock's offset,
-// is below the pairing tolerance. Each fixture is labelled by its shape. The boundary fixtures C and D use the clock
-// below; their corrected differences are 2.999 ms and 3.000 ms in decimal. The check reads the floating-point value,
-// which differs from the decimal by less than 1e-12 for C, and is exact for D.
+// The start matching. A navigation's clock is { netlogStartMs, devtoolsStartMs, nextNetlogStartMs }: the NetLog begin
+// and the DevTools start of its document, and the NetLog begin of the next navigation (null for the last one). A
+// DevTools request has an end, its loadingFinished or loadingFailed time, and it pairs through its candidates: the
+// NetLog requests with its URL and method that start no earlier than its DevTools start minus the pairing tolerance,
+// no later than its DevTools end plus the pairing tolerance, and before the next navigation starts, with DevTools
+// times corrected by the clock offset. One candidate pairs whatever its corrected difference; two or more pair only
+// when exactly one lies below the pairing tolerance. Each fixture is labelled by its shape. The check reads the
+// floating-point value of a corrected difference, which differs from its decimal by less than 1e-12 at the boundaries.
 const roundedMs = (value) => Number(value.toFixed(3));
+const GET = 'GET';
 const MATCHED_URL = `${ORIGIN}/fixture/matched`;
-const REFUSED_URL = `${ORIGIN}/fixture/refused`;
+const LATE_URL = `${ORIGIN}/fixture/late`;
 const OTHER_URL = `${ORIGIN}/fixture/other`;
-const BOUNDARY_CLOCK = { netlogStartMs: 1000, devtoolsStartMs: 999.5 };
+const BOUNDARY_CLOCK = { netlogStartMs: 1000, devtoolsStartMs: 999.5, nextNetlogStartMs: null };
 
-// Fixture A, must match: the raw difference is 2.684 ms, the navigation offset is 0.541 ms, the corrected difference is
+// Fixture A, must pair: the raw difference is 2.684 ms, the navigation offset is 0.541 ms, the corrected difference is
 // 2.143 ms.
 test('a 2.684 ms raw start difference pairs at 2.143 ms once its 0.541 ms navigation offset is removed', () => {
-  const clock = { netlogStartMs: 5314841021, devtoolsStartMs: 5314841020.459 };
-  const netlogRequest = { href: MATCHED_URL, begin: 5314841056 };
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 5314841053.316 };
+  const clock = { netlogStartMs: 5314841021, devtoolsStartMs: 5314841020.459, nextNetlogStartMs: null };
+  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 5314841056 };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 5314841053.316, endMs: 5314841100 };
   const difference = startDifferenceOf(netlogRequest, devtoolsRequest, clock);
   assert.equal(roundedMs(difference.rawMs), 2.684);
   assert.equal(roundedMs(difference.offsetMs), 0.541);
   assert.equal(roundedMs(difference.correctedMs), 2.143);
-  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], clock), netlogRequest);
+  assert.equal(pairingOf(devtoolsRequest, [netlogRequest], clock).netlogRequest, netlogRequest);
 });
 
-// Fixture B, must refuse: the raw difference is 10.154 ms, the navigation offset is 0.335 ms, the corrected difference
-// is 9.819 ms, and the report names that corrected difference.
-test('a request with a 10.154 ms raw start difference refuses at 9.819 ms after its 0.335 ms navigation offset', () => {
-  const clock = { netlogStartMs: 5306177000, devtoolsStartMs: 5306176999.665 };
-  const netlogRequest = { href: REFUSED_URL, begin: 5306177874 };
-  const devtoolsRequest = { href: REFUSED_URL, startMs: 5306177863.846 };
-  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], clock), null);
-  const report = missReportOf(devtoolsRequest, [netlogRequest], clock);
-  assert.match(report, /10\.154 ms/);
-  assert.match(report, /9\.819 ms/);
+// Fixture (a), from a recorded gate dump: the DevTools request 83240.82 of the cron tasks route, in its navigation's
+// clock. Its raw difference to NetLog source 225 is 7.705 ms and the offset is 0.011 ms, so the corrected difference is
+// 7.694 ms. Source 136 has the same URL and starts 11.9 s before the DevTools request, outside the window. The dump
+// records no HTTP method. The page capture keeps GET requests only, so both requests are GET.
+const CRON_URL = 'https://localhost/api/cron/tasks';
+test('a unique candidate at 7.694 ms corrected pairs with its NetLog source (fixture a)', () => {
+  const clock = { netlogStartMs: 5322070192, devtoolsStartMs: 5322070191.989, nextNetlogStartMs: null };
+  const devtoolsRequest = { href: CRON_URL, method: GET, startMs: 5322078390.295, endMs: 5322078715.539 };
+  const earlier = { sourceId: 136, href: CRON_URL, method: GET, begin: 5322066447 };
+  const candidate = { sourceId: 225, href: CRON_URL, method: GET, begin: 5322078398 };
+  const pairing = pairingOf(devtoolsRequest, [earlier, candidate], clock);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, candidate);
+  assert.equal(roundedMs(startDifferenceOf(candidate, devtoolsRequest, clock).correctedMs), 7.694);
 });
 
-// Boundary fixture C, must match: the corrected difference is 2.999 ms, just below the pairing tolerance.
-test('a corrected start difference of 2.999 ms pairs (boundary fixture C)', () => {
-  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.501 };
-  assert.equal(roundedMs(startDifferenceOf(netlogRequest, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
-  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), netlogRequest);
+// Fixture (b), synthetic and shaped like (a): the one candidate starts 9.819 ms after the DevTools start, once the
+// 0.335 ms navigation offset is removed. An earlier request of the same URL starts 11.9 s before the window.
+test('a unique candidate at 9.819 ms corrected pairs (fixture b)', () => {
+  const clock = { netlogStartMs: 5306177000, devtoolsStartMs: 5306176999.665, nextNetlogStartMs: null };
+  const devtoolsRequest = { href: LATE_URL, method: GET, startMs: 5306177863.846, endMs: 5306178190 };
+  const earlier = { sourceId: 1, href: LATE_URL, method: GET, begin: 5306165920 };
+  const candidate = { sourceId: 2, href: LATE_URL, method: GET, begin: 5306177874 };
+  const pairing = pairingOf(devtoolsRequest, [earlier, candidate], clock);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, candidate);
+  assert.equal(roundedMs(startDifferenceOf(candidate, devtoolsRequest, clock).correctedMs), 9.819);
 });
 
-// Boundary fixture D, must refuse: the corrected difference is exactly 3.000 ms, which is the pairing tolerance. Every
-// value here is a multiple of 0.5, so the subtraction is exact.
-test('a corrected start difference of exactly 3.000 ms refuses (boundary fixture D)', () => {
-  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
-  assert.equal(startDifferenceOf(netlogRequest, devtoolsRequest, BOUNDARY_CLOCK).correctedMs, 3);
-  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), null);
+// Boundary fixture C: a corrected difference of 2.999 ms is close, so it pairs among two candidates; the other is at
+// about 8 ms.
+test('a corrected start difference of 2.999 ms is close and pairs (boundary fixture C)', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.501, endMs: 1100 };
+  const close = { href: MATCHED_URL, method: GET, begin: 1005 };
+  const far = { href: MATCHED_URL, method: GET, begin: 1010 };
+  assert.equal(roundedMs(startDifferenceOf(close, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
+  assert.equal(pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK).netlogRequest, close);
 });
 
-test('the other direction refuses a corrected start difference of exactly 3.000 ms (boundary fixture D)', () => {
-  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
-  const devtoolsNavigations = [{ requests: [{ href: MATCHED_URL, startMs: 1001.5 }] }];
-  assert.deepEqual(devtoolsRequestsFor(netlogRequest, devtoolsNavigations, [BOUNDARY_CLOCK]), []);
+// Boundary fixture D: a candidate that starts exactly 3.000 ms before the DevTools start lies inside the window. All
+// values are integers, so the subtraction is exact.
+test('a candidate that starts exactly 3.000 ms before the DevTools start is a candidate (boundary fixture D)', () => {
+  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
+  const edge = { href: MATCHED_URL, method: GET, begin: 1007 };
+  assert.equal(startDifferenceOf(edge, devtoolsRequest, clock).correctedMs, -3);
+  assert.equal(pairingOf(devtoolsRequest, [edge], clock).netlogRequest, edge);
+});
+
+// The window ends with the navigation: a request that begins at the next navigation's start is not a candidate.
+test('a request that begins at the next navigation start is not a candidate', () => {
+  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: 1020 };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
+  const next = { href: MATCHED_URL, method: GET, begin: 1020 };
+  assert.equal(pairingOf(devtoolsRequest, [next], clock).candidateCount, 0);
+});
+
+test('the NetLog side lists a DevTools request at exactly 3.000 ms with its candidate count', () => {
+  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1005 };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  const correlation = {
+    netlogRequests: [netlogRequest],
+    devtoolsNavigations: [{ requests: [devtoolsRequest] }],
+    clocks: [BOUNDARY_CLOCK],
+  };
+  const pairs = devtoolsRequestsFor(netlogRequest, correlation);
+  assert.deepEqual(pairs.map((pair) => [pair.navigationIndex, pair.candidateCount, pair.correctedMs]), [[0, 1, 3]]);
 });
 
 test('each DevTools request pairs with the clock of its own navigation', () => {
-  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
+  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1005 };
   // Both navigations observe a DevTools start of 1001.6. Navigation 0 has a 0.5 ms offset, so its corrected difference
-  // is 2.9 ms and it pairs. Navigation 1 has no offset, so its corrected difference is 3.4 ms and it does not pair.
-  const observed = { href: MATCHED_URL, startMs: 1001.6 };
+  // is 2.9 ms. Navigation 1 has no offset, so its corrected difference is 3.4 ms. Each DevTools request keeps its own.
+  const observed = { href: MATCHED_URL, method: GET, startMs: 1001.6, endMs: 1100 };
   const devtoolsNavigations = [{ requests: [observed] }, { requests: [observed] }];
-  const clocks = [BOUNDARY_CLOCK, { netlogStartMs: 1000, devtoolsStartMs: 1000 }];
-  const pairs = devtoolsRequestsFor(netlogRequest, devtoolsNavigations, clocks);
-  assert.deepEqual(pairs.map((pair) => pair.navigationIndex), [0]);
+  const clocks = [BOUNDARY_CLOCK, { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null }];
+  const pairs = devtoolsRequestsFor(netlogRequest, { netlogRequests: [netlogRequest], devtoolsNavigations, clocks });
+  assert.deepEqual(pairs.map((pair) => pair.navigationIndex), [0, 1]);
   assert.equal(roundedMs(pairs[0].correctedMs), 2.9);
   assert.equal(roundedMs(pairs[0].rawMs), 3.4);
+  assert.equal(roundedMs(pairs[1].correctedMs), 3.4);
+});
+
+// Fixture (c): two candidates of one URL and method, at 1 ms and 8 ms corrected. Only the one at 1 ms is close.
+test('of two candidates, the one at 1 ms corrected pairs and the one at 8 ms does not (fixture c)', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  const close = { href: MATCHED_URL, method: GET, begin: 1003 };
+  const far = { href: MATCHED_URL, method: GET, begin: 1010 };
+  const pairing = pairingOf(devtoolsRequest, [far, close], BOUNDARY_CLOCK);
+  assert.equal(pairing.candidateCount, 2);
+  assert.equal(pairing.netlogRequest, close);
+});
+
+// Fixture (d): two candidates at 3.000 ms and 8 ms corrected. Neither is close, so the load is refused.
+test('two candidates both at 3 ms or more corrected refuse the load (fixture d)', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  const netlogRequests = [1005, 1010].map((begin) => ({ href: MATCHED_URL, method: GET, begin }));
+  assert.throws(
+    () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK),
+    (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
+  );
+});
+
+// Fixture (e): a candidate that starts 4 ms before the DevTools start is outside the window. With no other candidate,
+// the DevTools request has none, and the load stops.
+test('a candidate that starts more than 3 ms before the DevTools start is not a candidate (fixture e)', () => {
+  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
+  const early = { href: MATCHED_URL, method: GET, begin: 1006 };
+  const pairing = pairingOf(devtoolsRequest, [early], clock);
+  assert.equal(pairing.candidateCount, 0);
+  assert.equal(pairing.netlogRequest, null);
+});
+
+test('a NetLog request with the same URL and another method is not a candidate', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: 'POST', startMs: 1001.5, endMs: 1100 };
+  const getRequest = { href: MATCHED_URL, method: GET, begin: 1003 };
+  const postRequest = { href: MATCHED_URL, method: 'POST', begin: 1004 };
+  // The GET request is one millisecond close, so a candidate of any method would make two close candidates.
+  const pairing = pairingOf(devtoolsRequest, [getRequest, postRequest], BOUNDARY_CLOCK);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, postRequest);
 });
 
 // Fixture E, absent: no NetLog request has the DevTools request's URL, so the report is the word "absent" alone.
 test('a DevTools request whose URL no NetLog request has reports absent', () => {
-  const netlogRequest = { href: OTHER_URL, begin: 1005 };
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
-  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), null);
+  const netlogRequest = { href: OTHER_URL, method: GET, begin: 1005 };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  assert.equal(pairingOf(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK).netlogRequest, null);
   assert.equal(missReportOf(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), 'absent');
 });
 
-// Fixture F, nearest candidate: both NetLog requests have the DevTools request's URL, and neither pairs. The nearer one
-// has a raw difference of 4.5 ms and a corrected difference of 4 ms; the farther one has 8.5 ms and 8 ms.
-test('a failed match names the nearer of two same-URL NetLog requests with both of its differences', () => {
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
-  const farther = { href: MATCHED_URL, begin: 1010 };
-  const nearer = { href: MATCHED_URL, begin: 1006 };
-  assert.equal(netlogRequestFor(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK), null);
+// Fixture F, nearest request: both same-URL NetLog requests start before the window, at corrected -12 ms and -7 ms, so
+// the DevTools request has no candidate. The nearer one has a raw difference of -6.5 ms and a corrected -7 ms.
+test('a DevTools request with no candidate names its nearest same-URL NetLog request', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  const farther = { href: MATCHED_URL, method: GET, begin: 990 };
+  const nearer = { href: MATCHED_URL, method: GET, begin: 995 };
+  assert.equal(pairingOf(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK).netlogRequest, null);
   const report = missReportOf(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK);
-  assert.match(report, /4\.500 ms/);
-  assert.match(report, /4\.000 ms/);
-  assert.doesNotMatch(report, /8\.500|8\.000/);
+  assert.match(report, /-6\.500 ms/);
+  assert.match(report, /-7\.000 ms/);
+  assert.doesNotMatch(report, /-12\.000/);
 });
 
-test('two NetLog requests that pair with one DevTools request are refused as a match gate', () => {
-  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
-  const netlogRequests = [1003, 1004].map((begin) => ({ href: MATCHED_URL, begin }));
+test('two candidates that are both close are refused as a match gate', () => {
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1001.5, endMs: 1100 };
+  const netlogRequests = [1003, 1004].map((begin) => ({ href: MATCHED_URL, method: GET, begin }));
   assert.throws(
-    () => netlogRequestFor(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK),
+    () => pairingOf(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK),
     (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
+  );
+});
+
+// Fixture (f), last navigation: the DevTools request ends at 1010 ms, so its candidates start by 1013 ms. The in-load
+// request starts at 1007 ms, 7 ms corrected and not close; the later one starts at 1014 ms, after the end plus 3 ms, so
+// it is not a candidate. Without the end bound both would be candidates, neither close, and the load would refuse.
+test('a same-URL request after the DevTools end plus 3 ms is not a candidate in the last navigation (f)', () => {
+  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null, navigation: 1 };
+  const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1010 };
+  const inLoad = { href: MATCHED_URL, method: GET, begin: 1007 };
+  const later = { href: MATCHED_URL, method: GET, begin: 1014 };
+  const pairing = pairingOf(devtoolsRequest, [later, inLoad], clock);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, inLoad);
+});
+
+// A DevTools request with no end event stops the load. The refusal names the request by its URL, request id and
+// navigation, and it is not skipped.
+test('a DevTools request with no end event refuses the load and names the request', () => {
+  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null, navigation: 2 };
+  const devtoolsRequest = { requestId: '7.1', href: MATCHED_URL, method: GET, startMs: 1010, endMs: null };
+  const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1011 };
+  assert.throws(
+    () => pairingOf(devtoolsRequest, [netlogRequest], clock),
+    (error) => error.gate?.kind === 'match' && error.message.includes('7.1')
+      && error.message.includes(MATCHED_URL) && error.message.includes('navigation 2'),
   );
 });
 

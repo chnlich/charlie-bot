@@ -110,11 +110,15 @@ service worker and handed to the navigation, the service worker's headerless ans
 cached HTML to it (zero network body bytes); a navigation-preload 204 and other service-worker fetches are never
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
-The counted status request is the first `/api/sessions/status` request from the navigation's main-frame loader, matched
-by path and by the unique NetLog request with the same URL whose start difference, after the navigation's clock offset
-is subtracted, lies below the clock tolerance plus NetLog's 1 ms resolution; its end and bytes count as any counted
-request's do. The side output location holds a dump for each clock or request-start refusal and a matching-delta file
-for each run.
+Each DevTools request, including the counted status request (the first `/api/sessions/status` request from the
+navigation's main-frame loader), pairs with NetLog through its candidates: the NetLog requests with its URL and method
+that start no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end (its
+loadingFinished or loadingFailed time) plus the pairing tolerance, and before the next navigation starts when there is
+one, with DevTools times corrected by the navigation's clock offset; a DevTools request with no end event refuses the
+load; one candidate pairs whatever its difference, two or more candidates pair only when exactly one has a corrected
+difference whose absolute value is below the pairing tolerance (the clock tolerance plus NetLog's 1 ms resolution), and
+any other count refuses the load; the status request's end and bytes count as any counted request's do. The side output location holds a dump for each clock or request-start refusal and a
+matching-delta file for each run.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

@@ -11,7 +11,8 @@
 // shares the time they both cover, so concurrent requests never add up.
 
 import {
-  clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref, missReportOf, netlogRequestFor,
+  beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
+  missReportOf, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -36,11 +37,12 @@ function constantOf(netlog, group, name) {
   return value;
 }
 
-// Every URL request of the netlog, with its source id, its href, its span in milliseconds, its request type, its HTTP
-// status, its media type and its body bytes. The request type is undefined when the netlog has no start event for the
-// request. The status and the media type are null when the answer has no response headers. The body bytes are the
-// encoded bytes the network delivered: the netlog logs them as URL_REQUEST_JOB_BYTES_READ when a content coding
-// applies, and as URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the same count, when none does.
+// Every URL request of the netlog, with its source id, its href, its span in milliseconds, its request type, its
+// method, its HTTP status, its media type and its body bytes. The request type and the method are undefined when the
+// netlog has no start event for the request. The status and the media type are null when the answer has no response
+// headers. The body bytes are the encoded bytes the network delivered: the netlog logs them as
+// URL_REQUEST_JOB_BYTES_READ when a content coding applies, and as URL_REQUEST_JOB_FILTERED_BYTES_READ, which is the
+// same count, when none does.
 export function requestsOf(netlog) {
   const eventType = (name) => constantOf(netlog, 'logEventTypes', name);
   const sourceType = constantOf(netlog, 'logSourceType', 'URL_REQUEST');
@@ -59,8 +61,8 @@ export function requestsOf(netlog) {
     let request = bySource.get(event.source.id);
     if (request === undefined) {
       request = {
-        sourceId: event.source.id, href: null, begin: null, end: null, requestType: undefined, status: null,
-        mediaType: null, codedBytes: 0, hasCoded: false, filteredBytes: 0,
+        sourceId: event.source.id, href: null, begin: null, end: null, requestType: undefined, method: undefined,
+        status: null, mediaType: null, codedBytes: 0, hasCoded: false, filteredBytes: 0,
       };
       bySource.set(event.source.id, request);
     }
@@ -74,6 +76,7 @@ export function requestsOf(netlog) {
     } else if (event.type === start) {
       if (event.phase === phaseBegin) {
         request.requestType = event.params.request_type;
+        request.method = event.params.method;
       }
     } else if (event.type === headers && request.status === null) {
       request.status = Number(event.params.headers[0].split(' ')[1]);
@@ -92,24 +95,26 @@ const bytesOf = (request) => (request.hasCoded ? request.codedBytes : request.fi
 const sumOf = (values) => values.reduce((total, value) => total + value, 0);
 const isHtmlAnswer = (request) => request.status === 200 && request.mediaType === DOCUMENT_MEDIA_TYPE;
 
-function requestBelongsToNavigation(request, navigation, devtoolsNavigations, clocks) {
-  const devtoolsRequests = devtoolsRequestsFor(request, devtoolsNavigations, clocks);
+function requestBelongsToNavigation(request, navigation, correlation) {
+  const devtoolsRequests = devtoolsRequestsFor(request, correlation);
   return devtoolsRequests.length === 0 || devtoolsRequests.some(({ request: devtoolsRequest }) => (
     devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
   ));
 }
 
-function requestMatchesNavigation(request, navigation, devtoolsNavigations, clocks) {
-  return devtoolsRequestsFor(request, devtoolsNavigations, clocks).some(({ request: devtoolsRequest }) => (
+function requestMatchesNavigation(request, navigation, correlation) {
+  return devtoolsRequestsFor(request, correlation).some(({ request: devtoolsRequest }) => (
     devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
   ));
 }
 
-// A navigation's NetLog requests are the route requests from its main-frame start to the next main-frame start.
-// DevTools loader ids remove a late request from an earlier page from that span. A route 200 HTML fetched by a service
-// worker answers the navigation only when its main-frame Document response came from that worker. Every navigation
-// must resolve to exactly one document. `clocks` holds each navigation's clock, in navigation order.
-function navigationsOf(routed, documentPath, devtoolsNavigations, clocks, clockToleranceMs) {
+// A navigation's NetLog requests are the route requests from its main-frame start to the next main-frame start, or to
+// the end of the netlog for the last navigation. DevTools loader ids remove a late request from an earlier page from
+// that span. A route 200 HTML fetched by a service worker answers the navigation only when its main-frame Document
+// response came from that worker. Every navigation must resolve to exactly one document. `correlation` holds each
+// navigation's clock, in navigation order.
+function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
+  const { devtoolsNavigations, clocks } = correlation;
   const mainFrame = routed.filter((request) => request.requestType === MAIN_FRAME);
   return mainFrame.map((navigation, index) => {
     const trace = devtoolsNavigations[index];
@@ -120,10 +125,9 @@ function navigationsOf(routed, documentPath, devtoolsNavigations, clocks, clockT
       throw gateError(`navigation ${index} of ${documentPath} has a NetLog/DevTools start offset of `
         + `${offsetMs} ms, beyond ${clockToleranceMs} ms`, { kind: 'clock', navigation: index, href: documentHref });
     }
-    const next = mainFrame[index + 1];
     const issued = routed.filter((request) => request.begin >= navigation.begin
-      && (next === undefined || request.begin < next.begin)
-      && requestBelongsToNavigation(request, trace, devtoolsNavigations, clocks));
+      && beginsBeforeNextNavigation(request, clocks[index])
+      && requestBelongsToNavigation(request, trace, correlation));
     const documents = issued.filter((request) => {
       if (request === navigation) {
         return request.status === 304 || isHtmlAnswer(request)
@@ -135,8 +139,7 @@ function navigationsOf(routed, documentPath, devtoolsNavigations, clocks, clockT
       throw new Error(`navigation ${index} of ${documentPath} has ${documents.length} documents, not one`);
     }
     return {
-      begin: navigation.begin, document: documents[0], trace, loaderId: trace.loaderId, nextBegin: next?.begin,
-      clock: clocks[index],
+      begin: navigation.begin, document: documents[0], trace, loaderId: trace.loaderId, clock: clocks[index],
     };
   });
 }
@@ -154,17 +157,17 @@ function navigationsOf(routed, documentPath, devtoolsNavigations, clocks, clockT
 //   clockToleranceMs the largest navigation clock offset the clock check accepts (the clock tolerance)
 //
 // Every navigation of the netlog must have exactly one document, and a navigation with zero or several is refused by
-// name. A status request must match exactly one NetLog request by URL and corrected start difference. A captured path
-// absent from NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage response; its
-// network bytes are zero, and its end is used only after the clocks are aligned. Other missing paths, unfinished
-// requests, and answers other than 200 or 304 are refused.
+// name. A status request must pair with a NetLog request under the candidate rule (devtools-netlog-correlation.mjs).
+// A captured path absent from NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage
+// response; its network bytes are zero, and its end is used only after the clocks are aligned. Other missing paths,
+// unfinished requests, and answers other than 200 or 304 are refused.
 export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
 
 // The page-load sample of the load, and the matching of each counted path: how its request matched DevTools, with the
-// raw start difference, the corrected start difference and the navigation offset in ms. The driver writes these
-// matches as the matching-delta file.
+// raw start difference, the corrected start difference, the navigation offset in ms and the candidate count. The driver
+// writes these matches as the matching-delta file.
 export function readLoadFromNetlog(netlog, {
   origin, documentPath, counted, background, load, devtoolsNavigations, clockToleranceMs,
 }) {
@@ -181,14 +184,15 @@ export function readLoadFromNetlog(netlog, {
     throw new Error(`a request for ${documentPath} has no request type in the netlog`);
   }
   const clocks = clockOffsetsOf(routed, { origin, documentPath, devtoolsNavigations });
-  const navigations = navigationsOf(routed, documentPath, devtoolsNavigations, clocks, clockToleranceMs);
+  const correlation = { netlogRequests: requests, devtoolsNavigations, clocks };
+  const navigations = navigationsOf(routed, documentPath, correlation, clockToleranceMs);
   if (load >= navigations.length) {
     throw new Error(
       `the netlog has ${navigations.length} navigations for ${documentPath}, so it has no navigation ${load}`,
     );
   }
-  const { begin, document, trace, nextBegin } = navigations[load];
-  const inLoad = (request) => request.begin >= begin && (nextBegin === undefined || request.begin < nextBegin);
+  const { begin, document, trace, clock } = navigations[load];
+  const inLoad = (request) => request.begin >= begin && beginsBeforeNextNavigation(request, clock);
   const currentLoaderRequests = trace.requests.filter((request) => request.loaderId === trace.loaderId);
   const firstStatus = currentLoaderRequests.filter((request) => isStatusHref(request.href))
     .sort((a, b) => a.startMs - b.startMs)[0];
@@ -196,13 +200,13 @@ export function readLoadFromNetlog(netlog, {
     if (firstStatus === undefined) {
       throw new Error(`navigation ${load} of ${documentPath} has no status request from its main-frame loader`);
     }
-    const request = netlogRequestFor(firstStatus, requests, navigations[load].clock);
+    const { netlogRequest: request } = pairingOf(firstStatus, requests, clock);
     if (request === null) {
-      throw gateError(`navigation ${load} of ${documentPath} has no unique NetLog match for its first status request `
-        + `by exact URL and start time: ${missReportOf(firstStatus, requests, navigations[load].clock)}`,
+      throw gateError(`navigation ${load} of ${documentPath} has no NetLog match for its first status request `
+        + `by URL, method and start time: ${missReportOf(firstStatus, requests, clock)}`,
         { kind: 'match', href: firstStatus.href });
     }
-    if (!inLoad(request) || !requestBelongsToNavigation(request, navigations[load], devtoolsNavigations, clocks)) {
+    if (!inLoad(request) || !requestBelongsToNavigation(request, navigations[load], correlation)) {
       throw gateError(`navigation ${load} of ${documentPath} has a status request outside its navigation`,
         { kind: 'match', href: request.href });
     }
@@ -223,12 +227,10 @@ export function readLoadFromNetlog(netlog, {
       .sort((a, b) => a.startMs - b.startMs)[0];
     if (traceRequest !== undefined && cacheOnly.has(href)) return cacheOnly.get(href);
 
-    // Ordinary requests are assigned by URL and their DevTools loader within the navigation window. Status requests
-    // have the stricter unique URL/start rule; a Service Worker may start a fetch after its page request begins.
+    // Ordinary requests are assigned by URL and their DevTools loader within the navigation window. A Service Worker
+    // may start a fetch after its page request begins, and the status request takes its pairing alone.
     const candidates = requests.filter((request) => request.href === href && inLoad(request));
-    const found = candidates.find((request) => requestMatchesNavigation(
-      request, navigations[load], devtoolsNavigations, clocks,
-    ));
+    const found = candidates.find((request) => requestMatchesNavigation(request, navigations[load], correlation));
     if (found !== undefined && found.status !== null) {
       return completedNetlogRequest(found, path, load, documentPath);
     }
@@ -237,9 +239,7 @@ export function readLoadFromNetlog(netlog, {
       cacheOnly.set(href, cached);
       return cached;
     }
-    const unobserved = candidates.find((request) => (
-      devtoolsRequestsFor(request, devtoolsNavigations, clocks).length === 0
-    ));
+    const unobserved = candidates.find((request) => devtoolsRequestsFor(request, correlation).length === 0);
     if (unobserved !== undefined) {
       return completedNetlogRequest(unobserved, path, load, documentPath);
     }
@@ -268,7 +268,7 @@ export function readLoadFromNetlog(netlog, {
     voice_ms: voice.length === 0 ? 0 : Math.max(...voice.map((r) => r.end)) - Math.min(...voice.map((r) => r.begin)),
   };
   const matches = countedFor.map(({ path, request }) => ({
-    url: hrefOf(path), ...matchOf(request, navigations[load], devtoolsNavigations, clocks),
+    url: hrefOf(path), ...matchOf(request, navigations[load], correlation),
   }));
   return { sample, matches };
 }
@@ -276,22 +276,23 @@ export function readLoadFromNetlog(netlog, {
 // How a counted request matched DevTools. A request served from DevTools' cache has no NetLog begin, and a request the
 // navigation never observed has no DevTools start. A matched request reports the first DevTools request of its
 // navigation that pairs with it: the raw start difference, the corrected difference and the offset of the clock of the
-// navigation that observed the DevTools request, all in ms.
-function matchOf(request, navigation, devtoolsNavigations, clocks) {
+// navigation that observed the DevTools request, all in ms, and the candidate count of that DevTools request's pairing.
+// The candidate count is null for a request without a DevTools pair.
+function matchOf(request, navigation, correlation) {
   if (request.fromDevToolsCache === true) {
     return {
       match: 'devtools-cache', netlog_begin_ms: null, devtools_start_ms: request.begin, delta_ms: null,
-      corrected_delta_ms: null, navigation_offset_ms: null,
+      corrected_delta_ms: null, navigation_offset_ms: null, candidate_count: null,
     };
   }
-  const observed = devtoolsRequestsFor(request, devtoolsNavigations, clocks)
+  const observed = devtoolsRequestsFor(request, correlation)
     .filter(({ request: devtoolsRequest }) => (
       devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
     ));
   if (observed.length === 0) {
     return {
       match: 'netlog-only', netlog_begin_ms: request.begin, devtools_start_ms: null, delta_ms: null,
-      corrected_delta_ms: null, navigation_offset_ms: null,
+      corrected_delta_ms: null, navigation_offset_ms: null, candidate_count: null,
     };
   }
   const [first] = observed;
@@ -302,6 +303,7 @@ function matchOf(request, navigation, devtoolsNavigations, clocks) {
     delta_ms: first.rawMs,
     corrected_delta_ms: first.correctedMs,
     navigation_offset_ms: first.offsetMs,
+    candidate_count: first.candidateCount,
   };
 }
 

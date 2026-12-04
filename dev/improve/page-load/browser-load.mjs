@@ -144,6 +144,7 @@ export class NavigationWatch {
       requestId: params.requestId,
       loaderId: params.loaderId ?? '',
       href,
+      method: params.request.method,
       type: params.type ?? 'Other',
       startMs: params.timestamp * 1000,
       endMs: null,

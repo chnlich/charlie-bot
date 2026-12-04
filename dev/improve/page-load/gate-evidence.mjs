@@ -96,8 +96,8 @@ export function writeGateDump({
 
 // Writes the matching-delta file of one side. Each row is one counted request of one load: its page, class, netlog,
 // load index, URL, match result, the NetLog begin, the DevTools start, their raw difference, their corrected difference
-// and the navigation offset in ms, and the host's 1-minute load average and whether another serve trial runs, as they
-// stood when the load settled.
+// and the navigation offset in ms, the candidate count of the DevTools request's pairing, and the host's 1-minute load
+// average and whether another serve trial runs, as they stood when the load settled.
 export function writeMatchingDeltas(outDir, label, rows) {
   const body = rows.map((row) => ({
     ...row,

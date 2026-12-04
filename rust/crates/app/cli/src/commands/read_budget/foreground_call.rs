@@ -7,6 +7,7 @@ use std::borrow::Cow;
 
 use charliebot_agents::foreground::{call_command, decode_hex};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::event_types::SHELL_TOOL;
 use serde_json::{Map, Value};
 
 /// The tool input that the exemption judges. A Bash command that is a call line is replaced by the command it carries,
@@ -16,7 +17,7 @@ pub(super) fn judged_input<'a>(
   tool_input: &'a Map<String, Value>,
 ) -> Result<Cow<'a, Map<String, Value>>, CliExit> {
   let command = match tool_input.get("command").and_then(Value::as_str) {
-    Some(command) if tool_name == "Bash" => command,
+    Some(command) if tool_name == SHELL_TOOL => command,
     _ => return Ok(Cow::Borrowed(tool_input)),
   };
   match decode_call_line(command)? {

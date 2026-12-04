@@ -1537,6 +1537,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "Bash",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::SHELL_TOOL`; it names the shell tool in the Claude Code, Codex and \
+           charlie_code events.",
+  },
+  OwnerRow {
     name: "/proc",
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::PROC_ROOT`, or `list_process_dirs` to list its pid directories.",

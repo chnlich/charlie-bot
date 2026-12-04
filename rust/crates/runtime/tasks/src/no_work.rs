@@ -9,12 +9,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use charliebot_agents::foreground::REFUSAL_MARKER;
-use charliebot_core::event_types::{IS_ERROR, MESSAGE_CONTENT_POINTER, TOOL_NAME, TOOL_RESULT, TOOL_USE, TOOL_USE_ID};
+use charliebot_core::event_types::{
+  IS_ERROR, MESSAGE_CONTENT_POINTER, SHELL_TOOL, TOOL_NAME, TOOL_RESULT, TOOL_USE, TOOL_USE_ID,
+};
 use charliebot_store::run_records::visit_events_from_end;
 use serde_json::Value;
 
-/// The tool name of a shell call in the events log, on every backend.
-const SHELL_TOOL: &str = "Bash";
 /// The top-level line types that carry tool calls: a Claude wrapped message, and the canonical events of the other
 /// backends.
 const TOOL_LINE_TYPES: [&str; 4] = ["assistant", "user", TOOL_USE, TOOL_RESULT];

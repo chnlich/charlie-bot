@@ -22,6 +22,10 @@ pub const PARENT_TOOL_USE_ID: &str = "parent_tool_use_id";
 pub const IS_ERROR: &str = "is_error";
 /// The `input` key of a file tool call: the path a `Read`, `Edit` or `Write` tool names.
 pub const TOOL_INPUT_FILE_PATH: &str = "file_path";
+/// The tool name of a shell call in the events log that the Claude Code, Codex and charlie_code backends write.
+/// Devin's events carry `exec` for the same call. Hook matchers, tool-input readers and the store's tool rows name the
+/// shell tool through it.
+pub const SHELL_TOOL: &str = "Bash";
 /// The Claude Code tool that reads a file. The read-budget hook counts its `file.content` and a read-only one-shot
 /// disallows it.
 pub const READ_TOOL: &str = "Read";

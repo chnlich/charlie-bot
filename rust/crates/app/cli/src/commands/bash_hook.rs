@@ -23,7 +23,7 @@ pub fn run_bash_guard<R: Read, W: Write>(
     .map_err(|error| CliExit::error(format!("could not read hook input: {error}")))?;
   let event: Value =
     serde_json::from_str(&input_text).map_err(|error| CliExit::error(format!("invalid hook JSON: {error}")))?;
-  if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some("Bash") {
+  if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {
     return Ok(());
   }
   let command = event

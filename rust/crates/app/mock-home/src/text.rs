@@ -1,7 +1,7 @@
 //! The synthetic prose, markdown, code and tool traffic that events draw from. Every sentence is written for this crate.
 //! A run composes the block and output-line pools once, so an event costs one random choice per block.
 
-use charliebot_core::event_types::{EDIT_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, TOOL_INPUT_FILE_PATH};
+use charliebot_core::event_types::{EDIT_TOOL, GLOB_TOOL, GREP_TOOL, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH};
 use serde_json::{Value, json};
 
 use crate::Language;
@@ -109,7 +109,7 @@ const CODE_SNIPPETS: &[(&str, &str)] = &[
   ("sql", "SELECT id, name FROM sessions WHERE status = 'active' ORDER BY updated_at DESC LIMIT 40;"),
 ];
 
-const TOOL_NAMES: &[&str] = &[READ_TOOL, "Bash", GREP_TOOL, EDIT_TOOL, GLOB_TOOL];
+const TOOL_NAMES: &[&str] = &[READ_TOOL, SHELL_TOOL, GREP_TOOL, EDIT_TOOL, GLOB_TOOL];
 
 /// The composed pools of one run. Events pick from them, so the pools hold the text's whole variety.
 pub struct SyntheticText {
@@ -183,7 +183,7 @@ pub fn tool_call(rng: &mut Rng) -> (&'static str, Value) {
   let module = format!("module_{:02}", rng.range(1, 40));
   let input = match name {
     READ_TOOL => json!({TOOL_INPUT_FILE_PATH: format!("src/{module}/handler.rs")}),
-    "Bash" => json!({"command": format!("cargo test -p {module} --locked")}),
+    SHELL_TOOL => json!({"command": format!("cargo test -p {module} --locked")}),
     GREP_TOOL => json!({"pattern": "TODO|FIXME", "path": format!("src/{module}")}),
     EDIT_TOOL => {
       json!({

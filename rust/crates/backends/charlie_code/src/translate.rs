@@ -5,7 +5,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 
 use anyhow::{Context, bail};
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{format_g, is_truthy, value_str};
 use charliebot_registry::backend::Translate;
@@ -49,7 +49,7 @@ impl CharlieCodeTranslator {
       Some("command") => self.command(event),
       Some(event_types::COMMAND_PROGRESS) => self.command_progress(event),
       Some("observation") => {
-        let mut translated = make_tool_result_event("Bash", str_field(event, "output", "")?);
+        let mut translated = make_tool_result_event(SHELL_TOOL, str_field(event, "output", "")?);
         translated[event_types::TOOL_USE_ID] = json!(required_str(event, "id")?);
         Ok(vec![translated])
       }
@@ -89,7 +89,7 @@ impl CharlieCodeTranslator {
     let id = required_str(event, "id")?;
     let command = required_str(event, "command")?;
     self.commands_by_id.insert(id.to_string(), command.to_string());
-    let mut translated = make_tool_use_event("Bash", json!({"command": command}));
+    let mut translated = make_tool_use_event(SHELL_TOOL, json!({"command": command}));
     translated["id"] = json!(id);
     Ok(vec![translated])
   }

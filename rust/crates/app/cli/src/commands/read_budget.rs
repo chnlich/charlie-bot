@@ -41,7 +41,8 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
 use charliebot_core::event_types::{
-  self, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL, READ_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, WRITE_TOOL,
+  self, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH,
+  WRITE_TOOL,
 };
 use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
@@ -67,7 +68,7 @@ const LOCK_FILE_NAME: &str = "read_budget.lock";
 
 /// The tools whose successful output Claude Code replaces through `updatedToolOutput` (tested on
 /// Claude Code 2.1.319). Any other tool's over-budget output passes whole and carries the notice.
-const WITHHOLDABLE_TOOLS: [&str; 2] = ["Bash", READ_TOOL];
+const WITHHOLDABLE_TOOLS: [&str; 2] = [SHELL_TOOL, READ_TOOL];
 
 /// The tools whose `tool_response` echoes written content the model never reads, so they count 0.
 const WRITING_TOOLS: [&str; 4] = [WRITE_TOOL, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL];
@@ -347,7 +348,7 @@ fn string_response(error: &str) -> Map<String, Value> {
 
 /// The saved path of a persisted Bash output, `None` when the output was not persisted.
 fn persisted_output_path(tool_name: &str, response: &Map<String, Value>) -> Option<String> {
-  if tool_name != "Bash" {
+  if tool_name != SHELL_TOOL {
     return None;
   }
   response.get("persistedOutputPath").and_then(Value::as_str).map(str::to_string)
@@ -374,7 +375,7 @@ fn read_back_exemption(
 /// carries the notice. Every other field stays as the tool returned it.
 fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &str) -> Value {
   let mut map = response.clone();
-  if tool_name == "Bash" {
+  if tool_name == SHELL_TOOL {
     map.insert("stdout".to_string(), json!(notice));
     map.insert("stderr".to_string(), json!(""));
   } else if let Some(file) = map.get_mut("file").and_then(Value::as_object_mut) {
@@ -530,11 +531,11 @@ fn exempt_class(
 ) -> Option<String> {
   let named = match tool_name {
     READ_TOOL => tool_input.get(TOOL_INPUT_FILE_PATH).and_then(Value::as_str),
-    "Bash" => tool_input.get("command").and_then(Value::as_str),
+    SHELL_TOOL => tool_input.get("command").and_then(Value::as_str),
     _ => None,
   };
   // A write's outcome is the agent's own result: the names in its arguments do not make that output material.
-  if tool_name == "Bash" {
+  if tool_name == SHELL_TOOL {
     match named.map(charlie_calls) {
       Some(CharlieCalls::Writes) => return Some("write_outcome".to_string()),
       Some(CharlieCalls::MixedWrite) => return None,
@@ -551,7 +552,7 @@ fn exempt_class(
       .get(TOOL_INPUT_FILE_PATH)
       .and_then(Value::as_str)
       .and_then(|p| read_class(p, tool_input, cwd, session_rules)),
-    "Bash" => tool_input.get("command").and_then(Value::as_str).and_then(|c| {
+    SHELL_TOOL => tool_input.get("command").and_then(Value::as_str).and_then(|c| {
       if is_whole_cat_of_rule_file(c, cwd, session_rules) {
         Some("rule_skill")
       } else {
@@ -989,7 +990,7 @@ fn result_chars(tool_name: &str, response: &Map<String, Value>) -> usize {
   if WRITING_TOOLS.contains(&tool_name) {
     return 0;
   }
-  if tool_name == "Bash" {
+  if tool_name == SHELL_TOOL {
     let stderr = response.get("stderr").and_then(Value::as_str).unwrap_or("");
     let stderr = stderr.chars().count();
     let stdout = response.get("stdout").and_then(Value::as_str).unwrap_or("");

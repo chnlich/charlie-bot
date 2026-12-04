@@ -11,7 +11,7 @@ use anyhow::Context;
 use charliebot_core::config::{BackendOption, CallClass, CharlieBotConfig};
 use charliebot_core::event_types::{
   COMPACT_BOUNDARY, COMPACT_POST_TOKENS, COMPACT_PRE_TOKENS, COST_STATE, EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR,
-  MODEL_USAGE, NOTEBOOK_EDIT_TOOL, READ_TOOL, SKILL_TOOL, WRITE_TOOL,
+  MODEL_USAGE, NOTEBOOK_EDIT_TOOL, READ_TOOL, SHELL_TOOL, SKILL_TOOL, WRITE_TOOL,
 };
 use charliebot_core::model_id;
 use charliebot_core::subagent::AGENT_TOOL;
@@ -53,7 +53,7 @@ fn cost_state_marker() -> String {
 /// The tools the compaction command disallows in addition to `HEADLESS_DISALLOWED_TOOLS`.
 fn extra_compaction_tools() -> String {
   [
-    "Bash",
+    SHELL_TOOL,
     READ_TOOL,
     WRITE_TOOL,
     EDIT_TOOL,

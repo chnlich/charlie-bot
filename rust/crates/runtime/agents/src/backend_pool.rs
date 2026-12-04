@@ -99,11 +99,13 @@ pub struct RouterAnswer {
 /// Where one routed request runs.
 #[derive(Debug)]
 pub enum RouteTarget {
-  /// The router did not route the request, the router failed, or the named backend has no selectable member: the
-  /// caller's default path runs it.
+  /// The router did not route the request, or the router failed: the caller's default path runs it.
   NotRouted,
-  /// The id the router named. The delegation selects the member this id resolves to.
+  /// The id the router named, with a selectable member. The delegation selects the member this id resolves to.
   Backend(String),
+  /// The id the router named, with no selectable member. A delegation refuses it, naming each member and its recovery
+  /// time; a thread session takes its unrouted backend.
+  Cooling(String),
 }
 
 /// One routed request: the route its session keeps, and where it runs.
@@ -197,7 +199,7 @@ impl BackendPool {
   }
 
   /// Turn one router answer into the route the request keeps and the place it runs. A routed answer names exactly one
-  /// id, which the delegation resolves. An exhausted selection takes the caller's default path.
+  /// id, which the delegation resolves. An id with no selectable member is `Cooling`.
   pub fn decide(&self, cfg: &CharlieBotConfig, caller: &str, answer: RouterAnswer) -> anyhow::Result<RoutedRequest> {
     let RouterAnswer { routed, backends, reason } = answer;
     if !routed {
@@ -211,7 +213,7 @@ impl BackendPool {
       return Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::Backend(backend) });
     }
     let reason = format!("{reason}; {backend} cooling; ran on the default path");
-    Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::NotRouted })
+    Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::Cooling(backend) })
   }
 
   /// Run the router command on `payload` and parse its answer against the candidate ids it was offered.
@@ -944,7 +946,7 @@ mod tests {
   }
 
   #[test]
-  fn a_routed_pool_id_runs_through_the_pool_and_a_cooling_option_takes_the_default_path() {
+  fn a_routed_pool_id_runs_through_the_pool_and_a_cooling_option_is_cooling() {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a", "b"]);
     let pool = pool_at(home.path());
@@ -965,7 +967,7 @@ mod tests {
         RouterAnswer { routed: true, backends: vec!["b".to_string()], reason: "option".to_string() },
       )
       .unwrap();
-    assert!(matches!(cooling.target, RouteTarget::NotRouted), "{:?}", cooling.target);
+    assert!(matches!(cooling.target, RouteTarget::Cooling(ref id) if id == "b"), "{:?}", cooling.target);
     assert!(cooling.route.reason.ends_with("b cooling; ran on the default path"), "{}", cooling.route.reason);
   }
 
@@ -998,7 +1000,11 @@ mod tests {
           RouterAnswer { routed: true, backends: vec![backend_id.to_string()], reason: "routine".to_string() },
         )
         .unwrap();
-      assert!(matches!(routed.target, RouteTarget::NotRouted), "{backend_id}: {:?}", routed.target);
+      assert!(
+        matches!(routed.target, RouteTarget::Cooling(ref id) if id == backend_id),
+        "{backend_id}: {:?}",
+        routed.target
+      );
       assert!(routed.route.reason.contains("cooling"), "{backend_id}: {}", routed.route.reason);
     }
   }

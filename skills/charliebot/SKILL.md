@@ -268,7 +268,15 @@ One Claude login carries a five-hour and a weekly window, so a long master turn 
   A run that ended without error (its last result is not an error) does not move, whatever its exit code.
   Assistant text alone never marks login loss. Other API errors end the run through the backend's API-error path, without cooling the login or triggering a login relay.
   A move never overwrites a destination copy that is strictly newer: the turn adopts that copy and continues, and never fails. The conversation keeps its id and continues from the newest transcript copy (the one with the latest modification time).
-  A quota rejection moves the run to a login of its pool that the run has not launched on before. A quota rejection's relay cap is the pool's login count. When no login is left, the run fails as quota exhaustion with the earliest reset time: a pool moves the run to its next member, and a single-model turn or worker ends at that reset time. A login with no reading yet counts as full headroom. Review and cold-read children retry on the next member of their pool, and verify children do not retry.
+  A quota rejection moves the run to a login of its pool that the run has not launched on before. A quota rejection's relay cap is the pool's login count. When no login is left, the run fails as quota exhaustion with the recovery time.
+  A session or child whose backend is a pool continues on the pool's next member.
+  A single-model child ends the run failed, whether the router or the delegation chose its model.
+  The failure report to the parent names the model and its recovery time.
+  A single-model session turn ends with the same model name and recovery time.
+  A single-model child whose turn starts while its model is out sends its parent the failure report.
+  A login with no reading yet counts as full headroom.
+  Review and cold-read children retry on the next member of their pool.
+  A verify child follows its backend.
   Redundant transcript copies are retired after a sound round, keeping the newest; failed rounds delete nothing.
 - **Keyed rounds** (a task that names an `improve_host`): a keyed Claude round keeps its login past the warning line until it ends. A quota rejection moves the round to the pool's next member. A lost login or a refused forwarded token is a token shortage: the round moves to the pool's next member, and no login or member is recorded out. A round that ended without error does not move.
 - **Headless calls**: pass the expanded command body and its arguments to `claude -p`; a bare `/command` can reach the model literally.

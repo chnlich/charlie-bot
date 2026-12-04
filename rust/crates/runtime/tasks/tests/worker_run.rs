@@ -12,7 +12,6 @@ mod recovery_support;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -33,9 +32,8 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, BackendTraits, LaunchArgs, MemberReading, MemberWindow, ResumeStyle};
+use charliebot_registry::backend::{AgentBackend, BackendTraits, LaunchArgs, ResumeStyle};
 use charliebot_registry::caller::CallerIdentity;
-use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
@@ -1483,12 +1481,12 @@ async fn an_unset_calls_review_reviews_on_the_routes_pool() -> anyhow::Result<()
   Ok(())
 }
 
-/// Cooling route: the routed option is cooling, so the default path runs the work on the pool and the delegation still
-/// answers 200.
+/// Trade-off 1: the router names a single model with no selectable login. The delegation answers 400 whose detail names
+/// the model and its recovery time, and creates no child.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_cooling_routed_option_falls_back_to_the_pool() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("pool work done")]);
+async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&["fake2"]), &[])?;
@@ -1501,12 +1499,11 @@ async fn a_cooling_routed_option_falls_back_to_the_pool() -> anyhow::Result<()> 
     "synthetic quota error",
   )?;
 
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
-  assert_eq!(status, StatusCode::OK, "{delegated}");
-  let child_id = text(&delegated, "session_id")?;
-  let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")), "the pool's first member");
+  let (status, response) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+  let detail = response["detail"].as_str().unwrap_or_default();
+  assert!(detail.contains("pool 'fake2' has no selectable member") && detail.contains("recovers at"), "{response}");
+  assert!(response.get("session_id").is_none(), "no child is created: {response}");
   Ok(())
 }
 
@@ -1757,36 +1754,6 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
     "the pool member that is not the session's backend"
   );
   assert_eq!(meta.extra("route"), Some(&json!({"backends": [], "reason": "verify not routed"})));
-  Ok(())
-}
-
-/// A routed option that is cooling runs on the default path, which is the pool, and the route says it was cooling.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_cooling_routed_option_runs_on_the_default_path_and_says_so() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("pool work done")]);
-  let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
-  let router_dir = tempfile::tempdir()?;
-  install_router(&stack, router_dir.path(), &router_order_body(&["fake2"]), &[])?;
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    "fake2",
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic quota error",
-  )?;
-
-  let (status, delegated) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
-  assert_eq!(status, StatusCode::OK, "{delegated}");
-  let child_id = text(&delegated, "session_id")?;
-  let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake")), "the pool's first member");
-  assert_eq!(
-    meta.extra("route"),
-    Some(&json!({"backends": ["fake2"], "reason": "design p=0.9; fake2 cooling; ran on the default path"}))
-  );
   Ok(())
 }
 
@@ -2141,24 +2108,18 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
   Ok(())
 }
 
-/// Spent route: the route names only the member that ran out, so the failover takes the pool's
-/// first free member, and the retry runs there.
-#[tokio::test]
-#[ignore = "integration"]
-async fn quota_failover_uses_the_pool_once_the_route_is_spent() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("retry done"), result_script("report noted")]);
-  let stack = failover_stack(&scripts).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+/// A worker on `backend` under `parent`, with no route and no run.
+async fn worker_on(stack: &Stack, parent: &str, backend: &str, task_type: TaskType) -> anyhow::Result<String> {
   let worker = stack
     .store()
     .create_task(
       CreateTask {
         request_id: "worker".to_string(),
-        task_parent_id: Some(manager.id.clone()),
+        task_parent_id: Some(parent.to_string()),
         profile: TaskProfile::Worker,
-        task: Some(spec("do the work", Some(TaskType::Implement))),
+        task: Some(spec("do the work", Some(task_type))),
         name: Some("Synthetic worker".to_string()),
-        backend: Some("fake3".to_string()),
+        backend: Some(backend.to_string()),
         group: None,
         session_id: None,
       },
@@ -2166,13 +2127,20 @@ async fn quota_failover_uses_the_pool_once_the_route_is_spent() -> anyhow::Resul
       Map::new(),
     )
     .await?;
+  Ok(worker.id)
+}
+
+/// A delegated worker on `fake3` whose route names only `fake3`, with its run `run-work` ended failed. The caller records
+/// the run's member failure before it ends the run's chain.
+async fn single_model_worker_with_failed_run(stack: &Stack, manager: &str) -> anyhow::Result<String> {
+  let worker = worker_on(stack, manager, "fake3", TaskType::Implement).await?;
   let route = backend_pool::BackendRoute { backends: vec!["fake3".to_string()], reason: "design p=0.9".to_string() };
   let guard = stack.store().control_lock().await;
   stack
     .store()
     .update_task_slot_fields_locked(
       &guard,
-      &worker.id,
+      &worker,
       backend_pool::METADATA_OWNER,
       Map::from_iter([("route".to_string(), json!(route))]),
     )
@@ -2181,170 +2149,181 @@ async fn quota_failover_uses_the_pool_once_the_route_is_spent() -> anyhow::Resul
   let run = RunRecord {
     backend: Some("fake3".to_string()),
     model: Some("fake-model".to_string()),
-    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
   };
-  register_run(&stack, run, "do the work").await?;
+  register_run(stack, run, "do the work").await?;
   let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
-  stack.dispatch.finish_run(&worker.id, "run-work", failed).await?;
-  stack.adapter.record_quota_failure_for_test(&worker.id, "run-work", None);
-  stack.adapter.after_worker_run_for_test(&worker.id, "run-work", "failed").await?;
+  stack.dispatch.finish_run(&worker, "run-work", failed).await?;
+  Ok(worker)
+}
 
-  let _retry = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|record| record.retry_of_run_id.as_deref() == Some("run-work"))
-    .expect("the quota failover registers a retry");
-  let meta = stack.store().load_task_meta(&worker.id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the session stores the pool id");
-  assert_eq!(
-    meta.extra(model_pool::POOL_MEMBER_FIELD),
-    Some(&json!("fake2")),
-    "the session records the retry's member"
+/// Asserts the A1 contract for `worker`, a single-model child of `manager` on `model`, whose run `run-work` ended on a
+/// member failure: no retry starts, the child keeps its model with no pool member, no failover event is written, the
+/// model is recorded out, and the parent receives one failed report whose summary names the model and `reason_line`.
+async fn assert_single_model_failure(
+  stack: &Stack,
+  manager: &str,
+  worker: &str,
+  model: &str,
+  reason_line: &str,
+) -> anyhow::Result<()> {
+  let retries = stack.run_records(worker)?.iter().filter(|record| record.retry_of_run_id.is_some()).count();
+  assert_eq!(retries, 0, "no retry starts");
+  let meta = stack.store().load_task_meta(worker).await?;
+  assert_eq!(meta.backend, model, "the session keeps its model");
+  assert!(meta.extra(model_pool::POOL_MEMBER_FIELD).is_none_or(Value::is_null), "no pool member is recorded");
+  assert!(quota_failover_events(stack, worker)?.is_empty(), "no quota failover event");
+  assert!(backend_availability(&stack.features)?.out_until(model).is_some(), "the model is recorded out");
+  settle_until(|| Ok(stack.child_reports(manager)?.len() == 1)).await?;
+  let reports = stack.child_reports(manager)?;
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains(&format!("pool '{model}' has no selectable member:")) && summary.contains(reason_line),
+    "{reports:?}"
   );
   Ok(())
 }
 
-/// The pool id a routed child's quota failover stores as its backend, and the two members that pool holds: a
-/// subscription member and a pay-as-you-go one.
-const CHEAP_POOL_ID: &str = "cheap";
-const CHEAP_SUBSCRIPTION_MEMBER: &str = "claude-haiku";
-const CHEAP_PAYG_MEMBER: &str = "codex-gpt-luna";
-
-/// The concrete subscription model the router routes a child to. It is outside the pool.
-const ROUTED_MODEL: &str = "claude-fable-5-2";
-
-/// A routed child whose subscription model runs out moves into `cheap`: its session stores the pool id and the
-/// pay-as-you-go member its retry runs on. Once the subscription member is selectable again, the session's next run
-/// returns to it, and the switch is recorded with the reason `subscription_reset`.
+/// Acceptance A1(a): a delegated single-model child whose run ends on quota keeps its model and fails. The parent's report
+/// names the model and its recovery time.
 #[tokio::test]
 #[ignore = "integration"]
-async fn quota_failover_of_a_routed_run_returns_to_the_subscription_member() -> anyhow::Result<()> {
-  // One script per launched process: the retry, the manager's report turn, the next run, and its report turn.
-  let scripts = Scripts::new(vec![
-    result_script("retry done"),
-    result_script("report noted"),
-    result_script("next turn done"),
-    result_script("report noted again"),
-  ]);
-  let options = [
-    (BACKEND_ID, None),
-    (ROUTED_MODEL, Some(PoolBilling::Subscription)),
-    (CHEAP_SUBSCRIPTION_MEMBER, Some(PoolBilling::Subscription)),
-    (CHEAP_PAYG_MEMBER, Some(PoolBilling::Payg)),
-  ]
-  .map(|(id, billing)| BackendOption { billing, ..scripts.option(id, BACKEND_TYPE) })
-  .to_vec();
-  let members =
-    [CHEAP_SUBSCRIPTION_MEMBER, CHEAP_PAYG_MEMBER].map(|backend| PoolMember { backend: backend.to_string() });
-  let cheap = PoolConfig {
-    id: CHEAP_POOL_ID.to_string(),
-    label: "Cheap".to_string(),
-    rule: PoolRule::Priority,
-    members: members.to_vec(),
-    visible: true,
-  };
-  let stack = Stack::start_with_auto(options, Vec::new(), cheap).await?;
-  stack.write_access_key()?;
-  let mut cfg = stack.cfg.as_ref().clone();
-  cfg.backends.calls = [(CallClass::Worker, CallTarget::Backend(CHEAP_POOL_ID.to_string()))].into_iter().collect();
-  stack.replace_config(cfg)?;
-
+async fn a_routed_single_model_run_on_quota_fails_and_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack
-    .store()
-    .create_task(
-      CreateTask {
-        request_id: "worker".to_string(),
-        task_parent_id: Some(manager.id.clone()),
-        profile: TaskProfile::Worker,
-        task: Some(spec("do the work", Some(TaskType::Implement))),
-        name: Some("Synthetic worker".to_string()),
-        backend: Some(ROUTED_MODEL.to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::Operator,
-      Map::new(),
-    )
+  let worker = single_model_worker_with_failed_run(&stack, &manager.id).await?;
+  let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
+  stack.adapter.record_quota_failure_for_test(&worker, "run-work", Some(resets_at));
+  stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
+  assert_single_model_failure(&stack, &manager.id, &worker, "fake3", "quota_error, recovers at 2030-01-02T03:04")
     .await?;
-  let route =
-    backend_pool::BackendRoute { backends: vec![ROUTED_MODEL.to_string()], reason: "design p=0.9".to_string() };
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .update_task_slot_fields_locked(
-      &guard,
-      &worker.id,
-      backend_pool::METADATA_OWNER,
-      Map::from_iter([("route".to_string(), json!(route))]),
-    )
-    .await?;
-  drop(guard);
+  settle_node(&stack, &manager.id).await
+}
 
-  // The subscription member is out, so the failover takes the pay-as-you-go member.
+/// Acceptance A1(f): an access refusal ends a single-model child's run the same way a quota end does. The refusal states no
+/// reset, so the model recovers at the default cooldown.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_single_model_run_refused_for_access_fails_and_reports_the_model() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = failover_stack(&scripts).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = single_model_worker_with_failed_run(&stack, &manager.id).await?;
+  stack.adapter.record_failure_class_for_test(&worker, "run-work", backend_availability::REASON_ACCESS_REFUSED);
+  stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
+  assert_single_model_failure(&stack, &manager.id, &worker, "fake3", "access_refused, recovers at").await?;
+  settle_node(&stack, &manager.id).await
+}
+
+/// Acceptance A1(e): a single-model child whose model is out when its turn starts ends the turn failed. Its parent receives
+/// the failure report with the model and its recovery time, and the report archives the child.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = failover_stack(&scripts).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = worker_on(&stack, &manager.id, "fake3", TaskType::QuickEdit).await?;
+  let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   backend_availability(&stack.features)?.record(
     &*stack.features.config.get()?,
     &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
+    "fake3",
+    Some(resets_at),
     backend_availability::REASON_QUOTA_ERROR,
     "synthetic quota error",
   )?;
-  let run = revision_run_on_quota(&stack, &worker.id, ROUTED_MODEL).await?;
-  stack.adapter.record_quota_failure_for_test(&worker.id, &run, None);
-  stack.adapter.after_worker_run_for_test(&worker.id, &run, "failed").await?;
+  stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
+  stack.dispatch.dispatch_pending(&worker).await?;
 
-  let retry = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|record| record.retry_of_run_id.as_deref() == Some(run.as_str()))
-    .expect("the quota failover registers a retry");
-  assert_eq!(retry.backend.as_deref(), Some(CHEAP_PAYG_MEMBER), "the retry runs the pay-as-you-go member");
-  let meta = stack.store().load_task_meta(&worker.id).await?;
-  assert_eq!(meta.backend, CHEAP_POOL_ID, "the session stores the pool id");
-  assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!(CHEAP_PAYG_MEMBER)));
-  assert_eq!(stack.wait_terminal(&worker.id, &retry.id).await?, RunOutcomeKind::Success);
   settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
-  settle_node(&stack, &manager.id).await?;
-  settle_node(&stack, &worker.id).await?;
-
-  // The subscription member's recorded reset has passed, so the member is selectable again. The next input's run is
-  // the session's next turn, and that turn returns the session to the subscription member.
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic reset passed",
-  )?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue the work.", "user", json!({})).await?;
-  let next = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(stack.wait_terminal(&worker.id, &next).await?, RunOutcomeKind::Success);
-  let next_run = stack.store().read_run_sync(&worker.id, &next)?.expect("the next run is recorded");
-  assert_eq!(
-    next_run.backend.as_deref(),
-    Some(CHEAP_SUBSCRIPTION_MEMBER),
-    "the next run returns to the subscription member"
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains("pool 'fake3' has no selectable member:")
+      && summary.contains("quota_error, recovers at 2030-01-02T03:04"),
+    "{reports:?}"
   );
-  let switches = quota_failover_events(&stack, &worker.id)?;
-  assert_eq!(switches.len(), 2, "the failover and the return each write one event: {switches:?}");
-  assert_eq!(switches[1]["from"], CHEAP_PAYG_MEMBER);
-  assert_eq!(switches[1]["to"], CHEAP_SUBSCRIPTION_MEMBER);
-  assert_eq!(switches[1][event_types::QUOTA_FAILOVER_REASON], event_types::QUOTA_REASON_SUBSCRIPTION_RESET);
-  // A worker's turn-start switch records no handoff summary, and neither its retry nor its next run writes a handoff
-  // note or starts with the manager's switch cause.
-  assert!(switches[1].get(event_types::QUOTA_FAILOVER_SUMMARY).is_none(), "{switches:?}");
-  for run in [&retry.id, &next] {
-    let note = stack.store().run_dir(&worker.id, run).join(HANDOFF_NOTE_FILENAME);
-    assert!(!note.exists(), "run {run} writes no handoff note: {}", note.display());
+  assert_eq!(stack.store().task_state(&worker)?, "archived", "the report archives the child");
+  settle_node(&stack, &manager.id).await
+}
+
+/// Acceptance A3: a pool-bound child whose members are all out when its turn starts ends the turn with its exhausted error
+/// and sends its parent no report.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let stack = failover_stack(&scripts).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = worker_on(&stack, &manager.id, ROTATION_POOL_ID, TaskType::QuickEdit).await?;
+  let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
+  for member in ["fake2", "fake3"] {
+    backend_availability(&stack.features)?.record(
+      &*stack.features.config.get()?,
+      &stack.features.registry,
+      member,
+      Some(resets_at),
+      backend_availability::REASON_QUOTA_ERROR,
+      "synthetic quota error",
+    )?;
   }
-  let next_launch = std::fs::read_to_string(stack.store().run_dir(&worker.id, &next).join(LAUNCH_TEXT_FILENAME))?;
-  assert!(!next_launch.contains(&format!("pool '{CHEAP_POOL_ID}' switched from")), "{next_launch}");
-  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 2)).await?;
-  settle_node(&stack, &manager.id).await?;
-  settle_node(&stack, &worker.id).await
+  stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
+  stack.dispatch.dispatch_pending(&worker).await?;
+
+  settle_node(&stack, &worker).await?;
+  let errors =
+    stack.run_event_values(&worker)?.into_iter().filter(|event| event["type"] == event_types::ASSISTANT_ERROR).count();
+  assert_eq!(errors, 1, "the exhausted turn ends with one error");
+  assert!(stack.child_reports(&manager.id)?.is_empty(), "a pool child's exhausted turn sends its parent no report");
+  settle_node(&stack, &manager.id).await
+}
+
+/// Defect B (approver): a single-model `calls.review` whose review run runs out names its model and recovery time in the
+/// failure report. The report comes from the review branch, which a review of the work run reaches once an earlier review of
+/// that run has succeeded.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_single_model_review_that_runs_out_names_its_model_and_recovery_time() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("unused")]);
+  let options = ["fake", "fake2", "fake3"]
+    .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
+    .to_vec();
+  let stack = Stack::start_with(options.clone(), Vec::new()).await?;
+  stack.write_access_key()?;
+  stack.replace_config(home_config(&stack, &options, "  calls:\n    review: fake2\n")?)?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = worker_on(&stack, &manager.id, "fake", TaskType::Implement).await?;
+  let work = RunRecord { backend: Some("fake".to_string()), ..synthetic_run(&worker, "run-work", RunKind::Work) };
+  register_run(&stack, work, "do the work").await?;
+  stack.dispatch.finish_run(&worker, "run-work", RunOutcome::new(RunOutcomeKind::Success)).await?;
+  let review = |run_id: &str| RunRecord {
+    backend: Some("fake2".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(&worker, run_id, RunKind::Review)
+  };
+  register_run(&stack, review("run-review-first"), "review of work run run-work").await?;
+  stack.dispatch.finish_run(&worker, "run-review-first", RunOutcome::new(RunOutcomeKind::Success)).await?;
+  register_run(&stack, review("run-review-quota"), "review of work run run-work").await?;
+  let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
+  stack.dispatch.finish_run(&worker, "run-review-quota", failed).await?;
+  let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
+  stack.adapter.record_quota_failure_for_test(&worker, "run-review-quota", Some(resets_at));
+  stack.adapter.after_worker_run_for_test(&worker, "run-review-quota", "failed").await?;
+
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains("pool 'fake2' has no selectable member:")
+      && summary.contains("quota_error, recovers at 2030-01-02T03:04"),
+    "{reports:?}"
+  );
+  settle_node(&stack, &manager.id).await
 }
 
 /// A fresh worker run and its retry launch without reading the handoff note file in their run directories. The decoy is
@@ -2704,6 +2683,11 @@ async fn an_explicitly_named_worker_records_it_out_and_is_not_failed_over() -> a
   let reports = stack.child_reports(&manager.id)?;
   assert_eq!(reports.len(), 1, "the failure is reported once: {reports:?}");
   assert_eq!(reports[0]["outcome"], "failed");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains("pool 'fake2' has no selectable member:") && summary.contains("quota_error, recovers at"),
+    "a named single-model run reports its model and recovery time: {reports:?}"
+  );
   assert!(
     backend_availability(&stack.features)?.out_until("fake2").is_some(),
     "an explicitly named run records its member out"
@@ -3265,8 +3249,9 @@ async fn refused_manager_turn(backend: &str) -> anyhow::Result<Stack> {
   Ok(stack)
 }
 
-/// Drive one implement worker run on `backend` to its refused end.
-async fn refused_worker_run(backend: &str) -> anyhow::Result<Stack> {
+/// Drive one implement worker run on `backend` to its refused end. `queued` starts the run through the queued `call`, not
+/// through `launch`. Returns the stack and the worker's manager.
+async fn refused_worker_run(backend: &str, queued: bool) -> anyhow::Result<(Stack, String)> {
   let scripts = Scripts::new(vec![result_script("manager noted")]);
   let stack = Stack::start_with_package(
     vec![refused_option(backend), scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -3320,11 +3305,29 @@ async fn refused_worker_run(backend: &str) -> anyhow::Result<Stack> {
     ..synthetic_run(&worker.id, "run-initial", RunKind::Work)
   };
   register_run(&stack, record, "implement the requested change").await?;
-  stack.adapter.launch(&worker.id, "run-initial")?;
+  if queued {
+    stack.adapter.call(&worker.id, &[], Some("run-initial")).await?;
+  } else {
+    stack.adapter.launch(&worker.id, "run-initial")?;
+  }
   assert_eq!(stack.wait_terminal(&worker.id, "run-initial").await?, RunOutcomeKind::Failed);
   settle_node(&stack, &worker.id).await?;
   settle_node(&stack, &manager.id).await?;
-  Ok(stack)
+  Ok((stack, manager.id))
+}
+
+/// The refused single-model worker's one failed report names its model and the login recovery time.
+fn assert_refused_report(stack: &Stack, manager: &str, model: &str) -> anyhow::Result<()> {
+  let reports = stack.child_reports(manager)?;
+  assert_eq!(reports.len(), 1, "the refused run is reported once: {reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains(&format!("pool '{model}' has no selectable member:"))
+      && summary.contains("access_refused, recovers at 2999-01-02T03:04"),
+    "{reports:?}"
+  );
+  Ok(())
 }
 
 /// A manager turn whose logins all failed authentication records the member as an access refusal that recovers at the
@@ -3343,18 +3346,35 @@ async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recover
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
-  let stack = refused_worker_run("refused-launch").await?;
+  let (stack, _) = refused_worker_run("refused-launch", false).await?;
   let row = backend_availability(&stack.features)?.row("refused-launch").expect("the refused member is recorded");
   assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
 }
 
+/// Acceptance A1(b): a single-model worker whose launch its logins refuse fails, and its parent receives the model and the
+/// login recovery time. The run starts through `launch`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_single_model_launch_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+  let (stack, manager) = refused_worker_run("refused-launch", false).await?;
+  assert_refused_report(&stack, &manager, "refused-launch")
+}
+
+/// Acceptance A1(c): the same refusal on a run that starts through the queued `call` reports the same way.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery_time() -> anyhow::Result<()> {
+  let (stack, manager) = refused_worker_run("refused-launch", true).await?;
+  assert_refused_report(&stack, &manager, "refused-launch")
+}
+
 /// Logins without credentials can recover as soon as credentials are written, so the recorded row expires at once.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_once() -> anyhow::Result<()> {
-  let stack = refused_worker_run("refused-missing-credentials").await?;
+  let (stack, _) = refused_worker_run("refused-missing-credentials", false).await?;
   let row =
     backend_availability(&stack.features)?.row("refused-missing-credentials").expect("the refused member is recorded");
   assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
@@ -3367,7 +3387,7 @@ async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_worker_refused_for_quota_records_the_quota_reason_and_reset() -> anyhow::Result<()> {
-  let stack = refused_worker_run("refused-quota").await?;
+  let (stack, _) = refused_worker_run("refused-quota", false).await?;
   let row = backend_availability(&stack.features)?.row("refused-quota").expect("the refused member is recorded");
   assert_eq!(row.reason, backend_availability::REASON_QUOTA_ERROR);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
@@ -4065,8 +4085,8 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
   Ok(())
 }
 
-/// A worker pinned on devin records devin out and does not fail over: the exhausted run reports the original error
-/// through the existing path.
+/// A worker pinned on devin records devin out and does not fail over: the exhausted run's report carries devin's exhausted
+/// line with its recovery time, then the run's own error text.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_error() -> anyhow::Result<()> {
@@ -4086,749 +4106,13 @@ async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_e
   settle_node(&run.stack, &run.worker_id).await
 }
 
-// ---------------------------------------------------------------------------
-// Routed worker child return from `cheap`
-// ---------------------------------------------------------------------------
+/// The `cheap` pool and the two members it holds: a subscription member and a pay-as-you-go one.
+const CHEAP_POOL_ID: &str = "cheap";
+const CHEAP_SUBSCRIPTION_MEMBER: &str = "claude-haiku";
+const CHEAP_PAYG_MEMBER: &str = "codex-gpt-luna";
 
-async fn routed_cheap_stack(
-  scripts: &Scripts,
-  routed_type: &str,
-  extra: Option<(&'static str, charliebot_registry::RegisterFn)>,
-) -> anyhow::Result<Stack> {
-  let options = [
-    (BACKEND_ID, BACKEND_TYPE, None),
-    (ROUTED_MODEL, routed_type, Some(PoolBilling::Subscription)),
-    (CHEAP_SUBSCRIPTION_MEMBER, BACKEND_TYPE, Some(PoolBilling::Subscription)),
-    (CHEAP_PAYG_MEMBER, BACKEND_TYPE, Some(PoolBilling::Payg)),
-  ]
-  .map(|(id, backend_type, billing)| BackendOption { billing, ..scripts.option(id, backend_type) })
-  .to_vec();
-  let members =
-    [CHEAP_SUBSCRIPTION_MEMBER, CHEAP_PAYG_MEMBER].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
-  let cheap = PoolConfig {
-    id: CHEAP_POOL_ID.to_string(),
-    label: "Cheap".to_string(),
-    rule: PoolRule::Priority,
-    members,
-    visible: true,
-  };
-  let stack = match extra {
-    Some(package) => {
-      let stack = Stack::start_with_package(options, Vec::new(), package).await?;
-      stack.write_access_key()?;
-      let mut cfg = stack.cfg.as_ref().clone();
-      cfg.backends.pools.push(cheap);
-      stack.replace_config(cfg)?;
-      stack
-    }
-    None => {
-      let stack = Stack::start_with_auto(options, Vec::new(), cheap).await?;
-      stack.write_access_key()?;
-      stack
-    }
-  };
-  let mut cfg = stack.features.config.get()?.as_ref().clone();
-  cfg.backends.calls = [(CallClass::Worker, CallTarget::Backend(CHEAP_POOL_ID.to_string()))].into_iter().collect();
-  stack.replace_config(cfg)?;
-  Ok(stack)
-}
-
-async fn create_routed_worker(
-  stack: &Stack,
-  parent: &str,
-  task_spec: TaskSpec,
-  session_backend: &str,
-  pool_member: Option<&str>,
-  route_backends: &[&str],
-) -> anyhow::Result<SessionMetadata> {
-  static NEXT_WORKER_ID: AtomicUsize = AtomicUsize::new(1);
-  let worker = stack
-    .store()
-    .create_task(
-      CreateTask {
-        request_id: format!("routed-worker-{}", NEXT_WORKER_ID.fetch_add(1, Ordering::Relaxed)),
-        task_parent_id: Some(parent.to_string()),
-        profile: TaskProfile::Worker,
-        task: Some(task_spec),
-        name: Some("Synthetic routed worker".to_string()),
-        backend: Some(session_backend.to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::Operator,
-      Map::new(),
-    )
-    .await?;
-  if let Some(member) = pool_member {
-    stack
-      .store()
-      .update_slot_fields(
-        &worker.id,
-        model_pool::OWNER,
-        Map::from_iter([(model_pool::POOL_MEMBER_FIELD.to_string(), json!(member))]),
-      )
-      .await?;
-  }
-  let route = backend_pool::BackendRoute {
-    backends: route_backends.iter().map(|id| (*id).to_string()).collect(),
-    reason: "design p=0.9".to_string(),
-  };
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .update_task_slot_fields_locked(
-      &guard,
-      &worker.id,
-      backend_pool::METADATA_OWNER,
-      Map::from_iter([("route".to_string(), json!(route))]),
-    )
-    .await?;
-  drop(guard);
-  Ok(stack.store().load_task_meta(&worker.id).await?)
-}
-
-/// Fail `worker` over from `ROUTED_MODEL` to `cheap` (`CHEAP_PAYG_MEMBER`) on quota exhaustion, wait for the retry
-/// run to succeed cleanly, and settle the parent manager's report turn.
-async fn failover_routed_worker_to_cheap(
-  stack: &Stack,
-  manager_id: &str,
-  worker_id: &str,
-) -> anyhow::Result<RunRecord> {
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic cheap subscription quota error",
-  )?;
-  let run = revision_run_on_quota(stack, worker_id, ROUTED_MODEL).await?;
-  stack.adapter.record_quota_failure_for_test(worker_id, &run, None);
-  stack.adapter.after_worker_run_for_test(worker_id, &run, "failed").await?;
-
-  let retry = stack
-    .run_records(worker_id)?
-    .into_iter()
-    .find(|record| record.retry_of_run_id.as_deref() == Some(run.as_str()))
-    .expect("the quota failover registers a retry");
-  assert_eq!(retry.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  assert_eq!(
-    stack.wait_terminal(worker_id, &retry.id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(stack, worker_id, &retry.id)?
-  );
-  settle_node(stack, worker_id).await?;
-  settle_until(|| Ok(!stack.child_reports(manager_id)?.is_empty())).await?;
-  settle_node(stack, manager_id).await?;
-  Ok(retry)
-}
-
-/// Wait until `manager_id` has recorded `expected_reports` child reports and settled its report turn.
-async fn settle_manager_reports(stack: &Stack, manager_id: &str, expected_reports: usize) -> anyhow::Result<()> {
-  settle_until(|| Ok(stack.child_reports(manager_id)?.len() == expected_reports)).await?;
-  settle_node(stack, manager_id).await?;
-  Ok(())
-}
-
-/// Acceptance 1 & cooldown-row boundary: a routed worker (`route.backends = [ROUTED_MODEL]`) that failed over to
-/// `cheap` stays on `cheap` while `ROUTED_MODEL` cools, then on the next new turn after `ROUTED_MODEL` recovers
-/// restores `meta.backend = ROUTED_MODEL`, preserves `pool_member`, appends `quota_failover` (`reason =
-/// subscription_reset`, `to = ROUTED_MODEL`, `set = ROUTED_MODEL`), launches with the `HandoffSource::WorkerRun`
-/// summary, leaves `backend_availability.json` untouched on return, and still writes a new cooldown row if it fails
-/// again.
-#[tokio::test]
-#[ignore = "integration"]
-async fn routed_worker_in_cheap_returns_to_routed_model_with_handoff() -> anyhow::Result<()> {
-  let gate_dir = tempfile::tempdir()?;
-  let gate1 = gate_dir.path().join("gate1");
-  let gate2 = gate_dir.path().join("gate2");
-  let gate3 = gate_dir.path().join("gate3");
-  let gated = |gate: &Path, text: &str| {
-    format!("while [ ! -e '{}' ]; do sleep 0.05; done; {}", gate.display(), result_script(text))
-  };
-  let scripts = Scripts::new(vec![
-    gated(&gate1, "cheap retry done"),
-    gated(&gate2, "stayed on cheap while cooling"),
-    gated(&gate3, "returned to routed model"),
-    result_script("manager noted return"),
-    result_script("failed over again after return"),
-    result_script("manager noted second failover"),
-  ]);
-  let stack = routed_cheap_stack(&scripts, BACKEND_TYPE, None).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the routed work", Some(TaskType::ScriptRun)),
-    ROUTED_MODEL,
-    None,
-    &[ROUTED_MODEL],
-  )
-  .await?;
-
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic cheap subscription quota error",
-  )?;
-  let run = revision_run_on_quota(&stack, &worker.id, ROUTED_MODEL).await?;
-  stack.adapter.record_quota_failure_for_test(&worker.id, &run, None);
-  stack.adapter.after_worker_run_for_test(&worker.id, &run, "failed").await?;
-  let retry = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|record| record.retry_of_run_id.as_deref() == Some(run.as_str()))
-    .expect("the quota failover registers a retry");
-  assert_eq!(retry.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  settle_until(|| Ok(stack.store().read_run_sync(&worker.id, &retry.id)?.is_some_and(|r| r.pid.is_some()))).await?;
-
-  // Queue the first follow-up while `retry` is still live so `retry`'s end does not close the worker.
-  let cooling_input = stack
-    .dispatch
-    .admit_input(&worker.id, event_types::USER, "First follow-up while cooling.", "user", json!({}))
-    .await?;
-  let cooling_input_id = cooling_input["id"].as_str().expect("admitted input has id").to_string();
-  std::fs::write(&gate1, b"go")?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &retry.id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &retry.id)?
-  );
-
-  // `after_worker_run` dispatches the queued follow-up on `cheap` because `ROUTED_MODEL` is still cooling (`is_out`).
-  settle_until(|| {
-    Ok(
-      stack
-        .run_records(&worker.id)?
-        .into_iter()
-        .any(|r| r.input_event_ids == vec![cooling_input_id.clone()] && r.pid.is_some()),
-    )
-  })
-  .await?;
-  let cooling_run = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|r| r.input_event_ids == vec![cooling_input_id.clone()])
-    .expect("cooling run recorded");
-  let cooling_run_id = cooling_run.id.clone();
-  assert_eq!(cooling_run.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 1);
-
-  // Expire `ROUTED_MODEL`'s cooldown row and queue the second follow-up while `cooling_run_id` is still live.
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    ROUTED_MODEL,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic reset passed",
-  )?;
-  let return_input = stack
-    .dispatch
-    .admit_input(&worker.id, event_types::USER, "Second follow-up after reset.", "user", json!({}))
-    .await?;
-  let return_input_id = return_input["id"].as_str().expect("admitted input has id").to_string();
-  std::fs::write(&gate2, b"go")?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &cooling_run_id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &cooling_run_id)?
-  );
-
-  // `after_worker_run` dispatches the second follow-up, returning `meta.backend` to `ROUTED_MODEL` with handoff.
-  settle_until(|| {
-    Ok(
-      stack
-        .run_records(&worker.id)?
-        .into_iter()
-        .any(|r| r.input_event_ids == vec![return_input_id.clone()] && r.pid.is_some()),
-    )
-  })
-  .await?;
-  let returned_run = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|r| r.input_event_ids == vec![return_input_id.clone()])
-    .expect("returned run recorded");
-  let returned_run_id = returned_run.id.clone();
-
-  let meta = stack.store().load_task_meta(&worker.id).await?;
-  assert_eq!(meta.backend, ROUTED_MODEL, "meta.backend is restored to the routed model");
-  assert_eq!(
-    meta.extra(model_pool::POOL_MEMBER_FIELD),
-    Some(&json!(CHEAP_PAYG_MEMBER)),
-    "pool_member is preserved on meta"
-  );
-  assert_eq!(returned_run.backend.as_deref(), Some(ROUTED_MODEL));
-
-  let switches = quota_failover_events(&stack, &worker.id)?;
-  assert_eq!(switches.len(), 2, "failover + return events: {switches:?}");
-  assert_eq!(switches[1]["from"], CHEAP_PAYG_MEMBER);
-  assert_eq!(switches[1]["to"], ROUTED_MODEL);
-  assert_eq!(switches[1][event_types::QUOTA_FAILOVER_SET], ROUTED_MODEL);
-  assert_eq!(switches[1][event_types::QUOTA_FAILOVER_REASON], event_types::QUOTA_REASON_SUBSCRIPTION_RESET);
-
-  let launch_prompt =
-    std::fs::read_to_string(stack.store().run_dir(&worker.id, &returned_run_id).join(LAUNCH_TEXT_FILENAME))?;
-  let prev_dir = stack.store().run_dir(&worker.id, &cooling_run_id);
-  assert!(
-    launch_prompt.contains(&prev_dir.display().to_string()) && launch_prompt.contains("Handoff summary:"),
-    "returned run launches with HandoffSource::WorkerRun summary: {launch_prompt}"
-  );
-
-  // Cooldown row on `backend_availability.json` was untouched by return, and a subsequent failure writes a new one.
-  let row = backend_availability(&stack.features)?.row(ROUTED_MODEL).expect("expired row remains on disk");
-  assert_eq!(row.out_until, reset_passed);
-
-  std::fs::write(&gate3, b"go")?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &returned_run_id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &returned_run_id)?
-  );
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 1).await?;
-
-  // Reopen the worker with a new follow-up input claimed by a synthetic routed run that fails on quota.
-  let feedback =
-    stack.dispatch.admit_input(&worker.id, event_types::USER, "Third turn quota check.", "user", json!({})).await?;
-  let input_id = feedback["id"].as_str().expect("an admitted input has an id").to_string();
-  let again = "run-revision-2".to_string();
-  register_run(
-    &stack,
-    RunRecord {
-      backend: Some(ROUTED_MODEL.to_string()),
-      model: Some("fake-model".to_string()),
-      input_event_ids: vec![input_id],
-      ..synthetic_run(&worker.id, &again, RunKind::Work)
-    },
-    "do the routed work",
-  )
-  .await?;
-  let guard = stack.store().control_lock().await;
-  stack.dispatch.claim_input_batch_locked(&guard, &worker.id, &again, None)?;
-  drop(guard);
-
-  stack
-    .dispatch
-    .finish_run(&worker.id, &again, RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) })
-    .await?;
-  stack.adapter.record_quota_failure_for_test(&worker.id, &again, None);
-  stack.adapter.after_worker_run_for_test(&worker.id, &again, "failed").await?;
-  let again_retry = stack
-    .run_records(&worker.id)?
-    .into_iter()
-    .find(|record| record.retry_of_run_id.as_deref() == Some(again.as_str()))
-    .expect("subsequent quota failure fails over to cheap again");
-  assert_eq!(again_retry.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &again_retry.id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &again_retry.id)?
-  );
-  let updated_row = backend_availability(&stack.features)?.row(ROUTED_MODEL).expect("new cooldown row written");
-  assert!(updated_row.out_until.into_inner() > OffsetDateTime::now_utc());
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 2).await
-}
-
-static ROUTED_READING_EXHAUSTED: AtomicBool = AtomicBool::new(true);
-
-fn register_routed_exhausted_reading(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
-  let traits = BackendTraits {
-    resume: ResumeStyle::CliFlag,
-    restart_reattach: false,
-    preassigned_session_id: false,
-    family_prefix: None,
-    manual_compact: false,
-    compact_hint: None,
-  };
-  registry.backend_type(scripted_type("scripted-routed-reading", traits, None))?;
-  registry.member_reading(
-    "scripted-routed-reading",
-    Arc::new(
-      |_cfg: &CharlieBotConfig, _option: &BackendOption, _now: UtcDateTime| -> anyhow::Result<Option<MemberReading>> {
-        let exhausted = ROUTED_READING_EXHAUSTED.load(Ordering::SeqCst);
-        Ok(Some(MemberReading {
-          exhausted,
-          near_exhaustion: exhausted,
-          fully_reserved: false,
-          weekly_resets_at: None,
-          windows: vec![MemberWindow {
-            utilization: if exhausted { 1.0 } else { 0.1 },
-            window_minutes: Some(300),
-            resets_at: None,
-          }],
-        }))
-      },
-    ),
-  )
-}
-
-/// Acceptance 2: an exhausted `member_reading` (even with no active cooldown row) keeps the new turn on `cheap` with no
-/// return event, and returns once the reading clears.
-#[tokio::test]
-#[ignore = "integration"]
-async fn routed_worker_stays_on_cheap_when_routed_exhausted_by_reading() -> anyhow::Result<()> {
-  ROUTED_READING_EXHAUSTED.store(true, Ordering::SeqCst);
-  let scripts = Scripts::new(vec![
-    result_script("cheap retry done"),
-    result_script("manager noted retry"),
-    result_script("stayed on cheap due to exhausted reading"),
-    result_script("manager noted stay"),
-    result_script("returned once reading cleared"),
-    result_script("manager noted return"),
-  ]);
-  let stack = routed_cheap_stack(
-    &scripts,
-    "scripted-routed-reading",
-    Some(("test.routed_exhausted_reading", register_routed_exhausted_reading)),
-  )
-  .await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the routed work", Some(TaskType::ScriptRun)),
-    ROUTED_MODEL,
-    None,
-    &[ROUTED_MODEL],
-  )
-  .await?;
-
-  failover_routed_worker_to_cheap(&stack, &manager.id, &worker.id).await?;
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    ROUTED_MODEL,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "cooldown expired",
-  )?;
-
-  stack
-    .dispatch
-    .admit_input(&worker.id, event_types::USER, "Follow-up while reading exhausted.", "user", json!({}))
-    .await?;
-  let stayed_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &stayed_id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &stayed_id)?
-  );
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 2).await?;
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(
-    stack.store().read_run_sync(&worker.id, &stayed_id)?.expect("run recorded").backend.as_deref(),
-    Some(CHEAP_PAYG_MEMBER)
-  );
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 1);
-
-  ROUTED_READING_EXHAUSTED.store(false, Ordering::SeqCst);
-  stack
-    .dispatch
-    .admit_input(&worker.id, event_types::USER, "Follow-up after reading cleared.", "user", json!({}))
-    .await?;
-  let returned_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  let returned_outcome = stack.wait_terminal(&worker.id, &returned_id).await?;
-  let returned_err = error_text(&stack, &worker.id, &returned_id)?;
-  let builds_len = scripts.builds().len();
-  let mgr_reports = stack.child_reports(&manager.id)?;
-  assert_eq!(
-    returned_outcome,
-    RunOutcomeKind::Success,
-    "err={returned_err}; builds_len={builds_len}; reports={mgr_reports:?}"
-  );
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 3).await?;
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, ROUTED_MODEL);
-  assert_eq!(
-    stack.store().read_run_sync(&worker.id, &returned_id)?.expect("run recorded").backend.as_deref(),
-    Some(ROUTED_MODEL)
-  );
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 2);
-  Ok(())
-}
-
-/// Acceptance 3(a): a worker placed directly in `cheap` at delegation (`NotRouted` / cooling at dispatch, no
-/// `quota_failover` from `routed`) does not switch to `routed` even when `routed` is selectable.
-#[tokio::test]
-#[ignore = "integration"]
-async fn worker_placed_in_cheap_at_delegation_does_not_return_to_routed() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("ran on cheap"), result_script("manager noted")]);
-  let stack = routed_cheap_stack(&scripts, BACKEND_TYPE, None).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the work", Some(TaskType::ScriptRun)),
-    CHEAP_POOL_ID,
-    Some(CHEAP_PAYG_MEMBER),
-    &[ROUTED_MODEL],
-  )
-  .await?;
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic cheap subscription cooling",
-  )?;
-
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Run on cheap.", "user", json!({})).await?;
-  let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Success);
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 1).await?;
-
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(
-    stack.store().read_run_sync(&worker.id, &run_id)?.expect("run recorded").backend.as_deref(),
-    Some(CHEAP_PAYG_MEMBER)
-  );
-  assert!(quota_failover_events(&stack, &worker.id)?.is_empty());
-  Ok(())
-}
-
-/// Acceptance 3(b): a routed worker manually switched to `cheap` (`backend_switched` `to == cheap`) after a failover
-/// does not return to `routed`.
-#[tokio::test]
-#[ignore = "integration"]
-async fn manually_switched_worker_does_not_return_to_routed() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![
-    result_script("cheap retry done"),
-    result_script("manager noted retry"),
-    result_script("stayed on cheap after manual switch"),
-    result_script("manager noted next"),
-  ]);
-  let stack = routed_cheap_stack(&scripts, BACKEND_TYPE, None).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the work", Some(TaskType::Implement)),
-    ROUTED_MODEL,
-    None,
-    &[ROUTED_MODEL],
-  )
-  .await?;
-
-  failover_routed_worker_to_cheap(&stack, &manager.id, &worker.id).await?;
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .append_control_fact(
-      &guard,
-      &worker.id,
-      json!({
-        "type": event_types::BACKEND_SWITCHED,
-        "from": ROUTED_MODEL,
-        "to": CHEAP_POOL_ID,
-      }),
-    )
-    .await?;
-  drop(guard);
-
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    ROUTED_MODEL,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic reset passed",
-  )?;
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Continue after manual switch.", "user", json!({})).await?;
-  let next_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &next_id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &next_id)?
-  );
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 2).await?;
-
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(
-    stack.store().read_run_sync(&worker.id, &next_id)?.expect("run recorded").backend.as_deref(),
-    Some(CHEAP_PAYG_MEMBER)
-  );
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 1);
-  Ok(())
-}
-
-/// Boundary regression (`improve_host` / `backend_runs_beyond_this_host`): a worker carrying `improve_host` never
-/// rewrites `backend` on a new input turn.
-#[tokio::test]
-#[ignore = "integration"]
-async fn improve_host_worker_in_cheap_never_rewrites_backend() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("improve host stayed on cheap")]);
-  let stack = routed_cheap_stack(&scripts, BACKEND_TYPE, None).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let mut task = spec("run on remote host", Some(TaskType::ScriptRun));
-  task.improve_host = Some("synthetic-no-such-host.invalid".to_string());
-  let worker =
-    create_routed_worker(&stack, &manager.id, task, CHEAP_POOL_ID, Some(CHEAP_PAYG_MEMBER), &[ROUTED_MODEL]).await?;
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic cheap subscription cooling",
-  )?;
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .append_control_fact(
-      &guard,
-      &worker.id,
-      model_pool::MemberChange {
-        pool: CHEAP_POOL_ID.to_string(),
-        from: ROUTED_MODEL.to_string(),
-        to: CHEAP_PAYG_MEMBER.to_string(),
-        reason: event_types::QUOTA_REASON_QUOTA_ERROR.to_string(),
-        recovers_at: None,
-        summary: None,
-      }
-      .event(),
-    )
-    .await?;
-  drop(guard);
-
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Next turn on improve host.", "user", json!({})).await?;
-  let next_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &next_id).await?,
-    RunOutcomeKind::Failed,
-    "remote launch to unresolved host does not rewrite backend"
-  );
-  settle_node(&stack, &worker.id).await?;
-
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(
-    stack.store().read_run_sync(&worker.id, &next_id)?.expect("run recorded").backend.as_deref(),
-    Some(CHEAP_PAYG_MEMBER)
-  );
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 1);
-  Ok(())
-}
-
-/// Boundary regression (`Review` continuation): when `inherit_worker_continuation` would set `RunKind::Review` after
-/// a succeeded review on an open worker, the return check skips returning and emits no false `quota_failover` event.
-#[tokio::test]
-#[ignore = "integration"]
-async fn review_continuation_skips_routed_return_and_emits_no_false_event() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("continued review on cheap"), result_script("manager noted review")]);
-  let stack = routed_cheap_stack(&scripts, BACKEND_TYPE, None).await?;
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the work", Some(TaskType::Implement)),
-    CHEAP_POOL_ID,
-    Some(CHEAP_PAYG_MEMBER),
-    &[ROUTED_MODEL],
-  )
-  .await?;
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    CHEAP_SUBSCRIPTION_MEMBER,
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic cheap subscription cooling",
-  )?;
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .append_control_fact(
-      &guard,
-      &worker.id,
-      model_pool::MemberChange {
-        pool: CHEAP_POOL_ID.to_string(),
-        from: ROUTED_MODEL.to_string(),
-        to: CHEAP_PAYG_MEMBER.to_string(),
-        reason: event_types::QUOTA_REASON_QUOTA_ERROR.to_string(),
-        recovers_at: None,
-        summary: None,
-      }
-      .event(),
-    )
-    .await?;
-  drop(guard);
-
-  let work_record = RunRecord {
-    backend: Some(CHEAP_PAYG_MEMBER.to_string()),
-    model: Some("fake-model".to_string()),
-    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
-  };
-  register_run(&stack, work_record, "do the work").await?;
-  stack
-    .dispatch
-    .finish_run(&worker.id, "run-work", RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) })
-    .await?;
-  let first_review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
-  let review_record = RunRecord {
-    backend: Some(CHEAP_PAYG_MEMBER.to_string()),
-    model: Some("fake-model".to_string()),
-    review_of_run_id: Some("run-work".to_string()),
-    started_at: Some(UtcDateTime::now()),
-    ..synthetic_run(&worker.id, &first_review_id, RunKind::Review)
-  };
-  register_run(&stack, review_record, "do the work").await?;
-  stack
-    .dispatch
-    .finish_run(
-      &worker.id,
-      &first_review_id,
-      RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) },
-    )
-    .await?;
-
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    ROUTED_MODEL,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic reset passed",
-  )?;
-
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Follow up after review.", "user", json!({})).await?;
-  let next_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &next_id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &next_id)?
-  );
-  settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 1).await?;
-
-  let next_run = stack.store().read_run_sync(&worker.id, &next_id)?.expect("review continuation run recorded");
-  assert_eq!(next_run.kind, RunKind::Review);
-  assert_eq!(next_run.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  assert_eq!(stack.store().load_task_meta(&worker.id).await?.backend, CHEAP_POOL_ID);
-  assert_eq!(quota_failover_events(&stack, &worker.id)?.len(), 1, "no false quota_failover return event");
-  Ok(())
-}
+/// The concrete subscription model the router routes a child to. It is outside the pool.
+const ROUTED_MODEL: &str = "claude-fable-5-2";
 
 thread_local! {
   static ROUTED_CLAUDE_STATE: RefCell<Option<Arc<ClaudeAccountState>>> = const { RefCell::new(None) };
@@ -4857,11 +4141,11 @@ fn register_routed_claude_package(registry: &mut Registry) -> Result<(), charlie
   registry.backend_type(scripted_type("cc-claude", traits, Some(lifecycle)))
 }
 
-/// Boundary regression (reserve_pick + relay cap `2dea85037` intact after return): a returned `cc-claude` worker
-/// relays across every login in its pool before failing back over to `cheap`.
+/// Acceptance A4: a routed Claude worker relays through every login of its pool (the relay cap is the login count), then
+/// its run fails with the A1 report. No run launches on another backend, the cheap pool included.
 #[tokio::test]
 #[ignore = "integration"]
-async fn returned_claude_worker_relays_through_logins_before_failing_over_to_cheap() -> anyhow::Result<()> {
+async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyhow::Result<()> {
   let state = Arc::new(ClaudeAccountState::new());
   ROUTED_CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&state)));
 
@@ -4887,14 +4171,7 @@ async fn returned_claude_worker_relays_through_logins_before_failing_over_to_che
      if [ -n \"$sid\" ]; then mkdir -p \"$CHARLIEBOT_HOME/claude-main/projects/slug\" && printf '[]' > \"$CHARLIEBOT_HOME/claude-main/projects/slug/$sid.jsonl\"; fi; \
      {login_rejected}"
   );
-  let scripts = Scripts::new(vec![
-    result_script("initial cheap retry"),
-    result_script("manager noted retry"),
-    main_rejected,
-    login_rejected,
-    result_script("cheap fallback after relay cap"),
-    result_script("manager noted fallback"),
-  ]);
+  let scripts = Scripts::new(vec![main_rejected, login_rejected, result_script("manager noted failure")]);
   let mut routed_option = BackendOption {
     billing: Some(PoolBilling::Subscription),
     model: "claude-fable-5-2".to_string(),
@@ -4962,41 +4239,54 @@ async fn returned_claude_worker_relays_through_logins_before_failing_over_to_che
   stack.replace_config(cfg)?;
 
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = create_routed_worker(
-    &stack,
-    &manager.id,
-    spec("do the claude work", Some(TaskType::ScriptRun)),
-    ROUTED_MODEL,
-    None,
-    &[ROUTED_MODEL],
-  )
-  .await?;
-  failover_routed_worker_to_cheap(&stack, &manager.id, &worker.id).await?;
+  let worker = stack
+    .store()
+    .create_task(
+      CreateTask {
+        request_id: "routed-claude-worker".to_string(),
+        task_parent_id: Some(manager.id.clone()),
+        profile: TaskProfile::Worker,
+        task: Some(spec("do the claude work", Some(TaskType::ScriptRun))),
+        name: Some("Synthetic routed worker".to_string()),
+        backend: Some(ROUTED_MODEL.to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let route =
+    backend_pool::BackendRoute { backends: vec![ROUTED_MODEL.to_string()], reason: "design p=0.9".to_string() };
+  let guard = stack.store().control_lock().await;
+  stack
+    .store()
+    .update_task_slot_fields_locked(
+      &guard,
+      &worker.id,
+      backend_pool::METADATA_OWNER,
+      Map::from_iter([("route".to_string(), json!(route))]),
+    )
+    .await?;
+  drop(guard);
 
-  let reset_passed = UtcDateTime::parse("2020-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
-    &*stack.features.config.get()?,
-    &stack.features.registry,
-    ROUTED_MODEL,
-    Some(reset_passed),
-    backend_availability::REASON_QUOTA_ERROR,
-    "synthetic reset passed",
-  )?;
-
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Return and hit relay cap.", "user", json!({})).await?;
-  let returned_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(stack.wait_terminal(&worker.id, &returned_id).await?, RunOutcomeKind::Failed);
-  let fallback_retry =
-    wait_for_retry(&stack, &worker.id, &returned_id).await?.expect("exhausting both logins fails over back to cheap");
-  assert_eq!(fallback_retry.backend.as_deref(), Some(CHEAP_PAYG_MEMBER));
-  assert_eq!(
-    stack.wait_terminal(&worker.id, &fallback_retry.id).await?,
-    RunOutcomeKind::Success,
-    "{}",
-    error_text(&stack, &worker.id, &fallback_retry.id)?
-  );
+  stack.dispatch.admit_input(&worker.id, event_types::USER, "Relay through every login.", "user", json!({})).await?;
+  let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Failed);
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
   settle_node(&stack, &worker.id).await?;
-  settle_manager_reports(&stack, &manager.id, 2).await?;
+  settle_node(&stack, &manager.id).await?;
+
+  let runs = stack.run_records(&worker.id)?;
+  assert_eq!(runs.len(), 1, "the failed run starts no retry: {runs:?}");
+  assert!(runs.iter().all(|run| run.backend.as_deref() == Some(ROUTED_MODEL)), "{runs:?}");
+  let reports = stack.child_reports(&manager.id)?;
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(
+    summary.contains("pool 'claude-fable-5-2' has no selectable member:") && summary.contains("recovers at"),
+    "{reports:?}"
+  );
 
   let claude_labels: Vec<String> = scripts
     .builds()

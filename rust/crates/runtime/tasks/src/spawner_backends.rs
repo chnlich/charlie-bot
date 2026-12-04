@@ -77,16 +77,6 @@ pub fn class_pool_id(cfg: &CharlieBotConfig, class: CallClass) -> Option<&str> {
   }
 }
 
-/// The pool a worker run's member comes from: the session's own backend when it is a pool id, else the worker class's
-/// pool.
-pub fn worker_pool_id<'a>(cfg: &'a CharlieBotConfig, session_meta: &SessionMetadata) -> Option<&'a str> {
-  cfg
-    .backends
-    .pool(&session_meta.backend)
-    .map(|pool| pool.id.as_str())
-    .or_else(|| class_pool_id(cfg, CallClass::Worker))
-}
-
 /// Resolve a session's current backend and model. A pool session resolves to its recorded member; a model session
 /// resolves to its own id.
 pub fn resolve_session_default_backend_model(

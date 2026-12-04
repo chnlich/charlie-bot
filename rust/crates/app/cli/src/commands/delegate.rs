@@ -95,9 +95,14 @@ Backend selection (--backend):
   backends.routing configures chooses the backend of implement, quick-edit, script-run, and verify;
   when routing is unset or the router gives no answer, each task type runs on its backends.calls key.
   An unset key runs on the session backend; a pool key takes the next member that is not cooling, and
-  verify skips the session backend. A worker out of quota continues on the next member in the same
-  worktree. An explicit --backend replaces that routing for every task type, verify included. An options
-  id runs every work Run and is never failed over; a pool id runs the work on the member the pool selects.
+  verify skips the session backend. An explicit --backend replaces that routing for every task type,
+  verify included. A pool id runs the work on the member the pool selects.
+  A worker out of quota continues on the pool's next member in the same worktree.
+  A single-model backend runs every work Run on that model.
+  The delegate command refuses a delegation whose backend has no selectable member.
+  The refusal names each member and its recovery time.
+  A work Run that uses the last login of its single-model backend fails.
+  Its failure report names the model and its recovery time.
 "#,
     accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS
   )
@@ -597,7 +602,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 5500, "help is {char_count} characters");
+    assert!(char_count <= 6000, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

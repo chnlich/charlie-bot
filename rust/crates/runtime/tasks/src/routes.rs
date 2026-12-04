@@ -453,7 +453,7 @@ async fn run_delegation(
     };
     route = Some(decided.route);
     match decided.target {
-      RouteTarget::Backend(backend_id) => Some(backend_id),
+      RouteTarget::Backend(backend_id) | RouteTarget::Cooling(backend_id) => Some(backend_id),
       RouteTarget::NotRouted => None,
     }
   } else {

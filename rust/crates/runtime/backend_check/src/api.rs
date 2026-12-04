@@ -10,10 +10,12 @@ use crate::rules::Class;
 use crate::types::{Hit, Roots};
 use crate::vocabulary::Vocabulary;
 
-/// The paths a scan reads when none is named: the repository, when there is one, and each of `profile_dirs` that the
-/// profile home under `home` holds. The caller names the profile-home directories that hold a profile's machinery.
-pub fn default_paths(repo: Option<&Path>, home: &Path, profile_dirs: &[&str]) -> Vec<PathBuf> {
-  let profile = profile_dirs.iter().map(|dir| home.join(dir)).filter(|dir| dir.is_dir());
+/// The paths a scan reads when none is named: the repository, when there is one, and each profile-machinery directory
+/// that the profile home under `home` holds. `prompts_dir` is the prompts directory's name, which `charliebot_tasks`
+/// owns and this crate cannot depend on, because `charliebot_tasks` depends on it.
+pub fn default_paths(repo: Option<&Path>, home: &Path, prompts_dir: &str) -> Vec<PathBuf> {
+  let machinery = ["improve", prompts_dir, "scripts", "skills"].map(|dir| home.join(dir));
+  let profile = machinery.into_iter().filter(|dir| dir.is_dir());
   repo.map(Path::to_path_buf).into_iter().chain(profile).collect()
 }
 
@@ -113,9 +115,16 @@ mod tests {
     let repo = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("skills")).unwrap();
+    fs::create_dir(home.path().join("scripts")).unwrap();
     fs::create_dir(home.path().join("improve")).unwrap();
-    let paths = default_paths(Some(repo.path()), home.path(), &["improve", "prompts", "skills"]);
-    assert_eq!(paths, vec![repo.path().to_path_buf(), home.path().join("improve"), home.path().join("skills")]);
+    let paths = default_paths(Some(repo.path()), home.path(), "prompts");
+    let expected = vec![
+      repo.path().to_path_buf(),
+      home.path().join("improve"),
+      home.path().join("scripts"),
+      home.path().join("skills"),
+    ];
+    assert_eq!(paths, expected);
   }
 
   /// A file under the repository's `configs/` directory is the example or default configuration that a host copies or

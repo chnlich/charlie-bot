@@ -22,10 +22,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 
-use super::shell_commands::{Bodies, Invocation, Killer, invocations, killer_named};
-
-/// The shells whose scripts the check reads.
-const SHELLS: &[&str] = &["bash", "dash", "ksh", "sh", "zsh"];
+use super::shell_commands::{Bodies, Invocation, Killer, SHELLS, base_name, invocations, killer_named};
 
 /// One refused site: its file, its line, and the message that names the safe form.
 #[derive(Debug, PartialEq, Eq)]
@@ -227,10 +224,6 @@ fn negative_pid(args: &[String]) -> Option<&str> {
     }
   }
   None
-}
-
-fn base_name(text: &str) -> &str {
-  text.rsplit_once('/').map_or(text, |(_, name)| name)
 }
 
 const SPAWN_MESSAGE: &str = "`Command::new(\"kill\")` runs the external kill, which can misparse a negative pid into every \

@@ -47,8 +47,9 @@ const WRAPPERS: &[&str] = &[
   "watch", "xargs",
 ];
 
-/// The shells whose `-c` argument is a command text.
-const SHELLS: &[&str] = &["bash", "dash", "ksh", "sh", "zsh"];
+/// The shell interpreters. A shell's `-c` argument is a command text, and the kill check reads a script whose shebang
+/// names one of these.
+pub const SHELLS: &[&str] = &["bash", "dash", "ksh", "sh", "zsh"];
 
 /// Whether a command runs the text it is given as a script: a shell, or `ssh`, which hands its input to a remote shell.
 fn runs_script(words: &[String]) -> bool {

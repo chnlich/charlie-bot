@@ -1755,6 +1755,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            there.",
   },
   OwnerRow {
+    name: "code_server",
+    owner: "features/code_server",
+    hint: "Use `CodeServerConfig::KEY` in the crate's config module, the owner of the `code_server:` section.",
+  },
+  OwnerRow {
     name: "cron_steps",
     owner: "features/cron",
     hint: "Use `charliebot_cron::SEQUENCE_KIND`, the `sequence_ref.kind` of a cron task's step run.",

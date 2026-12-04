@@ -109,7 +109,8 @@
 # that did not error, printed output and ran in a worktree of the runtime clone. Once the run has ended, it passes only
 # when the run ends success, that command passed and the worktree the record names exists. A run that ends failed fails
 # the check. When the wait ends first, a backend whose event log holds no init cwd or no tool result fails it, and the
-# log names the backend. Pass or fail, it stops the run, removes the worktree and its branch, and archives its session.
+# log names the backend. Pass or fail, it stops the run, removes the worktree and its branch unless a live run still
+# uses the worktree, and archives its session.
 #
 # Environment: CHARLIEBOT_REPO_ROOT is the runtime clone this switch moves; unset means the script's parent
 # directory, which only holds when the script sits inside the clone. A copy outside a checkout refuses an unset
@@ -176,6 +177,8 @@ fi
 . "$SCRIPT_DIR/switch/live-runs.sh"
 # The cron prompt gate: check_cron_prompts, which the preflight runs before the old server stops.
 . "$SCRIPT_DIR/switch/cron-prompts.sh"
+# The delegation check's removal step, which reads the session's live runs at the moment of removal.
+. "$SCRIPT_DIR/switch/delegation-removal.sh"
 # The slice-unit install this switch calls. switch_forward points this at a copy outside the checkout, because the
 # clone moves to a switch-back target whose checkout may predate the owner.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
@@ -1094,30 +1097,9 @@ delegation_run() {
   check_log "passed: run $CHECK_RUN ended success; worktree $worktree exists"
 }
 
-# delegation_remove_worktree: reads the run's record once the run has ended, then removes the worktree the record names
-# and the branch it created. A path or a branch that is already gone is skipped.
-delegation_remove_worktree() {
-  local fields worktree branch
-  check_read_run || return 1
-  fields="$(newest_run_fields worktree_path branch_name)" || return 1
-  IFS=$'\x1f' read -r worktree branch <<<"$fields"
-  if [ -n "$worktree" ] && [ -e "$worktree" ]; then
-    git -C "$REPO_ROOT" worktree remove --force "$worktree" || {
-      check_log "step cleanup failed: git worktree remove $worktree"
-      return 1
-    }
-  fi
-  if [ -n "$branch" ] && git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
-    git -C "$REPO_ROOT" branch -D "$branch" > /dev/null || {
-      check_log "step cleanup failed: git branch -D $branch"
-      return 1
-    }
-  fi
-  check_log "removed the worktree and branch of the task"
-}
-
-# delegation_cleanup: stops the task's run, removes its worktree and branch, and archives the check's session. Each step
-# runs whatever the verdict was. It returns 1 when a step leaves a run, a worktree, a branch or the session behind.
+# delegation_cleanup: stops the task's run, removes its worktree and branch unless a live run keeps them, and archives
+# the check's session. Each step runs whatever the verdict was. It returns 1 when a step fails, or leaves a run or the
+# session behind. A kept worktree is not a leftover: its live run owns it, and the kept line names both.
 delegation_cleanup() {
   local verdict=0
   if [ -n "$DELEG_CHILD" ]; then
@@ -1136,7 +1118,8 @@ delegation_cleanup() {
 # by its run's event log and record. The check passes when the first command succeeds in a worktree of the clone, or
 # when the run ended success, its record names the runtime clone, and the worktree it names exists. keep_worktree keeps
 # that directory past the run, so its presence afterwards shows that it existed during the run. Pass or fail, the check
-# then stops the run, removes the worktree and its branch, and archives its session.
+# then stops the run, removes the worktree and its branch unless a live run still uses the worktree, and archives its
+# session.
 delegation_check() {
   local verdict=0
   CHECK_LABEL=delegation

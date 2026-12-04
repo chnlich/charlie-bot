@@ -182,6 +182,7 @@ impl World {
     copy_repo_file("scripts/switch/prior-record.sh", &scripts.join("switch/prior-record.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/cron-prompts.sh", &scripts.join("switch/cron-prompts.sh"));
+    copy_repo_file("scripts/switch/delegation-removal.sh", &scripts.join("switch/delegation-removal.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -1512,6 +1513,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "refuses_config_key": "",
     "probe_error": "",
     "probe_chat_error": "",
+    "failover_after_clear": "none",
   }) else {
     unreachable!("an object literal");
   };

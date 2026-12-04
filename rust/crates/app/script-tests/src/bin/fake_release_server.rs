@@ -56,6 +56,7 @@ const LISTENER_HANDOFF_SOCKET_ENV: &str = "CHARLIEBOT_TEST_LISTENER_HANDOFF_SOCK
 const PARENT_SESSION: &str = "delegation-session";
 const CHILD_SESSION: &str = "delegation-child";
 const TASK_RUN: &str = "task-run";
+const FAILOVER_RUN: &str = "failover-run";
 const TERMINAL: [&str; 4] = ["success", "failed", "interrupted", "stopped"];
 const ACCEPTED: u16 = 202;
 
@@ -100,6 +101,11 @@ struct Behavior {
   /// The probe session's assistant_error chat event, written to the session's chat events as the dispatch layer
   /// writes a turn-level failure the run never launched for. Empty writes none.
   probe_chat_error: String,
+  /// What the delegated session does after the check's clear pass, its first listing of the session's runs that is
+  /// not newest first. `none` changes nothing. `running` starts a failover run of the task in the task's worktree, as
+  /// the server does when a quota failure moves a run to another backend. `unreadable` answers every later listing
+  /// of the session with a server error, and `garbled` with a 200 body that is not a runs page.
+  failover_after_clear: String,
 }
 
 /// One run of the probe session, in the order the server created it.
@@ -108,13 +114,16 @@ struct RunRecord {
   state: String,
 }
 
-/// What the server has done so far: the probe session's runs, the read counts, and the delegated task.
+/// What the server has done so far: the probe session's runs, the read counts, and the delegated task with its
+/// failover run, and the answer that every later listing of the delegated session gets once the behavior breaks it.
 #[derive(Default)]
 struct State {
   runs: Vec<RunRecord>,
   bootstrap_reads: u64,
   run_listings: u64,
   task: Option<Value>,
+  failover: Option<Value>,
+  child_broken_answer: Option<(u16, Value)>,
 }
 
 struct Server {
@@ -497,8 +506,7 @@ impl Server {
       ));
     }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[CHILD_SESSION]) {
-      let items: Vec<Value> = self.lock().task.iter().cloned().collect();
-      return Ok((200, json!({"items": items, "next_cursor": null})));
+      return Ok(self.child_runs(path_and_query));
     }
     if method == "POST" && path == route::fill(task_routes::RUN_CANCEL_PATH, &[CHILD_SESSION, TASK_RUN]) {
       let mut state = self.lock();
@@ -517,6 +525,34 @@ impl Server {
       return Ok((200, json!({"archived": [PARENT_SESSION]})));
     }
     Ok((404, json!({"detail": "not found"})))
+  }
+
+  /// The delegated session's runs, oldest first, or newest first when the query asks for `order=desc`. The first
+  /// listing that is not newest first is the check's clear pass. The behavior's failover starts after that listing is
+  /// answered, so the listing that follows the clear pass is the first to see it.
+  fn child_runs(&self, path_and_query: &str) -> (u16, Value) {
+    let newest_first = path_and_query.contains("order=desc");
+    let mut state = self.lock();
+    if let Some((status, body)) = &state.child_broken_answer {
+      return (*status, body.clone());
+    }
+    let mut items: Vec<Value> = state.task.iter().chain(state.failover.iter()).cloned().collect();
+    if newest_first {
+      items.reverse();
+    } else {
+      match self.behavior.failover_after_clear.as_str() {
+        "running" => {
+          let failover = failover_run(state.task.as_ref());
+          state.failover = Some(failover);
+        }
+        "unreadable" => {
+          state.child_broken_answer = Some((500, json!({"detail": "the session's runs cannot be read"})));
+        }
+        "garbled" => state.child_broken_answer = Some((200, json!("not a runs page"))),
+        _ => {}
+      }
+    }
+    (200, json!({"items": items, "next_cursor": null}))
   }
 
   /// The task's run record. A created worktree is a real worktree of the repository, as the server makes one. A task
@@ -558,6 +594,19 @@ impl Server {
     fs::write(run_dir.join(RUN_EVENTS_NAME), events)?;
     Ok(task)
   }
+}
+
+/// The failover run of the delegated task: a live run of the same session in the task's worktree, as a quota failure
+/// starts it on another backend.
+fn failover_run(task: Option<&Value>) -> Value {
+  let task = task.expect("the task run is recorded before its failover run starts");
+  json!({
+    "id": FAILOVER_RUN,
+    "state": "running",
+    (OBSERVATION_REPO_PATH): task[OBSERVATION_REPO_PATH],
+    (OBSERVATION_BRANCH_NAME): task[OBSERVATION_BRANCH_NAME],
+    (OBSERVATION_WORKTREE_PATH): task[OBSERVATION_WORKTREE_PATH],
+  })
 }
 
 /// Whether config.yaml of the home names `key` at its top level.

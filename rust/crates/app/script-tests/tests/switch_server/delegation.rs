@@ -92,7 +92,116 @@ fn test_delegation_passes_when_the_run_succeeds_and_its_worktree_exists() {
   // A run that ended needs no stop.
   assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
   assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+  // No live run uses the worktree, so the removal reads the session's runs, then removes the worktree and its branch.
+  assert!(
+    run
+      .stdout
+      .contains("delegation: removed the worktree and branch of the task session=delegation-child run=task-run"),
+    "{}",
+    run.describe()
+  );
   assert_eq!(world.left_behind(), Vec::<String>::new(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_keeps_the_worktree_and_branch_when_a_failover_run_starts_before_the_removal() {
+  // The 11-23 case: the task's run failed, the check's clear pass found no live run, and then the server started a
+  // failover run for the same task in the task's worktree. The removal reads the session's runs again, finds that run
+  // live, and keeps the worktree and the branch it names. The check neither stops that run nor removes its worktree.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("failover_after_clear", json!("running")),
+  ]);
+
+  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the kept worktree");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains(&format!(
+      "delegation: kept the worktree {} and its branch charliebot/task-switch-check: run failover-run is live \
+       session=delegation-child run=failover-run",
+      worktree.display()
+    )),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert_eq!(
+    world.left_behind(),
+    vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
+    "{}",
+    run.describe()
+  );
+  assert!(!calls.iter().any(|call| call.ends_with("/cancel")), "{calls:?}");
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_removes_nothing_when_the_live_run_state_cannot_be_read() {
+  // The removal's read of the session's runs fails after the clear pass. The check stops with that error, and the
+  // worktree and its branch stay in place, because no removal may follow a read that did not answer.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("failover_after_clear", json!("unreadable")),
+  ]);
+
+  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the worktree left in place");
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains(
+      "delegation: listing the runs answered 500 before the removal; removed nothing session=delegation-child"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert_eq!(
+    world.left_behind(),
+    vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_delegation_removes_nothing_when_the_live_run_state_is_not_a_runs_page() {
+  // The removal's read answers 200 with a body that is not a runs page. The check cannot tell whether a run is live,
+  // so it stops with that error and leaves the worktree and its branch in place.
+  let world = World::new();
+
+  let (run, calls) = world.delegation_check(&[
+    ("task_state", json!("success")),
+    ("worktree", json!("created")),
+    ("first_command", json!("ok")),
+    ("failover_after_clear", json!("garbled")),
+  ]);
+
+  let worktree = world.home.join("worktrees/task-switch-check").canonicalize().expect("the worktree left in place");
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.contains("delegation: could not read the runs' states before the removal; removed nothing"),
+    "{}",
+    run.describe()
+  );
+  assert!(!run.stdout.contains("removed the worktree and branch of the task"), "{}", run.describe());
+  assert_eq!(
+    world.left_behind(),
+    vec![format!("worktree {}", worktree.display()), "charliebot/task-switch-check".to_string()],
+    "{}",
+    run.describe()
+  );
+  assert_eq!(calls.last(), Some(&DELEGATION_ARCHIVE.to_string()), "{calls:?}");
 }
 
 #[test]

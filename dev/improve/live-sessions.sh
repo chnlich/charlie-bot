@@ -2,10 +2,19 @@
 # View lines are checked against it.
 #
 # The launcher (remote-launch.sh) writes the record on the agent-box side, the one host that reaches the live server. It
-# walks the server's task tree, including archived rows, with `charliebot session tree` and keeps each session that
-# `charliebot screenshots resolve` resolves for `/?session=<id>`: the check that `charliebot land` makes, so both judge
-# "known" alike. The runner keeps a copy in the round's evidence directory with the other merge facts, and pr-create and
-# pr-merge read it. No round path reaches the live server.
+# walks the server's task tree, including archived rows, with `charliebot session tree` and keeps each session the walk
+# lists. The walk lists the sessions that `GET /api/sessions/<id>` answers 2xx for, the route that
+# `charliebot screenshots resolve "/?session=<id>"` and `charliebot land` read, so both judge "known" alike. The walk
+# makes one tree call per page of the roots and one per parent with children, and no call per session. The runner keeps
+# a copy in the round's evidence directory with the other merge facts, and pr-create and pr-merge read it. No round path
+# reaches the live server.
+#
+# The two sets match because of the store's invariant that every stored session is reachable from a root. A session is
+# created or re-parented only under a task that exists (rust/crates/runtime/store/src/task_tree.rs, reparent_blockers
+# and the create path), and a permanent delete refuses a task that has children (task_tree.rs, delete_permanently). The
+# detail route reads the metadata the tree indexes (rust/crates/runtime/store/src/store.rs, get_session;
+# rust/crates/runtime/session-api/src/detail.rs, session_detail). One case the record cannot see: a session whose detail
+# route answers a server error is listed, and `charliebot land` refuses its View line.
 #
 # The record is TSV. Its first line is `read_at<TAB><UTC time>`; each further line is `<session id><TAB><name>`, the
 # name escaped as `@tsv` writes it.
@@ -67,13 +76,12 @@ live_sessions_walk() {
   done
 }
 
-# live_sessions_record <file>: write the record of sessions the live server resolves to <file>. The tree is walked from
-# its roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. When the
-# server answers the re-paginate conflict, the walk starts again from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in
-# all. A session that the tree lists but the server does not resolve is left out. On a failure the function names it and
-# writes no file.
+# live_sessions_record <file>: write the record of sessions the live server knows to <file>. The tree is walked from its
+# roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. When the server
+# answers the re-paginate conflict, the walk starts again from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in all.
+# On a failure the function names it and writes no file.
 live_sessions_record() {
-  local out=$1 read_at attempt=0 walk_status=0 status err content id line
+  local out=$1 read_at attempt=0 walk_status=0 content line
   local -a walked=()
   while :; do
     attempt=$((attempt + 1))
@@ -92,18 +100,7 @@ live_sessions_record() {
   done
   content="read_at"$'\t'"$read_at"$'\n'
   for line in "${walked[@]}"; do
-    id=${line%%$'\t'*}
-    status=0
-    err=$(charliebot screenshots resolve "/?session=$id" 2>&1 >/dev/null) || status=$?
-    if (( status == 0 )); then
-      content+="$line"$'\n'
-    elif (( status == 1 )) && [[ $err == *"does not know session $id"* ]]; then
-      continue
-    else
-      printf 'live sessions: resolving session %s failed (status %s): %s; no record was written\n' \
-        "$id" "$status" "$err" >&2
-      return 1
-    fi
+    content+="$line"$'\n'
   done
   printf '%s' "$content" > "$out" || return 1
 }

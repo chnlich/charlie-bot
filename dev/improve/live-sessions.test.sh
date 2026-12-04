@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs live_sessions_record against a stub charliebot on PATH, so no live server is read. The stub serves a fixture
 # tree in pages of two rows and fails one continuation page as each case says. Each case checks the record it writes,
-# or the failure it names, and the calls the walk made.
+# or the failure it names, and the calls the walk made: the record lists each session the tree lists, and the walk makes
+# no `screenshots` call.
 #
 #   dev/improve/live-sessions.test.sh
 set -euo pipefail
@@ -16,14 +17,12 @@ export PATH=$HOME/bin:$PATH
 export STUB_LOG=$TMP_ROOT/stub.log
 export STUB_DIR=$TMP_ROOT/stub
 export TREE_DIR=$TMP_ROOT/tree
-# The sessions the stub resolves. B is listed by the tree and is left out of the record.
-export KNOWN_SESSIONS="A C A1 A2 A3 C1"
 mkdir -p -- "$HOME/bin" "$STUB_DIR" "$TREE_DIR"
 
 # The stub charliebot. `session tree` serves the fixture page of the root and cursor it names. It fails the
 # continuation page of $FAIL_ROOT as $FAIL_MODE says: `once` fails the first such call, `always` each such call, and
-# `other` each such call with another error. The CLI prints a failure on stderr, and so does the stub.
-# `screenshots resolve` exits 0 for the known sessions and refuses the others as the land check does.
+# `other` each such call with another error. The CLI prints a failure on stderr, and so does the stub. Any other
+# command, `screenshots` included, is an error, so a walk that checked sessions one by one would fail its case.
 cat >"$HOME/bin/charliebot" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_LOG"
@@ -54,15 +53,6 @@ case "${1-}:${2-}" in
       other) error_body 'malformed tree page cursor: \"p2\"'; exit 1 ;;
     esac
     cat -- "$TREE_DIR/${parent:-roots}${cursor:+-$cursor}.json"
-    ;;
-  screenshots:resolve)
-    session=${3#'/?session='}
-    if [[ " $KNOWN_SESSIONS " == *" $session "* ]]; then
-      exit 0
-    fi
-    printf 'the View line `%s` must name a view on the live server, but the live server does not know session %s\n' \
-      "$3" "$session" >&2
-    exit 1
     ;;
   *)
     printf 'the walk ran an unexpected charliebot command: %s\n' "$*" >&2
@@ -118,18 +108,20 @@ calls_of() {
 }
 
 # A continuation page of A's children answers the re-paginate error once. The walk starts again from the roots with
-# empty state, so the record lists each session once, in walk order, and the roots are listed on both walks.
+# empty state, so the record lists each session once, in walk order, and the roots are listed on both walks. B has no
+# children and is listed like the others.
 check_repaginate_once_restarts_and_writes_record() {
   local want records
   case_name=repaginate-once
   walk_fixture A once
   (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
-  want=$'A\tSession A\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
+  want=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
   records=$(tail -n +2 -- "$TMP_ROOT/record.tsv")
   [[ $(head -n 1 -- "$TMP_ROOT/record.tsv") == read_at$'\t'* ]] \
     || fail_case "the record does not open with its read time"
   [[ $records == "$want" ]] || fail_case "the record holds the wrong sessions:
 $records"
+  if grep -q '^screenshots' -- "$STUB_LOG"; then fail_case "the walk checked a session with a screenshots call"; fi
   (( $(calls_of "$ROOT_PAGE") == 2 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 2"
   if ! grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the restart is not named"; fi
   printf 'ok %s: the walk restarts from the roots and writes the record\n' "$case_name"

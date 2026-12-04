@@ -452,22 +452,28 @@ mod tests {
   /// The first session of a default home is a plan session. Its registry lists through the server's plan reader with no
   /// error, and a lineage's newest version renders its change against the version before it through the CLI's own
   /// lookup, the `charliebot plan diff` path over the same listing.
+  ///
+  /// Seed 15 gives the first session one lineage of two versions, the smallest plan that a diff can render, with pages
+  /// of about 16 KB each. Seed 1's lineage has four versions of about 44 KB each, and the diff reads two of those pages
+  /// whole.
   #[test]
   fn the_default_shape_registers_plans_that_the_server_reader_lists_and_the_cli_diffs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, 1, 1, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
+    generate(&home, 1, 15, Shape::Default, Language::Mixed, DataVersion::V16).expect("the default home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let id = manifest.sessions[0].id.as_str();
     let session_dir = home.join(id);
+    let registry = session_dir.join(PLANS_FILE);
+    assert!(registry.is_file(), "the generator writes the registry of session 0: {}", registry.display());
 
-    let read = plans::read_plans_tolerant(&session_dir.join(PLANS_FILE), id).expect("the registry reads");
+    let read = plans::read_plans_tolerant(&registry, id).expect("the registry reads");
     assert!(read.errors.is_empty(), "the server's reader reports no error: {:?}", read.errors);
     assert!(!read.plans.is_empty(), "the server's reader lists the plans of session 0");
 
     // The renderer runs through the CLI's own lookup: `charliebot plan diff` resolves the plan and its versions from
-    // the listing that the server's list route returns, reads the two version files and diffs them. The lineage is the
-    // first of two versions, so the diff renders once.
+    // the listing that the server's list route returns, reads the two version files and diffs them. The lineage holds
+    // two versions, so the diff compares the first with the second.
     let (plan_id, count) = read
       .plans
       .iter()

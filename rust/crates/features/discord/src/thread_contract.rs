@@ -84,8 +84,7 @@ pub fn thread_contract_part() -> String {
     "{}\n\
      用 `{READ_COMMAND}` 读这条线程（服务端代读，返回 bot 在这条线程里能看到的消息，未读的随之记为已读）。\
      读回里 `summon: true` 的消息就是本轮要回答的召唤。\n\
-     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：用 `{READ_COMMAND}` 读线程里的新消息\
-     （本次返回的未读消息随之记为已读，本轮沉默也要先读）。",
+     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()
   )
 }

@@ -663,7 +663,8 @@ fn test_contract_part_names_the_read_command_and_the_summon_mark() {
   assert!(contract.contains(READ_COMMAND));
   assert!(contract.contains("summon: true"));
   assert!(contract.contains(FOLLOW_TRIGGER_PREFIX));
-  assert!(contract.contains("读线程里的新消息"));
+  assert!(contract.contains("这批新消息已作为本轮的输入送达"));
+  assert!(contract.contains("线程里的其余消息用"));
 }
 
 #[test]

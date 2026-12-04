@@ -246,6 +246,7 @@ export class NavigationWatch {
             requestId: request.requestId,
             loaderId: request.loaderId,
             href: request.href,
+            method: request.method,
             type: request.type,
             startMs: request.startMs,
             endMs: request.endMs,

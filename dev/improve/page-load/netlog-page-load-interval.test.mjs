@@ -11,9 +11,10 @@ import zlib from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { NavigationWatch } from './browser-load.mjs';
 import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
 import {
-  devtoolsRequestsFor, isStatusHref, missReportOf, pairingOf, startDifferenceOf,
+  clockOffsetsOf, devtoolsRequestsFor, isStatusHref, missReportOf, pairingOf, startDifferenceOf,
 } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { hostStateOf } from './host-state.mjs';
@@ -796,4 +797,112 @@ test('a status request with a 4.5 ms raw start difference pairs at 2.5 ms when i
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The projection fixtures. The DevTools side is the navigation that NavigationWatch resolves from the tab's Network
+// events, as the driver reads it, and the NetLog side is requestsOf over Chrome's URL request events. A field that the
+// projection drops therefore fails these tests. Each request's method is the one the browser sent: DevTools' from
+// Network.requestWillBeSent, NetLog's from the URL_REQUEST_START_JOB event. DevTools times are in seconds.
+const PROJECTION_ORIGIN = 'https://localhost';
+const DOCUMENT_URL = `${PROJECTION_ORIGIN}/`;
+const STATUS_URL = `${PROJECTION_ORIGIN}/api/sessions/status?filter=all&ids=session-0000&answer=ids`;
+const WATCH_SESSION = 'tab';
+
+// A navigation and its status request, with one clock offset of 0.395 ms: the Document's DevTools start and the status
+// request's DevTools start and end, in seconds, and the NetLog begins and end of the same two requests, in ms.
+const PAIR_DEVTOOLS = {
+  documentSeconds: 5329502.795605, statusSeconds: 5329517.810738, statusEndSeconds: 5329518.55658,
+};
+const PAIR_NETLOG = { documentBegin: 5329502796, statusBegin: 5329517811, statusEnd: 5329518557 };
+// A navigation and its status request with one clock offset of 0.011 ms: the status request's raw start difference is
+// 7.705 ms, and its corrected difference is 7.694 ms.
+const COLD_DEVTOOLS = {
+  documentSeconds: 5322070.191989, statusSeconds: 5322078.390295, statusEndSeconds: 5322078.715539,
+};
+const COLD_NETLOG = { documentBegin: 5322070192, statusBegin: 5322078398, statusEnd: 5322078716 };
+
+// The NetLog events of one navigation: its Document is a main-frame request, and its status request an ordinary one.
+// Each request has the events Chrome writes for a URL request: its URL, its method and request type at the start, and
+// its end.
+function netlogOfNavigation({ documentBegin, statusBegin, statusEnd }) {
+  const requestEvents = (sourceId, { href, requestType, begin, end }) => {
+    const source = { id: sourceId, type: 5 };
+    return [
+      { source, type: 1, phase: 1, time: String(begin), params: { url: href } },
+      { source, type: 6, phase: 1, time: String(begin), params: { method: GET, request_type: requestType } },
+      { source, type: 1, phase: 2, time: String(end), params: {} },
+    ];
+  };
+  const documentRequest = {
+    href: DOCUMENT_URL, requestType: 'main frame', begin: documentBegin, end: documentBegin + 4,
+  };
+  const statusRequest = { href: STATUS_URL, requestType: 'other', begin: statusBegin, end: statusEnd };
+  return {
+    constants: CONSTANTS,
+    events: [...requestEvents(1, documentRequest), ...requestEvents(2, statusRequest)],
+    polledData: {},
+  };
+}
+
+// Resolves one navigation through NavigationWatch, fed as the driver feeds it: the Document request, the status
+// request, the load event, and the status request's finished event. The times are DevTools seconds.
+async function projectedNavigationOf({ documentSeconds, statusSeconds, statusEndSeconds }) {
+  const watch = new NavigationWatch(WATCH_SESSION);
+  watch.begin(DOCUMENT_URL, [STATUS_URL]);
+  const settled = watch.settled();
+  const send = (method, params) => watch.onMessage({ sessionId: WATCH_SESSION, method, params });
+  send('Network.requestWillBeSent', {
+    requestId: 'document', loaderId: 'loader-0', type: 'Document', timestamp: documentSeconds,
+    request: { url: DOCUMENT_URL, method: GET },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'status', loaderId: 'loader-0', type: 'XHR', timestamp: statusSeconds,
+    request: { url: STATUS_URL, method: GET },
+  });
+  send('Page.loadEventFired', {});
+  send('Network.loadingFinished', { requestId: 'status', timestamp: statusEndSeconds });
+  return settled;
+}
+
+// Pairs the status request of one navigation with the NetLog requests of its netlog, as the matcher does. Returns the
+// pairing, the NetLog request of the status URL, and the start difference between the two.
+async function pairedStatusOf(netlog, devtools) {
+  const netlogRequests = requestsOf(netlogOfNavigation(netlog));
+  const trace = await projectedNavigationOf(devtools);
+  const [clock] = clockOffsetsOf(netlogRequests, {
+    origin: PROJECTION_ORIGIN, documentPath: '/', devtoolsNavigations: [trace],
+  });
+  const status = trace.requests.find((request) => request.requestId === 'status');
+  const statusNetlog = netlogRequests.find((request) => request.href === STATUS_URL);
+  return {
+    pairing: pairingOf(status, netlogRequests, clock),
+    statusNetlog,
+    difference: startDifferenceOf(statusNetlog, status, clock),
+  };
+}
+
+test('the projected status request keeps the GET method that its Network.requestWillBeSent event carried', async () => {
+  const trace = await projectedNavigationOf(PAIR_DEVTOOLS);
+  assert.equal(trace.requests.find((request) => request.requestId === 'status').method, GET);
+});
+
+// The raw start difference is 0.262 ms and the corrected difference is -0.133 ms. The NetLog request has the same URL
+// and method, so it is the one candidate and pairs.
+test('a status request pairs through the projection with its one NetLog request at -0.133 ms corrected', async () => {
+  const { pairing, statusNetlog, difference } = await pairedStatusOf(PAIR_NETLOG, PAIR_DEVTOOLS);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, statusNetlog);
+  assert.equal(roundedMs(difference.offsetMs), 0.395);
+  assert.equal(roundedMs(difference.rawMs), 0.262);
+  assert.equal(roundedMs(difference.correctedMs), -0.133);
+});
+
+// A unique candidate pairs whatever its corrected difference, so a 7.694 ms difference pairs.
+test('a status request with one NetLog candidate at 7.694 ms corrected pairs through the projection', async () => {
+  const { pairing, statusNetlog, difference } = await pairedStatusOf(COLD_NETLOG, COLD_DEVTOOLS);
+  assert.equal(pairing.candidateCount, 1);
+  assert.equal(pairing.netlogRequest, statusNetlog);
+  assert.equal(roundedMs(difference.offsetMs), 0.011);
+  assert.equal(roundedMs(difference.rawMs), 7.705);
+  assert.equal(roundedMs(difference.correctedMs), 7.694);
 });

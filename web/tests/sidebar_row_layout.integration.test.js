@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // Sidebar row layout in a headless Chrome. The rows are the list groups.js paints (the harness the tree tests use),
-// set under the page's styles.css and tailwind.css at a sidebar width. Each row's title starts at one x. The tree
-// marker and the child count stay left of the title, in a lead slot whose width every row shares. Each status mark
-// sits on the title line at its right end, on the line's middle, unless the marks would leave the title text under
-// its basis: then they wrap under the name, which takes the whole title line. The flat search paint shares that lead
-// slot too, so its titles start at one x. A cron row's Last line wraps inside its box and shows its whole text.
+// set under the page's styles.css and tailwind.css at a sidebar width. The tree marker and the child count stay left
+// of the title, in a lead slot whose width every row shares. Each status mark sits on the title line right before its
+// name, on the line's middle, and the name truncates before any mark does. A row without marks starts its title at the
+// lead slot's end, the same x in a tree level and in the flat search paint; a row with marks starts its title after
+// them. A cron row's Last line wraps inside its box and shows its whole text.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -28,6 +28,8 @@ const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html')
 const SIDEBAR_WIDTHS = [320, 593];
 // A mark's middle may sit this far from the title line's middle.
 const MARK_MID_TOLERANCE_PX = 3;
+// The title line's gap between the marks and the name: a mark ends at most this far before the name starts.
+const MARK_NAME_GAP_PX = 8;
 
 const UPDATED = '2026-04-02T10:00:00Z';
 const session = (id, overrides = {}) =>
@@ -134,7 +136,7 @@ async function measureNewSessionRow({viewportWidth, sidebarWidth, mobile}) {
 }
 
 // Each visible row: its title's left edge and line, the lead's marker and count boxes, and each status mark's box.
-// A mark is any shown lead or mark-line child that is not the tree marker, the count or the inert slot.
+// A status mark is a shown child of the row's marks box. The lead keeps the tree marker, the count and a worker's glyph.
 const MEASURE_ROWS = `(() => {
   const rect = (el) => el.getBoundingClientRect();
   const shown = (el) => getComputedStyle(el).display !== 'none' && rect(el).width > 0;
@@ -145,16 +147,15 @@ const MEASURE_ROWS = `(() => {
       const lead = row.querySelector(':scope > .session-lead');
       const title = rect(row.querySelector('.session-name'));
       const leadKeep = [...lead.children].filter((el) => isLeadKeep(el) && shown(el)).map(rect);
-      const marks = [...lead.children, ...row.querySelectorAll('.session-marks > *')]
-        .filter((el) => !isLeadKeep(el) && shown(el))
+      const marks = [...row.querySelectorAll('.session-marks > *')]
+        .filter((el) => shown(el))
         .map((el) => {
           const b = rect(el);
-          return {left: b.left, mid: b.top + b.height / 2};
+          return {left: b.left, right: b.right, mid: b.top + b.height / 2};
         });
       return {
         id: row.id,
         titleX: title.left,
-        titleRight: title.right,
         titleMid: title.top + title.height / 2,
         leadKeepRight: leadKeep.map((b) => b.right),
         marks,
@@ -207,19 +208,30 @@ function measureRows(width, rows = sidebarRows(), filter = 'all') {
 }
 
 for (const width of SIDEBAR_WIDTHS) {
-  test(`every row's title starts at one x at a ${width} px sidebar`, {timeout: 120000}, async () => {
-    const rows = await measureRows(width);
-    assert.equal(rows.length, 3, 'the three root rows paint; the children sit collapsed under the parent');
-    const xs = new Set(rows.map((row) => Math.round(row.titleX)));
-    assert.equal(xs.size, 1, `title x differs by row: ${rows.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
-  });
+  test(`every row without a status mark starts its title at one x at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const rows = await measureRows(width);
+      assert.equal(rows.length, 3, 'the three root rows paint; the children sit collapsed under the parent');
+      const bare = rows.filter((row) => row.marks.length === 0);
+      assert.ok(bare.length >= 1, 'the plain row paints without marks');
+      const xs = new Set(bare.map((row) => Math.round(row.titleX)));
+      assert.equal(xs.size, 1, `title x differs by bare row: ${bare.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
+      for (const row of rows.filter((r) => r.marks.length > 0)) {
+        assert.ok(row.titleX > bare[0].titleX,
+          `${row.id}: its name starts at ${row.titleX}, not after its marks past ${bare[0].titleX}`);
+      }
+    });
 
-  test(`every search result's title starts at one x at a ${width} px sidebar`, {timeout: 120000}, async () => {
-    const rows = await measureRows(width, searchRows(), 'search');
-    assert.equal(rows.length, searchRows().length, 'every search result paints');
-    const xs = new Set(rows.map((row) => Math.round(row.titleX)));
-    assert.equal(xs.size, 1, `search title x differs by row: ${rows.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
-  });
+  test(`every search result without a status mark starts its title at one x at a ${width} px sidebar`,
+    {timeout: 120000}, async () => {
+      const rows = await measureRows(width, searchRows(), 'search');
+      assert.equal(rows.length, searchRows().length, 'every search result paints');
+      const bare = rows.filter((row) => row.marks.length === 0);
+      assert.equal(bare.length, 2, 'the worker leaf and the plain session paint without marks');
+      const xs = new Set(bare.map((row) => Math.round(row.titleX)));
+      assert.equal(xs.size, 1,
+        `search title x differs by bare row: ${bare.map((row) => `${row.id}=${row.titleX}`).join(', ')}`);
+    });
 
   test(`the tree marker and count stay left of every title at a ${width} px sidebar`, {timeout: 120000}, async () => {
     const rows = await measureRows(width);
@@ -233,24 +245,28 @@ for (const width of SIDEBAR_WIDTHS) {
     }
   });
 
-  test(`each status mark sits at the right end of its title line, at a ${width} px sidebar`,
+  test(`each status mark sits right before its name, on the name's line, at a ${width} px sidebar`,
     {timeout: 120000}, async () => {
       const rows = await measureRows(width);
       const parent = rows.find((row) => row.id === 'session-parent');
       assert.ok(parent.marks.length >= 2, `the parent carries its unread dot and bell (${parent.marks.length} marks)`);
-      for (const row of rows) {
+      for (const row of rows.filter((r) => r.marks.length > 0)) {
         for (const mark of row.marks) {
-          assert.ok(mark.left >= row.titleRight - 1,
-            `${row.id}: a mark at x ${mark.left} sits left of its title, which ends at ${row.titleRight}`);
+          assert.ok(mark.right <= row.titleX + 1,
+            `${row.id}: a mark ends at x ${mark.right}, past its name's start at ${row.titleX}`);
           assert.ok(Math.abs(mark.mid - row.titleMid) <= MARK_MID_TOLERANCE_PX,
             `${row.id}: a mark's middle is ${mark.mid} px, off its title line's ${row.titleMid} px`);
         }
+        // The marks run in order before the name; the last one sits next to the name.
+        const lastRight = Math.max(...row.marks.map((mark) => mark.right));
+        assert.ok(row.titleX - lastRight <= MARK_NAME_GAP_PX,
+          `${row.id}: the last mark ends ${row.titleX - lastRight} px before its name, over ${MARK_NAME_GAP_PX} px`);
       }
     });
 }
 
-// The unread row gets five 18 px marks more than its own. With the gaps they take 106 px, more than the 52 px that
-// the title line keeps beside a 160 px name at the 320 px sidebar, so the marks must wrap under the name.
+// The unread row gets five 18 px marks more than its own. Beside its 8 px dot they leave the 320 px sidebar's name
+// less room than the name's text, so the name truncates, and every mark keeps its place before the name on the line.
 const CROWDED_ROW_MEASURE = `(() => {
   const row = document.getElementById('session-long');
   const marks = row.querySelector('.session-marks');
@@ -259,19 +275,30 @@ const CROWDED_ROW_MEASURE = `(() => {
     mark.style.cssText = 'display:inline-block;flex-shrink:0;width:18px;height:18px';
     marks.appendChild(mark);
   }
-  const name = row.querySelector('.session-name').getBoundingClientRect();
-  const titleLine = row.querySelector('.session-row-name > span:first-child').getBoundingClientRect();
+  const name = row.querySelector('.session-name');
+  const nameBox = name.getBoundingClientRect();
   const markBox = marks.getBoundingClientRect();
-  return {nameWidth: name.width, titleWidth: titleLine.width, nameBottom: name.bottom, marksTop: markBox.top};
+  return {
+    nameLeft: nameBox.left,
+    nameWidth: nameBox.width,
+    nameMid: nameBox.top + nameBox.height / 2,
+    marksRight: markBox.right,
+    marksMid: markBox.top + markBox.height / 2,
+    truncated: name.scrollWidth > name.clientWidth,
+    textOverflow: getComputedStyle(name).textOverflow,
+  };
 })()`;
 
-test('a row whose marks would leave its name under 160 px wraps the marks under the name', {timeout: 120000},
-  async () => {
+test('a row whose marks crowd its title line keeps them before its name and truncates the name',
+  {timeout: 120000}, async () => {
     const m = await measureList(paintedList(sidebarRows(), 'all'), 320, CROWDED_ROW_MEASURE);
-    assert.ok(m.marksTop >= m.nameBottom - 1,
-      `the marks stay on the name's line: they start at ${m.marksTop}, the name ends at ${m.nameBottom}`);
-    assert.ok(Math.abs(m.nameWidth - m.titleWidth) <= 1,
-      `the name takes ${m.nameWidth} px of the ${m.titleWidth} px title line`);
+    assert.ok(m.marksRight <= m.nameLeft + 1,
+      `the marks end at x ${m.marksRight}, past the name's start at ${m.nameLeft}`);
+    assert.ok(Math.abs(m.marksMid - m.nameMid) <= MARK_MID_TOLERANCE_PX,
+      `the marks' middle is ${m.marksMid} px, off the name's ${m.nameMid} px`);
+    assert.ok(m.truncated && m.textOverflow === 'ellipsis',
+      `the name is not cut with an ellipsis: truncated ${m.truncated}, text-overflow ${m.textOverflow}`);
+    assert.ok(m.nameWidth > 0, 'the name keeps some width beside the marks');
   });
 
 // A title badge after the name, as the Threads paint adds one. The plain row has no marks, so the badge's line is the

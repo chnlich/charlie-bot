@@ -475,19 +475,18 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
    nth-last-of-type keeps non-button trailing spans out of the count. */
 .session-row { position: relative; }
 /* The lead holds the tree marker, the child count or a worker's icon, on the title line, in a 30 px slot that every row
-   shares, whether or not it shows a mark. A row with none keeps the slot empty, so the titles of a tree level and of
-   the flat search paint start at one x. */
+   shares, whether or not it shows a mark. A row with none keeps the slot empty, so every row without status marks
+   starts its title at one x, in a tree level and in the flat search paint alike. A row with status marks starts its
+   title after them. */
 .session-row > .session-lead {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
   flex-shrink: 0; min-width: 30px; height: 20px; align-self: flex-start;
 }
-/* The status marks (activity, unread, bell, plan, registered badges, waiting) sit at the right end of the title line,
-   in render order. The title text (the name with its active tag and title badges) has a 160 px basis, so a row whose
-   marks would leave that text less than 160 px wraps the marks onto a line under it, and the text then takes the whole
-   title width. The title badges and the tag never leave the title text's line. A row with few marks keeps them on
-   its line, and a row with none takes no room there. */
-.session-row .session-row-name > span:first-child { flex-wrap: wrap; row-gap: 0; }
-.session-row .session-row-name > span:first-child > .session-title-text { flex: 1 1 160px; }
+/* The status marks (activity, unread, bell, plan, registered badges, waiting) sit right before the name on the title
+   line, in render order, so each icon stands beside the name it belongs to. They never shrink or wrap: the title text
+   (the name with its active tag and title badges) takes the rest of the line and the name truncates first. A row with
+   no shown mark takes no room there. */
+.session-row .session-row-name > span:first-child > .session-title-text { flex: 1 1 0; }
 .session-row .session-marks { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .session-row .session-marks:not(:has(> :not(.hidden))) { display: none; }
 .session-row > button { position: absolute; right: 12px; pointer-events: none; }

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
-use charliebot_core::paths::PROBE_FILE_NAME;
+use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME};
 use charliebot_registry::backend::Env;
 use charliebot_registry::{Registry, RegistryError};
 
@@ -71,7 +71,7 @@ pub fn fake_program_bin() -> PathBuf {
 pub fn inherited_env(bin: &Path) -> Env {
   Env::from([
     ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
-    ("HOME".to_string(), bin.parent().unwrap().display().to_string()),
+    (HOME_ENV.to_string(), bin.parent().unwrap().display().to_string()),
   ])
 }
 

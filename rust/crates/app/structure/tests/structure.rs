@@ -1798,6 +1798,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/registry",
     hint: "Use `charliebot_registry::service_names::MERGE_POOL`.",
   },
+  OwnerRow {
+    name: "HOME",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::HOME_ENV` for the name in a child's environment map; read this process's home \
+           with `process_home`.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

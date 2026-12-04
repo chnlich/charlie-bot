@@ -17,14 +17,18 @@ pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
 /// The name of a checkout's Python virtual environment directory, as `uv venv` and `python -m venv` create it.
 pub const VENV_DIR_NAME: &str = ".venv";
 
+/// The environment variable that names a home directory. This process reads it through `process_home`, and the
+/// backends read or set it in a child's environment map.
+pub const HOME_ENV: &str = "HOME";
+
 /// The `HOME` variable as a path, or `None` when it is unset. Each caller decides what a missing `HOME` means.
 pub fn process_home() -> Option<OsString> {
-  std::env::var_os("HOME")
+  std::env::var_os(HOME_ENV)
 }
 
 /// The `HOME` variable as text: `Err` when it is unset or not valid Unicode, as `std::env::var` reports it.
 pub fn process_home_text() -> Result<String, std::env::VarError> {
-  std::env::var("HOME")
+  std::env::var(HOME_ENV)
 }
 
 /// The `PATH` variable as a search path, or `None` when it is unset. Each caller decides what a missing `PATH` means.

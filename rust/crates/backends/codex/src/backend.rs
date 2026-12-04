@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_core::paths::HOME_ENV;
 use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::value_str;
@@ -388,7 +389,7 @@ fn codex_home(env: &Env) -> anyhow::Result<PathBuf> {
   match env.get("CODEX_HOME") {
     Some(home) => Ok(PathBuf::from(home)),
     None => env
-      .get("HOME")
+      .get(HOME_ENV)
       .map(|home| Path::new(home).join(CODEX_HOME_DIR_NAME))
       .context("the Codex child environment has neither CODEX_HOME nor HOME"),
   }

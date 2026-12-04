@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use charliebot_core::paths::{PROBE_FILE_NAME, program_path};
+use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME, program_path};
 
 fn main() {
   let argv: Vec<String> = std::env::args().collect();
@@ -65,7 +65,7 @@ fn run_remote_command(argv: &[String], link: &Path) -> ! {
     .arg("-c")
     .arg(command)
     .env("PATH", format!("{}:{path}", bin.display()))
-    .env("HOME", remote_home)
+    .env(HOME_ENV, remote_home)
     .status()
     .expect("run the remote command");
   std::process::exit(status.code().unwrap_or(1));

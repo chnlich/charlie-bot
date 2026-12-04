@@ -792,7 +792,7 @@ host_auth:
     assert!(host.iter().any(|entry| entry["alias"] == json!("host1") && entry["status"] == json!("ok")));
     let record = login_state::login_state(&state, &home.router_name).expect("the record reads");
     assert_eq!(record.link_match, None, "a passing host probe clears the bound login's stored link result");
-    assert!(row["expiry_text"].as_str().expect("the expiry text").is_empty(), "a row never approved shows no expiry");
+    assert!(row["expires_unix"].is_null(), "a row never approved has no expiry to sort by");
   }
 
   #[tokio::test]

@@ -55,17 +55,6 @@ impl RowState {
       RowState::Ok => "Available",
     }
   }
-
-  /// The table's order: the rows that need attention come first.
-  pub fn rank(self) -> u8 {
-    match self {
-      RowState::NeedsUser => 0,
-      RowState::Broken => 1,
-      RowState::Unreachable => 2,
-      RowState::Unchecked => 3,
-      RowState::Ok => 4,
-    }
-  }
 }
 
 /// The state a finding leaves its row in. A probe that answers `needs-okta`, `needs-interactive-auth` or

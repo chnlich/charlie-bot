@@ -46,8 +46,9 @@
   tr[data-state="broken"] .st { color:var(--bad) }
   .det { font-family:var(--mono); font-size:11.5px; color:var(--mut); word-break:break-all; margin:6px 0 0 }
   .at { font-size:11.5px; color:var(--mut2); font-variant-numeric:tabular-nums; margin:4px 0 0 }
-  .cd { font-variant-numeric:tabular-nums; font-weight:620; font-size:13px; margin:6px 0 0 }
-  .cd.amber { color:var(--warn) }
+  /* A cell's time and its relative time sit on two lines, so the cell breaks where the row's text does. */
+  .when { font-size:13px; font-variant-numeric:tabular-nums; white-space:pre-line }
+  .when.amber { color:var(--warn); font-weight:620 }
   .busy { font-size:12.5px; color:var(--mut); margin:0 0 6px }
   .next { font-size:12.5px; color:var(--tx) }
   .live, .last { margin:8px 0 0; font-size:12.5px }
@@ -101,8 +102,10 @@
     {% if rows %}
     <thead>
       <tr>
-        <th style="width:24%">Row</th>
-        <th style="width:34%">Status</th>
+        <th style="width:21%">Row</th>
+        <th style="width:25%">Status</th>
+        <th style="width:13%">Last approved</th>
+        <th style="width:13%">Approval expires</th>
         <th>Next step</th>
       </tr>
     </thead>
@@ -110,7 +113,7 @@
     <tbody>
       {% for row in rows %}
       <tr data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"
-        data-busy="{{ row.busy }}">
+        data-expires="{% if row.expires_unix %}{{ row.expires_unix }}{% endif %}" data-position="{{ row.position }}" data-busy="{{ row.busy }}">
         <td data-l="Row">
           <span class="alias">{{ row.label }}</span>
           {% if row.kind == "login" %}<span class="fqdn">{{ row.name }}</span>{% endif %}
@@ -121,7 +124,12 @@
           <span class="st">{{ icon('dot', 9, 'dot') }}<span data-f="state_label">{{ row.state_label }}</span></span>
           <div class="det" data-f="detail">{{ row.detail }}</div>
           <div class="at" data-f="checked_text">{{ row.checked_text }}</div>
-          <div class="cd{% if row.expiry_soon %} amber{% endif %}" data-f="expiry_text" data-amber="expiry_soon">{{ row.expiry_text }}</div>
+        </td>
+        <td data-l="Last approved">
+          <div class="when" data-f="approved_text">{{ row.approved_text }}</div>
+        </td>
+        <td data-l="Approval expires">
+          <div class="when{% if row.expiry_soon %} amber{% endif %}" data-f="expires_text" data-amber="expiry_soon">{{ row.expires_text }}</div>
         </td>
         <td data-l="Next step">
           <div class="busy" data-f="busy_text">{{ row.busy_text }}</div>
@@ -168,7 +176,6 @@
   const START_WINDOW_MS = 35000;
   const CHECK_LABEL = "Check now";
   const followers = new Map();
-  const stateRank = { needs_user: 0, broken: 1, unreachable: 2, unchecked: 3, ok: 4 };
 
   // One JSON request. A failed answer throws its detail, or its text when it has no JSON detail.
   async function request(url, init = {}) {
@@ -191,6 +198,7 @@
   // writes only what changed, so a node, and any selection in its text, stays as it was when nothing changed.
   function apply(tr, row) {
     tr.dataset.state = row.state;
+    tr.dataset.expires = row.expires_unix ?? "";
     setBusy(tr, row.busy);
     for (const el of tr.querySelectorAll("[data-f]")) {
       setText(el, row[el.dataset.f] ?? "");
@@ -224,11 +232,23 @@
     setText(tr.querySelector("form[data-check] button"), busy === "check" ? "Checking." : CHECK_LABEL);
   }
 
+  // The table's order, the rule rows.rs table_order applies: a row that needs attention first, then the rows with an
+  // expiry, earliest first, then the rows without one. The config position breaks each tie.
+  function orderOf(tr) {
+    const group = tr.dataset.state !== "ok" ? 0 : tr.dataset.expires ? 1 : 2;
+    return { group, expires: group === 1 ? Number(tr.dataset.expires) : 0, position: Number(tr.dataset.position) };
+  }
+
+  function compareRows(left, right) {
+    const a = orderOf(left);
+    const b = orderOf(right);
+    return a.group - b.group || a.expires - b.expires || a.position - b.position;
+  }
+
   // A row moves only when the row in its place is another row, so a poll that keeps the order moves no row.
   function reorderRows() {
     const body = document.querySelector("tbody");
-    const sorted = [...body.querySelectorAll("tr[data-row]")]
-      .sort((left, right) => stateRank[left.dataset.state] - stateRank[right.dataset.state]);
+    const sorted = [...body.querySelectorAll("tr[data-row]")].sort(compareRows);
     sorted.forEach((tr, index) => {
       if (body.children[index] !== tr) {
         body.insertBefore(tr, body.children[index]);

@@ -134,8 +134,11 @@ function loginRow(id, fields) {
     state_label: 'Renewed',
     detail: '',
     checked_text: 'Checked Nov 21, 2026 10:00',
-    expiry_text: 'Last approved Nov 20, 2026',
+    approved_text: '— no approval recorded',
+    expires_text: '— no lifetime configured',
+    expires_unix: null,
     expiry_soon: false,
+    position: 0,
     next: '',
     live: false,
     live_text: '',
@@ -173,7 +176,13 @@ const ACTIVE_LOGIN = loginRow('gh', {
   busy_text: 'A login is in progress.',
   input_url: '/api/host-auth/logins/gh/input',
 });
-const IDLE_LOGIN = loginRow('aws', {label: 'AWS CLI SSO', expiry_text: 'Expires Nov 28, 2026 · 6 days left'});
+const IDLE_LOGIN = loginRow('aws', {
+  label: 'AWS CLI SSO',
+  position: 1,
+  approved_text: 'Nov 21, 2026 10:00\n0 m ago',
+  expires_text: 'Nov 28, 2026 10:00\nin 6 d 23 h',
+  expires_unix: 1796202000,
+});
 
 // ---------------------------------------------------------------------------
 // The stub server: the page, and the row routes. A check holds its row busy for `state.checkMs`, as the server does.
@@ -443,6 +452,31 @@ test('a check keeps its row controls in place and reads Checking. on its button 
     assert.equal(after.sameNode, true, 'the check button is the same node after the check');
     assert.equal(after.top, after.keptTop, 'the check button keeps its place after the check');
     assert.equal(after.disabled, false);
+  });
+});
+
+// A check that leaves a row available with a later expiry moves that row below the idle login, which expires sooner.
+test('a checked row moves to its place in the table order when its state and expiry change', async () => {
+  await withPage({checkMs: 50}, async (page, state) => {
+    const rowOrder = () => page.evaluate(`[...document.querySelectorAll('tbody tr[data-row]')].map((tr) => tr.dataset.row)`);
+    assert.deepEqual(await rowOrder(), ['gh', 'aws'], 'the page starts in the server order');
+    state.rows.set('gh', {
+      ...ACTIVE_LOGIN,
+      state: 'ok',
+      state_label: 'Available',
+      live: false,
+      input_open: false,
+      busy: '',
+      busy_text: '',
+      expires_text: 'Dec 10, 2026 10:00\nin 6 d 23 h',
+      expires_unix: 1796290000,
+    });
+    await page.evaluate(`document.querySelector('[data-row="gh"] form[data-check] button').click()`);
+    await until(
+      () => page.evaluate(`document.querySelector('[data-row="gh"]').dataset.state === 'ok'`),
+      'the check to apply',
+    );
+    assert.deepEqual(await rowOrder(), ['aws', 'gh'], 'the checked row moves below the sooner expiry');
   });
 });
 

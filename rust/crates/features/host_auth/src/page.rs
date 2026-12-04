@@ -90,8 +90,8 @@ mod tests {
     let states: Vec<&Value> = page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
     assert_eq!(
       states,
-      [&json!("needs_user"), &json!("broken"), &json!("ok")],
-      "the rows that need attention come first"
+      [&json!("broken"), &json!("needs_user"), &json!("ok")],
+      "the rows that need attention come first, in config order, and the available row last"
     );
   }
 

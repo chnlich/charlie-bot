@@ -72,9 +72,15 @@ struct Row<'a> {
   detail: String,
   checked_at: Option<String>,
   approved_at: Option<String>,
+  expires_at: Option<OffsetDateTime>,
   record: LoginState,
   live: Option<LiveAttempt>,
 }
+
+/// The text of an empty cell: a dash, and the reason the row has no value.
+const NO_BROWSER_LOGIN: &str = "— no browser login for this host";
+const NO_APPROVAL: &str = "— no approval recorded";
+const NO_LIFETIME: &str = "— no lifetime configured";
 
 /// The state a login's own status stands for.
 fn state_of_status(status: LoginStatus) -> RowState {
@@ -119,6 +125,7 @@ fn login_row<'a>(
     detail: String::new(),
     checked_at: None,
     approved_at: record.last_approved_at.clone(),
+    expires_at: expiry_of(login.lifetime_sec, record.last_approved_at.as_deref())?,
     record: record.clone(),
     live,
   };
@@ -180,6 +187,7 @@ fn host_row(entry: &Map<String, Value>) -> anyhow::Result<Row<'static>> {
     detail: String::new(),
     checked_at: None,
     approved_at: None,
+    expires_at: None,
     record: LoginState::default(),
     live: None,
   };
@@ -191,7 +199,8 @@ fn host_row(entry: &Map<String, Value>) -> anyhow::Result<Row<'static>> {
   Ok(row)
 }
 
-/// The rows of the table in table order: the states that need attention first, config order within a state.
+/// The rows of the table in table order: the rows that need attention first, then the rows with an expiry, earliest
+/// first, then the rows without one. Each row carries its config position, which breaks every tie.
 pub fn rows(state: &State, logins: &[BrowserLoginConfig], now: OffsetDateTime) -> anyhow::Result<Vec<Value>> {
   let hosts = host_auth::host_entries(state)?;
   let mut table: Vec<Row> = Vec::new();
@@ -204,8 +213,21 @@ pub fn rows(state: &State, logins: &[BrowserLoginConfig], now: OffsetDateTime) -
       table.push(host_row(entry)?);
     }
   }
-  table.sort_by_key(|row| row.state.rank());
-  table.iter().map(|row| row_json(row, now)).collect()
+  let mut table: Vec<(usize, Row)> = table.into_iter().enumerate().collect();
+  table.sort_by_key(|(_, row)| table_order(row));
+  table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
+}
+
+/// The table's sort key, the rule `reorderRows` in host_auth.html repeats from the row's `expires_unix` and `position`.
+/// A row that needs attention is group 0, a row with an expiry is group 1 and sorts by it, and a row with no expiry is
+/// group 2. The expiry counts in whole seconds, the precision the page sorts at. The sort is stable, so config order
+/// breaks the rest of each tie.
+fn table_order(row: &Row) -> (u8, Option<i64>) {
+  match (row.state, row.expires_at) {
+    (state, _) if state != RowState::Ok => (0, None),
+    (_, Some(expires)) => (1, Some(expires.unix_timestamp())),
+    (_, None) => (2, None),
+  }
 }
 
 /// The row of `id` in the table, or `None` when the table has no such row.
@@ -323,10 +345,10 @@ impl RowBusy {
 }
 
 /// The row's JSON. The page renders its first paint from these fields, and the row route answers them on each refresh.
-/// Every text field is ready to show. A field the row lacks is an empty string, a null, or `false`.
-fn row_json(row: &Row, now: OffsetDateTime) -> anyhow::Result<Value> {
-  let lifetime = row.login.and_then(|login| login.lifetime_sec);
-  let (expiry, expiry_soon) = expiry_text(lifetime, row.approved_at.as_deref(), row.state, now)?;
+/// Every text field is ready to show. `expires_unix` and `position` are the sort keys of `table_order`.
+fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<Value> {
+  let approved = approved_text(row, now)?;
+  let (expires, expiry_soon) = expires_text(row, now)?;
   let checking = CHECKING.lock().expect("the checking set is never poisoned").contains(&row.id);
   let busy = match (&row.live, checking) {
     (Some(_), _) => RowBusy::Login,
@@ -372,8 +394,11 @@ fn row_json(row: &Row, now: OffsetDateTime) -> anyhow::Result<Value> {
     "state_label": row.state.label(),
     "detail": row.detail,
     "checked_text": checked_text,
-    "expiry_text": expiry,
+    "approved_text": approved,
+    "expires_text": expires,
+    "expires_unix": row.expires_at.map(|expires| expires.unix_timestamp()),
     "expiry_soon": expiry_soon,
+    "position": position,
     "next": next_step(row),
     "live": live.is_some(),
     "live_text": live_text,
@@ -415,37 +440,56 @@ fn next_step(row: &Row) -> String {
   }
 }
 
-/// The expiry line of a row, and whether the login needs renewing soon: under a quarter of its lifetime left, and at
-/// most a day. A login with a lifetime counts from its last approval. Past one lifetime, a row that still answers
-/// reads available, not expired.
-fn expiry_text(
-  lifetime_sec: Option<u64>,
-  approved_at: Option<&str>,
-  state: RowState,
-  now: OffsetDateTime,
-) -> anyhow::Result<(String, bool)> {
-  let Some(approved) = approved_at else {
-    return Ok((String::new(), false));
+/// The instant a login's approval lapses: its last approval plus its configured lifetime. None when the login sets no
+/// lifetime, or has no approval to count from.
+fn expiry_of(lifetime_sec: Option<u64>, approved_at: Option<&str>) -> anyhow::Result<Option<OffsetDateTime>> {
+  let (Some(lifetime), Some(approved)) = (lifetime_sec, approved_at) else {
+    return Ok(None);
+  };
+  Ok(Some(timestamps::parse(approved)? + Duration::seconds(i64::try_from(lifetime)?)))
+}
+
+/// The Last approved cell: the approval's local time on one line, and how long ago it was on the next. A host row has
+/// no login to approve, and a login with no approval has no time to show.
+fn approved_text(row: &Row, now: OffsetDateTime) -> anyhow::Result<String> {
+  if row.login.is_none() {
+    return Ok(NO_BROWSER_LOGIN.to_string());
+  }
+  let Some(approved) = row.approved_at.as_deref() else {
+    return Ok(NO_APPROVAL.to_string());
   };
   let approved = timestamps::parse(approved)?;
-  let Some(lifetime) = lifetime_sec else {
-    return Ok((format!("Last approved {}", local_text(&isoformat(approved))?), false));
+  let ago = format_remaining((now - approved).whole_seconds());
+  Ok(format!("{}\n{ago} ago", cell_time(approved)?))
+}
+
+/// The local time of a cell. The zone stays on its time's line, so a line break falls only between the date and the time.
+fn cell_time(instant: OffsetDateTime) -> anyhow::Result<String> {
+  let text = local_text(&isoformat(instant))?;
+  let (date_time, zone) = text.rsplit_once(' ').with_context(|| format!("{text:?} has no zone"))?;
+  Ok(format!("{date_time}\u{a0}{zone}"))
+}
+
+/// The Approval expires cell, and whether the login needs renewing soon: under a quarter of its lifetime left, and at
+/// most a day. The expiry is the approval plus the lifetime, so a passed expiry reads as ended whatever the row's state:
+/// the state comes from the row's check alone.
+fn expires_text(row: &Row, now: OffsetDateTime) -> anyhow::Result<(String, bool)> {
+  let Some(login) = row.login else {
+    return Ok((NO_BROWSER_LOGIN.to_string(), false));
   };
-  let lifetime_secs = i64::try_from(lifetime)?;
-  let expires = approved + Duration::seconds(lifetime_secs);
+  let Some(lifetime) = login.lifetime_sec else {
+    return Ok((NO_LIFETIME.to_string(), false));
+  };
+  let Some(expires) = row.expires_at else {
+    return Ok((NO_APPROVAL.to_string(), false));
+  };
+  let when = cell_time(expires)?;
   let left = (expires - now).whole_seconds();
-  if left > 0 {
-    let text = format!("Expires {} · {} left", local_text(&isoformat(expires))?, format_remaining(left));
-    let renew_below = (lifetime_secs / 4).min(24 * 3600);
-    return Ok((text, left < renew_below));
+  if left <= 0 {
+    return Ok((format!("{when}\nended {} ago", format_remaining(-left)), false));
   }
-  let ended = local_text(&isoformat(expires))?;
-  let text = if state == RowState::Ok {
-    format!("Available past one lifetime (it ended {ended})")
-  } else {
-    format!("One lifetime ended {ended}")
-  };
-  Ok((text, false))
+  let renew_below = (i64::try_from(lifetime)? / 4).min(24 * 3600);
+  Ok((format!("{when}\nin {}", format_remaining(left)), left < renew_below))
 }
 
 /// The stored instant in the server's zone, as the page shows it.
@@ -558,61 +602,159 @@ mod tests {
     assert_eq!(summary(&rows), json!({"needs_user": ["login:a"], "broken": ["login:b"]}));
   }
 
-  #[test]
-  fn expiry_counts_from_the_approval_when_a_lifetime_is_set() {
-    let now = timestamps::parse("2026-11-18T00:30:00+00:00").expect("the stamp parses");
-    let approved = Some("2026-11-18T00:16:29+00:00");
-    let (text, soon) = expiry_text(Some(86400), approved, RowState::Ok, now).expect("the expiry builds");
-    assert!(text.starts_with("Expires "), "{text}");
-    assert!(text.contains("left"), "{text}");
-    assert!(!soon, "23 h 46 m left of a day-long login is not yet soon: {text}");
-    let (text, _) = expiry_text(Some(86400), approved, RowState::NeedsUser, now).expect("the expiry builds");
-    assert!(text.starts_with("Expires "), "a counting row is counting whatever its state: {text}");
+  /// The table of one login named `login`, with its stored status and last approval, and the hosts in `hosts`.
+  fn table_of(lifetime: Option<u64>, status: &str, approved: Option<&str>, now: OffsetDateTime) -> Vec<Value> {
+    let logins = vec![login_config("login", lifetime)];
+    let mut state = crate::state_file::empty_state();
+    state
+      .insert("logins".to_string(), json!({"login": {"status": status, "detail": "", "last_approved_at": approved}}));
+    rows(&state, &logins, now).expect("the rows build")
+  }
+
+  fn login_config(name: &str, lifetime: Option<u64>) -> BrowserLoginConfig {
+    serde_json::from_value(json!({
+      "name": name,
+      "label": name,
+      "login_command": ["/bin/true"],
+      "approval_url_pattern": "https://device\\.example\\S*",
+      "readback_command": ["/bin/true"],
+      "lifetime_sec": lifetime,
+    }))
+    .expect("the login config parses")
   }
 
   #[test]
-  fn a_day_long_login_is_soon_in_its_last_six_hours() {
-    let approved = Some("2026-11-18T00:16:29+00:00");
-    let with_23_hours_left = timestamps::parse("2026-11-18T01:16:29+00:00").expect("the stamp parses");
-    let (text, soon) = expiry_text(Some(86400), approved, RowState::Ok, with_23_hours_left).expect("the expiry builds");
-    assert!(!soon, "23 h left of a day-long login is not soon: {text}");
-    let with_5_hours_left = timestamps::parse("2026-11-18T19:16:29+00:00").expect("the stamp parses");
-    let (text, soon) = expiry_text(Some(86400), approved, RowState::Ok, with_5_hours_left).expect("the expiry builds");
-    assert!(soon, "5 h left of a day-long login is soon: {text}");
+  fn a_login_with_a_lifetime_and_an_approval_shows_both_times() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let approved = now - Duration::seconds(2 * 86400 + 9 * 3600);
+    let row = table_of(Some(7 * 86400), "ok", Some(&isoformat(approved)), now).remove(0);
+    assert!(row["approved_text"].as_str().expect("the text").ends_with("\n2 d 9 h ago"), "{}", row["approved_text"]);
+    let expires = row["expires_text"].as_str().expect("the text");
+    assert!(expires.ends_with("\nin 4 d 15 h"), "{expires}");
+    assert_eq!(row["expires_unix"], json!((approved + Duration::seconds(7 * 86400)).unix_timestamp()));
+    assert_eq!(row["expiry_soon"], json!(false));
   }
 
   #[test]
-  fn a_week_long_login_is_soon_in_its_last_day() {
-    let approved = Some("2026-11-18T00:16:29+00:00");
-    let week = 7 * 86400;
-    let with_23_hours_left = timestamps::parse("2026-11-24T01:16:29+00:00").expect("the stamp parses");
-    let (text, soon) = expiry_text(Some(week), approved, RowState::Ok, with_23_hours_left).expect("the expiry builds");
-    assert!(soon, "23 h left of a week-long login is soon: {text}");
-    let with_30_hours_left = timestamps::parse("2026-11-23T18:16:29+00:00").expect("the stamp parses");
-    let (text, soon) = expiry_text(Some(week), approved, RowState::Ok, with_30_hours_left).expect("the expiry builds");
-    assert!(!soon, "the flag caps at 24 h, so 30 h left of a week-long login is not soon: {text}");
+  fn an_approval_without_a_lifetime_shows_its_time_and_a_dash_for_the_expiry() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let approved = now - Duration::seconds(5400);
+    let row = table_of(None, "ok", Some(&isoformat(approved)), now).remove(0);
+    assert!(row["approved_text"].as_str().expect("the text").ends_with("\n1 h 30 m ago"), "{}", row["approved_text"]);
+    assert_eq!(row["expires_text"], json!(NO_LIFETIME));
+    assert_eq!(row["expires_unix"], json!(null));
   }
 
   #[test]
-  fn a_row_without_a_lifetime_shows_only_its_last_approval() {
-    let now = timestamps::parse("2026-11-18T00:30:00+00:00").expect("the stamp parses");
-    let (text, soon) =
-      expiry_text(None, Some("2026-11-18T00:16:29+00:00"), RowState::Ok, now).expect("the expiry builds");
-    assert!(text.starts_with("Last approved "), "{text}");
-    assert!(!soon);
-    let (text, _) = expiry_text(None, None, RowState::Ok, now).expect("the expiry builds");
-    assert_eq!(text, "", "a row never approved shows no expiry");
+  fn a_login_never_approved_shows_the_reason_in_each_cell() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let with_lifetime = table_of(Some(86400), "needs_user", None, now).remove(0);
+    assert_eq!(with_lifetime["approved_text"], json!(NO_APPROVAL));
+    assert_eq!(with_lifetime["expires_text"], json!(NO_APPROVAL));
+    let without_lifetime = table_of(None, "needs_user", None, now).remove(0);
+    assert_eq!(without_lifetime["approved_text"], json!(NO_APPROVAL));
+    assert_eq!(without_lifetime["expires_text"], json!(NO_LIFETIME), "the lifetime is the first missing input");
   }
 
   #[test]
-  fn a_lifetime_that_passed_reads_available_while_the_row_still_answers() {
+  fn a_host_row_without_a_login_shows_no_browser_login_in_both_cells() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let mut state = crate::state_file::empty_state();
+    state
+      .insert("hosts".to_string(), json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]));
+    let row = rows(&state, &[], now).expect("the rows build").remove(0);
+    assert_eq!(row["approved_text"], json!(NO_BROWSER_LOGIN));
+    assert_eq!(row["expires_text"], json!(NO_BROWSER_LOGIN));
+    assert_eq!(row["expires_unix"], json!(null));
+  }
+
+  #[test]
+  fn a_lifetime_that_passed_reads_ended_and_stays_available_while_the_check_passes() {
     let now = timestamps::parse("2026-11-20T00:00:00+00:00").expect("the stamp parses");
     let approved = Some("2026-11-18T00:16:29+00:00");
-    let (text, soon) = expiry_text(Some(86400), approved, RowState::Ok, now).expect("the expiry builds");
-    assert!(text.starts_with("Available past one lifetime"), "{text}");
-    assert!(!soon);
-    let (text, _) = expiry_text(Some(86400), approved, RowState::NeedsUser, now).expect("the expiry builds");
-    assert!(text.starts_with("One lifetime ended"), "a row that no longer answers is not available: {text}");
+    let row = table_of(Some(86400), "ok", approved, now).remove(0);
+    assert_eq!(row["state"], json!("ok"), "a passed lifetime with a passing check is still available");
+    assert!(
+      row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
+      "{}",
+      row["expires_text"]
+    );
+    assert_eq!(row["expiry_soon"], json!(false));
+    let row = table_of(Some(86400), "needs_user", approved, now).remove(0);
+    assert_eq!(row["state"], json!("needs_user"), "a row that no longer answers is not available");
+    assert!(
+      row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
+      "{}",
+      row["expires_text"]
+    );
+  }
+
+  #[test]
+  fn a_login_is_soon_under_a_quarter_of_its_lifetime_and_at_most_a_day() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let soon_with = |lifetime: i64, left: i64| {
+      let approved = now - Duration::seconds(lifetime - left);
+      let row = table_of(Some(u64::try_from(lifetime).expect("a lifetime")), "ok", Some(&isoformat(approved)), now);
+      row[0]["expiry_soon"].as_bool().expect("the flag")
+    };
+    assert!(!soon_with(86400, 23 * 3600), "23 h left of a day-long login is not soon");
+    assert!(soon_with(86400, 5 * 3600), "5 h left of a day-long login is soon");
+    assert!(soon_with(7 * 86400, 23 * 3600), "23 h left of a week-long login is soon");
+    assert!(!soon_with(7 * 86400, 30 * 3600), "the flag caps at 24 h, so 30 h left of a week-long login is not soon");
+  }
+
+  #[test]
+  fn the_table_lists_attention_rows_then_by_expiry_then_rows_without_one_in_config_order() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let ago = |seconds: i64| isoformat(now - Duration::seconds(seconds));
+    let logins = vec![
+      login_config("ok-late", Some(7 * 86400)),
+      login_config("needs", None),
+      login_config("ok-early", Some(86400)),
+      login_config("ok-passed", Some(86400)),
+      login_config("ok-none", None),
+      login_config("broken", Some(86400)),
+      login_config("ok-none-2", None),
+    ];
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "logins".to_string(),
+      json!({
+        "ok-late": {"status": "ok", "last_approved_at": ago(86400)},
+        "needs": {"status": "needs_user", "last_approved_at": null},
+        "ok-early": {"status": "ok", "last_approved_at": ago(20 * 3600)},
+        "ok-passed": {"status": "ok", "last_approved_at": ago(3 * 86400)},
+        "ok-none": {"status": "ok"},
+        "broken": {"status": "broken", "last_approved_at": ago(2 * 86400)},
+        "ok-none-2": {"status": "ok"},
+      }),
+    );
+    state.insert(
+      "hosts".to_string(),
+      json!([
+        {"alias": "host0", "hostname": "host0.example.internal", "status": "ok"},
+        {"alias": "host9", "hostname": "host9.example.internal", "status": "unreachable"},
+      ]),
+    );
+    let table = rows(&state, &logins, now).expect("the rows build");
+    let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
+    assert_eq!(
+      ids,
+      [
+        "login:needs",
+        "login:broken",
+        "host:host9",
+        "login:ok-passed",
+        "login:ok-early",
+        "login:ok-late",
+        "login:ok-none",
+        "login:ok-none-2",
+        "host:host0",
+      ]
+    );
+    let position = |id: &str| table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone();
+    assert_eq!(position("login:needs"), json!(1), "a row keeps its config position");
+    assert_eq!(position("host:host9"), json!(8), "host rows follow the logins");
   }
 
   #[test]

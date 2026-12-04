@@ -19,9 +19,9 @@ function contextKeys() {
   return new Set([...body.matchAll(/^\s*"([a-z_]+)":/gm)].map((match) => match[1]));
 }
 
-test('host-auth draws one row loop whose cells name the three columns', () => {
+test('host-auth draws one row loop whose cells name the five columns', () => {
   const headers = [...template.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map((match) => match[1]);
-  assert.equal(headers.length, 3);
+  assert.equal(headers.length, 5);
 
   const row = template.match(/{% for row in rows %}\s*<tr\b[^>]*>([\s\S]*?)<\/tr>/)?.[1];
   assert.ok(row, 'the row loop exists');
@@ -66,7 +66,8 @@ test('the page refreshes login rows one at a time and follows active rows', () =
 
 test('row updates keep the status order and show counts with names in the header', () => {
   assert.match(template, /function reorderRows\(\)/);
-  assert.match(template, /stateRank\[left\.dataset\.state\] - stateRank\[right\.dataset\.state\]/);
+  assert.match(template, /\[\.\.\.body\.querySelectorAll\("tr\[data-row\]"\)\]\.sort\(compareRows\)/);
+  assert.match(template, /function compareRows\(left, right\)/);
   assert.match(template, /\$\{label\} \(\$\{names\.length\}\):/);
   assert.match(template, /list\("Needs you", needs\).*list\("Broken", broken\)/);
 });

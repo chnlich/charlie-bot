@@ -223,8 +223,36 @@ pub const LISTENER_MOVED: &str = "listener_moved";
 pub const LISTENER_PLATFORM: &str = "platform";
 /// The place key a `listener_moved` event names, as the listener file is named.
 pub const LISTENER_PLACE: &str = "place";
-/// The session a `listener_moved` event moved the place to, or null when the place was removed.
+/// The session a `listener_moved` event moved the place to, or null when the place left with no new session.
 pub const TO_SESSION_ID: &str = "to_session_id";
+/// The `subtype` of the `system` event a listener writes into the session that holds the place: the place attached,
+/// or it moved here. Its fields name the kind, the place label and the place's scope, and a move names its origin.
+pub const LISTENER_SUBTYPE: &str = "listener";
+/// The kind of a listener event: one of the `LISTENER_*` kind names below.
+pub const LISTENER_KIND: &str = "kind";
+/// The place label a listener event names, as the listener file stores it.
+pub const LISTENER_LABEL: &str = "label";
+/// Whether a listener event's place is a whole channel (`channel`) or one thread of it (`thread`).
+pub const LISTENER_SCOPE: &str = "scope";
+/// The count a listener event names: the waiting messages a move carried, or the ones a removal withdrew.
+pub const LISTENER_COUNT: &str = "count";
+/// The name of the session a `listener_moved` event moved the place to, or null when no session takes it.
+pub const LISTENER_TO_SESSION_NAME: &str = "to_session_name";
+/// The session a record was carried from: the session a `moved_here` listener event took the place from, and the
+/// parent that a reparented task's subtree rule came from.
+pub const FROM_SESSION_ID: &str = "from_session_id";
+/// The name of the session a `moved_here` listener event took the place from.
+pub const LISTENER_FROM_SESSION_NAME: &str = "from_session_name";
+/// The place attached to a session that held none, or whose previous place it replaced.
+pub const LISTENER_ATTACHED: &str = "attached";
+/// The place moved here from the session that held it, carrying the waiting messages named in `count`.
+pub const LISTENER_MOVED_HERE: &str = "moved_here";
+/// The place moved from this session to another (`to_session_id`).
+pub const LISTENER_MOVED_AWAY: &str = "moved_away";
+/// The place left this session with no new session: the session listened to nothing.
+pub const LISTENER_REMOVED: &str = "removed";
+/// The session attached another place, so the place it held left it.
+pub const LISTENER_SWITCHED: &str = "switched";
 pub const TASK_TRIGGERED: &str = "task_triggered";
 pub const THINKING: &str = "thinking";
 pub const RATE_LIMIT_EVENT: &str = "rate_limit_event";

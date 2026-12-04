@@ -2678,6 +2678,61 @@ async fn a_session_that_attaches_a_second_place_drops_the_first() {
   assert_eq!(home.listener("c1-t2").map(|(session, _, _)| session), Some("s2".to_string()));
 }
 
+/// The listener events of one session, in log order: the `listener` system events and the `listener_moved` records.
+fn listener_events(home: &Home, session_id: &str) -> Vec<Value> {
+  home
+    .events(session_id)
+    .into_iter()
+    .filter(|event| event["subtype"] == "listener" || event["type"] == "listener_moved")
+    .collect()
+}
+
+#[tokio::test]
+async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_both_rows() {
+  let home = Home::new();
+  home.thread_session("s1", fake_origin("c1", "t1")).await;
+  home.plain_session("s2").await;
+  home.plain_session("s3").await;
+  attach::attach(&home.features, "s3", "fakechat:c1-t9", Some("fakechat"), false).await.expect("s3 attaches");
+  assert_eq!(listener_events(&home, "s3").last().expect("an attach event")["kind"], "attached");
+
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
+  let messages = [fake_message("101", "one"), fake_message("102", "two")];
+  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
+    .await
+    .expect("the arrivals store");
+  charliebot_store::sidebar_state::discard_dirty(&["s1".to_string(), "s2".to_string(), "s3".to_string()]);
+
+  attach::attach(&home.features, "s2", "fakechat:c1-t1", Some("fakechat"), true).await.expect("the move attaches");
+  let departed = listener_events(&home, "s1").last().expect("the holder's departure").clone();
+  assert_eq!(departed["type"], "listener_moved");
+  assert_eq!(departed["kind"], "moved_away");
+  assert_eq!(departed["label"], "fake c1-t1");
+  assert_eq!(departed["scope"], "thread");
+  assert_eq!(departed["to_session_id"], "s2");
+  assert_eq!(departed["input_ids"].as_array().map(Vec::len), Some(2));
+  let arrived = listener_events(&home, "s2").last().expect("the arrival").clone();
+  assert_eq!(arrived["kind"], "moved_here");
+  assert_eq!(arrived["count"], 2);
+  assert_eq!(arrived["from_session_id"], "s1");
+  assert!(charliebot_store::sidebar_state::is_dirty("s1") && charliebot_store::sidebar_state::is_dirty("s2"));
+
+  attach::attach(&home.features, "s2", "fakechat:c1-t2", Some("fakechat"), false)
+    .await
+    .expect("s2 switches to a second place");
+  let switched: Vec<Value> = listener_events(&home, "s2").into_iter().rev().take(2).collect();
+  assert_eq!(switched[0]["kind"], "attached", "the new place's event is the last one");
+  assert_eq!(switched[1]["kind"], "switched", "the place s2 held leaves with the waiting messages it had");
+  assert_eq!(switched[1]["input_ids"].as_array().map(Vec::len), Some(2));
+  assert_eq!(switched[1]["to_session_id"], Value::Null);
+
+  attach::remove(&home.features, "s2").await.expect("s2 removes its listener");
+  let removed = listener_events(&home, "s2").last().expect("the removal").clone();
+  assert_eq!(removed["kind"], "removed");
+  assert_eq!(removed["label"], "fake c1-t2");
+  assert_eq!(removed["input_ids"].as_array().map(Vec::len), Some(0), "no message was waiting");
+}
+
 #[tokio::test]
 async fn attach_answers_422_for_a_link_no_platform_claims_or_a_wrong_platform() {
   let home = Home::new();

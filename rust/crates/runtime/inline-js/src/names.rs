@@ -55,6 +55,7 @@ pub const COMPRESSED: &[&str] = &[
   "artifacts/artifact-cards.js",
   "artifacts/plan-events.js",
   "chat_threads/channel-binding.js",
+  "chat_threads/listeners.js",
   "chat_threads/threads-filter.js",
   "diag/client-events.js",
   "diff_comments.js",

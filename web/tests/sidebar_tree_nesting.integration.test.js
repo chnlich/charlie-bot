@@ -558,7 +558,7 @@ test('toggleTreeNode flips the in-memory state, the rendered subtree and the che
   assert.equal(chevron.getAttribute('aria-expanded'), 'false');
 });
 
-test('a worker leaf row shows the leaf icon and keeps the archive action alone', () => {
+test('a worker leaf row shows the leaf icon, Archive and Settings, and no other direct action', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
 
   context.renderSessionList([manager('r1', null, 10), worker('w-new', 'r1', 11)], 'all');
@@ -566,7 +566,8 @@ test('a worker leaf row shows the leaf icon and keeps the archive action alone',
   const leaf = rowHtml(nav.innerHTML, 'w-new');
   assert.match(leaf, /Worker \(implementation leaf\)/);
   assert.match(leaf, /title="Archive"/);
-  assert.doesNotMatch(leaf, /star-btn|title="Rename"|title="Set group"|title="Settings"|title="Edit task config"/);
+  assert.match(leaf, /title="Settings"/);
+  assert.doesNotMatch(leaf, /star-btn|title="Rename"|title="Set group"|title="Edit task config"/);
   const parent = rowHtml(nav.innerHTML, 'r1');
   assert.doesNotMatch(parent, /Worker \(implementation leaf\)/);
   assert.match(parent, /star-btn/);
@@ -592,7 +593,7 @@ test('a logical row offers New child session; a worker leaf does not', () => {
   assert.doesNotMatch(rowHtml(nav.innerHTML, 'w-new'), /New child session|createChildSession/);
 });
 
-test('a normal row\u2019s direct buttons end in Settings carrying the menu facts; a worker leaf has none', () => {
+test('a normal row\u2019s direct buttons end in Settings carrying the menu facts; a worker leaf carries its own Settings', () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
 
   context.renderSessionList([manager('r1', null, 10), worker('w-new', 'r1', 11), legacy('old1', 9)], 'all');
@@ -607,10 +608,11 @@ test('a normal row\u2019s direct buttons end in Settings carrying the menu facts
   assert.match(r1, /data-current-group="Work"/);
   assert.match(r1, /data-task-parent=""/);
   assert.match(r1, /data-profile="manager"/);
-  // A legacy row's Settings carries the empty profile; a worker leaf keeps
-  // the archive action alone.
+  // A legacy row's Settings carries the empty profile; a worker leaf's Settings carries the worker profile, so its
+  // menu offers the worker items only.
   assert.match(rowHtml(nav.innerHTML, 'old1'), /data-profile=""/);
-  assert.doesNotMatch(rowHtml(nav.innerHTML, 'w-new'), /title="Settings"|openSessionRowMenu/);
+  assert.match(rowHtml(nav.innerHTML, 'w-new'), /title="Settings"/);
+  assert.match(rowHtml(nav.innerHTML, 'w-new'), /data-profile="worker"/);
 });
 
 test('openSessionRowMenu builds the item list from the button\u2019s data attributes', () => {

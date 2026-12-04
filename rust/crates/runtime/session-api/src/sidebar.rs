@@ -14,6 +14,7 @@ use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
 use charliebot_registry::Registry;
 use charliebot_store::layout;
+use charliebot_store::listener_files;
 use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata, SessionStatus,
   WORK_STATE,
@@ -23,7 +24,7 @@ use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
 pub use charliebot_store::sidebar_state::{
-  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, TASK_TREE_ACTIVITY,
+  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD, TASK_TREE_ACTIVITY,
 };
 
 static SIDEBAR_SWEEP_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -110,6 +111,7 @@ pub(crate) fn resolve_sidebar_state(
   if sessions.is_empty() {
     return Ok(Arc::new(HashMap::new()));
   }
+  let listeners = listeners_by_session(store, registry)?;
   let flags = vec![include_running, include_trigger, include_plan, include_waiting];
   let generation = charliebot_store::sidebar_state::derived_generation();
   let key = charliebot_store::sidebar_state::DerivedMapKey { rows: sessions.to_vec(), flags, generation };
@@ -146,6 +148,7 @@ pub(crate) fn resolve_sidebar_state(
           .any(|(name, value)| name == HAS_WAITING_ITEMS && value);
         entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting_items));
       }
+      insert_listener(&mut entry, &listeners, &meta.id);
       derived.insert(meta.id.clone(), Arc::new(entry));
     } else {
       active.push(Arc::clone(meta));
@@ -234,11 +237,32 @@ pub(crate) fn resolve_sidebar_state(
     if let Some(work_state) = activity.and_then(|value| value.get(1)) {
       entry.insert(WORK_STATE.to_string(), work_state.clone());
     }
+    insert_listener(&mut entry, &listeners, &meta.id);
     derived.insert(meta.id.clone(), Arc::new(entry));
   }
   let derived = Arc::new(derived);
   charliebot_store::sidebar_state::store_derived_map(key, Arc::clone(&derived));
   Ok(derived)
+}
+
+/// The listener overlay of every session that listens to a place, read from the listener files of each platform at the
+/// time the derived map is built. Attach, move and remove mark the sessions they change dirty, which rebuilds the map.
+fn listeners_by_session(store: &Store, registry: &Registry) -> StoreResult<HashMap<String, Value>> {
+  let home = &store.config().charliebot_home;
+  let mut listeners = HashMap::new();
+  for (name, platform) in registry.listener_platforms() {
+    for (key, file) in listener_files::list_listeners(home, name)? {
+      let scope = charliebot_registry::listener::scope_of_key(platform.as_ref(), &key);
+      listeners.insert(file.session_id, json!({"label": file.label, "scope": scope}));
+    }
+  }
+  Ok(listeners)
+}
+
+fn insert_listener(entry: &mut Map<String, Value>, listeners: &HashMap<String, Value>, session_id: &str) {
+  if let Some(listener) = listeners.get(session_id) {
+    entry.insert(LISTENER_FIELD.to_string(), listener.clone());
+  }
 }
 
 fn should_probe_synchronously(force_full: bool, force: bool, dirty: bool, has_snapshot: bool) -> bool {

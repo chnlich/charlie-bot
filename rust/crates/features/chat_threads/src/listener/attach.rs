@@ -1,19 +1,22 @@
 //! Attaching a listener to a place, moving the place from the session that holds it, and removing a session's listener.
 //!
-//! The listener file, the waiting messages and the `system` events change under the store's control lock, which also
-//! covers the arrival lookup, so a message lands in one session only. The wakes are cancelled and armed after that lock
-//! is released, since the trigger manager takes its own locks. A place's waiting messages move with it: they are copied
-//! into the new session, the old session records a `listener_moved` event that makes them no longer pending, and the old
-//! session's wake for the place is cancelled. A session that attaches to a second place first removes the first one.
+//! The listener file, the waiting messages and the events change under the store's control lock, which also covers the
+//! arrival lookup, so a message lands in one session only. The wakes are cancelled and armed after that lock is
+//! released, since the trigger manager takes its own locks. A place's waiting messages move with it: they are copied
+//! into the new session, and the old session records a `listener_moved` event that makes them no longer pending. Each
+//! event names its kind, the place label and scope, and the other session, so the page draws it from those fields. The
+//! old session's wake for the place is cancelled. A session that attaches to a second place first leaves the first one.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
-use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
+use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace, scope_of_key};
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::listener_moved;
+use charliebot_store::listener_moved::{self, ReleasedPlace};
+use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{ChatEvent, ControlGuard, Store};
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Value, json};
@@ -81,19 +84,6 @@ fn waiting_inputs_of_place(
   )
 }
 
-/// Append one `system` event to the session, under the control guard, and announce it.
-async fn system_event(
-  store: &Store,
-  _guard: &ControlGuard,
-  session_id: &str,
-  epoch: u64,
-  content: &str,
-) -> Result<(), ThreadReplyError> {
-  let event = store.append_chat_event(session_id, json!({"type": event_types::SYSTEM, "content": content})).await?;
-  store.announce_appended_event(session_id, &event, epoch).await?;
-  Ok(())
-}
-
 /// Cancel every wake of `session_id` whose label starts with `prefix`.
 async fn cancel_wakes(features: &FeatureContext, session_id: &str, prefix: &str) -> Result<(), ThreadReplyError> {
   let triggers = features.startup.require::<Arc<TriggerManager>>().map_err(ThreadReplyError::failure)?;
@@ -115,37 +105,88 @@ async fn arm_wake(features: &FeatureContext, session_id: &str, label: &str) -> R
   Ok(())
 }
 
-/// The wake prefix of the platform `name`, as the registry names it.
-fn wake_prefix_of(features: &FeatureContext, name: &str) -> Result<String, ThreadReplyError> {
+/// The listener platform registered under `name`.
+fn platform_named(features: &FeatureContext, name: &str) -> Result<Arc<dyn ListenerPlatform>, ThreadReplyError> {
   features
     .registry
     .listener_platforms()
     .find(|(platform, _)| *platform == name)
-    .map(|(_, platform)| platform.wake_prefix().to_string())
+    .map(|(_, platform)| platform)
     .ok_or_else(|| ThreadReplyError::failure(format!("no listener platform named {name}")))
 }
 
+/// The wake prefix of the platform `name`, as the registry names it.
+fn wake_prefix_of(features: &FeatureContext, name: &str) -> Result<String, ThreadReplyError> {
+  Ok(platform_named(features, name)?.wake_prefix().to_string())
+}
+
+/// The scope of the place `key` names on `name`: a thread of a channel, or the whole channel.
+fn scope_of(features: &FeatureContext, name: &str, key: &str) -> Result<&'static str, ThreadReplyError> {
+  Ok(scope_of_key(platform_named(features, name)?.as_ref(), key))
+}
+
+/// The session's name, which the events that name a session show.
+async fn name_of(store: &Store, session_id: &str) -> Result<String, ThreadReplyError> {
+  Ok(store.get_session(session_id).await?.map(|meta| meta.name).unwrap_or_default())
+}
+
+/// One listener place a session holds: its platform, its file key and the label the page shows for it.
+struct Held<'a> {
+  platform: &'a str,
+  key: &'a str,
+  label: &'a str,
+}
+
 /// Take a listener off its session under the control guard: the place's waiting messages stop being pending in the
-/// session, its file goes, and a `system` event names the removal. Returns the count of messages withdrawn.
+/// session, its file goes, and the `listener_moved` record names the departure (`kind`). Returns the count of messages
+/// withdrawn.
 async fn release_listener(
   features: &FeatureContext,
   guard: &ControlGuard,
   session_id: &str,
   epoch: u64,
-  name: &str,
-  key: &str,
-  label: &str,
+  held: &Held<'_>,
+  kind: &'static str,
 ) -> Result<usize, ThreadReplyError> {
-  let waiting = waiting_inputs_of_place(features, session_id, name, key)?;
-  listener_moved::release_waiting_inputs(&features.store, guard, session_id, name, key, None, &waiting).await?;
-  listener_files::remove_listener(&home_of(features)?, name, key, guard)?;
-  let content = format!("Listener removed from {label}; {} waiting message(s) withdrawn", waiting.len());
-  system_event(&features.store, guard, session_id, epoch, &content).await?;
+  let waiting = waiting_inputs_of_place(features, session_id, held.platform, held.key)?;
+  let place = ReleasedPlace {
+    platform: held.platform,
+    key: held.key,
+    label: held.label,
+    scope: scope_of(features, held.platform, held.key)?,
+    kind,
+    to: None,
+  };
+  let appended = listener_moved::release_waiting_inputs(&features.store, guard, session_id, &place, &waiting).await?;
+  for event in &appended {
+    features.store.announce_appended_event(session_id, event, epoch).await?;
+  }
+  listener_files::remove_listener(&home_of(features)?, held.platform, held.key, guard)?;
   Ok(waiting.len())
 }
 
+/// Append one listener `system` event to the session under the control guard, and announce it.
+async fn listener_event(
+  store: &Store,
+  _guard: &ControlGuard,
+  session_id: &str,
+  epoch: u64,
+  record: Value,
+) -> Result<(), ThreadReplyError> {
+  let event = store.append_chat_event(session_id, record).await?;
+  store.announce_appended_event(session_id, &event, epoch).await?;
+  Ok(())
+}
+
+/// The session a place moved from: its id, its name and the read points the place carried.
+struct MovedFrom {
+  session_id: String,
+  name: String,
+  read_points: BTreeMap<String, String>,
+}
+
 /// Attach the place `link` names to `session_id` (`PUT .../listener`). A place another session holds moves only with
-/// `move_place`; without it the answer is 409 naming the holder. A session that held another place removes that place
+/// `move_place`; without it the answer is 409 naming the holder. A session that held another place leaves that place
 /// first. Returns the listener, the session the place moved from, and the count of waiting messages that moved.
 pub async fn attach(
   features: &Arc<FeatureContext>,
@@ -155,9 +196,13 @@ pub async fn attach(
   move_place: bool,
 ) -> Result<Value, ThreadReplyError> {
   let store = &features.store;
-  store.get_session(session_id).await?.ok_or_else(|| {
-    ThreadReplyError::refused(StatusCode::NOT_FOUND, charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL)
-  })?;
+  let session_name = store
+    .get_session(session_id)
+    .await?
+    .ok_or_else(|| {
+      ThreadReplyError::refused(StatusCode::NOT_FOUND, charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL)
+    })?
+    .name;
   let (name, platform, place) = place_of_link(features, link, wanted).await?;
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
@@ -171,34 +216,35 @@ pub async fn attach(
     }));
   }
   if let Some(file) = holder.as_ref().filter(|_| !move_place) {
-    let holder_name = store.get_session(&file.session_id).await?.map(|meta| meta.name).unwrap_or_default();
+    let holder_name = name_of(store, &file.session_id).await?;
     return Err(ThreadReplyError {
       status: StatusCode::CONFLICT,
       detail: ThreadDetail::Structured(json!({"held_by": {"session_id": file.session_id, "name": holder_name}})),
     });
   }
 
-  // One place per session: the session's previous place is removed before the new one is written.
+  // One place per session: the session's previous place leaves before the new one is written.
   let previous = listener_of(features, session_id)?;
-  let mut removed_previous = None;
+  let mut left_previous = None;
   if let Some((previous_name, previous_key, previous_file)) = &previous {
-    release_listener(features, &guard, session_id, epoch, previous_name, previous_key, &previous_file.label).await?;
-    removed_previous = Some(*previous_name);
+    let held = Held { platform: previous_name, key: previous_key, label: &previous_file.label };
+    release_listener(features, &guard, session_id, epoch, &held, event_types::LISTENER_SWITCHED).await?;
+    left_previous = Some(*previous_name);
   }
 
+  let scope = scope_of(features, name, &place.key)?;
   let (moved_from, moved) = match holder {
     Some(file) => {
       let moved = waiting_inputs_of_place(features, &file.session_id, name, &place.key)?;
-      let stored = listener_moved::release_waiting_inputs(
-        store,
-        &guard,
-        &file.session_id,
-        name,
-        &place.key,
-        Some(session_id),
-        &moved,
-      )
-      .await?;
+      let released = ReleasedPlace {
+        platform: name,
+        key: &place.key,
+        label: &place.label,
+        scope,
+        kind: event_types::LISTENER_MOVED_AWAY,
+        to: Some((session_id, session_name.as_str())),
+      };
+      let stored = listener_moved::release_waiting_inputs(store, &guard, &file.session_id, &released, &moved).await?;
       let holder_epoch = store.prime_aggregator(&file.session_id).await?;
       let old = stored.first();
       if let Some(old) = old {
@@ -207,26 +253,52 @@ pub async fn attach(
       for event in stored.iter().skip(1) {
         store.announce_appended_event(session_id, event, epoch).await?;
       }
-      let content = format!("Listener moved to {session_id} ({})", place.label);
-      system_event(store, &guard, &file.session_id, holder_epoch, &content).await?;
-      (Some((file.session_id.clone(), file.read_points)), moved)
+      let moved_from = MovedFrom {
+        name: name_of(store, &file.session_id).await?,
+        session_id: file.session_id,
+        read_points: file.read_points,
+      };
+      (Some(moved_from), moved)
     }
     None => (None, Vec::new()),
   };
   let read_points = match &moved_from {
-    Some((_, read_points)) => read_points.clone(),
+    Some(from) => from.read_points.clone(),
     None => place.newest.iter().map(|newest| (place.read_key.clone(), newest.clone())).collect(),
   };
   let file = ListenerFile { session_id: session_id.to_string(), label: place.label.clone(), read_points };
   listener_files::write_listener(&home, name, &place.key, &file, &guard)?;
-  system_event(store, &guard, session_id, epoch, &format!("Listening to {}", place.label)).await?;
+  let arrival = match &moved_from {
+    Some(from) => json!({
+      "type": event_types::SYSTEM,
+      "subtype": event_types::LISTENER_SUBTYPE,
+      event_types::LISTENER_KIND: event_types::LISTENER_MOVED_HERE,
+      event_types::LISTENER_LABEL: place.label,
+      event_types::LISTENER_SCOPE: scope,
+      event_types::LISTENER_COUNT: moved.len(),
+      event_types::FROM_SESSION_ID: from.session_id,
+      event_types::LISTENER_FROM_SESSION_NAME: from.name,
+    }),
+    None => json!({
+      "type": event_types::SYSTEM,
+      "subtype": event_types::LISTENER_SUBTYPE,
+      event_types::LISTENER_KIND: event_types::LISTENER_ATTACHED,
+      event_types::LISTENER_LABEL: place.label,
+      event_types::LISTENER_SCOPE: scope,
+    }),
+  };
+  listener_event(store, &guard, session_id, epoch, arrival).await?;
   drop(guard);
 
-  if let Some(previous_name) = removed_previous {
+  if let Some(previous_name) = left_previous {
     cancel_wakes(features, session_id, &wake_prefix_of(features, previous_name)?).await?;
   }
-  if let Some((previous_session, _)) = &moved_from {
-    cancel_wakes(features, previous_session, &wake_prefix_of(features, name)?).await?;
+  if let Some(from) = &moved_from {
+    cancel_wakes(features, &from.session_id, &wake_prefix_of(features, name)?).await?;
+  }
+  mark_sidebar_dirty(session_id);
+  if let Some(from) = &moved_from {
+    mark_sidebar_dirty(&from.session_id);
   }
   let moved_count = moved.len();
   if let Some(first) = moved.first() {
@@ -236,7 +308,7 @@ pub async fn attach(
   }
   Ok(json!({
     "listener": {"platform": name, "place": place.key, "label": place.label},
-    "moved_from": moved_from.map(|(previous_session, _)| previous_session),
+    "moved_from": moved_from.map(|from| from.session_id),
     "moved_messages": moved_count,
   }))
 }
@@ -249,8 +321,10 @@ pub async fn remove(features: &Arc<FeatureContext>, session_id: &str) -> Result<
     .ok_or_else(|| ThreadReplyError::refused(StatusCode::NOT_FOUND, "Session listens to no place"))?;
   let epoch = features.store.prime_aggregator(session_id).await?;
   let guard = features.store.control_lock().await;
-  let withdrawn = release_listener(features, &guard, session_id, epoch, name, &key, &file.label).await?;
+  let held = Held { platform: name, key: &key, label: &file.label };
+  let withdrawn = release_listener(features, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED).await?;
   drop(guard);
   cancel_wakes(features, session_id, &wake_prefix_of(features, name)?).await?;
+  mark_sidebar_dirty(session_id);
   Ok(json!({"withdrawn_messages": withdrawn}))
 }

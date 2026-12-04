@@ -2,7 +2,7 @@
 //! the threads view through the merged router. The Slack, Discord and Feishu packages own the origin slots that
 //! the view reads, so the composition lives with the crate that lists the packages.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::sync::Arc;
 
@@ -18,7 +18,9 @@ use charliebot_core::metadata_slot::MetadataSlot;
 use charliebot_registry::context::{FeatureContext, StartupState};
 use charliebot_registry::{RegisterFn, Registry};
 use charliebot_store::Store;
+use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
+use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -348,4 +350,67 @@ async fn the_threads_view_exists_only_with_this_package() {
   assert!(server.features.store.view_subtree_roots().expect("the views resolve").is_empty());
   let workspace = json_list(send(&server.app(), get_request("/api/sessions/", false)).await).await;
   assert!(row_ids(&workspace).contains(&corpus.thread));
+}
+
+#[tokio::test]
+async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshes() {
+  let server = Server::new(&SERVER);
+  let slots = server.features.registry.metadata_slots();
+  let root = session("listening-root", TaskProfile::Manager, None);
+  write_session(&server.features.store, &slots, &root);
+  let app = server.app();
+  let listed_row = |rows: Vec<Value>| rows.into_iter().find(|row| row["id"] == root.id).expect("the root lists");
+
+  assert!(
+    listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await).get("listener").is_none()
+  );
+
+  // The attach writes the place's listener file and marks the session's row dirty, which rebuilds the row overlay.
+  let home = server.features.store.config().charliebot_home.clone();
+  let guard = server.features.store.control_lock().await;
+  let file = ListenerFile {
+    session_id: root.id.clone(),
+    label: "Slack #alerts 2023-11-14 22:13".to_string(),
+    read_points: BTreeMap::new(),
+  };
+  listener_files::write_listener(&home, "slack", "T1-C2-1700000000.000100", &file, &guard).expect("the file writes");
+  drop(guard);
+  mark_sidebar_dirty(&root.id);
+
+  let listed = listed_row(json_list(send(&app, get_request("/api/sessions/", false)).await).await);
+  assert_eq!(listed["listener"], json!({"label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}));
+}
+
+#[tokio::test]
+async fn an_archived_listened_row_carries_its_place_on_the_archived_route() {
+  let server = Server::new(&SERVER);
+  let slots = server.features.registry.metadata_slots();
+  let mut archived = session("listening-archived", TaskProfile::Manager, None);
+  archived.status = SessionStatus::Archived;
+  write_session(&server.features.store, &slots, &archived);
+  let home = server.features.store.config().charliebot_home.clone();
+  let guard = server.features.store.control_lock().await;
+  listener_files::write_listener(
+    &home,
+    "slack",
+    "T1-C2-1700000000.000200",
+    &ListenerFile {
+      session_id: archived.id.clone(),
+      label: "Slack #alerts 2023-11-14 22:13".to_string(),
+      read_points: BTreeMap::new(),
+    },
+    &guard,
+  )
+  .expect("the file writes");
+  drop(guard);
+  mark_sidebar_dirty(&archived.id);
+
+  let app = server.app();
+  let answered = send(&app, get_request("/api/sessions/archived", false)).await;
+  assert_eq!(answered.status(), StatusCode::OK);
+  let body: Value = serde_json::from_slice(&bytes(answered).await).expect("the body is a JSON object");
+  let rows: Vec<Value> =
+    serde_json::from_value(body["sessions"].clone()).expect("the archived page lists its sessions");
+  let listed = rows.into_iter().find(|row| row["id"] == archived.id).expect("the archived row lists");
+  assert_eq!(listed["listener"], json!({"label": "Slack #alerts 2023-11-14 22:13", "scope": "thread"}));
 }

@@ -65,6 +65,12 @@ pub trait ListenerPlatform: Send + Sync {
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
 }
 
+/// Whether a listener file key names one thread of a channel (`thread`) or the whole channel (`channel`). The
+/// platform's own key reader decides it: a thread key reads back as an origin, a channel key does not.
+pub fn scope_of_key(platform: &dyn ListenerPlatform, key: &str) -> &'static str {
+  if (platform.place().origin_of_key)(key).is_some() { "thread" } else { "channel" }
+}
+
 /// The registered listener hooks, in registration order (`LISTENER_PLATFORMS`).
 static LISTENER_PLATFORMS: Mutex<Vec<(&'static str, Arc<dyn ListenerPlatform>)>> = Mutex::new(Vec::new());
 

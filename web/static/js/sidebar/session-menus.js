@@ -23,7 +23,7 @@ function desktopSessionMenuItems(attrs, sessionId) {
   if (attrs.profile) {
     items.push({label: 'Task & context', onSelect: () => openTaskContextModal(sessionId)});
   }
-  Sidebar.sessionMenuItemSources.forEach(source => items.push(...source.items(attrs, sessionId)));
+  orderedSessionMenuSources().forEach(source => items.push(...source.items(attrs, sessionId)));
   return items;
 }
 
@@ -38,12 +38,29 @@ function touchStarItem(sessionId) {
     onSelect: () => toggleSessionStar(sessionId, starred)};
 }
 
+// The packages' menu sources in the order their items list: registration order, with each source that registers last
+// after the rest.
+function orderedSessionMenuSources() {
+  const sources = Sidebar.sessionMenuItemSources;
+  return [...sources.filter(source => !source.last), ...sources.filter(source => source.last)];
+}
+
+// The items the packages registered for a row.
+function registeredSessionMenuItems(attrs, sessionId) {
+  return orderedSessionMenuSources().flatMap(source => source.items(attrs, sessionId));
+}
+
 function openSessionRowMenu(anchor, sessionId) {
   const attrs = anchor.dataset;
   // The archived row reuses the Settings button's markup and data attributes;
   // its marker picks the archived item list instead of the normal one.
   if (attrs.rowMenu === 'archived') {
     openArchivedRowMenu(anchor, sessionId);
+    return;
+  }
+  // A worker row's menu is the registered items alone: the core items are a manager row's.
+  if (attrs.profile === 'worker') {
+    openRowMenu(anchor, registeredSessionMenuItems(attrs, sessionId));
     return;
   }
   const items = [];
@@ -64,8 +81,9 @@ function openSessionRowMenu(anchor, sessionId) {
 
 // The archived row's Settings menu: an item appears only where its action
 // applies. A task-tree child moves with its parent, so it has no group move.
-// The delete carries its red danger styling. Touch leads with the star toggle
-// and Unarchive (the direct buttons a touch row hides).
+// The registered archived items follow the group move. The delete carries its
+// red danger styling. Touch leads with the star toggle and Unarchive (the direct
+// buttons a touch row hides).
 function openArchivedRowMenu(anchor, sessionId) {
   const attrs = anchor.dataset;
   const touch = window.matchMedia('(hover: none)').matches;
@@ -78,6 +96,9 @@ function openArchivedRowMenu(anchor, sessionId) {
     items.push({label: 'Move to group…',
       onSelect: () => showGroupSelector(sessionId, attrs.currentGroup || null)});
   }
+  Sidebar.sessionMenuItemSources
+    .filter(source => source.archivedItems)
+    .forEach(source => items.push(...source.archivedItems(attrs, sessionId)));
   // The delete rides a separator wherever the menu has an item above it: on
   // touch always, and on desktop only when the group move is present. A
   // desktop child's menu is the delete alone.
@@ -102,8 +123,8 @@ function openGroupHeaderMenu(anchor) {
   ]);
 }
 
-// A manager row's Move under… item opens the picker (session-move.js). Worker rows render no Settings menu, and the
-// archived menu builds its own list, so only the normal row's manager rows reach this item.
+// A manager row's Move under… item opens the picker (session-move.js). A worker row's menu lists only the registered
+// items, and the archived menu builds its own list, so only the normal row's manager rows reach this item.
 registerSessionMenuItems({
   items: (attrs, sessionId) => (attrs.profile === 'manager'
     ? [{label: 'Move under…', onSelect: () => openSessionMovePicker(sessionId)}]

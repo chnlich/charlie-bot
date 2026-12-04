@@ -5,11 +5,12 @@ use charliebot_core::config::{BackendsConfig, LabelStyle};
 use charliebot_core::event_types::{self, EventFields, is_truthy};
 use charliebot_core::int_text;
 use charliebot_core::model_id;
-use charliebot_core::text_repr::value_str;
 use serde_json::{Value, json};
 
 use crate::chat_event_type::{ChatEventType, SystemSubtype, UnnamedPass};
+use crate::event_text::event_str;
 use crate::hooks::EventRenderer;
+use crate::listener_render::render_listener;
 use crate::message_events;
 use crate::metadata::{BASE_BRANCH_FIELD, PARENT_SESSION_ID, TASK_STATE};
 use crate::run_display_state::RunDisplayState;
@@ -430,6 +431,13 @@ impl MessageAggregator {
         deltas.push(json!({"type": "message", "message": message}));
         Ok(deltas)
       }
+      SystemSubtype::Listener => {
+        let mut message = render_listener(event, false)?;
+        let mut deltas = self.flush_to_message_delta();
+        add_message_metadata(&mut message, event, index, event_id)?;
+        deltas.push(json!({"type": "message", "message": message}));
+        Ok(deltas)
+      }
       SystemSubtype::Init
       | SystemSubtype::CompactBoundary
       | SystemSubtype::ContextReading
@@ -598,6 +606,7 @@ impl MessageAggregator {
       | SystemSubtype::TuiMenuDismissed
       | SystemSubtype::TurnDuration
       | SystemSubtype::VcsStateChanged
+      | SystemSubtype::Listener
       | SystemSubtype::Plain
       | SystemSubtype::Unnamed(_)) => {
         return Err(StoreError::new(format!("{other:?} is not a subagent event")));
@@ -966,7 +975,8 @@ fn render_builtin<E: EventFields>(
         .unwrap_or_else(|| json!(""));
       json!({"role": "system", "content": format!("Task reopened: {}", event_str(&reason)).trim_end()})
     }
-    ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => render_task_input_acknowledged(event)?,
+    ChatEventType::TaskInputAcknowledged => render_task_input_acknowledged(event)?,
+    ChatEventType::ListenerMoved => render_listener(event, true)?,
     ChatEventType::DiscordReply
     | ChatEventType::SlackReply
     | ChatEventType::WebAskCheck
@@ -1735,14 +1745,6 @@ fn parse_int_string(value: &str) -> Option<String> {
     return Some("0".to_string());
   }
   Some(if negative { format!("-{digits}") } else { digits.to_string() })
-}
-
-/// The text of a field value. A string is read in place. Other shapes take the text `text_repr::value_str` renders.
-fn event_str<E: EventFields>(value: &E) -> String {
-  match value.as_str_field() {
-    Some(text) => text.to_string(),
-    None => value_str(&value.to_owned_value()),
-  }
 }
 
 #[cfg(test)]

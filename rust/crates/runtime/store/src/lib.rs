@@ -17,6 +17,7 @@ mod event_cache_ledger;
 #[cfg(test)]
 mod event_cache_tests;
 mod event_state;
+mod event_text;
 mod event_types;
 mod events;
 mod fact_checkpoint;
@@ -27,6 +28,7 @@ pub mod hooks;
 pub mod layout;
 pub mod listener_files;
 pub mod listener_moved;
+mod listener_render;
 mod listing;
 mod lock;
 pub mod message_events;

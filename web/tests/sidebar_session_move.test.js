@@ -194,8 +194,9 @@ test('acceptance 1: a manager row offers Move under… in every view; worker and
     const labels = settingsMenuLabels(context, nav, filter, row('m1', 'manager'));
     assert.ok(labels.includes(MOVE_LABEL), `a manager row under ${filter} offers ${MOVE_LABEL}`);
   }
-  assert.equal(settingsMenuLabels(context, nav, 'all', row('w1', 'worker', 'm1')), null,
-    'a worker row renders no Settings button');
+  const workerLabels = settingsMenuLabels(context, nav, 'all', row('w1', 'worker', 'm1'));
+  assert.ok(workerLabels !== null, 'a worker row renders a Settings button');
+  assert.ok(!workerLabels.includes(MOVE_LABEL), 'a worker row does not offer the move');
   const archived = {...row('a1', 'manager'), status: 'archived'};
   const archivedLabels = settingsMenuLabels(context, nav, 'archived', archived);
   assert.ok(archivedLabels.length > 0, 'the archived row has a Settings menu');

@@ -15,7 +15,7 @@ use charliebot_store::metadata::{
   ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS, SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata,
   TASK_PARENT_ID_FIELD, THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
-use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
+use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD};
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
 
@@ -947,6 +947,9 @@ pub(super) fn apply_sidebar_fields(value: &mut Value, row: &RowInputs, projectio
   }
   if let Some(pool) = &row.pool {
     object.insert(POOL.to_string(), Value::String(pool.clone()));
+  }
+  if let Some(listener) = derived.and_then(|entry| entry.get(LISTENER_FIELD)) {
+    object.insert(LISTENER_FIELD.to_string(), listener.clone());
   }
 }
 

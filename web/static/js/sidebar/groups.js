@@ -159,6 +159,7 @@ function loadFullListing(key) {
 const sessionRowBadges = [];
 const sessionRowTitleBadges = [];
 const sessionRowLines = [];
+const sessionRowNotes = [];
 const sessionMenuItemSources = [];
 const groupMenuItems = [];
 const groupPreviewLimitExemptions = [];
@@ -196,13 +197,25 @@ function registerSessionRowLine(render) {
   sessionRowLines.push(render);
 }
 
+// A row note: render(s) returns the HTML of one more line under the row's line, or ''. The notes follow the line in
+// registration order, and the time line stays. A row keeps every note that answers.
+function registerSessionRowNote(render) {
+  if (typeof render !== 'function') throw new Error('Invalid session row note registration');
+  if (sessionRowNotes.includes(render)) throw new Error('Duplicate session row note');
+  sessionRowNotes.push(render);
+}
+
 // Settings menu items of a normal row: rowAttrs(s) names the row facts the
 // items read, as {camelCaseKey: value}, and the Settings button carries each
 // as a data attribute. items(attrs, sessionId) builds the items from the
-// button's dataset at click time. They follow the core items.
+// button's dataset at click time. They follow the core items, and a source with last: true follows every other
+// source's items. archivedItems(attrs, sessionId), when given, builds the items of an archived row's menu, which lists
+// them before its delete.
 function registerSessionMenuItems(source) {
   if (!source || typeof source.items !== 'function'
-      || (source.rowAttrs !== undefined && typeof source.rowAttrs !== 'function')) {
+      || (source.rowAttrs !== undefined && typeof source.rowAttrs !== 'function')
+      || (source.archivedItems !== undefined && typeof source.archivedItems !== 'function')
+      || (source.last !== undefined && typeof source.last !== 'boolean')) {
     throw new Error('Invalid session menu items registration');
   }
   if (sessionMenuItemSources.some(known => known.items === source.items)) {
@@ -854,7 +867,10 @@ function renderSessionItem(s, filter, options = {}) {
           'unarchive')}
       ${renderSettingsButton(s, 'archived')}`;
   } else if (isWorkerRow) {
-    actions = renderArchiveButton(s);
+    // A worker row's Settings menu holds only the items the packages register (session-menus.js).
+    actions = `
+      ${renderArchiveButton(s)}
+      ${renderSettingsButton(s)}`;
   } else {
     // A normal row (manager or legacy): four direct buttons. Rename, group
     // move, Task & context and the registered items are in the Settings
@@ -899,9 +915,10 @@ function renderSessionItem(s, filter, options = {}) {
               : ''),
       showChildCount ? renderTreeChildCount(s.id, options.treeNonWorkerChildCount) : '',
   ].join('\n    ');
-  // The first registered row line that answers replaces the time line.
-  const line = sessionRowLines.reduce((found, render) => found ?? render(s), null)
-      ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime);
+  // The first registered row line that answers replaces the time line. The row notes follow it.
+  const line = (sessionRowLines.reduce((found, render) => found ?? render(s), null)
+      ?? renderSessionTimeLine(s, timeIso, timeHtml, !!options.staticTime))
+      + sessionRowNotes.map(render => render(s)).join('');
   // A context row dims and carries the active tag on its name line. The tag
   // stays beside the name span, not inside it, so a long name truncates before
   // the tag does, and the time line keeps the column's full width.
@@ -1026,6 +1043,7 @@ const GLOBALS = {
   registerSessionRowBadge,
   registerSessionRowTitleBadge,
   registerSessionRowLine,
+  registerSessionRowNote,
   registerSessionMenuItems,
   registerGroupMenuItem,
   renderEmptyNote,

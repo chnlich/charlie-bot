@@ -1270,6 +1270,7 @@ const CHAT_ONLY = {
   registerMessagePostProcessor,
   registerMessageRoleRenderer,
   replaceMessageRoleRenderer,
+  openMessageWrapper,
   registerSeparatorButton,
   buildRoundButtonGroup,
   repaintRoundButtons,

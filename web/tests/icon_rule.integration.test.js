@@ -234,6 +234,12 @@ const EXCEPTIONS = [
   ...byFile('web/features/artifacts/static/plan-panel.js', [
     ['uestion.length > 40 ? question.slice(0, 40) + \'\\u2026\' : question;', PROSE_REASON],
   ]),
+  ...byFile('web/features/chat_threads/templates/chat_threads/listeners.js', [
+    ['label: current ? \'Edit listener…\' : \'Add listener…\',', PROSE_REASON],
+  ]),
+  ...byFile('web/features/chat_threads/templates/chat_threads/page_modals.html', [
+    ['placeholder="https://…"', PROSE_REASON],
+  ]),
   ...byFile('web/features/code_server/static/open-in-code-server.js', [
     ['statusEl.textContent = \'preparing code-server…\';', PROSE_REASON],
   ]),

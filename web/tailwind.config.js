@@ -15,6 +15,7 @@ module.exports = {
     './features/artifacts/templates/artifacts/page_*.html',
     './features/artifacts/static/**/*.js',
     './features/chat_threads/templates/chat_threads/page_*.html',
+    './features/chat_threads/templates/chat_threads/*.js',
     './features/chat_threads/static/**/*.js',
     './features/cron/templates/cron/page_*.html',
     './features/cron/static/**/*.js',

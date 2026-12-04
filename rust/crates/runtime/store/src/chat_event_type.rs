@@ -358,6 +358,8 @@ pub(crate) enum SystemSubtype {
   TuiMenuDismissed,
   TurnDuration,
   VcsStateChanged,
+  /// A listener's own event: the place attached, or it moved here.
+  Listener,
   /// A system record with no `subtype` field.
   Plain,
   /// A `subtype` value that no variant names.
@@ -394,6 +396,7 @@ impl SystemSubtype {
       Some(event_types::TUI_MENU_DISMISSED) => Self::TuiMenuDismissed,
       Some(event_types::TURN_DURATION) => Self::TurnDuration,
       Some(event_types::VCS_STATE_CHANGED) => Self::VcsStateChanged,
+      Some(event_types::LISTENER_SUBTYPE) => Self::Listener,
       Some(other) => Self::Unnamed(other.to_string()),
     }
   }
@@ -504,6 +507,7 @@ mod tests {
     event_types::TUI_MENU_DISMISSED,
     event_types::TURN_DURATION,
     event_types::VCS_STATE_CHANGED,
+    event_types::LISTENER_SUBTYPE,
   ];
 
   #[test]

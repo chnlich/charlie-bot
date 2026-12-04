@@ -652,10 +652,6 @@ video {
   inset: 0px;
 }
 
-.bottom-24 {
-  bottom: 6rem;
-}
-
 .bottom-28 {
   bottom: 7rem;
 }
@@ -923,6 +919,10 @@ video {
 
 .max-w-\[90\%\] {
   max-width: 90%;
+}
+
+.max-w-lg {
+  max-width: 32rem;
 }
 
 .max-w-md {
@@ -1219,6 +1219,11 @@ video {
   border-color: rgb(245 158 11 / var(--tw-border-opacity, 1));
 }
 
+.border-amber-700 {
+  --tw-border-opacity: 1;
+  border-color: rgb(180 83 9 / var(--tw-border-opacity, 1));
+}
+
 .border-amber-700\/20 {
   border-color: rgb(180 83 9 / 0.2);
 }
@@ -1238,6 +1243,11 @@ video {
 
 .border-blue-500\/40 {
   border-color: rgb(59 130 246 / 0.4);
+}
+
+.border-blue-600 {
+  --tw-border-opacity: 1;
+  border-color: rgb(37 99 235 / var(--tw-border-opacity, 1));
 }
 
 .border-blue-700\/50 {
@@ -1293,6 +1303,11 @@ video {
   border-color: rgb(239 68 68 / var(--tw-border-opacity, 1));
 }
 
+.border-red-700 {
+  --tw-border-opacity: 1;
+  border-color: rgb(185 28 28 / var(--tw-border-opacity, 1));
+}
+
 .border-red-700\/30 {
   border-color: rgb(185 28 28 / 0.3);
 }
@@ -1346,6 +1361,10 @@ video {
 .bg-amber-600 {
   --tw-bg-opacity: 1;
   background-color: rgb(217 119 6 / var(--tw-bg-opacity, 1));
+}
+
+.bg-amber-900\/20 {
+  background-color: rgb(120 53 15 / 0.2);
 }
 
 .bg-amber-900\/30 {

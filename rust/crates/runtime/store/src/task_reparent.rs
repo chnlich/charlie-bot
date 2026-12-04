@@ -120,8 +120,8 @@ pub(crate) fn reparented_event(
   caller_session_id: Option<&str>,
   carried: Option<&CarriedRule>,
 ) -> Value {
-  let carried_subtree_prompt =
-    carried.map_or(Value::Null, |rule| json!({"ref": rule.reference, "from_session_id": rule.from_session_id}));
+  let carried_subtree_prompt = carried
+    .map_or(Value::Null, |rule| json!({"ref": rule.reference, event_types::FROM_SESSION_ID: rule.from_session_id}));
   control_events::build_control_event(
     event_types::TASK_REPARENTED,
     actor,

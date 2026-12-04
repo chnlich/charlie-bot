@@ -1012,6 +1012,11 @@ fn apply_derived_fields(
       derived.and_then(|row| row.get(sidebar_state::HAS_WAITING_ITEMS)).cloned().unwrap_or(Value::Bool(false)),
     );
   }
+  // The listener overlay rides every listing this function serves (the archived and starred views), the way the page
+  // listing's own row writer carries it.
+  if let Some(listener) = derived.and_then(|row| row.get(sidebar_state::LISTENER_FIELD)) {
+    object.insert(sidebar_state::LISTENER_FIELD.to_string(), listener.clone());
+  }
   object
     .insert(THINKING_SINCE.to_string(), store.busy_since(&meta.id).map_or(Value::Null, |value| json!(value.to_str())));
 }

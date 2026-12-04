@@ -1,0 +1,53 @@
+// The host state that each navigation's matching-delta rows carry: the host's 1-minute load average, and whether a
+// serve trial other than the side's own runs. Both reads are read-only: /proc/loadavg, and the process table from ps.
+// Nothing is signalled or killed.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+
+// The serve trial's command as scripts/release/trial.sh --serve runs it. A side runs under its own serve trial, so the
+// side's ancestors are not another trial.
+const SERVE_TRIAL = 'trial.sh --serve';
+
+// The 1-minute load average: the first field of /proc/loadavg.
+export function loadavgOneMinuteOf(text) {
+  const match = /^(\d+(?:\.\d+)?)\s/.exec(text);
+  if (match === null) throw new Error(`/proc/loadavg has no 1-minute load average: ${JSON.stringify(text)}`);
+  return Number(match[1]);
+}
+
+// The process table from `ps -eo pid=,ppid=,args=`: one { pid, ppid, args } for each line.
+export function processesOf(psText) {
+  return psText.split('\n').filter((line) => line.trim() !== '').map((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (match === null) throw new Error(`a ps line has no pid, ppid and args: ${JSON.stringify(line)}`);
+    return { pid: Number(match[1]), ppid: Number(match[2]), args: match[3] };
+  });
+}
+
+// Whether a serve trial runs that is not an ancestor of `pid`: a process whose args name the serve trial, other than
+// the chain of parents above `pid`.
+export function otherTrialServeRunning(processes, pid) {
+  const parentOf = new Map(processes.map((entry) => [entry.pid, entry.ppid]));
+  const ancestors = new Set();
+  for (let at = parentOf.get(pid); at !== undefined && !ancestors.has(at); at = parentOf.get(at)) {
+    ancestors.add(at);
+  }
+  return processes.some((entry) => entry.args.includes(SERVE_TRIAL) && !ancestors.has(entry.pid));
+}
+
+// The host state from the /proc/loadavg text and the ps text, as seen by the process `pid`.
+export function hostStateOf({ loadavg, psText, pid }) {
+  return {
+    loadavg_1m: loadavgOneMinuteOf(loadavg),
+    other_trial_serve_running: otherTrialServeRunning(processesOf(psText), pid),
+  };
+}
+
+// The host state now, read from /proc/loadavg and from ps.
+export function readHostState() {
+  return hostStateOf({
+    loadavg: fs.readFileSync('/proc/loadavg', 'utf8'),
+    psText: execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }),
+    pid: process.pid,
+  });
+}

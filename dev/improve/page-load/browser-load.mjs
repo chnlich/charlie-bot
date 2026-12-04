@@ -19,6 +19,10 @@ const ACCESS_KEY_NAME = 'charliebot_access_key';
 const NAVIGATION_TIMEOUT_MS = 120000;
 // A request is finished only when DevTools reports a terminal loading event. A cache notification is not completion.
 const FINISHED_EVENTS = new Set(['Network.loadingFinished', 'Network.loadingFailed']);
+// The DevTools Network events that a navigation keeps, so a gate dump can name each event's request and timestamps.
+const KEPT_NETWORK_EVENTS = new Set([
+  'Network.requestWillBeSent', 'Network.responseReceived', 'Network.loadingFinished', 'Network.dataReceived',
+]);
 
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name.
 // The same openssl call as dev/poor-network/bench.mjs's makeCertificate, which that file does not export.
@@ -94,6 +98,7 @@ export class NavigationWatch {
     }
     const { method, params } = message;
     if (this.#navigation === null) return;
+    if (KEPT_NETWORK_EVENTS.has(method)) this.#navigation.events.push(this.#keptEventOf(method, params));
     if (method === 'Page.loadEventFired') {
       this.#navigation.loaded = true;
     } else if (method === 'Network.requestWillBeSent') {
@@ -116,6 +121,21 @@ export class NavigationWatch {
       return;
     }
     this.#wake?.();
+  }
+
+  // A kept Network event: its method, its request and loader, its URL, and its timestamp and wallTime in DevTools
+  // seconds (null where the event has none). A later event names no URL or loader of its own, so they come from its
+  // request.
+  #keptEventOf(method, params) {
+    const request = this.#requests.get(params.requestId);
+    return {
+      method,
+      request_id: params.requestId,
+      loader_id: params.loaderId ?? request?.loaderId ?? null,
+      url: params.request?.url ?? request?.href ?? null,
+      timestamp: params.timestamp ?? null,
+      wall_time: params.wallTime ?? null,
+    };
   }
 
   #requestWillBeSent(params) {
@@ -190,6 +210,7 @@ export class NavigationWatch {
       statusRequestSeen: false,
       loaded: false,
       error: null,
+      events: [],
     };
   }
 
@@ -219,6 +240,7 @@ export class NavigationWatch {
         }
         resolve({
           loaderId: this.#navigation.loaderId,
+          events: this.#navigation.events,
           requests: this.#navigation.requests.map((request) => ({
             requestId: request.requestId,
             loaderId: request.loaderId,

@@ -1,16 +1,21 @@
 // Tests of the page-load interval read from a browser netlog: the value of the recorded fixture, and synthetic netlogs
-// for the overlap, window, byte, document and refusal rules. The netlogs use the event shapes that Chrome writes; no
-// browser starts.
+// for the overlap, window, byte, document and refusal rules, and the driver's evidence for a refusal: the gate dump and
+// the matching-delta file. The netlogs use the event shapes that Chrome writes; no browser starts.
 //   node --test dev/improve/page-load/netlog-page-load-interval.test.mjs
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
 import { isStatusHref } from './devtools-netlog-correlation.mjs';
+import { writeMatchingDeltas } from './gate-evidence.mjs';
+import { hostStateOf } from './host-state.mjs';
+import { readPageSamples } from './pageloads.mjs';
 
 const ORIGIN = 'https://localhost:8443';
 const FIXTURE = fileURLToPath(new URL('./fixtures/netlog/cold-load.netlog.json.gz', import.meta.url));
@@ -84,7 +89,17 @@ function devtoolsNavigationsOf(netlog, {
       finished: request.end !== null,
       failed: false,
     }));
-    return { loaderId, requests: traceRequests };
+    // The kept Network events of each request, as NavigationWatch records them, with DevTools' second timestamps.
+    const eventOf = (method, request, timestamp, wallTime = null) => ({
+      method, request_id: request.requestId, loader_id: loaderId, url: request.href, timestamp, wall_time: wallTime,
+    });
+    const events = traceRequests.flatMap((request) => [
+      eventOf('Network.requestWillBeSent', request, request.startMs / 1000, 1.7e9),
+      eventOf('Network.responseReceived', request, request.startMs / 1000),
+      eventOf('Network.dataReceived', request, request.startMs / 1000),
+      ...(request.endMs === null ? [] : [eventOf('Network.loadingFinished', request, request.endMs / 1000)]),
+    ]);
+    return { loaderId, requests: traceRequests, events };
   });
 }
 
@@ -415,4 +430,125 @@ test('the status path counts the load\'s first status request whatever its query
   assert.equal(value.interval_ms, 200);
   assert.equal(value.bytes, 359 + 55);
   assert.equal(value.last_path, '/api/sessions/status?filter=all&ids=painted');
+});
+
+// The host state of the side, read from fixture text. The side is pid 4321, a child of its own serve trial 4000. Serve
+// trial 5000 runs beside it, so only 5000 counts as another trial.
+const SIDE_PID = 4321;
+const TRIAL_PS = [
+  '      1     0 /sbin/init',
+  '   4000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/tree -- dev/improve/trial-side.sh',
+  '   4321  4000 node dev/improve/page-load/pageloads.mjs synthetic /srv/out',
+];
+const FIXTURE_LOADAVG = '1.25 0.90 0.60 2/345 6789\n';
+const FIXTURE_HOST = hostStateOf({
+  loadavg: FIXTURE_LOADAVG,
+  psText: [...TRIAL_PS, '   5000     1 /bin/bash scripts/release/trial.sh --serve --tree-root /srv/other'].join('\n'),
+  pid: SIDE_PID,
+});
+
+test('the host state reads the 1-minute load and names only a serve trial that is not an ancestor of the side', () => {
+  assert.deepEqual(hostStateOf({ loadavg: FIXTURE_LOADAVG, psText: TRIAL_PS.join('\n'), pid: SIDE_PID }), {
+    loadavg_1m: 1.25, other_trial_serve_running: false,
+  });
+  assert.deepEqual(FIXTURE_HOST, { loadavg_1m: 1.25, other_trial_serve_running: true });
+});
+
+// The driver's evidence. A cold session of `netlog` is read from a netlog file in `dir`, with its DevTools traces, as
+// the driver reads it: the clock check first, then the sample. Each navigation carries the host state `host`.
+// Returns the samples and the matching deltas it adds.
+const EVIDENCE_LABEL = 'synthetic';
+const EVIDENCE_PAGE = 'chat';
+function readColdSession(dir, netlog, traces, counting, host) {
+  const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-cold-0.json`);
+  fs.writeFileSync(file, JSON.stringify(netlog));
+  const deltaRows = [];
+  const byKind = readPageSamples({
+    page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir, counting,
+    runs: [{ kind: 'cold', file, traces: traces.map((trace) => ({ ...trace, host })), loads: [0] }], deltaRows,
+  });
+  return { samples: byKind.cold, deltaRows };
+}
+
+test('a 10 ms request-start mismatch writes its dump first, then refuses the load with the existing message', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },
+    { path: '/api/sessions/status?filter=all&ids=painted', begin: 120, end: 200, coded: 55 },
+  ]);
+  const traces = devtoolsNavigationsOf(netlog);
+  const status = traces[0].requests.find((request) => isStatusHref(request.href));
+  status.startMs += 10;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    const counting = {
+      origin: ORIGIN,
+      documentPath: '/',
+      counted: ['/', '/static/app.js', '/api/sessions/status?filter=all&ids=painted'],
+      background: [],
+    };
+    assert.throws(
+      () => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST),
+      /navigation 0 of \/ has no unique NetLog match for its first status request by exact URL and start time/,
+    );
+    const dumps = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
+    assert.deepEqual(dumps, ['gate-dump-synthetic-chat-cold-0-nav0-match.json']);
+    const dump = JSON.parse(fs.readFileSync(path.join(dir, dumps[0]), 'utf8'));
+    // The failing navigation's DevTools Network events, each with its timestamp and its wallTime when it has one.
+    assert.deepEqual(
+      [...new Set(dump.devtools_network_events.map((event) => event.method))].sort(),
+      ['Network.dataReceived', 'Network.loadingFinished', 'Network.requestWillBeSent', 'Network.responseReceived'],
+    );
+    const sent = dump.devtools_network_events.find((event) => event.method === 'Network.requestWillBeSent');
+    assert.equal(typeof sent.timestamp, 'number');
+    assert.equal(typeof sent.wall_time, 'number');
+    // The NetLog entries of the status URL, with each event's type and ticks.
+    assert.equal(dump.netlog_entries.length, 1);
+    const [entry] = dump.netlog_entries;
+    assert.ok(entry.events.some((event) => event.type === 'REQUEST_ALIVE' && typeof event.ticks === 'string'));
+    // The clock pair of the document and the request pair of the status URL, each with its delta.
+    assert.deepEqual(dump.clock_pairs, [{ navigation: 0, netlog_begin_ms: 0, devtools_start_ms: 0, delta_ms: 0 }]);
+    assert.deepEqual(dump.request_pairs, [{
+      netlog_source_id: entry.source_id,
+      netlog_begin_ms: 120,
+      devtools_request_id: '0-2',
+      devtools_loader_id: 'loader-0',
+      devtools_start_ms: 130,
+      delta_ms: -10,
+    }]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a clean load writes the matching-delta file with every counted request and no dump', () => {
+  const netlog = JSON.parse(zlib.gunzipSync(fs.readFileSync(FIXTURE)).toString('utf8'));
+  const counted = ['/', '/static/a.css', '/static/app.js', '/api/sessions/status', '/api/events?tail=1'];
+  const traces = devtoolsNavigationsOf(netlog, { origin: FIXTURE_ORIGIN, documentPath: '/' });
+  // Each DevTools start is 0.5 ms before its NetLog begin, inside the 2 ms tolerance, so every check passes.
+  for (const request of traces.flatMap((trace) => trace.requests)) request.startMs -= 0.5;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    const { samples, deltaRows } = readColdSession(dir, netlog, traces, {
+      origin: FIXTURE_ORIGIN, documentPath: '/', counted, background: ['/static/features/voice/voice-input.js'],
+    }, FIXTURE_HOST);
+    writeMatchingDeltas(dir, EVIDENCE_LABEL, deltaRows);
+    assert.equal(samples.length, 1);
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-')), []);
+    const written = JSON.parse(fs.readFileSync(path.join(dir, 'matching-deltas-synthetic.json'), 'utf8'));
+    const countedUrls = counted.map((requestPath) => new URL(requestPath, FIXTURE_ORIGIN).href);
+    assert.deepEqual(written.rows.map((row) => row.url), countedUrls);
+    for (const row of written.rows) {
+      assert.equal(row.page, EVIDENCE_PAGE);
+      assert.equal(row.class, 'cold');
+      assert.equal(row.load, 0);
+      assert.equal(row.match, 'matched');
+      assert.equal(row.delta_ms, 0.5);
+      // Each row carries the host state of its navigation: the fixture's load and its other serve trial.
+      assert.equal(row.host_loadavg_1m, 1.25);
+      assert.equal(row.other_trial_serve_running, true);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

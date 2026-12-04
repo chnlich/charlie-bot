@@ -187,6 +187,12 @@ test('a new loader ignores an unfinished status request from the previous page',
   const oldStatus = result.trace.requests.find((entry) => entry.requestId === 'old');
   assert.equal(oldStatus.loaderId, 'old-loader');
   assert.equal(oldStatus.finished, false);
+  // The trace keeps every Network event of the navigation, in arrival order, for a gate dump.
+  assert.deepEqual(result.trace.events.map((event) => `${event.method} ${event.request_id}`), [
+    'Network.requestWillBeSent doc', 'Network.requestWillBeSent app', 'Network.requestWillBeSent old',
+    'Network.requestWillBeSent painted', 'Network.requestWillBeSent later',
+    'Network.loadingFinished doc', 'Network.loadingFinished app', 'Network.loadingFinished painted',
+  ]);
 });
 
 test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {

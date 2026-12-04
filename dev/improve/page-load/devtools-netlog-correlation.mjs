@@ -8,6 +8,13 @@ export const DEVTOOLS_CLOCK_TOLERANCE_MS = 2;
 
 export const isStatusHref = (href) => new URL(href).pathname === STATUS_PATH;
 
+// A refusal by a gate, the clock check or the request start matching. The error keeps the message the caller reports
+// and names the gate, so the driver writes its dump for that refusal only: `gate` is { kind: 'clock' | 'match', href },
+// and a clock refusal adds the navigation whose offset failed.
+export function gateError(message, gate) {
+  return Object.assign(new Error(message), { gate });
+}
+
 export function documentRequestOf(navigation, documentHref, index) {
   if (typeof navigation.loaderId !== 'string' || navigation.loaderId === '') {
     throw new Error(`DevTools navigation ${index} of ${documentHref} has no loader id`);
@@ -47,7 +54,8 @@ export function netlogRequestFor(devtoolsRequest, netlogRequests, toleranceMs) {
   const matches = netlogRequests.filter((request) => request.href === devtoolsRequest.href
     && Math.abs(request.begin - devtoolsRequest.startMs) <= toleranceMs);
   if (matches.length > 1) {
-    throw new Error(`the DevTools request for ${devtoolsRequest.href} matches ${matches.length} netlog requests`);
+    throw gateError(`the DevTools request for ${devtoolsRequest.href} matches ${matches.length} netlog requests`,
+      { kind: 'match', href: devtoolsRequest.href });
   }
   return matches[0] ?? null;
 }

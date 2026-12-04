@@ -87,11 +87,10 @@ done
 RELAY_PORT=$(sed -n '1s#^http://127\.0\.0\.1:\([0-9]*\)$#\1#p' "$RELAY_OUT")
 [ -n "$RELAY_PORT" ] \
   || { echo "SIDE FAIL: the shaping relay did not start"; kill -TERM "$RELAY_PID" 2>/dev/null; exit 1; }
-export RELAY_PORT
 echo "SIDE shaping relay up on port $RELAY_PORT"
 
 LOAD_STATUS=0
-RELAY_PORT=$RELAY_PORT node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "$LABEL" "$OUT" || LOAD_STATUS=$?
+node "$IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs" "$LABEL" "$OUT" || LOAD_STATUS=$?
 kill -TERM "$RELAY_PID" 2>/dev/null
 wait "$RELAY_PID" 2>/dev/null
 [ "$LOAD_STATUS" -eq 0 ] || { echo "SIDE FAIL: page loads exit=$LOAD_STATUS"; exit 1; }

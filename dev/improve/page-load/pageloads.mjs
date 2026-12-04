@@ -18,10 +18,11 @@
 // page's load but not in the interval; each cold sample reports its bytes and time as background cost.
 //
 // <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs wrote on this side. The driver
-// writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, and pageloads-<label>.json, and
-// prints one PAGELOAD line per page. Each row carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose
-// value is missing or is not a 40-character lowercase hex commit id refuses before it reads a capture or starts a
-// browser.
+// writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
+// matching-deltas-<label>.json, and prints one PAGELOAD line per page. A clock or request-start refusal first writes a
+// gate-dump file there, named by gate-evidence.mjs. Each row carries `kit_revision`, the caller's
+// IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id refuses before it
+// reads a capture or starts a browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +31,9 @@ import { fileURLToPath } from 'node:url';
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
 import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
-import { pageLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
+import { readHostState } from './host-state.mjs';
+import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
 const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
@@ -163,17 +166,30 @@ function netlogPath(outDir, label, page, kind, index) {
   return path.join(outDir, `netlog-${label}-${page}-${kind}-${index}.json`);
 }
 
-// The page-load interval and the rest of one load, read from one netlog file. A refusal names the file, whose name
-// carries the class and the session, and the reader names the navigation.
-function sampleOf(netlog, file, load, counting, devtoolsNavigations) {
+// The page-load sample and the matching of each counted request, read from one netlog file. A clock or request-start
+// refusal writes its dump before it is rethrown. A refusal names the file, whose name carries the class and the
+// session, and the reader names the navigation.
+function sampleOf({ netlog, file, load, kind, traces, counting, evidence }) {
   try {
-    return {
-      ...pageLoadFromNetlog(netlog, {
-        ...counting, load, devtoolsNavigations, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
-      }),
-      netlog: path.basename(file),
-    };
+    const { sample, matches } = readLoadFromNetlog(netlog, {
+      ...counting, load, devtoolsNavigations: traces, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+    });
+    return { sample: { ...sample, netlog: path.basename(file) }, matches };
   } catch (error) {
+    if (error.gate !== undefined) {
+      writeGateDump({
+        ...evidence,
+        kind,
+        file: path.basename(file),
+        netlog,
+        traces,
+        origin: counting.origin,
+        documentPath: counting.documentPath,
+        navigation: error.gate.kind === 'clock' ? error.gate.navigation : load,
+        gate: error.gate,
+        message: error.message,
+      });
+    }
     throw new Error(`${path.basename(file)}: ${error.message}`, { cause: error });
   }
 }
@@ -182,28 +198,50 @@ function readNetlog(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-function verifyClockOffsets(runs, counting) {
+// A navigation whose offset is beyond the tolerance writes its dump as it is found. A run that cannot be read or
+// compared is named in the stop message and writes no dump, because it is not a clock refusal.
+function verifyClockOffsets(runs, { label, page, outDir, counting }) {
+  const documentHref = new URL(counting.documentPath, counting.origin).href;
   const observations = [];
   const failures = [];
   for (const { kind, file, traces } of runs) {
+    let netlog;
+    let offsets;
     try {
-      const offsets = clockOffsetsOf(requestsOf(readNetlog(file)), {
+      netlog = readNetlog(file);
+      offsets = clockOffsetsOf(requestsOf(netlog), {
         origin: counting.origin,
         documentPath: counting.documentPath,
         devtoolsNavigations: traces,
       });
-      const values = offsets.map((entry) => entry.offsetMs);
-      const rendered = values.map((value) => value.toFixed(3)).join(',');
-      console.log(`CLOCK ${path.basename(file)} navigation_offsets_ms=${rendered} `
-        + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
-      for (const offset of offsets) {
-        observations.push({ kind, file: path.basename(file), ...offset });
-        if (Math.abs(offset.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
-          failures.push(`${kind} navigation ${offset.navigation} in ${path.basename(file)}: ${offset.offsetMs} ms`);
-        }
-      }
     } catch (error) {
       failures.push(`${kind} ${path.basename(file)}: ${error.message}`);
+      continue;
+    }
+    const values = offsets.map((entry) => entry.offsetMs);
+    const rendered = values.map((value) => value.toFixed(3)).join(',');
+    console.log(`CLOCK ${path.basename(file)} navigation_offsets_ms=${rendered} `
+      + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
+    for (const offset of offsets) {
+      observations.push({ kind, file: path.basename(file), ...offset });
+      if (Math.abs(offset.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
+        const failure = `${kind} navigation ${offset.navigation} in ${path.basename(file)}: ${offset.offsetMs} ms`;
+        failures.push(failure);
+        writeGateDump({
+          outDir,
+          label,
+          page,
+          kind,
+          file: path.basename(file),
+          netlog,
+          traces,
+          origin: counting.origin,
+          documentPath: counting.documentPath,
+          navigation: offset.navigation,
+          gate: { kind: 'clock', navigation: offset.navigation, href: documentHref },
+          message: failure,
+        });
+      }
     }
   }
   if (failures.length > 0) {
@@ -215,27 +253,60 @@ function verifyClockOffsets(runs, counting) {
   return observations;
 }
 
+// Reads one page's samples from its recorded runs, each { kind, file, traces, loads }: a cold run and a repeat run read
+// their one load, and a warm run reads its measured loads. The clock check of every run comes first. Each read counted
+// request adds its matching delta and its load's host state to `deltaRows`. The samples return by class.
+export function readPageSamples({ page, label, outDir, counting, runs, deltaRows }) {
+  verifyClockOffsets(runs, { label, page, outDir, counting });
+  const evidence = { outDir, label, page };
+  const byKind = { cold: [], warm: [], repeat: [] };
+  for (const run of runs) {
+    const netlog = readNetlog(run.file);
+    for (const load of run.loads) {
+      const { sample, matches } = sampleOf({
+        netlog, file: run.file, load, kind: run.kind, traces: run.traces, counting, evidence,
+      });
+      byKind[run.kind].push(sample);
+      const { host } = run.traces[load];
+      for (const match of matches) {
+        deltaRows.push({
+          page,
+          class: run.kind,
+          netlog: path.basename(run.file),
+          load,
+          ...match,
+          host_loadavg_1m: host.loadavg_1m,
+          other_trial_serve_running: host.other_trial_serve_running,
+        });
+      }
+    }
+  }
+  return byKind;
+}
+
 // Measures one page's cold, warm and repeat samples. Each session's profile is fresh and removed after the session.
-async function measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch }) {
+async function measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch, deltaRows }) {
   if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
   const { counted, background } = countedAndBackground(items);
   const counting = { origin: link.origin, documentPath: items[0].path, counted, background };
   const url = new URL(items[0].path, link.origin).href;
   const expected = items.map((item) => item.path);
+  // Each navigation's trace carries the host state read when the navigation settled, for its matching-delta rows.
   const session = async (file, drive) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
     return recordSession({
       link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
-    }, drive);
+    }, async (navigate) => drive(async (url, expected) => {
+      const trace = await navigate(url, expected);
+      return { ...trace, host: readHostState() };
+    }));
   };
 
-  const cold = [];
-  const coldRuns = [];
+  const runs = [];
   for (let i = 0; i < samples.cold; i += 1) {
     const file = netlogPath(outDir, label, page, 'cold', i);
     const traces = await session(file, async (navigate) => [await navigate(url, expected)]);
-    coldRuns.push({ kind: 'cold', file, traces });
-    cold.push({ file, traces });
+    runs.push({ kind: 'cold', file, traces, loads: [0] });
   }
 
   const warmLoads = samples.warmUp + samples.warm;
@@ -245,16 +316,12 @@ async function measurePage({ page, label, outDir, link, binary, accessKey, items
     for (let i = 0; i < warmLoads; i += 1) traces.push(await navigate(url, expected));
     return traces;
   });
-  const warmRun = { kind: 'warm', file: warmFile, traces: warmTraces };
-  const warmRuns = [warmRun];
-  const warmNetlog = readNetlog(warmFile);
   const warm = [];
   for (let load = samples.warmUp; load < warmLoads; load += 1) {
     warm.push(load);
   }
+  runs.push({ kind: 'warm', file: warmFile, traces: warmTraces, loads: warm });
 
-  const repeatRuns = [];
-  const repeat = [];
   for (let i = 0; i < samples.repeat; i += 1) {
     const file = netlogPath(outDir, label, page, 'repeat', i);
     const traces = await session(file, async (navigate) => {
@@ -262,23 +329,18 @@ async function measurePage({ page, label, outDir, link, binary, accessKey, items
       const measured = await navigate(url, expected);
       return [unmeasured, measured];
     });
-    repeatRuns.push({ kind: 'repeat', file, traces });
-    repeat.push({ file, traces });
+    runs.push({ kind: 'repeat', file, traces, loads: [1] });
   }
 
-  verifyClockOffsets([...coldRuns, ...warmRuns, ...repeatRuns], counting);
-  const coldSamples = cold.map(({ file, traces }) => sampleOf(readNetlog(file), file, 0, counting, traces));
-  const warmSamples = warm.map((load) => sampleOf(warmNetlog, warmFile, load, counting, warmTraces));
-  const repeatSamples = repeat.map(({ file, traces }) => sampleOf(readNetlog(file), file, 1, counting, traces));
-
+  const byKind = readPageSamples({ page, label, outDir, counting, runs, deltaRows });
   return {
     fetch_list: expected,
-    cold: seriesSummary(coldSamples),
-    warm: seriesSummary(warmSamples),
-    repeat: seriesSummary(repeatSamples),
+    cold: seriesSummary(byKind.cold),
+    warm: seriesSummary(byKind.warm),
+    repeat: seriesSummary(byKind.repeat),
     voice_prefetch: {
-      bytes: summarize(coldSamples.map((rep) => rep.voice_bytes)),
-      ms: summarize(coldSamples.map((rep) => rep.voice_ms)),
+      bytes: summarize(byKind.cold.map((rep) => rep.voice_bytes)),
+      ms: summarize(byKind.cold.map((rep) => rep.voice_ms)),
     },
   };
 }
@@ -298,6 +360,8 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
     return 2;
   }
   const results = { ...resultsHeader(label, process.env), pages: {} };
+  // The matching deltas of every read request, written to the side's output directory whether the run passes or stops.
+  const deltaRows = [];
   const binary = chromeBinary();
   const { target, accessKey } = serveFromEnv(process.env);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-'));
@@ -307,7 +371,9 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
       for (const page of pages) {
         const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
         const items = fetchListFromCapture(capture);
-        const measured = await measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch });
+        const measured = await measurePage({
+          page, label, outDir, link, binary, accessKey, items, samples, scratch, deltaRows,
+        });
         results.pages[page] = measured;
         const { cold, warm, repeat, voice_prefetch: voice } = measured;
         console.log(`PAGELOAD ${label} ${page} fetches=${items.length} `
@@ -324,6 +390,7 @@ export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
     }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
+    writeMatchingDeltas(outDir, label, deltaRows);
   }
   fs.writeFileSync(path.join(outDir, `pageloads-${label}.json`), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`PAGELOADS_DONE ${label}`);

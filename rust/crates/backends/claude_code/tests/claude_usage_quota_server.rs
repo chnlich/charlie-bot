@@ -107,7 +107,12 @@ impl Fixture {
   }
 
   fn account(&self, label: &str) -> ClaudeQuotaAccount {
-    ClaudeQuotaAccount::new(label, self.credentials.clone(), Arc::clone(&self.state), self.http())
+    self.account_with(label, self.http())
+  }
+
+  /// A login on a shared client, as the pool's accounts share one, so one endpoint outage is seen by all of them.
+  fn account_with(&self, label: &str, http: Arc<QuotaHttp>) -> ClaudeQuotaAccount {
+    ClaudeQuotaAccount::new(label, self.credentials.clone(), Arc::clone(&self.state), http)
   }
 
   /// Runs `body` with `PATH` naming only the fake `claude`, so the version probe never starts a real CLI.
@@ -327,6 +332,46 @@ fn a_rate_limited_account_backs_off_without_a_second_request() {
   assert!(second.expect("backoff returns no reading").is_none());
   assert_eq!(account.last_error(), "rate limited");
   assert_eq!(fixture.requests("/usage").len(), 1, "the backoff holds the second round back");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_server_error_backs_off_and_one_outage_returns_one_error() {
+  let fixture = Fixture::new(STALE, vec![(503, "{}"), (503, "{}"), (429, "{}"), (503, "{}")], vec![]);
+  let http = fixture.http();
+  let work = fixture.account_with("work (default)", Arc::clone(&http));
+  let invite = fixture.account_with("invite-1", Arc::clone(&http));
+  let third = fixture.account_with("third", Arc::clone(&http));
+  let fourth = fixture.account_with("fourth", Arc::clone(&http));
+
+  let (first, second, held, requests_after_hold, limited, next_outage) = fixture.with_claude(|| {
+    block_on(async {
+      let first = work.fetch().await;
+      let second = invite.fetch().await;
+      let held = work.fetch().await;
+      let requests_after_hold = fixture.requests("/usage").len();
+      let limited = third.fetch().await;
+      let next_outage = fourth.fetch().await;
+      (first, second, held, requests_after_hold, limited, next_outage)
+    })
+  });
+
+  let error = first.unwrap_err();
+  assert_eq!(
+    error.to_string(),
+    format!(
+      "Server error '503 Service Unavailable' for url '{}/usage'\nFor more information check: \
+       https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503",
+      fixture.base
+    )
+  );
+  assert!(second.expect("a 5xx of the same outage returns no error").is_none());
+  assert_eq!(invite.last_error(), "usage endpoint 503");
+  assert!(held.expect("backoff returns no reading").is_none());
+  assert_eq!(requests_after_hold, 2, "the backoff holds the first login's round back");
+  assert!(limited.expect("a rate limit returns no reading").is_none());
+  assert!(next_outage.is_err(), "an answer without a 5xx ends the outage, so the next 5xx is reported");
+  assert_eq!(fixture.requests("/usage").len(), 4);
 }
 
 #[ignore = "integration"]

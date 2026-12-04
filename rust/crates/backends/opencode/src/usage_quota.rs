@@ -47,7 +47,25 @@ impl OpenCodeQuotaAccount {
     Self { db, state }
   }
 
+  /// The store is absent until OpenCode first runs under this profile, so no credential exists to read. That is a valid
+  /// state, and the store is left absent. The panel shows a short note as the account's last error. The full reason
+  /// is logged once per outage: a poll that finds the note again logs nothing. A successful read clears the note, so a
+  /// later absence logs again.
+  fn credential_store_missing(&self) -> Option<Map<String, Value>> {
+    let note = "no credential store";
+    let mut state = self.state.current.lock().expect("the OpenCode quota state is not poisoned");
+    if state.last_error != note {
+      let reason = format!("the OpenCode credential store {} does not exist", self.db.display());
+      tracing::error!(provider = PROVIDER, account = DEFAULT_ACCOUNT_LABEL, error = %reason, "ext_usage_poll_error");
+    }
+    state.last_error = note.to_string();
+    None
+  }
+
   async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
+    if !self.db.try_exists().context("checking the OpenCode credential store")? {
+      return Ok(self.credential_store_missing());
+    }
     let db = self.db.clone();
     let access = task::spawn_blocking(move || read_access_token(&db))
       .await
@@ -212,6 +230,36 @@ mod tests {
     assert_eq!(entry[PANEL_WINDOWS][1][PANEL_UTILIZATION], 3.0);
     assert!(entry[PANEL_WINDOWS][2].get(PANEL_WINDOW_MINUTES).is_none());
     assert_eq!(entry[PANEL_WINDOWS][2][PANEL_WINDOW_NAME], "1mo");
+  }
+
+  #[tokio::test]
+  async fn a_missing_credential_store_is_reported_once_with_its_reason_and_not_created() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("opencode/data/opencode/opencode.db");
+    let account = OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default()));
+    let events = charliebot_core::test_support::RecordedEvents::default();
+    let _capture = charliebot_core::test_support::install_events(Arc::new(events.clone()));
+    let reports = |events: &charliebot_core::test_support::RecordedEvents| {
+      events
+        .events()
+        .iter()
+        .filter(|event| event.get("message").is_some_and(|text| text == "ext_usage_poll_error"))
+        .count()
+    };
+
+    for _ in 0..3 {
+      assert!(account.fetch().await.unwrap().is_none());
+    }
+
+    assert_eq!(reports(&events), 1);
+    assert_eq!(account.last_error(), "no credential store");
+    let logged = events.events();
+    assert!(logged[0]["error"].contains(&format!("{} does not exist", db.display())), "the one report names the path");
+    assert!(!root.path().join("opencode").exists(), "the missing store is not created");
+    // A successful read clears the reason, so the next absence is a new outage and is reported again.
+    account.state.current.lock().unwrap().last_error.clear();
+    assert!(account.fetch().await.unwrap().is_none());
+    assert_eq!(reports(&events), 2);
   }
 
   #[test]

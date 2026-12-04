@@ -71,9 +71,13 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
   #ext-usage-strip [data-key] * { flex-shrink: 0; }
   #ext-usage-strip [data-key] .w-24 { flex-shrink: 1; min-width: 2rem; }
 }
-/* A narrower strip lets an account continue on a second line at a segment boundary, so "7d: bar 63%" never splits. */
+/* A narrower strip lets an account continue on a second line at a segment boundary, so "7d: bar 63%" never splits.
+   A segment may shrink below its fixed-width bar, and the bar gives way first (down to 2 rem), so a 5h segment's clock
+   range ends inside the row, short of the collapse chip in the strip's 52 px gutter. */
 @container (max-width: 640px) {
   #ext-usage-strip [data-key] { flex-wrap: wrap; row-gap: 2px; }
+  #ext-usage-strip [data-key] > div { min-width: 0; }
+  #ext-usage-strip [data-key] .w-24 { flex-shrink: 1; min-width: 2rem; }
 }
 /* The summary row is the collapsed-state expand affordance: whole-row click
    on a 44px touch target. */

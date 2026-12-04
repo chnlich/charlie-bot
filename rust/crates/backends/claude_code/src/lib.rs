@@ -21,6 +21,7 @@ pub mod setup_check;
 pub mod test_support;
 pub mod turn_contribution;
 pub mod usage_logs;
+mod usage_outage;
 pub mod usage_quota;
 pub mod usage_sweep;
 

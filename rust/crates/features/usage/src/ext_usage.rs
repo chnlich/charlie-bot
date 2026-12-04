@@ -387,6 +387,26 @@ mod tests {
   }
 
   #[tokio::test(start_paused = true)]
+  async fn a_5xx_error_after_a_real_reading_keeps_the_reading() {
+    let outage = "Server error '503 Service Unavailable' for url 'https://api.anthropic.com/api/oauth/usage'";
+    let main = account("claude", "Claude", "main", "no data", vec![reading(42.0, ""), Err(outage.to_string())]);
+    let host = StubHost::new(move |_| Ok(vec![Arc::clone(&main)]), "2026-01-01T00:00:00Z");
+    let panel = Arc::new(Panel::default());
+    let mut poll = start_loop(&panel, &host);
+    let start = Instant::now();
+
+    run_until(&mut poll, start, Duration::from_secs(90)).await;
+
+    let frames = host.frames();
+    assert_eq!(frames.len(), 2);
+    let state = panel.lock();
+    let kept = &state.cached["claude:main"];
+    assert_eq!(kept["windows"][0]["utilization"], 42.0);
+    assert!(kept.get("error").is_none());
+    assert_eq!(providers(&frames[1])["claude:main"]["windows"][0]["utilization"], 42.0);
+  }
+
+  #[tokio::test(start_paused = true)]
   async fn a_failed_fetch_after_a_pending_marker_writes_the_error_entry() {
     let main = account("claude", "Claude", "main", "no data", vec![reading(1.0, "")]);
     let ext = account("claude", "Claude", "ext-1", "rate limited", vec![Ok(None)]);

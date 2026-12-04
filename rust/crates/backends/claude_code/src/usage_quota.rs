@@ -42,6 +42,7 @@ pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
 use super::claude_config::{ACCOUNTS_SECTION_KEY, AccountsConfig, ClaudeAccount};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
+use crate::usage_outage::UsageOutage;
 
 /// The OAuth usage endpoint.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -78,6 +79,7 @@ pub struct QuotaHttp {
   client: reqwest::Client,
   usage_url: String,
   token_url: String,
+  outage: UsageOutage,
 }
 
 impl QuotaHttp {
@@ -88,7 +90,7 @@ impl QuotaHttp {
   }
 
   pub fn with_endpoints(client: reqwest::Client, usage_url: &str, token_url: &str) -> Self {
-    Self { client, usage_url: usage_url.to_string(), token_url: token_url.to_string() }
+    Self { client, usage_url: usage_url.to_string(), token_url: token_url.to_string(), outage: UsageOutage::default() }
   }
 }
 
@@ -224,7 +226,8 @@ impl ClaudeQuotaAccount {
     self.round.lock().expect("the account round is not poisoned").backoff_seconds = 0.0;
   }
 
-  /// One round. The usage is fetched. A 401 renews the token once and retries once. A second 401 or a 429 backs off.
+  /// One round. The usage is fetched. A 401 renews the token once and retries once. A second 401, a 429 or a 5xx backs
+  /// off.
   async fn fetch_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
     if self.in_backoff() {
       return Ok(None);
@@ -233,13 +236,13 @@ impl ClaudeQuotaAccount {
       self.set_error("credentials not found");
       return Ok(None);
     };
-    let mut response = self.get_usage(&credentials.access_token).await?;
+    let (mut response, mut opened) = self.get_usage(&credentials.access_token).await?;
     if response.status() == StatusCode::UNAUTHORIZED {
       let Some(access_token) = self.reauthenticate(&credentials.access_token).await? else {
         self.arm_backoff();
         return Ok(None);
       };
-      response = self.get_usage(&access_token).await?;
+      (response, opened) = self.get_usage(&access_token).await?;
       if response.status() == StatusCode::UNAUTHORIZED {
         self.set_error("auth rejected");
         self.arm_backoff();
@@ -263,6 +266,9 @@ impl ClaudeQuotaAccount {
       );
       return Ok(None);
     }
+    if response.status().is_server_error() {
+      return self.server_error(response, opened);
+    }
     self.clear_backoff();
     let response = raise_for_status(response)?;
     let raw: Value = response.json().await.context("the usage response is not JSON")?;
@@ -272,9 +278,10 @@ impl ClaudeQuotaAccount {
     Ok(Some(usage))
   }
 
-  async fn get_usage(&self, access_token: &str) -> anyhow::Result<reqwest::Response> {
+  /// One usage answer, and whether it is the first 5xx of an outage (see [`UsageOutage::record`]).
+  async fn get_usage(&self, access_token: &str) -> anyhow::Result<(reqwest::Response, bool)> {
     let user_agent = user_agent(&self.state.quota).await;
-    self
+    let response = self
       .http
       .client
       .get(&self.http.usage_url)
@@ -284,7 +291,19 @@ impl ClaudeQuotaAccount {
       .timeout(HTTP_OAUTH_TIMEOUT)
       .send()
       .await
-      .with_context(|| format!("requesting the usage of {}", self.label))
+      .with_context(|| format!("requesting the usage of {}", self.label))?;
+    let opened = self.http.outage.record(response.status());
+    Ok((response, opened))
+  }
+
+  /// A 5xx is transient: the account backs off on the 429 ladder and shows the status as its last error, and it keeps
+  /// its last reading. Only the outage's first 5xx returns the error, which the poller logs once.
+  fn server_error(&self, response: reqwest::Response, opens: bool) -> anyhow::Result<Option<Map<String, Value>>> {
+    let status = response.status();
+    let error = raise_for_status(response).expect_err("a 5xx status is always an error");
+    self.set_error(&format!("usage endpoint {}", status.as_u16()));
+    self.arm_backoff();
+    if opens { Err(error) } else { Ok(None) }
   }
 
   /// A usable access token after a 401. The credentials file is shared with the Claude CLI, which rotates the refresh

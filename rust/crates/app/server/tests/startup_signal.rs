@@ -357,6 +357,44 @@ fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
   assert_eq!(status.code(), Some(1), "{status:?}");
 }
 
+/// The ready boot logs one `memory_accounting` reading after `server_ready`, carrying each field the readback names.
+#[test]
+#[ignore = "integration"]
+fn the_ready_boot_logs_one_memory_accounting_reading() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let home = prepare_home(temporary.path(), 0);
+  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::All);
+  let mut lines = wait_for_event(&mut server, &receiver, "memory_accounting", Duration::from_secs(30));
+  let ready = lines.iter().position(|line| is_event(line, "server_ready")).expect("the reading follows server_ready");
+  let reading = lines.last().expect("the reading line");
+  assert!(ready < lines.len() - 1, "the reading follows server_ready: {lines:?}");
+  let mut fields = vec![
+    "events_cache_sessions",
+    "events_cache_events",
+    "metadata_cache_entries",
+    "task_state_tail_cache_entries",
+    "activity_cache_entries",
+    "run_facts_by_session_entries",
+    "aggregators_entries",
+    "node_facts_cache_entries",
+    "vm_rss_kb",
+    "vm_hwm_kb",
+  ];
+  if cfg!(feature = "use-mimalloc") {
+    fields.extend(["mi_current_commit_bytes", "mi_peak_commit_bytes", "mi_current_rss_bytes", "mi_peak_rss_bytes"]);
+  }
+  for field in fields {
+    assert!(
+      field_of(reading, field).is_some_and(|value| value.parse::<u64>().is_ok()),
+      "{field} is a number in the reading: {reading}"
+    );
+  }
+
+  send_signal(&server, Signal::SIGTERM);
+  let (status, _) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+}
+
 /// A listener the test binds and hands to the server on stdin: the server serves that socket and logs `server_ready`.
 /// The configured port is the handed socket's own port, so a server that binds it again fails with `bind_failed`.
 #[test]

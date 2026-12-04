@@ -28,6 +28,7 @@ mod etag;
 mod gzip;
 mod home_fence;
 mod listener;
+mod memory_accounting;
 mod packages;
 mod request_log;
 mod request_path;
@@ -188,12 +189,24 @@ fn run_server() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
+  let memory_accounting_log = match memory_accounting::enabled_from_env() {
+    Ok(enabled) => enabled,
+    Err(message) => {
+      eprintln!("charliebot-server: {message}");
+      return ExitCode::from(EXIT_CONFIG);
+    }
+  };
   logging::init();
   let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
-  runtime.block_on(run(repo_root, agent_base, use_inherited_listener))
+  runtime.block_on(run(repo_root, agent_base, use_inherited_listener, memory_accounting_log))
 }
 
-async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment, use_inherited_listener: bool) -> ExitCode {
+async fn run(
+  repo_root: RepoRoot,
+  agent_base: AgentBaseEnvironment,
+  use_inherited_listener: bool,
+  memory_accounting_log: bool,
+) -> ExitCode {
   let mut stop = match StopSignal::install() {
     Ok(stop) => stop,
     Err(error) => {
@@ -368,6 +381,8 @@ async fn run(repo_root: RepoRoot, agent_base: AgentBaseEnvironment, use_inherite
     }
     None => tracing::info!(ready_in_ms, "{}", event_types::SERVER_READY_EVENT),
   }
+  // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind logs no reading.
+  memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
 
   let service = axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<ConnectionInfo>(
     app::build(state),

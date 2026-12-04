@@ -89,6 +89,23 @@ impl Store {
     }
   }
 
+  /// The number of sessions whose live events are cached, and the number of cached events across them.
+  ///
+  /// An entry that another thread holds is left out: its holder is reading or writing that session. The walk holds the
+  /// map's lock while it try-locks each entry, and a try-lock never waits. A whole-log load calls this while it holds
+  /// its own entry, so this never waits on a lock. The walk allocates nothing that grows with the sessions.
+  pub fn events_cache_totals(&self) -> (usize, usize) {
+    let entries = lock(&self.events_cache, "event cache mutex");
+    entries.values().fold((0, 0), |(sessions, events), entry| match entry.try_lock() {
+      Ok(cache) => match cache.as_ref() {
+        Some(cached) => (sessions + 1, events + cached.events.len()),
+        None => (sessions, events),
+      },
+      Err(TryLockError::WouldBlock) => (sessions, events),
+      Err(TryLockError::Poisoned(_)) => panic!("session event cache mutex is not poisoned"),
+    })
+  }
+
   #[cfg(not(test))]
   fn event_cache_bound(&self) -> usize {
     EVENT_CACHE_EVENT_BOUND

@@ -24,6 +24,7 @@ mod fact_checkpoint;
 mod fact_scan;
 pub mod for_you;
 mod held_run_lists;
+pub mod holder_counts;
 pub mod hooks;
 pub mod layout;
 pub mod listener_files;

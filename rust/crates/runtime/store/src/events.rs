@@ -2,8 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, TryLockError};
 use std::time::Instant;
 
 use charliebot_core::{fsutil, str_methods, text_repr};
@@ -1072,22 +1072,6 @@ impl Store {
       let (cached_sessions, cached_events) = self.events_cache_totals();
       tracing::info!(target: "charliebot_store", path = %path.display(), bytes, elapsed_ms = started.elapsed().as_millis() as u64, cached_sessions, cached_events, "chat_events_file_read");
     }
-  }
-
-  /// The number of sessions whose live events are cached, and the number of cached events across them.
-  ///
-  /// An entry that another thread holds is left out: its holder is reading or writing that session. A whole-log load
-  /// calls this while it holds its own entry, so this never waits on a lock.
-  pub fn events_cache_totals(&self) -> (usize, usize) {
-    let entries: Vec<_> = lock(&self.events_cache, "event cache mutex").values().cloned().collect();
-    entries.iter().fold((0, 0), |(sessions, events), entry| match entry.try_lock() {
-      Ok(cache) => match cache.as_ref() {
-        Some(cached) => (sessions + 1, events + cached.events.len()),
-        None => (sessions, events),
-      },
-      Err(TryLockError::WouldBlock) => (sessions, events),
-      Err(TryLockError::Poisoned(_)) => panic!("session event cache mutex is not poisoned"),
-    })
   }
 
   pub(crate) fn cached_chat_events(&self, session_id: &str) -> Option<Arc<Vec<SharedChatEvent>>> {

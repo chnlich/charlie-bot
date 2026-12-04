@@ -3,6 +3,7 @@
 //! `dev/improve/github-post-outside-round.sh`, `dev/improve/merge-outside-round.sh`), `dev/check-skills-host-leak.sh`,
 //! `dev/leak-patterns.sh` and `dev/git-hooks/`.
 
+mod lock_claims;
 mod round_cgroup;
 
 use std::collections::BTreeSet;
@@ -728,28 +729,6 @@ fn a_pr_create_refuses_an_unreadable_claimant_when_the_pull_request_read_fails()
     run.stderr
   );
   assert!(!run.stderr.contains("claim released"), "{}", run.stderr);
-  assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
-}
-
-#[test]
-#[ignore = "integration"]
-fn a_pr_create_refuses_a_claimed_lock_file_on_its_path_alone_when_the_merge_is_clean() {
-  let sandbox = Sandbox::new();
-  let (env, gh_log, _home) = post(&sandbox);
-  let clone = claim_repo(&sandbox, &env, "rust/Cargo.lock", 1, 10);
-  let body = body_file(&sandbox, "body.md", CLEAN_BODY);
-  write_inflight_list(&env, &[("rust/Cargo.lock", OTHER_CLAIMANT)]);
-
-  let run = pr_create(&env, &clone, &body);
-
-  assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(
-    run.stderr.lines().any(|line| {
-      line.contains("rust/Cargo.lock") && line.contains(OTHER_CLAIMANT) && line.contains("on its path alone")
-    }),
-    "the refusal names the lock file, the claimant and the path-level rule: {}",
-    run.stderr
-  );
   assert!(gh_log_lines(&gh_log).is_empty(), "no pull request was created");
 }
 

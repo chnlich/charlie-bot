@@ -12,9 +12,12 @@
 #     order to regions in origin/main's merge: a new region, an additional copy, or a wider or changed one;
 #   - otherwise the claim passes. Stderr names it as `claim passed:`, and when origin/main's merge also conflicts on the
 #     path, it names the claim as stale against origin/main: its owner needs to rebase the claimant branch onto main.
-# Two claims refuse without a merge test:
-#   - a path in CLAIM_PATH_LEVEL_FILES, a generated lock file, whose merge does not show what the claimant changed;
-#   - an uncommitted claim the list marks `local-only`: no commit holds its work, so no merge can test it.
+# One claim refuses without a merge test: an uncommitted claim the list marks `local-only`, because no commit holds its
+# work, so no merge can test it. A generated lock file, such as rust/Cargo.lock, takes the merge test like any other
+# path, and a clean text merge keeps both sides' edits. For rust/Cargo.lock, this check does not judge whether the
+# merged lock is consistent with the Rust manifests. The CI rust-test job runs `cargo nextest run --locked --profile ci`
+# (.github/workflows/ci.yml:217), and the landing gate rebases the head onto the base and waits for that run on the
+# rebased head before the base moves (rust/crates/runtime/tasks/src/land.rs:23-33).
 # A committed `local-only` claim, which the list gives a fourth field, the commit id, is merge-tested on that commit
 # like an origin claim. The launch sent the objects origin lacks as `local-only/<commit>.pack` beside the list, and
 # claim_local_tip imports them, after it fetches origin's heads, which the pack builds on.
@@ -32,26 +35,6 @@
 
 # The round's repository, which claim_merged_pull reads. github-repo.sh only defines functions.
 source "$(dirname -- "${BASH_SOURCE[0]}")/github-repo.sh"
-
-# The lock files whose claim refuses on the path alone. One list names them: a generated lock file's merge does not
-# show what the claimant changed, so a round that changes one is refused while another live claim holds it.
-CLAIM_PATH_LEVEL_FILES=(
-  dev/alloc-probe/Cargo.lock
-  dev/integration-selection/package-lock.json
-  rust/Cargo.lock
-  web/package-lock.json
-)
-
-# claim_path_level_file <path>: return 0 when the path is one of CLAIM_PATH_LEVEL_FILES.
-claim_path_level_file() {
-  local file
-  for file in "${CLAIM_PATH_LEVEL_FILES[@]}"; do
-    if [[ $1 == "$file" ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
 
 # one_line <text>: print the text on one line, so a git error names its cause within one refusal line.
 one_line() {
@@ -345,12 +328,6 @@ check_inflight_claims() {
       continue
     fi
     if [[ $branch == "$head" || $marker == absent-on-origin-main ]]; then
-      continue
-    fi
-    if claim_path_level_file "$claimed"; then
-      printf 'claimed path %s, claimed by %s: a generated lock file is claimed on its path alone\n' \
-        "$claimed" "$branch" >&2
-      found=1
       continue
     fi
     if [[ $marker == local-only && -z $local_tip ]]; then

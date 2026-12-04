@@ -221,6 +221,7 @@ async fn queued_round(features: &Arc<FeatureContext>, task: &ScheduledTaskConfig
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   let guard = features.store.control_lock().await;
   features.store.register_run_locked(&guard, &leaf.id, run, None).await.unwrap();

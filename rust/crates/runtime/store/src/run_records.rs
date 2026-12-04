@@ -942,6 +942,9 @@ impl Store {
       run.task_spec_ref = Some(spec_path.to_string_lossy().into_owned());
       run.task_spec_hash = Some(text_repr::sha256_hex(task_spec));
     }
+    if !run.input_event_ids.is_empty() {
+      run.claimed_at.get_or_insert_with(UtcDateTime::now);
+    }
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
     Ok(run)
@@ -984,6 +987,7 @@ impl Store {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     };
     self.register_run_locked(guard, session_id, run, task_spec_text).await
   }
@@ -1188,7 +1192,8 @@ impl Store {
     Ok(supplied.to_vec())
   }
 
-  /// Append input ids for a caller that already holds the control lock.
+  /// Append input ids for a caller that already holds the control lock. The claim time is written in the same record
+  /// write as the ids, and a later claim replaces it.
   pub fn claim_input_events_locked(
     &self,
     guard: &ControlGuard,
@@ -1199,6 +1204,9 @@ impl Store {
     self.require_control_guard(guard)?;
     let mut run = require_run(self, session_id, run_id)?;
     run.input_event_ids.extend(event_ids.iter().cloned());
+    if !event_ids.is_empty() {
+      run.claimed_at = Some(UtcDateTime::now());
+    }
     self.write_run_record(session_id, &run)?;
     Ok(run)
   }
@@ -1673,6 +1681,7 @@ mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     };
     let value = serde_json::to_value(&record).unwrap();
     let rendered = text_repr::model_json_dumps(&value, &RUN_MODEL_JSON);
@@ -1746,6 +1755,7 @@ mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     };
     let boundary = (record.started_at.unwrap(), "run-a".to_string());
     let ascending = run_cursor(&record, RunOrder::Ascending);

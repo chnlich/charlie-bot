@@ -3399,6 +3399,7 @@ fn manager_run_record(session_id: &str, run_id: &str, backend: &str, model: Opti
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   }
 }
 

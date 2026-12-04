@@ -1772,6 +1772,7 @@ mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     }
   }
 

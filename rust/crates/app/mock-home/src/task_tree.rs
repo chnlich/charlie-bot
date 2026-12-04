@@ -1011,6 +1011,7 @@ fn run_record(session_id: &str, run: &RunPlan, inputs: Vec<String>, worktrees: &
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   }
 }
 

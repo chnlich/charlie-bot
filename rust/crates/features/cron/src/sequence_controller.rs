@@ -957,6 +957,7 @@ async fn register_step_run(
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   let guard = tree.control_lock().await;
   let run = tree.register_run_locked(&guard, leaf_id, run, Some(&task_spec_text)).await?;

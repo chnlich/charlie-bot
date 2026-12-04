@@ -1746,6 +1746,7 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   let guard = features.store.control_lock().await;
   features.store.register_run_locked(&guard, session_id, run, None).await?;
@@ -1843,6 +1844,7 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   let guard = features.store.control_lock().await;
   features.store.register_run_locked(&guard, session_id, original, None).await?;
@@ -2549,6 +2551,7 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
         raw_log_ref: None,
         events_ref: None,
         result_ref: None,
+        claimed_at: None,
       },
       None,
     )

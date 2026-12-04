@@ -174,6 +174,7 @@ async fn write_the_same_dispatch_facts() {
     ])
   });
   parse_event_lines(&mut rust_value);
+  drop_claimed_at(&mut rust_value);
   normalize_output(&mut python_value);
   normalize_output(&mut rust_value);
   assert_eq!(python_value, rust_value);
@@ -201,6 +202,16 @@ fn normalize_output(output: &mut Value) {
   let mut ids = HashMap::new();
   let mut next_id = 0usize;
   normalize_value(output, &mut ids, &mut next_id);
+}
+
+/// Leave `claimed_at` out of each run record. The Python reference predates the field; the rest of each record is still
+/// compared.
+fn drop_claimed_at(output: &mut Value) {
+  for node in output["nodes"].as_array_mut().expect("golden output has nodes") {
+    for run in node["runs"].as_array_mut().into_iter().flatten() {
+      run.as_object_mut().expect("a run record is an object").remove("claimed_at");
+    }
+  }
 }
 
 fn parse_event_lines(output: &mut Value) {

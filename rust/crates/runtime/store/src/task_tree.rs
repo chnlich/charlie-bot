@@ -3959,6 +3959,7 @@ pub(crate) mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     };
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &leaf.id, run, None).await.unwrap();
@@ -4415,6 +4416,7 @@ pub(crate) mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     }
   }
 

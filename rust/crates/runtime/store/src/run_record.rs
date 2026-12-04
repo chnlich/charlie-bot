@@ -26,6 +26,11 @@ pub struct RunRecord {
   pub kind: RunKind,
   #[serde(default)]
   pub input_event_ids: Vec<String>,
+  /// The moment the run last bound input ids to this record, written in the same record write as the ids. A run that
+  /// never launches has no `started_at`, so the order rule reads this time for its inputs. Left out until a run binds
+  /// an input, so records written before the field existed keep their form.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub claimed_at: Option<UtcDateTime>,
   #[serde(default)]
   pub task_spec_hash: Option<String>,
   #[serde(default)]

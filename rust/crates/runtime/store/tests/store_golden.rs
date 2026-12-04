@@ -1014,6 +1014,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   store.register_run_locked(&guard, &child.id, record, Some(&serde_json::to_string(&spec).unwrap())).await.unwrap();
   drop(guard);
@@ -1987,7 +1988,7 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], expected_checkpoi
   let actual_files = normalized_files_with_expected_checkpoints(root, expected_checkpoints);
   let mut actual = actual_files
     .into_iter()
-    .map(|(path, content)| (normalize_path(path.to_str().unwrap()), content))
+    .map(|(path, content)| (normalize_path(path.to_str().unwrap()), without_claimed_at(&content)))
     .collect::<Vec<_>>();
   let mut expected = expected_files
     .iter()
@@ -2432,6 +2433,7 @@ fn empty_run(id: &str, kind: RunKind) -> RunRecord {
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   }
 }
 
@@ -2452,17 +2454,27 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
   let relative = Path::new("sessions").join(RUN_SESSION_ID).join("data").join("runs").join(run_id);
   let python_dir = python_home.join(&relative);
   let rust_dir = rust_home.join(relative);
-  assert_eq!(
-    normalize_model(&python_dir.join("metadata.json")),
-    normalize_model(&rust_dir.join("metadata.json")),
-    "{operation}"
-  );
+  let python_metadata = normalize_model(&python_dir.join("metadata.json"));
+  assert!(!python_metadata.contains("\"claimed_at\""), "the recorded Python run predates claimed_at: {operation}");
+  let rust_metadata = normalize_model(&rust_dir.join("metadata.json"));
+  assert_eq!(python_metadata.as_bytes(), without_claimed_at(rust_metadata.as_bytes()), "{operation}");
   let python_spec = python_dir.join("task_spec.md");
   let rust_spec = rust_dir.join("task_spec.md");
   assert_eq!(python_spec.exists(), rust_spec.exists(), "{operation}");
   if python_spec.exists() {
     assert_eq!(fs::read(python_spec).unwrap(), fs::read(rust_spec).unwrap(), "{operation}");
   }
+}
+
+/// `text` without its `claimed_at` lines. The recorded Python output predates the field, and the store writes it only
+/// when a claim or a registration with input ids sets it; every other line is compared as written.
+fn without_claimed_at(text: &[u8]) -> Vec<u8> {
+  text
+    .split_inclusive(|byte| *byte == b'\n')
+    .filter(|line| !line.trim_ascii_start().starts_with(b"\"claimed_at\":"))
+    .flatten()
+    .copied()
+    .collect()
 }
 
 fn normalize_model(path: &Path) -> String {

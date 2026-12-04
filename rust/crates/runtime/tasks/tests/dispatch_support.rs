@@ -587,6 +587,7 @@ pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   }
 }
 

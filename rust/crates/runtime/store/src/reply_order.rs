@@ -1,9 +1,10 @@
 //! The order rule for answered user messages: which inputs a turn received, and whether a reply follows each receipt.
 //!
 //! A turn's received inputs are the input ids on its run record. An input's receipt time is the time of its
-//! `input_delivered` row under that run, or the run's start time when the turn received it as a start input. A reply
-//! answers a received input when the reply's log time is later than its receipt time. The rule reads only records the
-//! server already wrote, so a turn that a restart resumed is judged like a turn no restart interrupted.
+//! `input_delivered` row under that run, or else the run's start time when the turn received it as a start input, or
+//! else the run's claim time when the run never launched. A reply answers a received input when the reply's log time is
+//! later than its receipt time. The rule reads only records the server already wrote, so a turn that a restart resumed
+//! is judged like a turn no restart interrupted.
 //!
 //! Every reader that asks whether a user message was answered, or whether a message was ever received, calls this
 //! module. The web reply package, the chat-thread core, and the Discord and Feishu reads are the callers.
@@ -31,25 +32,52 @@ pub struct Receipt {
 }
 
 /// The inputs `run` received, in the order its record claims them. Each of its `input_event_ids` is timed by its
-/// `input_delivered` row under this run, or by the run's start time when no row exists.
+/// `input_delivered` row under this run, or else by the undelivered receipt time.
 ///
 /// The `input_delivered` row of another run never times this run's input.
 pub fn receipts<E: Borrow<ChatEvent>>(run: &RunRecord, events: &[E]) -> StoreResult<Vec<Receipt>> {
   let mut receipts = Vec::with_capacity(run.input_event_ids.len());
   for input_event_id in &run.input_event_ids {
-    let delivered_at = delivery_time(run, input_event_id, events)?;
-    let at = match delivered_at {
+    let at = match delivery_time(run, input_event_id, events)? {
       Some(at) => at,
-      None => run.started_at.ok_or_else(|| {
-        StoreError::new(format!(
-          "run {} received input {input_event_id} but records neither a delivery time nor a start time",
-          run.id
-        ))
-      })?,
+      None => undelivered_receipt_time(run, input_event_id, events)?,
     };
     receipts.push(Receipt { input_event_id: input_event_id.clone(), run_id: run.id.clone(), at });
   }
   Ok(receipts)
+}
+
+/// The receipt time of `run`'s input that no `input_delivered` row under this run times: the run's start time, else its
+/// claim time. A run recorded before claims carried a time has neither, so the input's own log time stands in for it,
+/// and the recovery is logged. An input whose event the loaded log lacks has no time to stand in.
+fn undelivered_receipt_time<E: Borrow<ChatEvent>>(
+  run: &RunRecord,
+  input_event_id: &str,
+  events: &[E],
+) -> StoreResult<UtcDateTime> {
+  if let Some(started_at) = run.started_at {
+    return Ok(started_at);
+  }
+  if let Some(claimed_at) = run.claimed_at {
+    return Ok(claimed_at);
+  }
+  let input = events
+    .iter()
+    .map(|event| -> &ChatEvent { event.borrow() })
+    .find(|event| event.get("id").and_then(CompactValue::as_str) == Some(input_event_id))
+    .ok_or_else(|| {
+      StoreError::new(format!(
+        "run {} received input {input_event_id}, which has no receipt time and whose event the loaded log lacks",
+        run.id
+      ))
+    })?;
+  tracing::info!(
+    target: "charliebot_store",
+    run_id = %run.id,
+    input_event_id,
+    "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"
+  );
+  event_time(input, "input")
 }
 
 /// The time of `run`'s `input_delivered` row for `input_event_id`, when the log holds one.
@@ -236,6 +264,75 @@ mod tests {
     assert_eq!(receipts[1].input_event_id, "delivered-input");
     assert_eq!(receipts[1].at, UtcDateTime::parse("2026-11-02T08:22:23.103374Z").unwrap());
     assert_eq!(receipts[1].run_id, "run-1");
+  }
+
+  #[test]
+  fn an_input_of_a_run_that_never_launched_is_timed_by_its_claim() {
+    let run: RunRecord = serde_json::from_value(json!({
+      "id": "run-1",
+      "session_id": "session",
+      "kind": "manager_turn",
+      "input_event_ids": ["queued-input"],
+      "claimed_at": "2026-11-02T08:21:00Z",
+    }))
+    .expect("the run record decodes");
+    let events: [ChatEvent; 0] = [];
+
+    let receipts = receipts(&run, &events).expect("the receipts read");
+
+    assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-02T08:21:00Z").unwrap());
+  }
+
+  #[test]
+  fn a_queued_run_recorded_without_a_time_is_timed_by_its_input_event_in_the_running_turn() {
+    let (_home, store) = crate::store::test_support::make_test_store();
+    let session_id = "session";
+    write_run(
+      &store,
+      session_id,
+      json!({
+        "id": "legacy-run",
+        "session_id": session_id,
+        "kind": "manager_turn",
+        "input_event_ids": ["legacy-input"],
+      }),
+    );
+    let events = [event(json!({"type": "user", "id": "legacy-input", "timestamp": "2026-11-02T08:20:00Z"}))];
+
+    let receipts = running_receipts(&store, session_id, &events).expect("the running turn's receipts read");
+
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].input_event_id, "legacy-input");
+    assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-02T08:20:00Z").unwrap());
+  }
+
+  /// A claim writes the input ids and their claim time in one record write, and registering a run with input ids
+  /// stamps the same time, so a run that never launches keeps a time for its input.
+  #[tokio::test]
+  async fn an_input_bound_to_a_run_is_stamped_with_the_same_record_write() {
+    let (_home, store) = crate::store::test_support::make_test_store();
+    let run = |id: &str, inputs: Value| {
+      serde_json::from_value::<RunRecord>(json!({
+        "id": id,
+        "session_id": "synthetic",
+        "kind": "manager_turn",
+        "input_event_ids": inputs,
+      }))
+      .unwrap()
+    };
+    let guard = store.control_lock().await;
+    store.register_run_locked(&guard, "synthetic", run("run-claimed", json!([])), None).await.unwrap();
+    assert!(store.read_run_sync("synthetic", "run-claimed").unwrap().unwrap().claimed_at.is_none());
+
+    store.claim_input_events_locked(&guard, "synthetic", "run-claimed", &["input-a".to_string()]).unwrap();
+
+    let claimed = store.read_run_sync("synthetic", "run-claimed").unwrap().unwrap();
+    assert_eq!(claimed.input_event_ids, ["input-a"]);
+    assert!(claimed.claimed_at.is_some(), "the claim writes its time with the input ids");
+
+    store.register_run_locked(&guard, "synthetic", run("run-retry", json!(["input-b"])), None).await.unwrap();
+    let registered = store.read_run_sync("synthetic", "run-retry").unwrap().unwrap();
+    assert!(registered.claimed_at.is_some(), "a run registered with inputs is stamped as it is written");
   }
 
   #[test]

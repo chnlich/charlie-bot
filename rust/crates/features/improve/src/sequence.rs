@@ -247,6 +247,7 @@ async fn register_iteration_run(
     raw_log_ref: None,
     events_ref: None,
     result_ref: None,
+    claimed_at: None,
   };
   {
     let guard = tree.control_lock().await;

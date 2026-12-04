@@ -126,6 +126,8 @@ with a trailing `\n`. A non-JSON line, or a falsy or unparsable `timestamp`, sta
 - `records_generation(&self) -> u64`; `mark_sidebar_dirty(&self, session_id: &str)`
 
 Run records keep the stored field order and reject unknown fields. Their JSON writes are atomic.
+`claimed_at` is set in the same write as `input_event_ids`, by `claim_input_events_locked` and by registration with
+input ids. A record that binds no input omits it.
 `RunOrder::Descending` reads the `(started_at, id)` order backwards. A page cursor carries its order (`d` is set
 only when descending), and a cursor read under the other order is refused with an error that names both orders.
 `register_run_locked`, retry creation, finish and `claim_input_events_locked` require `ControlGuard`. Control facts

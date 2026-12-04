@@ -676,6 +676,7 @@ mod tests {
       raw_log_ref: None,
       events_ref: None,
       result_ref: None,
+      claimed_at: None,
     };
     let guard = features.store.control_lock().await;
     features.store.register_run_locked(&guard, session_id, record, Some("synthetic cron run")).await.unwrap();

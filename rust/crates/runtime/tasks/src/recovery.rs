@@ -1765,6 +1765,7 @@ mod tests {
       started_at: started_at.map(|text| UtcDateTime::parse(text).expect("the synthetic time parses")),
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: None,
       base_branch: None,
       branch_name: None,

@@ -36,6 +36,7 @@ mod recovery_refusal;
 pub mod review;
 pub mod review_text;
 pub mod routes;
+mod run_error;
 pub mod run_support;
 pub mod session_anchors;
 pub mod session_archive;

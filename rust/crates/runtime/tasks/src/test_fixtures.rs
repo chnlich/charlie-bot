@@ -194,6 +194,7 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: None,
     base_branch: None,
     branch_name: None,
@@ -234,9 +235,12 @@ pub fn work_item(queue: &Arc<MasterQueue>, features: &Arc<FeatureContext>, sessi
       Box::pin(async { Ok(()) })
     }),
     on_task_finish: Arc::new(
-      |_: Option<String>, _: i32, _: Map<String, Value>, _: Value| -> BoxFuture<'static, anyhow::Result<bool>> {
-        Box::pin(async { Ok(false) })
-      },
+      |_: Option<String>,
+       _: i32,
+       _: Map<String, Value>,
+       _: Value,
+       _: Option<String>|
+       -> BoxFuture<'static, anyhow::Result<bool>> { Box::pin(async { Ok(false) }) },
     ),
     extra_env: None,
     cancel,

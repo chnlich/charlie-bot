@@ -997,13 +997,36 @@ async fn test_worker_relay_limit_names_each_unavailable_account() -> anyhow::Res
 
   let message = error.message.clone();
   assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Other);
-  assert!(message.starts_with("Claude account relay limit reached (3 relays in one run; "), "{message}");
+  // The run ends on a lost login, so the refusal names the login that was lost last and its reason.
+  assert!(
+    message.starts_with("account=c reason=auth_failed: Claude account relay limit reached (3 relays in one run; "),
+    "{message}"
+  );
   assert!(message.ends_with("this run did not complete."), "{message}");
   for label in ["main", "a", "b", "c"] {
     assert!(message.contains(&format!("{label}: auth-failure cooldown until")), "{message}");
   }
   assert!(message.contains("UTC"), "{message}");
   assert_eq!(scripts.builds().len(), 1 + claude_relay::MAX_RELAYS_PER_TURN);
+  Ok(())
+}
+
+/// A run whose login is lost with no other login to relay to ends refused, and the refusal names the account and the
+/// reason. The run's end writes this message as its error text, so the run record says why the run ended.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_worker_login_failure_with_no_other_login_refuses_naming_the_account_and_reason() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  make_transcript(&root.claude("main"), CC_ID)?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let scripts = Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1)]);
+  let config = pooled_config(&root, &["main"], &[], &scripts.token)?;
+  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
+
+  let error = refusal(task_worker.run().await.expect_err("the run ends on its lost login"));
+
+  assert!(error.message.starts_with("account=main reason=auth_failed: "), "{}", error.message);
   Ok(())
 }
 
@@ -1694,7 +1717,9 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
         fresh_native_context: false,
       },
       on_task_spawn: Arc::new(|_pid, _pid_start| Box::pin(async { Ok(()) })),
-      on_task_finish: Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) })),
+      on_task_finish: Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| {
+        Box::pin(async { Ok(false) })
+      }),
       extra_env: None,
       backend_option: setup
         .cfg

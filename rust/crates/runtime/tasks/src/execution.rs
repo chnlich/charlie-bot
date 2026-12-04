@@ -63,6 +63,7 @@ use crate::no_work;
 use crate::prompts::{self, PromptSnapshot, TaskPromptError};
 use crate::review;
 use crate::review_text;
+use crate::run_error;
 use crate::session_anchors;
 use crate::spawner_backends;
 use crate::spawner_prompt;
@@ -358,7 +359,9 @@ impl TaskExecutionAdapter {
     if let Some((run_id, message)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member
       // to run on either. The run lands terminal first, so no reader mistakes it for one waiting to launch.
-      self.dispatch.finish_run(session_id, &run_id, RunOutcome::new(RunOutcomeKind::Failed)).await?;
+      let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
+      outcome.error = Some(message.clone());
+      self.dispatch.finish_run(session_id, &run_id, outcome).await?;
       self
         .features
         .store
@@ -2640,7 +2643,7 @@ impl TaskExecutionAdapter {
     let run_id = run_id.to_string();
     let option = option.clone();
     let meta = meta.clone();
-    Arc::new(move |native_session_id, exit_code, extras, done_event| {
+    Arc::new(move |native_session_id, exit_code, extras, done_event, run_error_text| {
       let features = Arc::clone(&features);
       let dispatch = Arc::clone(&dispatch);
       let adapter = adapter.clone();
@@ -2711,6 +2714,7 @@ impl TaskExecutionAdapter {
           let mut outcome = RunOutcome::new(kind);
           outcome.exit_code = Some(exit_code);
           outcome.ended_at = ended_at;
+          outcome.error = run_error_text;
           persist_done(session_id.clone(), done_event).await?;
           features.store.record_finish_locked(&guard, &session_id, &run_id, outcome.clone()).await?;
           drop(guard);
@@ -3008,6 +3012,7 @@ impl TaskExecutionAdapter {
       self.record_launch_error_event(session_id, run_id, &error_text, None).await?;
       let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
       outcome.exit_code = Some(-1);
+      outcome.error = Some(error_text.clone());
       self.dispatch.finish_run(session_id, run_id, outcome).await?;
       if meta.profile == TaskProfile::Manager {
         self.record_turn_launch_notice(session_id, run_id, &error_text).await?;
@@ -3405,6 +3410,7 @@ fn manager_run_record(session_id: &str, run_id: &str, backend: &str, model: Opti
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: None,
     base_branch: None,
     branch_name: None,
@@ -3815,7 +3821,9 @@ mod tests {
         fresh_native_context: false,
       },
       on_task_spawn: Arc::new(|_pid, _pid_start| Box::pin(async { Ok(()) })),
-      on_task_finish: Arc::new(|_cc_session_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) })),
+      on_task_finish: Arc::new(|_cc_session_id, _exit_code, _extras, _done_event, _run_error| {
+        Box::pin(async { Ok(false) })
+      }),
       backend_option: None,
       extra_claude_flags: None,
       uploaded_files: None,

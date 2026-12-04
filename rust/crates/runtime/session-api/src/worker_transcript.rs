@@ -676,6 +676,7 @@ mod tests {
       started_at,
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: None,
       base_branch: None,
       branch_name: None,
@@ -707,6 +708,7 @@ mod tests {
           input_event_ids: Vec::new(),
           exit_code: Some(if outcome == RunOutcomeKind::Success { 0 } else { 1 }),
           ended_at: Some(ended_at),
+          error: None,
         },
       )
       .await

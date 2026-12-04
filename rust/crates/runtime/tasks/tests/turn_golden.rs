@@ -698,7 +698,7 @@ async fn run_fresh_case(
   std::fs::create_dir_all(&transport_dir)?;
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
-    Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) }));
+    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
   queue
     .run_message(MasterTurnRequest {
       cfg,
@@ -755,7 +755,7 @@ async fn run_resume_case(
   std::fs::create_dir_all(&transport_dir)?;
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
-    Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) }));
+    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
   let receiver = queue
     .enqueue_master_resume(MasterResumeRequest {
       cfg,
@@ -804,7 +804,7 @@ fn noop_task_spawn() -> TaskSpawnCallback {
 }
 
 fn noop_task_finish() -> TaskFinishCallback {
-  Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) }))
+  Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }))
 }
 
 async fn run_turn(
@@ -2018,6 +2018,7 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: None,
     base_branch: None,
     branch_name: None,
@@ -2116,6 +2117,7 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: None,
     base_branch: None,
     branch_name: None,
@@ -2826,6 +2828,7 @@ async fn assert_task_run_shutdown_shape(backend_type: &str, expected_unread: boo
         started_at: None,
         ended_at: None,
         exit_code: None,
+        error: None,
         repo_path: None,
         base_branch: None,
         branch_name: None,

@@ -535,16 +535,15 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       // A keyed round forwards its login's token once, when it starts, so it cannot relay: its decision ends the round.
       // A lost forwarded token says nothing about the local login it was copied from, so that login is not marked.
       if keyed_round(ctx) {
-        return Err(
-          claude_relay::keyed_round_refusal(
-            &self.state,
-            &ctx.cfg,
-            Some(&ctx.option.model),
-            account_pool.as_deref(),
-            &decision,
-          )
-          .map_err(|error| refused(error, MemberFailure::Other, None))?,
-        );
+        let refusal = claude_relay::keyed_round_refusal(
+          &self.state,
+          &ctx.cfg,
+          Some(&ctx.option.model),
+          account_pool.as_deref(),
+          &decision,
+        )
+        .map_err(|error| refused(error, MemberFailure::Other, None))?;
+        return Err(claude_relay::lost_login_refusal(&decision, &pooled.account.label, refusal));
       }
       if decision == claude_relay::LOGIN_FAILED {
         master_cc_relay::report_login_failure(&self.state, ctx, &pooled.account)
@@ -561,7 +560,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       )
       .map_err(|error| refused(error, MemberFailure::Other, None))?
       {
-        return Err(cap_refusal);
+        return Err(claude_relay::lost_login_refusal(&decision, &pooled.account.label, cap_refusal));
       }
       let relays = pooled.relays + 1;
       let placement = master_cc_relay::prepare_relay(
@@ -573,7 +572,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         &pooled.used,
         relays,
       )
-      .await?;
+      .await
+      .map_err(|refusal| claude_relay::lost_login_refusal(&decision, &pooled.account.label, refusal))?;
       if ctx.kind == LaunchKind::Turn {
         (ctx.record_account)(placement.account.label.clone())
           .await

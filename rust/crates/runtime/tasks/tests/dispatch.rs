@@ -854,7 +854,7 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     adapter.manager_finish_recorder(&task, "run-turn", &option, PathBuf::from("raw-log.jsonl"), None, persist_done);
 
   let handled =
-    on_finish(Some("native-session".to_string()), 0, Map::new(), make_master_done_event(0, false)).await.unwrap();
+    on_finish(Some("native-session".to_string()), 0, Map::new(), make_master_done_event(0, false), None).await.unwrap();
 
   assert!(handled);
   assert_eq!(*raw_log_at_master_done.lock().unwrap(), [Some("raw-log.jsonl".to_string())]);

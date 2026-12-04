@@ -995,6 +995,7 @@ fn run_record(session_id: &str, run: &RunPlan, inputs: Vec<String>, worktrees: &
     started_at: Some(utc(run.started_at)),
     ended_at: finished.then(|| utc(run.ended_at)),
     exit_code: finished.then_some(0),
+    error: None,
     repo_path: work.then(|| LAB_REPO.to_string()),
     base_branch: work.then(|| "main".to_string()),
     branch_name: work.then(|| format!("charliebot/task-{}", &run.id[..8])),

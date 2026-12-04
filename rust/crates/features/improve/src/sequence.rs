@@ -234,6 +234,7 @@ async fn register_iteration_run(
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: Some(pin.repo_path.to_string()),
     base_branch: Some(pin.base_branch.to_string()),
     branch_name: Some(pin.work_branch.to_string()),

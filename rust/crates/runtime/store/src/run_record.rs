@@ -57,6 +57,11 @@ pub struct RunRecord {
   pub ended_at: Option<UtcDateTime>,
   #[serde(default)]
   pub exit_code: Option<i32>,
+  /// The error text that ended a failed run: the error that raised it, or the failure its events and stderr name. A
+  /// login failure's text names the account and `reason=auth_failed`. Left out of runs that ended cleanly, so records
+  /// written before the field existed keep their form.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
   #[serde(default)]
   pub repo_path: Option<String>,
   #[serde(default)]

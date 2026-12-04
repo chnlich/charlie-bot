@@ -815,6 +815,9 @@ async fn a_failed_run_reports_its_error_result_instead_of_the_stderr_tail() -> a
     .filter_map(|event| event["content"].as_str())
     .collect();
   assert_eq!(failure_rows, ["API Error: 402 the upstream rejected the request"], "one failure row carries the result");
+  let run = stack.store().read_run_sync(&worker.id, "run-work")?.context("the failed run is recorded")?;
+  assert_eq!(run.exit_code, Some(1), "{run:?}");
+  assert_eq!(run.error.as_deref(), Some("API Error: 402 the upstream rejected the request"), "{run:?}");
   settle_node(&stack, &manager.id).await?;
   Ok(())
 }

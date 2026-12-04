@@ -358,12 +358,14 @@ pub struct RunOutcome {
   pub input_event_ids: Vec<String>,
   pub exit_code: Option<i32>,
   pub ended_at: Option<UtcDateTime>,
+  /// The error text of a failed run, mirrored on the run record (`RunRecord::error`).
+  pub error: Option<String>,
 }
 
 impl RunOutcome {
   /// Build a terminal result with an empty input list and no supplied exit details.
   pub fn new(outcome: RunOutcomeKind) -> Self {
-    Self { outcome, input_event_ids: Vec::new(), exit_code: None, ended_at: None }
+    Self { outcome, input_event_ids: Vec::new(), exit_code: None, ended_at: None, error: None }
   }
 }
 
@@ -978,6 +980,7 @@ impl Store {
       started_at: None,
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: fields.repo_path,
       base_branch: fields.base_branch,
       branch_name: fields.branch_name,
@@ -1103,6 +1106,9 @@ impl Store {
         if outcome.exit_code.is_some() {
           run.exit_code = outcome.exit_code;
         }
+        if outcome.error.is_some() {
+          run.error = outcome.error.clone();
+        }
         changed = true;
       }
       if changed {
@@ -1135,6 +1141,7 @@ impl Store {
     self.clear_run_busy(session_id, run_id);
     run.ended_at = Some(outcome.ended_at.unwrap_or_else(UtcDateTime::now));
     run.exit_code = outcome.exit_code;
+    run.error = outcome.error.clone();
     run.input_event_ids = input_event_ids;
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
@@ -1676,6 +1683,7 @@ mod tests {
       started_at: None,
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: None,
       base_branch: None,
       branch_name: None,
@@ -1750,6 +1758,7 @@ mod tests {
       started_at: Some(UtcDateTime::parse("2025-02-03T04:05:06.123456Z").unwrap()),
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: None,
       base_branch: None,
       branch_name: None,

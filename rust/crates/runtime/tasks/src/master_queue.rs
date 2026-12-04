@@ -573,6 +573,7 @@ impl MasterQueue {
       result.exit_code,
       result.finish_extras.clone(),
       done_event.clone(),
+      result.error_msg.clone(),
     )
     .await?;
     if !finish_handled {
@@ -1230,7 +1231,7 @@ mod tests {
   ) -> TaskFinishCallback {
     let features = Arc::clone(features);
     let session_id = session_id.to_string();
-    Arc::new(move |_: Option<String>, _: i32, _: Map<String, Value>, _: Value| {
+    Arc::new(move |_: Option<String>, _: i32, _: Map<String, Value>, _: Value, _: Option<String>| {
       let features = Arc::clone(&features);
       let session_id = session_id.clone();
       let observed = Arc::clone(&observed);

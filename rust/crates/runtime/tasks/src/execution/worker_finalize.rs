@@ -40,6 +40,7 @@ impl TaskExecutionAdapter {
     let mut finish = RunOutcome::new(outcome_kind);
     finish.exit_code = Some(if error.is_empty() { exit_code } else { -1 });
     finish.ended_at = ended_at;
+    finish.error = run_error::worker_error_text(&run_dir, error, exit_code).await?;
     if let Err(finish_error) = self.dispatch.finish_run(session_id, run_id, finish).await {
       tracing::error!(
         target: "charliebot_tasks",

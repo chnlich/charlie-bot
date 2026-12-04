@@ -1084,6 +1084,7 @@ async fn repeat_finish_fills_only_empty_end_metadata() -> anyhow::Result<()> {
     input_event_ids: Vec::new(),
     exit_code: Some(-1),
     ended_at: Some(ended),
+    error: None,
   };
   stack.dispatch.finish_run(&worker.id, "run-half", first_repeat).await?;
   let run = stack.store().read_run_sync(&worker.id, "run-half")?.expect("the run is recorded");
@@ -1098,6 +1099,7 @@ async fn repeat_finish_fills_only_empty_end_metadata() -> anyhow::Result<()> {
     input_event_ids: Vec::new(),
     exit_code: Some(-2),
     ended_at: Some(later),
+    error: None,
   };
   stack.dispatch.finish_run(&worker.id, "run-half", second_repeat).await?;
   let run = stack.store().read_run_sync(&worker.id, "run-half")?.expect("the run is recorded");
@@ -2441,6 +2443,8 @@ async fn child_manager_run_error_notifies_the_parent_once() -> anyhow::Result<()
   let content = notices[0]["content"].as_str().context("the notice carries its text")?;
   assert!(content.contains("synthetic turn failure"), "{content}");
   assert!(content.contains(&run_id), "{content}");
+  let run = stack.store().read_run_sync(&child.id, &run_id)?.context("the child's turn is recorded")?;
+  assert_eq!(run.error.as_deref(), Some("synthetic turn failure"), "{run:?}");
   Ok(())
 }
 
@@ -2548,7 +2552,7 @@ async fn refuse_manager_turn(stack: &Stack, manager: &SessionMetadata, run_id: &
   std::fs::create_dir_all(&transport_dir)?;
   let on_task_spawn: TaskSpawnCallback = Arc::new(|_pid, _start| Box::pin(async { Ok(()) }));
   let on_task_finish: TaskFinishCallback =
-    Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) }));
+    Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| Box::pin(async { Ok(false) }));
   let queue = stack.features.startup.require::<MasterQueue>()?;
   let callbacks = queue.session_callbacks(Arc::clone(&stack.features), Arc::new(|_| Ok((false, String::new()))));
   queue

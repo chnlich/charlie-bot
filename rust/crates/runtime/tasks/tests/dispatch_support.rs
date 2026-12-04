@@ -578,6 +578,7 @@ pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: None,
     base_branch: None,
     branch_name: None,

@@ -376,6 +376,18 @@ pub fn keyed_round_refusal(
   }
 }
 
+/// The refusal of a run that a lost login ends: its message names the login's account and `reason=auth_failed`, so the
+/// run record says why the run ended. Any other decision passes the refusal through unchanged.
+pub fn lost_login_refusal(decision: &str, account: &str, refusal: LaunchRefused) -> LaunchRefused {
+  if decision != LOGIN_FAILED {
+    return refusal;
+  }
+  LaunchRefused {
+    message: format!("account={account} reason={LOGIN_REASON_AUTH_FAILED}: {}", refusal.message),
+    ..refusal
+  }
+}
+
 pub fn login_required_event(account: &claude_config::ClaudeAccount, reason: &str) -> Value {
   json!({
     "type": event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED,

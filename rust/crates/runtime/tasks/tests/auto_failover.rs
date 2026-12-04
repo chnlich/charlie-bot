@@ -570,7 +570,14 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),
     (FINISH_FAILURE_REASON.to_string(), json!(backend_availability::REASON_QUOTA_ERROR)),
   ]);
-  recorder(Some("native".to_string()), 1, extras, json!({"type": "master_done"})).await?;
+  recorder(
+    Some("native".to_string()),
+    1,
+    extras,
+    json!({"type": "master_done"}),
+    Some("Claude account pool has no available account".to_string()),
+  )
+  .await?;
   let runs = settle(&stack, &session.id).await?;
 
   let retry = retry_of(&runs, &run);

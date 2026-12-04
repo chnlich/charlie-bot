@@ -944,6 +944,7 @@ async fn register_step_run(
     started_at: None,
     ended_at: None,
     exit_code: None,
+    error: None,
     repo_path: task.repo.clone(),
     base_branch: None,
     branch_name: None,

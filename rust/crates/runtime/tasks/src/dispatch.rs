@@ -1123,6 +1123,7 @@ mod tests {
       started_at: None,
       ended_at: None,
       exit_code: None,
+      error: None,
       repo_path: None,
       base_branch: None,
       branch_name: None,

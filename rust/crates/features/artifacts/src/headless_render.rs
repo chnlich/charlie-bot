@@ -39,7 +39,7 @@ static RENDERER: OnceLock<Mutex<Option<WarmRenderer>>> = OnceLock::new();
 /// The page heights that tests fake, keyed by the Chrome path that measures them. Verbs run the assertions on the
 /// blocking pool, so a fake set on the test thread would not reach them. A path is unique to one test's fixture.
 #[cfg(test)]
-static TEST_HEIGHTS: Mutex<Vec<(PathBuf, i32)>> = Mutex::new(Vec::new());
+static TEST_MARKERS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 static RENDERER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -78,7 +78,7 @@ impl WarmRenderer {
     }
   }
 
-  fn render_height(&mut self, probe_uri: &str) -> Result<i32, String> {
+  fn render_marker(&mut self, probe_uri: &str) -> Result<String, String> {
     let needs_launch =
       self.process.is_none() || self.process_exited().map_err(|error| error.to_string())? || self.socket.is_none();
     if needs_launch {
@@ -89,7 +89,7 @@ impl WarmRenderer {
     }
     self.deadline = Some(Instant::now() + HEADLESS_RENDER_TIMEOUT);
     match self.render_once(probe_uri) {
-      Ok(height) => Ok(height),
+      Ok(marker) => Ok(marker),
       Err(failure) => {
         let tail = self.stderr_tail().map_err(|error| error.to_string())?;
         self.close().map_err(|error| format!("{error:#}"))?;
@@ -109,7 +109,7 @@ impl WarmRenderer {
     }
   }
 
-  fn render_once(&mut self, probe_uri: &str) -> Result<i32, RenderFailure> {
+  fn render_once(&mut self, probe_uri: &str) -> Result<String, RenderFailure> {
     self.pending.clear();
     self.command("Page.enable", Map::new())?;
     self.command(
@@ -128,7 +128,12 @@ impl WarmRenderer {
       let reply = self.command("Runtime.evaluate", params.clone())?;
       let value = reply.get("result").and_then(|result| result.get("result")).and_then(|result| result.get("value"));
       if let Some(value) = value.filter(|value| !value.is_null()) {
-        return int_value(value).map_err(RenderFailure::Value);
+        return match value.as_str() {
+          Some(marker) => Ok(marker.to_owned()),
+          None => {
+            Err(RenderFailure::Value(format!("headless renderer returned a non-text page-height marker: {value}")))
+          }
+        };
       }
       if self.deadline.is_some_and(|deadline| Instant::now() > deadline) {
         return Err(RenderFailure::Value(
@@ -399,10 +404,11 @@ impl WarmRenderer {
   }
 }
 
-pub(crate) fn render_height(chrome_bin: &Path, probe_uri: &str) -> Result<i32, String> {
+/// The raw text of the probe's `page-height` marker. The page-height report parses it.
+pub(crate) fn render_marker(chrome_bin: &Path, probe_uri: &str) -> Result<String, String> {
   #[cfg(test)]
-  if let Some(height) = test_height(chrome_bin) {
-    return Ok(height);
+  if let Some(marker) = test_marker(chrome_bin) {
+    return Ok(marker);
   }
   let renderer = RENDERER.get_or_init(|| Mutex::new(None));
   let mut guard = renderer.lock().map_err(|error| error.to_string())?;
@@ -412,18 +418,22 @@ pub(crate) fn render_height(chrome_bin: &Path, probe_uri: &str) -> Result<i32, S
     }
     *guard = Some(WarmRenderer::new(chrome_bin.to_path_buf()));
   }
-  guard.as_mut().expect("the renderer was created").render_height(probe_uri)
+  guard.as_mut().expect("the renderer was created").render_marker(probe_uri)
 }
 
 #[cfg(test)]
-fn test_height(chrome_bin: &Path) -> Option<i32> {
-  let heights = TEST_HEIGHTS.lock().expect("the test height table is not poisoned");
-  heights.iter().find(|(path, _)| path.as_path() == chrome_bin).map(|(_, height)| *height)
+fn test_marker(chrome_bin: &Path) -> Option<String> {
+  let markers = TEST_MARKERS.lock().expect("the test marker table is not poisoned");
+  markers.iter().find(|(path, _)| path.as_path() == chrome_bin).map(|(_, marker)| marker.clone())
 }
 
+/// Makes the fake renderer at `chrome_bin` answer every probe with `marker`, the raw `page-height` text.
 #[cfg(test)]
-pub(crate) fn set_test_height(chrome_bin: &Path, height: i32) {
-  TEST_HEIGHTS.lock().expect("the test height table is not poisoned").push((chrome_bin.to_path_buf(), height));
+pub(crate) fn set_test_height(chrome_bin: &Path, marker: &str) {
+  TEST_MARKERS
+    .lock()
+    .expect("the test marker table is not poisoned")
+    .push((chrome_bin.to_path_buf(), marker.to_owned()));
 }
 
 pub(crate) fn close_renderer() -> anyhow::Result<()> {
@@ -860,26 +870,6 @@ fn is_load_event(value: &Value) -> bool {
   value.get("method").and_then(Value::as_str) == Some("Page.loadEventFired")
 }
 
-fn int_value(value: &Value) -> Result<i32, String> {
-  match value {
-    Value::String(text) => decimal_integer(text),
-    Value::Number(number) => number.to_string().parse::<i32>().map_err(|error| error.to_string()),
-    Value::Bool(value) => Ok(i32::from(*value)),
-    _ => Err(format!("invalid literal for int(): {}", text_repr::value_str(value))),
-  }
-}
-
-fn decimal_integer(text: &str) -> Result<i32, String> {
-  let mut digits = String::with_capacity(text.len());
-  for character in text.chars() {
-    let Some(digit) = str_methods::decimal_value(character) else {
-      return Err(format!("invalid literal for int() with base 10: {}", text_repr::str_repr(text)));
-    };
-    digits.push(char::from(b'0' + digit));
-  }
-  digits.parse::<i32>().map_err(|error| error.to_string())
-}
-
 fn os_error(error: &std::io::Error, path: &Path) -> String {
   match error.kind() {
     ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::AlreadyExists | ErrorKind::InvalidInput => {
@@ -984,7 +974,7 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn test_render_height_launches_once_and_serves_warm() {
+  fn test_render_marker_launches_once_and_serves_warm() {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the DevTools port binds");
     let port = listener.local_addr().expect("the DevTools address is available").port();
@@ -992,8 +982,8 @@ mod tests {
     let chrome = chrome_stub(directory.path(), port, &launches);
     let server = cdp_server(listener, 1, "800");
     let mut renderer = WarmRenderer::new(chrome);
-    assert_eq!(renderer.render_height("file:///synthetic/page.html").unwrap(), 800);
-    assert_eq!(renderer.render_height("file:///synthetic/page.html").unwrap(), 800);
+    assert_eq!(renderer.render_marker("file:///synthetic/page.html").unwrap(), "800");
+    assert_eq!(renderer.render_marker("file:///synthetic/page.html").unwrap(), "800");
     renderer.close().unwrap();
     server.join().unwrap();
     assert_eq!(fs::read_to_string(launches).unwrap().lines().count(), 1);
@@ -1009,10 +999,10 @@ mod tests {
     let chrome = chrome_stub(directory.path(), port, &launches);
     let server = cdp_server(listener, 2, "800");
     let mut renderer = WarmRenderer::new(chrome);
-    assert_eq!(renderer.render_height("file:///synthetic/page.html").unwrap(), 800);
+    assert_eq!(renderer.render_marker("file:///synthetic/page.html").unwrap(), "800");
     renderer.process.as_mut().unwrap().kill().unwrap();
     renderer.process.as_mut().unwrap().wait().unwrap();
-    assert_eq!(renderer.render_height("file:///synthetic/page.html").unwrap(), 800);
+    assert_eq!(renderer.render_marker("file:///synthetic/page.html").unwrap(), "800");
     renderer.close().unwrap();
     server.join().unwrap();
     assert_eq!(fs::read_to_string(launches).unwrap().lines().count(), 2);
@@ -1024,7 +1014,7 @@ mod tests {
     let directory = tempfile::tempdir().expect("a temporary directory exists");
     let chrome = chrome_program(directory.path(), json!([{"stderr": "synthetic renderer failure\n"}, {"exit": 1}]));
     let mut renderer = WarmRenderer::new(chrome.clone());
-    let error = renderer.render_height("file:///synthetic/page.html").unwrap_err();
+    let error = renderer.render_marker("file:///synthetic/page.html").unwrap_err();
     assert_eq!(
       error,
       format!(
@@ -1342,10 +1332,10 @@ mod tests {
     let port = listener.local_addr().expect("the DevTools address is available").port();
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");
-    assert_eq!(render_height(&chrome, "file:///synthetic/page.html").unwrap(), 800);
+    assert_eq!(render_marker(&chrome, "file:///synthetic/page.html").unwrap(), "800");
     let profile = RENDERER
       .get()
-      .expect("render_height created the renderer")
+      .expect("render_marker created the renderer")
       .lock()
       .unwrap()
       .as_ref()
@@ -1396,7 +1386,7 @@ mod tests {
     let chrome = chrome_stub(directory.path(), port, &directory.path().join("launches.txt"));
     let server = cdp_server(listener, 1, "800");
     let mut renderer = WarmRenderer::new(chrome);
-    assert_eq!(renderer.render_height("file:///synthetic/page.html").unwrap(), 800);
+    assert_eq!(renderer.render_marker("file:///synthetic/page.html").unwrap(), "800");
     let profile = renderer.user_data_dir.as_ref().unwrap().path().to_path_buf();
     renderer.close().unwrap();
     server.join().unwrap();

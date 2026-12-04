@@ -6,6 +6,7 @@ pub mod auto_switch;
 pub mod autonamer;
 mod backend_retry;
 pub mod cold_read;
+pub mod cold_read_trim;
 pub mod completion;
 pub mod completion_evidence;
 pub mod delegate_origin;

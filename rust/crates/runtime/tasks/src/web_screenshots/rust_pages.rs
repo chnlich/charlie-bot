@@ -72,6 +72,10 @@ mod harness {
     ),
     (
       "rust/crates/features/artifacts/src/artifact_check.rs",
+      "its assertions match the markup of a page that a writer sends, and it builds no page",
+    ),
+    (
+      "rust/crates/features/artifacts/src/height_report.rs",
       "its probe page is a temporary file that headless Chrome loads from disk, so no server sends it",
     ),
     (

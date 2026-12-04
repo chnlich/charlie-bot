@@ -408,7 +408,8 @@ mod tests {
     // The fake Chrome is the chrome-stub helper. Inject its measured height so no renderer runs.
     let home = tempfile::tempdir().unwrap();
     let chrome = crate::test_support::chrome_program(home.path(), json!([{"exit": 0}]));
-    crate::headless_render::set_test_height(&chrome, 2600);
+    let marker = r#"{"height":2600,"top":[{"label":"5 · div.fork","px":812}]}"#;
+    crate::headless_render::set_test_height(&chrome, marker);
     std::fs::write(home.path().join("config.yaml"), format!("headless_chrome_bin: {}\n", chrome.display())).unwrap();
     let artifact = home.path().join("page.html");
     let waiting_page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
@@ -433,7 +434,10 @@ mod tests {
 
     assert_eq!(output.exit, 0, "{}", output.stdout);
     assert!(
-      output.stdout.contains("ok page-height 2600 px: 600 px over the 2000 px target; fold secondary material"),
+      output.stdout.contains(concat!(
+        "ok page-height 2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain ",
+        "(tallest open: 5 · div.fork 812 px)"
+      )),
       "{}",
       output.stdout
     );
@@ -444,7 +448,7 @@ mod tests {
   fn the_artifact_check_fail_line_shows_each_user_text_hit_and_its_fix() {
     let home = tempfile::tempdir().unwrap();
     let chrome = crate::test_support::chrome_program(home.path(), json!([{"exit": 0}]));
-    crate::headless_render::set_test_height(&chrome, 2600);
+    crate::headless_render::set_test_height(&chrome, "2600");
     let mut config = format!("headless_chrome_bin: {}\n", chrome.display());
     config.push_str("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
     std::fs::write(home.path().join("config.yaml"), config).unwrap();

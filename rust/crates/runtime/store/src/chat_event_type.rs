@@ -64,6 +64,7 @@ pub(crate) enum ChatEventType {
   TaskDelegated,
   TaskImported,
   TaskInputAcknowledged,
+  ListenerMoved,
   TaskReopened,
   TaskTriggered,
   Thinking,
@@ -168,6 +169,7 @@ impl ChatEventType {
       Some(event_types::TASK_DELEGATED) => Self::TaskDelegated,
       Some(event_types::TASK_IMPORTED) => Self::TaskImported,
       Some(event_types::TASK_INPUT_ACKNOWLEDGED) => Self::TaskInputAcknowledged,
+      Some(event_types::LISTENER_MOVED) => Self::ListenerMoved,
       Some(event_types::TASK_REOPENED) => Self::TaskReopened,
       Some(event_types::TASK_TRIGGERED) => Self::TaskTriggered,
       Some(event_types::THINKING) => Self::Thinking,
@@ -248,6 +250,7 @@ impl ChatEventType {
       | Self::TaskClosed
       | Self::TaskDelegated
       | Self::TaskInputAcknowledged
+      | Self::ListenerMoved
       | Self::TaskReopened
       | Self::Error
       | Self::QuotaFailover

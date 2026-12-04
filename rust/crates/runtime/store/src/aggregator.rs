@@ -966,7 +966,7 @@ fn render_builtin<E: EventFields>(
         .unwrap_or_else(|| json!(""));
       json!({"role": "system", "content": format!("Task reopened: {}", event_str(&reason)).trim_end()})
     }
-    ChatEventType::TaskInputAcknowledged => render_task_input_acknowledged(event)?,
+    ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => render_task_input_acknowledged(event)?,
     ChatEventType::DiscordReply
     | ChatEventType::SlackReply
     | ChatEventType::WebAskCheck
@@ -1248,6 +1248,7 @@ pub fn run_tool_call_count<E: EventFields>(events: &[&E]) -> usize {
       | ChatEventType::TaskDelegated
       | ChatEventType::TaskImported
       | ChatEventType::TaskInputAcknowledged
+      | ChatEventType::ListenerMoved
       | ChatEventType::TaskReopened
       | ChatEventType::TaskTriggered
       | ChatEventType::Thinking
@@ -1368,6 +1369,7 @@ pub fn run_last_tool<E: EventFields>(events: &[&E]) -> Option<Value> {
       | ChatEventType::TaskDelegated
       | ChatEventType::TaskImported
       | ChatEventType::TaskInputAcknowledged
+      | ChatEventType::ListenerMoved
       | ChatEventType::TaskReopened
       | ChatEventType::TaskTriggered
       | ChatEventType::Thinking
@@ -1518,6 +1520,7 @@ pub fn run_last_text<E: EventFields>(events: &[&E]) -> StoreResult<Option<Value>
       | ChatEventType::TaskDelegated
       | ChatEventType::TaskImported
       | ChatEventType::TaskInputAcknowledged
+      | ChatEventType::ListenerMoved
       | ChatEventType::TaskReopened
       | ChatEventType::TaskTriggered
       | ChatEventType::Thinking

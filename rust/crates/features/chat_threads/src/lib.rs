@@ -9,6 +9,7 @@ pub mod backfill;
 pub mod channel_service;
 pub mod config;
 mod entry;
+pub mod listener;
 pub mod listener_connection;
 pub mod reply_event;
 mod sidebar;
@@ -16,6 +17,7 @@ pub mod summon;
 pub mod summon_backlog;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+pub mod thread_base;
 pub mod thread_entry;
 mod thread_message;
 pub mod thread_read;
@@ -30,7 +32,7 @@ mod tests {
   fn register_adds_the_router_and_the_sidebar_view() {
     let mut registry = Registry::new();
     registry.register_package("features.chat_threads", super::register).expect("the package registers");
-    assert_eq!(registry.routers().len(), 1);
+    assert_eq!(registry.routers().len(), 2);
     assert_eq!(registry.sidebar_contributions().count(), 1);
   }
 }

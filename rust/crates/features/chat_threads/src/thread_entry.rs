@@ -49,37 +49,37 @@ use charliebot_core::event_types;
 use charliebot_core::paths;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, REPLY_BUDGET_CHARS, is_over_budget};
 use charliebot_core::str_methods;
+use charliebot_registry::FeatureContext;
 use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_registry::turn::{DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE};
-use charliebot_registry::{FeatureContext, StateError};
 use charliebot_store::ChatEvent;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::reply_order::{self, Receipt};
-use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{CompactValue, CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::master_queue;
 use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::{TextReadError, read_text};
 use charliebot_tasks::turn_hooks::received_receipts;
-use charliebot_triggers::triggers::{TriggerCreateError, TriggerManager};
 use chrono_tz::Tz;
-use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::archive_policy;
 use crate::summon_backlog::{unread_before_mention, with_backlog};
+use charliebot_store::listener_files;
+
+use crate::listener::arrival;
+use crate::listener::backfill;
+use crate::thread_base::blocking;
+pub use crate::thread_base::{
+  LINKED_PAGES_LINE, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
+  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_floor, follow_wake_label,
+};
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
-/// The page-delivery sentence every platform's contract line carries: the reply path posts the text as written and
-/// refuses a file-server link (`LINKED_PAGES_LINE`).
-pub const LINKED_PAGES_LINE: &str = concat!(
-  "Linked pages: publish each page with `charliebot publish <path>` and write the URL it prints into the reply; ",
-  "a CharlieBot file-server link refuses the reply."
-);
 /// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
 pub const MESSAGE_IDS: &str = "message_ids";
 /// The red-line doc every platform's contract carries.
@@ -93,10 +93,6 @@ const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs
 static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
 /// How much of an unread message's text the 412 refusal carries.
 const TEXT_PREVIEW_CHARS: usize = 200;
-/// A thread-follow batch sleeps out this quiet delay from its newest message.
-const FOLLOW_QUIET_SECONDS: i64 = 10;
-/// A follow chain never runs past this cap from its first message.
-const FOLLOW_CHAIN_CAP_SECONDS: i64 = 300;
 /// The house timezone of session display names.
 const HOUSE_TIMEZONE: Tz = chrono_tz::America::Los_Angeles;
 /// The notice a lost summon's thread receives.
@@ -105,8 +101,6 @@ const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server resta
 /// The notice a thread receives when neither its round nor its nudge round replied.
 pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention; the details are in the session log. \
   Mention me again for a thread answer.";
-/// The follow-trigger floor the label carries.
-static FOLLOW_FLOOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"floor=([0-9.]+)").expect("valid pattern"));
 static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
 static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
   LazyLock::new(|| StdMutex::new(HashMap::new()));
@@ -121,71 +115,6 @@ pub fn session_lock_for(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
   let lock = Arc::new(tokio::sync::Mutex::new(()));
   locks.insert(session_id.to_string(), Arc::downgrade(&lock));
   lock
-}
-
-/// One platform's facts the shared helpers and the entries agree on (`ThreadPlatform`). `name` is the summon
-/// event-block key and the prefix of every persisted marker. `id_key` orders the platform's message ids.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ThreadPlatform {
-  /// The summon event-block key and the marker prefix (`slack`, `discord`).
-  pub name: &'static str,
-  /// The name the platform's text shows (`Slack`, `Discord`).
-  pub display_name: &'static str,
-  /// The platform's reply event type.
-  pub reply_event_type: &'static str,
-  /// The event type of the platform's persisted ack audit record.
-  pub ack_event_type: &'static str,
-  /// The command the reply-format contract names for posting a reply.
-  pub reply_command: &'static str,
-  /// The platform's per-message character limit (`max_post_chars`).
-  pub max_post_chars: usize,
-  /// The platform's scope doc name under `prompts/`: what personal information may enter the platform's threads. The
-  /// host's `prompts/` may hold a file of this name that replaces the repo's.
-  pub scope_doc: &'static str,
-  /// The label prefix of the session's armed thread-follow record.
-  pub follow_trigger_prefix: &'static str,
-  /// The ordering of the platform's message ids.
-  pub id_key: IdOrdering,
-  /// Whether a failed post is looked up again before the retry. True where a failed write can land without a key the
-  /// platform enforces (Slack). False where the post carries one (Discord's nonce, Feishu's reply uuid).
-  pub recheck_after_failed_post: bool,
-  /// The thread origin field in the platform's metadata slot.
-  pub origin_field: &'static str,
-  /// The newest consumed message id field in the platform's metadata slot.
-  pub watermark_field: &'static str,
-  /// The key naming a message id in readbacks and refusals (`ts` for Slack, `id` for Discord).
-  pub id_label: &'static str,
-  /// The summon-block key of the mention message. A block without it carries no ack to clear.
-  pub mention_key: &'static str,
-  /// The summon-block keys a failed turn copies to its recovery nudge.
-  pub block_keys: &'static [&'static str],
-  /// The whole summon input: one fixed line naming the platform and the event.
-  pub summon_line: &'static str,
-}
-
-impl ThreadPlatform {
-  /// Event payload key of the thread's no-reply notice marker (`notice_key`).
-  pub fn notice_key(&self) -> String {
-    format!("{}_notice", self.name)
-  }
-
-  /// Event payload key of the lost-summon backfill marker (`backfill_key`).
-  pub fn backfill_key(&self) -> String {
-    format!("{}_backfill", self.name)
-  }
-
-  /// The key naming the thread's newest consumed message id in the read and ack readbacks (`watermark_key`).
-  pub fn watermark_key(&self) -> String {
-    format!("watermark_{}", self.id_label)
-  }
-
-  /// The platform line every platform's contract part opens with (`platform_line`).
-  pub fn platform_line(&self) -> String {
-    format!(
-      "Platform: {}. Reply command: `{} --file <path>`. Per-message limit: {} characters. {LINKED_PAGES_LINE}",
-      self.display_name, self.reply_command, self.max_post_chars
-    )
-  }
 }
 
 /// Read one event as the `Value` form these helpers check, from either an owned value or the
@@ -209,113 +138,6 @@ impl ThreadEventData for ChatEvent {
 impl ThreadEventData for SharedChatEvent {
   fn event_value(&self) -> Value {
     self.as_ref().to_value()
-  }
-}
-
-/// The platform face the entries work through (`ThreadAdapter`): one implementation per platform over its client.
-/// The adapter carries its platform description, so each helper reads the platform from the adapter it was handed.
-pub trait ThreadAdapter: Send + Sync {
-  /// The platform this adapter speaks for (the ABC's `platform` attribute).
-  fn platform(&self) -> &ThreadPlatform;
-
-  /// Post one keyed text message into the thread `address` names.
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
-
-  /// Find this bot's message for `post_key`, using its content and lower timestamp bound when the platform needs them.
-  fn find_own_post_by_key<'a>(
-    &'a self,
-    address: &'a Value,
-    post_key: &'a str,
-    text: &'a str,
-    created_after: &'a str,
-    messages: Option<&'a [ThreadMessage]>,
-  ) -> BoxFuture<'a, anyhow::Result<bool>>;
-
-  /// Light the summon ack the summon block carries.
-  fn add_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, anyhow::Result<()>>;
-
-  /// Clear the summon ack the summon block carries.
-  fn remove_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, anyhow::Result<()>>;
-
-  /// The thread `origin` names: every message, in platform order.
-  fn read_thread<'a>(
-    &'a self,
-    origin: &'a Value,
-    config: &'a CharlieBotConfig,
-  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>>;
-
-  /// The thread's eligible messages, in platform order.
-  fn read_eligible<'a>(
-    &'a self,
-    origin: &'a Value,
-    config: &'a CharlieBotConfig,
-  ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
-    Box::pin(async move {
-      Ok(self.read_thread(origin, config).await?.into_iter().filter(|message| message.eligible).collect())
-    })
-  }
-
-  /// The address object `post` accepts for the thread `origin` names.
-  fn address_of(&self, origin: &Value) -> Value;
-
-  /// The log fields naming the thread `address` points at, as one JSON object.
-  fn log_fields(&self, address: &Value) -> Value;
-}
-
-/// The detail of a refusal: a plain text, or the structured 412 payload of `ThreadReplyError`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ThreadDetail {
-  Text(String),
-  Structured(Value),
-}
-
-/// A refusal of a thread entry: the HTTP status it maps to and its detail (`ThreadReplyError`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ThreadReplyError {
-  pub status: StatusCode,
-  pub detail: ThreadDetail,
-}
-
-impl Display for ThreadReplyError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    match &self.detail {
-      ThreadDetail::Text(text) => f.write_str(text),
-      ThreadDetail::Structured(value) => write!(f, "{value}"),
-    }
-  }
-}
-
-impl ThreadReplyError {
-  /// A refusal with a plain text detail.
-  pub fn refused(status: StatusCode, detail: impl Into<String>) -> Self {
-    Self { status, detail: ThreadDetail::Text(detail.into()) }
-  }
-
-  /// An unplanned failure of a store or runtime call. It is logged here and answered as an unhandled failure
-  /// is: 500 with the text "Internal Server Error".
-  pub fn failure(error: impl Display) -> Self {
-    tracing::error!(error = %error, "thread_entry_failed");
-    Self::refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
-  }
-}
-
-impl std::error::Error for ThreadReplyError {}
-
-impl From<StoreError> for ThreadReplyError {
-  fn from(error: StoreError) -> Self {
-    Self::failure(error)
-  }
-}
-
-impl From<StateError> for ThreadReplyError {
-  fn from(error: StateError) -> Self {
-    Self::failure(error)
-  }
-}
-
-impl From<anyhow::Error> for ThreadReplyError {
-  fn from(error: anyhow::Error) -> Self {
-    Self::failure(error)
   }
 }
 
@@ -394,16 +216,6 @@ pub fn thread_reply_segment(contract: ThreadReplyContract) -> RuleSegment {
     .map(|source_ref| PromptSource { scope: SCOPE_BASE.to_string(), source_ref, source_session_id: None })
     .collect();
   RuleSegment { text: contract.text, sources, delivery: DELIVERY_FULL.to_string() }
-}
-
-/// The armed follow trigger's label: the platform prefix and the chain floor id (`follow_wake_label`).
-pub fn follow_wake_label(platform: &ThreadPlatform, floor: &str) -> String {
-  format!("{} floor={floor}", platform.follow_trigger_prefix)
-}
-
-/// The `floor=<id>` value on a follow-trigger label, or None when the label carries none (`follow_floor`).
-pub fn follow_floor(label: &str) -> Option<String> {
-  FOLLOW_FLOOR_RE.captures(label).map(|captures| captures[1].to_string())
 }
 
 /// Split `text` into chunks of at most `limit` characters for sequential posting.
@@ -694,11 +506,6 @@ fn origin_of<'a>(meta: &'a SessionMetadata, platform: &ThreadPlatform) -> Option
   meta.extra(platform.origin_field).filter(|origin| !origin.is_null())
 }
 
-/// The session's newest consumed message id, or None before any consumption.
-pub(crate) fn watermark_of(meta: &SessionMetadata, platform: &ThreadPlatform) -> Option<String> {
-  meta.extra(platform.watermark_field).and_then(Value::as_str).map(str::to_string)
-}
-
 /// Load the session and its thread origin for a reply-path entry (`require_thread_session`).
 pub async fn require_thread_session(
   platform: &ThreadPlatform,
@@ -710,12 +517,31 @@ pub async fn require_thread_session(
     .get_session(session_id)
     .await?
     .ok_or_else(|| ThreadReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))?;
-  let Some(origin) = origin_of(&meta, platform).cloned() else {
+  let home = arrival::home_of(features)?;
+  // A session that listens to a place answers that place. A stored origin that names the place keeps its fields.
+  if let Some((key, _)) = listener_files::listener_of_session(&home, platform.name, session_id)? {
+    let origin =
+      match origin_of(&meta, platform).filter(|stored| (platform.listener.key_of)(stored).as_deref() == Some(&key)) {
+        Some(stored) => stored.clone(),
+        None => (platform.listener.origin_of_key)(&key).ok_or_else(|| {
+          ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
+        })?,
+      };
+    return Ok(ThreadSession { meta, origin });
+  }
+  // A session with no listener answers the thread it was summoned from (the summon rule), unless another session
+  // listens to that thread now.
+  let origin = origin_of(&meta, platform).cloned().ok_or_else(|| {
+    ThreadReplyError::refused(StatusCode::CONFLICT, format!("Session has no {} thread", platform.display_name))
+  })?;
+  let key = (platform.listener.key_of)(&origin)
+    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no thread key", platform.name)))?;
+  if listener_files::read_listener(&home, platform.name, &key)?.is_some() {
     return Err(ThreadReplyError::refused(
       StatusCode::CONFLICT,
-      format!("Session has no {} thread", platform.display_name),
+      format!("Session no longer listens to this {} thread", platform.display_name),
     ));
-  };
+  }
   Ok(ThreadSession { meta, origin })
 }
 
@@ -729,7 +555,7 @@ pub async fn assert_thread_fresh(
   let platform = adapter.platform();
   let session = require_thread_session(platform, features, session_id).await?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let watermark = watermark_of(&session.meta, platform);
+  let watermark = arrival::read_point(features, platform, &session.origin)?;
   let messages = adapter.read_thread(&session.origin, &config).await.map_err(ThreadReplyError::failure)?;
   assert_thread_fresh_messages(platform, watermark.as_deref(), &messages)
 }
@@ -829,7 +655,11 @@ pub async fn post_reply_with_caller_context(
   }
 
   let thread_messages = adapter.read_thread(&session.origin, &config).await.map_err(ThreadReplyError::failure)?;
-  assert_thread_fresh_messages(platform, watermark_of(&session.meta, platform).as_deref(), &thread_messages)?;
+  assert_thread_fresh_messages(
+    platform,
+    arrival::read_point(features, platform, &session.origin)?.as_deref(),
+    &thread_messages,
+  )?;
   let post_request_id = request_id
     .map(str::to_string)
     .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
@@ -1060,7 +890,7 @@ pub async fn ack_messages(
       format!("Unknown or ineligible message id: {unknown}"),
     ));
   }
-  let mut watermark = watermark_of(&session.meta, platform);
+  let mut watermark = arrival::read_point(features, platform, &session.origin)?;
   let ceiling = ids.last().expect("the set is not empty").clone();
   let floor = watermark.as_deref().map(|watermark| platform.id_key.key(watermark));
   let ceiling_key = platform.id_key.key(&ceiling);
@@ -1075,16 +905,7 @@ pub async fn ack_messages(
     ));
   }
   if floor.is_none_or(|floor| ceiling_key > floor) {
-    features
-      .store
-      .update_slot_fields_at(
-        session_id,
-        platform.name,
-        Map::from_iter([(platform.watermark_field.to_string(), json!(ceiling))]),
-        UtcDateTime::now(),
-      )
-      .await?
-      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the ack")))?;
+    arrival::advance_read_point(features, platform, &session.origin, session_id, &ceiling).await?;
     watermark = Some(ceiling.clone());
   }
   features
@@ -1368,120 +1189,16 @@ pub async fn backfill_lost_summons(
   Ok(reported)
 }
 
-/// The session's pending thread-follow trigger records, at most one by construction (`armed_follow_triggers`).
-pub async fn armed_follow_triggers(
-  platform: &ThreadPlatform,
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<Vec<PendingTrigger>, ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
-  Ok(
-    triggers
-      .list_triggers(session_id)
-      .await?
-      .into_iter()
-      .filter(|trigger| {
-        trigger.status == TriggerStatus::Pending && trigger.message.starts_with(platform.follow_trigger_prefix)
-      })
-      .collect(),
-  )
-}
-
-/// Cancel every armed thread-follow trigger of the session. Returns how many (`cancel_armed_follow_triggers`).
-pub async fn cancel_armed_follow_triggers(
-  platform: &ThreadPlatform,
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<usize, ThreadReplyError> {
-  let armed = armed_follow_triggers(platform, features, session_id).await?;
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
-  for trigger in &armed {
-    triggers.cancel_trigger(session_id, &trigger.id).await?;
-  }
-  Ok(armed.len())
-}
-
-/// Cancel-then-create the session's one persisted follow trigger. Returns the fresh record (`arm_follow_trigger`).
-///
-/// The replaced record's `created_at` and floor id are read before the cancel: the new record keeps that `created_at`
-/// as the chain's start, so a steady trickle still flushes at `chain_start + FOLLOW_CHAIN_CAP_SECONDS`. The label keeps
-/// the chain's oldest unacked id as its floor. An archived session arms nothing and logs
-/// `<name>_follow_trigger_not_armed_archived`. The re-arm is never rejected by the pending-trigger limit.
-pub async fn arm_follow_trigger(
-  platform: &ThreadPlatform,
-  features: &FeatureContext,
-  session_id: &str,
-  floor: &str,
-  log_fields: &Value,
-) -> Result<Option<PendingTrigger>, ThreadReplyError> {
-  let triggers = features.startup.require::<Arc<TriggerManager>>()?;
-  let mut floor = floor.to_string();
-  let mut chain_start: Option<UtcDateTime> = None;
-  for old in armed_follow_triggers(platform, features, session_id).await? {
-    if chain_start.is_none() {
-      chain_start = Some(old.created_at);
-      if let Some(parsed) = follow_floor(&old.message) {
-        floor = parsed;
-      }
-    }
-    triggers.cancel_trigger(session_id, &old.id).await?;
-  }
-  let now = UtcDateTime::now();
-  let start = chain_start.unwrap_or(now);
-  let fire_at = (now.into_inner() + time::Duration::seconds(FOLLOW_QUIET_SECONDS))
-    .min(start.into_inner() + time::Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
-  let delay = (fire_at - now.into_inner()).whole_seconds().max(0);
-  match triggers
-    .create_trigger(session_id, delay, &follow_wake_label(platform, &floor), None, None, Some(start), false)
-    .await
-  {
-    Ok(trigger) => {
-      let event = format!("{}_follow_trigger_armed", platform.name);
-      tracing::info!(
-        %event,
-        session = session_id,
-        thread = %log_fields,
-        floor_id = %floor,
-        fire_at = %trigger.fire_at.to_isoformat_text(),
-        chain_start = %start.to_isoformat_text(),
-      );
-      Ok(Some(trigger))
-    }
-    Err(TriggerCreateError::Archived(error)) => {
-      let event = format!("{}_follow_trigger_not_armed_archived", platform.name);
-      tracing::info!(%event, session = session_id, thread = %log_fields, error = %error);
-      Ok(None)
-    }
-    Err(error) => Err(ThreadReplyError::failure(error)),
-  }
-}
-
-/// The mention round consumes its own id: advance the watermark to it and cancel the armed follows (`consume_mention`).
+/// The mention round claims its thread for the session and cancels the armed follows (`consume_mention`).
 pub async fn consume_mention(
   platform: &ThreadPlatform,
   features: &FeatureContext,
   session_id: &str,
+  origin: &Value,
+  label: &str,
   mention_id: &str,
 ) -> Result<(), ThreadReplyError> {
-  let meta = features
-    .store
-    .get_session(session_id)
-    .await?
-    .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
-  let watermark = watermark_of(&meta, platform);
-  // A missing watermark or an older one takes this mention. The mention's own id is never jumped over.
-  if watermark.as_deref().is_none_or(|watermark| platform.id_key.key(watermark) < platform.id_key.key(mention_id)) {
-    features
-      .store
-      .update_slot_fields_at(
-        session_id,
-        platform.name,
-        Map::from_iter([(platform.watermark_field.to_string(), json!(mention_id))]),
-        UtcDateTime::now(),
-      )
-      .await?
-      .ok_or_else(|| ThreadReplyError::failure(format!("session {session_id} vanished during the mention")))?;
-  }
+  arrival::claim_thread_for_mention(platform, features, session_id, origin, label, mention_id).await?;
   let cancelled = cancel_armed_follow_triggers(platform, features, session_id).await?;
   if cancelled > 0 {
     let event = format!("{}_follow_trigger_cancelled_for_mention", platform.name);
@@ -1592,14 +1309,14 @@ async fn summon_backlog(
   mention_id: &str,
 ) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
   let platform = adapter.platform();
-  let meta = features
+  features
     .store
     .get_session(session_id)
     .await?
     .ok_or_else(|| ThreadReplyError::failure(format!("the summon path resolves session {session_id} first")))?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let messages = adapter.read_eligible(origin, &config).await.map_err(ThreadReplyError::failure)?;
-  let watermark = watermark_of(&meta, platform);
+  let watermark = arrival::read_point(features, platform, origin)?;
   Ok(unread_before_mention(&messages, watermark.as_deref(), mention_id, platform.id_key))
 }
 
@@ -1721,7 +1438,7 @@ pub async fn accept_summon(
       }),
     )
     .await?;
-  consume_mention(platform, features, session_id, mention_id).await?;
+  consume_mention(platform, features, session_id, summon.origin, summon.label, mention_id).await?;
   let round_event_id =
     stored.get("id").and_then(ChatEvent::as_str).expect("a persisted event carries its id").to_string();
   let event = format!("{}_mention_round_started", platform.name);
@@ -1739,16 +1456,6 @@ pub async fn accept_summon(
   let block = summon.block.clone();
   spawn_logged(format!("{}-ack-{session_id}", platform.name), async move { adapter_for_ack.add_ack(&block).await });
   Ok(session_id.to_string())
-}
-
-/// Whether a session is archived, by its own status or by an archived task ancestor. A non-mention message to an
-/// archived session is skipped: only a mention reopens it (`accept_summon`).
-async fn archived_for_follow(features: &FeatureContext, meta: &SessionMetadata) -> Result<bool, ThreadReplyError> {
-  if meta.status == SessionStatus::Archived {
-    return Ok(true);
-  }
-  let session_id = meta.id.clone();
-  blocking(features, move |store| store.archived_of(&session_id)).await
 }
 
 /// Arm the session's follow trigger for one eligible thread message. The session id when armed (`follow_message`).
@@ -1771,83 +1478,24 @@ pub async fn follow_message(
   if !origin_matches(origin) {
     return Ok(None);
   }
-  let watermark = watermark_of(&meta, platform);
-  if watermark.as_deref().is_some_and(|watermark| platform.id_key.key(message_id) <= platform.id_key.key(watermark)) {
+  // The read point is the cheap early-out: a message at or below it is already stored.
+  if arrival::read_point(features, platform, origin)?
+    .is_some_and(|point| !arrival::id_after(platform, message_id, &point))
+  {
     return Ok(None);
   }
-  let log_fields = adapter.log_fields(&adapter.address_of(origin));
-  if archived_for_follow(features, &meta).await? {
-    let event = format!("{}_follow_skipped_archived", platform.name);
-    tracing::info!(%event, session = session_id, thread = %log_fields);
+  if !arrival::listened_by(features, platform, origin, session_id)? || archived_for_follow(features, &meta).await? {
     return Ok(None);
   }
-  if !archive_policy::record_inbound(features, session_id).await? {
-    let event = format!("{}_follow_skipped_archived", platform.name);
-    tracing::info!(%event, session = session_id, thread = %log_fields);
-    return Ok(None);
-  }
-  let trigger = arm_follow_trigger(platform, features, session_id, message_id, &log_fields).await?;
-  Ok(trigger.map(|_| session_id.to_string()))
+  Ok(backfill::catch_up(adapter, features, session_id, origin).await?.then(|| session_id.to_string()))
 }
 
-/// Arm the follow trigger of every followed session holding unread messages. Returns the count
-/// (`backfill_followed_threads`). Each armed session arms exactly once. A failing thread is logged and skipped.
+/// Catch every listened thread of the platform up on a socket connection (`backfill_followed_threads`).
 pub async fn backfill_followed_threads(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
 ) -> Result<usize, ThreadReplyError> {
-  let platform = adapter.platform();
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let (active, archived) = blocking(features, |store| {
-    Ok((store.list_sessions_readonly(SessionStatus::Active)?, store.list_sessions_readonly(SessionStatus::Archived)?))
-  })
-  .await?;
-  let mut armed = 0;
-  let active_then_archived = active.iter().chain(archived.iter());
-  for meta in active_then_archived {
-    let Some(origin) = origin_of(meta, platform) else {
-      continue;
-    };
-    let log_fields = adapter.log_fields(&adapter.address_of(origin));
-    let outcome: Result<Option<PendingTrigger>, ThreadReplyError> = async {
-      let unread = unread_messages(adapter.as_ref(), origin, &config, watermark_of(meta, platform).as_deref()).await?;
-      let Some(first) = unread.first() else {
-        return Ok(None);
-      };
-      if archived_for_follow(features, meta).await? {
-        let event = format!("{}_follow_skipped_archived", platform.name);
-        tracing::info!(%event, session = %meta.id, thread = %log_fields);
-        return Ok(None);
-      }
-      if !charliebot_registry::colleague_gate::admits_wake(features, &meta.id, &follow_wake_label(platform, &first.id))
-        .await
-      {
-        let event = format!("{}_follow_backfill_not_admitted", platform.name);
-        tracing::info!(%event, session = %meta.id, thread = %log_fields);
-        return Ok(None);
-      }
-      if !archive_policy::record_inbound(features, &meta.id).await? {
-        let event = format!("{}_follow_skipped_archived", platform.name);
-        tracing::info!(%event, session = %meta.id, thread = %log_fields);
-        return Ok(None);
-      }
-      arm_follow_trigger(platform, features, &meta.id, &first.id, &log_fields).await
-    }
-    .await;
-    match outcome {
-      Ok(Some(_)) => armed += 1,
-      Ok(None) => {}
-      Err(error) => {
-        let event = format!("{}_follow_backfill_thread_failed", platform.name);
-        tracing::warn!(%event, session = %meta.id, thread = %log_fields, error = %error);
-      }
-    }
-  }
-  if armed > 0 {
-    let event = format!("{}_follow_backfill_armed", platform.name);
-    tracing::info!(%event, sessions = armed);
-  }
-  Ok(armed)
+  backfill::backfill_threads(adapter, features).await
 }
 
 /// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers
@@ -1911,17 +1559,6 @@ pub async fn load_chat_events(
 ) -> Result<Arc<Vec<SharedChatEvent>>, ThreadReplyError> {
   let session_id = session_id.to_string();
   blocking(features, move |store| store.load_chat_events_shared_sync(&session_id)).await
-}
-
-/// Run one blocking store read on a worker thread.
-async fn blocking<T, F>(features: &FeatureContext, read: F) -> Result<T, ThreadReplyError>
-where
-  T: Send + 'static,
-  F: FnOnce(&Store) -> StoreResult<T> + Send + 'static,
-{
-  let store = Arc::clone(&features.store);
-  let joined = tokio::task::spawn_blocking(move || read(&store)).await;
-  Ok(joined.map_err(ThreadReplyError::failure)??)
 }
 
 /// Run `future` as its own task. A failure logs `background_task_failed`.

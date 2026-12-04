@@ -37,5 +37,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("discord", THREAD_SLOT.origin_field)?;
+  registry.listener_platform("discord", Arc::new(crate::listener_platform::DiscordListenerPlatform));
   registry.turn_contribution("discord", Arc::new(DiscordTurnContribution))
 }

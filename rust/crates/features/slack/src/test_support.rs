@@ -1,5 +1,6 @@
 //! Slack test fixtures backed by the store, and a local Slack Web API and Socket Mode fake.
 
+use std::collections::BTreeMap;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_registry::colleague_gate::ColleagueGate;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
+use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, Store, TaskCaller};
 use charliebot_tasks::completion::TaskCompletion;
@@ -243,7 +245,32 @@ impl Home {
       "slack_origin".to_string(),
       json!({"team_id": "T_TEST", "channel_id": "C_TEST", "thread_ts": thread_ts}),
     )]);
-    self.features.store.create_task(request, TaskCaller::System, slots).await.expect("the thread session creates")
+    let meta =
+      self.features.store.create_task(request, TaskCaller::System, slots).await.expect("the thread session creates");
+    // The summon that starts a thread session listens to its thread, as the summon path does.
+    self.listen_thread(session_id, thread_ts, None).await;
+    meta
+  }
+
+  /// The listener file of the Slack thread `thread_ts` (channel `C_TEST` of `T_TEST`) for the session, read up to `point`.
+  pub(crate) async fn listen_thread(&self, session_id: &str, thread_ts: &str, point: Option<&str>) {
+    let home = charliebot_chat_threads::listener::arrival::home_of(&self.features).expect("the home resolves");
+    let file = ListenerFile {
+      session_id: session_id.to_string(),
+      label: format!("Slack thread {thread_ts}"),
+      read_points: point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default(),
+    };
+    let guard = self.features.store.control_lock().await;
+    listener_files::write_listener(&home, "slack", &format!("T_TEST-C_TEST-{thread_ts}"), &file, &guard)
+      .expect("the listener file writes");
+  }
+
+  /// The read point of the Slack thread `thread_ts` as its listener file holds it.
+  pub(crate) fn read_point(&self, thread_ts: &str) -> Option<String> {
+    let home = charliebot_chat_threads::listener::arrival::home_of(&self.features).expect("the home resolves");
+    listener_files::read_listener(&home, "slack", &format!("T_TEST-C_TEST-{thread_ts}"))
+      .expect("the listener file reads")
+      .and_then(|file| file.read_points.get(thread_ts).cloned())
   }
 
   pub(crate) fn launches(&self) -> Vec<(String, Vec<Value>)> {

@@ -6,6 +6,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use charliebot_chat_threads::listener::arrival;
 use charliebot_chat_threads::thread_entry::ThreadEventData;
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::event_types;
@@ -299,7 +300,8 @@ async fn follow_wake_admitted(features: &FeatureContext, client: &SlackClient, s
   let (channel, thread_ts) = thread_of(origin)?;
   let config = features.config.get().context("load config")?;
   let slack = config.section::<SlackConfig>(NAME);
-  let watermark = meta.extra(SLACK.watermark_field).and_then(Value::as_str);
+  let watermark = arrival::read_point(features, &SLACK, origin)?;
+  let watermark = watermark.as_deref();
   let colleague_user_id = session_colleague_sender(features, session_id, &slack.colleague_user_ids);
   let messages = match client.get_thread_replies(channel, thread_ts).await {
     Ok(messages) => messages,

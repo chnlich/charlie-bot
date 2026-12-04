@@ -2,13 +2,16 @@
 //! handler and recorded, so a test checks the calls the client made and the answers it read. A [`Home`] is the
 //! store-backed feature context the listener tests run against.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::thread_contract::FEISHU;
 use charliebot_core::config::BackendOption;
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::{FeatureContext, StartupState};
+use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, Store, TaskCaller};
 use charliebot_triggers::triggers::TriggerManager;
@@ -120,12 +123,9 @@ impl Home {
     Self { _dir: dir, features }
   }
 
-  /// The creation of a Feishu-origin manager session with an optional read watermark.
+  /// The creation of a Feishu-origin manager session. With a read watermark, its listener file holds the read point.
   pub async fn thread_session(&self, session_id: &str, origin: Value, watermark: Option<&str>) -> String {
-    let mut slots = Map::from_iter([(crate::metadata::FEISHU_ORIGIN.to_string(), origin)]);
-    if let Some(watermark) = watermark {
-      slots.insert(crate::metadata::FEISHU_WATERMARK_ID.to_string(), json!(watermark));
-    }
+    let slots = Map::from_iter([(crate::metadata::FEISHU_ORIGIN.to_string(), origin.clone())]);
     let request = CreateTask {
       request_id: format!("root-{session_id}"),
       task_parent_id: None,
@@ -136,13 +136,34 @@ impl Home {
       group: None,
       session_id: Some(session_id.to_string()),
     };
-    self
+    let id = self
       .features
       .store
       .create_task(request, TaskCaller::Operator, slots)
       .await
       .expect("the Feishu test session is created")
-      .id
+      .id;
+    if let Some(watermark) = watermark {
+      let home = charliebot_chat_threads::listener::arrival::home_of(&self.features).expect("the home resolves");
+      let key = (FEISHU.listener.key_of)(&origin).expect("the origin names a place");
+      let thread = (FEISHU.listener.thread_of)(&origin).expect("the origin names a thread");
+      let file = ListenerFile {
+        session_id: id.clone(),
+        label: "Feishu test session".to_string(),
+        read_points: BTreeMap::from([(thread, watermark.to_string())]),
+      };
+      let guard = self.features.store.control_lock().await;
+      listener_files::write_listener(&home, FEISHU.name, &key, &file, &guard).expect("the listener file writes");
+    }
+    id
+  }
+
+  /// The read point of the session's topic as its listener file holds it; None when the file or the point is absent.
+  pub async fn read_point(&self, session_id: &str) -> Option<String> {
+    let meta = self.meta(session_id).await;
+    let origin = meta.extra(crate::metadata::FEISHU_ORIGIN).filter(|origin| !origin.is_null())?.clone();
+    charliebot_chat_threads::listener::arrival::read_point(&self.features, &FEISHU, &origin)
+      .expect("the read point reads")
   }
 
   /// The session metadata as the store reads it.

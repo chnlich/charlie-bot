@@ -212,17 +212,7 @@ mod tests {
   async fn gated_route_412_then_ack_then_reply_posts() {
     let home = Home::for_thread_reply();
     let session = home.thread_session("synthetic-slack-session", "1700000000.000100").await;
-    home
-      .features
-      .store
-      .update_slot_fields(
-        &session.id,
-        "slack",
-        Map::from_iter([("slack_watermark_ts".to_string(), json!("1700000000.000050"))]),
-      )
-      .await
-      .unwrap()
-      .expect("the Slack session remains present");
+    home.listen_thread(&session.id, "1700000000.000100", Some("1700000000.000050")).await;
     let api = FakeApi::start(&[]).await;
     api.set_thread_messages(vec![
       json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "summon"}),

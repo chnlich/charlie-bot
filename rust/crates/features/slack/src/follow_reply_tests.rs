@@ -36,6 +36,8 @@ async fn operator_reply_shapes_arm_the_follow_like_a_plain_reply() {
   for subtype in REPLY_SHAPES {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
+    // The follow reads the thread above its read point, so the reply is in the thread.
+    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": LATER_TS, "text": "follow up"})]);
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
 

@@ -4,11 +4,12 @@
 
 use std::time::Duration;
 
-/// One internal-API method. No CLI path uses another.
+/// One internal-API method. Each CLI path names the methods it sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
   Get,
   Post,
+  Put,
   Patch,
 }
 

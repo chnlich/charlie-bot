@@ -9,6 +9,7 @@ mod discord_commands;
 pub mod discord_listener;
 mod entry;
 mod event_types;
+mod listener_platform;
 pub mod metadata;
 mod service;
 pub mod thread_contract;

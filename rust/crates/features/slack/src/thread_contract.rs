@@ -1,7 +1,9 @@
 //! The Slack part of the thread reply contract: the thread's address and the read and ack sentences. The shared
 //! contract supplies the platform line and joins the part with the common docs.
 
+use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
+use serde_json::{Value, json};
 
 use crate::metadata::{SLACK_ORIGIN, SLACK_WATERMARK_TS, SlackOrigin};
 
@@ -23,10 +25,32 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
   mention_key: "mention_ts",
   block_keys: &["channel_id", "thread_ts", "mention_ts"],
   summon_line: "Slack 线程召唤",
+  listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
 };
 
+/// The listener file key of a Slack thread: `<team>-<channel>-<thread_ts>`.
+fn listener_key(origin: &Value) -> Option<String> {
+  Some(format!(
+    "{}-{}-{}",
+    str_field(origin, "team_id")?,
+    str_field(origin, "channel_id")?,
+    str_field(origin, "thread_ts")?
+  ))
+}
+
+/// The thread id that keys a Slack thread's read point: its `thread_ts`.
+fn listener_thread(origin: &Value) -> Option<String> {
+  str_field(origin, "thread_ts")
+}
+
+/// The Slack thread origin a listener file key names.
+fn listener_origin(key: &str) -> Option<Value> {
+  let parts = split_key(key, 3)?;
+  Some(json!({"team_id": parts[0], "channel_id": parts[1], "thread_ts": parts[2]}))
+}
+
 /// The trigger-label prefix of a session's armed thread-follow record.
-const FOLLOW_TRIGGER_PREFIX: &str = "slack-thread-follow";
+pub(crate) const FOLLOW_TRIGGER_PREFIX: &str = "slack-thread-follow";
 
 /// The Slack part of the contract for the thread `origin` names (`thread_contract_part`).
 pub fn thread_contract_part(origin: &SlackOrigin) -> String {

@@ -121,8 +121,7 @@ async fn read_marks_only_returned_unread_and_reports_more_unread() {
   assert_eq!(messages(&result)[0]["attachments"], json!(["https://cdn.discordapp.com/attachments/shot.png"]));
   assert_eq!(result["watermark_id"], snowflake(4));
   assert_eq!(result["more_unread"], 1);
-  let meta = home.meta(&session_id).await;
-  assert_eq!(meta.extra("discord_watermark_id"), Some(&json!(snowflake(4))));
+  assert_eq!(home.read_point(&session_id).await, Some(snowflake(4)));
   let acked = acks(&home, &session_id);
   assert_eq!(acked.len(), 1);
   assert_eq!(
@@ -323,7 +322,7 @@ async fn read_pages_past_a_pending_summon_until_no_unread_remains() {
   assert_eq!(second["more_unread"], 2);
   assert_eq!(ids(&third), [5, 6].map(snowflake));
   assert_eq!(third["more_unread"], 0);
-  assert_eq!(home.meta(&session_id).await.extra("discord_watermark_id"), Some(&json!(snowflake(6))));
+  assert_eq!(home.read_point(&session_id).await, Some(snowflake(6)));
   assert_eq!(acks(&home, &session_id).len(), 3);
 }
 
@@ -482,7 +481,7 @@ async fn read_with_url_reads_the_linked_channel_and_marks_nothing() {
   assert_eq!(result["watermark_id"], Value::Null);
   assert_eq!(result["more_unread"], 0);
   // Nothing was marked: the session's watermark is untouched and no ack landed.
-  assert_eq!(home.meta(&session_id).await.extra("discord_watermark_id"), Some(&Value::Null));
+  assert_eq!(home.read_point(&session_id).await, None);
   assert!(acks(&home, &session_id).is_empty());
   // Only the linked channel was read, newest-three shape (no `after`).
   assert_eq!(home.fake().calls, [format!("GET /api/v10/channels/{OTHER_CHANNEL}/messages?limit=3")]);
@@ -509,7 +508,7 @@ async fn read_before_pages_earlier_history_and_marks_nothing() {
   assert_eq!(result["more_older"], 1);
   assert_eq!(result["watermark_id"], snowflake(5));
   assert!(acks(&home, &session_id).is_empty());
-  assert_eq!(home.meta(&session_id).await.extra("discord_watermark_id"), Some(&json!(snowflake(5))));
+  assert_eq!(home.read_point(&session_id).await, Some(snowflake(5)));
 }
 
 /// The cursor must be a message id, and it reads the session's own thread, so a link with it refuses with 422.

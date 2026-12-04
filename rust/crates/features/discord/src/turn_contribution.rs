@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use charliebot_chat_threads::listener::arrival::listened_origin;
 use charliebot_chat_threads::reply_event::reply_line;
 use charliebot_chat_threads::thread_entry::{self, thread_reply_contract, thread_reply_segment};
 use charliebot_core::RepoRoot;
@@ -21,6 +22,11 @@ use crate::thread_contract::thread_contract_part;
 /// The Discord turn contribution.
 pub struct DiscordTurnContribution;
 
+/// Whether the session answers in a Discord thread: it has a thread origin, or its listener file names one.
+fn answers_thread(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<bool> {
+  Ok(discord_origin(meta)?.is_some() || listened_origin(&DISCORD, &cfg.charliebot_home, &meta.id)?.is_some())
+}
+
 impl TurnContribution for DiscordTurnContribution {
   fn instruction_segments(
     &self,
@@ -29,7 +35,7 @@ impl TurnContribution for DiscordTurnContribution {
     cfg: &CharlieBotConfig,
     repo: &RepoRoot,
   ) -> anyhow::Result<Vec<RuleSegment>> {
-    if kind != RunKind::ManagerTurn.as_str() || discord_origin(meta)?.is_none() {
+    if kind != RunKind::ManagerTurn.as_str() || !answers_thread(meta, cfg)? {
       return Ok(Vec::new());
     }
     let contract = thread_reply_contract(repo, &cfg.charliebot_home, &DISCORD, &thread_contract_part())?;

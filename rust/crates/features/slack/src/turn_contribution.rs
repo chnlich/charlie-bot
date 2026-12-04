@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use charliebot_chat_threads::listener::arrival::listened_origin;
 use charliebot_chat_threads::reply_event::reply_line;
 use charliebot_chat_threads::thread_entry::{self, ThreadAdapter, thread_reply_contract, thread_reply_segment};
 use charliebot_core::RepoRoot;
@@ -14,8 +15,19 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::event_types::SLACK_REPLY;
-use crate::metadata::slack_origin;
+use crate::metadata::{SlackOrigin, slack_origin};
 use crate::thread_contract::{SLACK, thread_contract_part};
+
+/// The Slack thread the session answers in: its origin, or the thread its listener file names when it was attached.
+fn answered_thread(meta: &SessionMetadata, cfg: &CharlieBotConfig) -> anyhow::Result<Option<SlackOrigin>> {
+  if let Some(origin) = slack_origin(meta)? {
+    return Ok(Some(origin));
+  }
+  listened_origin(&SLACK, &cfg.charliebot_home, &meta.id)?
+    .map(serde_json::from_value::<SlackOrigin>)
+    .transpose()
+    .map_err(Into::into)
+}
 
 /// The Slack turn contribution.
 pub struct SlackTurnContribution;
@@ -31,7 +43,7 @@ impl TurnContribution for SlackTurnContribution {
     if kind != RunKind::ManagerTurn.as_str() {
       return Ok(Vec::new());
     }
-    let Some(origin) = slack_origin(meta)? else {
+    let Some(origin) = answered_thread(meta, cfg)? else {
       return Ok(Vec::new());
     };
     let contract = thread_reply_contract(repo, &cfg.charliebot_home, &SLACK, &thread_contract_part(&origin))?;

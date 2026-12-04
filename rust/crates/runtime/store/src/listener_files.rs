@@ -1,0 +1,158 @@
+//! The listener files: one JSON file per chat place that a session listens to, under `$CHARLIEBOT_HOME/listeners/`.
+//!
+//! A file's name is the place's key (`<platform>/<place key>.json`), so one place names at most one session. The file
+//! names the session that listens, the label the session shows for the place, and the read point of each thread: the
+//! newest message id stored into the session. Every write takes the store's control guard, which proves the caller
+//! holds the lock that also covers the arrival lookup and the store of a message.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use charliebot_core::fsutil;
+use serde::{Deserialize, Serialize};
+
+use crate::{ControlGuard, StoreError, StoreResult};
+
+/// The directory under the profile home that holds the listener files, one subdirectory per platform.
+pub const LISTENERS_DIR: &str = "listeners";
+
+/// One listener file: the session that listens to a place, the place's label, and each thread's read point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenerFile {
+  /// The session that listens to the place.
+  pub session_id: String,
+  /// The place's display name, such as `Slack #example-channel`.
+  pub label: String,
+  /// The thread id to the newest message id stored into the session. The key `""` is the channel's top-level posts.
+  pub read_points: BTreeMap<String, String>,
+}
+
+/// The file path of one place: `<home>/listeners/<platform>/<place_key>.json`. The place key is the address fields
+/// joined by `-`, so the key is checked to be a plain file name.
+pub fn listener_path(home: &Path, platform: &str, place_key: &str) -> StoreResult<PathBuf> {
+  if place_key.is_empty() || !place_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_') {
+    return Err(StoreError::invalid(format!("listener place key {place_key:?} is not a plain file name")));
+  }
+  Ok(home.join(LISTENERS_DIR).join(platform).join(format!("{place_key}.json")))
+}
+
+/// The listener file of one place, or None when no session listens to it.
+pub fn read_listener(home: &Path, platform: &str, place_key: &str) -> StoreResult<Option<ListenerFile>> {
+  let path = listener_path(home, platform, place_key)?;
+  match fs::read_to_string(&path) {
+    Ok(text) => Ok(Some(
+      serde_json::from_str(&text)
+        .map_err(|error| StoreError::new(format!("listener file {} does not parse: {error}", path.display())))?,
+    )),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error.into()),
+  }
+}
+
+/// Write one place's listener file, replacing the previous one.
+pub fn write_listener(
+  home: &Path,
+  platform: &str,
+  place_key: &str,
+  file: &ListenerFile,
+  _guard: &ControlGuard,
+) -> StoreResult<()> {
+  let path = listener_path(home, platform, place_key)?;
+  fs::create_dir_all(path.parent().expect("a listener path has a platform directory"))?;
+  let text = serde_json::to_string_pretty(file)?;
+  fsutil::atomic_write_text(&path, &format!("{text}\n"))?;
+  Ok(())
+}
+
+/// Remove one place's listener file. Returns false when the place had none.
+pub fn remove_listener(home: &Path, platform: &str, place_key: &str, _guard: &ControlGuard) -> StoreResult<bool> {
+  let path = listener_path(home, platform, place_key)?;
+  match fs::remove_file(&path) {
+    Ok(()) => Ok(true),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error.into()),
+  }
+}
+
+/// Every listener file of a platform, by place key in name order. A platform with no directory has none.
+pub fn list_listeners(home: &Path, platform: &str) -> StoreResult<Vec<(String, ListenerFile)>> {
+  let dir = home.join(LISTENERS_DIR).join(platform);
+  let entries = match fs::read_dir(&dir) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) => return Err(error.into()),
+  };
+  let mut names = Vec::new();
+  for entry in entries {
+    let name = entry?.file_name().to_string_lossy().into_owned();
+    if let Some(key) = name.strip_suffix(".json") {
+      names.push(key.to_string());
+    }
+  }
+  names.sort();
+  let mut listeners = Vec::with_capacity(names.len());
+  for key in names {
+    let file = read_listener(home, platform, &key)?.expect("a listed listener file exists");
+    listeners.push((key, file));
+  }
+  Ok(listeners)
+}
+
+/// The one place a session listens to on a platform, found by reading every listener file of the platform. A session
+/// that listens to two places is a broken invariant and fails.
+pub fn listener_of_session(
+  home: &Path,
+  platform: &str,
+  session_id: &str,
+) -> StoreResult<Option<(String, ListenerFile)>> {
+  let mut found: Option<(String, ListenerFile)> = None;
+  for (key, file) in list_listeners(home, platform)? {
+    if file.session_id != session_id {
+      continue;
+    }
+    if found.is_some() {
+      return Err(StoreError::new(format!("session {session_id} listens to two {platform} places")));
+    }
+    found = Some((key, file));
+  }
+  Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn sample(session: &str) -> ListenerFile {
+    ListenerFile {
+      session_id: session.to_string(),
+      label: "Slack #alerts".to_string(),
+      read_points: BTreeMap::from([("1700000000.000100".to_string(), "1700000000.000200".to_string())]),
+    }
+  }
+
+  #[tokio::test]
+  async fn listener_file_round_trips_and_lists_by_place_key() {
+    let home = tempfile::tempdir().expect("a scratch home");
+    let lock = crate::control::ControlLock::new(uuid::Uuid::nil());
+    let guard = lock.lock().await;
+    write_listener(home.path(), "slack", "T1-C2-1700000000.000100", &sample("s-a"), &guard).expect("writes");
+    write_listener(home.path(), "slack", "T1-C2", &sample("s-b"), &guard).expect("writes");
+    let read = read_listener(home.path(), "slack", "T1-C2").expect("reads").expect("present");
+    assert_eq!(read, sample("s-b"));
+    let keys: Vec<String> = list_listeners(home.path(), "slack").expect("lists").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, vec!["T1-C2".to_string(), "T1-C2-1700000000.000100".to_string()]);
+    let (key, _) = listener_of_session(home.path(), "slack", "s-a").expect("scans").expect("found");
+    assert_eq!(key, "T1-C2-1700000000.000100");
+    assert!(remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes"));
+    assert!(!remove_listener(home.path(), "slack", "T1-C2", &guard).expect("removes nothing"));
+  }
+
+  #[test]
+  fn a_place_key_that_is_not_a_plain_file_name_is_refused() {
+    let home = Path::new("/nonexistent-home");
+    assert!(listener_path(home, "slack", "../escape").is_err());
+    assert!(listener_path(home, "slack", "").is_err());
+  }
+}

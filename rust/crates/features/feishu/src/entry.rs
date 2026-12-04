@@ -31,6 +31,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
     validate_session_fields,
   )?;
   registry.thread_origin_field(NAME, metadata::FEISHU_ORIGIN)?;
+  registry.listener_platform(NAME, Arc::new(crate::listener_platform::FeishuListenerPlatform));
   registry.turn_contribution(NAME, Arc::new(FeishuTurnContribution))
 }
 

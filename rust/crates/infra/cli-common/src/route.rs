@@ -4,6 +4,9 @@
 /// The session route `GET /api/sessions/{session_id}`, registered by the session API.
 pub const SESSION_PATH: &str = "/api/sessions/{session_id}";
 
+/// The listener route `PUT`/`DELETE /api/sessions/{session_id}/listener`, registered by the chat-threads listener API.
+pub const LISTENER_PATH: &str = "/api/sessions/{session_id}/listener";
+
 /// The route pattern with its `{name}` parameters replaced by `values`, in order. The owner's pattern and the caller's
 /// values must agree in count, so a mismatch panics.
 pub fn fill(pattern: &str, values: &[&str]) -> String {

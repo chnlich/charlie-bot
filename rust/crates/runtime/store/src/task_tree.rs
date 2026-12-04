@@ -2694,7 +2694,7 @@ pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
     ChatEventType::TaskCreated => None,
     ChatEventType::TaskDelegated => None,
     ChatEventType::TaskImported => None,
-    ChatEventType::TaskInputAcknowledged => None,
+    ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => None,
     ChatEventType::TaskReopened => Some("open".to_string()),
     ChatEventType::TaskTriggered => None,
     ChatEventType::Thinking => None,
@@ -2949,7 +2949,7 @@ fn fold_task_facts_from(
       ChatEventType::TaskCreated => {}
       ChatEventType::TaskDelegated => {}
       ChatEventType::TaskImported => {}
-      ChatEventType::TaskInputAcknowledged => {}
+      ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => {}
       ChatEventType::TaskReopened => {}
       ChatEventType::TaskTriggered => {}
       ChatEventType::Thinking => {}
@@ -3123,7 +3123,7 @@ fn fold_task_facts_from(
           }
         }
       }
-      ChatEventType::TaskInputAcknowledged => {
+      ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => {
         if let Some(input_ids) = event.get(event_types::INPUT_IDS).and_then(CompactValue::as_array) {
           facts.confirmed_input_ids.extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));
         }
@@ -3389,7 +3389,7 @@ fn admits_input(event: &ChatEvent) -> bool {
     ChatEventType::TaskCreated => false,
     ChatEventType::TaskDelegated => false,
     ChatEventType::TaskImported => false,
-    ChatEventType::TaskInputAcknowledged => false,
+    ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => false,
     ChatEventType::TaskReopened => false,
     ChatEventType::TaskTriggered => false,
     ChatEventType::Thinking => false,

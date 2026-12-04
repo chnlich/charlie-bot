@@ -59,6 +59,13 @@ pub fn eligible_message(message: &Message, allowed_users: &BTreeMap<String, Stri
     && allowed_users.contains_key(&message.author.id)
 }
 
+/// The client that posts to `base_url` through `credentials.discord.bot_token`. A missing token fails the call.
+pub fn client_of(features: &FeatureContext, base_url: &str) -> anyhow::Result<DiscordClient> {
+  let credentials = features.credentials.get()?;
+  let token = crate::config::require_bot_token(&credentials)?;
+  Ok(DiscordClient::new(http_client::client(&http_client::Settings::from_env())?, base_url.to_string(), token))
+}
+
 /// The bot's handle on Discord: the feature context that reads the config and the credentials on each call, and the
 /// REST base URL (`BASE_URL` in production).
 #[derive(Clone)]
@@ -75,9 +82,7 @@ impl Bot {
   /// The client every outbound call posts through, built on `credentials.discord.bot_token`. A missing
   /// token fails the call.
   pub fn client(&self) -> anyhow::Result<DiscordClient> {
-    let credentials = self.features.credentials.get()?;
-    let token = crate::config::require_bot_token(&credentials)?;
-    Ok(DiscordClient::new(http_client::client(&http_client::Settings::from_env())?, self.base_url.clone(), token))
+    client_of(&self.features, &self.base_url)
   }
 
   /// The loaded config, read for one call.

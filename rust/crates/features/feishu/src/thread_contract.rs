@@ -1,11 +1,13 @@
 //! The Feishu part of the thread reply contract: the read sentences. The shared contract supplies the platform line
 //! and joins the part with the common docs.
 
+use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
 
 use crate::fields::{CHAT_ID, ROOT_ID};
 use crate::package::NAME;
+use serde_json::{Value, json};
 
 /// The command the reply-format contract names for posting a reply.
 pub const REPLY_COMMAND: &str = "charliebot feishu reply";
@@ -34,7 +36,29 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   mention_key: MENTION_ID,
   block_keys: &[CHAT_ID, ROOT_ID, MENTION_ID],
   summon_line: "飞书 线程召唤",
+  listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
 };
+
+/// The listener file key of a Feishu thread: `<tenant>-<chat>-<root>`, the root message the thread hangs from.
+fn listener_key(origin: &Value) -> Option<String> {
+  Some(format!(
+    "{}-{}-{}",
+    str_field(origin, "tenant_key")?,
+    str_field(origin, "chat_id")?,
+    str_field(origin, "root_id")?
+  ))
+}
+
+/// The thread id that keys a Feishu thread's read point: its `root_id`.
+fn listener_thread(origin: &Value) -> Option<String> {
+  str_field(origin, "root_id")
+}
+
+/// The Feishu thread origin a listener file key names. Its `thread_id` stays absent until the bot replies.
+fn listener_origin(key: &str) -> Option<Value> {
+  let parts = split_key(key, 3)?;
+  Some(json!({"tenant_key": parts[0], "chat_id": parts[1], "root_id": parts[2]}))
+}
 
 /// The Feishu part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part() -> String {

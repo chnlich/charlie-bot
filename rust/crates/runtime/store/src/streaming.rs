@@ -349,7 +349,7 @@ pub fn socket_frames(event: &Value, index: usize, deltas: Vec<Value>) -> StoreRe
     ChatEventType::TaskCreated => true,
     ChatEventType::TaskDelegated => true,
     ChatEventType::TaskImported => true,
-    ChatEventType::TaskInputAcknowledged => true,
+    ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => true,
     ChatEventType::TaskReopened => false,
     ChatEventType::TaskTriggered => true,
     ChatEventType::Thinking => true,

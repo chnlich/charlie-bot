@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
+use charliebot_chat_threads::listener::arrival;
 use charliebot_chat_threads::thread_entry::{self, IdOrdering, ThreadMessage, ThreadReplyError};
 use charliebot_chat_threads::thread_read;
 use charliebot_core::paths;
@@ -70,7 +71,7 @@ impl Bot {
   pub async fn read_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
     let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
     let origin: FeishuOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let watermark = session.meta.extra(FEISHU.watermark_field).and_then(Value::as_str).map(str::to_string);
+    let watermark = arrival::read_point(&self.features, &FEISHU, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
@@ -525,7 +526,7 @@ mod tests {
     })
     .await;
     let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
-    let before = home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned();
+    let before = Some(json!(home.read_point(&session_id).await));
 
     let first_read = bot.read_chat(&session_id, 2, None).await.unwrap();
     assert_eq!(first_read["messages"].as_array().unwrap().len(), 2);
@@ -539,7 +540,7 @@ mod tests {
     let second_read = bot.read_chat(&session_id, 2, Some("older")).await.unwrap();
     assert_eq!(second_read["messages"][0]["content"], "older");
     assert!(second_read.get("next_page").is_none());
-    assert_eq!(home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned(), before);
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), before);
 
     let requests = stub.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
@@ -647,10 +648,7 @@ mod tests {
       assert!(requests.iter().any(|request| request.target.contains("page_token=topic_two")));
     }
 
-    assert_eq!(
-      home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned(),
-      Some(json!(watermark))
-    );
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(watermark)));
   }
 
   #[tokio::test]
@@ -676,10 +674,7 @@ mod tests {
     let feishu_error = bot.read_topic(&session_id, "omt_refused", 10, None).await.unwrap_err();
     assert_eq!(feishu_error.status, StatusCode::BAD_GATEWAY);
     assert!(error_text(&feishu_error).contains("permission denied"));
-    assert_eq!(
-      home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned(),
-      Some(json!(watermark))
-    );
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(watermark)));
   }
 
   #[tokio::test]
@@ -732,11 +727,11 @@ mod tests {
     })
     .await;
     let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
-    let before = home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned();
+    let before = Some(json!(home.read_point(&session_id).await));
 
     let error = bot.read_thread(&session_id, 10).await.unwrap_err();
     assert_eq!(error.status, StatusCode::NOT_FOUND);
-    assert_eq!(home.meta(&session_id).await.extra(crate::metadata::FEISHU_WATERMARK_ID).cloned(), before);
+    assert_eq!(Some(json!(home.read_point(&session_id).await)), before);
   }
 
   #[tokio::test]

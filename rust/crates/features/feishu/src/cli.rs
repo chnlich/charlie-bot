@@ -10,6 +10,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::json_out;
+use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::resolve;
 use clap::{Args, Parser, Subcommand};
@@ -32,6 +33,8 @@ struct FeishuCli {
 enum FeishuCommand {
   /// A reply on this session's Feishu thread
   Reply(ReplyArgs),
+  /// Attach this session to a Feishu chat or topic link; `--move` takes it from the session that holds it
+  Listen(ListenArgs),
   /// This session's topic, the group's main chat, or another topic
   Read(ReadArgs),
   /// One image or file from this session's group, downloaded into the session directory
@@ -108,6 +111,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     FeishuCommand::Reply(args) => reply(&args),
     FeishuCommand::Read(args) => read(&args),
+    FeishuCommand::Listen(args) => listen::listen("feishu", &args.link, args.move_place, args.session.as_deref()),
     FeishuCommand::Download(args) => download(&args),
     FeishuCommand::Check => check(),
     FeishuCommand::Request(args) => {

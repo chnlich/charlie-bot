@@ -945,34 +945,14 @@ mod tests {
   #[tokio::test]
   async fn eligible_thread_message_arms_the_follow_trigger() {
     let home = Home::new();
-    let http = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings {
-      https_proxy: None,
-      no_proxy: Some("127.0.0.1,localhost".to_string()),
-      cert_file: None,
-    })
-    .expect("the Slack test HTTP client builds");
-    let client = Arc::new(SlackClient::with_client(
-      http,
-      "synthetic-bot".to_string(),
-      "synthetic-app".to_string(),
-      "http://127.0.0.1:1/api/".to_string(),
-    ));
+    let api = FakeApi::start(&[]).await;
     let cases = [(TS, None, "1700000000.000200"), ("1700000000.000150", Some(TS), "1700000000.000250")];
     for (thread_ts, watermark, message_ts) in cases {
+      api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": message_ts, "text": "follow up"})]);
       let session_id = summon_session_id("T_TEST", "C_TEST", thread_ts);
       home.thread_session(&session_id, thread_ts).await;
       if let Some(watermark) = watermark {
-        home
-          .features
-          .store
-          .update_slot_fields(
-            &session_id,
-            "slack",
-            Map::from_iter([("slack_watermark_ts".to_string(), json!(watermark))]),
-          )
-          .await
-          .unwrap()
-          .expect("the Slack session remains present");
+        home.listen_thread(&session_id, thread_ts, Some(watermark)).await;
       }
       let event = json!({
         "type": "message",
@@ -983,7 +963,7 @@ mod tests {
         "ts": message_ts,
       });
 
-      let armed = handle_thread_message(&event, &home.features, Arc::clone(&client)).await.unwrap();
+      let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
       assert_eq!(armed.as_deref(), Some(session_id.as_str()));
       let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -1025,23 +1005,12 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn watermark_persists_through_metadata_json() {
+  async fn watermark_persists_through_the_listener_file() {
     let home = Home::new();
     let session = home.thread_session("synthetic-watermark-session", TS).await;
-    home
-      .features
-      .store
-      .update_slot_fields(
-        &session.id,
-        "slack",
-        Map::from_iter([("slack_watermark_ts".to_string(), json!("1700000000.000050"))]),
-      )
-      .await
-      .unwrap()
-      .expect("the Slack session remains present");
+    home.listen_thread(&session.id, TS, Some("1700000000.000050")).await;
 
-    let reloaded = home.features.store.get_session(&session.id).await.unwrap().unwrap();
-    assert_eq!(reloaded.extra.get("slack_watermark_ts"), Some(&json!("1700000000.000050")));
+    assert_eq!(home.read_point(TS).as_deref(), Some("1700000000.000050"));
   }
 
   #[tokio::test]
@@ -1050,13 +1019,7 @@ mod tests {
     let api = FakeApi::start(&[]).await;
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
-    home
-      .features
-      .store
-      .update_slot_fields(&session_id, "slack", Map::from_iter([("slack_watermark_ts".to_string(), json!(TS))]))
-      .await
-      .unwrap()
-      .expect("the Slack session remains present");
+    home.listen_thread(&session_id, TS, Some(TS)).await;
     for event in [
       json!({
         "type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "team": TEAM,
@@ -1086,17 +1049,7 @@ mod tests {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     let session = home.thread_session("synthetic-stale-session", TS).await;
-    home
-      .features
-      .store
-      .update_slot_fields(
-        &session.id,
-        "slack",
-        Map::from_iter([("slack_watermark_ts".to_string(), json!("1700000000.000050"))]),
-      )
-      .await
-      .unwrap()
-      .expect("the Slack session remains present");
+    home.listen_thread(&session.id, TS, Some("1700000000.000050")).await;
     api.set_thread_messages(vec![
       json!({"user": "U_ALLOWED", "ts": "1700000000.000050", "text": "the summon itself"}),
       json!({"user": "U_ALLOWED", "ts": "1700000000.000110", "text": "new follow up"}),

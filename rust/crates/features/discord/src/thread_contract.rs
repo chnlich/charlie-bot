@@ -1,8 +1,11 @@
 //! The Discord part of the thread reply contract: the read sentences. The shared contract supplies the platform line
 //! and joins the part with the common docs.
 
+use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
+
+use serde_json::{Value, json};
 
 use crate::metadata::{DISCORD_ORIGIN, DISCORD_WATERMARK_ID};
 
@@ -33,7 +36,29 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   mention_key: MENTION_ID,
   block_keys: &["guild_id", "channel_id", "thread_id", MENTION_ID],
   summon_line: "Discord 线程召唤",
+  listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
 };
+
+/// The listener file key of a Discord thread: `<guild>-<parent channel>-<thread>`.
+fn listener_key(origin: &Value) -> Option<String> {
+  Some(format!(
+    "{}-{}-{}",
+    str_field(origin, "guild_id")?,
+    str_field(origin, "parent_channel_id")?,
+    str_field(origin, "thread_id")?
+  ))
+}
+
+/// The thread id that keys a Discord thread's read point: its `thread_id`.
+fn listener_thread(origin: &Value) -> Option<String> {
+  str_field(origin, "thread_id")
+}
+
+/// The Discord thread origin a listener file key names.
+fn listener_origin(key: &str) -> Option<Value> {
+  let parts = split_key(key, 3)?;
+  Some(json!({"guild_id": parts[0], "parent_channel_id": parts[1], "thread_id": parts[2]}))
+}
 
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part() -> String {

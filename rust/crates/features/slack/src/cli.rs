@@ -19,6 +19,7 @@ use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::json_out;
+use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::{draft as draft_register, files, resolve};
 use charliebot_core::{config, home, paths};
@@ -44,6 +45,8 @@ enum SlackCommand {
   Reply(ReplyArgs),
   /// Mark read thread messages, advancing the read watermark
   Ack(AckArgs),
+  /// Attach this session to a Slack channel or thread link; `--move` takes it from the session that holds it
+  Listen(ListenArgs),
   /// Send one authenticated Slack Web API request
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
@@ -109,6 +112,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     SlackCommand::Reply(args) => reply(&args),
     SlackCommand::Ack(args) => ack(&args),
+    SlackCommand::Listen(args) => listen::listen("slack", &args.link, args.move_place, args.session.as_deref()),
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
     SlackCommand::Draft(args) => draft(&args),

@@ -1,7 +1,7 @@
 //! Fixtures for the Discord tests: a loopback server that answers as Discord's REST API does, and a feature context over a
 //! temporary home with this package registered. The client runs over real HTTP, so each request it sends is recorded.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -9,13 +9,17 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use charliebot_chat_threads::listener::arrival;
 use charliebot_core::config::{BackendOption, CONFIG_FILENAME, CREDENTIALS_FILENAME};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::{FeatureContext, Registry, StartupState};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::listener_files::{self, ListenerFile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{CreateTask, Store, TaskCaller};
+
+use crate::thread_contract::DISCORD;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -356,19 +360,29 @@ impl Home {
   /// A Discord-origin manager session `session_id` (or a generated id) in `thread`, with an optional read watermark.
   pub async fn thread_session(&self, session_id: &str, origin: Value, watermark: Option<&str>) -> String {
     let mut slots = Map::new();
-    slots.insert("discord_origin".to_string(), origin);
+    slots.insert("discord_origin".to_string(), origin.clone());
     let meta = self.create(session_id, "discord session", slots).await;
     if let Some(watermark) = watermark {
-      let fields = Map::from_iter([("discord_watermark_id".to_string(), json!(watermark))]);
-      self
-        .features
-        .store
-        .update_slot_fields_at(&meta.id, "discord", fields, UtcDateTime::now())
-        .await
-        .expect("the watermark writes")
-        .expect("the session exists");
+      let home = arrival::home_of(&self.features).expect("the home resolves");
+      let key = (DISCORD.listener.key_of)(&origin).expect("the origin names a place");
+      let thread = (DISCORD.listener.thread_of)(&origin).expect("the origin names a thread");
+      let file = ListenerFile {
+        session_id: meta.id.clone(),
+        label: "discord session".to_string(),
+        read_points: BTreeMap::from([(thread, watermark.to_string())]),
+      };
+      let guard = self.features.store.control_lock().await;
+      listener_files::write_listener(&home, DISCORD.name, &key, &file, &guard).expect("the listener file writes");
     }
     meta.id
+  }
+
+  /// The read point of the session's thread as its listener file holds it; None when the file or the point is absent.
+  pub async fn read_point(&self, session_id: &str) -> Option<String> {
+    let meta =
+      self.features.store.get_session(session_id).await.expect("the metadata reads").expect("the session exists");
+    let origin = meta.extra("discord_origin").filter(|origin| !origin.is_null())?.clone();
+    arrival::read_point(&self.features, &DISCORD, &origin).expect("the read point reads")
   }
 
   /// A manager session with no Discord origin.
@@ -423,10 +437,6 @@ impl Home {
   }
 
   /// The session's metadata as the store reads it.
-  pub async fn meta(&self, session_id: &str) -> SessionMetadata {
-    self.features.store.get_session(session_id).await.expect("the metadata reads").expect("the session exists")
-  }
-
   /// The fake's recorded state.
   pub fn fake(&self) -> std::sync::MutexGuard<'_, FakeDiscord> {
     self.discord.lock().expect("the fake lock is never poisoned")

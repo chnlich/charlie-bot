@@ -444,7 +444,7 @@ impl RunFacts {
       ChatEventType::TaskCreated => {}
       ChatEventType::TaskDelegated => {}
       ChatEventType::TaskImported => {}
-      ChatEventType::TaskInputAcknowledged => {}
+      ChatEventType::TaskInputAcknowledged | ChatEventType::ListenerMoved => {}
       ChatEventType::TaskReopened => {}
       ChatEventType::TaskTriggered => {}
       ChatEventType::Thinking => {}

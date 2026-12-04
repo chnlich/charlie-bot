@@ -138,7 +138,7 @@ const EFFECT_NONE: &str = "none";
 fn unknown_effect(method: Method) -> &'static str {
   match method {
     Method::Get => EFFECT_NONE,
-    Method::Post | Method::Patch => "unknown",
+    Method::Post | Method::Put | Method::Patch => "unknown",
   }
 }
 
@@ -202,6 +202,18 @@ pub fn post(
     payload: Some(payload),
     params: None,
     readback,
+    rejection_exit_codes,
+  })
+}
+
+/// One PUT on the process transport: a mutation that replaces the addressed resource.
+pub fn put(endpoint: &str, payload: Value, rejection_exit_codes: &[(u16, i32)]) -> Result<Value, CliExit> {
+  run_call(ApiCall {
+    method: Method::Put,
+    endpoint: endpoint.to_string(),
+    payload: Some(payload),
+    params: None,
+    readback: None,
     rejection_exit_codes,
   })
 }

@@ -212,6 +212,15 @@ pub const TASK_INPUT_ACKNOWLEDGED: &str = "task_input_acknowledged";
 /// The pending-input ids a task-inputs acknowledgement names: the request body carries the ids the caller asks to
 /// acknowledge, and the [`TASK_INPUT_ACKNOWLEDGED`] event and the response carry only those that were still pending.
 pub const INPUT_IDS: &str = "input_ids";
+/// The event a session records when the listener of a place leaves it: the place moved to another session or was
+/// removed. Its [`INPUT_IDS`] are the waiting inputs that left with it, so they are no longer pending here.
+pub const LISTENER_MOVED: &str = "listener_moved";
+/// The platform of the place a `listener_moved` event names (`slack`, `discord`, `feishu`).
+pub const LISTENER_PLATFORM: &str = "platform";
+/// The place key a `listener_moved` event names, as the listener file is named.
+pub const LISTENER_PLACE: &str = "place";
+/// The session a `listener_moved` event moved the place to, or null when the place was removed.
+pub const TO_SESSION_ID: &str = "to_session_id";
 pub const TASK_TRIGGERED: &str = "task_triggered";
 pub const THINKING: &str = "thinking";
 pub const RATE_LIMIT_EVENT: &str = "rate_limit_event";

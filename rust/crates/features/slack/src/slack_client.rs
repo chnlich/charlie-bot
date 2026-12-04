@@ -113,6 +113,20 @@ impl SlackClient {
     Ok(ts)
   }
 
+  /// The newest message in `channel`'s top-level posts, as `conversations.history` names it, or None for a channel with
+  /// no posts.
+  pub(crate) async fn get_channel_newest(&self, channel: &str) -> Result<Option<String>> {
+    let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
+    url.query_pairs_mut().append_pair(CHANNEL, channel).append_pair("limit", "1");
+    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    let payload = checked_payload(response, CONVERSATIONS_HISTORY).await?;
+    let messages = payload
+      .get("messages")
+      .and_then(Value::as_array)
+      .context(format!("{CONVERSATIONS_HISTORY} response has no messages list"))?;
+    Ok(messages.first().and_then(|message| message.get("ts")).and_then(Value::as_str).map(str::to_string))
+  }
+
   /// The authenticated bot identity, which recognizes its metadata-keyed posts.
   pub(crate) async fn auth_test(&self) -> Result<Value> {
     let response = self.request(Method::POST, AUTH_TEST, &self.bot_token).send().await?;

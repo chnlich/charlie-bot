@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, post_check, post_read, post_reply};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::listen::{self, ListenArgs};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, json};
 
@@ -27,6 +28,8 @@ struct DiscordCli {
 enum DiscordCommand {
   /// Post a reply to this session's Discord thread
   Reply(ReplyArgs),
+  /// Attach this session to a Discord channel or thread link; `--move` takes it from the session that holds it
+  Listen(ListenArgs),
   /// Read the unread thread messages, marking them read. `--before` reads earlier history instead
   Read(ReadArgs),
   /// Verify the Discord bot setup. Exits 1 when ok is false
@@ -57,6 +60,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   match cli.command {
     DiscordCommand::Reply(args) => reply(&args),
     DiscordCommand::Read(args) => read(&args),
+    DiscordCommand::Listen(args) => listen::listen("discord", &args.link, args.move_place, args.session.as_deref()),
     DiscordCommand::Check => check(),
   }
 }

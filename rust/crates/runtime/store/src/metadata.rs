@@ -891,6 +891,8 @@ impl fmt::Display for MetadataReadError {
   }
 }
 
+impl std::error::Error for MetadataReadError {}
+
 /// The one decoder of a metadata document: the JSON value its text holds.
 pub(crate) fn decode_metadata(text: &str) -> Result<Value, serde_json::Error> {
   serde_json::from_str(text)

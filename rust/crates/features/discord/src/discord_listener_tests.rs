@@ -820,6 +820,11 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   let home = Home::new(true).await;
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
+  // The follow reads the thread above its read point, so the message it names is in the thread.
+  home
+    .fake()
+    .channels
+    .insert(THREAD.to_string(), vec![thread_message("1000000000000000100", ALLOWED_USER, false, "the follow-up")]);
   let mut payload = message("1000000000000000100", THREAD);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");

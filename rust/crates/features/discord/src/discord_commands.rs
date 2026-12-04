@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_chat_threads::listener::arrival;
 use charliebot_chat_threads::thread_entry::{self, IdOrdering, ThreadReplyError};
 use charliebot_chat_threads::thread_read;
 use charliebot_core::text_repr;
@@ -68,7 +69,7 @@ impl Bot {
   async fn read_own_thread(&self, session_id: &str, limit: usize) -> Result<Value, ThreadReplyError> {
     let session = thread_entry::require_thread_session(&DISCORD, &self.features, session_id).await?;
     let origin: DiscordOrigin = serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
-    let watermark = session.meta.extra(DISCORD.watermark_field).and_then(Value::as_str).map(str::to_string);
+    let watermark = arrival::read_point(&self.features, &DISCORD, &session.origin)?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let adapter = Arc::new(DiscordThreadAdapter::new(self.clone()));
@@ -144,7 +145,7 @@ impl Bot {
       .collect();
     Ok(json!({
       (thread_read::MESSAGES): messages,
-      (DISCORD.watermark_key()): session.meta.extra(DISCORD.watermark_field).cloned().unwrap_or(Value::Null),
+      (DISCORD.watermark_key()): arrival::read_point(&self.features, &DISCORD, &session.origin)?,
       (thread_read::MORE_OLDER): page_start,
     }))
   }

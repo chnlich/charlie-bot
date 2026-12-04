@@ -46,6 +46,7 @@ pub(crate) fn register_with_owner_dm(registry: &mut Registry, owner_dm: OwnerDmF
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
   registry.thread_origin_field("slack", THREAD_SLOT.origin_field)?;
+  registry.listener_platform("slack", Arc::new(crate::listener_platform::SlackListenerPlatform));
   registry.turn_contribution("slack", Arc::new(SlackTurnContribution))?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)

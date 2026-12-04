@@ -204,7 +204,8 @@ pub async fn attach(
       if let Some(old) = old {
         store.announce_appended_event(&file.session_id, old, holder_epoch).await?;
       }
-      for event in stored.iter().skip(1) {
+      let events_after_first = stored.iter().skip(1);
+      for event in events_after_first {
         store.announce_appended_event(session_id, event, epoch).await?;
       }
       let content = format!("Listener moved to {session_id} ({})", place.label);

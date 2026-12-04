@@ -731,7 +731,7 @@ async fn run_resume_case(
   let option = backend_option(String::new());
   let home = temp.path().join(format!("home-{index}"));
   let slots = registry.metadata_slots();
-  let (cfg, features) = config_with_features(&home, Some(option), Arc::clone(&registry), true)?;
+  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
   let meta = session_meta(&case.session_id, &case.session_kind, &case.mode);
   std::fs::create_dir_all(features.store.session_dir(&meta.id))?;
   std::fs::write(features.store.metadata_path(&meta.id), meta.to_json_string(&slots, true))?;
@@ -747,6 +747,7 @@ async fn run_resume_case(
     pid_start: None,
     started_at: UtcDateTime::now(),
     raw_log: raw_path,
+    native_session_id: None,
     user_event_ids: Vec::new(),
   };
   let run_id = format!("golden-resume-{index}");
@@ -771,6 +772,7 @@ async fn run_resume_case(
       on_task_spawn,
       on_task_finish,
       extra_env: None,
+      backend_option: option.clone(),
     })
     .await?;
   receiver.await.context("resume consumer closed the turn result")??;
@@ -1607,6 +1609,139 @@ async fn dispatcher_launches_manager_turns_with_registered_identity_and_serializ
   Ok(())
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_silent_manager_run_fails_once_and_dispatches_its_queued_input() -> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let guard = ProcessGroupGuard::new();
+  let home = temp.path().join("silence-manager-home");
+  std::fs::create_dir_all(&home)?;
+  std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot:\n  access_key: synthetic-silence-access-key\n")?;
+  let first_started = home.join("first-started");
+  let second_started = home.join("second-started");
+  let mut script = format!(
+    "if [ ! -e '{}' ]; then touch '{}'; exec /bin/sleep 30; fi\ntouch '{}'\n",
+    first_started.display(),
+    first_started.display(),
+    second_started.display(),
+  );
+  script.push_str(&scripted_process(
+    &[
+      json!({"type":"system","subtype":"init","session_id":"synthetic-silent-session"}),
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"next input handled"}]}}),
+      json!({"type":"result","subtype":"success","result":"","usage":{"input_tokens":1,"output_tokens":1}}),
+    ],
+    0,
+    "",
+  )?);
+  let option = backend_option(script);
+  let mut cfg = config(&home, Some(option));
+  cfg.server.min_free_disk_gib = i64::MAX;
+  let registry = registry();
+  let (cfg, features) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry), false)?;
+  execution::pre_recovery_step(Arc::clone(&features)).await?;
+  let meta = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: "synthetic-silent-manager".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Manager,
+        task: None,
+        name: Some("Synthetic silent manager".to_string()),
+        backend: Some("fake".to_string()),
+        group: None,
+        session_id: Some("synthetic-silent-manager-session".to_string()),
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?;
+  let dispatcher = dispatch::dispatcher(&features)?;
+  let first_input = dispatcher
+    .admit_input(&meta.id, event_types::USER, "silent first input", "user", json!({"input_id":"silent-first"}))
+    .await?;
+  let decision = dispatcher.dispatch_pending(&meta.id).await?;
+  assert_eq!(decision["launch"], true);
+  let first_run_id = decision["run_id"].as_str().context("first silence run has no id")?.to_string();
+  let raw_log = features.store.run_dir(&meta.id, &first_run_id).join(run_records::RAW_LOG_NAME);
+  let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_log, Duration::from_secs(2))?;
+  let launched = tokio::time::timeout(TEST_DEADLINE, async {
+    while !first_started.exists() {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    features.store.read_run_sync(&meta.id, &first_run_id)
+  })
+  .await
+  .context("the silent manager child did not start")??
+  .context("the first run record disappeared")?;
+  assert_eq!(launched.input_event_ids, [first_input["id"].as_str().context("first input has no id")?.to_string()]);
+  let pid = launched.pid.context("the silent manager did not persist its pid")?;
+  guard.track(pid);
+
+  let second_input = dispatcher
+    .admit_input(&meta.id, event_types::USER, "queued follow-up", "user", json!({"input_id":"silent-second"}))
+    .await?;
+  assert_eq!(dispatcher.dispatch_pending(&meta.id).await?["launch"], false);
+
+  tokio::time::timeout(TEST_DEADLINE, async {
+    loop {
+      let facts = features.store.load_all_facts(&meta.id)?;
+      let finished = facts.iter().filter(|event| event["type"] == event_types::RUN_FINISHED).count();
+      if finished == 2 && second_started.exists() {
+        break anyhow::Ok(());
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .context("silence finalization did not dispatch the queued manager input")??;
+
+  let finishes = features
+    .store
+    .load_all_facts(&meta.id)?
+    .into_iter()
+    .filter(|event| event["type"] == event_types::RUN_FINISHED)
+    .collect::<Vec<_>>();
+  assert_eq!(finishes.len(), 2, "both manager turns finish exactly once: {finishes:?}");
+  let first_finish =
+    finishes.iter().find(|event| event["run_id"] == first_run_id).context("first run did not finish")?;
+  assert_eq!(first_finish["outcome"], "failed");
+  let second_finish =
+    finishes.iter().find(|event| event["run_id"] != first_run_id).context("queued run did not finish")?;
+  assert_eq!(second_finish["outcome"], "success");
+  assert_eq!(
+    features
+      .store
+      .read_run_sync(&meta.id, second_finish["run_id"].as_str().context("queued finish has no run id")?)?
+      .context("queued run record disappeared")?
+      .input_event_ids,
+    [second_input["id"].as_str().context("queued input has no id")?.to_string()]
+  );
+  let events = features.store.load_chat_events_sync(&meta.id)?;
+  assert!(events.iter().any(|event| {
+    let event = event.to_value();
+    event["type"] == event_types::ASSISTANT_ERROR
+      && event["content"].as_str().is_some_and(|content| content.contains("silence limit"))
+  }));
+  tokio::time::timeout(Duration::from_secs(2), async {
+    while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0 {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    anyhow::ensure!(
+      std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
+      "probing the silenced process group"
+    );
+    anyhow::Ok(())
+  })
+  .await
+  .context("the silenced manager process group remained alive")??;
+
+  features.startup.require::<master_queue::MasterQueue>()?.shutdown().await?;
+  drop(cfg);
+  Ok(())
+}
+
 async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::Result<()> {
   let _serial = CANCEL_ROUTE_TEST_LOCK.lock().await;
   const ACCESS_KEY: &str = "synthetic-cancel-route-access-key";
@@ -1705,6 +1840,7 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
       assert_eq!(serde_json::from_slice::<Value>(&body)?["stop_requested"], true);
     }
 
+    let mut seen_events = (false, false, 0);
     tokio::time::timeout(TEST_DEADLINE, async {
       loop {
         let facts = features.store.load_all_facts(SESSION_ID)?;
@@ -1714,9 +1850,13 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
         let done = facts.iter().position(|event| {
           event["type"] == event_types::MASTER_DONE && event["input_event_ids"].to_value() == json!([input_event_id])
         });
+        let done_count =
+          facts.iter().filter(|event| event["type"] == event_types::MASTER_DONE && event["run_id"] == run_id).count();
         let finished =
           facts.iter().position(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == run_id);
+        seen_events = (done.is_some(), finished.is_some(), done_count);
         if let (Some(_), Some(finished_index)) = (done, finished) {
+          assert_eq!(done_count, 1, "iteration {iteration} recorded more than one master_done");
           assert_eq!(facts[finished_index]["outcome"], "interrupted", "iteration {iteration}");
           break anyhow::Ok(());
         }
@@ -1724,7 +1864,13 @@ async fn cancel_gated_manager_runs_through_route(chat_cancel: bool) -> anyhow::R
       }
     })
     .await
-    .with_context(|| format!("manager run {run_id} did not finish with both required events"))??;
+    .with_context(|| {
+      format!(
+        "manager run {run_id} in iteration {iteration} did not finish with both required events \
+         (master_done={}, run_finished={}, master_done_count={})",
+        seen_events.0, seen_events.1, seen_events.2
+      )
+    })??;
   }
 
   drop(guard);
@@ -2125,6 +2271,7 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
   let lines = events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
   let script = format!("echo launch >> '{}'\ncat <<'CB_FIRST'\n{lines}\nCB_FIRST\n/bin/sleep 1\n", launches.display());
   let option = backend_option(script);
+  let resume_option = option.clone();
   let registry = registry_with_gate();
   let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
   // A turn-end check that blocks a checkpoint whose turn holds a run_finished fact. The turn's own checkpoint holds
@@ -2217,6 +2364,7 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
         pid_start: Some(pid_start),
         started_at: UtcDateTime::now(),
         raw_log: transport_dir.join(run_records::RAW_LOG_NAME),
+        native_session_id: None,
         user_event_ids: Vec::new(),
       },
       callbacks: callbacks.clone(),
@@ -2231,6 +2379,7 @@ async fn a_reattach_queued_while_its_manager_run_is_live_drops_at_dequeue() -> a
       on_task_spawn: noop_task_spawn(),
       on_task_finish: noop_task_finish(),
       extra_env: None,
+      backend_option: resume_option,
     })
     .await?;
 

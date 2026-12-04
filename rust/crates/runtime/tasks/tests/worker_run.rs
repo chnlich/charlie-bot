@@ -3065,16 +3065,6 @@ async fn internal_server_error_fails_over_on_the_worker_path() -> anyhow::Result
   assert_failover_to_next_member(&error).await
 }
 
-// An SSE stall fails over on the worker path.
-#[tokio::test]
-#[ignore = "integration"]
-async fn opencode_session_stall_error_fails_over_on_the_worker_path() -> anyhow::Result<()> {
-  let message = "OpenCode backend failed: OpenCode SSE stream carried no session progress for 3600.0 s \
-    (heartbeats during silence: 359)";
-  let error = launch_error_event_worker(&[error_event(message, "")], true).await?;
-  assert_failover_to_next_member(&error).await
-}
-
 // A closed peer fails over on the worker path.
 #[tokio::test]
 #[ignore = "integration"]

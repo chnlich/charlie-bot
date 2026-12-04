@@ -450,6 +450,7 @@ dependencies = [
  "mime-db",
  "nix",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",

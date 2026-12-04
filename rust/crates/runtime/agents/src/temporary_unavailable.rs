@@ -19,7 +19,6 @@ pub const BACKEND_TEMPORARY_UNAVAILABLE_PATTERNS: &[&str] = &[
   "connection error",
   "peer closed connection",
   "no output for",
-  "no session progress for",
 ];
 
 /// Return whether an error string contains a temporary backend failure substring.

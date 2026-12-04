@@ -8,4 +8,5 @@ pub mod identity;
 pub mod kill;
 pub mod recovery;
 pub mod rotation;
+pub mod silence;
 pub mod spawn;

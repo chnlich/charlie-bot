@@ -108,8 +108,6 @@ async fn rust_follow(raw: &Path, cursor: &Path, start_offset: u64, stop_after: u
     Duration::from_secs(10),
     DEFAULT_BUFFER_LIMIT,
     Duration::from_millis(1),
-    None,
-    Duration::from_secs(3600),
   )
   .await
   .unwrap();

@@ -529,10 +529,25 @@ esac
 /// The stub `du` of the runner's cache trim. Without `FAKE_DU_MIB` it is the real `du`. With it, the stub reports the
 /// cache's size in MiB for each call, one value per call with the last value repeating, and logs each call to
 /// `FAKE_TRIM_LOG` as `started` or `unstarted`, by whether the round's `started` marker exists when the call runs.
+/// `FAKE_DU_BY_NAME` gives sizes by directory name, as `name=MiB` pairs separated by commas: a call for a directory of
+/// a named size reports that size and takes no value from `FAKE_DU_MIB`.
 pub const DU_STUB: &str = r#"set -euo pipefail
 if [[ -z ${FAKE_DU_MIB-} ]]; then
   exec /usr/bin/du "$@"
 fi
+path=${@: -1}
+if [[ -e $FAKE_STARTED_MARKER ]]; then
+  printf 'du started\n' >>"$FAKE_TRIM_LOG"
+else
+  printf 'du unstarted\n' >>"$FAKE_TRIM_LOG"
+fi
+named=${FAKE_DU_BY_NAME-}
+for pair in ${named//,/ }; do
+  if [[ ${pair%%=*} == "${path##*/}" ]]; then
+    printf '%s\t%s\n' "${pair#*=}" "$path"
+    exit 0
+  fi
+done
 count=0
 if [[ -f $FAKE_DU_CALLS ]]; then
   count=$(<"$FAKE_DU_CALLS")
@@ -544,12 +559,22 @@ index=$((count - 1))
 if (( index >= ${#sizes[@]} )); then
   index=$((${#sizes[@]} - 1))
 fi
-if [[ -e $FAKE_STARTED_MARKER ]]; then
-  printf 'du started\n' >>"$FAKE_TRIM_LOG"
-else
-  printf 'du unstarted\n' >>"$FAKE_TRIM_LOG"
+printf '%s\t%s\n' "${sizes[index]}" "$path"
+"#;
+
+/// The stub `systemctl` of the cache trim, which reads the `ActiveState` of each direction's scope. A scope reads as
+/// inactive, as active when `FAKE_SCOPE_STATE` is `active`, and its read fails when `FAKE_SCOPE_STATE` is `unreadable`.
+/// Any other call is refused, so a trim test never reads the host's own scopes.
+pub const TRIM_SYSTEMCTL_STUB: &str = r#"set -euo pipefail
+if [[ $* != *"show --property=ActiveState --value improve-"* ]]; then
+  printf 'stub systemctl: the trim reads only the ActiveState of a scope: %s\n' "$*" >&2
+  exit 2
 fi
-printf '%s\t%s\n' "${sizes[index]}" "${@: -1}"
+case ${FAKE_SCOPE_STATE:-} in
+  active) printf 'active\n' ;;
+  unreadable) exit 1 ;;
+  *) printf 'inactive\n' ;;
+esac
 "#;
 
 /// The stub `df` of the runner's free-space floor. Without `FAKE_DF_MIB` it reports 1 TiB free, so no test depends on

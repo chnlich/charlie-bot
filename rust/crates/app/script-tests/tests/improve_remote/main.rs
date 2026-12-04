@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 use world::{
   CODEX_REFRESH_TOKEN, DIRECTION, GATEWAY_TOKEN, LOCAL_CLAUDE_VERSION, LOGIN_REFRESH_TOKEN, LOGIN_TOKEN, NEWER_RULE,
   PINNED_RULE, REVIEW_CREDENTIAL, REVIEW_KEY, REVIEW_LOGIN_TOKEN, SUBSCRIPTION_REVIEW_TYPE, SYNTHETIC_PROBE_ANSWER,
-  World,
+  TRIM_SYSTEMCTL_STUB, World,
 };
 
 /// The prompt the server writes to the launcher's standard input for a plain-text run.
@@ -811,6 +811,28 @@ fn run_trim(world: &World, launch_id: &str, cache_mib: &str, free_mib: &str) -> 
   )
 }
 
+/// The runner's in-scope trim for a round of `TRIM_DIRECTION` with a 1 GiB own cache, and `extra` set over the stubs.
+fn run_trim_with(world: &World, launch_id: &str, extra: &[(&str, String)]) -> harness::Run {
+  let mut stubs = vec![("FAKE_DU_MIB", "1000".to_string())];
+  stubs.extend(extra.iter().map(|(name, value)| (*name, value.clone())));
+  run_in_scope_for(world, launch_id, TRIM_DIRECTION, "claude", &stubs)
+}
+
+/// The free-space floor of `dev/improve/target-cache.sh` in MiB. The script's constant is read, so the trim tests
+/// follow its measured value.
+fn trim_floor_mib() -> u64 {
+  let script = harness::repo_root().join("dev/improve/target-cache.sh");
+  let output = std::process::Command::new("bash")
+    .arg("-c")
+    .arg("source \"$1\" && printf '%s' \"$TARGET_FREE_FLOOR_MIB\"")
+    .arg("bash")
+    .arg(&script)
+    .output()
+    .expect("bash reads the trim's floor");
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("the floor is text").parse().expect("the floor is a whole number of MiB")
+}
+
 /// Writes a direction's cache: the debug and release profiles of the direction's own target tree, and a second target
 /// tree one level down, as the perf direction keeps one per side under its cache. Returns the direction's cache
 /// directory.
@@ -884,8 +906,9 @@ fn a_round_cache_stays_under_its_cap_and_discards_incremental_data_before_the_ta
 fn a_round_above_the_free_space_floor_removes_nothing_from_its_cache() {
   let world = World::new();
   let target = write_target_cache(&world, TRIM_DIRECTION);
-  // 300 GiB free, above the 200 GiB floor.
-  let run = run_trim(&world, "20261127T090000Z-1-411", "1000", "307200");
+  // A quarter of the floor above it.
+  let floor = trim_floor_mib();
+  let run = run_trim(&world, "20261127T090000Z-1-411", "1000", &(floor + floor / 4).to_string());
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!stderr(&run).contains("target floor"), "{}", run.describe());
   assert!(target.join("debug/incremental/session.o").is_file(), "{}", run.describe());
@@ -905,11 +928,15 @@ fn a_round_above_the_free_space_floor_removes_nothing_from_its_cache() {
 fn a_round_below_the_free_space_floor_removes_its_incremental_data_first() {
   let world = World::new();
   let target = write_target_cache(&world, TRIM_DIRECTION);
-  // 150 GiB free, then 250 GiB after the incremental data goes.
-  let run = run_trim(&world, "20261127T090000Z-1-412", "1000", "153600,256000");
+  let floor = trim_floor_mib();
+  // A quarter of the floor below it, then a quarter above it after the incremental data goes.
+  let above = floor + floor / 4;
+  let run = run_trim(&world, "20261127T090000Z-1-412", "1000", &format!("{},{above}", floor - floor / 4));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    stderr(&run).contains("improve runner: target floor: removed the incremental data: free=256000MiB floor=204800MiB"),
+    stderr(&run).contains(&format!(
+      "improve runner: target floor: removed the incremental data: free={above}MiB floor={floor}MiB"
+    )),
     "{}",
     run.describe()
   );
@@ -926,38 +953,184 @@ fn a_round_below_the_free_space_floor_removes_its_incremental_data_first() {
   );
 }
 
-/// Below the floor after the incremental data goes, the round removes its whole target, names the free space and the
-/// floor, and stops before any build. Another direction's cache stays.
+/// Below the floor after the round's own trims, the round removes the idle cache of each listed direction it may trim,
+/// names the free space and the floor, and stops before any build. The cache of a direction whose round runs stays, and
+/// so does the cache of an entry that is no listed direction.
 #[test]
 #[ignore = "integration"]
-fn a_round_below_the_floor_after_its_incremental_data_removes_its_target_and_stops_before_any_build() {
+fn a_round_below_the_floor_removes_every_idle_cache_it_may_trim_and_stops_before_any_build() {
   let world = World::new();
   let target = write_target_cache(&world, TRIM_DIRECTION);
-  let neighbor = write_target_cache(&world, NEIGHBOR_DIRECTION);
-  // 150 GiB free, 156.25 GiB after the incremental data goes, 166.02 GiB after the target goes: still below the floor.
-  let run = run_trim(&world, "20261127T090000Z-1-413", "1000", "153600,160000,170000");
+  let unlisted = write_target_cache(&world, NEIGHBOR_DIRECTION);
+  let running = write_target_cache(&world, "ux");
+  let idle = write_target_cache(&world, "decoupling");
+  let floor = trim_floor_mib();
+  // Readings: the start, after the own incremental data, after the own target; then the idle cache's incremental data
+  // and its whole directory. Every reading is still below the floor.
+  let below = floor - floor / 4;
+  let middle = floor - floor / 8;
+  let deepest = floor - floor / 16;
+  let mut leader = spawn_live_round(&world, "ux");
+  let run = run_trim_with(
+    &world,
+    "20261127T090000Z-1-413",
+    &[
+      ("FAKE_DU_BY_NAME", "ux=139000,decoupling=40000".to_string()),
+      ("FAKE_DF_MIB", format!("{below},{below},{below},{middle},{deepest}")),
+    ],
+  );
+  stop_live_round(&mut leader);
   assert_eq!(run.code, 1, "{}", run.describe());
   let text = stderr(&run);
+  assert!(text.contains("improve runner: target floor: keeps the cache of ux: its round runs"), "{}", run.describe());
   assert!(
-    text.contains("improve runner: target floor: removed the incremental data: free=160000MiB floor=204800MiB"),
-    "{}",
-    run.describe()
-  );
-  assert!(
-    text.contains("improve runner: target floor: removed the target directory: free=170000MiB floor=204800MiB"),
+    text.contains(&format!(
+      "improve runner: target floor: removed the target directory of decoupling: free={deepest}MiB floor={floor}MiB"
+    )),
     "{}",
     run.describe()
   );
   let stop = format!(
-    "the round stops before any build: free space on {} is 170000MiB, below the floor of 204800MiB, after {} \
-     is removed",
+    "the round stops before any build: free space on {} is {deepest}MiB, below the floor of {floor}MiB, after every \
+     cache that may be trimmed is removed",
     cache_root(&world).display(),
-    target.display()
   );
   assert!(text.contains(&stop), "the stop does not name the free space and the floor: {}", run.describe());
   assert!(!target.exists(), "{}", run.describe());
-  assert!(neighbor.join("debug/deps/libcached.rlib").is_file(), "another direction's cache went: {}", run.describe());
+  assert!(!idle.exists(), "the idle cache of decoupling stayed: {}", run.describe());
+  assert!(running.join("debug/deps/libcached.rlib").is_file(), "the cache of a running round went: {}", run.describe());
+  assert!(unlisted.join("debug/deps/libcached.rlib").is_file(), "an unlisted entry went: {}", run.describe());
   assert!(!world.sandbox.root().join("scope-env.txt").exists(), "the round started its agent: {}", run.describe());
+}
+
+/// Below the floor, the round takes the largest idle cache first, and inside it the incremental data before the whole
+/// directory. The removal stops at the first reading at or above the floor, so the smaller idle caches stay.
+#[test]
+#[ignore = "integration"]
+fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incremental_data_before_its_directory() {
+  let world = World::new();
+  let target = write_target_cache(&world, TRIM_DIRECTION);
+  let largest = write_target_cache(&world, "decoupling");
+  let middle = write_target_cache(&world, "ux");
+  let smallest = write_target_cache(&world, "perf");
+  let floor = trim_floor_mib();
+  // Readings: the start, after the own incremental data, after the own target, after the largest cache's incremental
+  // data (still below), after its whole directory (above the floor).
+  let below = floor - floor / 4;
+  let run = run_trim_with(
+    &world,
+    "20261127T090000Z-1-416",
+    &[
+      ("FAKE_DU_BY_NAME", "decoupling=139000,ux=40000,perf=1500".to_string()),
+      ("FAKE_DF_MIB", format!("{below},{below},{below},{},{}", floor - floor / 8, floor + floor / 2)),
+    ],
+  );
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let text = stderr(&run);
+  let incremental = text
+    .find("improve runner: target floor: removed the incremental data of decoupling:")
+    .unwrap_or_else(|| panic!("no incremental removal of decoupling: {}", run.describe()));
+  let directory = text
+    .find("improve runner: target floor: removed the target directory of decoupling:")
+    .unwrap_or_else(|| panic!("no directory removal of decoupling: {}", run.describe()));
+  assert!(incremental < directory, "the directory went before the incremental data: {}", run.describe());
+  assert!(!largest.exists(), "{}", run.describe());
+  assert!(!text.contains("of ux"), "the middle cache was trimmed after the floor was met: {}", run.describe());
+  assert!(!text.contains("of perf"), "the smallest cache was trimmed after the floor was met: {}", run.describe());
+  assert!(middle.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());
+  assert!(smallest.join("debug/deps/libcached.rlib").is_file(), "{}", run.describe());
+  assert!(!target.exists(), "{}", run.describe());
+  assert!(
+    world.sandbox.root().join("scope-env.txt").is_file(),
+    "the round did not start its agent: {}",
+    run.describe()
+  );
+}
+
+/// A direction whose scope is active counts as in use, even when no round of it runs: its cache stays, and the round
+/// stops below the floor.
+#[test]
+#[ignore = "integration"]
+fn an_active_scope_keeps_its_directions_cache_below_the_floor() {
+  let world = World::new();
+  let idle = write_target_cache(&world, "decoupling");
+  let floor = trim_floor_mib();
+  let below = floor - floor / 4;
+  let run = run_trim_with(
+    &world,
+    "20261127T090000Z-1-417",
+    &[("FAKE_DF_MIB", format!("{below},{below},{below},{below}")), ("FAKE_SCOPE_STATE", "active".to_string())],
+  );
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stderr(&run).contains("target floor: keeps the cache of decoupling: its scope improve-decoupling.scope is active"),
+    "{}",
+    run.describe()
+  );
+  assert!(idle.join("debug/deps/libcached.rlib").is_file(), "the cache of an active scope went: {}", run.describe());
+}
+
+/// A direction whose scope state cannot be read counts as in use: its cache stays, and the round stops below the floor.
+#[test]
+#[ignore = "integration"]
+fn an_unreadable_scope_state_keeps_its_directions_cache_below_the_floor() {
+  let world = World::new();
+  let idle = write_target_cache(&world, "decoupling");
+  let floor = trim_floor_mib();
+  let below = floor - floor / 4;
+  let run = run_trim_with(
+    &world,
+    "20261127T090000Z-1-419",
+    &[("FAKE_DF_MIB", format!("{below},{below},{below},{below}")), ("FAKE_SCOPE_STATE", "unreadable".to_string())],
+  );
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stderr(&run)
+      .contains("target floor: keeps the cache of decoupling: the state of its scope improve-decoupling.scope"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    idle.join("debug/deps/libcached.rlib").is_file(),
+    "the cache of an unreadable scope went: {}",
+    run.describe()
+  );
+}
+
+/// A trim waits for the cache root's lock: a round whose trim starts while another trim holds the lock reads and
+/// removes nothing until the holder releases it, and then trims as usual.
+#[test]
+#[ignore = "integration"]
+fn a_round_trim_waits_for_the_target_cache_lock_before_it_reads_or_removes_anything() {
+  let world = World::new();
+  let target = write_target_cache(&world, TRIM_DIRECTION);
+  let lock = cache_root(&world).with_extension("lock");
+  let launch_id = "20261127T090000Z-1-418";
+  let floor = trim_floor_mib();
+  let mut holder = std::process::Command::new("flock")
+    .arg("-x")
+    .arg(&lock)
+    .args(["-c", "sleep 3"])
+    .spawn()
+    .expect("the lock holder starts");
+  // Let the holder take the lock before the round's trim asks for it.
+  std::thread::sleep(std::time::Duration::from_millis(500));
+  let mut command = in_scope_command(
+    &world,
+    launch_id,
+    TRIM_DIRECTION,
+    "claude",
+    &[("FAKE_DU_MIB", "1000".to_string()), ("FAKE_DF_MIB", (floor + floor / 4).to_string())],
+  );
+  let round = std::thread::spawn(move || harness::run(&mut command));
+  std::thread::sleep(std::time::Duration::from_secs(1));
+  assert!(!trim_log(&world, launch_id).exists(), "the trim read the cache while another trim held the lock");
+  assert!(target.join("debug/incremental/session.o").is_file(), "the trim removed the cache while the lock was held");
+  let released = holder.wait().expect("the lock holder ends");
+  assert!(released.success(), "the lock holder failed");
+  let run = round.join().expect("the round's thread");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(trim_log(&world, launch_id).is_file(), "the trim never read the cache: {}", run.describe());
 }
 
 /// The trim reads the cache and the free space only after the round's `started` marker, so a signal during the trim
@@ -968,7 +1141,8 @@ fn a_round_trims_its_cache_only_after_its_started_marker() {
   let world = World::new();
   let launch_id = "20261127T090000Z-1-414";
   let target = write_target_cache(&world, TRIM_DIRECTION);
-  let run = run_trim(&world, launch_id, "131073,100000", "153600,256000");
+  let floor = trim_floor_mib();
+  let run = run_trim(&world, launch_id, "131073,100000", &format!("{},{}", floor - floor / 4, floor + floor / 4));
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(!target.join("debug/incremental").exists(), "{}", run.describe());
   assert!(!target.join("after/debug/incremental").exists(), "{}", run.describe());
@@ -1256,6 +1430,17 @@ fn run_in_scope_for(
   kind: &str,
   extra: &[(&str, String)],
 ) -> harness::Run {
+  harness::run(&mut in_scope_command(world, launch_id, direction, kind, extra))
+}
+
+/// The command of [`run_in_scope_for`], so a test can start it on a thread and read its trim while another trim runs.
+fn in_scope_command(
+  world: &World,
+  launch_id: &str,
+  direction: &str,
+  kind: &str,
+  extra: &[(&str, String)],
+) -> std::process::Command {
   let env = in_scope_env(world, launch_id, direction, extra);
   // The start runs in a scope of its own: the leftover-review check reads the cgroup of its own process, and a review's
   // move into the round cgroup needs the user manager's cgroup tree.
@@ -1266,7 +1451,7 @@ fn run_in_scope_for(
     direction,
     kind,
   ]);
-  harness::run(&mut command)
+  command
 }
 
 /// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
@@ -1312,8 +1497,12 @@ fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str,
   for (name, value) in extra {
     env.insert((*name).to_string(), value.clone());
   }
+  // The trim reads the scopes of the other directions through the stub `systemctl`, which stands first on the PATH, so
+  // the host's own scopes never answer a trim test.
+  let systemctl = world.sandbox.dir(&format!("trim-systemctl/{launch_id}"));
+  harness::write_executable(&systemctl.join("systemctl"), format!("#!/usr/bin/env bash\n{TRIM_SYSTEMCTL_STUB}"));
   let path = env.get("PATH").expect("the in-scope PATH").clone();
-  env.insert("PATH".to_string(), format!("{}:{path}", world.trim_bin().display()));
+  env.insert("PATH".to_string(), format!("{}:{}:{path}", systemctl.display(), world.trim_bin().display()));
   env
 }
 

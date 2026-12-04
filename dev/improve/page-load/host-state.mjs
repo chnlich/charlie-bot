@@ -47,7 +47,8 @@ export function hostStateOf({ loadavg, psText, pid }) {
 export function readHostState() {
   return hostStateOf({
     loadavg: fs.readFileSync('/proc/loadavg', 'utf8'),
-    psText: execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }),
+    // The whole process table must fit: Node's default 1 MiB maxBuffer makes ps fail with ENOBUFS on a busy host.
+    psText: execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }),
     pid: process.pid,
   });
 }

@@ -614,7 +614,8 @@ mod tests {
       let held = HeldSessions::new(true, local_argv(Arc::clone(&starts)), timing(), TERMINAL);
       let sleepers: Vec<_> = (0..count).map(|_| spawn_sleeper()).collect();
       let mut watches = Vec::new();
-      for (index, sleeper) in sleepers.iter().enumerate() {
+      let indexed_sleepers = sleepers.iter().enumerate();
+      for (index, sleeper) in indexed_sleepers {
         watches.push(held.watch(&format!("synthetic-trigger-{index}"), vec![pid_target(host, sleeper)]));
         // Each new trigger reopens the host's session, so the next trigger waits until that session has started.
         wait_until(|| starts.load(Ordering::SeqCst) > index, "the session start").await;

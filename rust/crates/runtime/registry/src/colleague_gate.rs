@@ -1,6 +1,7 @@
 //! The colleague gate: which agent-work requests a read-only run may not make, and which thread-session wakes may start
-//! a run. The session listener registers `ColleagueGate` at startup: it judges each run by the chat inputs the run
-//! claims, on every platform. A platform registers `WakeGate` when it admits thread wakes (Slack's colleague admission).
+//! a run. The session listener registers `ColleagueGate` at startup: it judges each run by its inputs and the threads
+//! they concern, on every platform. A platform registers `WakeGate` when it admits thread wakes (Slack's colleague
+//! admission).
 //! With no gate registered, no chat input is read-only and every wake passes.
 
 use std::sync::Arc;

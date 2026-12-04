@@ -2,8 +2,8 @@
 //! removes the session's listener.
 //!
 //! An agent may attach only to its own session, and the turn rule refuses an agent's work in a read-only run, one whose
-//! input includes a chat message the operator did not send (`guard_agent_work`). The operator's web requests pass both
-//! checks.
+//! inputs are not all the operator's and whose thread holds a message the operator did not send (`guard_agent_work`).
+//! The operator's web requests pass both checks.
 
 use std::sync::Arc;
 

@@ -1,18 +1,22 @@
 //! The session listener's turn rule: whether a run is read-only.
 //!
-//! A run is read-only when a chat message it claims comes from a person other than the operator, or when it claims a
-//! bot's post in a thread that holds a stored message from such a person. A stored block carrying `bot_id` is a bot's
-//! message; a block with neither that marker nor the operator's sender is a person's. The rule reads the stored events
-//! on every platform: no platform is read live, and the session's origin plays no part. A run that claims no chat
-//! message (a web message, a scheduled trigger, a child report) is not read-only.
+//! A run is read-only when a thread it concerns holds a stored message from a person other than the operator. A run
+//! whose inputs are all the operator's is a full turn; an operator's input is a web message or a platform message the
+//! operator sent. A platform message concerns its own thread. Any other input (a scheduled trigger, a child report, an
+//! agent's message) concerns each thread place the session listens to, read from its listener file; a whole-channel
+//! place names no thread, so it concerns none. A stored block carrying `bot_id` is a bot's message; a block with neither
+//! that marker nor the operator's sender is a person's. The rule reads the stored events and the listener files on every
+//! platform: no platform is read live, and the session's origin plays no part.
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::colleague_gate::ColleagueGate;
 use charliebot_registry::listener::{ListenerPlatform, listener_platforms};
+use charliebot_store::listener_files;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -21,7 +25,7 @@ use crate::thread_entry::ThreadEventData;
 
 /// The refusal detail of an agent-work request that a read-only run makes.
 pub const READ_ONLY_REFUSAL: &str =
-  "refused: this run's input includes a chat message the operator did not send, so the run is read-only";
+  "refused: this run is read-only, because a thread it concerns holds a message the operator did not send";
 
 /// Who wrote a stored chat message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,34 +74,83 @@ fn thread_has_person(
   Ok(false)
 }
 
-/// Whether run `run_id` of `session_id` is read-only. A person's message among the run's chat inputs makes it
-/// read-only; so does a bot's post among them when a stored message of that post's thread is a person's. Other inputs
-/// leave the run a full turn.
+/// A thread a run concerns: the block name of the platform that holds it, the platform, and the thread's id.
+struct ConcernedThread {
+  name: &'static str,
+  platform: Arc<dyn ListenerPlatform>,
+  thread: String,
+}
+
+/// Whether `event` is a web message, the operator's own input from the web UI.
+fn is_web_message(event: &Value) -> bool {
+  event.get("type").and_then(Value::as_str) == Some(event_types::USER)
+}
+
+/// The threads of the places `session_id` listens to, read from the listener files: a platform's place concerns its
+/// thread when its key names one. A whole-channel place names no thread, so it concerns none.
+fn listened_threads(
+  features: &FeatureContext,
+  session_id: &str,
+  platforms: &[(&'static str, Arc<dyn ListenerPlatform>)],
+) -> Result<Vec<ConcernedThread>> {
+  let config = features.config.get().context("load config")?;
+  let mut threads = Vec::new();
+  for (name, platform) in platforms {
+    let Some((key, _)) = listener_files::listener_of_session(&config.charliebot_home, name, session_id)? else {
+      continue;
+    };
+    let place = platform.place();
+    let Some(thread) = (place.origin_of_key)(&key).and_then(|origin| (place.thread_of)(&origin)) else {
+      continue;
+    };
+    threads.push(ConcernedThread { name, platform: Arc::clone(platform), thread });
+  }
+  Ok(threads)
+}
+
+/// Whether run `run_id` of `session_id` is read-only. A run whose inputs are all the operator's is a full turn. Any
+/// other run is read-only when a thread it concerns holds a stored message from a person other than the operator.
 pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> Result<bool> {
   let run = features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
   let events: Vec<Value> =
     features.store.load_all_facts_view_sync(session_id)?.iter().map(|event| event.event_value()).collect();
   let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> = listener_platforms().collect();
+  let mut operator_only = true;
+  let mut needs_listened_threads = false;
+  let mut concerned = Vec::new();
   for input in &run.input_event_ids {
     let event = events
       .iter()
       .find(|event| event.get("id").and_then(Value::as_str) == Some(input.as_str()))
       .with_context(|| format!("run {run_id} claims input {input}, which session {session_id} does not hold"))?;
+    let mut platform_input = false;
     for (name, platform) in &platforms {
       let Some(block) = event.get(*name).filter(|block| block.is_object()) else {
         continue;
       };
-      match author_of(features, platform.as_ref(), block)? {
-        Author::Operator => {}
-        Author::Person => return Ok(true),
-        Author::Bot => {
-          let thread = thread_of(platform.as_ref(), block)
-            .with_context(|| format!("input {input} is a {name} bot post that names no thread"))?;
-          if thread_has_person(features, platform.as_ref(), name, &events, &thread)? {
-            return Ok(true);
-          }
-        }
+      platform_input = true;
+      if author_of(features, platform.as_ref(), block)? == Author::Operator {
+        continue;
       }
+      operator_only = false;
+      let thread = thread_of(platform.as_ref(), block)
+        .with_context(|| format!("input {input} is a {name} message that names no thread"))?;
+      concerned.push(ConcernedThread { name, platform: Arc::clone(platform), thread });
+    }
+    if !platform_input && !is_web_message(event) {
+      operator_only = false;
+      needs_listened_threads = true;
+    }
+  }
+  if operator_only {
+    return Ok(false);
+  }
+  if needs_listened_threads {
+    concerned.extend(listened_threads(features, session_id, &platforms)?);
+  }
+  for thread in &concerned {
+    if thread_has_person(features, thread.platform.as_ref(), thread.name, &events, &thread.thread)? {
+      return Ok(true);
     }
   }
   Ok(false)
@@ -176,6 +229,7 @@ mod tests {
   use charliebot_registry::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace, register_platform};
   use charliebot_registry::store_hooks::store_hooks;
   use charliebot_registry::{FeatureContext, Registry, StartupState};
+  use charliebot_store::listener_files::{self, ListenerFile};
   use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec};
   use charliebot_store::{ChatEvent, CreateTask, Store, TaskCaller};
   use charliebot_tasks::completion::TaskCompletion;
@@ -185,30 +239,37 @@ mod tests {
   use tower::ServiceExt;
 
   use super::*;
-  use crate::listener::place::str_field;
+  use crate::listener::place::{split_key, str_field};
 
   const OPERATOR: &str = "U_OPERATOR";
   const COLLEAGUE: &str = "U_COLLEAGUE";
   const ACCESS_KEY: &str = "synthetic-access-key";
   const SESSION: &str = "turn-session";
+  const CHANNEL: &str = "C";
+  const THREAD_A: &str = "A";
+  /// The listener key of the whole channel `CHANNEL`, and of its thread `THREAD_A`.
+  const CHANNEL_KEY: &str = "C";
+  const THREAD_A_KEY: &str = "C-A";
 
   /// A stand-in chat platform under the block name `turnchat`, whose operator is `OPERATOR`.
   struct TurnChat;
 
   static TURN_CHAT_PLACE: ListenerPlace =
-    ListenerPlace { key_of: no_place, thread_of: thread_field, origin_of_key: no_origin };
+    ListenerPlace { key_of: thread_key, thread_of: thread_field, origin_of_key: thread_origin };
 
   /// The thread a block names in its `thread` field.
   fn thread_field(block: &Value) -> Option<String> {
     str_field(block, "thread")
   }
 
-  fn no_place(_origin: &Value) -> Option<String> {
-    None
+  /// The listener key of the thread `origin` names: the channel and the thread id, joined by `-`.
+  fn thread_key(origin: &Value) -> Option<String> {
+    str_field(origin, "thread").map(|thread| format!("{CHANNEL}-{thread}"))
   }
 
-  fn no_origin(_key: &str) -> Option<Value> {
-    None
+  /// The thread origin that a listener key names. A whole-channel key has one part, so it names no thread.
+  fn thread_origin(key: &str) -> Option<Value> {
+    split_key(key, 2).map(|parts| json!({"thread": parts[1]}))
   }
 
   impl ListenerPlatform for TurnChat {
@@ -314,6 +375,17 @@ mod tests {
     async fn refused(&self, caller: &CallerIdentity) -> bool {
       charliebot_registry::colleague_gate::refuse_colleague_work(&self.features, caller).await.is_some()
     }
+
+    /// Make the session listen to the place `key` on the test platform.
+    async fn listen_to(&self, key: &str) {
+      let file = ListenerFile {
+        session_id: SESSION.to_string(),
+        label: "turnchat place".to_string(),
+        read_points: Default::default(),
+      };
+      let guard = self.features.store.control_lock().await;
+      listener_files::write_listener(self._dir.path(), "turnchat", key, &file, &guard).expect("the listener file");
+    }
   }
 
   async fn add_task_node(features: &FeatureContext) {
@@ -371,6 +443,20 @@ mod tests {
 
   fn web_message(id: &str) -> Value {
     json!({"id": id, "type": event_types::USER, "content": "status?"})
+  }
+
+  fn scheduled_trigger(id: &str) -> Value {
+    json!({"id": id, "type": event_types::SCHEDULED_TRIGGER, "content": "wake"})
+  }
+
+  /// One input of each kind that no platform sends, with the kind's name: a scheduled trigger, a child report, and an
+  /// agent's message that carries no platform block.
+  fn non_chat_inputs(id: &str) -> [(&'static str, Value); 3] {
+    [
+      ("scheduled trigger", scheduled_trigger(id)),
+      ("child report", json!({"id": id, "type": event_types::CHILD_REPORT, "content": "report"})),
+      ("agent message", json!({"id": id, "type": event_types::AGENT_MESSAGE, "content": "note"})),
+    ]
   }
 
   #[tokio::test]
@@ -545,5 +631,76 @@ mod tests {
     let guard = charliebot_registry::colleague_gate::guard_agent_work;
     assert!(guard(&home.features, &run_headers(&alert)).await.is_none());
     assert!(guard(&home.features, &run_headers(&colleague)).await.is_some());
+  }
+
+  #[tokio::test]
+  async fn a_non_chat_input_is_read_only_when_a_listened_thread_holds_a_colleagues_message() {
+    for (kind, input) in non_chat_inputs("evt-input") {
+      let home = Home::new().await;
+      home.listen_to(THREAD_A_KEY).await;
+      let events = vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), input];
+      let caller = home.launch_run("run-listened-colleague", events, &["evt-input"]).await;
+
+      assert!(home.refused(&caller).await, "a {kind} in a listened thread a colleague wrote in is read-only");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_non_chat_input_is_a_full_turn_when_a_listened_thread_holds_no_colleagues_message() {
+    for (kind, input) in non_chat_inputs("evt-input") {
+      let home = Home::new().await;
+      home.listen_to(THREAD_A_KEY).await;
+      let events = vec![bot_post("evt-alert", THREAD_A), input];
+      let caller = home.launch_run("run-listened-bot", events, &["evt-input"]).await;
+
+      assert!(
+        !home.refused(&caller).await,
+        "a {kind} in a listened thread that holds only a bot's post is a full turn"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn a_non_chat_input_concerns_only_the_thread_the_session_listens_to() {
+    let home = Home::new().await;
+    home.listen_to(THREAD_A_KEY).await;
+    let events = vec![sent_by("evt-colleague", "B", COLLEAGUE), scheduled_trigger("evt-schedule")];
+    let caller = home.launch_run("run-other-thread", events, &["evt-schedule"]).await;
+
+    assert!(!home.refused(&caller).await, "a colleague wrote in thread B, which this session does not listen to");
+  }
+
+  #[tokio::test]
+  async fn a_trigger_in_a_session_listening_only_to_a_whole_channel_is_a_full_turn() {
+    let home = Home::new().await;
+    home.listen_to(CHANNEL_KEY).await;
+    let events = vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), scheduled_trigger("evt-schedule")];
+    let caller = home.launch_run("run-whole-channel", events, &["evt-schedule"]).await;
+
+    assert!(
+      !home.refused(&caller).await,
+      "a whole-channel place names no thread, so no colleague's thread concerns it"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_web_message_merged_with_a_trigger_in_a_listened_colleague_thread_is_read_only() {
+    let home = Home::new().await;
+    home.listen_to(THREAD_A_KEY).await;
+    let events =
+      vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), web_message("evt-web"), scheduled_trigger("evt-schedule")];
+    let caller = home.launch_run("run-web-and-trigger", events, &["evt-web", "evt-schedule"]).await;
+
+    assert!(home.refused(&caller).await, "the trigger is not the operator's, so the run is read-only");
+  }
+
+  #[tokio::test]
+  async fn a_web_message_alone_is_a_full_turn_in_a_listened_colleague_thread() {
+    let home = Home::new().await;
+    home.listen_to(THREAD_A_KEY).await;
+    let events = vec![sent_by("evt-colleague", THREAD_A, COLLEAGUE), web_message("evt-web")];
+    let caller = home.launch_run("run-web-listened", events, &["evt-web"]).await;
+
+    assert!(!home.refused(&caller).await, "the operator's web message is the whole run's input");
   }
 }

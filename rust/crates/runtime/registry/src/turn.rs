@@ -12,9 +12,9 @@ pub use crate::registry::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnInput {
   pub session_id: String,
-  /// Whether the turn's run is read-only: one of its inputs is a chat message the operator did not send. Such a run's
-  /// requests to write are refused, so its write-side checks pass. The colleague gate computes it at the checkpoint
-  /// from the same predicate that refuses those requests.
+  /// Whether the turn's run is read-only: its inputs are not all the operator's, and a thread it concerns holds a message
+  /// the operator did not send. Such a run's requests to write are refused, so its write-side checks pass. The colleague
+  /// gate computes it at the checkpoint from the same predicate that refuses those requests.
   pub colleague_read_only: bool,
   /// Whether the session's approver is its parent node. Such a session's status set refuses a non-empty Waiting on you
   /// list, so a check that asks for one cannot be complied with. The checkpoint computes it with

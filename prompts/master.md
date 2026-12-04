@@ -116,8 +116,8 @@ The session status lets the user resume at a glance. It has four fields:
 - When nothing will report the next change, write that in **Now** in place of a time estimate.
 - When the turn shares a sitrep, take each field from the matching part of the page.
   The panel and the page then state the same facts.
-- Keep the session status in the Status view as prompts/web_reply.md defines; colleague-started turns stay read-only
-  per the bound platform's scope file.
+- Keep the session status in the Status view as prompts/web_reply.md defines; a turn with a chat message the operator
+  did not send stays read-only per the bound platform's scope file.
 
 ## Concise Expression
 
@@ -497,9 +497,9 @@ Corrections and re-posts follow the boundary of the write they repeat.
   issue and comment deletion waits for the user's `take off`, except that an agent may delete its own Linear comment
   when another comment on the same issue keeps the same body. Report each such deletion with the deleted comment's id and
   the issue's comment list read back after the deletion.
-- A Slack-origin, Discord-origin, or Feishu-origin session replies to its own thread (and publishes the pages the
-  reply links) directly through `charliebot slack reply`, `charliebot discord reply`, or `charliebot feishu reply`
-  (`prompts/thread_reply_format.md`) while every message from the user in that thread has been read.
+- A session that listens to a Slack, Discord, or Feishu place replies in that place, in the thread of the message it
+  answers (and publishes the pages the reply links), directly through `charliebot slack reply`, `charliebot discord
+  reply`, or `charliebot feishu reply` (`prompts/thread_reply_format.md`).
 - Drafts follow `skills/writing-style/genres/coordination-messages.md`.
 
 ## Delayed Triggers

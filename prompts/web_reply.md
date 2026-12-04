@@ -23,8 +23,8 @@ The For-you view shows your web replies and hides the rest of your turn output.
   When one answer reply answers several of them, give each message its own part of the reply.
 - Each user message opens with a `[User message]` line. The line marks where one message ends and the next begins.
 - Each user message of this turn gets a web reply, posted after the moment this turn received it.
-- Answer each external thread summon with its bound platform reply command (prompts/thread_reply_format.md); for an
-  external thread follow-up without a mention, reply only when a response adds value.
+- Reply to an external thread message with its bound platform reply command (prompts/thread_reply_format.md) when the
+  session judges that the message needs a reply.
 - When another input woke this turn, post one web reply only when this turn produced a result
   that the user reads or acts on.
 - When this turn produced no such result, end the turn without a web reply.

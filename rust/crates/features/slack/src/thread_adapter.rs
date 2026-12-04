@@ -76,6 +76,16 @@ impl ThreadAdapter for SlackThreadAdapter {
     Ok(metadata.pointer("/event_payload/session_id").and_then(Value::as_str).map(str::to_string))
   }
 
+  fn sender_label<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
+    Box::pin(async move {
+      if let Some(user) = message.user.as_deref() {
+        let client = self.client().map_err(ThreadReplyError::failure)?;
+        return Ok(client.get_user_name(user).await);
+      }
+      message.bot_id.clone().ok_or_else(|| ThreadReplyError::failure("the Slack message names no sender"))
+    })
+  }
+
   fn find_own_post_by_key<'a>(
     &'a self,
     address: &'a Value,

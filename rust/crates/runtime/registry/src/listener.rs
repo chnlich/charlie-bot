@@ -12,8 +12,8 @@ use futures_util::future::BoxFuture;
 use crate::FeatureContext;
 
 /// A chat place a link names, as the platform reads it when a listener attaches: the key of its listener file, the
-/// read-point key of the thread it names (`""` for a channel's top-level posts), the display label and the newest message
-/// id in it when it has one.
+/// read-point key the place starts at (the thread id of a thread, `""` for a channel's top-level floor), the display
+/// label and the newest message id in it when it has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPlace {
   pub key: String,

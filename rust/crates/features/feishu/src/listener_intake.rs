@@ -44,9 +44,8 @@ fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
   })
 }
 
-/// The origin of a message's topic, keyed by its root, and whether the message is a reply in that topic. A top-level
-/// message is its own root.
-fn origin_of_message(message: &Message) -> anyhow::Result<(Value, bool)> {
+/// The origin of a message's topic, keyed by its root. A top-level message is its own root.
+fn origin_of_message(message: &Message) -> anyhow::Result<Value> {
   let root = message.thread_root()?;
   let origin = json!({
     "tenant_key": message.tenant_key,
@@ -54,7 +53,7 @@ fn origin_of_message(message: &Message) -> anyhow::Result<(Value, bool)> {
     "root_id": root,
     "thread_id": message.thread_id,
   });
-  Ok((origin, message.thread_id.is_some()))
+  Ok(origin)
 }
 
 /// Whether a group a listened place names has any listener at all: the check that keeps an unlistened group from
@@ -74,9 +73,9 @@ pub async fn accept_message(
   if !any_listener(features)? {
     return Ok(None);
   }
-  let (origin, is_reply) = origin_of_message(message)?;
+  let origin = origin_of_message(message)?;
   let thread = gateway_thread_message(message)?;
-  Ok(backfill::accept_arrival(adapter, features, &origin, is_reply, &thread).await?)
+  Ok(backfill::accept_arrival(adapter, features, &origin, &thread).await?)
 }
 
 /// The acceptance of one person's `@` in a listened place: the mention lands in the listening session, and starts its
@@ -90,8 +89,8 @@ pub async fn accept_mention(
   if !any_listener(features)? {
     return Ok(None);
   }
-  let (origin, is_reply) = origin_of_message(message)?;
-  let Some(target) = arrival::resolve(features, &FEISHU, &origin, is_reply)? else {
+  let origin = origin_of_message(message)?;
+  let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
     return Ok(None);
   };
   let thread = gateway_thread_message(message)?;
@@ -198,15 +197,15 @@ async fn catch_up_chat(
     }
     let origin = json!({"tenant_key": tenant_key, "chat_id": chat_id, "root_id": root, "thread_id": thread_id});
     let thread = adapter::thread_message(item).map_err(ThreadReplyError::failure)?;
-    if backfill::accept_arrival(adapter, features, &origin, false, &thread).await?.is_some() {
+    if backfill::accept_arrival(adapter, features, &origin, &thread).await?.is_some() {
       landed += 1;
     }
   }
-  topics.extend(file.read_points.keys().filter(|point| !point.is_empty()).cloned());
+  topics.extend(arrival::threads_with_taken_replies(file));
   for topic in topics {
     let origin = json!({"tenant_key": tenant_key, "chat_id": chat_id, "root_id": topic, "thread_id": Value::Null});
     // A topic with its own listener is that listener's to catch up; only the group's own topics catch up here.
-    let Some(target) = arrival::resolve(features, &FEISHU, &origin, true)? else {
+    let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
       continue;
     };
     if target.key != key {

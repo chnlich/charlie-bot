@@ -25,7 +25,8 @@ pub struct ListenerFile {
   pub session_id: String,
   /// The place's display name, such as `Slack #example-channel`.
   pub label: String,
-  /// The thread id to the newest message id stored into the session. The key `""` is the channel's top-level posts.
+  /// The thread id to the newest message id stored into the session: a channel's top-level post keys its own thread by
+  /// its id. The key `""` is a channel's top-level floor, the newest top-level post it has stored.
   pub read_points: BTreeMap<String, String>,
 }
 

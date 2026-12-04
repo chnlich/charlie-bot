@@ -46,15 +46,12 @@ fn thread_message(event: &Value, eligible: bool) -> Result<ThreadMessage, Thread
   })
 }
 
-/// The thread origin of a Slack message: its thread's root ts (its own ts for a top-level post), and whether it is a
-/// reply.
-fn message_origin(event: &Value, team_id: &str) -> Result<(Value, bool), ThreadReplyError> {
+/// The thread origin of a Slack message: its thread's root ts, which is its own ts for a top-level post.
+fn message_origin(event: &Value, team_id: &str) -> Result<Value, ThreadReplyError> {
   let channel_id = required_text(event, "channel")?;
   let ts = required_text(event, "ts")?;
-  let thread_ts = truthy_text(event.get("thread_ts"));
-  let is_reply = thread_ts.is_some_and(|thread| thread != ts);
-  let thread = thread_ts.unwrap_or(ts);
-  Ok((json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": thread}), is_reply))
+  let thread = truthy_text(event.get("thread_ts")).unwrap_or(ts);
+  Ok(json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": thread}))
 }
 
 /// The workspace id of a message event: its inner event's `team` or `team_id`.
@@ -89,8 +86,8 @@ async fn accept_message(
   if !is_new_message(event) {
     return Ok(None);
   }
-  let (origin, is_reply) = message_origin(event, event_team(event)?)?;
-  let Some(target) = arrival::resolve(features, &SLACK, &origin, is_reply)? else {
+  let origin = message_origin(event, event_team(event)?)?;
+  let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
     return Ok(None);
   };
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
@@ -132,8 +129,8 @@ pub(crate) async fn handle_mention(
   slack_config: &SlackConfig,
   sender: &str,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let (origin, is_reply) = message_origin(event, team_id)?;
-  let Some(target) = arrival::resolve(features, &SLACK, &origin, is_reply)? else {
+  let origin = message_origin(event, team_id)?;
+  let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
     return Ok(None);
   };
   let gated = backfill::gated_target(features, &SLACK, &target, &origin).await?;
@@ -233,7 +230,7 @@ async fn catch_up_channel(
     let ts = required_text(post, "ts")?;
     if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point)) && is_new_message(post) {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": ts});
-      if backfill::accept_arrival(adapter, features, &origin, false, &thread_message(post, false)?).await?.is_some() {
+      if backfill::accept_arrival(adapter, features, &origin, &thread_message(post, false)?).await?.is_some() {
         landed += 1;
       }
     }
@@ -244,11 +241,11 @@ async fn catch_up_channel(
       threads.insert(ts.to_string());
     }
   }
-  threads.extend(file.read_points.keys().filter(|point| !point.is_empty()).cloned());
+  threads.extend(arrival::threads_with_taken_replies(file));
   for thread in threads {
     let origin = json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": thread});
     // A thread with its own listener is that listener's to catch up; only the channel's own threads catch up here.
-    let Some(target) = arrival::resolve(features, &SLACK, &origin, true)? else {
+    let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
       continue;
     };
     if target.key != key {

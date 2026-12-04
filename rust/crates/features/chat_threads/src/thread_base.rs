@@ -115,6 +115,18 @@ pub trait ThreadAdapter: Send + Sync {
   /// mark is another person's or another bot's post. A failed read of the record fails.
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError>;
 
+  /// The label that names the person or bot that wrote `message`, as a listener arrival carries it: the display name
+  /// the platform gives it, else its id. The default labels the sender by id.
+  fn sender_label<'a>(&'a self, message: &'a ThreadMessage) -> BoxFuture<'a, Result<String, ThreadReplyError>> {
+    Box::pin(async move {
+      message
+        .user
+        .clone()
+        .or_else(|| message.bot_id.clone())
+        .ok_or_else(|| ThreadReplyError::failure(format!("the {} message names no sender", self.platform().name)))
+    })
+  }
+
   /// Find this bot's message for `post_key`, using its content and lower timestamp bound when the platform needs them.
   fn find_own_post_by_key<'a>(
     &'a self,

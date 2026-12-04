@@ -97,11 +97,10 @@ pub async fn accept_arrival(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
   origin: &Value,
-  is_reply: bool,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
   let platform = adapter.platform();
-  let Some(target) = arrival::resolve(features, platform, origin, is_reply)? else {
+  let Some(target) = arrival::resolve(features, platform, origin)? else {
     return Ok(None);
   };
   let gated = gated_target(features, platform, &target, origin).await?;

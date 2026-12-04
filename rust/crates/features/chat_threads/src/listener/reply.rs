@@ -140,7 +140,7 @@ fn reject_other_thread(named: Option<&str>, answered: &str, platform: &ThreadPla
 
 /// Refuse the reply while the thread the reply goes to holds a message the session would take that is not yet stored,
 /// or is stored and waits for a round (412 `stale_thread`). The bound of the check is the thread's read point in the
-/// session's listener file; a session with no listener there bounds it by its newest stored message of the thread. A
+/// session's listener file, or, when that file holds none, the newest message the session stored from the thread. A
 /// reply to a thread whose anchor a person outside the roster started is refused (403) while fork 2 keeps that rule.
 pub async fn assert_fresh(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -167,12 +167,18 @@ pub async fn assert_fresh(
   }
   let (meta, stored) = session_and_origin(features, platform, session_id).await?;
   let gated = roster_gated(platform, stored.as_ref(), &reply.origin);
-  let bound = match &reply.listener {
+  let recorded = match &reply.listener {
     Some(listener) => {
       let home = arrival::home_of(features)?;
       listener_files::read_listener(&home, platform.name, &listener.key)?
         .and_then(|file| file.read_points.get(&thread_id).cloned())
     }
+    None => None,
+  };
+  // A thread with no recorded read point reads through the newest message the session stored from it: a thread stored
+  // before read points were keyed per thread has none, and a session with no listener has none.
+  let bound = match recorded {
+    Some(point) => Some(point),
     None => newest_stored_in_thread(features, platform, &meta, &thread_id)?,
   };
   let mut new_messages: Vec<Value> = Vec::new();
@@ -247,8 +253,7 @@ fn waiting_inputs(
         let value = event.event_value();
         let block = value.get(platform.name);
         let user = block.and_then(|block| block.get(crate::listener::arrival::SENDER_USER_ID)).and_then(Value::as_str);
-        let content = value.get("content").and_then(Value::as_str).unwrap_or_default();
-        let text = user.and_then(|user| content.strip_prefix(&format!("{user}: "))).unwrap_or(content);
+        let text = value.get("content").and_then(Value::as_str).unwrap_or_default();
         Some(message_view(platform, &id, user, text))
       })
       .collect(),

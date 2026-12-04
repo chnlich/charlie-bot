@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use charliebot_chat_threads::listener::arrival::home_of;
+use charliebot_chat_threads::listener::arrival::{self, home_of};
+use charliebot_chat_threads::listener::attach;
 use charliebot_chat_threads::listener::reply;
 use charliebot_chat_threads::listener::turn;
-use charliebot_chat_threads::thread_base::ThreadAdapter;
+use charliebot_chat_threads::thread_base::{ThreadAdapter, ThreadDetail};
 use charliebot_chat_threads::thread_entry;
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_registry::caller::CallerIdentity;
@@ -68,6 +69,18 @@ async fn listen_thread(home: &Home, session_id: &str, thread_ts: &str, read_poin
   let guard = home.features.store.control_lock().await;
   listener_files::write_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{thread_ts}"), &file, &guard)
     .expect("the thread listener writes");
+}
+
+/// Drops the read point of the thread `thread_ts` from the channel listener file, as a file written before read points
+/// were keyed per thread has none.
+async fn forget_thread_read_point(home: &Home, thread_ts: &str) {
+  let root = home_of(&home.features).expect("the home resolves");
+  let mut file = listener_files::read_listener(&root, SLACK.name, CHANNEL_KEY)
+    .expect("the channel listener reads")
+    .expect("the channel listener exists");
+  file.read_points.remove(thread_ts);
+  let guard = home.features.store.control_lock().await;
+  listener_files::write_listener(&root, SLACK.name, CHANNEL_KEY, &file, &guard).expect("the channel listener writes");
 }
 
 /// Removes the listener file of the thread `thread_ts`.
@@ -445,4 +458,221 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
     },
   };
   assert!(refuse_colleague_work(&home.features, &caller).await.is_none(), "a bot-started full turn is admitted");
+}
+
+/// A bot's top-level post in `C_TEST`, as Socket Mode delivers it: it names the bot, not a person.
+fn bot_post(ts: &str, text: &str) -> Value {
+  json!({
+    "type": "message", "subtype": "bot_message", "team": TEAM, "channel": CHANNEL, "ts": ts, "text": text,
+    "bot_id": "B_OTHER",
+  })
+}
+
+/// The id of the stored arrival of message `ts` in `session_id`: the input a round claims.
+fn arrival_id(home: &Home, session_id: &str, ts: &str) -> String {
+  let event = arrival::stored_arrival(&home.features, &SLACK, session_id, ts)
+    .expect("the chat log reads")
+    .expect("the message is stored");
+  event.to_value()["id"].as_str().expect("the arrival has an id").to_string()
+}
+
+/// The sender label a stored arrival of message `ts` in `session_id` carries.
+fn sender_label_of(home: &Home, session_id: &str, ts: &str) -> String {
+  let event = arrival::stored_arrival(&home.features, &SLACK, session_id, ts)
+    .expect("the chat log reads")
+    .expect("the message is stored");
+  event.to_value()["from_session_name"].as_str().expect("the arrival names its sender").to_string()
+}
+
+#[tokio::test]
+async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_have_taken_the_thread() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let (root, reply) = (recent_ts(1), recent_ts(2));
+  let root_text = "bot post that starts the thread";
+
+  // Arrival: the channel listener takes the top-level post, and the round it wakes claims it.
+  let root_post = bot_post(&root, root_text);
+  assert_eq!(
+    handle_message(&root_post, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-channel")
+  );
+  receive_input(&home, "s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
+  api.set_thread_messages(vec![json!({"ts": root, "bot_id": "B_OTHER", "text": root_text})]);
+  thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
+    .await
+    .expect("a reply to the post the round took passes the gate");
+  assert_eq!(api.posts().len(), 1, "the first reply posts");
+
+  // A new reply arrives in that thread, and no round has taken it: the reply is refused and lists only that reply.
+  let untaken = channel_message("U_ALLOWED", &reply, "untaken follow-up", json!({"thread_ts": root}));
+  assert_eq!(
+    handle_message(&untaken, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-channel")
+  );
+  api.set_thread_messages(vec![
+    json!({"ts": root, "bot_id": "B_OTHER", "text": root_text}),
+    json!({"ts": reply, "user": "U_ALLOWED", "text": "untaken follow-up", "thread_ts": root}),
+  ]);
+  let refused =
+    thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
+      .await
+      .unwrap_err();
+  assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED, "an untaken reply refuses the reply");
+  let ThreadDetail::Structured(detail) = &refused.detail else {
+    panic!("the 412 carries the messages it refuses for: {refused}");
+  };
+  let listed: Vec<&str> = detail["new_messages"]
+    .as_array()
+    .expect("the 412 lists new messages")
+    .iter()
+    .map(|message| message["ts"].as_str().expect("each listed message names its ts"))
+    .collect();
+  assert_eq!(listed, vec![reply.as_str()], "only the untaken reply is listed: {detail}");
+  assert_eq!(api.posts().len(), 1, "a refused reply posts nothing");
+
+  // The round takes the reply: the thread passes.
+  receive_input(&home, "s-channel", "run-reply", &arrival_id(&home, "s-channel", &reply));
+  thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
+    .await
+    .expect("the reply passes once the round has taken the thread");
+  assert_eq!(api.posts().len(), 2, "the second reply posts");
+}
+
+#[tokio::test]
+async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newest_stored_message() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let root = recent_ts(1);
+  let root_text = "bot post stored before its thread was keyed";
+  assert_eq!(
+    handle_message(&bot_post(&root, root_text), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-channel")
+  );
+  forget_thread_read_point(&home, &root).await;
+  receive_input(&home, "s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
+  api.set_thread_messages(vec![json!({"ts": root, "bot_id": "B_OTHER", "text": root_text})]);
+
+  thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&root), None, None)
+    .await
+    .expect("the taken root of a thread with no recorded read point passes the gate");
+}
+
+#[tokio::test]
+async fn a_listener_arrival_is_labeled_by_its_sender_and_a_session_post_by_its_session() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  plain_session(&home, "s-poster").await;
+  listen_channel(&home, "s-channel", None).await;
+  api.set_user_display_name("U_OTHER", "Dana Park");
+  let (person, unnamed, bot, session_post) = (recent_ts(1), recent_ts(2), recent_ts(3), recent_ts(4));
+  let events = [
+    channel_message("U_OTHER", &person, "person post", json!({})),
+    channel_message("U_UNNAMED", &unnamed, "unnamed person post", json!({})),
+    bot_post(&bot, "bot post"),
+    channel_message(
+      "U_BOT",
+      &session_post,
+      "session post",
+      json!({"metadata": {
+        "event_type": "charliebot_post",
+        "event_payload": {"key": "reply#4", "session_id": "s-poster"}
+      }}),
+    ),
+  ];
+  for event in &events {
+    assert_eq!(
+      handle_message(event, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+      Some("s-channel"),
+      "{event}"
+    );
+  }
+
+  assert_eq!(sender_label_of(&home, "s-channel", &person), "Dana Park");
+  assert_eq!(sender_label_of(&home, "s-channel", &unnamed), "U_UNNAMED", "a sender with no name is labeled by id");
+  assert_eq!(sender_label_of(&home, "s-channel", &bot), "B_OTHER", "a bot post names the bot, not an unknown session");
+  assert_eq!(sender_label_of(&home, "s-channel", &session_post), "session s-poster");
+  let stored = arrival::stored_arrival(&home.features, &SLACK, "s-channel", &person)
+    .expect("the chat log reads")
+    .expect("the message is stored")
+    .to_value();
+  assert_eq!(stored["content"].as_str(), Some("person post"), "the content is the message's text alone");
+}
+
+#[tokio::test]
+async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waiting_messages_it_carries() {
+  // A permalink names its channel by alphanumeric id only, so the moved place is a channel of its own.
+  const MOVED: &str = "CMOVE";
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  // The move reads the place through the features' client, so it reads the fake.
+  home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
+  plain_session(&home, "s-old").await;
+  plain_session(&home, "s-new").await;
+  let root_file =
+    ListenerFile { session_id: "s-old".to_string(), label: "Slack #moved".to_string(), read_points: BTreeMap::new() };
+  let guard = home.features.store.control_lock().await;
+  listener_files::write_listener(
+    &home_of(&home.features).expect("the home resolves"),
+    SLACK.name,
+    &format!("T_TEST-{MOVED}"),
+    &root_file,
+    &guard,
+  )
+  .expect("the channel listener writes");
+  drop(guard);
+  let in_moved = |mut event: Value| {
+    event["channel"] = json!(MOVED);
+    event
+  };
+  let (root, taken, waiting) = (recent_ts(1), recent_ts(2), recent_ts(3));
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let root_post = in_moved(bot_post(&root, "bot post that starts the thread"));
+  handle_message(&root_post, &home.features, Arc::clone(&api.client)).await.unwrap();
+  receive_input(&home, "s-old", "run-root", &arrival_id(&home, "s-old", &root));
+  let taken_reply = in_moved(channel_message("U_ALLOWED", &taken, "taken reply", json!({"thread_ts": root})));
+  handle_message(&taken_reply, &home.features, Arc::clone(&api.client)).await.unwrap();
+  receive_input(&home, "s-old", "run-taken", &arrival_id(&home, "s-old", &taken));
+  let waiting_reply = in_moved(channel_message("U_ALLOWED", &waiting, "waiting reply", json!({"thread_ts": root})));
+  handle_message(&waiting_reply, &home.features, Arc::clone(&api.client)).await.unwrap();
+
+  api.set_channel_history(Vec::new());
+  attach::attach(&home.features, "s-new", &format!("https://ws.slack.com/archives/{MOVED}"), Some("slack"), true)
+    .await
+    .expect("the place moves to the new session");
+
+  api.set_thread_messages(vec![
+    json!({"ts": root, "bot_id": "B_OTHER", "text": "bot post that starts the thread"}),
+    json!({"ts": taken, "user": "U_ALLOWED", "text": "taken reply", "thread_ts": root}),
+    json!({"ts": waiting, "user": "U_ALLOWED", "text": "waiting reply", "thread_ts": root}),
+  ]);
+  let refused =
+    thread_entry::post_reply_to_thread(&adapter, &home.features, "s-new", "answer", Some(&root), None, None)
+      .await
+      .unwrap_err();
+  let ThreadDetail::Structured(detail) = &refused.detail else {
+    panic!("the 412 carries the waiting message: {refused}");
+  };
+  let listed: Vec<&str> = detail["new_messages"]
+    .as_array()
+    .expect("the 412 lists new messages")
+    .iter()
+    .map(|message| message["ts"].as_str().expect("each listed message names its ts"))
+    .collect();
+  assert_eq!(listed, vec![waiting.as_str()], "the moved place lists only the message that waits: {detail}");
+
+  receive_input(&home, "s-new", "run-waiting", &arrival_id(&home, "s-new", &waiting));
+  thread_entry::post_reply_to_thread(&adapter, &home.features, "s-new", "answer", Some(&root), None, None)
+    .await
+    .expect("the moved thread passes once the round takes the waiting message");
 }

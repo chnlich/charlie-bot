@@ -258,6 +258,7 @@ pub(crate) struct FakeState {
   calls: Mutex<Vec<(String, String, Value)>>,
   thread_messages: Mutex<Vec<Value>>,
   channel_history: Mutex<Vec<Value>>,
+  user_names: Mutex<BTreeMap<String, String>>,
   member_pages: Mutex<Vec<Vec<String>>>,
   members_error: Mutex<Option<Value>>,
   replies_error: Mutex<Option<Value>>,
@@ -304,6 +305,7 @@ impl FakeApi {
       .route("/api/conversations.history", get(channel_history))
       .route("/api/conversations.members", get(channel_members))
       .route("/api/conversations.info", get(channel_info))
+      .route("/api/users.info", get(user_info))
       .route("/socket", get(socket))
       .with_state(Arc::clone(&state));
     let task = tokio::spawn(async move {
@@ -339,6 +341,16 @@ impl FakeApi {
 
   pub(crate) fn set_thread_messages(&self, messages: Vec<Value>) {
     *self.state.thread_messages.lock().expect("the fake thread is never poisoned") = messages;
+  }
+
+  /// The display name `users.info` answers for `user`; a user with none is answered `user_not_found`.
+  pub(crate) fn set_user_display_name(&self, user: &str, name: &str) {
+    self
+      .state
+      .user_names
+      .lock()
+      .expect("the fake user names are never poisoned")
+      .insert(user.to_string(), name.to_string());
   }
 
   /// The channel's top-level history (`conversations.history`), as the Web API lists it, newest first.
@@ -428,7 +440,7 @@ async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {
 
 async fn auth_test(State(state): State<Arc<FakeState>>) -> Json<Value> {
   state.record("POST", "/api/auth.test", Value::Null);
-  Json(json!({"ok": true, "user_id": "U_BOT", "bot_id": "B_BOT"}))
+  Json(json!({"ok": true, "team_id": "T_TEST", "user_id": "U_BOT", "bot_id": "B_BOT"}))
 }
 
 async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Value>) -> Response {
@@ -530,6 +542,19 @@ async fn channel_info(
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.info", json!(query));
   Json(json!({"ok": true, "channel": {"id": query.get("channel"), "name": "synthetic-room"}}))
+}
+
+async fn user_info(
+  State(state): State<Arc<FakeState>>,
+  Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+  state.record("GET", "/api/users.info", json!(query));
+  let user = query.get("user").cloned().unwrap_or_default();
+  let name = state.user_names.lock().expect("the fake user names are never poisoned").get(&user).cloned();
+  match name {
+    Some(name) => Json(json!({"ok": true, "user": {"id": user, "profile": {"display_name": name}}})),
+    None => Json(json!({"ok": false, "error": "user_not_found"})),
+  }
 }
 
 async fn socket(State(state): State<Arc<FakeState>>, upgrade: WebSocketUpgrade) -> Response {

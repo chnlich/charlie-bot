@@ -36,12 +36,14 @@ pub(crate) const CONVERSATIONS_REPLIES: &str = "conversations.replies";
 pub(crate) const REACTIONS_ADD: &str = "reactions.add";
 pub(crate) const REACTIONS_REMOVE: &str = "reactions.remove";
 pub(crate) const SEARCH_MESSAGES: &str = "search.messages";
+pub(crate) const USERS_INFO: &str = "users.info";
 pub(crate) const USERS_LIST: &str = "users.list";
 
 // The Slack Web API field names. `channel` is the channel a call addresses and `text` is the message text.
 // `thread_ts` makes a post a reply, and `users` names the group a conversation opens for. The client and the draft
 // sender both build these bodies, so both read the names from here.
 pub(crate) const CHANNEL: &str = "channel";
+pub(crate) const USER: &str = "user";
 pub(crate) const TEXT: &str = "text";
 pub(crate) const THREAD_TS: &str = "thread_ts";
 pub(crate) const USERS: &str = "users";
@@ -53,6 +55,7 @@ pub struct SlackClient {
   bot_token: String,
   app_token: String,
   channel_name_cache: Mutex<HashMap<String, Option<String>>>,
+  user_name_cache: Mutex<HashMap<String, String>>,
 }
 
 impl SlackClient {
@@ -73,7 +76,14 @@ impl SlackClient {
   }
 
   pub(crate) fn with_client(http: reqwest::Client, bot_token: String, app_token: String, api_base: String) -> Self {
-    Self { http, api_base, bot_token, app_token, channel_name_cache: Mutex::new(HashMap::new()) }
+    Self {
+      http,
+      api_base,
+      bot_token,
+      app_token,
+      channel_name_cache: Mutex::new(HashMap::new()),
+      user_name_cache: Mutex::new(HashMap::new()),
+    }
   }
 
   /// The Socket Mode URL, from a POST of `apps.connections.open`.
@@ -296,6 +306,45 @@ impl SlackClient {
       .expect("the Slack channel-name cache is never poisoned")
       .insert(channel_id.to_string(), name.clone());
     name
+  }
+
+  /// The name a Slack user goes by: the display name the user's profile carries, else the real name, else the id. A
+  /// failed lookup is logged and answers the id, as a channel's name does; only a resolved name is cached.
+  pub(crate) async fn get_user_name(&self, user_id: &str) -> String {
+    if let Some(name) = self.user_name_cache.lock().expect("the Slack user-name cache is never poisoned").get(user_id) {
+      return name.clone();
+    }
+    match self.resolve_user_name(user_id).await {
+      Ok(Some(name)) => {
+        self
+          .user_name_cache
+          .lock()
+          .expect("the Slack user-name cache is never poisoned")
+          .insert(user_id.to_string(), name.clone());
+        name
+      }
+      Ok(None) => user_id.to_string(),
+      Err(error) => {
+        tracing::warn!(event = "slack_user_name_resolve_failed", user = user_id, error = %error);
+        user_id.to_string()
+      }
+    }
+  }
+
+  async fn resolve_user_name(&self, user_id: &str) -> Result<Option<String>> {
+    let mut url = reqwest::Url::parse(&format!("{}{USERS_INFO}", self.api_base))?;
+    url.query_pairs_mut().append_pair(USER, user_id);
+    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    let payload = response_json(response).await?;
+    if !payload.get("ok").is_some_and(text_repr::is_truthy) {
+      tracing::warn!(event = "slack_user_name_unresolved", user = user_id, error = ?payload.get("error"));
+      return Ok(None);
+    }
+    let profile = payload.pointer("/user/profile");
+    let name = ["display_name", "real_name"].into_iter().find_map(|field| {
+      profile.and_then(|profile| profile.get(field)).and_then(Value::as_str).filter(|name| !name.is_empty())
+    });
+    Ok(name.map(str::to_string))
   }
 
   async fn resolve_channel_name(&self, channel_id: &str) -> Result<Option<String>> {

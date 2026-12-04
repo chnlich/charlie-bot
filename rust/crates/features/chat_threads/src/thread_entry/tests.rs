@@ -1866,7 +1866,8 @@ async fn reconcile_aligns_thread_sessions_and_leaves_web_sessions_unwritten() {
   archive_policy::reconcile(&home.features).await.unwrap();
   let meta = home.meta("thread-open").await;
   assert_eq!(meta.extra(session_archive::INBOUND_FIELD), first_inbound.as_ref());
-  for (session_id, before) in session_ids.iter().zip(before) {
+  let ids_with_before = session_ids.iter().zip(before);
+  for (session_id, before) in ids_with_before {
     assert_eq!(metadata_file(&home, session_id), before, "{session_id} was rewritten");
   }
 }

@@ -63,8 +63,9 @@ pub fn agent_environment(
   );
   // Chrome asks systemd over the session bus to move itself into its own scope. With the bus disabled it cannot, so a
   // browser stays in the cgroup of the process that started it. An agent's browser stays in the session cgroup, and
-  // the server's renderer stays in the server's cgroup. On systemd 255, `systemctl --user` honors
-  // `DBUS_SESSION_BUS_ADDRESS=disabled:`, fails to connect, and does not fall back to `$XDG_RUNTIME_DIR/systemd/private`.
+  // the server's renderer stays in the server's cgroup. On systemd 255, `systemctl --user` and `systemd-run --user`
+  // fail on the bus under `DBUS_SESSION_BUS_ADDRESS=disabled:`, then connect to `$XDG_RUNTIME_DIR/systemd/private`
+  // when that socket listens. So the disabled address does not keep an agent shell from the user manager by itself.
   values.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
   values.entry("PYDANTIC_DISABLE_PLUGINS".to_string()).or_insert_with(|| "__all__".to_string());
   Ok(AgentBaseEnvironment { values })
@@ -570,6 +571,7 @@ mod tests {
         enable_session_cpu_weight: true,
         enable_session_io_weight: true,
         enable_local_work_guard: false,
+        enable_foreground_guard_alert: false,
         enable_offline_shell: false,
       };
 

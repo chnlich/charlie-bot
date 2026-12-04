@@ -80,7 +80,9 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
   if let Err(error) = start_guard(spec, &unit, &call_dir) {
     return Err(match fs::remove_dir(&call_dir) {
       Ok(()) => error,
-      Err(removal) => io::Error::other(format!("{error}; the call cgroup also could not be removed: {removal}")),
+      Err(removal) => {
+        GuardStartFailure::error(format!("{error}; the call cgroup also could not be removed: {removal}"))
+      }
     });
   }
   let status = match run_in_call(&spec.command, &call_dir) {
@@ -119,11 +121,12 @@ fn call_id() -> io::Result<String> {
 }
 
 /// A command for `program` that reaches the user manager. Agent processes disable the session bus
-/// (`DBUS_SESSION_BUS_ADDRESS=disabled:`) so their tools cannot start arbitrary user units, and `systemd-run --user` and
-/// `systemctl --user` honor that address and fail to connect. The call entry is a trusted client: it starts the guard and
-/// stops it after the command, so both clients drop the address and reach the manager through its runtime directory.
-/// A launch with no runtime directory, such as a round on the improve host, gets the one systemd gives each user,
-/// `/run/user/<uid>`; without it `systemd-run --user` finds no bus and the command does not run.
+/// (`DBUS_SESSION_BUS_ADDRESS=disabled:`). Under that address, `systemd-run --user` and `systemctl --user` fail on the
+/// bus and then connect to `$XDG_RUNTIME_DIR/systemd/private` when that socket listens. The call entry is a trusted
+/// client: it starts the guard and stops it after the command, so both clients drop the address and reach the manager
+/// through its runtime directory. A launch with no runtime directory, such as a round on the improve host, gets the
+/// one systemd gives each user, `/run/user/<uid>`; without it `systemd-run --user` finds no bus and the command does
+/// not run.
 fn user_manager_client(program: &str) -> Command {
   let mut command = Command::new(program);
   command.env_remove("DBUS_SESSION_BUS_ADDRESS");
@@ -133,6 +136,31 @@ fn user_manager_client(program: &str) -> Command {
     command.env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
   }
   command
+}
+
+/// A guard unit that did not start, so its call did not run. The CLI reports each one to the server, which alerts the
+/// host owner after a streak of them.
+#[derive(Debug)]
+struct GuardStartFailure(String);
+
+impl GuardStartFailure {
+  /// The `io::Error` that carries a guard start failure with `message`.
+  fn error(message: String) -> io::Error {
+    io::Error::other(Self(message))
+  }
+}
+
+impl std::fmt::Display for GuardStartFailure {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(&self.0)
+  }
+}
+
+impl std::error::Error for GuardStartFailure {}
+
+/// Whether `error` from [`run_call`] is a guard unit that did not start.
+pub fn is_guard_start_failure(error: &io::Error) -> bool {
+  error.get_ref().is_some_and(|inner| inner.is::<GuardStartFailure>())
 }
 
 /// Start the guard unit that ends the call at its deadline. A unit that does not start is an error, so the command does
@@ -154,11 +182,15 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
   if let Some(session_id) = &spec.session_id {
     command.arg("--session-id").arg(session_id);
   }
-  let output = command.output()?;
+  let output = command.output().map_err(|error| {
+    GuardStartFailure::error(format!(
+      "the foreground guard unit {unit} did not start, so the command did not run: {error}"
+    ))
+  })?;
   if output.status.success() {
     return Ok(());
   }
-  Err(io::Error::other(format!(
+  Err(GuardStartFailure::error(format!(
     "the foreground guard unit {unit} did not start, so the command did not run: {}",
     String::from_utf8_lossy(&output.stderr).trim()
   )))

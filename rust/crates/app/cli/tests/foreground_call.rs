@@ -1,8 +1,10 @@
 //! The foreground call entry on a real host: a call cgroup under a real session cgroup, or under the user's cgroup base
 //! when the launch names none, a real guard unit started by `systemd-run --user`, and the 895 s deadline injected as
-//! 15 s. Each test needs `systemd --user` and cgroup v2, so they are ignored by default. Run them on such a host from a
-//! user scope, as a round runs: `systemd-run --user --scope -- cargo test -p charliebot-cli --test foreground_call --
-//! --ignored`. A process outside the user manager's cgroup tree, such as an ssh session scope under
+//! 15 s. Each test that runs a real guard needs `systemd --user` and cgroup v2, so they are ignored by default. The
+//! guard-start report test needs neither: its guard fails to start under any environment. Run the ignored tests on such
+//! a host from a user scope, as a round runs:
+//! `systemd-run --user --scope -- cargo test -p charliebot-cli --test foreground_call -- --ignored`.
+//! A process outside the user manager's cgroup tree, such as an ssh session scope under
 //! `user-<uid>.slice`, gets no write to the common ancestor that the entry moves its child through.
 //!
 //! The entry runs under the agent's environment. The session bus is disabled, and the runtime directory holds the user
@@ -12,9 +14,11 @@
 //! its child between cgroups under that tree.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -359,10 +363,75 @@ fn a_call_whose_guard_cannot_start_never_runs() {
     .env(SESSION_CGROUP_ENV, &session.dir)
     .env("XDG_RUNTIME_DIR", Path::new("/nonexistent/charliebot-test-runtime"))
     .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/charliebot-test-bus")
+    .env("CHARLIEBOT_HOME", session.scratch.path())
     .output()
     .unwrap();
   assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
   assert!(stderr(&output).contains("did not start, so the command did not run"), "stderr: {}", stderr(&output));
   assert!(!marker.exists());
   assert!(session.call_dirs().is_empty(), "the call cgroup is removed when its guard does not start");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_guard_start_failure_is_reported_to_the_server() {
+  let scratch = tempfile::tempdir().unwrap();
+  let home = scratch.path().join("home");
+  fs::create_dir(&home).unwrap();
+  let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let port = listener.local_addr().unwrap().port();
+  fs::write(home.join("config.yaml"), format!("server:\n  port: {port}\n")).unwrap();
+  let (sender, received) = mpsc::channel();
+  thread::spawn(move || {
+    let (mut stream, _) = listener.accept().unwrap();
+    let request = read_request(&mut stream);
+    let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n\
+                 {\"ok\":true}";
+    stream.write_all(reply.as_bytes()).unwrap();
+    sender.send(request).unwrap();
+  });
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args([
+      "foreground-call",
+      "--cmd-hex",
+      &encode_hex("true"),
+      "--deadline-secs",
+      DEADLINE_SECS,
+      "--stop-secs",
+      STOP_SECS,
+    ])
+    .env(SESSION_CGROUP_ENV, scratch.path())
+    .env("CHARLIEBOT_HOME", &home)
+    .env("XDG_RUNTIME_DIR", Path::new("/nonexistent/charliebot-test-runtime"))
+    .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/charliebot-test-bus")
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+  let request = received.recv_timeout(Duration::from_secs(30)).expect("the server receives the report");
+  assert!(request.starts_with("POST /api/internal/foreground-guard-start-failure "), "request: {request}");
+  assert!(request.contains("did not start, so the command did not run"), "request: {request}");
+}
+
+/// The head and the body of the one HTTP request that `stream` carries.
+fn read_request(stream: &mut TcpStream) -> String {
+  let mut reader = BufReader::new(stream.try_clone().unwrap());
+  let mut head = String::new();
+  let mut length = 0;
+  loop {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    if let Some((name, value)) = line.split_once(':')
+      && name.eq_ignore_ascii_case("content-length")
+    {
+      length = value.trim().parse().unwrap();
+    }
+    let blank = line == "\r\n";
+    head.push_str(&line);
+    if blank {
+      break;
+    }
+  }
+  let mut body = vec![0; length];
+  reader.read_exact(&mut body).unwrap();
+  format!("{head}{}", String::from_utf8_lossy(&body))
 }

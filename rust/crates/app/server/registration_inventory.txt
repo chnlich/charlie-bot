@@ -52,6 +52,7 @@ routers	features.chat_threads	features.chat_threads
 routers	features.code_server	features.code_server
 routers	features.cron	features.cron
 routers	features.diag	features.diag
+routers	features.diag	features.diag
 routers	features.drafts	features.drafts
 routers	features.slack	features.slack
 routers	features.discord	features.discord

@@ -646,6 +646,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-cron",
+ "charliebot-diag",
  "charliebot-discord",
  "charliebot-disk-sweep",
  "charliebot-failure-triage",

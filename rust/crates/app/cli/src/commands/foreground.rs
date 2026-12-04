@@ -3,18 +3,24 @@
 //! the guard unit that ends a call at its deadline. The mechanism lives in `charliebot_agents::foreground`.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::exit;
 
-use charliebot_agents::foreground::call::{CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, run_call};
+use charliebot_agents::foreground::call::{
+  CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, is_guard_start_failure, run_call,
+};
 use charliebot_agents::foreground::guard::{CgroupGuardHost, run_guard};
 use charliebot_agents::foreground::hook::answer;
 use charliebot_agents::foreground::{
   FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV, call_parent_dir, decode_hex,
 };
+use charliebot_cli_common::client::post;
+use charliebot_cli_common::exit::CliExit;
 use charliebot_core::run_token::SESSION_ID_ENV;
+use charliebot_diag::GUARD_START_FAILURE_PATH;
 use clap::Parser;
+use serde_json::json;
 
 /// The exit status that tells a `PreToolUse` hook to block the call, with its stderr as the reason.
 const HOOK_BLOCK_EXIT: i32 = 2;
@@ -106,8 +112,25 @@ pub fn call_main(args: &[OsString]) {
   };
   match run_call(&spec) {
     Ok(code) => exit(code),
-    Err(error) => refuse(&format!("foreground-call: {error}")),
+    Err(error) => refuse_call(&error),
   }
+}
+
+/// The refusal of a call that never ran. A guard unit that did not start is also reported to the server, which alerts
+/// the host owner after a streak of such failures. A report that does not land is named after the refusal.
+fn refuse_call(error: &io::Error) -> ! {
+  let mut message = format!("foreground-call: {error}");
+  if is_guard_start_failure(error)
+    && let Err(report) = report_guard_start_failure(&error.to_string())
+  {
+    message = format!("{message}; the failure report did not reach the server: {}", report.body);
+  }
+  refuse(&message)
+}
+
+/// Post one guard unit's start failure to the server, which counts it in its streak.
+fn report_guard_start_failure(message: &str) -> Result<(), CliExit> {
+  post(GUARD_START_FAILURE_PATH, json!({ "error": message }), None, &[]).map(|_| ())
 }
 
 /// `foreground-guard`: hold one call's deadline. Run by the guard unit that `foreground-call` starts.

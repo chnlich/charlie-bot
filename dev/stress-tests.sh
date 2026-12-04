@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run the test binaries of the given packages repeatedly, several copies at
 # once, and report every failing test with its failure text. Run it on the
-# build host, from anywhere inside the rust/ tree:
-#   scripts/stress-tests.sh <runs> <copies> <package>...
+# build host, from anywhere inside the repository:
+#   dev/stress-tests.sh <runs> <copies> <package>...
 # <runs> is the number of executions per test binary; the binary runs <copies>
 # at a time until <runs> executions are done.
 set -u
@@ -15,7 +15,7 @@ runs=$1
 copies=$2
 shift 2
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../rust"
 log_dir=target/stress-logs
 rm -rf "$log_dir"
 mkdir -p "$log_dir"

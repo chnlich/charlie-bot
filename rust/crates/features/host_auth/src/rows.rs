@@ -548,6 +548,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_row_that_needs_approval_runs_its_link_probe() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let dir = tempfile::tempdir().expect("a temporary home");
     let state_path = dir.path().join("host_auth.json");
     let mut state = crate::state_file::empty_state();

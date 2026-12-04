@@ -622,6 +622,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_gate_probe_writes_its_verdict_and_returns_the_host_record() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let dir = tempfile::tempdir().expect("a temporary home");
     let config = dir.path().join("ssh_config");
     fs::write(&config, LOGIN_CONFIG).expect("the config writes");
@@ -693,6 +694,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_gate_write_refuses_a_state_file_it_cannot_read_and_leaves_it_as_it_is() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let dir = tempfile::tempdir().expect("a temporary home");
     let config = dir.path().join("ssh_config");
     fs::write(&config, LOGIN_CONFIG).expect("the config writes");

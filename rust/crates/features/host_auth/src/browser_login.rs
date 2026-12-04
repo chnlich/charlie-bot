@@ -1332,6 +1332,7 @@ mod tests {
   #[ignore = "integration"]
   async fn an_attempt_runs_the_login_the_link_and_the_readback_to_its_outcome() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let approved = LoginStub::new("approved", PRINT_LINK, "exit 0\n");
     let paths = approved.paths();
     let link = start_login_with_paths(&approved.login, paths.clone()).await.expect("the login gives its link");
@@ -1356,6 +1357,7 @@ mod tests {
   #[tokio::test]
   async fn the_approval_is_recorded_before_a_slow_check_finishes() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let slow = LoginStub::new("slow-check", PRINT_LINK, "while [ ! -e \"$0.release\" ]; do sleep 0.01; done\nexit 0\n");
     let paths = slow.paths();
     start_login_with_paths(&slow.login, paths.clone()).await.expect("the login gives its link");
@@ -1521,6 +1523,7 @@ mod tests {
   #[tokio::test]
   async fn a_start_without_a_link_and_a_missing_script_are_broken_and_a_refused_login_is_not() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let failing = LoginStub::new("start-failed", "echo starting; exit 3\n", "exit 0\n");
     let paths = failing.paths();
     let failure = start_login_with_paths(&failing.login, paths.clone()).await.expect_err("no link comes");
@@ -1669,6 +1672,7 @@ mod tests {
   #[tokio::test]
   async fn a_changed_wait_wording_is_an_ordinary_start_failure() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let reworded = LoginStub::new(
       "reworded",
       "printf '%s\\n' 'Another Okta authorization is pending; try again later.'\nexit 255\n",
@@ -1688,6 +1692,7 @@ mod tests {
   #[ignore = "integration"]
   async fn concurrent_clicks_on_one_login_start_one_process() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     // The link prints after a delay, so every click arrives while the start is still pending. Each run appends a
     // line to a file named after its script, which counts the starts.
     let stub = LoginStub::new(
@@ -1713,6 +1718,7 @@ mod tests {
   #[ignore = "integration"]
   async fn a_replaced_attempt_records_nothing_and_a_stop_records_the_live_one() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let stub = LoginStub::new("replaced", &format!("{PRINT_LINK}\nexec sleep 30\n"), "exit 0\n");
     let paths = stub.paths();
     let first = start_login_with_paths(&stub.login, paths.clone()).await.expect("the first click gets its link");
@@ -1729,6 +1735,7 @@ mod tests {
   #[tokio::test]
   async fn a_value_reaches_the_login_once_and_no_record_keeps_it() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let value = "CODE-7F3C-9D21";
     let body = format!(
       "{PRINT_LINK}\nread -r typed\nprintf '%s' \"$typed\" > \"$0.got\"\nprintf 'echoed=%s\\n' \"$typed\"\nexit 0\n"
@@ -1758,6 +1765,7 @@ mod tests {
   #[ignore = "integration"]
   async fn a_pty_value_reaches_the_terminal_and_is_not_echoed_into_the_record() {
     let _serial = SERIAL.lock().await;
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let value = "CODE-PTY-4B2A";
     let body = format!("{PRINT_LINK}\nread -r typed < /dev/tty\nprintf '%s' \"$typed\" > \"$0.got\"\nexit 0\n");
     let mut stub = LoginStub::new("pty-input", &body, "echo valid\n");

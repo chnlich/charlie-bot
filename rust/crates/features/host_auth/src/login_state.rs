@@ -354,6 +354,7 @@ mod tests {
 
   #[tokio::test]
   async fn a_stale_link_probe_cannot_restore_a_failure_after_a_passing_check() {
+    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
     let dir = tempfile::tempdir().expect("a temporary home");
     let state_path = dir.path().join("host_auth.json");
     let mut state = state_file::empty_state();

@@ -5,9 +5,9 @@
 //     node pageloads.mjs <label> <out dir>
 //
 // Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
-// the TLS front, and the serve. Chrome writes a network log for each session, and netlog-critical-path.mjs reads each
-// load's page-load interval from it: the critical path from the document request's start to the final response byte of
-// the counted requests. The same method runs on both sides, and each side reads its own netlog.
+// the TLS front, and the serve. Chrome writes a network log for each session, and netlog-page-load-interval.mjs reads
+// each load's page-load interval from it; that module's header states the definition. The same method runs on both
+// sides, and each side reads its own netlog.
 //
 // The sample kinds, each a median over its samples:
 //   cold    each sample is a new Chrome session: a new profile, so no cache and no open connection; one load;
@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
-import { pageLoadFromNetlog } from './netlog-critical-path.mjs';
+import { pageLoadFromNetlog } from './netlog-page-load-interval.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
 const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
@@ -61,7 +61,7 @@ export function resultsHeader(label, env) {
     kit_revision: kitRevisionOf(env),
     link: 'poor-network shaping proxy (dev/poor-network/proxy.mjs, LINK profile) in front of the TLS front '
       + '(dev/poor-network/front.mjs), one Chrome session per sample',
-    load_model: 'browser netlog critical path: the document request to the final response byte of the counted '
+    load_model: 'browser netlog page-load interval: the document request to the final response byte of the counted '
       + 'requests; cold: a new Chrome session, 10 loads; warm: one session, 5 warm-up and 10 loads; repeat: a new '
       + 'session with one unmeasured and one measured load, 10 loads',
   };

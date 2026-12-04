@@ -101,10 +101,10 @@ visits: its cold load in a new context, and its repeat-visit load, which reuses 
 the earlier visit. The candidate passes only when both its cold load and its repeat-visit load are no worse than the
 baseline. A gain on one visit never offsets a regression on the other.
 
-M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. Each side
-computes the interval of each load from its own browser netlog, by the same method: the critical path runs from the
-start of the document request to the final response byte of the counted requests, and its length is the interval. Time
-that two or more requests share counts once, so concurrent requests never add up in the page-load interval.
+M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. A load's
+page-load interval is the wall-clock length from the start of its document request to the final response byte of the
+counted requests: time that two or more requests share counts once, so concurrent requests never add up, and idle gaps
+count. Each side computes the interval of each load from its own browser netlog, by the same method.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

@@ -1,9 +1,11 @@
-//! Collection: the failed runs whose `metadata.json` changed inside the window, and the server-log error lines stamped
-//! inside it.
+//! Collection: the failed runs that ended inside the window, and the server-log error lines stamped inside it.
+//!
+//! A run is placed in the window by its `ended_at`. Its record file is written when the run ends, so a file modified
+//! before the window ends before it, and such a file is skipped without being parsed.
 //!
 //! A run counts as failed when its exit code is non-zero or its `run_finished` fact says `interrupted` with no
-//! `run_stop_requested` fact. A run with a stop fact is a requested stop and is skipped. Log lines count only at the
-//! `error` level, and their own stamp places them in the window.
+//! `run_stop_requested` fact. A run with a stop fact is a requested stop and is skipped. A run with no `ended_at` has
+//! not ended and is skipped. Log lines count only at the `error` level, and their own stamp places them in the window.
 //!
 //! A failed run's events come from the log its record names: `events_ref`, else `result_ref`. A record that names
 //! neither has no events, and a named log that is missing fails the scan.
@@ -28,8 +30,8 @@ use charliebot_store::layout::{chat_events_path, runs_dir};
 use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
-  self, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME, RunOutcomeKind, STDERR_LOG_NAME,
-  stop_requested_in_events,
+  self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME, RunOutcomeKind,
+  STDERR_LOG_NAME, stop_requested_in_events,
 };
 use jiff::Timestamp;
 use jiff::civil;
@@ -192,6 +194,8 @@ struct RunFields {
   backend: String,
   /// The event log the record names, or `None` when it names neither `events_ref` nor `result_ref`.
   event_log: Option<PathBuf>,
+  /// When the run ended, or `None` while the record names no end.
+  ended_at: Option<Timestamp>,
 }
 
 fn run_fields(path: &Path) -> Result<RunFields> {
@@ -199,12 +203,21 @@ fn run_fields(path: &Path) -> Result<RunFields> {
   let Some(id) = value.get("id").and_then(serde_json::Value::as_str) else {
     bail!("{} names no run id", path.display());
   };
+  let ended_at = value
+    .get(ENDED_AT_FIELD)
+    .and_then(serde_json::Value::as_str)
+    .filter(|text| !text.is_empty())
+    .map(|text| {
+      text.parse::<Timestamp>().with_context(|| format!("{}: ended_at {text} is not a timestamp", path.display()))
+    })
+    .transpose()?;
   Ok(RunFields {
     id: id.to_string(),
     kind: value.get("kind").and_then(serde_json::Value::as_str).unwrap_or(RunKind::Work.as_str()).to_string(),
     exit_code: value.get(EXIT_CODE_FIELD).and_then(serde_json::Value::as_i64).map(|code| code as i32),
     backend: value.get("backend").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
     event_log: named_event_log(&value),
+    ended_at,
   })
 }
 
@@ -254,12 +267,19 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
         Err(error) => return Err(error).with_context(|| format!("stating {}", record_file.display())),
       };
-      let instant = Timestamp::try_from(modified)
+      let modified_at = Timestamp::try_from(modified)
         .with_context(|| format!("reading the modification time of {}", record_file.display()))?;
-      if instant < options.since || instant >= options.until {
+      // The record file is written when its run ends, so a file modified before the window ends before it.
+      if modified_at < options.since {
         continue;
       }
       let record = run_fields(&record_file)?;
+      let Some(ended_at) = record.ended_at else {
+        continue;
+      };
+      if ended_at < options.since || ended_at >= options.until {
+        continue;
+      }
       if facts.is_none() {
         facts = Some(load_session_facts(&chat_events_path(&session_dir))?);
       }
@@ -290,7 +310,7 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       if group.example_error.is_empty() {
         group.example_error = anchor;
       }
-      group.examples.push((instant, record.id));
+      group.examples.push((ended_at, record.id));
     }
   }
   Ok(())
@@ -547,7 +567,8 @@ mod tests {
     .expect("the test window is valid")
   }
 
-  /// One run's record, its files and its session facts. Events name their log in the record, as a worker does.
+  /// One run's record, its files and its session facts. Events name their log in the record, as a worker does. The run
+  /// ends inside the test window, and its record file is written at that end.
   fn write_run(
     home: &Path,
     session: &str,
@@ -560,6 +581,7 @@ mod tests {
     let run_dir = home.join("sessions").join(session).join("data").join("runs").join(run_id);
     fs::create_dir_all(&run_dir).unwrap();
     let mut record: serde_json::Value = serde_json::from_str(metadata).unwrap();
+    record["ended_at"] = serde_json::json!("2026-10-25T12:00:00Z");
     if !events.is_empty() {
       let events_path = run_dir.join(RUN_EVENTS_NAME);
       fs::write(&events_path, events).unwrap();

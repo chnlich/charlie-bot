@@ -245,7 +245,13 @@ mod tests {
     fn add_run(&self, session: &str, run_id: &str, exit_code: i32, backend: &str, events: &str, stderr: &str) {
       let run_dir = self.home.join("sessions").join(session).join("data").join("runs").join(run_id);
       fs::create_dir_all(&run_dir).unwrap();
-      let mut record = serde_json::json!({"id": run_id, "kind": "work", "exit_code": exit_code, "backend": backend});
+      let mut record = serde_json::json!({
+        "id": run_id,
+        "kind": "work",
+        "exit_code": exit_code,
+        "backend": backend,
+        "ended_at": "2026-10-25T12:00:00Z",
+      });
       if !events.is_empty() {
         let events_path = run_dir.join("events.jsonl");
         fs::write(&events_path, events).unwrap();

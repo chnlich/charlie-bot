@@ -1,0 +1,12 @@
+{
+  "run_id": "a7f6b881-3c23-54ff-9dfe-8b98ff17f94f",
+  "note": "Error material of one run from the host's run store, copied read-only. Home paths are rewritten to /home/synthetic.",
+  "kind": "work",
+  "backend": "claude-code-deepseek-flash",
+  "exit_code": -1,
+  "ended_at": "2026-11-03T10:29:40.368004Z",
+  "errors": [],
+  "result_error": "API Error: Request rejected (429) · No deployments available for selected model, Try again in 5 seconds. Passed model=deepseek-flash. pre-call-checks=True, cooldown_list=[]",
+  "terminal_reason": "api_error",
+  "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash\",\"query_source\":\"sdk\"}\n"
+}

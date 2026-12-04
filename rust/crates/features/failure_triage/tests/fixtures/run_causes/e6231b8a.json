@@ -1,0 +1,14 @@
+{
+  "run_id": "e6231b8a-8bd5-5c91-b0ac-5baf7366ba09",
+  "note": "Error material of one run from the host's run store, copied read-only. Home paths, project names and ids are replaced with synthetic values; the error text keeps its shape.",
+  "kind": "work",
+  "backend": "claude-code-gemini-plus",
+  "exit_code": 1,
+  "ended_at": "2026-10-26T08:35:28.272050Z",
+  "errors": [
+    "[claude-code:unrecognized_model] {\"model\":\"gemini-4-argon\",\"query_source\":\"sdk\"}"
+  ],
+  "result_error": "Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_aiException BadRequestError - {\n  \"error\": {\n    \"code\": 403,\n    \"message\": \"Permission 'aiplatform.cachedContents.create' denied on resource '//aiplatform.googleapis.com/projects/synthetic-project/locations/global' (or it may not exist). Remediate access with this Troubleshooter URL or share it with your administrator - https://console.example.invalid/iam-admin/troubleshooter/summary;errorId=c3ludGhldGljLWVycm9y .\",\n    \"status\": \"PERMISSION_DENIED\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\",\n        \"reason\": \"IAM_PERMISSION_DENIED\",\n        \"domain\": \"aiplatform.googleapis.com\",\n        \"metadata\": {\n          \"troubleshooter_url\": \"https://console.example.invalid/iam-admin/troubleshooter/summary;errorId=c3ludGhldGljLWVycm9y\",\n          \"error_info_id\": \"c3ludGhldGljLWVycm9y\",\n          \"permission\": \"aiplatform.cachedContents.create\",\n          \"resource\": \"projects/synthetic-project/locations/global\"\n        }\n      }\n    ]\n  }\n}\n",
+  "terminal_reason": "api_error",
+  "stderr": "[claude-code:unrecognized_model] {\"model\":\"gemini-4-argon\",\"query_source\":\"sdk\"}\n"
+}

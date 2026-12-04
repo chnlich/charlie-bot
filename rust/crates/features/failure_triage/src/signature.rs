@@ -3,10 +3,15 @@
 //!
 //! A run's error material comes from four sources, tried in this order. The first is the error text of the newest
 //! `result` event in the run's event log, when that event reports an error. Then come the `error` events of that log
-//! (newest first), the end of its `agent.stderr.log`, and last the `terminal_reason` of its `result` event. Extraction
-//! picks the first cause the ordered `PATTERNS` list in this file finds across those texts. A backend notice line, the
-//! `[<backend>:<kind>] {json}` shape, is no cause, so extraction drops it from every text. A record whose only material
-//! is notice lines, or that fits one of the closed no-cause shapes, has no cause to judge.
+//! (newest first), the end of its `agent.stderr.log`, and last the `terminal_reason` of its `result` event. A backend
+//! notice line, the `[<backend>:<kind>] {json}` shape, is no cause, so extraction drops it from every text.
+//!
+//! Extraction picks the first cause the ordered `PATTERNS` list in this file finds across those texts. A hit names its
+//! own line, the last such line for a class word, or the block from that line to the end of the text. A stream (the
+//! stderr tail, or an `error` event of several lines) names a cause only through a hit, so the progress lines before an
+//! error never become the reason; a stream with no hit takes the `NoErrorLine` shape. A one-line error text names its
+//! own cause. A record whose only material is notice lines, or that fits one of the closed no-cause shapes, has no
+//! cause to judge.
 
 use std::sync::{LazyLock, OnceLock};
 
@@ -160,14 +165,14 @@ fn cause_material(text: &str) -> Option<String> {
 /// - [`MatchShape::Fragment`] when the matched text names the failure: a module name, a cron task file, a scope unit,
 ///   or the memory-cap text. The key is the fragment.
 /// - [`MatchShape::WholeLine`] when the hit is a class word that many failures share, such as `timed out`, `killed` or
-///   `401`. The key is the normalized line that holds the hit, so two messages of one class keep two keys.
+///   `401`. The key is the normalized last line that holds the hit, so two messages of one class keep two keys.
 /// - [`MatchShape::WholeText`] for the Python inventory classes whose matched fragment is too narrow to identify the
-///   failure. The key is the whole cleaned text.
+///   failure. The key is the block from the line of the first hit to the end of the cleaned text.
 #[derive(Clone, Copy)]
 enum MatchShape {
   /// The matched fragment.
   Fragment,
-  /// The whole cleaned text.
+  /// The block from the line of the hit to the end of the text.
   WholeText,
   /// The line holding the hit.
   WholeLine,
@@ -180,7 +185,7 @@ struct CausePattern {
   shape: MatchShape,
 }
 
-const PATTERNS: [CausePattern; 18] = [
+const PATTERNS: [CausePattern; 20] = [
   CausePattern { expression: r"the previous round still runs: unit \S+sc?ope exists", shape: MatchShape::Fragment },
   CausePattern { expression: r"no cron task file under .* names session_id", shape: MatchShape::Fragment },
   CausePattern { expression: r"No module named '([^']+)'", shape: MatchShape::Fragment },
@@ -199,7 +204,10 @@ const PATTERNS: [CausePattern; 18] = [
     expression: r"(?i)(timed out|timeout after|TimeoutError|ETIMEDOUT|deadline exceeded)",
     shape: MatchShape::WholeLine,
   },
-  CausePattern { expression: r"(?i)(out of memory|\bOOM\b|\bkilled\b|SIGKILL)", shape: MatchShape::WholeLine },
+  CausePattern {
+    expression: r"(?i)(out of memory|\bOOM\b|\bkilled\b|SIGKILL|SIGTERM)|(?m:^Terminated$)",
+    shape: MatchShape::WholeLine,
+  },
   CausePattern { expression: r"Traceback \(most recent call last\)", shape: MatchShape::WholeText },
   CausePattern { expression: r"(?m)^error(\[E\d+\])?:.*", shape: MatchShape::WholeText },
   CausePattern { expression: r"(?i)(worktree|already exists|not a git repository)", shape: MatchShape::WholeText },
@@ -210,13 +218,28 @@ const PATTERNS: [CausePattern; 18] = [
   },
   CausePattern { expression: r"(?i)(fatal: |CONFLICT \(|rejected|non-fast-forward)", shape: MatchShape::WholeText },
   CausePattern { expression: r"(?i)(API Error|api_error|invalid_request_error)", shape: MatchShape::WholeText },
-  CausePattern { expression: r"(?i)(^|\W)(error|failed|failure|exception)(\W|$)", shape: MatchShape::WholeLine },
+  // The ssh client's own words for a dropped transport. The line names the interruption.
+  CausePattern {
+    expression: concat!(
+      r"client_loop: send disconnect: .*|packet_write_wait: Connection to .*|Read from remote host .*",
+      r"|Connection (?:reset|closed) by \S+ port \d+|Connection to \S+ closed by remote host",
+    ),
+    shape: MatchShape::WholeLine,
+  },
+  // A `Name: message` exception line, such as `ValueError: ...` or `litellm.BadRequestError: ...`.
+  CausePattern { expression: r"(?m)^[\w.]*(Error|Exception): ", shape: MatchShape::WholeLine },
+  // A status word as a standalone word. A word joined to others by `-` or `_` names an identifier, such as the
+  // `failure` of a crate name, and no failure.
+  CausePattern {
+    expression: r"(?i)(^|[^\w-])(error|failed|failure|exception|panicked)([^\w-]|$)",
+    shape: MatchShape::WholeLine,
+  },
 ];
 
 static PATTERN_REGEXES: LazyLock<Vec<OnceLock<Regex>>> =
   LazyLock::new(|| (0..PATTERNS.len()).map(|_| OnceLock::new()).collect());
 
-/// The five shapes of a record whose cause is not in the record.
+/// The closed shapes of a record whose cause is not in the record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoCauseShape {
   /// The error text is blank after cleaning.
@@ -229,6 +252,8 @@ pub enum NoCauseShape {
   ExitCodeOnly,
   /// The record's only cause text is a backend notice, which names no cause.
   BackendNotice,
+  /// The record's output is a stream with no error line: progress lines, or a signal that names no failure.
+  NoErrorLine,
 }
 
 impl NoCauseShape {
@@ -240,6 +265,7 @@ impl NoCauseShape {
       NoCauseShape::TerminalReason => "the record holds only a terminal_reason with no HTTP status",
       NoCauseShape::ExitCodeOnly => "the record holds only the exit code",
       NoCauseShape::BackendNotice => "the record's only cause text is a backend notice, which names no cause",
+      NoCauseShape::NoErrorLine => "the record's output holds no error line",
     }
   }
 }
@@ -451,38 +477,28 @@ fn match_cause(text: &str) -> Option<String> {
     text
   };
   let folded = text.to_ascii_lowercase();
-  let mut matched = None;
-  let indexed_patterns = PATTERNS.iter().enumerate();
-  for (index, pattern) in indexed_patterns {
+  for (index, pattern) in PATTERNS.iter().enumerate() {
     if !pattern_may_match(index, text, &folded) {
       continue;
     }
     let expression = PATTERN_REGEXES[index]
       .get_or_init(|| Regex::new(pattern.expression).expect("the matching cause expression is valid"));
-    if let Some(found) = expression.find(text) {
-      matched = Some((index, found.start(), found.end()));
-      break;
+    let cause = match pattern.shape {
+      // A class word names the last line that carries it: the failure is printed after the lines before it.
+      MatchShape::WholeLine => {
+        text.lines().rev().find(|line| expression.is_match(line)).map(|line| line.trim().to_string())
+      }
+      MatchShape::WholeText => expression.find(text).map(|found| {
+        let line_start = text[..found.start()].rfind('\n').map_or(0, |index| index + 1);
+        text[line_start..].to_string()
+      }),
+      MatchShape::Fragment => expression.find(text).map(|found| found.as_str().to_string()),
+    };
+    if cause.is_some() {
+      return cause;
     }
   }
-  let (index, start, end) = matched?;
-  let pattern = PATTERNS[index];
-  match pattern.shape {
-    MatchShape::WholeText => Some(text.to_string()),
-    shape => {
-      let cause = match shape {
-        MatchShape::Fragment => &text[start..end],
-        MatchShape::WholeLine => {
-          // The class's own `^|\W` guard is part of the match, so the line is read from the word it found.
-          let matched = &text[start..end];
-          let line_start = start + matched.len() - matched.trim_start().len();
-          let line_end = line_start + matched.trim().len();
-          containing_line(text, line_start, line_end)
-        }
-        MatchShape::WholeText => unreachable!(),
-      };
-      Some(cause.to_string())
-    }
-  }
+  None
 }
 
 /// Whether a pattern's literal fragments occur before its full expression is compiled and checked.
@@ -508,7 +524,7 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
       "authentication_error",
     ]),
     8 => contains_any(&["timed out", "timeout after", "timeouterror", "etimedout", "deadline exceeded"]),
-    9 => contains_any(&["out of memory", "oom", "killed", "sigkill"]),
+    9 => contains_any(&["out of memory", "oom", "killed", "sigkill", "sigterm", "terminated"]),
     10 => text.contains("Traceback (most recent call last)"),
     11 => text.lines().any(|line| {
       line.starts_with("error:")
@@ -519,22 +535,26 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
     14 => contains_any(&["permission denied", "eacces", "landlock", "read-only file system"]),
     15 => contains_any(&["fatal: ", "conflict (", "rejected", "non-fast-forward"]),
     16 => contains_any(&["api error", "api_error", "invalid_request_error"]),
-    17 => contains_any(&["error", "failed", "failure", "exception"]),
+    17 => contains_any(&[
+      "client_loop: send disconnect",
+      "packet_write_wait: connection to",
+      "read from remote host",
+      "connection reset by",
+      "connection closed by",
+      "closed by remote host",
+    ]),
+    18 => text.contains("Error: ") || text.contains("Exception: "),
+    19 => contains_any(&["error", "failed", "failure", "exception", "panicked"]),
     _ => unreachable!("every cause pattern has a prefilter"),
   }
 }
 
-fn containing_line(text: &str, start: usize, end: usize) -> &str {
-  let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-  let line_end = text[end..].find('\n').map_or(text.len(), |index| end + index);
-  text[line_start..line_end].trim()
-}
-
 /// The cause of one run, from the error text its newest result event reports, its error-event contents in file order,
 /// its stderr tail and its terminal reason. The result text is the first candidate, then the error events newest first,
-/// then the stderr tail. When no candidate matches a pattern, the result text names the cause if there is one.
-/// Otherwise the newest error event names it, then the stderr tail, then a terminal reason that carries an HTTP status.
-/// Backend notice lines name no cause: a record whose only material is notices takes a no-cause shape.
+/// then the stderr tail: the first pattern hit in them names the cause. Without a hit, the result text names the cause
+/// whatever its lines are, else a one-line newest error event does, then a terminal reason that carries an HTTP status.
+/// A stream with no hit takes the `NoErrorLine` shape. Backend notice lines name no cause: a record whose only material
+/// is notices takes a no-cause shape.
 pub fn extract_run_cause(
   error_texts: &[&str],
   result_error: Option<&str>,
@@ -565,11 +585,13 @@ pub fn extract_run_cause(
   if banner_only(&combined) {
     return ExtractedCause::NoCause { shape: NoCauseShape::BannerOnly, anchor: anchor(combined.trim()) };
   }
-  if let Some(text) = result_material.as_ref().or(error_materials.last()) {
+  // The result's error text is a report of its own, so it names the cause whatever its lines are.
+  if let Some(text) = result_material.as_ref() {
     return ExtractedCause::Cause { line: text.clone(), anchor: anchor(text) };
   }
-  if !stderr_material.is_empty() {
-    return ExtractedCause::Cause { line: stderr_material.clone(), anchor: anchor(&stderr_material) };
+  // A one-line error event is its own message.
+  if let Some(text) = error_materials.last().filter(|text| !text.contains('\n')) {
+    return ExtractedCause::Cause { line: text.clone(), anchor: anchor(text) };
   }
   if let Some(reason) = terminal_reason
     && has_http_status(reason)
@@ -590,6 +612,12 @@ pub fn extract_run_cause(
   if let Some(reason) = terminal_reason {
     let line = format!("terminal_reason={reason}");
     return ExtractedCause::NoCause { shape: NoCauseShape::TerminalReason, anchor: anchor(&line) };
+  }
+  // A stream of several lines, or stderr text, that holds no error line: its progress lines name no failure.
+  let multi_line_error = error_materials.iter().rev().find(|text| text.contains('\n'));
+  if !stderr_clean.is_empty() || multi_line_error.is_some() {
+    let stream = multi_line_error.map_or(stderr_clean.as_str(), String::as_str);
+    return ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, anchor: anchor(stream) };
   }
   if !error_texts.is_empty() || result_error.is_some() || !stderr.is_empty() {
     return ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() };
@@ -685,7 +713,7 @@ mod tests {
   }
 
   #[test]
-  fn the_five_no_cause_shapes_are_closed_and_distinct() {
+  fn the_no_cause_shapes_are_closed_and_distinct() {
     let empty = extract_run_cause(&["\u{1b}[0m   "], None, "", None);
     assert_eq!(empty, ExtractedCause::NoCause { shape: NoCauseShape::EmptyText, anchor: String::new() });
     let whitespace = extract_run_cause(&["   \n\t"], None, "", None);
@@ -717,12 +745,20 @@ mod tests {
       ExtractedCause::NoCause { shape: NoCauseShape::BackendNotice, anchor: SYNTHETIC_NOTICE.to_string() }
     );
 
+    let progress = extract_run_cause(
+      &[],
+      None,
+      "   Compiling charliebot-cli v0.1.0 (/home/synthetic/cli)\n    Finished `release` profile [optimized] target(s) in 1m",
+      None,
+    );
+
     for (cause, shape) in [
       (empty, NoCauseShape::EmptyText),
       (banner, NoCauseShape::BannerOnly),
       (terminal, NoCauseShape::TerminalReason),
       (exit, NoCauseShape::ExitCodeOnly),
       (notice, NoCauseShape::BackendNotice),
+      (progress, NoCauseShape::NoErrorLine),
     ] {
       assert!(matches!(cause, ExtractedCause::NoCause { shape: found, .. } if found == shape));
       assert_eq!(run_signature("work", Some(1), "synthetic-backend", &cause), "run:work:1:no-cause:synthetic-backend");

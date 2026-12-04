@@ -287,11 +287,18 @@ pub fn abort_launch(launch: &Launch) -> Result<(), LaunchError> {
   }
 }
 
+/// The argv of one bounded ssh run of the launcher. It opens its own connection and names no ControlMaster socket, so
+/// the run creates no master that outlives it inside the caller's call cgroup, and it reuses none that another process
+/// owns.
+fn remote_argv(host: &str, args: &[&str]) -> Vec<String> {
+  ssh::fresh_argv(host, args)
+}
+
 /// One bounded remote cleanup run. A timeout or a failed run is a warning on stderr that names `what`; a group that
 /// is already gone is not a failure.
 fn warn_on_cleanup_failure(host: &str, remote_command: &str, what: &str) -> Result<(), LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
-  let argv = ssh::ssh_cmd(host, &[remote_command]).map_err(io)?;
+  let argv = remote_argv(host, &[remote_command]);
   let captured = run_bounded(&argv).map_err(io)?;
   if captured.timed_out {
     eprintln!("warning: remote {what} timed out after {}s", SSH_LAUNCH_TIMEOUT.as_secs());
@@ -307,7 +314,7 @@ fn warn_on_cleanup_failure(host: &str, remote_command: &str, what: &str) -> Resu
 /// output comes back.
 fn ssh_checked(host: &str, args: &[&str]) -> Result<Captured, LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
-  let argv = ssh::ssh_cmd(host, args).map_err(io)?;
+  let argv = remote_argv(host, args);
   let captured = run_bounded(&argv).map_err(io)?;
   if captured.timed_out {
     let stderr = captured.stderr.trim();
@@ -545,5 +552,13 @@ mod tests {
     assert_eq!(shell_quote(""), "''");
     assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
     assert_eq!(shell_quote("echo hi"), "'echo hi'");
+  }
+
+  #[test]
+  fn remote_argv_opens_its_own_connection() {
+    let argv = remote_argv("host3", &["bash", "-c", "true"]);
+    assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
+    assert!(argv.contains(&"BatchMode=yes".to_string()), "the launcher's ssh never prompts: {argv:?}");
+    assert_eq!(argv.last().map(String::as_str), Some("true"), "the remote command is last: {argv:?}");
   }
 }

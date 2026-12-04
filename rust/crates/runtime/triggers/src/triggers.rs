@@ -314,7 +314,7 @@ impl TriggerManager {
       create_locks: StdMutex::new(HashMap::new()),
       held: HeldSessions::new(
         held_session::enabled_from_env(),
-        ssh_argv_builder(probe_programs.ssh.clone(), None),
+        held_ssh_argv(probe_programs.ssh.clone()),
         PRODUCTION_TIMING,
         &SLURM_TERMINAL_STATES,
       ),
@@ -1761,7 +1761,7 @@ fn pid_readback_command(pid: i64, end_file: Option<&str>) -> String {
   )
 }
 
-/// The argv of one remote command over the batch-mode ssh that the probes share. The control directory is the
+/// The argv of one probe's remote command over the batch-mode ssh that the probes share. The control directory is the
 /// process's own unless a test names one.
 fn remote_ssh_argv(program: &str, control_dir: Option<&Path>, host: &str, remote: &str) -> io::Result<Vec<String>> {
   let remote_argv = [remote];
@@ -1776,9 +1776,14 @@ fn remote_ssh_argv(program: &str, control_dir: Option<&Path>, host: &str, remote
   Ok(argv)
 }
 
-/// The argv builder the held sessions use, with the same program and control directory the probes use.
-fn ssh_argv_builder(program: String, control_dir: Option<PathBuf>) -> SshArgv {
-  Arc::new(move |host: &str, remote: &str| remote_ssh_argv(&program, control_dir.as_deref(), host, remote))
+/// The argv builder the held sessions use. Each held ssh opens its own connection with `ssh::fresh_argv`, so it depends
+/// on no ControlMaster that another process created or owns, and it leaves none for the probes or the CLI to share.
+fn held_ssh_argv(program: String) -> SshArgv {
+  Arc::new(move |host: &str, remote: &str| {
+    let mut argv = ssh::fresh_argv(host, &[remote]);
+    argv[0] = program.clone();
+    Ok(argv)
+  })
 }
 
 enum WaitGroup {
@@ -2549,8 +2554,7 @@ impl TriggerManager {
   }
 
   fn held_for_tests(&self, enabled: bool, timing: held_session::HeldTiming) -> HeldSessions {
-    let argv = ssh_argv_builder(self.probe_programs.ssh.clone(), self.ssh_control_dir.clone());
-    HeldSessions::new(enabled, argv, timing, &SLURM_TERMINAL_STATES)
+    HeldSessions::new(enabled, held_ssh_argv(self.probe_programs.ssh.clone()), timing, &SLURM_TERMINAL_STATES)
   }
 }
 
@@ -3357,6 +3361,14 @@ mod tests {
   fn end_sleeper(mut child: std::process::Child) {
     child.kill().expect("kill the sleeper");
     child.wait().expect("reap the sleeper");
+  }
+
+  #[test]
+  fn held_session_argv_opens_its_own_connection() {
+    let argv = held_ssh_argv("fake-ssh".to_string())("host3", "sh -c 'true'").expect("the held argv builds");
+    assert_eq!(argv[0], "fake-ssh", "the held argv runs the configured program: {argv:?}");
+    assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
+    assert!(argv.contains(&"BatchMode=yes".to_string()), "the held ssh never prompts: {argv:?}");
   }
 
   const SACCT_RUNNING_ROW: &str = "473328|RUNNING|0:0|\n";

@@ -1,4 +1,5 @@
-//! The batch-mode ssh invocation that the remote probes and the CLI's remote launcher share.
+//! The batch-mode ssh invocations. The remote probes share one ControlMaster per host, and the held sessions and the
+//! CLI's remote launcher each open their own connection, so no process depends on a master that another one owns.
 
 use std::fs::DirBuilder;
 use std::io;
@@ -64,7 +65,7 @@ pub fn argv(host: &str, remote_argv: &[&str], control_dir: &Path) -> Vec<String>
   argv
 }
 
-/// The argv for `host` under the process's control directory, which is created 0700 first: ssh fails a probe
+/// The probes' argv for `host` under the process's control directory, which is created 0700 first: ssh fails a probe
 /// outright when the ControlPath's parent is missing.
 pub fn ssh_cmd(host: &str, remote_argv: &[&str]) -> io::Result<Vec<String>> {
   let dir = control_dir();
@@ -72,9 +73,9 @@ pub fn ssh_cmd(host: &str, remote_argv: &[&str]) -> io::Result<Vec<String>> {
   Ok(argv(host, remote_argv, &dir))
 }
 
-/// The argv that runs `remote_argv` on `host` over a new connection, with the options of the remote launcher's
-/// preflight. It names no ControlMaster socket, so a reused connection cannot answer for a login that the preflight
-/// would have to make again.
+/// The argv that runs `remote_argv` on `host` over a new connection. It names no ControlMaster socket, so the run
+/// neither reuses a master that another process owns nor creates one that outlives the run. The held sessions, the
+/// CLI's remote launcher and the host-auth probes use it.
 pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
   let mut argv = vec![
     "ssh".to_string(),
@@ -128,7 +129,7 @@ mod tests {
   }
 
   #[test]
-  fn fresh_argv_is_the_launch_preflight_without_a_control_socket() {
+  fn fresh_argv_names_no_control_socket() {
     assert_eq!(
       fresh_argv("gpu-box-1", &["true"]),
       ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-n", "gpu-box-1", "true"]

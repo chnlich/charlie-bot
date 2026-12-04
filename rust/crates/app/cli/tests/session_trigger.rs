@@ -297,10 +297,10 @@ fn wait_bounded(child: &mut Child) -> Option<i32> {
   }
 }
 
-/// A stub `ssh` in the sandbox's bin directory that runs its remote command in this shell. `ssh_cmd` puts five `-o`
-/// option pairs and the host before the command, and those eleven arguments are dropped. The rest is joined with
-/// spaces and re-parsed, as ssh hands it to the remote login shell. The wrapper's mkdir, setsid, PID capture and exit
-/// file then run for real, with no network.
+/// A stub `ssh` in the sandbox's bin directory that runs its remote command in this shell. `ssh::fresh_argv` puts
+/// `-T`, two `-o` pairs, `-n` and the host before the command, and those seven arguments are dropped. The rest is
+/// joined with spaces and re-parsed, as ssh hands it to the remote login shell. The wrapper's mkdir, setsid, PID
+/// capture and exit file then run for real, with no network.
 ///
 /// As with ssh, the stub stays up until the command's output closes. The substitution reads both streams to their
 /// end, so a started process that keeps either stream open holds the stub, and so the launch, until that process
@@ -308,7 +308,7 @@ fn wait_bounded(child: &mut Child) -> Option<i32> {
 fn stub_ssh_running_locally(sandbox: &Sandbox) {
   charliebot_shell_harness::write_executable(
     &sandbox.bin.join("ssh"),
-    "#!/bin/sh\nshift 11\nout=$(eval \"$*\" 2>&1)\nstatus=$?\nprintf '%s\\n' \"$out\"\nexit $status\n",
+    "#!/bin/sh\nshift 7\nout=$(eval \"$*\" 2>&1)\nstatus=$?\nprintf '%s\\n' \"$out\"\nexit $status\n",
   );
 }
 
@@ -722,7 +722,7 @@ fn test_cmd_starts_only_after_the_registration_is_accepted() {
 fn stub_ssh_refusing_release(sandbox: &Sandbox) {
   charliebot_shell_harness::write_executable(
     &sandbox.bin.join("ssh"),
-    "#!/bin/sh\nshift 11\ncase \"$*\" in\n  'echo go >'*) echo 'release refused' >&2; exit 255 ;;\nesac\nout=$(eval \"$*\" 2>&1)\nstatus=$?\nprintf '%s\\n' \"$out\"\nexit $status\n",
+    "#!/bin/sh\nshift 7\ncase \"$*\" in\n  'echo go >'*) echo 'release refused' >&2; exit 255 ;;\nesac\nout=$(eval \"$*\" 2>&1)\nstatus=$?\nprintf '%s\\n' \"$out\"\nexit $status\n",
   );
 }
 

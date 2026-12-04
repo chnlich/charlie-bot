@@ -25,6 +25,7 @@ use tokio::process::{Child, Command};
 
 use crate::backend_availability::BackendAvailability;
 use crate::model_pool::{self, RotationPositions};
+use crate::policy_refusal;
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_store::metadata::UtcDateTime;
 
@@ -358,12 +359,15 @@ pub fn is_spent_quota_error(text: &str) -> bool {
 }
 
 /// Sort one member failure from a launch verdict and its text. A stated quota verdict decides first. A spent
-/// quota text comes next. A refusal of authentication or model access follows. Anything else is other. Every record
+/// quota text comes next. A model route's policy refusal follows, so its authentication-shaped line does not sort as a
+/// login failure. A refusal of authentication or model access comes after it. Anything else is other. Every record
 /// site uses this one sort. A text that matches both a quota error and an access refusal is a quota failure, because
 /// the quota check runs first.
 pub fn classify_member_failure(text: &str, quota_exhausted: Option<bool>) -> MemberFailure {
   if quota_exhausted == Some(true) || is_spent_quota_error(text) {
     MemberFailure::Quota
+  } else if policy_refusal::is_policy_refusal_error(text) {
+    MemberFailure::PolicyRefused
   } else if is_access_refused_error(text) {
     MemberFailure::AccessRefused
   } else {

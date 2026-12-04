@@ -976,6 +976,7 @@ pub(crate) async fn run_cc(
       if process.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
         error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
       }
+      (error_msg, failure) = charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
     }
   }
   let mut finish_extras = tracker.lock().expect("run timing mutex is not poisoned").finish_extras();
@@ -1387,6 +1388,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
               if survivor.turn.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
                 error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
               }
+              (error_msg, failure) = charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
             }
           }
         }
@@ -1469,6 +1471,17 @@ mod tests {
     session_meta.lock().unwrap().backend = "synthetic-updated-backend".to_string();
 
     assert_eq!(context_state().await.unwrap(), (Some(17), None));
+  }
+
+  #[test]
+  fn a_vertex_policy_refusal_turn_reports_its_own_error_not_an_authentication_failure() {
+    let refusal = "Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_ai_betaException \
+                   BadRequestError - Request rejected in accordance with our terms of use and policies.";
+    let (message, failure) = charliebot_agents::policy_refusal::report_exit_error(Some(refusal.to_string()), None);
+    let mut extras = Map::new();
+    add_auto_failure_extras(message.as_deref(), failure, None, &mut extras);
+    assert_eq!(extras[FINISH_FAILURE_REASON], json!("access_refused"));
+    assert!(!extras[FINISH_ERROR_MESSAGE].to_string().contains("Failed to authenticate"), "{extras:?}");
   }
 
   #[tokio::test]

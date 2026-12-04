@@ -17,6 +17,7 @@ pub mod launch_loop;
 pub mod local_work_guard;
 pub mod model_pool;
 pub mod one_shot;
+pub mod policy_refusal;
 pub mod pool_display;
 pub mod pool_recovery;
 pub mod runner;

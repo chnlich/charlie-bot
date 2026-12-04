@@ -1025,7 +1025,7 @@ fn improve_token_short_failure(exit_code: i32, stderr: &str, is_remote_launch: b
 /// Unkeyed runs keep their refusal, and every other failure passes through unchanged.
 fn keyed_run_failure(error: anyhow::Error, keyed: bool) -> anyhow::Error {
   let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return error };
-  if keyed && quota.failure() == backend_pool::MemberFailure::AccessRefused {
+  if keyed && quota.failure().is_refusal() {
     QuotaExhaustedError::with_failure(quota.message.clone(), None, backend_pool::MemberFailure::TokenShort).into()
   } else {
     error
@@ -1242,7 +1242,7 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     };
     // A watch that already decided to move the run owns the errored result too: a rejected login's 429 result is the
     // same quota the watch relays past, so the run continues on another login instead of ending here.
-    let owned_by_watch = watched && (failure == backend_pool::MemberFailure::AccessRefused || relay_decided);
+    let owned_by_watch = watched && (failure.is_refusal() || relay_decided);
     if failure != backend_pool::MemberFailure::Other && !owned_by_watch {
       sink.append(&event)?;
       return Err(QuotaExhaustedError::with_failure(text, None, failure).into());

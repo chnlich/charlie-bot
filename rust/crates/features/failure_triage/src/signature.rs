@@ -185,7 +185,7 @@ struct CausePattern {
   shape: MatchShape,
 }
 
-const PATTERNS: [CausePattern; 20] = [
+const PATTERNS: [CausePattern; 21] = [
   CausePattern { expression: r"the previous round still runs: unit \S+sc?ope exists", shape: MatchShape::Fragment },
   CausePattern { expression: r"no cron task file under .* names session_id", shape: MatchShape::Fragment },
   CausePattern { expression: r"No module named '([^']+)'", shape: MatchShape::Fragment },
@@ -195,6 +195,12 @@ const PATTERNS: [CausePattern; 20] = [
   CausePattern {
     expression: r"(?i)(service may be temporarily overloaded|overloaded_error|502|503)",
     shape: MatchShape::WholeText,
+  },
+  // A model route's policy refusal sits on the line that opens "Failed to authenticate". Its key is the refusal
+  // sentence, so the refusal keys apart from a login failure.
+  CausePattern {
+    expression: r"(?i)request rejected in accordance with our terms of use and policies\.?",
+    shape: MatchShape::Fragment,
   },
   CausePattern {
     expression: r"(?i)(Failed to authenticate|oauth_org_not_allowed|invalid x-api-key|401|Unauthorized|authentication_error)",
@@ -515,7 +521,8 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
     4 => text.contains("session memory limit reached"),
     5 => text.contains("RateLimitError:"),
     6 => contains_any(&["service may be temporarily overloaded", "overloaded_error", "502", "503"]),
-    7 => contains_any(&[
+    7 => contains_any(&["terms of use and policies"]),
+    8 => contains_any(&[
       "failed to authenticate",
       "oauth_org_not_allowed",
       "invalid x-api-key",
@@ -523,19 +530,19 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
       "unauthorized",
       "authentication_error",
     ]),
-    8 => contains_any(&["timed out", "timeout after", "timeouterror", "etimedout", "deadline exceeded"]),
-    9 => contains_any(&["out of memory", "oom", "killed", "sigkill", "sigterm", "terminated"]),
-    10 => text.contains("Traceback (most recent call last)"),
-    11 => text.lines().any(|line| {
+    9 => contains_any(&["timed out", "timeout after", "timeouterror", "etimedout", "deadline exceeded"]),
+    10 => contains_any(&["out of memory", "oom", "killed", "sigkill", "sigterm", "terminated"]),
+    11 => text.contains("Traceback (most recent call last)"),
+    12 => text.lines().any(|line| {
       line.starts_with("error:")
         || (line.starts_with("error[E") && line[7..].chars().take_while(char::is_ascii_digit).count() > 0)
     }),
-    12 => contains_any(&["worktree", "already exists", "not a git repository"]),
-    13 => contains_any(&["assertion failed", "assertionerror", "assert_eq"]),
-    14 => contains_any(&["permission denied", "eacces", "landlock", "read-only file system"]),
-    15 => contains_any(&["fatal: ", "conflict (", "rejected", "non-fast-forward"]),
-    16 => contains_any(&["api error", "api_error", "invalid_request_error"]),
-    17 => contains_any(&[
+    13 => contains_any(&["worktree", "already exists", "not a git repository"]),
+    14 => contains_any(&["assertion failed", "assertionerror", "assert_eq"]),
+    15 => contains_any(&["permission denied", "eacces", "landlock", "read-only file system"]),
+    16 => contains_any(&["fatal: ", "conflict (", "rejected", "non-fast-forward"]),
+    17 => contains_any(&["api error", "api_error", "invalid_request_error"]),
+    18 => contains_any(&[
       "client_loop: send disconnect",
       "packet_write_wait: connection to",
       "read from remote host",
@@ -543,8 +550,8 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
       "connection closed by",
       "closed by remote host",
     ]),
-    18 => text.contains("Error: ") || text.contains("Exception: "),
-    19 => contains_any(&["error", "failed", "failure", "exception", "panicked"]),
+    19 => text.contains("Error: ") || text.contains("Exception: "),
+    20 => contains_any(&["error", "failed", "failure", "exception", "panicked"]),
     _ => unreachable!("every cause pattern has a prefilter"),
   }
 }
@@ -856,6 +863,17 @@ mod tests {
       run_signature("manager_turn", Some(1), "synthetic-backend", &extracted),
       "run:manager_turn:1:Failed to authenticate. API Error: <n> Not allowed to access model due to tags \
        configuration. Passed model=deepseek-flash and tags=['deepseek']"
+    );
+  }
+
+  #[test]
+  fn a_vertex_policy_refusal_keys_on_its_sentence_not_on_the_login_line() {
+    // A manager turn's result text, as the Vertex route's policy refusal carried it (2026-11-12).
+    let refusal = r#"Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_ai_betaException BadRequestError - b'{\n  "error": {\n    "code": 403,\n    "message": "Request rejected in accordance with our terms of use and policies.",\n    "status": "PERMISSION_DENIED"\n  }\n}\n'"#;
+    let extracted = extract_run_cause(&[], Some(refusal), "", None);
+    assert_eq!(
+      run_signature("manager_turn", Some(1), "synthetic-backend", &extracted),
+      "run:manager_turn:1:Request rejected in accordance with our terms of use and policies."
     );
   }
 

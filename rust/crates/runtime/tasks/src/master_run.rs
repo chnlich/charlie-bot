@@ -9,6 +9,7 @@ use anyhow::{Context, anyhow};
 use charliebot_agents::agent_environment;
 use charliebot_agents::backend_types;
 use charliebot_agents::launch_loop::{self, ProcessResult, RunProcess};
+use charliebot_agents::model_pool::unresolved;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -884,7 +885,7 @@ pub(crate) async fn run_cc(
   let option = match resolve_run_option(item) {
     Ok(option) => option,
     Err(error) => {
-      let message = format!("{error:#}");
+      let message = unresolved::turn_message(&item.callbacks.features, &item.cfg, &metadata.backend, &error)?;
       tracing::error!(
         target: "charliebot_tasks",
         session = %metadata.id,
@@ -1470,6 +1471,9 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     let_go,
   })
 }
+
+#[cfg(test)]
+mod unresolved_turn_tests;
 
 #[cfg(test)]
 mod tests {

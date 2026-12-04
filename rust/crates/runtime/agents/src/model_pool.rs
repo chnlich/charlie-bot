@@ -28,6 +28,8 @@ use serde_json::{Map, Value, json};
 
 use crate::backend_availability::{self, BackendAvailability};
 
+pub mod unresolved;
+
 /// The owner of the session metadata slot holding the member a pool session runs on.
 pub const OWNER: &str = "model_pool";
 
@@ -724,6 +726,31 @@ pub fn all_exhausted_message(
   Ok(format!("pool '{}' has no selectable member:\n{}", pool.id, lines.join("\n")))
 }
 
+/// Why the selector rejects `backend_id` at `now`: the member is out, or its usage reading is exhausted. `None` when the
+/// selector keeps the member.
+fn member_rejection(
+  cfg: &CharlieBotConfig,
+  registry: &Registry,
+  availability: &BackendAvailability,
+  backend_id: &str,
+  now: UtcDateTime,
+) -> anyhow::Result<Option<String>> {
+  match availability.row(backend_id).filter(|row| row.out_until.into_inner() > now.into_inner()) {
+    Some(row) => {
+      let detail = row.detail.lines().next().unwrap_or_default().trim();
+      let recovery = format!("{}, recovers at {}", row.reason, format_minutes(row.out_until));
+      Ok(Some(if detail.is_empty() { recovery } else { format!("{recovery} ({detail})") }))
+    }
+    None => match member_reading(cfg, registry, backend_id, now)? {
+      Some(reading) if reading.exhausted => Ok(Some(reading.earliest_reset().map_or_else(
+        || "quota exhausted".to_string(),
+        |reset| format!("quota exhausted, resets at {}", format_minutes(reset)),
+      ))),
+      Some(_) | None => Ok(None),
+    },
+  }
+}
+
 fn member_state_reason(
   cfg: &CharlieBotConfig,
   registry: &Registry,
@@ -731,20 +758,7 @@ fn member_state_reason(
   backend_id: &str,
   now: UtcDateTime,
 ) -> anyhow::Result<String> {
-  match availability.row(backend_id).filter(|row| row.out_until.into_inner() > now.into_inner()) {
-    Some(row) => {
-      let detail = row.detail.lines().next().unwrap_or_default().trim();
-      let recovery = format!("{}, recovers at {}", row.reason, format_minutes(row.out_until));
-      Ok(if detail.is_empty() { recovery } else { format!("{recovery} ({detail})") })
-    }
-    None => match member_reading(cfg, registry, backend_id, now)? {
-      Some(reading) if reading.exhausted => Ok(reading.earliest_reset().map_or_else(
-        || "quota exhausted".to_string(),
-        |reset| format!("quota exhausted, resets at {}", format_minutes(reset)),
-      )),
-      Some(_) | None => Ok("not selectable".to_string()),
-    },
-  }
+  Ok(member_rejection(cfg, registry, availability, backend_id, now)?.unwrap_or_else(|| "not selectable".to_string()))
 }
 
 /// The billing of the `backends.options` entry a member names: the option owns it, so every pool reads it there.

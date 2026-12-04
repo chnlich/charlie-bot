@@ -235,7 +235,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
             text: message.content.clone().unwrap_or_default(),
             created_at: Some(message.timestamp.clone()),
             metadata: None,
-            bot_id: None,
+            bot_id: message.author.bot.then(|| message.author.id.clone()),
             eligible: eligible_message(message, allowed_users),
           })
           .collect(),

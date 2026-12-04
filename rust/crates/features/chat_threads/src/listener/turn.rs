@@ -1,8 +1,10 @@
 //! The session listener's turn rule: whether a run is read-only.
 //!
-//! A run is read-only when one of the inputs it claims is a chat message from a listened place that the operator did not
-//! send. The rule reads the run's stored inputs on every platform, so the input that started the run decides it: no
-//! platform is read live, and the session's origin plays no part.
+//! A run is read-only when a chat message it claims comes from a person other than the operator, or when it claims a
+//! bot's post in a thread that holds a stored message from such a person. A stored block carrying `bot_id` is a bot's
+//! message; a block with neither that marker nor the operator's sender is a person's. The rule reads the stored events
+//! on every platform: no platform is read live, and the session's origin plays no part. A run that claims no chat
+//! message (a web message, a scheduled trigger, a child report) is not read-only.
 
 use std::sync::Arc;
 
@@ -14,15 +16,63 @@ use charliebot_registry::listener::{ListenerPlatform, listener_platforms};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::listener::arrival::SENDER_USER_ID;
+use crate::listener::arrival::{BOT_ID, SENDER_USER_ID};
 use crate::thread_entry::ThreadEventData;
 
 /// The refusal detail of an agent-work request that a read-only run makes.
 pub const READ_ONLY_REFUSAL: &str =
   "refused: this run's input includes a chat message the operator did not send, so the run is read-only";
 
-/// Whether run `run_id` of `session_id` is read-only. Each platform block among the run's inputs must name the operator
-/// as its sender; a block without a sender, such as a bot's post, does not.
+/// Who wrote a stored chat message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Author {
+  /// The operator's account on the platform.
+  Operator,
+  /// A bot: the block carries a bot marker, whatever sender it names.
+  Bot,
+  /// A person other than the operator: a block with another sender, or with neither a sender nor a bot marker.
+  Person,
+}
+
+/// The author of the chat message that `block` stores on `platform`.
+fn author_of(features: &FeatureContext, platform: &dyn ListenerPlatform, block: &Value) -> Result<Author> {
+  if block.get(BOT_ID).is_some_and(|bot| !bot.is_null()) {
+    return Ok(Author::Bot);
+  }
+  let Some(sender) = block.get(SENDER_USER_ID).and_then(Value::as_str) else {
+    return Ok(Author::Person);
+  };
+  if platform.is_operator(features, sender)? { Ok(Author::Operator) } else { Ok(Author::Person) }
+}
+
+/// The thread that the chat message `block` stores on `platform` belongs to: the thread id the block names, if any.
+fn thread_of(platform: &dyn ListenerPlatform, block: &Value) -> Option<String> {
+  (platform.place().thread_of)(block)
+}
+
+/// Whether a stored message of `platform` (block name `name`) in thread `thread` is a person's, not the operator's.
+fn thread_has_person(
+  features: &FeatureContext,
+  platform: &dyn ListenerPlatform,
+  name: &str,
+  events: &[Value],
+  thread: &str,
+) -> Result<bool> {
+  for event in events {
+    let Some(block) = event.get(name).filter(|block| block.is_object()) else {
+      continue;
+    };
+    let in_thread = thread_of(platform, block).as_deref() == Some(thread);
+    if in_thread && author_of(features, platform, block)? == Author::Person {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
+/// Whether run `run_id` of `session_id` is read-only. A person's message among the run's chat inputs makes it
+/// read-only; so does a bot's post among them when a stored message of that post's thread is a person's. Other inputs
+/// leave the run a full turn.
 pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> Result<bool> {
   let run = features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
   let events: Vec<Value> =
@@ -37,12 +87,16 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
       let Some(block) = event.get(*name).filter(|block| block.is_object()) else {
         continue;
       };
-      let operator = match block.get(SENDER_USER_ID).and_then(Value::as_str) {
-        Some(sender) => platform.is_operator(features, sender)?,
-        None => false,
-      };
-      if !operator {
-        return Ok(true);
+      match author_of(features, platform.as_ref(), block)? {
+        Author::Operator => {}
+        Author::Person => return Ok(true),
+        Author::Bot => {
+          let thread = thread_of(platform.as_ref(), block)
+            .with_context(|| format!("input {input} is a {name} bot post that names no thread"))?;
+          if thread_has_person(features, platform.as_ref(), name, &events, &thread)? {
+            return Ok(true);
+          }
+        }
       }
     }
   }
@@ -131,6 +185,7 @@ mod tests {
   use tower::ServiceExt;
 
   use super::*;
+  use crate::listener::place::str_field;
 
   const OPERATOR: &str = "U_OPERATOR";
   const COLLEAGUE: &str = "U_COLLEAGUE";
@@ -141,7 +196,12 @@ mod tests {
   struct TurnChat;
 
   static TURN_CHAT_PLACE: ListenerPlace =
-    ListenerPlace { key_of: no_place, thread_of: no_place, origin_of_key: no_origin };
+    ListenerPlace { key_of: no_place, thread_of: thread_field, origin_of_key: no_origin };
+
+  /// The thread a block names in its `thread` field.
+  fn thread_field(block: &Value) -> Option<String> {
+    str_field(block, "thread")
+  }
 
   fn no_place(_origin: &Value) -> Option<String> {
     None
@@ -286,19 +346,27 @@ mod tests {
       .expect("the synthetic task node is created");
   }
 
-  /// The operator's `@` mention in a listened place.
-  fn operator_mention(id: &str) -> Value {
-    json!({"id": id, "type": "agent_message", "turnchat": {"message_id": id, "sender_user_id": OPERATOR}})
+  /// The operator's `@` mention in thread `thread`.
+  fn operator_mention(id: &str, thread: &str) -> Value {
+    json!({"id": id, "type": "agent_message",
+      "turnchat": {"message_id": id, "thread": thread, "sender_user_id": OPERATOR}})
   }
 
-  /// A message from `sender` in a listened place.
-  fn sent_by(id: &str, sender: &str) -> Value {
-    json!({"id": id, "type": "agent_message", "turnchat": {"message_id": id, "sender_user_id": sender}})
+  /// A message from `sender` in thread `thread`.
+  fn sent_by(id: &str, thread: &str, sender: &str) -> Value {
+    json!({"id": id, "type": "agent_message",
+      "turnchat": {"message_id": id, "thread": thread, "sender_user_id": sender}})
   }
 
-  /// A bot's post in a listened place: it names no sender.
-  fn bot_post(id: &str) -> Value {
-    json!({"id": id, "type": "agent_message", "turnchat": {"message_id": id}})
+  /// A bot's post in thread `thread`: its block carries the bot marker and names no sender.
+  fn bot_post(id: &str, thread: &str) -> Value {
+    json!({"id": id, "type": "agent_message",
+      "turnchat": {"message_id": id, "thread": thread, "bot_id": "B_ALERT"}})
+  }
+
+  /// A message in thread `thread` with neither a sender nor a bot marker.
+  fn unmarked_post(id: &str, thread: &str) -> Value {
+    json!({"id": id, "type": "agent_message", "turnchat": {"message_id": id, "thread": thread}})
   }
 
   fn web_message(id: &str) -> Value {
@@ -306,20 +374,38 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_run_a_bot_batch_started_is_read_only_and_refuses_delegation() {
+  async fn a_bot_batch_in_a_thread_no_person_wrote_in_is_a_full_turn_that_may_delegate() {
     let home = Home::new().await;
-    let caller = home
-      .launch_run("run-alert", vec![bot_post("evt-alert-1"), bot_post("evt-alert-2")], &["evt-alert-1", "evt-alert-2"])
-      .await;
+    let events = vec![bot_post("evt-alert-1", "A"), bot_post("evt-alert-2", "A")];
+    let caller = home.launch_run("run-alert", events, &["evt-alert-1", "evt-alert-2"]).await;
+
+    assert!(!home.refused(&caller).await);
+    assert!(!is_read_only(&home.features, SESSION, "run-alert").await.expect("the turn reads"));
+  }
+
+  #[tokio::test]
+  async fn a_bot_post_in_a_thread_a_colleague_wrote_in_makes_the_run_read_only() {
+    let home = Home::new().await;
+    let events = vec![sent_by("evt-colleague", "A", COLLEAGUE), bot_post("evt-alert", "A")];
+    let caller = home.launch_run("run-alert-thread", events, &["evt-alert"]).await;
 
     assert!(home.refused(&caller).await);
-    assert!(is_read_only(&home.features, SESSION, "run-alert").await.expect("the turn reads"));
+    assert!(is_read_only(&home.features, SESSION, "run-alert-thread").await.expect("the turn reads"));
+  }
+
+  #[tokio::test]
+  async fn a_bot_post_is_a_full_turn_when_a_colleague_wrote_in_another_thread() {
+    let home = Home::new().await;
+    let events = vec![sent_by("evt-colleague", "A", COLLEAGUE), bot_post("evt-alert", "B")];
+    let caller = home.launch_run("run-whole-channel", events, &["evt-alert"]).await;
+
+    assert!(!home.refused(&caller).await, "the colleague's thread A does not make thread B's post read-only");
   }
 
   #[tokio::test]
   async fn a_run_with_only_the_operators_mention_may_delegate() {
     let home = Home::new().await;
-    let caller = home.launch_run("run-mention", vec![operator_mention("evt-mention")], &["evt-mention"]).await;
+    let caller = home.launch_run("run-mention", vec![operator_mention("evt-mention", "A")], &["evt-mention"]).await;
 
     assert!(!home.refused(&caller).await);
     assert!(!is_read_only(&home.features, SESSION, "run-mention").await.expect("the turn reads"));
@@ -334,20 +420,30 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_operator_mention_claimed_with_alert_posts_makes_the_run_read_only() {
+  async fn an_operator_mention_claimed_with_a_bot_post_is_a_full_turn_when_no_person_wrote_in_its_thread() {
     let home = Home::new().await;
-    let events = vec![operator_mention("evt-mention"), bot_post("evt-alert")];
+    let events = vec![operator_mention("evt-mention", "A"), bot_post("evt-alert", "A")];
     let caller = home.launch_run("run-mixed", events, &["evt-mention", "evt-alert"]).await;
 
-    assert!(home.refused(&caller).await);
+    assert!(!home.refused(&caller).await);
   }
 
   #[tokio::test]
   async fn a_colleagues_message_makes_the_run_read_only() {
     let home = Home::new().await;
-    let caller = home.launch_run("run-colleague", vec![sent_by("evt-colleague", COLLEAGUE)], &["evt-colleague"]).await;
+    let events = vec![sent_by("evt-colleague", "A", COLLEAGUE)];
+    let caller = home.launch_run("run-colleague", events, &["evt-colleague"]).await;
 
     assert!(home.refused(&caller).await);
+  }
+
+  #[tokio::test]
+  async fn a_claimed_post_with_neither_a_sender_nor_a_bot_marker_makes_the_run_read_only() {
+    let home = Home::new().await;
+    let caller = home.launch_run("run-unmarked", vec![unmarked_post("evt-unmarked", "A")], &["evt-unmarked"]).await;
+
+    assert!(home.refused(&caller).await);
+    assert!(is_read_only(&home.features, SESSION, "run-unmarked").await.expect("the turn reads"));
   }
 
   #[tokio::test]
@@ -360,36 +456,34 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_web_message_merged_into_a_bot_batch_turn_joins_it_and_that_turn_refuses_delegation() {
+  async fn a_web_message_merged_into_a_bot_batch_turn_joins_it_and_that_turn_may_delegate() {
     let home = Home::new().await;
     let web = web_message("evt-web-during-run");
     assert!(turn_merge::joins_running_turn(&ChatEvent::from_value(&web)));
     let caller =
-      home.launch_run("run-batch", vec![bot_post("evt-alert"), web], &["evt-alert", "evt-web-during-run"]).await;
+      home.launch_run("run-batch", vec![bot_post("evt-alert", "A"), web], &["evt-alert", "evt-web-during-run"]).await;
 
-    assert!(home.refused(&caller).await, "the merged web message shares the batch turn, which stays read-only");
+    assert!(!home.refused(&caller).await, "the merged web message shares the batch turn, a full turn with no person");
   }
 
   #[tokio::test]
   async fn an_operator_mention_during_a_bot_batch_waits_for_the_next_turn() {
     let home = Home::new().await;
-    let mention = operator_mention("evt-mention");
-    let batch = home.launch_run("run-batch", vec![bot_post("evt-alert"), mention.clone()], &["evt-alert"]).await;
+    let mention = operator_mention("evt-mention", "A");
+    let batch = home.launch_run("run-batch", vec![bot_post("evt-alert", "A"), mention.clone()], &["evt-alert"]).await;
 
     assert!(
       !turn_merge::joins_running_turn(&ChatEvent::from_value(&mention)),
       "the mention is not delivered into the running batch"
     );
-    assert!(home.refused(&batch).await, "the running batch stays read-only");
+    assert!(!home.refused(&batch).await, "the running batch is a full turn: no person wrote in its thread");
     let next = home.launch_run("run-next", vec![], &["evt-mention"]).await;
     assert!(!home.refused(&next).await, "the next turn claims the mention alone and may delegate");
   }
 
-  #[tokio::test]
-  async fn the_delegate_route_answers_403_for_a_bot_started_run() {
-    let home = Home::new().await;
-    let caller = home.launch_run("run-route", vec![bot_post("evt-alert")], &["evt-alert"]).await;
-    let CallerIdentity::Agent { claims } = &caller else {
+  /// The body of a `charliebot delegate` request from the run that `caller` names.
+  async fn delegate_response(home: &Home, caller: &CallerIdentity) -> axum::http::Response<axum::body::Body> {
+    let CallerIdentity::Agent { claims } = caller else {
       panic!("a launched run calls as an agent");
     };
     let token = sign_run_token(claims, ACCESS_KEY).expect("run token");
@@ -401,12 +495,55 @@ mod tests {
       .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
       .body(axum::body::Body::from(body.to_string()))
       .expect("request builds");
+    charliebot_tasks::routes::routes(&home.features).oneshot(request).await.expect("the router answers")
+  }
 
-    let response = charliebot_tasks::routes::routes(&home.features).oneshot(request).await.expect("the router answers");
+  #[tokio::test]
+  async fn the_delegate_route_refuses_a_colleague_started_run() {
+    let home = Home::new().await;
+    let events = vec![sent_by("evt-colleague", "A", COLLEAGUE), bot_post("evt-alert", "A")];
+    let caller = home.launch_run("run-route", events, &["evt-alert"]).await;
+
+    let response = delegate_response(&home, &caller).await;
 
     assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
     let refusal: Value = serde_json::from_slice(&bytes).expect("JSON refusal");
     assert_eq!(refusal["detail"], READ_ONLY_REFUSAL);
+  }
+
+  #[tokio::test]
+  async fn the_delegate_route_admits_a_bot_started_full_turn() {
+    let home = Home::new().await;
+    let caller = home.launch_run("run-route-alert", vec![bot_post("evt-alert", "A")], &["evt-alert"]).await;
+
+    let response = delegate_response(&home, &caller).await;
+
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
+    let answer: Value = serde_json::from_slice(&bytes).expect("JSON answer");
+    assert_ne!(answer["detail"], READ_ONLY_REFUSAL, "a bot-started full turn may delegate");
+  }
+
+  /// The headers of a request that the run `caller` names makes: its bearer run token.
+  fn run_headers(caller: &CallerIdentity) -> axum::http::HeaderMap {
+    let CallerIdentity::Agent { claims } = caller else {
+      panic!("a launched run calls as an agent");
+    };
+    let token = sign_run_token(claims, ACCESS_KEY).expect("run token");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::AUTHORIZATION, format!("Bearer {token}").parse().expect("header value"));
+    headers
+  }
+
+  #[tokio::test]
+  async fn the_status_route_guard_admits_a_bot_started_full_turn_and_refuses_a_colleague_started_one() {
+    let home = Home::new().await;
+    let alert = home.launch_run("run-status-alert", vec![bot_post("evt-alert", "A")], &["evt-alert"]).await;
+    let colleague_events = vec![sent_by("evt-colleague", "B", COLLEAGUE), bot_post("evt-alert-b", "B")];
+    let colleague = home.launch_run("run-status-colleague", colleague_events, &["evt-alert-b"]).await;
+
+    let guard = charliebot_registry::colleague_gate::guard_agent_work;
+    assert!(guard(&home.features, &run_headers(&alert)).await.is_none());
+    assert!(guard(&home.features, &run_headers(&colleague)).await.is_some());
   }
 }

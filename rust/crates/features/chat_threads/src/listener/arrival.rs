@@ -207,6 +207,10 @@ pub async fn store_messages(
 /// without it, or with another id than the operator's, is not the operator's input.
 pub const SENDER_USER_ID: &str = "sender_user_id";
 
+/// The key of a platform block that names the bot account that wrote the message. The turn rule reads a block with it
+/// as a bot's post, whatever sender it names; a block with neither this key nor an operator's sender is a person's.
+pub const BOT_ID: &str = "bot_id";
+
 /// The platform block of a summon input: the summon's block with the sender's id under `SENDER_USER_ID`.
 pub fn summon_block(block: &Value, user: Option<&str>) -> Value {
   let mut block = block.clone();
@@ -234,6 +238,9 @@ fn arrival_event(adapter: &dyn ThreadAdapter, origin: &Value, session_id: &str, 
   }
   if let Some(user) = &message.user {
     block.insert(SENDER_USER_ID.to_string(), json!(user));
+  }
+  if let Some(bot) = &message.bot_id {
+    block.insert(BOT_ID.to_string(), json!(bot));
   }
   let event_id = control_events::stable_request_event_id(session_id, &request_id);
   // The block sits under the platform's name at the event's top level, where a summon input carries it too.

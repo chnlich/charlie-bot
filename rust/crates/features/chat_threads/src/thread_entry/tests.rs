@@ -2608,6 +2608,29 @@ async fn an_old_follow_trigger_is_cancelled_and_its_unread_replies_arrive_at_con
 }
 
 #[tokio::test]
+async fn an_arrival_stores_the_bot_marker_of_a_bot_post_and_no_marker_for_a_person() {
+  let home = Home::new();
+  home.thread_session("s1", fake_origin("c1", "t1")).await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
+  let bot = ThreadMessage { user: None, bot_id: Some("B_ALERT".to_string()), ..fake_message("201", "alert") };
+  let messages = [bot, fake_message("202", "person")];
+  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
+    .await
+    .expect("the arrivals store");
+
+  let stored = |id: &str| {
+    home
+      .events("s1")
+      .into_iter()
+      .find(|event| event["fakechat"]["message_id"] == id)
+      .unwrap_or_else(|| panic!("the arrival {id} is stored"))
+  };
+  assert_eq!(stored("201")["fakechat"]["bot_id"], "B_ALERT");
+  assert!(stored("202")["fakechat"].get("bot_id").is_none());
+  assert_eq!(stored("202")["fakechat"]["sender_user_id"], "u1");
+}
+
+#[tokio::test]
 async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
   let home = Home::new();
   home.thread_session("s1", fake_origin("c1", "t1")).await;

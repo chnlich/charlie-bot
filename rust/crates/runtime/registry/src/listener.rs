@@ -60,7 +60,8 @@ pub trait ListenerPlatform: Send + Sync {
   fn wake_label(&self, floor: &str) -> String;
 
   /// Whether `sender`, the platform user id of a message's author, is the operator's account on this platform. The
-  /// turn rule reads a message from any other sender, or from none (a bot's post), as not the operator's.
+  /// turn rule reads a message from any other sender as not the operator's; a bot's post is marked by its stored block,
+  /// not by a missing sender.
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
 }
 

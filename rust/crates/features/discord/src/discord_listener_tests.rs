@@ -922,9 +922,16 @@ async fn test_read_eligible_pages_two_calls_and_drops_bots() {
   let eligible = adapter.read_eligible(&origin(THREAD), &config).await.unwrap();
   assert_eq!(eligible.len(), 101);
   assert!(eligible.iter().all(|message| message.user.as_deref() == Some(ALLOWED_USER)));
-  let fake = home.fake();
-  let calls = &fake.calls;
-  assert_eq!(calls.iter().filter(|call| call.contains("/messages?")).count(), 2);
+  {
+    let fake = home.fake();
+    let calls = &fake.calls;
+    assert_eq!(calls.iter().filter(|call| call.contains("/messages?")).count(), 2);
+  }
+
+  let all = adapter.read_thread(&origin(THREAD), &config).await.unwrap();
+  let bot_post = all.iter().find(|message| message.id == "500000000000000500").expect("the bot's post is read");
+  assert_eq!(bot_post.bot_id.as_deref(), Some(OTHER_USER), "a bot author's post carries the bot marker");
+  assert!(all.iter().filter(|message| message.id != "500000000000000500").all(|message| message.bot_id.is_none()));
 }
 
 async fn discord_session(home: &Home) -> String {

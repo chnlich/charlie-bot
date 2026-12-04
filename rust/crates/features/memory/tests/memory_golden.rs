@@ -22,7 +22,8 @@ fn memory_selections_and_store_setup_match_the_recorded_cases() {
 
   let root = tempfile::tempdir().unwrap();
   let mut counts = json!({"selections": 0, "segments": 0, "none": 0, "format_errors": 0});
-  for (index, store) in fixture["stores"].as_array().unwrap().iter().enumerate() {
+  let indexed_stores = fixture["stores"].as_array().unwrap().iter().enumerate();
+  for (index, store) in indexed_stores {
     let store_dir =
       root.path().join("stores").join(format!("{index:03}-{}", store["name"].as_str().unwrap())).join("memory");
     materialize(&store_dir, &store["files"]);
@@ -30,7 +31,8 @@ fn memory_selections_and_store_setup_match_the_recorded_cases() {
     let expected = store["expected"].as_array().unwrap();
     assert_eq!(requests.len(), 6);
     assert_eq!(expected.len(), requests.len());
-    for (request, expected) in requests.iter().zip(expected) {
+    let request_pairs = requests.iter().zip(expected);
+    for (request, expected) in request_pairs {
       let answer = match request["audience"].as_str().unwrap() {
         "master" => memory::select_master_memory(&store_dir).map(|selection| selection.map(selection_json)),
         "worker" => memory::select_worker_memory(&store_dir, request["repo_basename"].as_str().unwrap())

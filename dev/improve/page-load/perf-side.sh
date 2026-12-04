@@ -12,9 +12,9 @@
 #      see the same compressed bodies;
 #   3. the request order of the chat page, the events viewer and the home page, captured in a browser on the trial
 #      directly ($IMPROVE_KIT_DIR/dev/improve/page-load/capture-requests.mjs);
-#   4. the page loads through the bench's shaping relay ($IMPROVE_KIT_DIR/dev/poor-network/relay.mjs): 10 cold and 10
-#      warm loads per page, in the captured order ($IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs), whose rows
-#      carry the round's IMPROVE_KIT_REVISION;
+#   4. the side starts the bench's shaping relay ($IMPROVE_KIT_DIR/dev/poor-network/relay.mjs) as a startup check, and
+#      the page loads use the in-process link (startLink, browser-load.mjs): 10 cold and 10 warm loads per page, in the
+#      captured order ($IMPROVE_KIT_DIR/dev/improve/page-load/pageloads.mjs), whose rows carry IMPROVE_KIT_REVISION;
 #   5. the server-side medians of the three pages and the GET routes, and the 200-request workload with the CPU
 #      and procfs memory reads (measure-server.mjs).
 set -uo pipefail

@@ -140,14 +140,23 @@ mod tests {
   /// A stand-in chat platform under the block name `turnchat`, whose operator is `OPERATOR`.
   struct TurnChat;
 
-  static TURN_CHAT_PLACE: ListenerPlace =
-    ListenerPlace { key_of: no_place, thread_of: no_place, origin_of_key: no_origin };
+  static TURN_CHAT_PLACE: ListenerPlace = ListenerPlace {
+    key_of: no_place,
+    channel_key_of: no_place,
+    thread_of: no_place,
+    origin_of_key: no_origin,
+    thread_origin_in_channel: no_thread_origin,
+  };
 
   fn no_place(_origin: &Value) -> Option<String> {
     None
   }
 
   fn no_origin(_key: &str) -> Option<Value> {
+    None
+  }
+
+  fn no_thread_origin(_key: &str, _thread: &str) -> Option<Value> {
     None
   }
 
@@ -176,8 +185,20 @@ mod tests {
       "turnchat-follow"
     }
 
-    fn wake_label(&self, floor: &str) -> String {
-      format!("turnchat-follow floor={floor}")
+    fn wake_label(&self) -> String {
+      "turnchat-follow".to_string()
+    }
+
+    fn marks_own_posts(&self) -> bool {
+      false
+    }
+
+    fn session_reopened<'a>(
+      &'a self,
+      _features: &'a Arc<FeatureContext>,
+      _session_id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+      Box::pin(async { Ok(()) })
     }
 
     fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {

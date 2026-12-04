@@ -86,6 +86,14 @@ pub(crate) struct Home {
 
 pub(crate) struct RecordedOwnerDms(Arc<Mutex<Vec<String>>>);
 
+/// A Slack ts at the current time plus `offset` in its six fraction digits. The backfill window reads a thread's newest
+/// message as its time, so a backfill test whose thread must be taken names its replies with this.
+pub(crate) fn recent_ts(offset: u32) -> String {
+  let secs =
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_secs();
+  format!("{secs}.{offset:06}")
+}
+
 pub(crate) fn record_owner_dm<'a>(
   features: &'a FeatureContext,
   text: &'a str,
@@ -109,14 +117,6 @@ pub(crate) fn register_for_test(registry: &mut Registry) -> Result<(), RegistryE
 
 impl Home {
   pub(crate) fn new() -> Self {
-    Self::build(true)
-  }
-
-  pub(crate) fn for_thread_reply() -> Self {
-    Self::build(false)
-  }
-
-  fn build(with_dispatch: bool) -> Self {
     let dir = tempfile::tempdir().expect("the synthetic home exists");
     std::fs::write(
       dir.path().join("config.yaml"),
@@ -176,20 +176,18 @@ impl Home {
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
 
     let executor = Arc::new(RecordingExecutor::default());
-    if with_dispatch {
-      features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("task completion inserts once");
-      let completion = features.startup.require::<TaskCompletion>().expect("task completion is present");
-      let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
-      let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
-      let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run);
-      let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
-      dispatcher.set_executor(Some(dyn_executor));
-      features.startup.insert(dispatcher).expect("dispatcher inserts once");
-      features
-        .startup
-        .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
-        .expect("trigger manager inserts once");
-    }
+    features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("task completion inserts once");
+    let completion = features.startup.require::<TaskCompletion>().expect("task completion is present");
+    let sequence: Arc<dyn charliebot_registry::sequence::SequenceCompletion> = completion.clone();
+    let run: Arc<dyn charliebot_tasks::dispatch::RunFinishedCompletion> = completion;
+    let dispatcher = Dispatcher::new(Arc::clone(&features.store), Arc::clone(&features), sequence, run);
+    let dyn_executor: Arc<dyn DispatchExecutor> = executor.clone();
+    dispatcher.set_executor(Some(dyn_executor));
+    features.startup.insert(dispatcher).expect("dispatcher inserts once");
+    features
+      .startup
+      .insert(Arc::new(TriggerManager::new(Arc::clone(&features))))
+      .expect("trigger manager inserts once");
 
     Self { _dir: dir, features, executor, owner_dms }
   }
@@ -259,6 +257,7 @@ pub(crate) enum SocketPlan {
 pub(crate) struct FakeState {
   calls: Mutex<Vec<(String, String, Value)>>,
   thread_messages: Mutex<Vec<Value>>,
+  channel_history: Mutex<Vec<Value>>,
   member_pages: Mutex<Vec<Vec<String>>>,
   members_error: Mutex<Option<Value>>,
   replies_error: Mutex<Option<Value>>,
@@ -282,6 +281,8 @@ pub(crate) struct FakeState {
 pub(crate) struct FakeApi {
   pub client: Arc<SlackClient>,
   pub state: Arc<FakeState>,
+  /// The fake's Web API base URL, which a test home inserts as the features' `ApiEndpoint`.
+  pub endpoint: String,
   task: tokio::task::JoinHandle<()>,
 }
 
@@ -300,6 +301,7 @@ impl FakeApi {
       .route("/api/reactions.add", post(reaction))
       .route("/api/reactions.remove", post(reaction))
       .route("/api/conversations.replies", get(thread_replies))
+      .route("/api/conversations.history", get(channel_history))
       .route("/api/conversations.members", get(channel_members))
       .route("/api/conversations.info", get(channel_info))
       .route("/socket", get(socket))
@@ -313,10 +315,14 @@ impl FakeApi {
       cert_file: None,
     })
     .expect("the local Slack test HTTP client builds");
-    let client =
-      Arc::new(SlackClient::with_client(http, "synthetic-bot".to_string(), "synthetic-app".to_string(), api_base));
+    let client = Arc::new(SlackClient::with_client(
+      http,
+      "synthetic-bot".to_string(),
+      "synthetic-app".to_string(),
+      api_base.clone(),
+    ));
     state.socket_url.lock().expect("socket url slot is never poisoned").replace(socket_url);
-    Self { client, state, task }
+    Self { client, state, endpoint: api_base, task }
   }
 
   pub(crate) fn set_open_failures(&self, failures: usize) {
@@ -333,6 +339,11 @@ impl FakeApi {
 
   pub(crate) fn set_thread_messages(&self, messages: Vec<Value>) {
     *self.state.thread_messages.lock().expect("the fake thread is never poisoned") = messages;
+  }
+
+  /// The channel's top-level history (`conversations.history`), as the Web API lists it, newest first.
+  pub(crate) fn set_channel_history(&self, messages: Vec<Value>) {
+    *self.state.channel_history.lock().expect("the fake channel history is never poisoned") = messages;
   }
 
   /// The channel's member pages, read in cursor order. Page `n` answers the cursor `page-n`.
@@ -453,6 +464,26 @@ async fn reaction(State(state): State<Arc<FakeState>>, request: Request<Body>) -
   } else {
     Json(json!({"ok": true})).into_response()
   }
+}
+
+/// The channel's history at or after `oldest`, as the Web API answers it: one page, no cursor.
+async fn channel_history(
+  State(state): State<Arc<FakeState>>,
+  Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+  state.record("GET", "/api/conversations.history", json!(query));
+  let oldest: f64 = query.get("oldest").and_then(|oldest| oldest.parse().ok()).unwrap_or(0.0);
+  let messages: Vec<Value> = state
+    .channel_history
+    .lock()
+    .expect("the fake channel history is never poisoned")
+    .iter()
+    .filter(|message| {
+      message.get("ts").and_then(Value::as_str).and_then(|ts| ts.parse::<f64>().ok()).is_some_and(|ts| ts >= oldest)
+    })
+    .cloned()
+    .collect();
+  Json(json!({"ok": true, "messages": messages, "has_more": false, "response_metadata": {"next_cursor": ""}}))
 }
 
 async fn thread_replies(

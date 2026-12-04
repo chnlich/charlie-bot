@@ -22,16 +22,21 @@ pub struct ResolvedPlace {
   pub newest: Option<String>,
 }
 
-/// How a platform names its places in the listener files: the file key of a thread origin, the thread id that keys its
-/// read point, and the origin a file key names. None from any of them means the origin or key is not a thread's.
+/// How a platform names its places in the listener files: the file key of a thread origin, the key of the channel that
+/// holds the thread, the thread id that keys the read point, and the origin a thread's file key names. None from any of
+/// them means the origin or key does not name that place.
 #[derive(Clone, Copy, Debug)]
 pub struct ListenerPlace {
   /// The listener file key of the thread `origin` names: its address fields joined by `-`.
   pub key_of: fn(&serde_json::Value) -> Option<String>,
+  /// The listener file key of the channel that holds the thread `origin` names.
+  pub channel_key_of: fn(&serde_json::Value) -> Option<String>,
   /// The thread id that keys the read point of the thread `origin` names (`read_points` in the listener file).
   pub thread_of: fn(&serde_json::Value) -> Option<String>,
   /// The origin a thread's listener file key names.
   pub origin_of_key: fn(&str) -> Option<serde_json::Value>,
+  /// The origin of one thread of the channel a channel's listener file key names: the thread id is the reply target.
+  pub thread_origin_in_channel: fn(&str, &str) -> Option<serde_json::Value>,
 }
 
 /// One platform's listener hook.
@@ -56,8 +61,20 @@ pub trait ListenerPlatform: Send + Sync {
   /// The label prefix of this platform's thread wake records.
   fn wake_prefix(&self) -> &'static str;
 
-  /// The label of a thread wake record whose first unread message is `floor`.
-  fn wake_label(&self, floor: &str) -> String;
+  /// The label of a thread wake record. A wake only wakes: the messages it batches are already stored as inputs.
+  fn wake_label(&self) -> String;
+
+  /// Whether this platform's posts carry the session that posted them, so a listened place skips its own posts.
+  /// A place of a platform without that mark cannot be attached.
+  fn marks_own_posts(&self) -> bool;
+
+  /// Catch the session's listened places of this platform up, after the session was reopened from archive. A session
+  /// that listens to no place of the platform does nothing.
+  fn session_reopened<'a>(
+    &'a self,
+    features: &'a Arc<FeatureContext>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
 
   /// Whether `sender`, the platform user id of a message's author, is the operator's account on this platform. The
   /// turn rule reads a message from any other sender, or from none (a bot's post), as not the operator's.

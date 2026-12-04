@@ -15,6 +15,10 @@ use reqwest::{RequestBuilder, Response};
 use serde_json::{Value, json};
 
 pub(crate) const API_BASE: &str = "https://slack.com/api/";
+
+/// The Web API endpoint a client built from the features calls. A test home inserts its fake endpoint here, because the
+/// listener's reopen catch-up builds its client from the features; without one the client calls `API_BASE`.
+pub(crate) struct ApiEndpoint(pub(crate) String);
 // The shared HTTP client's timeout. Every Web API call takes it.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -58,11 +62,13 @@ impl SlackClient {
     let app_token = crate::config::credential_value(&credentials, crate::config::APP_TOKEN_FIELD)
       .map(charliebot_core::credentials::CredentialValue::value_str)
       .unwrap_or_default();
+    let api_base =
+      features.startup.get::<ApiEndpoint>().map_or_else(|| API_BASE.to_string(), |endpoint| endpoint.0.clone());
     Ok(Self::with_client(
       http_client::client(&Settings::from_env())?,
       crate::config::require_credential(&credentials, BOT_TOKEN_FIELD)?,
       app_token,
-      API_BASE.to_string(),
+      api_base,
     ))
   }
 
@@ -84,13 +90,21 @@ impl SlackClient {
       .context(format!("{APPS_CONNECTIONS_OPEN} response has no string url"))
   }
 
-  /// Slack's response payload to a POST of one thread reply.
-  pub(crate) async fn post_message(&self, channel: &str, text: &str, thread_ts: &str, post_key: &str) -> Result<Value> {
+  /// Slack's response payload to a POST of one thread reply. The post carries the key it is found by and the session
+  /// that posts it, so a listened place skips that session's own posts (`own_post_session`).
+  pub(crate) async fn post_message(
+    &self,
+    channel: &str,
+    text: &str,
+    thread_ts: &str,
+    post_key: &str,
+    session_id: &str,
+  ) -> Result<Value> {
     let body = json!({
       (CHANNEL): channel,
       (TEXT): text,
       (THREAD_TS): thread_ts,
-      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": post_key}},
+      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": post_key, "session_id": session_id}},
     });
     let response = self.json_request(CHAT_POST_MESSAGE, &self.bot_token, body)?.send().await?;
     checked_payload(response, CHAT_POST_MESSAGE).await
@@ -151,6 +165,41 @@ impl SlackClient {
       bail!("{REACTIONS_REMOVE} failed: {}", text_repr::value_str(&payload));
     }
     Ok(payload)
+  }
+
+  /// The channel's top-level messages posted after `oldest`, in Slack's newest-first order, read page by page
+  /// (`conversations.history`). Each top-level message names its thread's `reply_count`.
+  pub(crate) async fn get_channel_history(&self, channel: &str, oldest: &str) -> Result<Vec<Value>> {
+    let mut messages = Vec::new();
+    let mut cursor = None;
+    loop {
+      let mut url = reqwest::Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
+      {
+        let mut query = url.query_pairs_mut();
+        query.append_pair(CHANNEL, channel).append_pair("oldest", oldest).append_pair("limit", "200");
+        if let Some(cursor) = cursor.as_deref() {
+          query.append_pair("cursor", cursor);
+        }
+      }
+      let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+      let payload = checked_payload(response, CONVERSATIONS_HISTORY).await?;
+      messages.extend(
+        payload
+          .get("messages")
+          .and_then(Value::as_array)
+          .context(format!("{CONVERSATIONS_HISTORY} response has no messages list"))?
+          .iter()
+          .cloned(),
+      );
+      cursor = payload
+        .pointer("/response_metadata/next_cursor")
+        .and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string);
+      if cursor.is_none() {
+        return Ok(messages);
+      }
+    }
   }
 
   /// One thread's messages, in Slack order.

@@ -1,0 +1,404 @@
+//! The acceptance cases of a Slack listened place: a whole channel, the session's own posts, an `@` in a channel, the
+//! backfill window, the archived connect and reopen, and a channel reply's thread. Each case feeds the listener the
+//! event shape Socket Mode delivers and the Web API answer the fake serves. Timestamps that the backfill window reads
+//! are the current time (`recent_ts`); the thread roots stay at a fixed 2023 time, which is older than the window.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use charliebot_chat_threads::listener::arrival::home_of;
+use charliebot_chat_threads::listener::reply;
+use charliebot_chat_threads::thread_base::ThreadAdapter;
+use charliebot_chat_threads::thread_entry;
+use charliebot_store::listener_files::{self, ListenerFile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::{CreateTask, TaskCaller};
+use serde_json::{Map, Value, json};
+
+use crate::listener_intake::{catch_up_session, handle_message};
+use crate::slack_client::ApiEndpoint;
+use crate::slack_listener::{backfill_followed_threads, handle_app_mention, summon_session_id};
+use crate::test_support::{FakeApi, Home, recent_ts};
+use crate::thread_adapter::SlackThreadAdapter;
+use crate::thread_contract::SLACK;
+
+const TEAM: &str = "T_TEST";
+const CHANNEL: &str = "C_TEST";
+/// The listener file key of the whole `C_TEST` channel.
+const CHANNEL_KEY: &str = "T_TEST-C_TEST";
+/// A thread root from 2023: older than the backfill window.
+const OLD_ROOT: &str = "1700000000.000100";
+
+/// A session that listens to no place yet.
+async fn plain_session(home: &Home, session_id: &str) -> SessionMetadata {
+  let request = CreateTask {
+    request_id: format!("plain-{session_id}"),
+    task_parent_id: None,
+    profile: TaskProfile::Manager,
+    task: None,
+    name: Some(format!("session {session_id}")),
+    backend: None,
+    group: None,
+    session_id: Some(session_id.to_string()),
+  };
+  home.features.store.create_task(request, TaskCaller::System, Map::new()).await.expect("the session is created")
+}
+
+/// Writes the listener file of the whole channel for `session_id`, with its top-level read point when one is given.
+async fn listen_channel(home: &Home, session_id: &str, read_point: Option<&str>) {
+  let root = home_of(&home.features).expect("the home resolves");
+  let read_points = read_point.map(|point| BTreeMap::from([(String::new(), point.to_string())])).unwrap_or_default();
+  let file =
+    ListenerFile { session_id: session_id.to_string(), label: "Slack #synthetic-room".to_string(), read_points };
+  let guard = home.features.store.control_lock().await;
+  listener_files::write_listener(&root, SLACK.name, CHANNEL_KEY, &file, &guard).expect("the channel listener writes");
+}
+
+/// Writes the listener file of the thread `thread_ts` for `session_id`, with its read point when one is given.
+async fn listen_thread(home: &Home, session_id: &str, thread_ts: &str, read_point: Option<&str>) {
+  let root = home_of(&home.features).expect("the home resolves");
+  let read_points =
+    read_point.map(|point| BTreeMap::from([(thread_ts.to_string(), point.to_string())])).unwrap_or_default();
+  let file = ListenerFile { session_id: session_id.to_string(), label: "Slack thread".to_string(), read_points };
+  let guard = home.features.store.control_lock().await;
+  listener_files::write_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{thread_ts}"), &file, &guard)
+    .expect("the thread listener writes");
+}
+
+/// Removes the listener file of the thread `thread_ts`.
+async fn unlisten_thread(home: &Home, thread_ts: &str) {
+  let root = home_of(&home.features).expect("the home resolves");
+  let guard = home.features.store.control_lock().await;
+  listener_files::remove_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{thread_ts}"), &guard)
+    .expect("the thread listener removes");
+}
+
+/// Writes the manager run record of a turn that received `input_id`: the input is claimed, as a round claims it.
+fn receive_input(home: &Home, session_id: &str, run_id: &str, input_id: &str) {
+  let path = home.features.store.run_metadata_path(session_id, run_id);
+  std::fs::create_dir_all(path.parent().expect("the run record has a parent")).expect("the run directory");
+  let run = json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    "input_event_ids": [input_id],
+    "started_at": charliebot_store::metadata::UtcDateTime::now().to_str(),
+  });
+  std::fs::write(&path, run.to_string()).expect("the run record writes");
+}
+
+/// The chat log of `session_id`, as one string.
+fn stored(home: &Home, session_id: &str) -> String {
+  home
+    .features
+    .store
+    .load_chat_events_sync(session_id)
+    .expect("the chat log reads")
+    .iter()
+    .map(|event| event.to_value().to_string())
+    .collect()
+}
+
+/// A channel-level message event in `C_TEST` from `user`, carrying `extra` fields.
+fn channel_message(user: &str, ts: &str, text: &str, extra: Value) -> Value {
+  let mut event = json!({"type": "message", "team": TEAM, "channel": CHANNEL, "user": user, "ts": ts, "text": text});
+  for (key, value) in extra.as_object().expect("the extra fields are an object") {
+    event[key] = value.clone();
+  }
+  event
+}
+
+#[tokio::test]
+async fn a_channel_listener_takes_top_level_posts_old_thread_replies_and_bot_posts() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let events = [
+    channel_message("U_OTHER", &recent_ts(1), "top-level post", json!({})),
+    // A reply in a thread whose root is old: no thread listener holds it, so the channel listener takes it.
+    channel_message("U_ALLOWED", &recent_ts(2), "old thread reply", json!({"thread_ts": OLD_ROOT})),
+    channel_message("U_BOT_POST", &recent_ts(3), "bot post", json!({"subtype": "bot_message", "bot_id": "B_OTHER"})),
+  ];
+
+  for event in &events {
+    let landed = handle_message(event, &home.features, Arc::clone(&api.client)).await.unwrap();
+    assert_eq!(landed.as_deref(), Some("s-channel"), "{event}");
+  }
+  let stored = stored(&home, "s-channel");
+  for text in ["top-level post", "old thread reply", "bot post"] {
+    assert!(stored.contains(text), "{text} lands in the channel listener: {stored}");
+  }
+}
+
+#[tokio::test]
+async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_sessions() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let own = channel_message(
+    "U_BOT",
+    &recent_ts(1),
+    "my own reply",
+    json!({"metadata": {
+      "event_type": "charliebot_post",
+      "event_payload": {"key": "reply#1", "session_id": "s-channel"}
+    }}),
+  );
+  let other = channel_message(
+    "U_BOT",
+    &recent_ts(2),
+    "another session's post",
+    json!({"metadata": {
+      "event_type": "charliebot_post",
+      "event_payload": {"key": "reply#2", "session_id": "s-other"}
+    }}),
+  );
+
+  assert_eq!(handle_message(&own, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  assert_eq!(
+    handle_message(&other, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    Some("s-channel")
+  );
+
+  let stored = stored(&home, "s-channel");
+  assert!(!stored.contains("my own reply"), "the session's own post is not taken: {stored}");
+  assert!(stored.contains("another session's post"), "another session's post is taken: {stored}");
+}
+
+#[tokio::test]
+async fn an_at_in_a_listened_channel_lands_in_the_listener_and_is_answered_in_its_own_thread() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let sessions_before = home.features.store.load_session_metas(None).unwrap().len();
+  let mention_ts = recent_ts(10);
+  let mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": mention_ts, "text": "<@U_BOT> please answer",
+  });
+
+  let answered = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+
+  assert_eq!(answered.as_deref(), Some("s-channel"), "the listening session answers the @");
+  assert_eq!(home.features.store.load_session_metas(None).unwrap().len(), sessions_before, "no session opens");
+  assert!(stored(&home, "s-channel").contains("please answer"), "the @ lands in the listener");
+  let root = home_of(&home.features).expect("the home resolves");
+  let thread_file = listener_files::read_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{mention_ts}")).unwrap();
+  assert!(thread_file.is_none(), "the @ writes no listener file for its thread");
+  let target = reply::reply_target(&home.features, &SLACK, "s-channel", Some(&mention_ts)).await.unwrap();
+  assert_eq!(target.origin, json!({"team_id": TEAM, "channel_id": CHANNEL, "thread_ts": mention_ts}));
+}
+
+#[tokio::test]
+async fn a_thread_whose_newest_reply_is_in_the_window_is_backfilled_and_an_older_one_is_not() {
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.thread_session(&session_id, OLD_ROOT).await;
+  api.set_thread_messages(vec![
+    json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": recent_ts(5), "user": "U_ALLOWED", "text": "missed reply"}),
+  ]);
+  assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 1);
+  assert!(stored(&home, &session_id).contains("missed reply"));
+
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  home.thread_session(&session_id, OLD_ROOT).await;
+  api.set_thread_messages(vec![
+    json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": "1700000100.000200", "user": "U_ALLOWED", "text": "stale reply"}),
+  ]);
+  assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 0);
+  assert!(!stored(&home, &session_id).contains("stale reply"), "a reply older than the window is not backfilled");
+}
+
+#[tokio::test]
+async fn an_archived_listener_is_skipped_at_connect_and_backfilled_at_reopen() {
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  // The reopen's catch-up builds its client from the features, so it reads the fake.
+  home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
+  home.thread_session(&session_id, OLD_ROOT).await;
+  home.features.store.archive_session(&session_id).await.unwrap();
+  api.set_thread_messages(vec![
+    json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": recent_ts(7), "user": "U_ALLOWED", "text": "posted while archived"}),
+  ]);
+
+  assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 0);
+  assert!(!stored(&home, &session_id).contains("posted while archived"), "connect does not read an archived listener");
+
+  home.features.store.unarchive_session(&session_id).await.unwrap();
+  catch_up_session(&home.features, &session_id).await.unwrap();
+  assert!(stored(&home, &session_id).contains("posted while archived"), "the reopen's backfill reads the thread");
+}
+
+#[tokio::test]
+async fn a_channel_reply_names_its_thread_and_is_refused_while_that_thread_holds_an_unread_message() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", None).await;
+  let thread = recent_ts(20);
+  api.set_thread_messages(vec![json!({"ts": thread, "user": "U_ALLOWED", "text": "unread follow-up"})]);
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+
+  let unnamed = thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", None, None, None)
+    .await
+    .unwrap_err();
+  assert_eq!(unnamed.status, StatusCode::UNPROCESSABLE_ENTITY, "a channel listener needs --thread");
+
+  let named =
+    thread_entry::post_reply_to_thread(&adapter, &home.features, "s-channel", "answer", Some(&thread), None, None)
+      .await
+      .unwrap_err();
+  assert_eq!(named.status, StatusCode::PRECONDITION_FAILED, "the thread's unread message refuses the reply");
+  assert!(api.posts().is_empty(), "a refused reply posts nothing");
+}
+
+#[tokio::test]
+async fn a_channel_listener_backfills_the_top_level_posts_missed_at_connect() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  let read = recent_ts(1);
+  listen_channel(&home, "s-channel", Some(&read)).await;
+  api.set_channel_history(vec![
+    channel_message("U_OTHER", &read, "already read", json!({})),
+    channel_message("U_OTHER", &recent_ts(2), "missed top-level post", json!({})),
+    channel_message(
+      "U_BOT_POST",
+      &recent_ts(3),
+      "missed bot post",
+      json!({"subtype": "bot_message", "bot_id": "B_OTHER"}),
+    ),
+  ]);
+
+  assert_eq!(backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap(), 1);
+
+  let stored = stored(&home, "s-channel");
+  assert!(stored.contains("missed top-level post"), "{stored}");
+  assert!(stored.contains("missed bot post"), "{stored}");
+  assert!(!stored.contains("already read"), "a message at the read point is not taken again: {stored}");
+}
+
+#[tokio::test]
+async fn an_at_reopens_an_archived_channel_listener_and_its_missed_posts_land_before_the_mention() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  // The reopen's catch-up builds its client from the features, so it reads the fake.
+  home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
+  home.features.store.archive_session("s-channel").await.unwrap();
+  let missed = recent_ts(2);
+  let mention_ts = recent_ts(3);
+  api.set_channel_history(vec![
+    channel_message("U_OTHER", &missed, "posted while archived", json!({})),
+    channel_message("U_ALLOWED", &mention_ts, "<@U_BOT> please answer", json!({})),
+  ]);
+  let mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "ts": mention_ts, "text": "<@U_BOT> please answer",
+  });
+
+  let answered = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+
+  assert_eq!(answered.as_deref(), Some("s-channel"));
+  assert_eq!(home.features.store.task_state("s-channel").unwrap(), "open", "the @ reopens the listener's session");
+  let stored = stored(&home, "s-channel");
+  assert!(
+    stored.contains("posted while archived"),
+    "the missed post lands before the @ moves the read point: {stored}"
+  );
+  assert!(stored.contains("please answer"), "the @ lands once: {stored}");
+}
+
+#[tokio::test]
+async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and_is_answered() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  home.thread_session(&session_id, OLD_ROOT).await;
+  // The session moves to another thread: its own thread's file goes, the other thread's names it.
+  unlisten_thread(&home, OLD_ROOT).await;
+  let elsewhere = recent_ts(1);
+  listen_thread(&home, &session_id, &elsewhere, Some(&elsewhere)).await;
+
+  let mention_ts = recent_ts(10);
+  let mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": CHANNEL, "thread_ts": OLD_ROOT, "ts": mention_ts,
+    "text": "please answer",
+  });
+  let answered = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  assert_eq!(answered.as_deref(), Some(session_id.as_str()), "the session that listens elsewhere answers the @");
+
+  let root = home_of(&home.features).expect("the home resolves");
+  assert!(
+    listener_files::read_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{OLD_ROOT}")).unwrap().is_none(),
+    "the @ writes no listener file for its thread"
+  );
+  let held = listener_files::listener_of_session(&root, SLACK.name, &session_id).unwrap();
+  assert_eq!(
+    held.map(|(key, _)| key).as_deref(),
+    Some(format!("{CHANNEL_KEY}-{elsewhere}").as_str()),
+    "the session keeps the place it listens to"
+  );
+
+  // The reply goes to the @'s thread, not to the place the session listens to. The summon's turn claims its input
+  // first, as a round does.
+  let summon_id = home
+    .features
+    .store
+    .load_chat_events_sync(&session_id)
+    .unwrap()
+    .into_iter()
+    .find(|event| event.to_value()[SLACK.name]["mention_ts"].as_str() == Some(mention_ts.as_str()))
+    .and_then(|event| event.to_value()["id"].as_str().map(str::to_string))
+    .expect("the @ is stored in the session");
+  receive_input(&home, &session_id, "run-mention", &summon_id);
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  let posted =
+    thread_entry::post_reply_to_thread(&adapter, &home.features, &session_id, "the answer", Some(OLD_ROOT), None, None)
+      .await
+      .unwrap();
+  assert_eq!(posted["posted"], json!(true));
+  assert_eq!(api.posts()[0]["thread_ts"], json!(OLD_ROOT), "the reply lands in the @'s thread");
+}
+
+#[tokio::test]
+async fn a_channel_backfill_leaves_a_thread_that_has_its_own_listener_to_that_listener() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-channel").await;
+  listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
+  plain_session(&home, "s-thread").await;
+  let root = recent_ts(5);
+  let reply = recent_ts(6);
+  listen_thread(&home, "s-thread", &root, Some(&root)).await;
+  api.set_channel_history(vec![json!({
+    "ts": root, "user": "U_OTHER", "text": "top-level root", "reply_count": 1, "latest_reply": reply,
+  })]);
+  api.set_thread_messages(vec![
+    json!({"ts": root, "user": "U_OTHER", "text": "top-level root"}),
+    json!({"ts": reply, "user": "U_ALLOWED", "text": "thread reply"}),
+  ]);
+
+  backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
+
+  assert!(stored(&home, "s-thread").contains("thread reply"), "the thread's own listener takes its reply");
+  assert!(
+    !stored(&home, "s-channel").contains("thread reply"),
+    "the channel listener leaves the thread to its listener"
+  );
+  assert!(
+    !stored(&home, "s-channel").contains("top-level root"),
+    "the thread's root post belongs to the thread's listener too"
+  );
+}

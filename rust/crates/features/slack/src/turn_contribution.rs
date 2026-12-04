@@ -67,7 +67,7 @@ impl TurnContribution for SlackTurnContribution {
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
       let adapter: Arc<dyn ThreadAdapter> =
-        Arc::new(crate::slack_listener::SlackThreadAdapter::lazy(Arc::clone(features)));
+        Arc::new(crate::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(features)));
       Ok(thread_entry::show_turn_notice(&adapter, features, session_id, turn, message).await?)
     })
   }
@@ -80,7 +80,7 @@ impl TurnContribution for SlackTurnContribution {
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let adapter: Arc<dyn ThreadAdapter> =
-        Arc::new(crate::slack_listener::SlackThreadAdapter::lazy(Arc::clone(features)));
+        Arc::new(crate::thread_adapter::SlackThreadAdapter::lazy(Arc::clone(features)));
       thread_entry::audit_failed_turn(&adapter, features, session_id, done_event).await?;
       Ok(())
     })

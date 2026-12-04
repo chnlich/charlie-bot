@@ -210,7 +210,18 @@ impl ThreadAdapter for FeishuThreadAdapter {
     &FEISHU
   }
 
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  /// Feishu's posts carry no session mark until W4, so none is read.
+  fn own_post_session(&self, _message: &ThreadMessage) -> Option<String> {
+    None
+  }
+
+  fn post<'a>(
+    &'a self,
+    address: &'a Value,
+    text: &'a str,
+    post_key: &'a str,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID)?;
       let config = self.bot.config()?;
@@ -550,7 +561,8 @@ mod tests {
     let bot = Bot::new(Arc::clone(&home.features), stub.base_url.clone());
     let adapter = FeishuThreadAdapter::with_client(bot, client);
     let address = json!({"chat_id": "oc_synthetic_post", "root_id": "om_root"});
-    let error = adapter.post(&address, "hello", "post-key-1").await.expect_err("the reply is refused");
+    let error =
+      adapter.post(&address, "hello", "post-key-1", "synthetic-session").await.expect_err("the reply is refused");
     assert!(error.to_string().contains("oc_synthetic_post"), "the error names the chat: {error}");
     let requests = stub.requests.lock().unwrap();
     assert!(requests.iter().all(|request| !request.target.contains("/reply")), "no reply was posted");

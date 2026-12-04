@@ -37,7 +37,13 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   mention_key: MENTION_ID,
   block_keys: &["guild_id", "channel_id", "thread_id", MENTION_ID, SENDER_USER_ID],
   summon_line: "Discord 线程召唤",
-  listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
+  listener: ListenerPlace {
+    key_of: listener_key,
+    channel_key_of: listener_channel_key,
+    thread_of: listener_thread,
+    origin_of_key: listener_origin,
+    thread_origin_in_channel: listener_thread_origin,
+  },
 };
 
 /// The listener file key of a Discord thread: `<guild>-<parent channel>-<thread>`.
@@ -48,6 +54,17 @@ fn listener_key(origin: &Value) -> Option<String> {
     str_field(origin, "parent_channel_id")?,
     str_field(origin, "thread_id")?
   ))
+}
+
+/// The listener file key of the channel a Discord thread sits in: `<guild>-<parent channel>`.
+fn listener_channel_key(origin: &Value) -> Option<String> {
+  Some(format!("{}-{}", str_field(origin, "guild_id")?, str_field(origin, "parent_channel_id")?))
+}
+
+/// The origin of one thread of the Discord channel a channel listener's file key names.
+fn listener_thread_origin(channel_key: &str, thread_id: &str) -> Option<Value> {
+  let parts = split_key(channel_key, 2)?;
+  Some(json!({"guild_id": parts[0], "parent_channel_id": parts[1], "thread_id": thread_id}))
 }
 
 /// The thread id that keys a Discord thread's read point: its `thread_id`.

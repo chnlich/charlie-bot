@@ -150,11 +150,22 @@ impl ThreadAdapter for DiscordThreadAdapter {
     &DISCORD
   }
 
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn post<'a>(
+    &'a self,
+    address: &'a Value,
+    text: &'a str,
+    post_key: &'a str,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       self.client().await?.create_message_with_post_key(str_field(address, "thread_id")?, text, post_key).await?;
       Ok(())
     })
+  }
+
+  /// Discord's posts carry no session mark yet (W4), so none is read; `marks_own_posts` keeps its places unattached.
+  fn own_post_session(&self, _message: &ThreadMessage) -> Option<String> {
+    None
   }
 
   fn find_own_post_by_key<'a>(

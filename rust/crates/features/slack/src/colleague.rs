@@ -468,9 +468,9 @@ mod tests {
     let api = FakeApi::start(&[]).await;
     api.set_member_pages(&[&["U_OTHER"]]);
     let (home, session_id) = thread_home(&api, vec![message(THREAD, "U_COLLEAGUE", "help")]).await;
-    let label = format!("slack-thread-follow floor={THREAD}");
+    let label = "slack-thread-follow";
     assert!(
-      !home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, &label).await
+      !home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await
     );
   }
 
@@ -483,9 +483,9 @@ mod tests {
       vec![message(THREAD, "U_ALLOWED", "status?"), message("1700000000.000200", "U_COLLEAGUE", "why?")],
     )
     .await;
-    let label = format!("slack-thread-follow floor={THREAD}");
+    let label = "slack-thread-follow";
     assert!(
-      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, &label).await
+      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await
     );
     assert!(home.owner_dms().is_empty());
   }
@@ -495,10 +495,10 @@ mod tests {
     let api = FakeApi::start(&[]).await;
     let (home, session_id) = thread_home(&api, vec![message(THREAD, "U_COLLEAGUE", "help")]).await;
     api.set_replies_unreadable();
-    let label = format!("slack-thread-follow floor={THREAD}");
+    let label = "slack-thread-follow";
 
     let admitted =
-      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, &label).await;
+      home.features.startup.get::<Arc<dyn WakeGate>>().unwrap().admits_wake(&home.features, &session_id, label).await;
 
     assert!(!admitted);
     assert_one_owner_dm(
@@ -520,9 +520,9 @@ mod tests {
     let (home, session_id) = thread_home(&api, vec![message(THREAD, "U_COLLEAGUE", "help")]).await;
     api.set_replies_unreadable();
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
-    let label = format!("slack-thread-follow floor={THREAD}");
+    let label = "slack-thread-follow";
     let trigger = triggers
-      .create_trigger(&session_id, 0, &label, None, None, None, false)
+      .create_trigger(&session_id, 0, label, None, None, None, false)
       .await
       .expect("the synthetic follow timer is created");
 
@@ -568,11 +568,11 @@ mod tests {
       vec![message(THREAD, "U_ALLOWED", "status?"), message("1700000000.000200", "U_COLLEAGUE", "why?")],
     )
     .await;
-    let label = format!("slack-thread-follow floor={THREAD}");
+    let label = "slack-thread-follow";
     let gate = home.features.startup.get::<Arc<dyn WakeGate>>().unwrap();
-    assert!(gate.admits_wake(&home.features, &session_id, &label).await);
+    assert!(gate.admits_wake(&home.features, &session_id, label).await);
 
     api.set_member_pages(&[&["U_OTHER"]]);
-    assert!(!gate.admits_wake(&home.features, &session_id, &label).await);
+    assert!(!gate.admits_wake(&home.features, &session_id, label).await);
   }
 }

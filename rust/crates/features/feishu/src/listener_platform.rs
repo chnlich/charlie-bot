@@ -2,6 +2,8 @@
 //! one-time conversion and the thread listeners read. Feishu links do not attach yet: a Feishu place is read from its
 //! link when W4 adds the link reader, so until then `resolve_link` claims no link.
 
+use std::sync::Arc;
+
 use anyhow::Context;
 use charliebot_chat_threads::thread_entry::follow_wake_label;
 use charliebot_registry::FeatureContext;
@@ -40,8 +42,23 @@ impl ListenerPlatform for FeishuListenerPlatform {
     FEISHU.follow_trigger_prefix
   }
 
-  fn wake_label(&self, floor: &str) -> String {
-    follow_wake_label(&FEISHU, floor)
+  fn wake_label(&self) -> String {
+    follow_wake_label(&FEISHU)
+  }
+
+  /// Feishu's posts carry no session mark until W4, so its places cannot be attached yet.
+  fn marks_own_posts(&self) -> bool {
+    false
+  }
+
+  /// The reopen catch-up of Feishu places lands with W4; a reopened Feishu session catches up at the next connect, as
+  /// it did before the listener.
+  fn session_reopened<'a>(
+    &'a self,
+    _features: &'a Arc<FeatureContext>,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
   }
 
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {

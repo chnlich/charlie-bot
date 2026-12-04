@@ -73,10 +73,11 @@ use charliebot_store::listener_files;
 
 use crate::listener::arrival;
 use crate::listener::backfill;
+use crate::listener::reply;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError, archived_for_follow,
-  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_floor, follow_wake_label,
+  arm_follow_trigger, armed_follow_triggers, cancel_armed_follow_triggers, follow_wake_label,
 };
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
@@ -92,7 +93,6 @@ const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs
 #[cfg(feature = "test-support")]
 static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
 /// How much of an unread message's text the 412 refusal carries.
-const TEXT_PREVIEW_CHARS: usize = 200;
 /// The house timezone of session display names.
 const HOUSE_TIMEZONE: Tz = chrono_tz::America::Los_Angeles;
 /// The notice a lost summon's thread receives.
@@ -117,29 +117,7 @@ pub fn session_lock_for(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
   lock
 }
 
-/// Read one event as the `Value` form these helpers check, from either an owned value or the
-/// shared event cache.
-pub trait ThreadEventData {
-  fn event_value(&self) -> Value;
-}
-
-impl ThreadEventData for Value {
-  fn event_value(&self) -> Value {
-    self.clone()
-  }
-}
-
-impl ThreadEventData for ChatEvent {
-  fn event_value(&self) -> Value {
-    self.to_value()
-  }
-}
-
-impl ThreadEventData for SharedChatEvent {
-  fn event_value(&self) -> Value {
-    self.as_ref().to_value()
-  }
-}
+pub use crate::thread_event::ThreadEventData;
 
 /// Read one prompts doc fresh from disk, with universal newlines and both-sided whitespace trimmed.
 /// A missing or unreadable doc fails with its name, its path and the likely cause.
@@ -423,7 +401,7 @@ pub async fn post_with_retry(
   let retry_delays = keyed_post_retry_delays();
   let attempts = retry_delays.len() + 1;
   for attempt in 1..=attempts {
-    match adapter.post(address, text, post_key).await {
+    match adapter.post(address, text, post_key, session_id).await {
       Ok(()) => return Ok(true),
       Err(error) => {
         if platform.recheck_after_failed_post
@@ -545,51 +523,6 @@ pub async fn require_thread_session(
   Ok(ThreadSession { meta, origin })
 }
 
-/// Refuse the reply when eligible thread messages sit above the session's watermark (`assert_thread_fresh`). Refusals:
-/// 404 unknown session, 409 no platform thread, then 412 with the structured `stale_thread` payload.
-pub async fn assert_thread_fresh(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &FeatureContext,
-  session_id: &str,
-) -> Result<(), ThreadReplyError> {
-  let platform = adapter.platform();
-  let session = require_thread_session(platform, features, session_id).await?;
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let watermark = arrival::read_point(features, platform, &session.origin)?;
-  let messages = adapter.read_thread(&session.origin, &config).await.map_err(ThreadReplyError::failure)?;
-  assert_thread_fresh_messages(platform, watermark.as_deref(), &messages)
-}
-
-fn assert_thread_fresh_messages(
-  platform: &ThreadPlatform,
-  watermark: Option<&str>,
-  messages: &[ThreadMessage],
-) -> Result<(), ThreadReplyError> {
-  let unread =
-    unread_after(messages, |message| message.eligible, |message| message.id.as_str(), watermark, platform.id_key);
-  if unread.is_empty() {
-    return Ok(());
-  }
-  let new_messages: Vec<Value> = unread
-    .iter()
-    .map(|message| {
-      json!({
-        (platform.id_label): message.id,
-        "user": message.user,
-        "text_preview": message.text.chars().take(TEXT_PREVIEW_CHARS).collect::<String>(),
-      })
-    })
-    .collect();
-  let mut detail = Map::new();
-  detail.insert("error".to_string(), json!("stale_thread"));
-  detail.insert("new_messages".to_string(), Value::Array(new_messages));
-  detail.insert(platform.watermark_key(), json!(watermark));
-  Err(ThreadReplyError {
-    status: StatusCode::PRECONDITION_FAILED,
-    detail: ThreadDetail::Structured(Value::Object(detail)),
-  })
-}
-
 /// Post `text` to the session's thread and return the readback the CLI prints (`post_reply`). The text posts as
 /// written. Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link, 502 when a
 /// chunk exhausted its retries (nothing is persisted then).
@@ -611,9 +544,24 @@ pub async fn post_reply_with_caller_context(
   request_id: Option<&str>,
   run_started_at: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
+  post_reply_to_thread(adapter, features, session_id, text, None, request_id, run_started_at).await
+}
+
+/// Post `text` to the session's reply target: the thread `thread` names when the session listens to a whole channel,
+/// and the session's own thread otherwise (`reply::reply_target`). The reply passes the freshness gate of its thread
+/// first.
+pub async fn post_reply_to_thread(
+  adapter: &Arc<dyn ThreadAdapter>,
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  text: &str,
+  thread: Option<&str>,
+  request_id: Option<&str>,
+  run_started_at: Option<&str>,
+) -> Result<Value, ThreadReplyError> {
   let _session_guard = session_lock_for(session_id).lock_owned().await;
   let platform = adapter.platform();
-  let session = require_thread_session(platform, features, session_id).await?;
+  let reply_target = reply::reply_target(features, platform, session_id, thread).await?;
   if str_methods::strip(text).is_empty() {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
@@ -636,7 +584,7 @@ pub async fn post_reply_with_caller_context(
     .collect();
   let bound = newest_thread_input(platform, &chat_events, &receipt_ids);
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
-  let address = adapter.address_of(&session.origin);
+  let address = adapter.address_of(&reply_target.origin);
   let bodies = chunk_text(text, platform.max_post_chars);
   let event_id =
     request_id.map(|request_id| charliebot_store::control_events::stable_request_event_id(session_id, request_id));
@@ -654,12 +602,8 @@ pub async fn post_reply_with_caller_context(
     }
   }
 
-  let thread_messages = adapter.read_thread(&session.origin, &config).await.map_err(ThreadReplyError::failure)?;
-  assert_thread_fresh_messages(
-    platform,
-    arrival::read_point(features, platform, &session.origin)?.as_deref(),
-    &thread_messages,
-  )?;
+  let thread_messages = adapter.read_thread(&reply_target.origin, &config).await.map_err(ThreadReplyError::failure)?;
+  reply::assert_fresh(adapter, features, session_id, &reply_target, &thread_messages).await?;
   let post_request_id = request_id
     .map(str::to_string)
     .unwrap_or_else(|| format!("operator-reply:{}", charliebot_store::control_events::new_request_id()));
@@ -1489,7 +1433,7 @@ pub async fn follow_message(
   if !arrival::listened_by(features, platform, origin, session_id)? || archived_for_follow(features, &meta).await? {
     return Ok(None);
   }
-  Ok(backfill::catch_up(adapter, features, session_id, origin).await?.then(|| session_id.to_string()))
+  Ok((backfill::catch_up_thread(adapter, features, session_id, origin).await? > 0).then(|| session_id.to_string()))
 }
 
 /// Catch every listened thread of the platform up on a socket connection (`backfill_followed_threads`).
@@ -1497,7 +1441,7 @@ pub async fn backfill_followed_threads(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
 ) -> Result<usize, ThreadReplyError> {
-  backfill::backfill_threads(adapter, features).await
+  backfill::catch_up_listened_threads(adapter, features).await
 }
 
 /// Refuse the reply when `text` links a CharlieBot file-server URL, or a retired or local path that thread readers
@@ -1577,7 +1521,7 @@ where
 }
 
 /// Wake the session's manager on one input, as a logged task (the round wake and the nudge wake).
-fn spawn_master_wake(
+pub(crate) fn spawn_master_wake(
   features: &Arc<FeatureContext>,
   task_name: String,
   session_id: &str,

@@ -1530,6 +1530,9 @@ impl TaskCompletion {
       restored.push(node_id.clone());
       announcements.push((node_id, event, epoch));
     }
+    for node_id in &restored {
+      crate::reopen_catch_up::spawn(&self.features, node_id);
+    }
     Ok((restored, announcements))
   }
 

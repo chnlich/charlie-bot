@@ -38,10 +38,11 @@ use tempfile::TempDir;
 use super::*;
 use crate::listener::place::ListenerPlace;
 use crate::listener::{arrival, attach, backfill, convert};
-use crate::thread_base::FOLLOW_QUIET_SECONDS;
+use crate::thread_base::{FOLLOW_QUIET_SECONDS, batch_delay_seconds};
 use charliebot_registry::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_store::listener_files::{self, ListenerFile};
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCOPE: &str = "fakechat_reply_scope.md";
 
@@ -67,6 +68,8 @@ const FAKECHAT: ThreadPlatform = ThreadPlatform {
     key_of: fake_listener_key,
     thread_of: fake_listener_thread,
     origin_of_key: fake_listener_origin,
+    channel_key_of: fake_channel_key,
+    thread_origin_in_channel: fake_thread_origin_in_channel,
   },
 };
 
@@ -84,6 +87,23 @@ fn fake_listener_thread(origin: &Value) -> Option<String> {
 fn fake_listener_origin(key: &str) -> Option<Value> {
   let (channel, thread) = key.split_once('-')?;
   Some(json!({"channel_id": channel, "thread_ts": thread}))
+}
+
+/// The fake origin's channel key: its channel.
+fn fake_channel_key(origin: &Value) -> Option<String> {
+  origin["channel_id"].as_str().map(str::to_string)
+}
+
+/// The origin of one thread of the fake channel `key` names.
+fn fake_thread_origin_in_channel(key: &str, thread: &str) -> Option<Value> {
+  Some(json!({"channel_id": key, "thread_ts": thread}))
+}
+
+/// A Snowflake id `offset` after the current time. The backfill window reads a thread's newest id as its time, so a
+/// thread the connect walk should take needs ids that are recent.
+fn fresh_snowflake(offset: u64) -> String {
+  let now_millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis() as u64;
+  (((now_millis - 1_420_070_400_000) << 22) + offset).to_string()
 }
 
 /// The synthetic platform with Slack-style text ids, which sort as text rather than as integers.
@@ -221,6 +241,18 @@ impl ListenerPlatform for FakeChatListener {
     &FAKECHAT.listener
   }
 
+  fn marks_own_posts(&self) -> bool {
+    true
+  }
+
+  fn session_reopened<'a>(
+    &'a self,
+    _features: &'a Arc<FeatureContext>,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
   fn origin_field(&self) -> &'static str {
     FAKECHAT.origin_field
   }
@@ -250,8 +282,8 @@ impl ListenerPlatform for FakeChatListener {
     FAKECHAT.follow_trigger_prefix
   }
 
-  fn wake_label(&self, floor: &str) -> String {
-    follow_wake_label(&FAKECHAT, floor)
+  fn wake_label(&self) -> String {
+    follow_wake_label(&FAKECHAT)
   }
 
   fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
@@ -563,11 +595,11 @@ impl Home {
     self.features.store.append_chat_event(session_id, event).await.expect("the chat event appends").to_value()
   }
 
-  /// Writes the session's chat log from `events`, keeping each event's own id and timestamp.
+  /// Writes the session's chat log from `events`, keeping each event's own id and timestamp. The lines the session's
+  /// creation wrote stay first: they hold its task boundary, which a recorded log's own events do not carry.
   fn seed_events(&self, session_id: &str, events: &[Value]) {
     let path = self.features.store.chat_events_path(session_id);
-    fs::create_dir_all(path.parent().expect("the log has a parent")).expect("the log directory");
-    let mut lines = String::new();
+    let mut lines = fs::read_to_string(&path).expect("the creation wrote the chat log");
     for event in events {
       lines.push_str(&event.to_string());
       lines.push('\n');
@@ -705,7 +737,13 @@ impl ThreadAdapter for FakeAdapter {
     self.platform
   }
 
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+  fn post<'a>(
+    &'a self,
+    address: &'a Value,
+    text: &'a str,
+    post_key: &'a str,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
     let yield_before_post = self.yield_before_post;
     let refuse_posts = self.refuse_posts;
     Box::pin(async move {
@@ -723,6 +761,10 @@ impl ThreadAdapter for FakeAdapter {
       self.post_keys.lock().expect("the post-key log is never poisoned").insert(post_key.to_string());
       Ok(())
     })
+  }
+
+  fn own_post_session(&self, message: &ThreadMessage) -> Option<String> {
+    message.metadata.as_ref()?["event_payload"]["session_id"].as_str().map(str::to_string)
   }
 
   fn find_own_post_by_key<'a>(
@@ -993,15 +1035,6 @@ fn unread_after_orders_ids_by_the_platform_key() {
   // A None watermark passes every eligible message. The ineligible one still drops.
   assert_eq!(ids(None), ["98", "99", "100"]);
   assert!(ids(Some("100")).is_empty());
-}
-
-#[test]
-fn follow_label_is_one_line_and_follow_floor_parses_it_back() {
-  let label = follow_wake_label(&FAKECHAT, "1700000000.000100");
-  assert_eq!(label, "fakechat-thread-follow floor=1700000000.000100");
-  assert_eq!(follow_floor(&label).as_deref(), Some("1700000000.000100"));
-  assert_eq!(follow_floor("no floor on this label"), None);
-  assert_eq!(follow_floor("floor=not-numeric"), None);
 }
 
 #[test]
@@ -1628,22 +1661,23 @@ fn chat_threads_archive_mode_config_defaults_and_refuses_bad_values() {
 async fn follow_message_drops_below_the_watermark_and_arms_above_it() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  home.set_watermark("s1", "100").await;
+  let (old, mark, later) = (fresh_snowflake(0), fresh_snowflake(1), fresh_snowflake(2));
+  home.set_watermark("s1", &mark).await;
   let adapter: Arc<dyn ThreadAdapter> =
-    FakeAdapter::with_thread(&[("99", "old"), ("100", "watermark"), ("101", "later")]);
+    FakeAdapter::with_thread(&[(old.as_str(), "old"), (mark.as_str(), "watermark"), (later.as_str(), "later")]);
   let expected = origin();
   let origin_matches = |candidate: &Value| *candidate == expected;
 
-  // Integer order: "99" sits below the "100" watermark even though the string sorts above.
-  let dropped = follow_message(&adapter, &home.features, "s1", "99", origin_matches).await.unwrap();
+  // Integer order: the old id sits below the watermark even though the string sorts above.
+  let dropped = follow_message(&adapter, &home.features, "s1", &old, origin_matches).await.unwrap();
   assert_eq!(dropped, None);
   assert!(home.triggers("s1").await.is_empty());
 
-  let armed = follow_message(&adapter, &home.features, "s1", "101", origin_matches).await.unwrap();
+  let armed = follow_message(&adapter, &home.features, "s1", &later, origin_matches).await.unwrap();
 
   assert_eq!(armed.as_deref(), Some("s1"));
   let labels: Vec<String> = home.triggers("s1").await.into_iter().map(|record| record.message).collect();
-  assert_eq!(labels, ["fakechat-thread-follow floor=101"]);
+  assert_eq!(labels, ["fakechat-thread-follow"]);
 }
 
 #[tokio::test]
@@ -1783,7 +1817,8 @@ async fn backfill_arms_an_active_session_without_a_revival() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
   let mut sidebar = home.features.store.subscribe(SIDEBAR_CHANNEL);
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let recent = fresh_snowflake(5);
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
 
   let armed_count = backfill_followed_threads(&adapter, &home.features).await.unwrap();
 
@@ -1874,17 +1909,19 @@ async fn summon_existing_open_and_archived_sessions_write_the_configured_archive
 async fn follow_and_backfill_record_their_inbound_time() {
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let recent = fresh_snowflake(5);
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
   let expected = origin();
 
-  follow_message(&adapter, &home.features, "s1", "105", |candidate| *candidate == expected).await.unwrap();
+  follow_message(&adapter, &home.features, "s1", &recent, |candidate| *candidate == expected).await.unwrap();
   let followed = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
   assert!(followed.is_string(), "{followed}");
 
   // Backfill records the same admission path when a restart re-arms an unread thread.
   let home = Home::new();
   home.thread_session("s1", origin()).await;
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let recent = fresh_snowflake(5);
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
   assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
   let backfilled = home.meta("s1").await.extra(session_archive::INBOUND_FIELD).cloned().unwrap();
   assert!(backfilled.is_string(), "{backfilled}");
@@ -2323,12 +2360,16 @@ async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
   let home = Home::new();
   home.thread_session(sid, origin()).await;
   make_due_ttl(&home, sid).await;
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let recent = fresh_snowflake(5);
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
   let (features, adapter_for_hold, expected) = (Arc::clone(&home.features), Arc::clone(&adapter), origin());
+  let recent_for_hold = recent.clone();
   session_archive::interleave::hold(session_archive::point::ARCHIVE_BEFORE_COMMIT, sid, move || {
     Box::pin(async move {
       let armed =
-        follow_message(&adapter_for_hold, &features, sid, "105", |candidate| *candidate == expected).await.unwrap();
+        follow_message(&adapter_for_hold, &features, sid, &recent_for_hold, |candidate| *candidate == expected)
+          .await
+          .unwrap();
       assert_eq!(armed.as_deref(), Some(sid));
     })
   });
@@ -2351,7 +2392,7 @@ async fn a_follow_re_arm_and_the_archive_gate_race_both_ways() {
     })
   });
 
-  let armed = follow_message(&adapter, &home.features, sid, "105", |candidate| *candidate == expected).await.unwrap();
+  let armed = follow_message(&adapter, &home.features, sid, &recent, |candidate| *candidate == expected).await.unwrap();
 
   assert_eq!(armed, None);
   assert_eq!(home.features.store.task_state(sid).unwrap(), "archived");
@@ -2367,7 +2408,8 @@ async fn backfill_after_a_crash_between_the_inbound_write_and_the_re_arm_arms_th
   assert!(archive_policy::record_inbound(&home.features, "s1").await.unwrap());
 
   let home = home.restarted("");
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("105", "hello")]);
+  let recent = fresh_snowflake(5);
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[(recent.as_str(), "hello")]);
   assert_eq!(backfill_followed_threads(&adapter, &home.features).await.unwrap(), 1);
 
   assert_eq!(home.triggers("s1").await.len(), 1);
@@ -2601,10 +2643,15 @@ async fn an_old_follow_trigger_is_cancelled_and_its_unread_replies_arrive_at_con
   home.arm_old_follow("old-1", "100").await;
   convert::convert(&home.features, |_| Ok(())).await.expect("the conversion runs");
   assert!(home.pending_follows("old-1").await.is_empty());
-  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("100", "first"), ("101", "second")]);
-  assert_eq!(backfill::backfill_threads(&adapter, &home.features).await.expect("the connect backfill runs"), 1);
+  let (first, second) = (fresh_snowflake(1), fresh_snowflake(2));
+  let adapter: Arc<dyn ThreadAdapter> =
+    FakeAdapter::with_thread(&[(first.as_str(), "first"), (second.as_str(), "second")]);
+  assert_eq!(
+    backfill::catch_up_listened_threads(&adapter, &home.features).await.expect("the connect backfill runs"),
+    1
+  );
   assert_eq!(home.arrivals("old-1", "c1-t1"), 2);
-  assert_eq!(home.pending_follows("old-1").await, ["fakechat-thread-follow floor=100"]);
+  assert_eq!(home.pending_follows("old-1").await, ["fakechat-thread-follow"]);
 }
 
 #[tokio::test]
@@ -2712,4 +2759,22 @@ async fn a_session_with_no_origin_or_listener_ends_its_run_without_error() {
     .finish_run("plain", "run-1", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .expect("the run ends without a platform call");
+}
+
+/// The four messages at 18:49:32 and the one at 18:50:05 make two turns. Each arrival re-arms its batch with the quiet
+/// delay from its own time (`batch_delay_seconds`), so the four share one fire time, and 18:50:05 comes after that
+/// batch fired and opens a second.
+#[test]
+fn the_messages_at_1849_32_and_1850_05_make_two_turns() {
+  use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+  let at = |clock: &str| OffsetDateTime::parse(clock, &Rfc3339).expect("the instant parses");
+  let fire_at =
+    |now: OffsetDateTime, chain_start: OffsetDateTime| now + Duration::seconds(batch_delay_seconds(now, chain_start));
+  let first = at("2026-12-03T18:49:32Z");
+  for _ in 0..4 {
+    assert_eq!(fire_at(first, first), at("2026-12-03T18:49:42Z"), "the four arrivals share one fire time");
+  }
+  let late = at("2026-12-03T18:50:05Z");
+  assert!(late > at("2026-12-03T18:49:42Z"), "18:50:05 comes after the first batch fired");
+  assert_eq!(fire_at(late, late), at("2026-12-03T18:50:15Z"), "18:50:05 opens the second batch");
 }

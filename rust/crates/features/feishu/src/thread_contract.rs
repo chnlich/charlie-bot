@@ -37,7 +37,13 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
   mention_key: MENTION_ID,
   block_keys: &[CHAT_ID, ROOT_ID, MENTION_ID, SENDER_USER_ID],
   summon_line: "飞书 线程召唤",
-  listener: ListenerPlace { key_of: listener_key, thread_of: listener_thread, origin_of_key: listener_origin },
+  listener: ListenerPlace {
+    key_of: listener_key,
+    channel_key_of: listener_channel_key,
+    thread_of: listener_thread,
+    origin_of_key: listener_origin,
+    thread_origin_in_channel: listener_thread_origin,
+  },
 };
 
 /// The listener file key of a Feishu thread: `<tenant>-<chat>-<root>`, the root message the thread hangs from.
@@ -48,6 +54,17 @@ fn listener_key(origin: &Value) -> Option<String> {
     str_field(origin, "chat_id")?,
     str_field(origin, "root_id")?
   ))
+}
+
+/// The listener file key of the chat a Feishu thread sits in: `<tenant>-<chat>`.
+fn listener_channel_key(origin: &Value) -> Option<String> {
+  Some(format!("{}-{}", str_field(origin, "tenant_key")?, str_field(origin, "chat_id")?))
+}
+
+/// The origin of one thread of the Feishu chat a chat listener's file key names.
+fn listener_thread_origin(channel_key: &str, root_id: &str) -> Option<Value> {
+  let parts = split_key(channel_key, 2)?;
+  Some(json!({"tenant_key": parts[0], "chat_id": parts[1], "root_id": root_id}))
 }
 
 /// The thread id that keys a Feishu thread's read point: its `root_id`.

@@ -1,6 +1,8 @@
 //! The Discord listener hook: the links a Discord channel or thread takes, and the reading of its place when a listener
 //! attaches. A thread's listener file key is `<guild>-<parent channel>-<thread>`; a channel's is `<guild>-<channel>`.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use charliebot_chat_threads::thread_entry::follow_wake_label;
 use charliebot_registry::FeatureContext;
@@ -46,8 +48,23 @@ impl ListenerPlatform for DiscordListenerPlatform {
     FOLLOW_TRIGGER_PREFIX
   }
 
-  fn wake_label(&self, floor: &str) -> String {
-    follow_wake_label(&DISCORD, floor)
+  fn wake_label(&self) -> String {
+    follow_wake_label(&DISCORD)
+  }
+
+  /// Discord's posts carry no session mark until W4, so its places cannot be attached yet.
+  fn marks_own_posts(&self) -> bool {
+    false
+  }
+
+  /// The reopen catch-up of Discord places lands with W4; a reopened Discord session catches up at the next connect, as
+  /// it did before the listener.
+  fn session_reopened<'a>(
+    &'a self,
+    _features: &'a Arc<FeatureContext>,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
   }
 
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> Result<bool> {

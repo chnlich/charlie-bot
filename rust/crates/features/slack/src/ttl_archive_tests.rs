@@ -8,8 +8,10 @@ use charliebot_tasks::session_archive;
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Map, json};
 
-use crate::slack_listener::{handle_app_mention, handle_thread_message, summon_session_id};
-use crate::test_support::{FakeApi, Home};
+use crate::listener_intake::handle_message;
+use crate::slack_client::ApiEndpoint;
+use crate::slack_listener::{handle_app_mention, summon_session_id};
+use crate::test_support::{FakeApi, Home, recent_ts};
 
 const TS: &str = "1700000000.000100";
 const TEAM: &str = "T_TEST";
@@ -21,12 +23,15 @@ fn long_ago() -> charliebot_store::metadata::UtcDateTime {
 
 #[tokio::test]
 async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up() {
-  const FOLLOW_TS: &str = "1700000000.000200";
-  const MENTION_TS: &str = "1700000000.000300";
+  // The backfill window reads the newest message of the thread, so the follow-up and the mention are recent.
+  let follow_ts = recent_ts(200);
+  let mention_ts = recent_ts(300);
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session_id = summon_session_id("T_TEST", "C_TEST", TS);
   home.thread_session(&session_id, TS).await;
+  // The reopen's catch-up builds its own client from the features, so it reads the fake's endpoint.
+  home.features.startup.insert(ApiEndpoint(api.endpoint.clone())).expect("the endpoint inserts once");
   home
     .features
     .store
@@ -39,21 +44,22 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let follow = json!({
-    "type": "message", "team": TEAM, "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": FOLLOW_TS,
+    "type": "message", "team": TEAM, "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": follow_ts,
     "text": "follow-up without a mention",
   });
-  let armed = handle_thread_message(&follow, &home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = handle_message(&follow, &home.features, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, None);
   let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
 
   api.set_thread_messages(vec![
     json!({"type": "message", "user": "U_ALLOWED", "ts": TS, "text": "first question"}),
-    json!({"type": "message", "user": "U_ALLOWED", "ts": FOLLOW_TS, "text": "follow-up without a mention"}),
-    json!({"type": "message", "user": "U_ALLOWED", "ts": MENTION_TS, "text": "please answer"}),
+    json!({"type": "message", "user": "U_ALLOWED", "ts": follow_ts, "text": "follow-up without a mention"}),
+    json!({"type": "message", "user": "U_ALLOWED", "ts": mention_ts, "text": "please answer"}),
   ]);
   let mention = json!({
-    "type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": MENTION_TS,
+    "type": "app_mention", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": mention_ts,
+    "text": "please answer",
   });
   let accepted = handle_app_mention(&mention, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 

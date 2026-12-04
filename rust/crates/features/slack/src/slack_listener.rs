@@ -1,6 +1,6 @@
 //! Slack Socket Mode events and the Slack face of the shared thread core.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -8,34 +8,33 @@ use charliebot_chat_threads::channel_service::ChannelListener;
 use charliebot_chat_threads::listener::arrival::SENDER_USER_ID;
 use charliebot_chat_threads::listener_connection::{CLOSE_TIMEOUT, INITIAL_BACKOFF, next_backoff};
 use charliebot_chat_threads::summon::{self, SLACK_NAMESPACE};
-use charliebot_chat_threads::thread_entry::{
-  self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
-};
+use charliebot_chat_threads::thread_entry::{self, Summon, ThreadAdapter, ThreadReplyError};
 use charliebot_compat::ws_client::{self, Message, Options, Receiver, Sender, WEBSOCKETS_16_DEFAULTS};
-use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_registry::FeatureContext;
 use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
 use http::StatusCode;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use crate::colleague::{colleague_admitted, notify_handler_failure, sent_by};
+use crate::colleague::{colleague_admitted, notify_handler_failure};
 use crate::config::SlackConfig;
+use crate::listener_intake;
 pub use crate::slack_client::SlackClient;
+use crate::thread_adapter::SlackThreadAdapter;
 use crate::thread_contract::SLACK;
 
-const ACCEPTANCE_REACTION: &str = "eyes";
 const APP_MENTION_CHECK: &str = "app_mention handler";
-const THREAD_MESSAGE_CHECK: &str = "thread message handler";
 
 /// The deterministic session id for a Slack thread.
 pub fn summon_session_id(team_id: &str, channel_id: &str, thread_ts: &str) -> String {
   summon::summon_session_id(SLACK_NAMESPACE, &SLACK, &[team_id, channel_id, thread_ts])
 }
 
-/// The acceptance of one allowed `app_mention`, which persists the summon and starts its round. `team_id` is the
-/// envelope's top-level `team_id`. A failure for a listed sender sends the owner one DM.
+/// The acceptance of one `app_mention`. A mention in a place that a session listens to lands in that session
+/// (`listener_intake::handle_mention`). Any other mention is a summon: an allowed sender's, or a colleague's, opens or
+/// reuses the thread's session. `team_id` is the envelope's top-level `team_id`. A failure for a listed sender sends
+/// the owner one DM.
 pub async fn handle_app_mention(
   event: &Value,
   team_id: Option<&str>,
@@ -44,22 +43,33 @@ pub async fn handle_app_mention(
 ) -> Result<Option<String>, ThreadReplyError> {
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
-  let thread_ts = truthy_text(event.get("thread_ts")).or_else(|| truthy_text(event.get("ts")));
   let user = event.get("user").and_then(Value::as_str);
-  let is_operator = user.is_some_and(|user| slack_config.allowed_user_ids.iter().any(|allowed| allowed == user));
-  let is_colleague = user.is_some_and(|user| slack_config.colleague_user_ids.iter().any(|id| id == user));
-
-  if event.get("type").and_then(Value::as_str) != Some("app_mention") || !(is_operator || is_colleague) {
+  let Some(user) = user.filter(|_| event.get("type").and_then(Value::as_str) == Some("app_mention")) else {
     tracing::debug!(
       event = "slack_mention_dropped",
       channel = ?event.get("channel"),
-      thread_ts = ?thread_ts,
+      thread_ts = ?truthy_text(event.get("thread_ts")),
       slack_user = ?user,
     );
     return Ok(None);
+  };
+  let is_operator = slack_config.allowed_user_ids.iter().any(|allowed| allowed == user);
+  let is_colleague = slack_config.colleague_user_ids.iter().any(|id| id == user);
+  // The envelope's team id is read inside the result, so a failure of it reaches the owner's DM like any other.
+  let result = async {
+    let team = required_team_id(team_id)?;
+    match listener_intake::handle_mention(event, team, features, Arc::clone(&client), slack_config, user).await? {
+      Some(session) => Ok(Some(session)),
+      None if is_operator || is_colleague => {
+        accept_app_mention(event, team_id, features, &client, slack_config, user, is_colleague).await
+      }
+      None => {
+        tracing::debug!(event = "slack_mention_dropped", channel = ?event.get("channel"), slack_user = ?user);
+        Ok(None)
+      }
+    }
   }
-  let user = user.expect("a listed mention has a user");
-  let result = accept_app_mention(event, team_id, features, &client, slack_config, user, is_colleague).await;
+  .await;
   if let Err(error) = &result {
     notify_handler_failure(features, APP_MENTION_CHECK, event, user, error).await;
   }
@@ -114,61 +124,6 @@ async fn accept_app_mention(
   Ok(Some(result))
 }
 
-/// The acceptance of one thread message, which arms its followed session when the message is eligible. A colleague's
-/// message arms it only when the admission check passes. The workspace id is the message's own `team` or `team_id`.
-/// A failure for a listed sender sends the owner one DM.
-pub async fn handle_thread_message(
-  event: &Value,
-  features: &Arc<FeatureContext>,
-  client: Arc<SlackClient>,
-) -> Result<Option<String>, ThreadReplyError> {
-  let Some(thread_ts) = truthy_text(event.get("thread_ts")) else {
-    return Ok(None);
-  };
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let slack_config = config.section::<SlackConfig>("slack");
-  let is_operator = sent_by(event, &slack_config.allowed_user_ids);
-  let is_colleague = sent_by(event, &slack_config.colleague_user_ids);
-  if !is_operator && !is_colleague {
-    return Ok(None);
-  }
-  let sender = event.get("user").and_then(Value::as_str).expect("a listed message has a user");
-  let result = accept_thread_message(event, thread_ts, features, &client, slack_config, is_colleague).await;
-  if let Err(error) = &result {
-    notify_handler_failure(features, THREAD_MESSAGE_CHECK, event, sender, error).await;
-  }
-  result
-}
-
-async fn accept_thread_message(
-  event: &Value,
-  thread_ts: &str,
-  features: &Arc<FeatureContext>,
-  client: &Arc<SlackClient>,
-  slack_config: &SlackConfig,
-  is_colleague: bool,
-) -> Result<Option<String>, ThreadReplyError> {
-  let channel_id = required_text(event, "channel")?;
-  let message_ts = required_text(event, "ts")?;
-  let team_id = truthy_text(event.get("team"))
-    .or_else(|| truthy_text(event.get("team_id")))
-    .ok_or_else(|| ThreadReplyError::failure("Slack message has no team id"))?;
-  let session_id = summon_session_id(team_id, channel_id, thread_ts);
-  if is_colleague {
-    let sender = required_text(event, "user")?;
-    if !colleague_admitted(features, client, slack_config, channel_id, thread_ts, sender, Some(&session_id)).await {
-      return Ok(None);
-    }
-  }
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(client)));
-  let channel_id = channel_id.to_string();
-  thread_entry::follow_message(&adapter, features, &session_id, message_ts, move |origin| {
-    origin.get("channel_id").and_then(Value::as_str) == Some(&channel_id)
-  })
-  .await
-}
-
 /// The workspace id of an app_mention: the envelope's top-level `team_id`, since an app_mention inner event carries no
 /// team field.
 fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
@@ -176,13 +131,12 @@ fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
     .ok_or_else(|| ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, "Slack event envelope has no team_id"))
 }
 
-/// Backfill unread messages for every followed Slack thread on a socket connection.
+/// Backfill every listened Slack place on a socket connection (`listener_intake::backfill_on_connect`).
 pub async fn backfill_followed_threads(
   features: &Arc<FeatureContext>,
   client: Arc<SlackClient>,
 ) -> Result<usize, ThreadReplyError> {
-  let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), client));
-  thread_entry::backfill_followed_threads(&adapter, features).await
+  listener_intake::backfill_on_connect(features, client).await
 }
 
 /// The report of queued Slack summons lost across a restart.
@@ -317,7 +271,7 @@ async fn serve_socket_mode(
         }
       }
       Some("message") => {
-        if let Err(error) = handle_thread_message(inner, features, Arc::clone(&client)).await {
+        if let Err(error) = listener_intake::handle_message(inner, features, Arc::clone(&client)).await {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get("channel"),
@@ -362,172 +316,6 @@ fn truthy_text(value: Option<&Value>) -> Option<&str> {
   value.and_then(Value::as_str).filter(|text| !text.is_empty())
 }
 
-/// The Slack implementation of the shared thread adapter.
-pub(crate) struct SlackThreadAdapter {
-  features: Arc<FeatureContext>,
-  client: Mutex<Option<Arc<SlackClient>>>,
-  identity: Mutex<Option<Value>>,
-}
-
-impl SlackThreadAdapter {
-  pub(crate) fn lazy(features: Arc<FeatureContext>) -> Self {
-    Self { features, client: Mutex::new(None), identity: Mutex::new(None) }
-  }
-
-  pub(crate) fn with_client(features: Arc<FeatureContext>, client: Arc<SlackClient>) -> Self {
-    Self { features, client: Mutex::new(Some(client)), identity: Mutex::new(None) }
-  }
-
-  fn client(&self) -> Result<Arc<SlackClient>> {
-    let mut client = self.client.lock().expect("the Slack adapter client slot is never poisoned");
-    if client.is_none() {
-      *client = Some(Arc::new(SlackClient::from_features(&self.features)?));
-    }
-    Ok(Arc::clone(client.as_ref().expect("the Slack adapter client is initialized")))
-  }
-}
-
-impl ThreadAdapter for SlackThreadAdapter {
-  fn platform(&self) -> &ThreadPlatform {
-    &SLACK
-  }
-
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, Result<()>> {
-    Box::pin(async move {
-      self
-        .client()?
-        .post_message(object_text(address, "channel_id"), text, object_text(address, "thread_ts"), post_key)
-        .await?;
-      Ok(())
-    })
-  }
-
-  fn find_own_post_by_key<'a>(
-    &'a self,
-    address: &'a Value,
-    post_key: &'a str,
-    _text: &'a str,
-    _created_after: &'a str,
-    messages: Option<&'a [ThreadMessage]>,
-  ) -> BoxFuture<'a, Result<bool>> {
-    Box::pin(async move {
-      let client = self.client()?;
-      let cached_identity = self.identity.lock().expect("the Slack identity slot is never poisoned").clone();
-      let identity = match cached_identity {
-        Some(identity) => identity,
-        None => {
-          let identity = client.auth_test().await?;
-          *self.identity.lock().expect("the Slack identity slot is never poisoned") = Some(identity.clone());
-          identity
-        }
-      };
-      let thread = match messages {
-        Some(messages) => messages.to_vec(),
-        None => client
-          .get_thread_replies(object_text(address, "channel_id"), object_text(address, "thread_ts"))
-          .await?
-          .into_iter()
-          .map(|message| -> Result<ThreadMessage> {
-            Ok(ThreadMessage {
-              id: message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string(),
-              user: message.get("user").and_then(Value::as_str).map(str::to_string),
-              text: message.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
-              created_at: None,
-              metadata: message.get("metadata").cloned(),
-              bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
-              eligible: false,
-            })
-          })
-          .collect::<Result<Vec<_>>>()?,
-      };
-      Ok(thread.iter().any(|message| {
-        let is_own = identity
-          .get("user_id")
-          .and_then(Value::as_str)
-          .is_some_and(|user_id| message.user.as_deref() == Some(user_id))
-          || identity
-            .get("bot_id")
-            .and_then(Value::as_str)
-            .is_some_and(|bot_id| message.bot_id.as_deref() == Some(bot_id));
-        let metadata = message.metadata.as_ref();
-        let payload = metadata.and_then(|metadata| metadata.get("event_payload"));
-        is_own
-          && metadata.and_then(|metadata| metadata.get("event_type")).and_then(Value::as_str) == Some("charliebot_post")
-          && payload.and_then(|payload| payload.get("key")).and_then(Value::as_str) == Some(post_key)
-      }))
-    })
-  }
-
-  fn add_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, Result<()>> {
-    Box::pin(async move {
-      self
-        .client()?
-        .add_reaction(object_text(block, "channel_id"), ACCEPTANCE_REACTION, object_text(block, SLACK.mention_key))
-        .await?;
-      Ok(())
-    })
-  }
-
-  fn remove_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, Result<()>> {
-    Box::pin(async move {
-      self
-        .client()?
-        .remove_reaction(object_text(block, "channel_id"), ACCEPTANCE_REACTION, object_text(block, SLACK.mention_key))
-        .await?;
-      Ok(())
-    })
-  }
-
-  fn read_thread<'a>(
-    &'a self,
-    origin: &'a Value,
-    config: &'a CharlieBotConfig,
-  ) -> BoxFuture<'a, Result<Vec<ThreadMessage>>> {
-    Box::pin(async move {
-      let messages =
-        self.client()?.get_thread_replies(object_text(origin, "channel_id"), object_text(origin, "thread_ts")).await?;
-      let slack_config = config.section::<SlackConfig>("slack");
-      messages
-        .iter()
-        .map(|message| -> Result<ThreadMessage> {
-          let id = message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string();
-          let user = message.get("user").and_then(Value::as_str).map(str::to_string);
-          let text = message
-            .get("text")
-            .filter(|value| is_truthy(value))
-            .map(charliebot_core::text_repr::value_str)
-            .unwrap_or_default();
-          Ok(ThreadMessage {
-            id,
-            user,
-            text,
-            created_at: None,
-            metadata: message.get("metadata").cloned(),
-            bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
-            eligible: sent_by(message, &slack_config.allowed_user_ids)
-              || sent_by(message, &slack_config.colleague_user_ids),
-          })
-        })
-        .collect()
-    })
-  }
-
-  fn address_of(&self, origin: &Value) -> Value {
-    json!({"channel_id": object_text(origin, "channel_id"), "thread_ts": object_text(origin, "thread_ts")})
-  }
-
-  fn log_fields(&self, address: &Value) -> Value {
-    let mut fields = Map::new();
-    fields.insert("channel".to_string(), Value::String(object_text(address, "channel_id").to_string()));
-    fields.insert("thread_ts".to_string(), Value::String(object_text(address, "thread_ts").to_string()));
-    Value::Object(fields)
-  }
-}
-
-fn object_text<'a>(object: &'a Value, field: &str) -> &'a str {
-  object.get(field).and_then(Value::as_str).unwrap_or_else(|| panic!("Slack thread data has no string {field}"))
-}
-
 #[cfg(test)]
 mod tests {
   use std::time::Instant;
@@ -538,7 +326,9 @@ mod tests {
   use serde_json::json;
 
   use super::*;
-  use crate::test_support::{FakeApi, FixedClientWakeGate, Home, SocketPlan};
+  use crate::test_support::{FakeApi, FixedClientWakeGate, Home, SocketPlan, recent_ts};
+  use crate::thread_adapter::ACCEPTANCE_REACTION;
+  use charliebot_chat_threads::thread_entry::ThreadMessage;
   use charliebot_registry::colleague_gate::WakeGate;
 
   const TS: &str = "1700000000.000100";
@@ -564,11 +354,11 @@ mod tests {
   async fn keyed_slack_post_sends_metadata_for_lookup() {
     let api = FakeApi::start(&[]).await;
 
-    api.client.post_message("C_TEST", "hello", TS, "reply#1").await.unwrap();
+    api.client.post_message("C_TEST", "hello", TS, "reply#1", "synthetic-session").await.unwrap();
 
     assert_eq!(
       api.posts()[0]["metadata"],
-      json!({"event_type": "charliebot_post", "event_payload": {"key": "reply#1"}})
+      json!({"event_type": "charliebot_post", "event_payload": {"key": "reply#1", "session_id": "synthetic-session"}})
     );
   }
 
@@ -694,7 +484,7 @@ mod tests {
     assert_eq!(api.posts().len(), 1);
     assert_eq!(
       api.posts()[0]["metadata"],
-      json!({"event_type": "charliebot_post", "event_payload": {"key": "timeout-request#1"}})
+      json!({"event_type": "charliebot_post", "event_payload": {"key": "timeout-request#1", "session_id": session.id}})
     );
     let replies = home.features.store.load_chat_events_sync(&session.id).unwrap();
     assert_eq!(replies.iter().filter(|event| event["type"] == SLACK.reply_event_type).count(), 1);
@@ -745,7 +535,7 @@ mod tests {
 
   #[tokio::test]
   async fn retry_of_a_partial_slack_reply_posts_only_the_missing_segment() {
-    let home = Home::for_thread_reply();
+    let home = Home::new();
     let api = FakeApi::start(&[]).await;
     let session = home.thread_session("slack-partial", TS).await;
     let adapter: Arc<dyn ThreadAdapter> =
@@ -757,7 +547,10 @@ mod tests {
       "user": "U_BOT",
       "bot_id": "B_BOT",
       "text": segment,
-      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": "partial-request#1"}},
+      "metadata": {
+        "event_type": "charliebot_post",
+        "event_payload": {"key": "partial-request#1", "session_id": session.id}
+      },
     })]);
 
     let reply = charliebot_chat_threads::thread_entry::post_reply_with_request_id(
@@ -857,7 +650,7 @@ mod tests {
       "ts": LATER_TS,
     });
 
-    let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed, None);
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -868,6 +661,7 @@ mod tests {
   async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
+    let later = recent_ts(200);
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
     home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
@@ -882,7 +676,7 @@ mod tests {
     api.set_member_pages(&[&["U_ALLOWED"]]);
     api.set_thread_messages(vec![
       json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
-      json!({"ts": LATER_TS, "user": COLLEAGUE, "text": "help"}),
+      json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
     ]);
     let armed = backfill_followed_threads(&home.features, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(armed, 1, "an admitted colleague message arms the follow");
@@ -893,6 +687,7 @@ mod tests {
   async fn backfill_sends_one_owner_dm_when_the_colleague_gate_read_fails() {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
+    let later = recent_ts(200);
     let session_id = summon_session_id("T_TEST", "C_TEST", TS);
     home.thread_session(&session_id, TS).await;
     home
@@ -904,7 +699,7 @@ mod tests {
     home.features.startup.insert(Arc::new(FixedClientWakeGate(Arc::clone(&api.client))) as Arc<dyn WakeGate>).unwrap();
     api.set_thread_messages(vec![
       json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
-      json!({"ts": LATER_TS, "user": COLLEAGUE, "text": "help"}),
+      json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
     ]);
     api.set_replies_error_on_call(2, json!({"ok": false, "error": "channel_not_found"}));
 
@@ -964,13 +759,13 @@ mod tests {
         "ts": message_ts,
       });
 
-      let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
+      let armed = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
       assert_eq!(armed.as_deref(), Some(session_id.as_str()));
       let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
       let records = triggers.list_triggers(&session_id).await.unwrap();
       assert_eq!(records.len(), 1);
-      assert_eq!(records[0].message, format!("slack-thread-follow floor={message_ts}"));
+      assert_eq!(records[0].message, "slack-thread-follow");
     }
   }
 
@@ -1038,7 +833,7 @@ mod tests {
       json!({"type": "message", "user": "U_ALLOWED", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
         "ts": "1700000000.000040"}),
     ] {
-      assert_eq!(handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+      assert_eq!(listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
     }
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
     assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
@@ -1059,7 +854,9 @@ mod tests {
 
     let adapter: Arc<dyn ThreadAdapter> =
       Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
-    let error = thread_entry::assert_thread_fresh(&adapter, &home.features, &session.id).await.unwrap_err();
+    let error = thread_entry::post_reply_to_thread(&adapter, &home.features, &session.id, "reply", None, None, None)
+      .await
+      .unwrap_err();
 
     assert_eq!(error.status, StatusCode::PRECONDITION_FAILED);
     let ThreadDetail::Structured(detail) = error.detail else { panic!("stale thread has a structured refusal") };
@@ -1134,7 +931,7 @@ mod tests {
     let event =
       json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"});
 
-    let result = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await;
+    let result = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await;
     assert!(result.is_err());
     let dms = home.owner_dms();
     assert_eq!(dms.len(), 1, "{dms:?}");
@@ -1145,13 +942,18 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_unlisted_mention_without_an_envelope_team_is_dropped_without_a_dm() {
+  async fn an_unlisted_mention_without_an_envelope_team_is_refused_with_one_owner_dm() {
+    // A stranger's mention may land in a listened place, so its team id is needed to find one; without it the mention
+    // fails loudly like any other, and the owner hears of it.
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     let event = json!({"type": "app_mention", "user": "U_STRANGER", "channel": "C_TEST", "ts": TS});
 
-    assert_eq!(handle_app_mention(&event, None, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
-    assert!(home.owner_dms().is_empty());
+    let error = handle_app_mention(&event, None, &home.features, Arc::clone(&api.client)).await.unwrap_err();
+    assert_eq!(error.to_string(), "Slack event envelope has no team_id");
+    let dms = home.owner_dms();
+    assert_eq!(dms.len(), 1, "{dms:?}");
+    assert!(dms[0].contains("app_mention handler"), "{}", dms[0]);
   }
 
   #[tokio::test]

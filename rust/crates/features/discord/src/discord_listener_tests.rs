@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::State;
@@ -40,6 +40,13 @@ const THREAD: &str = "900000000000000030";
 const MENTION: &str = "900000000000000040";
 const BOT_USER: &str = "600000000000000001";
 const DM_CHANNEL: &str = "900000000000000050";
+
+/// A Snowflake id `offset` after the current time. The backfill window reads a thread's newest message as its time, so
+/// a test whose thread must be taken names its messages with this.
+fn recent_snowflake(offset: u64) -> String {
+  let now_millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after 1970").as_millis() as u64;
+  (((now_millis - 1_420_070_400_000) << 22) + offset).to_string()
+}
 
 #[derive(Clone)]
 struct GatewayScript {
@@ -497,10 +504,11 @@ async fn test_ready_runs_the_backfill_per_connection() {
   configure_gateway(&home, &gateway, 1 << 18);
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("500000000000000000")).await;
+  let recent = recent_snowflake(1);
   home
     .fake()
     .channels
-    .insert(THREAD.to_string(), vec![thread_message("500000000000000001", ALLOWED_USER, false, "synthetic follow")]);
+    .insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "synthetic follow")]);
   tokio::time::timeout(
     Duration::from_secs(2),
     run_listener_loop(Arc::clone(&home.features), discord_client(&home), TEST_TOKEN.to_string(), options(), settings()),
@@ -509,9 +517,14 @@ async fn test_ready_runs_the_backfill_per_connection() {
   .unwrap()
   .unwrap();
   let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
-  assert!(manager.list_triggers(&sid).await.unwrap().iter().any(|trigger| {
-    trigger.status == TriggerStatus::Pending && trigger.message == "discord-thread-follow floor=500000000000000001"
-  }));
+  assert!(
+    manager
+      .list_triggers(&sid)
+      .await
+      .unwrap()
+      .iter()
+      .any(|trigger| { trigger.status == TriggerStatus::Pending && trigger.message == "discord-thread-follow" })
+  );
 }
 
 #[tokio::test]
@@ -827,11 +840,9 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   let sid = summon_session_id(GUILD, THREAD);
   home.thread_session(&sid, origin(THREAD), Some("999")).await;
   // The follow reads the thread above its read point, so the message it names is in the thread.
-  home
-    .fake()
-    .channels
-    .insert(THREAD.to_string(), vec![thread_message("1000000000000000100", ALLOWED_USER, false, "the follow-up")]);
-  let mut payload = message("1000000000000000100", THREAD);
+  let recent = recent_snowflake(100);
+  home.fake().channels.insert(THREAD.to_string(), vec![thread_message(&recent, ALLOWED_USER, false, "the follow-up")]);
+  let mut payload = message(&recent, THREAD);
   payload["mentions"] = json!([]);
   payload["content"] = json!("the follow-up");
   assert_eq!(
@@ -841,7 +852,7 @@ async fn test_unmentioned_message_arms_follow_and_compares_ids_as_integers() {
   let manager = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
   let triggers = manager.list_triggers(&sid).await.unwrap();
   let follow = triggers.iter().find(|trigger| trigger.status == TriggerStatus::Pending).unwrap();
-  assert_eq!(follow.message, "discord-thread-follow floor=1000000000000000100");
+  assert_eq!(follow.message, "discord-thread-follow");
 }
 
 #[tokio::test]

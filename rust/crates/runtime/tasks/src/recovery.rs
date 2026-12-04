@@ -1539,6 +1539,7 @@ async fn enqueue_manager_resume(
         pid_start: Some(pid_start),
         started_at,
         raw_log,
+        native_session_id: run.native_session_id.clone(),
         // A resumed turn records no input ids: its MasterRunRecord is built without them, and master_done input ids
         // are set only when the item has them.
         user_event_ids: Vec::new(),
@@ -1554,6 +1555,7 @@ async fn enqueue_manager_resume(
       on_task_spawn,
       on_task_finish,
       extra_env: Some(extra_env),
+      backend_option: option.clone(),
     })
     .await?;
   Ok(receiver)

@@ -13,7 +13,6 @@ pub const OPENCODE_SERVER_IDLE_EXIT_SECONDS: Duration = Duration::from_secs(3600
 pub const OPENCODE_SERVER_HEAVY_CHECK_SECONDS: Duration = Duration::from_secs(60);
 pub const OPENCODE_SERVER_HEAVY_RSS_MB: f64 = 400.0;
 pub const OPENCODE_INTERRUPT_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
-pub const OPENCODE_SSE_PROGRESS_TIMEOUT: Duration = Duration::from_secs(3600);
 pub const OPENCODE_COMPACT_OUTPUT_RESERVE: u64 = 20_000;
 
 /// The context limits of one snapshot reading.

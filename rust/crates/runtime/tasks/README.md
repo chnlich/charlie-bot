@@ -226,7 +226,6 @@ synthesizes follow each one. The terminal events close the run: hang diagnostics
 - `worker::QuotaExhaustedError`, `QuotaExhaustedError::new`, `resets_at`
 - `worker::HARNESS_INSTRUCTIONS_NAME`
 - `worker::HANG_DIAGNOSTICS_NAME`
-- `worker::NO_OUTPUT_REPORT_THRESHOLD` (private)
 - `worker::STDERR_LOG_CHARS` (private)
 - `worker::GIT_STASH_GUARD_DIR` (private)
 - `worker::QUOTA_MESSAGE_FALLBACK` (private)

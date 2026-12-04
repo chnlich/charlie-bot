@@ -294,6 +294,16 @@ impl AgentBackend for ScriptBackend {
     if self.final_stdout { TransportKind::FinalStdout } else { TransportKind::RawLog }
   }
 
+  /// A FinalStdout script has no Devin store. This path names none that exists, so its progress is `None` and the
+  /// silence rule judges the turn from its start, as it does for a Devin store Devin has not created yet.
+  fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
+    Ok(Some(PathBuf::from("/synthetic/scripted/sessions.db")))
+  }
+
+  fn session_store_model(&self) -> Option<&str> {
+    Some("scripted-model")
+  }
+
   fn finish_final_stdout(
     &mut self,
     stdout: &str,

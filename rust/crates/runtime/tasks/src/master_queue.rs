@@ -196,6 +196,7 @@ impl MasterQueue {
       on_task_spawn,
       on_task_finish,
       extra_env,
+      backend_option,
     } = request;
     let (completion, result) = oneshot::channel();
     let (_cancel_sender, cancel) = watch::channel(false);
@@ -204,7 +205,7 @@ impl MasterQueue {
       session_meta: Arc::new(Mutex::new(session_meta)),
       user_content: String::new(),
       callbacks,
-      backend_option: None,
+      backend_option: Some(backend_option),
       extra_claude_flags: None,
       task_run,
       user_event_ids: record.user_event_ids.clone(),

@@ -864,6 +864,16 @@ pub trait AgentBackend: Send {
   }
   fn translator(&self) -> Box<dyn Translate>;
   fn transport(&self) -> TransportKind;
+  /// The local session store whose rows show a `FinalStdout` turn's progress, as its database path. The silence rule
+  /// opens it read-only. The default is `None`: the backend keeps no such store.
+  fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
+    Ok(None)
+  }
+  /// The model string written in a new session-store row, used to identify a first `FinalStdout` session before its
+  /// native id is available. The default is `None`: the backend does not create rows in such a store.
+  fn session_store_model(&self) -> Option<&str> {
+    None
+  }
   /// The check of the run's uploaded files before any process starts. The default ignores them. `Err` ends the run with
   /// exactly one error event and no process.
   fn accept_uploads(&mut self, _uploaded_files: &[Value]) -> Result<(), String> {
@@ -1210,19 +1220,10 @@ pub trait ServeTransport: Send + Sync {
   fn take_turn(&self, command: &[String]) -> anyhow::Result<Box<dyn ServeTurn>>;
   /// Finishes the turn whose process is `pid`, when that turn has registered its session.
   fn finish_active_turn(&self, pid: u32) -> BoxFuture<'static, anyhow::Result<()>>;
-  /// The progress deadline of a recovered turn whose run directory is `directory`, or `None` when the directory
-  /// holds no turn record of this backend. The caller builds the follow's silence callback from it.
-  fn recovery_silence(&self, directory: &Path) -> anyhow::Result<Option<RecoverySilence>>;
   /// The rejection of a raw event this backend cannot answer headless, ending the run. Called for every followed event
   /// of a
   /// recovered turn.
   fn reject_event(&self, event: &Value) -> anyhow::Result<()>;
-}
-
-/// A recovered serve turn's progress deadline: a follow that sees no event for `timeout` fails with `message`.
-pub struct RecoverySilence {
-  pub timeout: Duration,
-  pub message: String,
 }
 
 /// One turn of a serve transport, run in the process that the runner spawned for it.

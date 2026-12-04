@@ -23,10 +23,11 @@ use charliebot_agents::runs;
 use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::cursor;
-use charliebot_agents::transport::follow::{self, SilenceCallback};
+use charliebot_agents::transport::follow;
 use charliebot_agents::transport::identity::ProcessIdentity;
 use charliebot_agents::transport::kill;
 use charliebot_agents::transport::recovery;
+use charliebot_agents::transport::silence::SilenceWatch;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types as ET;
@@ -48,8 +49,10 @@ use charliebot_registry::context::FeatureContext;
 
 use crate::backend_retry;
 use crate::run_support::{
-  StreamEvent, extra_flags_of, read_stderr_tail, silence_callback, stream_event_channel, subprocess_buffer_bytes,
+  StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
+
+mod watchdog;
 
 /// The stash-guard `git` wrapper directory, under the checkout. It rides first on every child's PATH.
 const GIT_STASH_GUARD_DIR: &str = "rust/crates/runtime/tasks/git_stash_guard";
@@ -62,8 +65,6 @@ const IMPROVE_TOKEN_SHORT_MARKER: &str = "improve launch: token-short:";
 pub const HARNESS_INSTRUCTIONS_NAME: &str = "harness_instructions.md";
 /// The diagnostics file of a run whose process outlives its result.
 pub const HANG_DIAGNOSTICS_NAME: &str = "hang_diagnostics.json";
-/// The silence after which the follow reports a run with no output.
-const NO_OUTPUT_REPORT_THRESHOLD: Duration = Duration::from_secs(2 * 60 * 60);
 /// How many characters of a stderr tail the warning log carries.
 const STDERR_LOG_CHARS: usize = 500;
 /// The quota message of an error event that carries none.
@@ -274,24 +275,12 @@ impl Worker {
   /// names an improve host follows it without placement: that host holds the process's login and conversation, and
   /// this machine holds neither. Any other run with a conversation id is placed by its lifecycle, which attaches the
   /// watch that relays a rejected login to another login once the process exits. A run with no conversation id follows
-  /// its process without a watch. `is_alive` judges the process from its pinned identity; `on_silence` is the follow's
-  /// silence recheck.
-  pub async fn resume(
-    &self,
-    is_alive: Arc<dyn Fn() -> bool + Send + Sync>,
-    on_silence: Option<SilenceCallback>,
-  ) -> anyhow::Result<i32> {
+  /// its process without a relay watch. `is_alive` judges the process from its pinned identity, and the shared silence
+  /// watch is rechecked while the follow runs.
+  pub async fn resume(&self, is_alive: Arc<dyn Fn() -> bool + Send + Sync>) -> anyhow::Result<i32> {
     let raw_path = self.raw_log_path();
-    charliebot_agents::transport::final_stdout::recover(
-      Arc::clone(&self.features.registry),
-      self.backend_option.as_ref(),
-      &self.cfg,
-      &self.data_dir,
-      || is_alive(),
-      || false,
-      follow::TAIL_POLL_INTERVAL,
-    )
-    .await?;
+    let silence = self.resumed_watch()?;
+    self.recover_final_stdout(&silence, &*is_alive).await?;
     let cursor_path = self.data_dir.join(CURSOR_NAME);
     let sink = self.open_sink()?;
     // Replay the delivered prefix through a dedicated translator to restore stateful backend accumulators.
@@ -319,25 +308,13 @@ impl Worker {
     );
     let serve_transport =
       self.backend_option.as_ref().and_then(|option| self.features.registry.serve_transport(&option.backend_type));
-    let serve_silence = match serve_transport.as_ref() {
-      Some(transport) => transport.recovery_silence(&self.data_dir)?,
-      None => None,
-    };
-    let (on_silence, silence_threshold) = match serve_silence {
-      Some(silence) => {
-        let threshold = silence.timeout;
-        (Some(silence_callback(silence)), threshold)
-      }
-      None => (on_silence, NO_OUTPUT_REPORT_THRESHOLD),
-    };
     let follow = ResumeFollow {
       translator,
       midturn_state,
       input_fifo,
       cursor_offset,
       is_alive,
-      on_silence,
-      silence_threshold,
+      silence,
       buffer_limit,
       serve_transport,
     };
@@ -405,8 +382,7 @@ impl Worker {
       input_fifo,
       cursor_offset,
       is_alive,
-      on_silence,
-      silence_threshold,
+      silence,
       buffer_limit,
       serve_transport,
     } = follow;
@@ -421,43 +397,46 @@ impl Worker {
     let handler_state = midturn_state.clone();
     let handler_stopped_after_turn = Arc::clone(&stopped_after_turn);
     let follow_stopped_after_turn = Arc::clone(&stopped_after_turn);
-    let followed = follow::tail_follow_events(
+    let mut translate = move |raw| {
+      if let Some(transport) = &reject_transport {
+        transport.reject_event(&raw)?;
+      }
+      translator(raw)
+    };
+    let mut handle_follow_event = |event| {
+      let sink = Arc::clone(sink);
+      let failure = Arc::clone(&failure);
+      let watch = &watch;
+      let handler_state = handler_state.clone();
+      let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
+      async move {
+        if let Some(state) = &handler_state {
+          state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
+        }
+        let mut watch = watch.lock().await;
+        match handle_event(&sink, event, watch.as_deref_mut(), account).await {
+          Ok(_) => {
+            if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
+              handler_stopped_after_turn.store(true, Ordering::Release);
+            }
+            Ok(())
+          }
+          Err(error) => {
+            // A quota rejection is the run's ending, and its event is already in the events log: the follow
+            // checkpoints the line and hands the error to the end handling.
+            let ended = error.downcast_ref::<QuotaExhaustedError>().is_some();
+            let message = format!("{error:#}");
+            *failure.lock().expect("resume failure mutex is not poisoned") = Some(error);
+            Err(if ended { std::io::Error::other(follow::EventEndedRun) } else { std::io::Error::other(message) })
+          }
+        }
+      }
+    };
+    let followed = follow::tail_follow_events_with_silence(
       &raw_path,
-      move |raw| {
-        if let Some(transport) = &reject_transport {
-          transport.reject_event(&raw)?;
-        }
-        translator(raw)
-      },
-      |event| {
-        let sink = Arc::clone(sink);
-        let failure = Arc::clone(&failure);
-        let watch = &watch;
-        let handler_state = handler_state.clone();
-        let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
-        async move {
-          if let Some(state) = &handler_state {
-            state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
-          }
-          let mut watch = watch.lock().await;
-          match handle_event(&sink, event, watch.as_deref_mut(), account).await {
-            Ok(_) => {
-              if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
-                handler_stopped_after_turn.store(true, Ordering::Release);
-              }
-              Ok(())
-            }
-            Err(error) => {
-              // A quota rejection is the run's ending, and its event is already in the events log: the follow
-              // checkpoints the line and hands the error to the end handling.
-              let ended = error.downcast_ref::<QuotaExhaustedError>().is_some();
-              let message = format!("{error:#}");
-              *failure.lock().expect("resume failure mutex is not poisoned") = Some(error);
-              Err(if ended { std::io::Error::other(follow::EventEndedRun) } else { std::io::Error::other(message) })
-            }
-          }
-        }
-      },
+      &mut translate,
+      &mut handle_follow_event,
+      silence.clone(),
       {
         let alive = Arc::clone(&is_alive);
         move || alive() && !follow_stopped_after_turn.load(Ordering::Acquire)
@@ -467,10 +446,9 @@ impl Worker {
       self.post_result_timeout,
       buffer_limit,
       follow::TAIL_POLL_INTERVAL,
-      on_silence,
-      silence_threshold,
     )
     .await;
+    self.end_silent_resume(&silence, &*is_alive, true).await?;
     // The event's own error outranks the follow's wrapper of it, so a quota error keeps its type.
     let stored = failure.lock().expect("resume failure mutex is not poisoned").take();
     if let Some(error) = stored {
@@ -964,8 +942,7 @@ struct ResumeFollow {
   input_fifo: bool,
   cursor_offset: u64,
   is_alive: Arc<dyn Fn() -> bool + Send + Sync>,
-  on_silence: Option<SilenceCallback>,
-  silence_threshold: Duration,
+  silence: Option<Arc<SilenceWatch>>,
   buffer_limit: usize,
   serve_transport: Option<Arc<dyn ServeTransport>>,
 }

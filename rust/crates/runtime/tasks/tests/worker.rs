@@ -138,16 +138,15 @@ impl BackendFactory for ScriptFactory {
       .get(token)
       .cloned()
       .with_context(|| format!("no scripts registered for token {token}"))?;
-    let script = run.scripts.lock().expect("scripts mutex is not poisoned").pop_front();
-    let script = script.context("the scripted backend ran out of scripts")?;
-    let prompt = Arc::new(Mutex::new(None));
-    run.builds.lock().expect("builds mutex is not poisoned").push(Build { args: launch, prompt: Arc::clone(&prompt) });
-    Ok(Box::new(ScriptBackend { script, prompt }))
+    Ok(Box::new(ScriptBackend { run, launch, prompt: Arc::new(Mutex::new(None)) }))
   }
 }
 
+/// A scripted backend takes its script and records its build when it launches. A backend built only to read its
+/// transport and session store launches nothing, so it takes no script.
 struct ScriptBackend {
-  script: String,
+  run: Arc<ScriptRun>,
+  launch: LaunchArgs,
   prompt: Arc<Mutex<Option<String>>>,
 }
 
@@ -161,8 +160,16 @@ impl AgentBackend for ScriptBackend {
   }
 
   fn build_command(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
+    let script = self.run.scripts.lock().expect("scripts mutex is not poisoned").pop_front();
+    let script = script.context("the scripted backend ran out of scripts")?;
+    self
+      .run
+      .builds
+      .lock()
+      .expect("builds mutex is not poisoned")
+      .push(Build { args: self.launch.clone(), prompt: Arc::clone(&self.prompt) });
     *self.prompt.lock().expect("prompt mutex is not poisoned") = Some(prompt.to_string());
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), self.script.clone()])
+    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script])
   }
 
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
@@ -1131,9 +1138,9 @@ async fn test_a_resumed_worker_run_rejected_on_main_relays_to_ext1_and_completes
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  // Resume builds the backend for the stream translator and for the exit scan, and each build takes one script. The
-  // relay's process is the third build, the only one that runs.
-  let scripts = Scripts::new(vec![String::new(), String::new(), exits(&[assistant_text("done"), result()], 0)]);
+  // Resume builds the backend for the stream translator and for the exit scan, and neither builds launch. The relay's
+  // process is the only launch, so it takes the only script.
+  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
   let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   // The held process wrote its rejection to the raw log and exited, so the follow reads the log to its end.
@@ -1146,13 +1153,14 @@ async fn test_a_resumed_worker_run_rejected_on_main_relays_to_ext1_and_completes
   fs::write(data.join(RAW_LOG_NAME), raw)?;
   let mut spec = setup.spec(&root, Some(POOLED), Some(CC_ID))?;
   spec.held_native_id = Some(CC_ID.to_string());
+  spec.thread.started_at = Some(UtcDateTime::now());
   let task_worker = setup.worker(spec)?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
 
   let builds = scripts.builds();
-  assert_eq!(builds.len(), 3);
-  assert_eq!(account_label(&builds[2]), Some("ext-1"));
+  assert_eq!(builds.len(), 1);
+  assert_eq!(account_label(&builds[0]), Some("ext-1"));
   assert_eq!(task_worker.account_relays(), 1);
   Ok(())
 }
@@ -1176,6 +1184,7 @@ fn reattach_run(
   fs::write(data.join(RAW_LOG_NAME), raw)?;
   let mut spec = setup.spec(root, Some(option_id), None)?;
   spec.held_native_id = Some(CC_ID.to_string());
+  spec.thread.started_at = Some(UtcDateTime::now());
   if keyed {
     spec.session_meta.as_mut().context("a task run with a backend option has session metadata")?.task =
       Some(TaskSpec {
@@ -1209,12 +1218,12 @@ fn keyed_reattach(setup: &Setup, root: &Root, option_id: &str) -> anyhow::Result
 async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement() -> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, POOLED)?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1225,13 +1234,13 @@ async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement(
 async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placement() -> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token), None);
   let config = config_text(&root, &[], &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "claude-plain")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1241,13 +1250,13 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
 #[ignore = "integration"]
 async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> anyhow::Result<()> {
   let root = Root::new()?;
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let option = option_yaml("codex-keyed", "codex", Some(&scripts.token), None);
   let config = config_text(&root, &[], &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "codex-keyed")?;
 
-  assert_eq!(task_worker.resume(Arc::new(|| false), None).await?, 0);
+  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   assert_eq!(task_worker.account_relays(), 0, "a keyed run cannot relay, so the follow moves no login");
   Ok(())
@@ -1260,13 +1269,13 @@ async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> any
 async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() -> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, POOLED, &lost, true)?;
 
-  let error = task_worker.resume(Arc::new(|| false), None).await.expect_err("the lost token ends the run");
+  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
@@ -1281,14 +1290,14 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
 async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refused() -> anyhow::Result<()> {
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token), None);
   let config = config_text(&root, &[], &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, "claude-plain", &lost, false)?;
 
-  let error = task_worker.resume(Arc::new(|| false), None).await.expect_err("the refused token ends the run");
+  let error = task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
   assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
@@ -1611,9 +1620,9 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  // The resume builds a translator for the follow and one for the exit scan; the third build is the relayed turn,
-  // the only one that runs.
-  let scripts = Scripts::new(vec![String::new(), String::new(), exits(&[assistant_text("done"), result()], 0)]);
+  // The resume builds a translator for the follow and one for the exit scan, and neither launches. The relayed turn
+  // is the only launch, so it takes the only script.
+  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
   let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   attach_availability(&setup, &root)?;
@@ -1673,6 +1682,7 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
         pid_start: None,
         started_at: UtcDateTime::now(),
         raw_log,
+        native_session_id: None,
         user_event_ids: Vec::new(),
       },
       callbacks,
@@ -1686,15 +1696,20 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
       on_task_spawn: Arc::new(|_pid, _pid_start| Box::pin(async { Ok(()) })),
       on_task_finish: Arc::new(|_native_id, _exit_code, _extras, _done_event| Box::pin(async { Ok(false) })),
       extra_env: None,
+      backend_option: setup
+        .cfg
+        .get_backend_option(POOLED)
+        .cloned()
+        .context("the pooled backend option is configured")?,
     })
     .await?;
   receiver.await.context("the resume consumer closed the turn result")??;
   queue.shutdown().await?;
 
   let builds = scripts.builds();
-  assert_eq!(builds.len(), 3);
-  assert_eq!(account_label(&builds[2]), Some("ext-1"), "the rejected turn relays to the login with headroom");
-  assert_eq!(&builds[2].args.extra_flags[..2], ["--resume", CC_ID], "the relay continues the same conversation");
+  assert_eq!(builds.len(), 1);
+  assert_eq!(account_label(&builds[0]), Some("ext-1"), "the rejected turn relays to the login with headroom");
+  assert_eq!(&builds[0].args.extra_flags[..2], ["--resume", CC_ID], "the relay continues the same conversation");
   Ok(())
 }
 
@@ -1854,7 +1869,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let root = Root::new()?;
   // Resume builds its backend twice, for the stream translator and for the exit scan, and each build takes one script.
   // Resume runs neither script.
-  let scripts = Scripts::new(vec![String::new(), String::new()]);
+  let scripts = Scripts::new(Vec::new());
   let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
@@ -1863,6 +1878,8 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   // The agent writes its result to the raw log, then stays alive. `exec` leaves the sleep as the group's only process.
   let result_line = serde_json::to_string(&result())?;
   let raw_log = data.join(RAW_LOG_NAME);
+  // The launch creates the raw log before its process runs, so the silence rule reads it from the start.
+  fs::write(&raw_log, "")?;
   let agent_script = format!("printf '%s\\n' '{result_line}' >> '{}'; exec sleep {HOLD_SECONDS}", raw_log.display());
   let agent = Command::new("/bin/sh")
     .args(["-c", &agent_script])
@@ -1876,6 +1893,8 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let agent = Arc::new(Mutex::new(agent));
   let mut spec = setup.spec(&root, Some("worker"), None)?;
   spec.thread.pid = Some(pid);
+  spec.thread.pid_start = charliebot_agents::transport::identity::pin_process_identity(pid).pid_start;
+  spec.thread.started_at = Some(UtcDateTime::now());
   let task_worker = setup.worker(spec)?.with_hang_timeouts(Duration::from_millis(300), Duration::from_secs(2));
   // The agent is this test's child. The probe reaps it once it exits, so its group id then resolves to no process.
   let probe = Arc::clone(&agent);
@@ -1884,7 +1903,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
     agent.try_wait().expect("the agent's exit status reads").is_none()
   });
 
-  let exit_code = task_worker.resume(is_alive, None).await?;
+  let exit_code = task_worker.resume(is_alive).await?;
 
   assert_eq!(exit_code, 0, "the raw log's result is a success");
   assert!(data.join(worker::HANG_DIAGNOSTICS_NAME).is_file(), "the diagnostics are written beside the events log");
@@ -1905,6 +1924,54 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   let completion = broadcast.last().context("the thread channel carries the completion")?;
   assert_eq!(completion["type"], ET::COMPLETE);
   assert_eq!(completion["exit_code"], exit_code);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let scripts = Scripts::new(Vec::new());
+  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
+  let data = root.data_dir();
+  fs::create_dir_all(&data)?;
+  let raw_path = data.join(RAW_LOG_NAME);
+  fs::write(&raw_path, [])?;
+  let _limit = charliebot_agents::transport::silence::test_silence_limit(&raw_path, Duration::from_millis(150))?;
+  let child = Command::new("/bin/sleep").arg(HOLD_SECONDS.to_string()).process_group(0).spawn()?;
+  let pid = child.id();
+  setup.guard.track(pid);
+  let child = Arc::new(Mutex::new(child));
+  let identity = charliebot_agents::transport::identity::pin_process_identity(pid);
+  let mut spec = setup.spec(&root, Some("worker"), None)?;
+  spec.thread.pid = Some(pid);
+  spec.thread.started_at = Some(UtcDateTime::now());
+  spec.thread.pid_start = identity.pid_start;
+  spec.thread.started_at = Some(UtcDateTime::now());
+  tokio::time::sleep(Duration::from_millis(250)).await;
+
+  let child_for_probe = Arc::clone(&child);
+  let error = setup
+    .worker(spec)?
+    .resume(Arc::new(move || {
+      child_for_probe
+        .lock()
+        .expect("the fake worker mutex is not poisoned")
+        .try_wait()
+        .expect("the fake worker exit status reads")
+        .is_none()
+    }))
+    .await
+    .expect_err("reattachment keeps the original raw-log silence budget");
+
+  let message = error
+    .downcast_ref::<charliebot_agents::transport::silence::SilentTurnError>()
+    .expect("the reattached silence ending keeps its type");
+  assert!(message.to_string().contains("silence limit"), "{message}");
+  assert!(message.to_string().contains("last progress at"), "{message}");
+  assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, -1);
+  assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
   Ok(())
 }
 

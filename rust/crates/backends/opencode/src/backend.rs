@@ -15,8 +15,8 @@ use charliebot_core::proc_status;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::value_str;
 use charliebot_registry::backend::{
-  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, Env, LaunchArgs, RecoverySilence,
-  ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, Translate, TransportKind,
+  AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, Env, LaunchArgs, ServeProcessSpec,
+  ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult, Translate, TransportKind,
 };
 use charliebot_registry::usage::{
   SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT, SNAPSHOT_MODEL,
@@ -37,7 +37,7 @@ use charliebot_agents::cli_base::{apply_proxy_env, image_mime};
 use charliebot_agents::event_builders;
 use charliebot_agents::runner::EventFn;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::follow::{self, SilenceCallback};
+use charliebot_agents::transport::follow;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{SpawnSpec, spawn_one_shot};
 use charliebot_core::cgroup::{SESSION_CGROUP_ENV, SESSION_CGROUP_OOM_SCORE_ADJ};
@@ -262,10 +262,6 @@ impl ServeTransport for OpenCodeServe {
     Box::pin(super::server::finish_active_turn(pid))
   }
 
-  fn recovery_silence(&self, directory: &Path) -> anyhow::Result<Option<RecoverySilence>> {
-    Ok(relay::recovery_silence(directory)?.map(|(timeout, message)| RecoverySilence { timeout, message }))
-  }
-
   fn reject_event(&self, event: &Value) -> anyhow::Result<()> {
     reject_permission(event)
   }
@@ -428,13 +424,6 @@ async fn run_turn_body(
   let server_for_handler = Arc::clone(server);
   let alive = args.exit.clone();
   let relay_exit = args.exit.clone();
-  let progress_timeout = server.progress_timeout().map_err(RunError::Backend)?;
-  let silence_message =
-    format!("OpenCode session {session_id} produced no event for {} s", progress_timeout.as_secs_f64());
-  let silence: SilenceCallback = Box::new(move || {
-    let message = silence_message.clone();
-    Box::pin(async move { Err(io::Error::new(io::ErrorKind::TimedOut, message)) })
-  });
   let follow_result = follow::tail_follow_events(
     &args.raw_log,
     move |event| {
@@ -485,8 +474,6 @@ async fn run_turn_body(
     args.post_result_timeout,
     args.buffer_limit,
     follow::TAIL_POLL_INTERVAL,
-    Some(silence),
-    progress_timeout,
   )
   .await;
   if let Some(error) = callback_failure.lock().expect("OpenCode event callback mutex is not poisoned").take() {

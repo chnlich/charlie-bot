@@ -64,6 +64,7 @@ pub struct MasterResumeRecord {
   pub pid_start: Option<String>,
   pub started_at: UtcDateTime,
   pub raw_log: PathBuf,
+  pub native_session_id: Option<String>,
   pub user_event_ids: Vec<String>,
 }
 
@@ -101,6 +102,8 @@ pub struct MasterResumeRequest {
   pub on_task_spawn: TaskSpawnCallback,
   pub on_task_finish: TaskFinishCallback,
   pub extra_env: Option<Env>,
+  /// The option the resumed run was launched with, which names its transport and its progress source.
+  pub backend_option: BackendOption,
 }
 
 pub(crate) struct WorkItem {

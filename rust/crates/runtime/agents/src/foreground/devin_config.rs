@@ -29,6 +29,21 @@ pub fn user_devin_config_path() -> io::Result<PathBuf> {
   Ok(config_home.join("devin/config.json"))
 }
 
+/// The Devin session store: `$XDG_DATA_HOME/devin/cli/sessions.db`, or `~/.local/share/devin/cli/sessions.db` when that
+/// is unset. Its step-boundary rows show a turn's progress; the silence rule opens it read-only.
+pub fn devin_session_database() -> io::Result<PathBuf> {
+  let data_home = match std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+    Some(data_home) => PathBuf::from(data_home),
+    None => {
+      let home = paths::process_home()
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| io::Error::other("HOME is unset, so the Devin session store cannot be located"))?;
+      PathBuf::from(home).join(".local/share")
+    }
+  };
+  Ok(data_home.join("devin/cli/sessions.db"))
+}
+
 /// The Devin config path in the CharlieBot session directory that owns `run_dir`.
 pub fn session_devin_config_path(run_dir: &Path) -> io::Result<PathBuf> {
   let session_dir = layout::session_dir_of_run(run_dir)

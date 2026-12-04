@@ -992,7 +992,10 @@ impl Store {
     self.register_run_locked(guard, session_id, run, task_spec_text).await
   }
 
-  /// Persist the newest process identity unless this run already has a stop fact.
+  /// Persist the newest process identity of a launch, or refuse the launch of a run with a stop request.
+  ///
+  /// A refused run is recorded as stopped (`Interrupted`) before the refusal returns, so a stop request stays in force
+  /// and the run never launches again under its id. The caller ends the gated child it refused.
   pub async fn record_launch(
     &self,
     session_id: &str,
@@ -1004,7 +1007,8 @@ impl Store {
     let mut run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     if facts.runs.stop_requested(run_id, None) {
-      return Err(StoreError::new(format!("run {run_id} has a stop request; refusing new process")));
+      self.record_finish_locked(&guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Interrupted)).await?;
+      return Err(StoreError::LaunchStopped(format!("run {run_id} has a stop request; refusing new process")));
     }
     if run.started_at.is_none() {
       run.started_at = Some(UtcDateTime::now());

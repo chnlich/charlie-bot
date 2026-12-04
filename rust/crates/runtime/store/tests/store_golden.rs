@@ -1305,7 +1305,15 @@ async fn launch_refuses_a_durable_stop_and_preserves_the_first_start_time() {
   drop(guard);
   store.request_stop(RUN_SESSION_ID, "run-queued-stop", "queued-stop").await.unwrap();
   let error = store.record_launch(RUN_SESSION_ID, "run-queued-stop", 333333, "third-start").await.unwrap_err();
+  assert!(matches!(error, StoreError::LaunchStopped(_)), "{error:?}");
   assert!(error.to_string().contains("has a stop request"));
+  let queued = store.read_run_sync(RUN_SESSION_ID, "run-queued-stop").unwrap().unwrap();
+  assert_eq!((queued.pid, queued.pid_start), (None, None));
+  // The refusal records the stop: the run ends as interrupted, and a repeated launch is refused the same way.
+  let facts = store.node_state(RUN_SESSION_ID).unwrap();
+  assert_eq!(facts.runs.terminal_outcome("run-queued-stop").unwrap(), Some(RunOutcomeKind::Interrupted));
+  let repeated = store.record_launch(RUN_SESSION_ID, "run-queued-stop", 444444, "fourth-start").await.unwrap_err();
+  assert!(matches!(repeated, StoreError::LaunchStopped(_)), "{repeated:?}");
   let queued = store.read_run_sync(RUN_SESSION_ID, "run-queued-stop").unwrap().unwrap();
   assert_eq!((queued.pid, queued.pid_start), (None, None));
 }

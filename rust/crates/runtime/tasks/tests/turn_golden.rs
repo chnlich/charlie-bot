@@ -35,7 +35,7 @@ use charliebot_registry::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::metadata::{NATIVE_BACKEND, SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records;
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind, RunRecord,
+  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind, RunOutcomeKind, RunRecord,
   SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks, StoreResult,
   TaskCaller,
 };
@@ -886,6 +886,141 @@ async fn manager_turn_matches_recorded_event_stream_matrix() -> anyhow::Result<(
     assert_eq!(actual, expected, "persisted events differ for {}", case.name);
     assert_eq!(unread, case.mark_unread, "unread calls differ for {}", case.name);
   }
+  Ok(())
+}
+
+/// Runs one manager turn of `run_id` on `queue`, with `on_task_spawn` as its spawn gate.
+async fn run_manager_turn_for(
+  queue: &Arc<master_queue::MasterQueue>,
+  cfg: Arc<CharlieBotConfig>,
+  meta: &SessionMetadata,
+  callbacks: SessionCallbacks,
+  option: BackendOption,
+  run_id: &str,
+  on_task_spawn: TaskSpawnCallback,
+) -> anyhow::Result<()> {
+  let transport_dir = cfg.sessions_dir().join(&meta.id).join("data").join("runs").join(run_id);
+  std::fs::create_dir_all(&transport_dir)?;
+  queue
+    .run_message(MasterTurnRequest {
+      cfg,
+      session_meta: meta.clone(),
+      user_content: "synthetic prompt".to_string(),
+      callbacks,
+      user_event_ids: Vec::new(),
+      task_instructions: "synthetic instructions".to_string(),
+      task_run: TaskRunBinding {
+        session_id: meta.id.clone(),
+        run_id: run_id.to_string(),
+        transport_dir,
+        fresh_native_context: false,
+      },
+      on_task_spawn,
+      on_task_finish: noop_task_finish(),
+      backend_option: Some(option),
+      extra_claude_flags: None,
+      uploaded_files: None,
+      extra_env: None,
+    })
+    .await?;
+  Ok(())
+}
+
+fn manager_turn_record(session_id: &str, run_id: &str) -> RunRecord {
+  serde_json::from_value(json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    "input_event_ids": [],
+    "started_at": UtcDateTime::now().to_str(),
+  }))
+  .expect("the run record deserializes")
+}
+
+/// A manager launch that the store refuses for a stop request ends its turn as a stop: the refusal records the run as
+/// interrupted, logs no crash and no task failure, and persists no agent error. The next turn of the session launches.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running() -> anyhow::Result<()> {
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+  let temp = tempfile::tempdir()?;
+  let home = temp.path().join("home");
+  let option = backend_option(scripted_process(
+    &[json!({"type": "system", "subtype": "init", "session_id": "stop-refusal-native-session"})],
+    0,
+    "",
+  )?);
+  let registry = registry();
+  let (cfg, features) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry), true)?;
+  let meta = session_meta("synthetic-stop-refusal-session", "root", "");
+  save_session_metadata(&features, &registry, &meta)?;
+  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  let unread = Arc::new(Mutex::new(Vec::new()));
+
+  let refused_run = "run-stop-refused";
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &meta.id, manager_turn_record(&meta.id, refused_run), None).await?;
+  drop(guard);
+  features.store.request_stop(&meta.id, refused_run, "synthetic-stop").await?;
+
+  let spawns = Arc::new(AtomicUsize::new(0));
+  let refuse_launch: TaskSpawnCallback = {
+    let store = Arc::clone(&features.store);
+    let session_id = meta.id.clone();
+    let run_id = refused_run.to_string();
+    let spawns = Arc::clone(&spawns);
+    Arc::new(move |pid, pid_start| {
+      let store = Arc::clone(&store);
+      let session_id = session_id.clone();
+      let run_id = run_id.clone();
+      let spawns = Arc::clone(&spawns);
+      Box::pin(async move {
+        spawns.fetch_add(1, Ordering::SeqCst);
+        let pid_start = pid_start.context("the spawned process has no pinned pid_start")?;
+        store.record_launch(&session_id, &run_id, pid, &pid_start).await?;
+        Ok(())
+      })
+    })
+  };
+  run_manager_turn_for(
+    &queue,
+    Arc::clone(&cfg),
+    &meta,
+    callbacks(Arc::clone(&features), Arc::clone(&unread)),
+    option,
+    refused_run,
+    refuse_launch,
+  )
+  .await?;
+
+  assert_eq!(spawns.load(Ordering::SeqCst), 1, "the refused launch reached the spawn gate once");
+  let facts = features.store.node_state(&meta.id)?;
+  assert_eq!(facts.runs.terminal_outcome(refused_run)?, Some(RunOutcomeKind::Interrupted));
+  let logged = logs.text();
+  assert!(logged.contains("master_cc_launch_stopped"), "{logged}");
+  assert!(!logged.contains("master_cc_crashed"), "{logged}");
+  assert!(!logged.contains("task_run_failed"), "{logged}");
+  let events = features.store.load_chat_events_sync(&meta.id)?;
+  assert!(
+    events.iter().all(|event| event.to_value()["type"] != event_types::ASSISTANT_ERROR),
+    "a stopped launch persists no agent error"
+  );
+
+  let marker = temp.path().join("next-turn-launched");
+  let next_option = backend_option(format!("touch '{}'\nexit 0\n", marker.display()));
+  run_manager_turn_for(
+    &queue,
+    cfg,
+    &meta,
+    callbacks(Arc::clone(&features), unread),
+    next_option,
+    "run-after-stop",
+    noop_task_spawn(),
+  )
+  .await?;
+  queue.shutdown().await?;
+  assert!(marker.exists(), "the master launched the session's next turn after the stopped launch");
   Ok(())
 }
 

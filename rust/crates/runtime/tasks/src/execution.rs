@@ -1026,6 +1026,11 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let (exit_code, error_text) = match process_result {
       Ok(exit_code) => (exit_code, String::new()),
+      Err(error) if master_run::is_launch_stopped(&error) => {
+        // The store recorded the run as stopped when it refused the launch: the stop is the run's result, not an error.
+        tracing::info!(target: "charliebot_tasks", session_id = %meta.id, run_id = %run.id, "task_run_stopped");
+        (-1, String::new())
+      }
       Err(error) => {
         self.record_worker_error(meta, run, &error).await?;
         (-1, error.to_string())

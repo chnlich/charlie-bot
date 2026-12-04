@@ -964,6 +964,8 @@ pub(crate) async fn run_cc(
       error_msg = Some(refusal.to_string());
       failure = Some(refusal.failure);
       refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
+    } else if is_launch_stopped(&error) {
+      tracing::info!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_launch_stopped");
     } else {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_crashed");
       error_msg = Some(error.to_string());
@@ -1020,6 +1022,12 @@ pub(crate) async fn run_cc(
     cancelled: was_cancelled,
     let_go: was_cancelled && covered,
   })
+}
+
+/// Whether a launch error is the refusal of a run that carries a stop request. The store has recorded that run as
+/// stopped, so the turn ends as a stop and the master keeps running; no caller logs it as a crash or a failure.
+pub(crate) fn is_launch_stopped(error: &anyhow::Error) -> bool {
+  matches!(error.downcast_ref::<StoreError>(), Some(StoreError::LaunchStopped(_)))
 }
 
 /// Record a run's member failure in the finish extras. The finish recorder writes the member's "out until" row from
@@ -1406,6 +1414,8 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
             error_msg = Some(refusal.to_string());
             failure = Some(refusal.failure);
             refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
+          } else if is_launch_stopped(&error) {
+            tracing::info!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_launch_stopped");
           } else {
             tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_crashed");
             error_msg = Some(error.to_string());

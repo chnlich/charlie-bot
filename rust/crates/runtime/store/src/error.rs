@@ -25,6 +25,10 @@ pub enum StoreError {
   Archived(String),
   /// A lifecycle conflict with its blockers: `TaskConflictError` and `RunIdentityConflictError` (409).
   Conflict(Vec<String>),
+  /// A launch refused because its run carries a stop request. `record_launch` has already recorded the run as stopped,
+  /// so the refusal is an expected end of the launch, not a failure. A launch is not an HTTP request, so it has no
+  /// status.
+  LaunchStopped(String),
 }
 
 impl StoreError {
@@ -61,7 +65,7 @@ impl StoreError {
   /// Return the HTTP status associated with this error, when one exists.
   pub fn status_code(&self) -> Option<u16> {
     match self {
-      Self::Failure(_) => None,
+      Self::Failure(_) | Self::LaunchStopped(_) => None,
       Self::NotFound(_) => Some(404),
       Self::Invalid(_) => Some(400),
       Self::Forbidden(_) => Some(403),
@@ -86,9 +90,11 @@ pub fn path_error(path: &Path, error: impl fmt::Display) -> StoreError {
 impl fmt::Display for StoreError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Failure(message) | Self::NotFound(message) | Self::Invalid(message) | Self::Forbidden(message) => {
-        f.write_str(message)
-      }
+      Self::Failure(message)
+      | Self::NotFound(message)
+      | Self::Invalid(message)
+      | Self::Forbidden(message)
+      | Self::LaunchStopped(message) => f.write_str(message),
       Self::Archived(session_id) => write!(f, "task {session_id} is archived"),
       Self::Conflict(blockers) => f.write_str(&blockers.join("; ")),
     }

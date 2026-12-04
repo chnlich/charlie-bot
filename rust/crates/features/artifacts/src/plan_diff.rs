@@ -9,6 +9,8 @@ use regex::Regex;
 
 use crate::sequence_diff::{Opcode, OpcodeTag, opcodes};
 
+mod markup;
+
 /// The parser's void-element set, which the artifact check reads through this module.
 pub use charliebot_html::VOID_TAGS;
 
@@ -911,9 +913,9 @@ fn insert_ghost(
   } else if let Some(parent) = parent.filter(|parent| parser.nodes[*parent].end.is_some()) {
     (parser.nodes[parent].end.expect("the selected parent has an end tag"), Some(parent))
   } else if let Some(previous) = new_leaves.last() {
-    let end = parser.nodes[previous.element]
-      .end_end
-      .ok_or_else(|| "cannot place a ghost after an element without an end tag".to_owned())?;
+    let end = parser
+      .markup_end(previous.element)
+      .ok_or_else(|| "cannot place a ghost after an element without markup".to_owned())?;
     (end, Some(previous.element))
   } else {
     (parser.source.len(), None)
@@ -962,9 +964,8 @@ fn render_leaf_changes(
       } else if !new_leaves.is_empty() {
         let target_index = if position < new_leaves.len() { position } else { new_leaves.len() - 1 };
         let target = new_leaves[target_index].element;
-        let offset =
-          (if position < new_leaves.len() { parser.nodes[target].start } else { parser.nodes[target].end_end })
-            .ok_or_else(|| "cannot anchor a deleted text leaf".to_owned())?;
+        let offset = if position < new_leaves.len() { parser.nodes[target].start } else { parser.markup_end(target) }
+          .ok_or_else(|| "cannot anchor a deleted text leaf".to_owned())?;
         let data = escape(&old_parser.leaf_text(old_leaf), EscapeContext::QuotedAttribute);
         add_insertion(insertions, offset, format!("<span class=\"cbd-del\" data-del=\"{data}\"></span>"));
         details.extend(parser.ancestor_details(target));
@@ -1128,6 +1129,9 @@ pub fn diff_text(base_html: &str, new_html: &str) -> Result<String, String> {
   }
   Ok(sections.join("\n\n"))
 }
+
+#[cfg(test)]
+mod markup_tests;
 
 #[cfg(test)]
 mod tests {

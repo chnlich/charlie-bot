@@ -7,6 +7,7 @@
 //! passes. `reattach REPO SHA BACKEND_TYPE` is an operator's check of one backend type's re-attachment declaration at
 //! a build. The switch does not call it.
 
+mod access_key;
 mod api;
 mod common;
 mod entry;

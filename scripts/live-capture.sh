@@ -8,8 +8,9 @@
 #
 # --release names the release directory whose `charliebot` answers the window sizes, the view checks and the judge
 # (default: the release `current` names). --name names the directory under CHARLIEBOT_LOG_DIR/live-screenshots that
-# holds the captures (default: rerun_<time>). The port and the access key come from the home's config, read through
-# `charliebot switch-helper home-helper config`; the captures reach that server on 127.0.0.1.
+# holds the captures (default: rerun_<time>). The port comes from `charliebot switch-helper home-helper config`, and the
+# access key from `charliebot switch-helper home-helper access-key`, which writes it to a private file this stage reads
+# and removes. The captures reach that server on 127.0.0.1.
 #
 # Each commit fails on its own. A View line the live server does not resolve, a capture that fails (live-shot.mjs
 # names the failed page, such as the access-key login page), or a verdict other than `shows` fails that commit with a
@@ -264,12 +265,6 @@ BIN="$RELEASE_DIR/charliebot"
 OLD_SHA="$(git -C "$REPO_ROOT" rev-parse --verify -q "$1^{commit}")" || die "$1 is not a commit in $REPO_ROOT"
 NEW_SHA="$(git -C "$REPO_ROOT" rev-parse --verify -q "$2^{commit}")" || die "$2 is not a commit in $REPO_ROOT"
 
-CONFIG="$("$BIN" switch-helper home-helper config "$HOME_DIR")" \
-  || die "cannot read $HOME_DIR/config.yaml and credentials.yaml"
-PORT="$(sed -n 1p <<< "$CONFIG")"
-KEY="$(sed -n 2p <<< "$CONFIG")"
-[[ "$PORT" =~ ^[0-9]+$ ]] || die "no port in $HOME_DIR/config.yaml"
-[ -n "$KEY" ] || die "no charliebot.access_key in $HOME_DIR/credentials.yaml"
 SIZES="$("$BIN" screenshots sizes)" || die "$BIN screenshots sizes failed"
 [ -n "$NAME" ] || NAME="rerun_$(date +%Y%m%d_%H%M%S)"
 STAGE_DIR="$LOG_DIR/live-screenshots/$NAME"
@@ -284,6 +279,17 @@ if [ "${#COMMITS[@]}" -eq 0 ]; then
   log "no View trailer in $OLD_SHA..$NEW_SHA; nothing to capture"
   exit 0
 fi
+# The port and the key are read only once a commit has a capture to make, so a stage with nothing to capture runs on a
+# release that predates the access-key read.
+PORT="$("$BIN" switch-helper home-helper config "$HOME_DIR")" \
+  || die "cannot read $HOME_DIR/config.yaml"
+[[ "$PORT" =~ ^[0-9]+$ ]] || die "no port in $HOME_DIR/config.yaml"
+KEY_DIR="$(mktemp -d)" || die "cannot make a temporary directory for the access key"
+trap 'rm -rf "$KEY_DIR"' EXIT
+"$BIN" switch-helper home-helper access-key "$HOME_DIR" "$KEY_DIR/access-key" \
+  || die "cannot read the access key in $HOME_DIR/credentials.yaml"
+IFS= read -r KEY < "$KEY_DIR/access-key" || die "cannot read $KEY_DIR/access-key"
+rm -rf "$KEY_DIR"
 PROMPT="$(git -C "$REPO_ROOT" show "$NEW_SHA:prompts/live_view_check.md")" \
   || die "cannot read $NEW_SHA:prompts/live_view_check.md"
 

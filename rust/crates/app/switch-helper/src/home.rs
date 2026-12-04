@@ -1,6 +1,6 @@
-//! `home-helper`: the profile-home reads of the switch — the port and key, one run's process liveness, the outcome a
-//! run recorded, and the quota end that accounts for a run which failed over. The live-run scan lives in `scan.rs`.
-//! The reads share the same session layout.
+//! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
+//! the outcome a run recorded, and the quota end that accounts for a run which failed over. The live-run scan lives in
+//! `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
 use std::fs;
@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
-use charliebot_core::credentials;
 use charliebot_core::event_types;
 use charliebot_core::proc_identity::is_same_process;
 use charliebot_core::run_kind::RunKind;
@@ -23,7 +22,7 @@ use charliebot_store::run_records::{RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, ST
 use serde_json::Value;
 
 use crate::common::{USAGE, exact, failed, metadata_read_failure, read_config};
-use crate::scan;
+use crate::{access_key, scan};
 
 /// How long the outcome read waits for a manager turn's finish callback to persist its fact.
 const MANAGER_TURN_OUTCOME_WAIT: Duration = Duration::from_secs(10);
@@ -34,6 +33,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   };
   match mode.to_str() {
     Some("config") => config(rest),
+    Some("access-key") => access_key::main(rest),
     Some("switches") => switches(rest),
     Some("scan") => scan::scan(rest),
     Some("alive") => alive(rest),
@@ -43,7 +43,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-/// `config`: the server port on the first line and the access key on the second.
+/// `config`: the server port, on one line. The access key is not printed: `access-key` writes it to a file.
 fn config(args: &[OsString]) -> Result<(), CliExit> {
   let [home] = exact::<1>(args)?;
   let home = Path::new(&home);
@@ -52,9 +52,7 @@ fn config(args: &[OsString]) -> Result<(), CliExit> {
     Some(port) => text_repr::value_str(port),
     None => default_port().to_string(),
   };
-  let credentials = credentials::load_credentials(home).map_err(|error| CliExit::error(error.to_string()))?;
   println!("{port}");
-  println!("{}", credentials.access_key().unwrap_or_default());
   Ok(())
 }
 

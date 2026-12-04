@@ -1771,7 +1771,30 @@ fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_l
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let calls = fs::read_to_string(&marker).expect("the helper calls");
   assert!(calls.contains("switch-helper home-helper config"), "{calls}");
+  assert!(calls.contains("switch-helper home-helper access-key"), "{calls}");
   assert!(calls.contains("switch-helper home-helper scan"), "{calls}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_predates_access_key() {
+  // A release built before the access-key read serves every other read. A switch back to it reads the access key with
+  // the binary of the release `current` names, which carries the read.
+  let world = World::new();
+  let band = format!(
+    "if [ \"$2\" = home-helper ] && [ \"$3\" = access-key ]; then\n  echo 'unknown switch helper' >&2\n  exit 2\nfi\n\
+     exec {} \"$@\"\n",
+    fake_charliebot().display()
+  );
+  replace_charliebot(&world.releases.join(&world.new_sha), &band);
+  let marker = world.root().join("helper-calls.log");
+  replace_charliebot(&world.releases.join(&world.old_sha), &logging_charliebot(&marker));
+
+  let run = world.stubbed_preflight(&format!("rust {}", world.rust_sha), "rust", &world.new_sha);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let calls = fs::read_to_string(&marker).expect("the helper calls");
+  assert!(calls.contains("switch-helper home-helper access-key"), "{calls}");
 }
 
 #[test]
@@ -1787,6 +1810,7 @@ fn test_switch_helper_binary_uses_the_target_release_when_it_has_the_subcommand(
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let calls = fs::read_to_string(&marker).expect("the helper calls");
   assert!(calls.contains("switch-helper home-helper config"), "{calls}");
+  assert!(calls.contains("switch-helper home-helper access-key"), "{calls}");
 }
 
 #[test]

@@ -132,6 +132,22 @@ fn test_an_unresolvable_middle_view_fails_only_its_commit_and_the_others_are_cap
 
 #[test]
 #[ignore = "integration"]
+fn test_a_stage_with_nothing_to_capture_runs_on_a_release_that_predates_the_access_key_read() {
+  // A switch back runs the stage over the commits from the new release back to the old one. No View line lies in that
+  // range, so the stage captures nothing and reads no access key, and the old release's binary runs it.
+  let world = World::new();
+  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Open the status panel\n\nView: /?session=abc"]);
+  let after = world.git(&world.clone, &["rev-parse", "HEAD"]);
+
+  let run = world.live_capture_on_release_without_access_key(&after, &before);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("nothing to capture"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
   let mut world = World::new();
   world.seed_live_run("run-live", Some("claude-opus"));

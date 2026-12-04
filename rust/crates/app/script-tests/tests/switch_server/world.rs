@@ -674,6 +674,14 @@ switch_forward
     self.run_capture_stage(&release, old, target, port)
   }
 
+  /// The capture stage over the commits from `old` to `target`, on a release whose `charliebot` predates the
+  /// access-key read. The stage makes no capture unless a View line lies in that range.
+  pub fn live_capture_on_release_without_access_key(&self, old: &str, target: &str) -> Run {
+    let release = self.prepare_release("");
+    fs::write(release.join("predates-access-key"), "").expect("the marker of the release that predates the read");
+    self.run_capture_stage(&release, old, target, self.port)
+  }
+
   /// The release directory that the capture stage calls: the capture CLI stub and the views it resolves.
   fn prepare_release(&self, known_views: &str) -> PathBuf {
     let release = self.root().join("release");
@@ -1428,12 +1436,20 @@ pub fn fake_charliebot() -> PathBuf {
   PathBuf::from(env!("CARGO_BIN_EXE_fake-charliebot"))
 }
 
-/// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port and the key
-/// from the environment, `screenshots sizes` prints one window size, `screenshots resolve` passes the views listed in
-/// `known-views.txt` beside it, and `backend run` judges each View of its task file as shown.
+/// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port from the
+/// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
+/// it makes that read unknown. `screenshots sizes` prints one window size, `screenshots resolve` passes the views
+/// listed in `known-views.txt` beside it, and `backend run` judges each View of its task file as shown.
 const CAPTURE_CLI_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
-  "switch-helper home-helper") printf '%s\n%s\n' "$PORT" "$KEY" ;;
+  "switch-helper home-helper")
+    case "$3" in
+      config) echo "$PORT" ;;
+      access-key)
+        if [ -e "$(dirname "$0")/predates-access-key" ]; then echo "unknown switch helper" >&2; exit 2; fi
+        printf '%s\n' "$KEY" > "$5" ;;
+      *) exit 2 ;;
+    esac ;;
   "screenshots sizes") echo 1536x900 ;;
   "screenshots resolve")
     if grep -Fqx -- "$3" "$(dirname "$0")/known-views.txt"; then exit 0; fi

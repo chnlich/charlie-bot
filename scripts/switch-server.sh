@@ -267,7 +267,9 @@ TARGET_RELEASE="$TARGET_SHA"
 HELPER_BIN=""   # the release's `charliebot`, chosen by helper_binary below
 
 # supports_switch_helper BIN: the binary exists and carries the reads the script calls: the subcommand group,
-# `run-first-command` and `home-helper own-failure`, the reads a release built between the group and this script lacks.
+# `run-first-command`, `home-helper own-failure` and `home-helper access-key`, the reads a release built between the
+# group and this script lacks. A release that predates `access-key` is never the switch's helper, so a switch back to
+# it reads with the binary of the release `current` names.
 # Each read is probed on a home path that does not exist: a binary that has it does not answer the unknown name with
 # the usage exit 2, and one that lacks it does.
 supports_switch_helper() {
@@ -278,6 +280,9 @@ supports_switch_helper() {
   rc=$?
   [ "$rc" -ne 2 ] || return 1
   "$1" switch-helper home-helper own-failure "$1.probe-home" probe probe > /dev/null 2>&1
+  rc=$?
+  [ "$rc" -ne 2 ] || return 1
+  "$1" switch-helper home-helper access-key "$1.probe-home" "$1.probe-key" > /dev/null 2>&1
   rc=$?
   [ "$rc" -ne 2 ]
 }
@@ -305,15 +310,17 @@ helper() {
   "$HELPER_BIN" switch-helper "$@"
 }
 
-# The home is read, never written, by this helper. `config` prints the port and the access key (one per line);
-# `scan` takes the running implementation (`rust <sha>`) and prints one line per live Run (live) and one per refusal
-# (block); `alive` prints alive or ended for a recorded (pid, pid start); `outcome` reads the terminal fact so
-# readback can distinguish a completed run from one the stop killed; `own-failure` reads the quota-end rule of adopted.
+# The home is read, never written, by this helper. `config` prints the port; `access-key FILE` writes the access key to
+# FILE, created mode 0600, and prints nothing, so no output of the helper carries the key. `scan` takes the running
+# implementation (`rust <sha>`) and prints one line per live Run (live) and one per refusal (block); `alive` prints
+# alive or ended for a recorded (pid, pid start); `outcome` reads the terminal fact so readback can distinguish a
+# completed run from one the stop killed; `own-failure` reads the quota-end rule of adopted.
 home_helper() {
   local mode=$1
   shift
   case "$mode" in
     config) helper home-helper config "$HOME_DIR" ;;
+    access-key) helper home-helper access-key "$HOME_DIR" "$1" ;;
     scan) helper home-helper scan "$HOME_DIR" "$REPO_ROOT" "$1" "$TARGET_SHA" ;;
     alive) helper home-helper alive "$1" "$2" ;;
     outcome) helper home-helper outcome "$HOME_DIR" "$1" "$2" ;;
@@ -1694,9 +1701,15 @@ preflight() {
   cron_missing="$(check_cron_prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
     || fail "cron task files name prompt files that $TARGET_SHA lacks: ${cron_missing//$'\n'/; }"
   log "cron prompt check: every prompt file the cron tasks name is in $TARGET_SHA"
-  CONFIG="$(home_helper config)" || fail "cannot read $HOME_DIR/config.yaml and credentials.yaml"
-  PORT="$(sed -n 1p <<<"$CONFIG")"
-  KEY="$(sed -n 2p <<<"$CONFIG")"
+  PORT="$(home_helper config)" || fail "cannot read $HOME_DIR/config.yaml"
+  # The access key reaches this shell through a file in a private directory: the helper writes it, the read takes it,
+  # and the directory is removed before anything else runs.
+  KEY_DIR="$(mktemp -d)" || fail "cannot make a temporary directory for the access key"
+  home_helper access-key "$KEY_DIR/access-key" \
+    && IFS= read -r KEY < "$KEY_DIR/access-key"
+  read_rc=$?
+  rm -rf "$KEY_DIR"
+  [ "$read_rc" -eq 0 ] || fail "cannot read the access key in $HOME_DIR/credentials.yaml"
   # The check sessions' backend must resolve before the switch stops anything: a probe turn without it would run on the
   # server's new_session fallback, whose pool can sit exhausted while the switch reads an empty error and switches back.
   CHECK_BACKEND="$(read_probe_backend)" || fail "$CHECK_BACKEND"
@@ -1708,7 +1721,6 @@ preflight() {
   [ "$OLD_IMPL" != unknown ] || fail "pid $LISTENER on port $PORT is not a release binary"
   scan_home || fail "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || fail "a restart would lose live work: ${BLOCKERS//$'\n'/; }"
-  [ -n "$KEY" ] || fail "no charliebot.access_key in $HOME_DIR/credentials.yaml"
   "$REPO_ROOT/scripts/start-server.sh" --preflight || fail "launcher preflight failed"
   weight_controller_check
   if [ -z "$PANE" ]; then

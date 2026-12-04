@@ -1437,15 +1437,25 @@ impl Registry {
     run_kind: RunKind,
     option: Option<&BackendOption>,
   ) -> Option<ContextLimits> {
-    if let Some(option) = option
-      && let Some(registration) = self
-        .backend_reading_limits
-        .iter()
-        .find(|registration| registration.backend_type == option.backend_type && registration.reading_kind == kind)
-    {
-      return Some((registration.limits)(option, run_kind));
-    }
-    self.reading_limits.get(kind).map(|limits| limits(run_kind))
+    self
+      .backend_reading_limits_for(kind, run_kind, option)
+      .or_else(|| self.reading_limits.get(kind).map(|limits| limits(run_kind)))
+  }
+
+  /// The context limits that the option's own type registered for `kind`, or `None` when its type registered none.
+  /// Only these limits read the option's configured fields; the kind's shared limits are not a fact of the option.
+  pub fn backend_reading_limits_for(
+    &self,
+    kind: &str,
+    run_kind: RunKind,
+    option: Option<&BackendOption>,
+  ) -> Option<ContextLimits> {
+    let option = option?;
+    self
+      .backend_reading_limits
+      .iter()
+      .find(|registration| registration.backend_type == option.backend_type && registration.reading_kind == kind)
+      .map(|registration| (registration.limits)(option, run_kind))
   }
 
   /// The usage-resolver constructor of `backend_type`, or `None` when the type has none.

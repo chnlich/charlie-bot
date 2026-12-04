@@ -322,10 +322,7 @@ test('a body ending mid-quantum arrives on schedule, its end after the last byte
     assert.ok(endedAt !== null && endedAt >= lastAt, 'the end of the stream arrived before the body was complete');
     const scheduleMs = (bodyBytes * 1000) / LINK.bytesPerSecond;
     const elapsedMs = lastAt - connectedAt;
-    assert.ok(
-      Math.abs(elapsedMs - scheduleMs) <= 30,
-      `the last byte arrived ${elapsedMs.toFixed(0)} ms after the CONNECT answer, not ${scheduleMs.toFixed(0)} ms`,
-    );
+    assertWithin(elapsedMs, scheduleMs, 'the last byte after the CONNECT answer');
   } finally {
     await proxy.stop();
     await new Promise((resolve) => target.close(resolve));

@@ -1355,14 +1355,14 @@ function renderUsageFromData(usage) {
   const contextTokens = usage.context_tokens;
   const contextFull = usage.context_full;
   const contextCompactAt = usage.context_compact_at;
+  // The meter needs both numbers. A session whose backend reports only the window, or neither, keeps the text cell
+  // and says "unknown" where the number is missing; the meter stays hidden rather than draw a guessed fill.
   const hasContext = contextTokens != null && contextFull != null;
   const costError = usage.total_cost_error || null;
   const showCost = usage.total_cost_usd != null || costError != null;
 
-  // The header shows readings only. A record with no reading at all keeps the
-  // indicator hidden, and a missing reading hides its own cell instead of an
-  // empty meter or "unknown".
-  if (indicator) indicator.classList.toggle('hidden', !hasContext && !showCost);
+  // Every session shows its context cell, so a reader sees how full the context is or that the backend does not say.
+  if (indicator) indicator.classList.remove('hidden');
 
   const bar = document.getElementById('usage-bar');
   const compactLine = document.getElementById('usage-compact-line');
@@ -1406,11 +1406,9 @@ function renderUsageFromData(usage) {
   }
   const text = document.getElementById('usage-text');
   if (text) {
-    // A hidden cell still holds the reading the compaction confirmation names.
-    text.classList.toggle('hidden', !hasContext);
-    text.textContent = hasContext
-      ? formatTokens(contextTokens) + ' / ' + formatTokens(contextFull)
-      : 'unknown';
+    text.classList.remove('hidden');
+    text.textContent = (contextTokens != null ? formatTokens(contextTokens) : 'unknown') + ' / '
+      + (contextFull != null ? formatTokens(contextFull) : 'unknown');
   }
   const cost = document.getElementById('usage-cost');
   if (cost) {

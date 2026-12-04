@@ -433,7 +433,7 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   #tab-buttons { width: auto; flex: 1 1 auto; overflow-x: auto; order: 99; -webkit-overflow-scrolling: touch; }
   #tab-buttons button { white-space: nowrap; }
   main > header a[title="View JSONL events"] { order: 100; align-self: center; }
-  #usage-indicator { display: none !important; }
+  #usage-indicator { order: 2; flex-basis: 100%; margin: 0 0 4px; }
   .input-buttons button { min-width: 44px; min-height: 44px; }
   /* The message box takes the same 44px as the buttons beside it, so its top and bottom edges sit on the send button's
      edges; at 42px alone it sat 2px below the send button's top. */

@@ -407,18 +407,37 @@ test('renderUsageFromData shows the cost alone when the context reading is missi
     model: '',
   });
 
-  assert.equal(elements.get('usage-text').textContent, 'unknown');
+  assert.equal(elements.get('usage-text').textContent, 'unknown / unknown');
   assert.match(elements.get('usage-bar').className, /hidden/);
   assert.equal(elements.get('usage-bar').style.width, '0%');
-  // The cost cell still renders, and the empty meter and the unknown reading stay hidden beside it.
+  // The cost cell still renders, and the empty meter stays hidden beside the unknown reading.
   assert.equal(elements.get('usage-cost').textContent, '$0.50');
   assert.equal(elements.get('usage-indicator').classList.contains('hidden'), false);
   assert.equal(elements.get('usage-meter').classList.contains('hidden'), true);
-  assert.equal(elements.get('usage-text').classList.contains('hidden'), true);
+  assert.equal(elements.get('usage-text').classList.contains('hidden'), false);
   assert.equal(elements.get('usage-cost').classList.contains('hidden'), false);
 });
 
-test('renderUsageFromData keeps the indicator hidden when the record has no readings', () => {
+test('renderUsageFromData shows the configured window with the tokens unknown on a gateway session', () => {
+  const elements = buildUsageElements();
+  const {context} = buildContext({elements});
+
+  context.renderUsageFromData({
+    context_tokens: null,
+    context_full: 409600,
+    context_compact_at: 376600,
+    total_cost_usd: null,
+    model: '',
+  });
+
+  assert.equal(elements.get('usage-indicator').classList.contains('hidden'), false);
+  assert.equal(elements.get('usage-text').classList.contains('hidden'), false);
+  assert.equal(elements.get('usage-text').textContent, 'unknown / 410k');
+  assert.match(elements.get('usage-bar').className, /hidden/);
+  assert.equal(elements.get('usage-meter').classList.contains('hidden'), true);
+});
+
+test('renderUsageFromData says unknown for both numbers when the record has no readings', () => {
   const elements = buildUsageElements();
   const {context} = buildContext({elements});
 
@@ -430,13 +449,13 @@ test('renderUsageFromData keeps the indicator hidden when the record has no read
     model: '',
   });
 
-  assert.equal(elements.get('usage-indicator').classList.contains('hidden'), true);
+  assert.equal(elements.get('usage-indicator').classList.contains('hidden'), false);
+  assert.equal(elements.get('usage-text').textContent, 'unknown / unknown');
   assert.equal(elements.get('usage-meter').classList.contains('hidden'), true);
-  assert.equal(elements.get('usage-text').classList.contains('hidden'), true);
   assert.equal(elements.get('usage-cost').classList.contains('hidden'), true);
 });
 
-test('renderUsageFromData hides an incomplete context reading with no cost', () => {
+test('renderUsageFromData shows the known tokens against an unknown window with no cost', () => {
   const elements = buildUsageElements();
   const {context} = buildContext({elements});
 
@@ -448,11 +467,12 @@ test('renderUsageFromData hides an incomplete context reading with no cost', () 
     model: '',
   });
 
-  assert.equal(elements.get('usage-text').textContent, 'unknown');
+  assert.equal(elements.get('usage-text').textContent, '50k / unknown');
   assert.match(elements.get('usage-bar').className, /hidden/);
-  // An incomplete reading with no cost leaves the header empty.
-  assert.equal(elements.get('usage-cost').textContent, 'N/A');
-  assert.equal(elements.get('usage-indicator').classList.contains('hidden'), true);
+  assert.equal(elements.get('usage-meter').classList.contains('hidden'), true);
+  // No cost is reported, so the cost cell stays hidden; the context cell carries the reading.
+  assert.equal(elements.get('usage-cost').classList.contains('hidden'), true);
+  assert.equal(elements.get('usage-indicator').classList.contains('hidden'), false);
 });
 
 test('renderUsageFromData shows a cost error label with its text on hover, and keeps the context reading', () => {

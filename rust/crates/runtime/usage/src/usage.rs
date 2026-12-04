@@ -7,7 +7,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{self, EventFields, is_truthy};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::text_repr;
-use charliebot_registry::backend::{ContextLimits, UsageResolver, UsageResolverHost};
+use charliebot_registry::backend::{UsageResolver, UsageResolverHost};
 use charliebot_registry::usage::{
   CLAUDE_READING_KIND, SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, SNAPSHOT_INPUT_TOKENS, SNAPSHOT_LIMIT,
   SNAPSHOT_MODEL, SNAPSHOT_OUTPUT_TOKENS, SNAPSHOT_READING_KIND, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
@@ -18,6 +18,8 @@ use charliebot_store::run_records::RunKind;
 use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+
+use crate::window::{declared_window, subtract_reserve, usage_option};
 
 const FACTS_MEMO_CAP: usize = 8;
 
@@ -355,26 +357,27 @@ impl UsageFold {
     }
   }
 
-  /// The usage value this fold resolves, through the tier its reading kind selects. It is `None` before any event
-  /// arrived.
+  /// The usage object this fold resolves, through the tier its reading kind selects. A session no reading has reached
+  /// still resolves: its window comes from the option's own limits, and its tokens stay unknown.
   fn resolve(
     &self,
     registry: &Registry,
-    event_count: usize,
     run_kind: RunKind,
     backend_option: Option<&BackendOption>,
-  ) -> StoreResult<Option<Value>> {
-    if event_count == 0 {
-      return Ok(None);
-    }
+  ) -> StoreResult<Map<String, Value>> {
     let mut usage = match self.reading_kind {
       ReadingKind::Claude => self.resolve_claude(registry, run_kind, backend_option)?,
       ReadingKind::Snapshot => self.resolve_snapshot(registry, run_kind)?,
       ReadingKind::Resolved => self.resolve_reading(),
-      ReadingKind::Unset => usage_value(None, None, None, ""),
+      // The gateway-routed backends report zero usage on every assistant message, so their runs leave no reading.
+      // Only the option's own declared window can say how full the context is then; the tokens stay unknown.
+      ReadingKind::Unset => {
+        let (context_full, compact_at) = declared_window(registry, run_kind, backend_option);
+        usage_value(None, context_full, compact_at, "")
+      }
     };
     self.attach_cost(&mut usage);
-    Ok(Some(Value::Object(usage)))
+    Ok(usage)
   }
 
   fn resolve_claude(
@@ -489,27 +492,22 @@ impl SessionUsage {
     }
   }
 
-  /// One session's reading, resolved through its backend resolver and then the shared event-fold tiers.
-  pub fn resolve_session_usage(
-    &self,
-    session_id: &str,
-    meta: &SessionMetadata,
-    backend_option: Option<&BackendOption>,
-  ) -> StoreResult<Option<Value>> {
-    self.resolve_with_facts(session_id, meta, backend_option).map(|(usage, _)| usage)
+  /// One session's usage, resolved through its backend resolver and then the shared event-fold tiers.
+  pub fn resolve_session_usage(&self, session_id: &str, meta: &SessionMetadata) -> StoreResult<Value> {
+    self.resolve_with_facts(session_id, meta).map(|(usage, _)| usage)
   }
 
   /// The event-only tiers for an already-loaded transcript. They consult no backend resolver and no cross-call memo.
   pub fn resolve_events_usage<E: EventFields>(
     &self,
     session_id: &str,
+    meta: &SessionMetadata,
     events: &[&E],
-    run_kind: RunKind,
-    backend_option: Option<&BackendOption>,
-  ) -> StoreResult<Option<Value>> {
+  ) -> StoreResult<Value> {
     let fold = fold_events(session_id, events)?;
     self.log_cost_error_once(session_id, &fold);
-    fold.resolve(&self.registry, events.len(), run_kind, backend_option)
+    let window_option = self.window_option(meta)?;
+    Ok(Value::Object(fold.resolve(&self.registry, usage_run_kind(meta), window_option.as_ref())?))
   }
 
   /// The selected context-token reading and the latest assistant/result request time.
@@ -518,20 +516,13 @@ impl SessionUsage {
     session_id: &str,
     meta: &SessionMetadata,
   ) -> StoreResult<(Option<i64>, Option<UtcDateTime>)> {
-    let config = self.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-    let backend_option = config.get_backend_option(&meta.backend);
-    let (usage, fold) = self.resolve_with_facts(session_id, meta, backend_option)?;
-    let context_tokens = usage.as_ref().and_then(|usage| usage.get(event_types::CONTEXT_TOKENS)).and_then(int_value);
+    let (usage, fold) = self.resolve_with_facts(session_id, meta)?;
+    let context_tokens = usage.get(event_types::CONTEXT_TOKENS).and_then(int_value);
     Ok((context_tokens, fold.last_request_at))
   }
 
-  fn resolve_with_facts(
-    &self,
-    session_id: &str,
-    meta: &SessionMetadata,
-    backend_option: Option<&BackendOption>,
-  ) -> StoreResult<(Option<Value>, UsageFold)> {
-    let (fold, event_count) = self.fold_cached(session_id)?;
+  fn resolve_with_facts(&self, session_id: &str, meta: &SessionMetadata) -> StoreResult<(Value, UsageFold)> {
+    let fold = self.fold_cached(session_id)?;
     self.log_cost_error_once(session_id, &fold);
     if let Some(resolver) = self.usage_resolver(&meta.backend)? {
       let events = self.store.load_chat_events_shared_sync(session_id)?;
@@ -541,10 +532,18 @@ impl SessionUsage {
       {
         // The resolver reads the context. The session cost is the fold's, whatever the backend.
         fold.attach_cost(&mut usage);
-        return Ok((Some(Value::Object(usage)), fold));
+        return Ok((Value::Object(usage), fold));
       }
     }
-    Ok((fold.resolve(&self.registry, event_count, usage_run_kind(meta), backend_option)?, fold))
+    let window_option = self.window_option(meta)?;
+    let usage = fold.resolve(&self.registry, usage_run_kind(meta), window_option.as_ref())?;
+    Ok((Value::Object(usage), fold))
+  }
+
+  /// The backend option whose declared window the session's usage reads.
+  fn window_option(&self, meta: &SessionMetadata) -> StoreResult<Option<BackendOption>> {
+    let config = self.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+    usage_option(&config, &self.store, meta)
   }
 
   /// The log of a session's cost error, written the first time this owner folds it. A memo rebuild folds the same
@@ -584,7 +583,7 @@ impl SessionUsage {
     Ok(resolver)
   }
 
-  fn fold_cached(&self, session_id: &str) -> StoreResult<(UsageFold, usize)> {
+  fn fold_cached(&self, session_id: &str) -> StoreResult<UsageFold> {
     let cached = {
       let mut memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
       let index = memo.iter().position(|entry| entry.session_id == session_id);
@@ -621,7 +620,7 @@ impl SessionUsage {
     if memo.len() > FACTS_MEMO_CAP {
       memo.pop_front();
     }
-    Ok((fold, delta.event_count))
+    Ok(fold)
   }
 }
 
@@ -649,8 +648,8 @@ pub fn fold_usage<E: EventFields>(
   run_kind: RunKind,
   registry: &Registry,
   backend_option: Option<&BackendOption>,
-) -> StoreResult<Option<Value>> {
-  fold_events("fold_usage", events)?.resolve(registry, events.len(), run_kind, backend_option)
+) -> StoreResult<Value> {
+  Ok(Value::Object(fold_events("fold_usage", events)?.resolve(registry, run_kind, backend_option)?))
 }
 
 /// The fold of an event slice, before any reading is resolved from it.
@@ -663,11 +662,6 @@ fn fold_events<E: EventFields>(source: &str, events: &[&E]) -> StoreResult<Usage
 /// The run kind the session usage view assigns to a node profile.
 pub fn usage_run_kind(meta: &SessionMetadata) -> RunKind {
   if meta.profile == TaskProfile::Manager { RunKind::ManagerTurn } else { RunKind::Work }
-}
-
-fn subtract_reserve(full: Option<i64>, limits: ContextLimits) -> Option<i64> {
-  let reserve = i64::try_from(limits.compact_reserve?).ok()?;
-  Some(full? - reserve)
 }
 
 /// The compaction line of a snapshot reading: `full` minus the registered reserve, bounded by the output cap.
@@ -745,9 +739,9 @@ fn event_field_text<E: EventFields>(value: &E) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   /// The fold input over a test's owned events, matching the shared slices the routes fold.
-  fn event_refs(events: &[Value]) -> Vec<&Value> {
+  pub(crate) fn event_refs(events: &[Value]) -> Vec<&Value> {
     events.iter().collect()
   }
 
@@ -761,7 +755,7 @@ mod tests {
   use charliebot_codex as codex;
   use charliebot_codex::CodexHost;
   use charliebot_core::hot_reload::HotReload;
-  use charliebot_registry::backend::Env;
+  use charliebot_registry::backend::{ContextLimits, Env};
   use charliebot_registry::{RegisterFn, store_hooks};
   use charliebot_store::Store;
   use charliebot_store::metadata::TaskProfile;
@@ -786,7 +780,7 @@ mod tests {
     )
   }
 
-  fn register_anthropic_compatible(registry: &mut Registry) -> Result<(), RegistryError> {
+  pub(crate) fn register_anthropic_compatible(registry: &mut Registry) -> Result<(), RegistryError> {
     anthropic_compatible::register(registry)
   }
 
@@ -818,7 +812,7 @@ mod tests {
     }
   }
 
-  fn owner_over(home: &Path, registry: Arc<Registry>) -> (SessionUsage, Arc<Store>) {
+  pub(crate) fn owner_over(home: &Path, registry: Arc<Registry>) -> (SessionUsage, Arc<Store>) {
     let config = registry.load_config(home).unwrap();
     let config_file = config.config_file();
     let reload_value = config.clone();
@@ -832,7 +826,7 @@ mod tests {
     (SessionUsage::new(hot_config, Arc::clone(&store), registry), store)
   }
 
-  fn write_events(store: &Store, session_id: &str, events: &[Value]) {
+  pub(crate) fn write_events(store: &Store, session_id: &str, events: &[Value]) {
     let path = store.chat_events_path(session_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let body = events.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().unwrap().join("\n");
@@ -852,8 +846,8 @@ mod tests {
     let compact = events.iter().map(ChatEvent::from_value).collect::<Vec<_>>();
     let value_refs = event_refs(&events);
     let compact_refs = compact.iter().collect::<Vec<_>>();
-    let from_values = fold_usage(&value_refs, RunKind::Work, &registry(), None).unwrap().unwrap();
-    let from_compact = fold_usage(&compact_refs, RunKind::Work, &registry(), None).unwrap().unwrap();
+    let from_values = fold_usage(&value_refs, RunKind::Work, &registry(), None).unwrap();
+    let from_compact = fold_usage(&compact_refs, RunKind::Work, &registry(), None).unwrap();
     assert_eq!(from_values, from_compact);
     // The compact boundary's post-tokens replace the chosen prompt tokens, in both forms alike.
     assert_eq!(from_compact["context_tokens"], 12345);
@@ -865,7 +859,7 @@ mod tests {
       json!({"type": "assistant", "message": {"model": "model-a", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 3}}}),
       json!({"type": "result", "modelUsage": {"model-a": {"contextWindow": 100}}, "total_cost_usd": 0.25}),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
     assert_eq!(usage["context_tokens"], 15);
     assert_eq!(usage["model"], "model-a");
     assert_eq!(usage["total_cost_usd"], 0.25);
@@ -902,7 +896,7 @@ mod tests {
         "context_window": 409_600,
       })),
     );
-    let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, Some(option)).unwrap();
 
     assert_eq!(serde_json::to_value(RunKind::ManagerTurn).unwrap(), python["run_kind"]);
     assert_eq!(usage, python["usage"]);
@@ -917,7 +911,7 @@ mod tests {
       json!({"type": "assistant", "message": {"model": "empty", "usage": {"input_tokens": 0}}}),
       json!({"type": "assistant", "message": {"model": "main", "usage": {"input_tokens": 7}}}),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
     assert_eq!(usage["context_tokens"], 7);
     assert_eq!(usage["model"], "main");
   }
@@ -926,10 +920,7 @@ mod tests {
   fn total_cost_sums_results_and_rounds_to_four_places() {
     let events =
       vec![json!({"type": "result", "total_cost_usd": 0.12345}), json!({"type": "result", "total_cost_usd": 0.00005})];
-    assert_eq!(
-      fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"],
-      0.1235
-    );
+    assert_eq!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"], 0.1235);
   }
 
   #[test]
@@ -1049,7 +1040,7 @@ mod tests {
       let run_kind = usage_run_kind(&meta);
       let python = golden_usage_reference(profile_name, &events, None);
       assert_eq!(serde_json::to_value(run_kind).unwrap(), python["run_kind"]);
-      assert_eq!(fold_usage(&event_refs(&events), run_kind, &registry, None).unwrap().unwrap(), python["usage"]);
+      assert_eq!(fold_usage(&event_refs(&events), run_kind, &registry, None).unwrap(), python["usage"]);
     }
   }
 
@@ -1057,28 +1048,21 @@ mod tests {
   fn total_cost_is_unknown_when_all_result_reports_are_zero() {
     let events =
       vec![json!({"type": "result", "total_cost_usd": 0.0}), json!({"type": "result", "total_cost_usd": 0.0})];
-    assert!(
-      fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"].is_null()
-    );
+    assert!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].is_null());
   }
 
   #[test]
   fn an_unknown_cost_stays_unknown_through_a_later_report() {
     let events =
       vec![json!({"type": "result", "total_cost_usd": null}), json!({"type": "result", "total_cost_usd": 0.2})];
-    assert!(
-      fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"].is_null()
-    );
+    assert!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].is_null());
   }
 
   #[test]
   fn total_cost_sums_positive_result_reports() {
     let events =
       vec![json!({"type": "result", "total_cost_usd": 0.1}), json!({"type": "result", "total_cost_usd": 0.2})];
-    assert_eq!(
-      fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"],
-      0.3
-    );
+    assert_eq!(fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"], 0.3);
   }
 
   #[test]
@@ -1088,7 +1072,7 @@ mod tests {
     for (cost, expected) in [(0.12345, 0.1235), (2.67895, 2.6789)] {
       let events = vec![json!({"type": "result", "total_cost_usd": cost})];
       assert_eq!(
-        fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"],
+        fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"],
         expected
       );
     }
@@ -1100,7 +1084,7 @@ mod tests {
   }
 
   fn total_cost_of(events: &[Value]) -> Value {
-    fold_usage(&event_refs(events), RunKind::Work, &registry(), None).unwrap().unwrap()["total_cost_usd"].clone()
+    fold_usage(&event_refs(events), RunKind::Work, &registry(), None).unwrap()["total_cost_usd"].clone()
   }
 
   #[test]
@@ -1164,7 +1148,7 @@ mod tests {
       ],
     );
 
-    let usage = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let usage = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
 
     assert_eq!(usage["context_tokens"], 20);
     assert!(usage["total_cost_usd"].is_null());
@@ -1180,11 +1164,11 @@ mod tests {
     let mut meta = SessionMetadata::new(session_id, "Usage native memo", TaskProfile::Manager);
     meta.backend = "unregistered-backend".to_string();
     write_events(&store, session_id, &[native_result("native-memo", 1.0)]);
-    let first = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let first = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
     assert_eq!(first["total_cost_usd"], 1.0);
 
     store.append_chat_event(session_id, native_result("native-memo", 1.25)).await.unwrap();
-    let appended = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let appended = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
     assert_eq!(appended["total_cost_usd"], 1.25);
   }
 
@@ -1203,7 +1187,7 @@ mod tests {
       json!({"type": "assistant", "message": {"model": "model-a", "usage": {"input_tokens": 150_000}}}),
       json!({"type": "result", "modelUsage": {"model-a": {"contextWindow": 200_000}}, "total_cost_usd": 0.5}),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry, None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry, None).unwrap();
     assert_eq!(usage["context_tokens"], 150_000);
     assert_eq!(usage["context_full"], 200_000);
     assert_eq!(usage["context_compact_at"], 180_000);
@@ -1211,7 +1195,7 @@ mod tests {
 
     // A model absent from modelUsage falls back to the declared window alone.
     let unlisted = vec![json!({"type": "assistant", "message": {"model": "model-b", "usage": {"input_tokens": 1}}})];
-    let usage = fold_usage(&event_refs(&unlisted), RunKind::Work, &registry, None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&unlisted), RunKind::Work, &registry, None).unwrap();
     assert_eq!(usage["context_full"], 500_000);
     assert_eq!(usage["context_compact_at"], 480_000);
   }
@@ -1223,7 +1207,7 @@ mod tests {
       json!({"type": "system", "subtype": "context_reading", "context_reading": {"context_tokens": 31, "context_full": 80, "context_compact_at": 70, "model": "resolved"}}),
       json!({"type": "result", "modelUsage": {"model-a": {"contextWindow": 1000}}}),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
     assert_eq!(usage["context_tokens"], 31);
     assert_eq!(usage["model"], "resolved");
   }
@@ -1241,7 +1225,7 @@ mod tests {
         }
       }),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
     assert_eq!(usage["context_tokens"], 35);
     assert_eq!(usage["context_full"], 100);
     assert_eq!(usage["model"], "snapshot-model");
@@ -1309,7 +1293,7 @@ mod tests {
     ];
     for (case, limit, expected_full, expected_compact_at) in cases {
       let events = [snapshot_event(limit)];
-      let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, None).unwrap().unwrap();
+      let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry, None).unwrap();
       assert_eq!(usage["context_tokens"], 102_131, "case {case}");
       assert_eq!(usage["context_full"], json!(expected_full), "case {case}");
       assert_eq!(usage["context_compact_at"], json!(expected_compact_at), "case {case}");
@@ -1330,7 +1314,7 @@ mod tests {
         None => registry(),
       };
       let events = [snapshot_event(limit.clone())];
-      let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry, None).unwrap().unwrap();
+      let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry, None).unwrap();
       assert_eq!(usage["context_full"], 420_000, "case {case}");
       assert_eq!(usage["context_compact_at"], json!(expected_compact_at), "case {case}");
     }
@@ -1339,7 +1323,7 @@ mod tests {
   #[test]
   fn empty_slot_keeps_context_unknown() {
     let events = vec![json!({"type": "user", "content": "hello"})];
-    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
     assert!(usage["context_tokens"].is_null());
     assert!(usage["context_full"].is_null());
     assert!(usage["context_compact_at"].is_null());
@@ -1347,8 +1331,13 @@ mod tests {
   }
 
   #[test]
-  fn empty_event_list_has_no_usage_value() {
-    assert!(fold_usage::<Value>(&[], RunKind::Work, &registry(), None).unwrap().is_none());
+  fn empty_event_list_resolves_an_unread_usage_object() {
+    // A session with no events yet has no tokens and, with no configured option, no window: both say unknown.
+    let usage = fold_usage::<Value>(&[], RunKind::Work, &registry(), None).unwrap();
+    assert!(usage["context_tokens"].is_null());
+    assert!(usage["context_full"].is_null());
+    assert!(usage["context_compact_at"].is_null());
+    assert_eq!(usage["model"], "");
   }
 
   #[test]
@@ -1386,14 +1375,14 @@ mod tests {
     // The thread's running total is the session cost. The resolver supplies the context only.
     write_events(&store, &meta.id, &[native_result(thread_id, 0.42)]);
 
-    let first = usage_owner.resolve_session_usage(&meta.id, &meta, None).unwrap().unwrap();
+    let first = usage_owner.resolve_session_usage(&meta.id, &meta).unwrap();
     assert_eq!(first["context_tokens"], 321);
     assert_eq!(first["context_full"], 12345);
     assert_eq!(first["model"], "gpt-5.5");
     assert_eq!(first["total_cost_usd"], 0.42);
     let first_resolver = usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
 
-    let second = usage_owner.resolve_session_usage(&meta.id, &meta, None).unwrap().unwrap();
+    let second = usage_owner.resolve_session_usage(&meta.id, &meta).unwrap();
     assert_eq!(second, first);
     let second_resolver = usage_owner.usage_resolvers.lock().unwrap()["codex"].as_ref().unwrap().clone();
     assert!(Arc::ptr_eq(&first_resolver, &second_resolver));
@@ -1420,12 +1409,12 @@ mod tests {
       ],
     );
 
-    let first = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let first = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
     assert_eq!(first["context_tokens"], 20);
     assert_eq!(first["total_cost_usd"], 0.1);
 
     store.append_chat_event(session_id, json!({"type": "result", "total_cost_usd": 0.2})).await.unwrap();
-    let appended = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let appended = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
     assert_eq!(appended["context_tokens"], 20);
     assert_eq!(appended["total_cost_usd"], 0.3);
 
@@ -1438,7 +1427,7 @@ mod tests {
       ],
     );
     store.clear_chat_events_cache(session_id);
-    let replaced = usage_owner.resolve_session_usage(session_id, &meta, None).unwrap().unwrap();
+    let replaced = usage_owner.resolve_session_usage(session_id, &meta).unwrap();
     assert_eq!(replaced["context_tokens"], 5);
     assert_eq!(replaced["total_cost_usd"], 0.4);
   }
@@ -1456,7 +1445,7 @@ mod tests {
         "model": "claude-fable-5-1"
       }),
     ];
-    let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry(), None).unwrap().unwrap();
+    let usage = fold_usage(&event_refs(&events), RunKind::ManagerTurn, &registry(), None).unwrap();
 
     assert_eq!(usage["context_tokens"], 9111);
 

@@ -233,23 +233,19 @@ async fn session_usage(
     Ok(usage) => usage,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let run_kind = charliebot_usage::usage_run_kind(&meta);
   let (usage, active_run_id) = if meta.profile == TaskProfile::Worker {
     match worker_transcript::load_worker_transcript(&features.store, &session_id) {
       Ok(transcript) => {
         let events = transcript.events.iter().map(Arc::as_ref).collect::<Vec<_>>();
-        (
-          usage_owner.resolve_events_usage(&session_id, &events, run_kind, cfg.get_backend_option(&meta.backend)),
-          transcript.active_run_id.clone(),
-        )
+        (usage_owner.resolve_events_usage(&session_id, &meta, &events), transcript.active_run_id.clone())
       }
       Err(error) => return store_error(error),
     }
   } else {
-    (usage_owner.resolve_session_usage(&session_id, &meta, cfg.get_backend_option(&meta.backend)), None)
+    (usage_owner.resolve_session_usage(&session_id, &meta), None)
   };
   let usage = match usage {
-    Ok(usage) => usage.unwrap_or(Value::Null),
+    Ok(usage) => usage,
     Err(error) => return store_error(error),
   };
   let mut payload = Map::new();

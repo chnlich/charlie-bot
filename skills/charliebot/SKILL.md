@@ -23,8 +23,9 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
    outside the work run and earlier work-run backends, then tries the writer first and another previously used member.
    A reviewer that already failed this work run stays excluded from its retries.
 4. A reviewer lands the task with `charliebot land`. On a gated landing, a single-commit branch supplies the PR title
-   from its subject and the PR body from its body. A branch of several commits lands as one squash commit and needs
-   an explicit `--title` and either `--body` or `--body-file` whether gated or not, both written by
+   from its subject and the PR body from its body. A linear branch of several commits lands as one squash commit.
+   A branch containing a merge keeps its history and must include the current base before landing. A branch of several
+   commits needs an explicit `--title` and either `--body` or `--body-file` whether gated or not, both written by
    `~/.claude/skills/writing-style/genres/commits-and-prs.md`.
    `--body` and `--body-file` are exclusive. An existing open PR is synchronized to the landed title and body, and a
    new draft PR uses them. A blank title or unreadable or blank body file fails before landing.

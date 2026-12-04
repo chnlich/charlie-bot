@@ -17,12 +17,13 @@ use charliebot_cli_common::resolve;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use clap::{Arg, Command};
 
-const ABOUT: &str = "Land an implement task: rebase, then move the base branch. Where the CI gate applies (the default \
+const ABOUT: &str = "Land an implement task, then move the base branch. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and move the base \
      only after CI passed on the head sha. Elsewhere, open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several commits \
-     lands as one squash commit whose subject is --title and whose body is --body or --body-file followed by the \
-     squashed commit subjects";
+     requires --title and --body or --body-file. A linear branch of several commits lands as one squash commit with \
+     those values and the squashed subjects. A branch containing a merge keeps its history; if the base has moved, \
+     merge the base into the branch before landing";
 
 /// The calling run's token from the run environment. The server sets it in every agent run; a shell outside a run
 /// has none.

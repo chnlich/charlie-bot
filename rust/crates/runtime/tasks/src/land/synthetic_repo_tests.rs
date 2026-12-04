@@ -1920,6 +1920,38 @@ async fn a_main_push_from_outside_starts_another_rebase_round() {
   assert!(ancestry.success(), "the outside commit stays under the landing");
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_merge_with_a_moved_base_is_refused_without_rewriting() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let side = task_clone(root.path(), "side");
+  let dev = head(&side);
+  git_ok(&work, &["fetch", "-q", "origin", "side"]);
+  git_ok(&work, &["merge", "-q", "--no-ff", "origin/side", "-m", "Merge side"]);
+  git_ok(&work, &["push", "-q", "origin", "task"]);
+  let sha = head(&work);
+  let ctx = venue(&work, "task", SESSION_F);
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  write_landing_record(&ctx.session_dir, &queue_record(504, &sha)).expect("the landing record is written");
+  let base = push_main_commit(&remote_work).await.expect("main moves");
+  let remote = QueueRemote::new(&remote_work, &[(&sha, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+
+  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE, Duration::from_secs(60)).await
+  {
+    Err(error) => format!("{error:#}"),
+    Ok(_) => panic!("a merge with a moved base must not land"),
+  };
+
+  assert!(error.contains("merge origin/main") && error.contains("resolve any"), "{error}");
+  assert_eq!(head(&work), sha);
+  assert_eq!(git_async(&root.path().join("origin.git"), &["rev-parse", "main"]).await.unwrap(), base);
+  git_ok(&work, &["merge-base", "--is-ancestor", &dev, "HEAD"]);
+}
+
 /// A queued head of two commits, from a landing that predates the squash, lands as one commit: the title and body of its
 /// draft PR, the squashed subjects, and the head's tree.
 #[tokio::test]

@@ -522,6 +522,79 @@ fn several_commits_land_as_one_commit_whose_tree_is_the_branch_head() {
   );
 }
 
+fn merge_dev(venue: &Venue) -> String {
+  git(&venue.repo, &["switch", "-q", "-c", "dev"]);
+  commit(&venue.repo, "dev-one.txt");
+  let dev = commit(&venue.repo, "dev-two.txt");
+  git(&venue.repo, &["push", "-q", "origin", "dev"]);
+  git(&venue.worktree, &["fetch", "-q", "origin", "dev"]);
+  git(&venue.worktree, &["merge", "-q", "--no-ff", "origin/dev", "-m", "Merge dev"]);
+  dev
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_single_merge_lands_with_both_parents() {
+  let venue = Venue::new(false);
+  git(&venue.worktree, &["reset", "--hard", "origin/main"]);
+  let first_parent = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let dev = merge_dev(&venue);
+  let merge = git(&venue.worktree, &["rev-parse", "HEAD"]);
+
+  let (code, record) = venue.land_with_args(&[]);
+
+  assert_eq!(code, 0, "{record}");
+  assert_eq!(record["sha"], merge);
+  assert_eq!(git(&venue.origin, &["rev-parse", "main^1"]), first_parent);
+  assert_eq!(git(&venue.origin, &["rev-parse", "main^2"]), dev);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_multi_commit_merge_lands_without_rewriting_history() {
+  let venue = Venue::new(false);
+  let dev = merge_dev(&venue);
+  commit(&venue.worktree, "after-merge.txt");
+  let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let missing = venue.land_output();
+  assert!(!missing.status.success());
+  assert!(String::from_utf8_lossy(&missing.stderr).contains("--title"));
+
+  let (code, record) = venue.land_with_args(&["--title", "Change", "--body", "Description"]);
+
+  assert_eq!(code, 0, "{record}");
+  assert_eq!(record["sha"], head);
+  git(&venue.origin, &["merge-base", "--is-ancestor", &dev, "main"]);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_merge_branch_with_a_moved_base_is_refused_without_rewriting() {
+  let venue = Venue::new(false);
+  let dev = merge_dev(&venue);
+  let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  git(&venue.repo, &["switch", "-q", "main"]);
+  let base = commit(&venue.repo, "moved.txt");
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+
+  let output = venue.land_output_with_args(&["--title", "Change", "--body", "Description"]);
+
+  assert!(!output.status.success());
+  let error = String::from_utf8_lossy(&output.stderr);
+  assert!(error.contains("merge origin/main") && error.contains("resolve any"), "{error}");
+  assert_eq!(git(&venue.worktree, &["rev-parse", "HEAD"]), head);
+  assert_eq!(git(&venue.origin, &["rev-parse", "main"]), base);
+  git(&venue.worktree, &["merge-base", "--is-ancestor", &dev, "HEAD"]);
+
+  git(&venue.worktree, &["merge", "-q", "--no-ff", "origin/main", "-m", "Merge main"]);
+  let resumed_head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let (code, record) = venue.land_with_args(&["--title", "Change", "--body", "Description"]);
+  assert_eq!(code, 0, "{record}");
+  assert_eq!(record["sha"], resumed_head);
+  git(&venue.origin, &["merge-base", "--is-ancestor", &dev, "main"]);
+  git(&venue.origin, &["merge-base", "--is-ancestor", &base, "main"]);
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once() {

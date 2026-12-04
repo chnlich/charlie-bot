@@ -690,8 +690,9 @@ When a merge outside a round needs that new review, it leaves the pull request o
 The merge checks the verdict on its head, a web page change's screenshots, and the review record's reads of the
 screenshots that the body names. Its squash message comes from the pull request's title and body, which the posting
 script checks before it sends them.
-`charliebot land` squashes a branch of several commits into one commit on main, whose subject is its `--title` and
-whose body is its `--body` or `--body-file` text followed by the squashed commit subjects.
+`charliebot land` squashes a linear branch of several commits into one commit on main, whose subject is its `--title`
+and whose body is its `--body` or `--body-file` text followed by the squashed commit subjects. A branch that contains a
+merge keeps its history and lands without a squash.
 
 Read a red check with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --log-failed`.
 The failure class selects the fix steps below.

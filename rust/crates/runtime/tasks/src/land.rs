@@ -73,6 +73,7 @@ use crate::review_text;
 use crate::web_screenshots;
 
 pub(crate) mod ci_gate;
+mod history;
 mod shared;
 mod squash;
 pub(crate) use ci_gate::CiSnapshot;
@@ -798,7 +799,7 @@ async fn land_in(
   let changed = changed_paths(&ctx.worktree, &base_ref).await?;
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
-  let commits = commits_ahead(&ctx.worktree, published).await?;
+  let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
   let commit_views: Vec<String> =
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
@@ -1360,8 +1361,7 @@ async fn report_body(worktree: &Path, published_base: &str, options: &LandOption
   })
 }
 
-/// Appends each View line to the head commit's trailer block. The head is the one commit a landing publishes
-/// (`squash::squash_landing` makes it), so the trailer must be in that commit before the push, and a later release
+/// Appends each View line to the head commit's trailer block, before the push, so a later release
 /// switch reads the `View:` trailers back from the commits it moved across.
 async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Result<()> {
   if views.is_empty() {
@@ -1419,6 +1419,7 @@ async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<Reb
     (false, _, err) if merge_base_unknown(&err) => {}
     (false, _, err) => anyhow::bail!("git merge-base --is-ancestor {base_ref} HEAD failed: {err}"),
   }
+  history::refuse_rebase_of_merge(worktree, base_ref).await?;
   let (ok, out, err) = git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
   if ok {
     return Ok(RebaseStep::Rewrote);

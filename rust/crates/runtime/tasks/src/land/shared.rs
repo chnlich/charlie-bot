@@ -21,9 +21,8 @@ pub(super) const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// PR text supplied to `charliebot land`. On a gated path an omitted value derives from the task branch's single
-/// commit. A branch of several commits needs both values on every path: they become the title and body of the one
-/// commit that lands (`squash::squash_landing`). `evidence_dir` holds the demo and the screenshots that a
-/// web page change's body names by file name.
+/// commit. A branch of several commits needs both values on every path; a linear branch uses them in its squash commit.
+/// `evidence_dir` holds the demo and the screenshots that a web page change's body names by file name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LandOptions {
   pub title: Option<String>,
@@ -191,11 +190,12 @@ pub(crate) struct ResolvedPrText {
   pub(super) body: String,
 }
 
-/// The commits the task branch holds ahead of the published base, each as its subject and body (`commits_ahead`).
+/// The first-parent commits the task branch holds ahead of the published base, each as its subject and body.
 pub(super) async fn commits_ahead(worktree: &Path, published_base: &str) -> anyhow::Result<Vec<CommitMessage>> {
   let range = format!("origin/{published_base}..HEAD");
   let (ok, out, err) =
-    git::git_stdout(worktree, &["log", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log").await;
+    git::git_stdout(worktree, &["log", "--first-parent", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log")
+      .await;
   if !ok {
     anyhow::bail!("git log {range} failed: {err}");
   }

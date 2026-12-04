@@ -1,14 +1,13 @@
-//! The squash of a branch's commits into the one commit a landing publishes.
+//! Squash linear branch histories while preserving histories that contain merges.
 //!
-//! A landing moves the base branch with one commit, whatever the branch holds. The commit's tree is the branch head's
+//! A linear branch of several commits lands as one commit. The commit's tree is the branch head's
 //! tree, its parent is the base tip, and its message is the landing's title, its body, the subjects of the commits it
 //! replaces (oldest first), and each `View:` trailer those commits carry, once. The CI gate tests that commit, so the
-//! commit that passed CI is the commit that reaches the base. A branch of one commit keeps its commit.
+//! commit that passed CI is the commit that reaches the base. A branch of one commit or with a merge keeps its history.
 //!
 //! `squash_landing` runs in the `land` call after its rebase, with the title and body the call gives. `squash_queued`
-//! runs in a queued landing after its rebase: a head that still holds several commits, from a landing queued before
-//! this squash, takes the title and body of its draft PR, which `ensure_draft_pr` set to the landed text. A head with no
-//! draft PR has no text to squash under, so it is refused.
+//! runs in a queued landing after its rebase: a linear head that still holds several commits takes the title and body
+//! of its draft PR. A head with no draft PR has no text to squash under, so it is refused.
 
 use std::path::Path;
 
@@ -22,14 +21,16 @@ use crate::git;
 use crate::web_screenshots;
 
 /// Squashes the branch's commits past `published` into one commit under the title and body of `options`. A branch of
-/// one commit is left as it is. A branch of several commits without both values is refused by `resolve_pr_text`
-/// before anything changes.
+/// one commit or a merge keeps its history. A branch of several commits needs both values.
 pub(crate) async fn squash_landing(ctx: &TaskLanding, published: &str, options: &LandOptions) -> anyhow::Result<()> {
   let commits = commits_ahead(&ctx.worktree, published).await?;
   if commits.len() <= 1 {
     return Ok(());
   }
   let text = resolve_pr_text(&commits, options)?;
+  if super::history::has_merge(&ctx.worktree, &format!("origin/{published}")).await? {
+    return Ok(());
+  }
   write_squash(&ctx.worktree, published, &commits, &text).await
 }
 
@@ -45,10 +46,13 @@ pub(crate) async fn squash_queued<R: LandRemote>(
   if commits.len() <= 1 {
     return Ok(());
   }
+  if super::history::has_merge(&ctx.worktree, &format!("origin/{published}")).await? {
+    return Ok(());
+  }
   let Some(pr_url) = pr_url else {
     anyhow::bail!(
       "task session {} has a queued head of {} commits ahead of {published} and no draft PR that names its squash \
-       commit; `charliebot land` must run again with --title and --body or --body-file",
+       text; `charliebot land` must run again with --title and --body or --body-file",
       ctx.session_id,
       commits.len()
     );

@@ -115,7 +115,10 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
   event_hooks
     .as_object_mut()
     .expect("Claude hook settings are an object")
-    .insert(PRE_TOOL_USE_HOOK_EVENT.to_string(), json!([{"matcher": "Bash", "hooks": hooks}]));
+    .insert(
+      PRE_TOOL_USE_HOOK_EVENT.to_string(),
+      json!([{"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks}]),
+    );
 }
 
 /// The read-budget hook entry: one command that checks this run's counted total on every tool

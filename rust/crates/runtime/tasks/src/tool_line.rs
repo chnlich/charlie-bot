@@ -1,5 +1,6 @@
 //! The one-line form of a chat tool call, shared by `charliebot session dialog` and the handoff summary.
 
+use charliebot_core::event_types::SHELL_TOOL;
 use charliebot_core::text_repr::{self, ONE_LINE_JSON};
 use serde_json::Value;
 
@@ -8,7 +9,7 @@ use serde_json::Value;
 pub fn tool_input_first_line(tool: &Value) -> String {
   let rendered = match tool.get("input") {
     Some(Value::Object(input)) => {
-      let is_bash = matches!(tool.get("name").and_then(Value::as_str), Some("Bash") | Some("bash"));
+      let is_bash = matches!(tool.get("name").and_then(Value::as_str), Some(SHELL_TOOL) | Some("bash"));
       match (is_bash, input.get("command")) {
         (true, Some(Value::String(command))) => command.clone(),
         _ => text_repr::json_dumps(&Value::Object(input.clone()), &ONE_LINE_JSON),

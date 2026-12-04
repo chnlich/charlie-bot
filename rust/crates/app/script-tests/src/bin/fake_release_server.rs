@@ -22,7 +22,7 @@ use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
-use charliebot_core::event_types::{self, READ_TOOL};
+use charliebot_core::event_types::{self, READ_TOOL, SHELL_TOOL};
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
@@ -446,7 +446,7 @@ impl Server {
       if self.behavior.output == "message" {
         messages.push(json!({"role": "assistant", "content": "HELLO", "id": "probe-reply"}));
       } else if self.behavior.output == "tool" {
-        draft = json!({"role": "assistant", "content": "", "tools": [{"name": "Bash"}]});
+        draft = json!({"role": "assistant", "content": "", "tools": [{"name": SHELL_TOOL}]});
       }
     }
     json!({
@@ -626,9 +626,9 @@ fn append_config_key(home: &Path, key: &str) -> io::Result<()> {
 fn first_command_lines(kind: &str) -> io::Result<Vec<u8>> {
   let (tool, is_error, output) = match kind {
     "none" => return Ok(Vec::new()),
-    "ok" => ("Bash", false, "abc1234"),
-    "ok-no-output" => ("Bash", false, ""),
-    "failed" => ("Bash", true, "abc1234"),
+    "ok" => (SHELL_TOOL, false, "abc1234"),
+    "ok-no-output" => (SHELL_TOOL, false, ""),
+    "failed" => (SHELL_TOOL, true, "abc1234"),
     "not-command" => (READ_TOOL, false, "abc1234"),
     other => return Err(io::Error::other(format!("no first command kind {other:?}"))),
   };

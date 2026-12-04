@@ -290,9 +290,9 @@ fn first_command(events: &[Value]) -> (String, String) {
 fn record_first_result(kind: &mut Option<&'static str>, tool: &str, is_error: bool, has_output: bool) {
   if kind.is_none() {
     *kind = Some(match (tool, is_error, has_output) {
-      ("Bash", false, true) => "command-ok",
-      ("Bash", false, false) => "command-no-output",
-      ("Bash", true, _) => "command-failed",
+      (event_types::SHELL_TOOL, false, true) => "command-ok",
+      (event_types::SHELL_TOOL, false, false) => "command-no-output",
+      (event_types::SHELL_TOOL, true, _) => "command-failed",
       _ => "not-command",
     });
   }

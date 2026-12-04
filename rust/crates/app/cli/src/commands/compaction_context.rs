@@ -32,7 +32,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
 use charliebot_core::config;
-use charliebot_core::event_types::{ASSISTANT, READ_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE};
+use charliebot_core::event_types::{ASSISTANT, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE};
 use charliebot_core::home;
 use charliebot_core::json_loads;
 use charliebot_core::paths;
@@ -243,7 +243,7 @@ fn reads_from_tool(block: &serde_json::Map<String, Value>) -> Vec<(String, Optio
         .map(|(name, directory)| (name, Some(named_path(&directory)), None))
         .collect()
     }
-    Some("Bash") => {
+    Some(SHELL_TOOL) => {
       let Some(Value::String(command)) = tool_input.get("command") else { return Vec::new() };
       if !command.contains("SKILL.md") {
         return Vec::new();

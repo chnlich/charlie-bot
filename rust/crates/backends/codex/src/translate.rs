@@ -4,7 +4,7 @@
 //! new part.
 
 use anyhow::{Context, bail};
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
@@ -30,7 +30,7 @@ pub const FILE_WRITE: &str = event_types::FILE_WRITE;
 /// whether the completed output is turned into text)). The output is `aggregated_output` first (codex-cli 0.157.0
 /// writes a command's output there), and `output` when that key is absent or null.
 const TOOL_ITEM_SPECS: &[(&str, (&str, &str, bool))] =
-  &[("command_execution", ("Bash", "command", false)), ("web_search", (TOOL_NAME, "query", true))];
+  &[("command_execution", (SHELL_TOOL, "command", false)), ("web_search", (TOOL_NAME, "query", true))];
 
 /// Translates one codex run's events. A fresh translator starts a run.
 pub struct CodexTranslator {

@@ -6,7 +6,7 @@
 //! it did before subagents were shown.
 
 use charliebot_core::event_types::{
-  EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR, READ_TOOL, TOOL_INPUT_FILE_PATH, WRITE_TOOL,
+  EDIT_TOOL, GLOB_TOOL, GREP_TOOL, IS_ERROR, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH, WRITE_TOOL,
 };
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
@@ -385,7 +385,7 @@ pub fn tool_preview(tool: Value) -> Value {
 
 fn input_read_fields(name: Option<&Value>, input: &serde_json::Map<String, Value>) -> Vec<String> {
   match name.and_then(Value::as_str) {
-    Some("Bash" | "bash") => vec!["command".to_string()],
+    Some(SHELL_TOOL | "bash") => vec!["command".to_string()],
     Some(READ_TOOL | EDIT_TOOL | WRITE_TOOL) => vec![TOOL_INPUT_FILE_PATH.to_string()],
     Some(GLOB_TOOL) => vec!["pattern".to_string()],
     Some(GREP_TOOL) => vec!["pattern".to_string(), "path".to_string()],

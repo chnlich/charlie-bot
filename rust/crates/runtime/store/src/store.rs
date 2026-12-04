@@ -21,11 +21,13 @@ use uuid::Uuid;
 use crate::aggregator::MessageAggregator;
 use crate::chat_event_type::ChatEventType;
 use crate::control::ControlLock;
+use crate::event_cache_ledger::EventCacheLedger;
 use crate::event_state::EventReadCaches;
 use crate::event_types::SharedChatEvent;
 use crate::held_run_lists::HeldRunLists;
 use crate::hooks::{EventRenderer, RuntimeEventHooks};
 use crate::layout;
+use crate::lock::lock;
 use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata, SessionStatus,
   THREAD_DECLARED_FIELDS, UtcDateTime,
@@ -395,6 +397,11 @@ pub struct Store {
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) events_cache: StdMutex<HashMap<String, Arc<StdMutex<Option<CachedChatEvents>>>>>,
+  /// The sessions whose parsed logs `events_cache` holds, for the bound's least-recently-used eviction.
+  pub(crate) event_cache_ledger: Arc<StdMutex<EventCacheLedger>>,
+  /// The bound that tests set in place of the constant; zero means the constant.
+  #[cfg(test)]
+  pub(crate) event_cache_test_bound: std::sync::atomic::AtomicUsize,
   pub(crate) node_facts_cache: StdMutex<HashMap<String, CachedNodeFacts>>,
   pub(crate) run_facts_memo: StdMutex<RunFactsMemo>,
   pub(crate) event_read_caches: StdMutex<EventReadCaches>,
@@ -511,6 +518,9 @@ impl Store {
       subtree_roots_cache: StdMutex::new(None),
       metadata_locks: StdMutex::new(HashMap::new()),
       events_cache: StdMutex::new(HashMap::new()),
+      event_cache_ledger: Arc::new(StdMutex::new(EventCacheLedger::default())),
+      #[cfg(test)]
+      event_cache_test_bound: std::sync::atomic::AtomicUsize::new(0),
       node_facts_cache: StdMutex::new(HashMap::new()),
       run_facts_memo: StdMutex::new(RunFactsMemo::default()),
       event_read_caches: StdMutex::new(EventReadCaches::default()),
@@ -593,9 +603,14 @@ impl Store {
     self.next_events_cache_generation.fetch_add(1, Ordering::Relaxed)
   }
 
+  /// The session's cache entry. Every access goes through here, so each one counts as a use for the bound's LRU order.
   pub(crate) fn events_cache_entry(&self, session_id: &str) -> Arc<StdMutex<Option<CachedChatEvents>>> {
-    let mut cache = self.events_cache.lock().expect("event cache mutex is not poisoned");
-    Arc::clone(cache.entry(session_id.to_string()).or_insert_with(|| Arc::new(StdMutex::new(None))))
+    let entry = {
+      let mut cache = self.events_cache.lock().expect("event cache mutex is not poisoned");
+      Arc::clone(cache.entry(session_id.to_string()).or_insert_with(|| Arc::new(StdMutex::new(None))))
+    };
+    lock(&self.event_cache_ledger, "event cache ledger mutex").touch(session_id);
+    entry
   }
 
   /// The metadata file for `session_id`.

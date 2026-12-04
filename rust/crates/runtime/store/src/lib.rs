@@ -12,6 +12,10 @@ mod control;
 pub mod control_events;
 mod cron_binding;
 mod error;
+mod event_cache;
+mod event_cache_ledger;
+#[cfg(test)]
+mod event_cache_tests;
 mod event_state;
 mod event_types;
 mod events;

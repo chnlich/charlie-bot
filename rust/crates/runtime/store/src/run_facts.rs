@@ -57,6 +57,14 @@ impl RunFactsMemo {
     }
   }
 
+  /// Drop the event list that the entry keyed by `identity` retains, after the parsed-log cache evicts that list. The
+  /// entry's facts stay, so a read that finds the entry answers as it did before the eviction.
+  pub(crate) fn release_events(&mut self, identity: &Arc<()>) {
+    if let Some(entry) = self.entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.identity, identity)) {
+      entry.events = Arc::new(Vec::new());
+    }
+  }
+
   #[cfg(test)]
   pub(crate) fn len(&self) -> usize {
     self.entries.len()

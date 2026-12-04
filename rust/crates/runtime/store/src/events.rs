@@ -2,8 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, TryLockError};
 use std::time::Instant;
 
 use charliebot_core::{fsutil, str_methods, text_repr};
@@ -99,9 +99,14 @@ impl Store {
     let line_bytes = appended?;
     self.record_appended_line_count(&path, before, line_bytes)?;
     let compact = ChatEvent::from_value(&event);
+    let mut cached_events = None;
     if let Some(cached) = cache.as_mut() {
       Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
       lock(&self.run_facts_memo, "run facts memo mutex").refresh_events(&cached.identity, Arc::clone(&cached.events));
+      cached_events = Some(cached.events.len());
+    }
+    if let Some(events) = cached_events {
+      self.cached_events_changed(session_id, events);
     }
     let kind = compact.get("type").and_then(CompactValue::as_str);
     drop(cache);
@@ -958,6 +963,7 @@ impl Store {
     let Some(cache_entry) = cache_entry else { return };
     let mut cache = lock(&cache_entry, "session event cache mutex");
     *cache = None;
+    lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
   }
 
   /// Count one live-history change: a write this store attempted, or one a caller announced by clearing the parsed cache.
@@ -974,29 +980,14 @@ impl Store {
   ///
   /// The per-session cache entry stays in the map. An append or cold read that holds its lock keeps its exclusion,
   /// so the next read sees every event that the file holds. The node's task state stays keyed by the log file's identity
-  /// when a fold covers the whole cached list (see [`Store::seal_node_state`]). The run-facts memo keeps the current
-  /// event list under its bounded identity key, so a later reload has a new key.
+  /// when a fold covers the whole cached list (see [`Store::seal_node_state`]). The run-facts memo releases the dropped
+  /// list and keeps its facts under the list's identity, so a later reload has a new key.
   pub fn evict_recovery_history(&self, session_id: &str) {
     let cache_entry = lock(&self.events_cache, "event cache mutex").get(session_id).cloned();
     match cache_entry {
       Some(cache_entry) => {
-        // The seal runs under the session lock, so no reload or append moves the file between the take and the seal.
         let mut cache = lock(&cache_entry, "session event cache mutex");
-        let evicted = cache.take().and_then(|cached| match FileIdentity::read(&self.chat_events_path(session_id)) {
-          Ok(identity) => {
-            identity.map(|identity| (cached.generation, cached.events.len(), identity, Arc::clone(&cached.identity)))
-          }
-          Err(error) => {
-            // The next read of this node reads the file again and returns the error.
-            tracing::warn!(session_id = %session_id, error = %error, "node_state_seal_skipped");
-            None
-          }
-        });
-        self.seal_node_state(session_id, evicted.clone());
-        self.seal_node_facts(
-          session_id,
-          evicted.map(|(generation, covered, identity, _)| (generation, covered, identity)),
-        );
+        self.evict_cached_events(session_id, &mut cache);
       }
       None => {
         self.seal_node_state(session_id, None);
@@ -1022,6 +1013,7 @@ impl Store {
       identity: Arc::new(()),
       events: Arc::clone(&events),
     });
+    self.cached_events_changed(session_id, events.len());
     Ok(events)
   }
 
@@ -1045,6 +1037,7 @@ impl Store {
       identity: Arc::new(()),
       events: Arc::clone(&events),
     });
+    self.cached_events_changed(session_id, events.len());
     Ok(Some(events))
   }
 
@@ -1060,7 +1053,7 @@ impl Store {
     }
     let started = Instant::now();
     let read = ndjson::read_file_compact_sized_until(path, should_stop);
-    Self::log_whole_log_load(path, started);
+    self.log_whole_log_load(path, started);
     let (events, bytes) = read?;
     self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
     Ok(events)
@@ -1070,21 +1063,30 @@ impl Store {
     Ok(self.read_chat_events_file_until(path, &mut || false)?.expect("a read that no stop request ends returns events"))
   }
 
-  /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size and wall time, so a
-  /// slow boot names the log it waited on. One line per large load. Grepping the event name counts them.
-  fn log_whole_log_load(path: &Path, started: Instant) {
+  /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size, wall time and the
+  /// parsed-log cache's totals as the load found them, so a slow boot names the log it waited on and the cache's growth
+  /// shows against the server's memory. One line per large load. Grepping the event name counts them.
+  fn log_whole_log_load(&self, path: &Path, started: Instant) {
     let bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
     if bytes >= WHOLE_LOG_LOGGED_BYTES {
-      tracing::info!(target: "charliebot_store", path = %path.display(), bytes, elapsed_ms = started.elapsed().as_millis() as u64, "chat_events_file_read");
+      let (cached_sessions, cached_events) = self.events_cache_totals();
+      tracing::info!(target: "charliebot_store", path = %path.display(), bytes, elapsed_ms = started.elapsed().as_millis() as u64, cached_sessions, cached_events, "chat_events_file_read");
     }
   }
 
   /// The number of sessions whose live events are cached, and the number of cached events across them.
+  ///
+  /// An entry that another thread holds is left out: its holder is reading or writing that session. A whole-log load
+  /// calls this while it holds its own entry, so this never waits on a lock.
   pub fn events_cache_totals(&self) -> (usize, usize) {
     let entries: Vec<_> = lock(&self.events_cache, "event cache mutex").values().cloned().collect();
-    entries.iter().fold((0, 0), |(sessions, events), entry| match lock(entry, "session event cache mutex").as_ref() {
-      Some(cached) => (sessions + 1, events + cached.events.len()),
-      None => (sessions, events),
+    entries.iter().fold((0, 0), |(sessions, events), entry| match entry.try_lock() {
+      Ok(cache) => match cache.as_ref() {
+        Some(cached) => (sessions + 1, events + cached.events.len()),
+        None => (sessions, events),
+      },
+      Err(TryLockError::WouldBlock) => (sessions, events),
+      Err(TryLockError::Poisoned(_)) => panic!("session event cache mutex is not poisoned"),
     })
   }
 
@@ -1224,6 +1226,8 @@ impl Store {
     let generation = self.next_events_cache_generation.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     let read_hook = lock(&self.event_read_hook, "event read hook mutex").clone();
+    let ledger = Arc::clone(&self.event_cache_ledger);
+    let ledger_session = session_id.to_string();
     let (events, read_bytes) = tokio::task::spawn_blocking(move || {
       let mut cache = lock(&cache_entry, "session event cache mutex");
       if let Some(cached) = cache.as_ref() {
@@ -1237,6 +1241,7 @@ impl Store {
       let events: Arc<Vec<SharedChatEvent>> =
         Arc::new(events.expect("a read that no stop request ends returns events").into_iter().map(Arc::new).collect());
       *cache = Some(CachedChatEvents { generation, identity: Arc::new(()), events: Arc::clone(&events) });
+      lock(&ledger, "event cache ledger mutex").record(&ledger_session, events.len());
       Ok((events, Some(bytes)))
     })
     .await
@@ -1244,6 +1249,8 @@ impl Store {
     if let Some(bytes) = read_bytes {
       self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
       self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
+      // The entry lock is released here, so the bound may evict other sessions.
+      self.keep_event_cache_within_bound(session_id);
     }
     Ok(events)
   }

@@ -1,5 +1,5 @@
-// The shaping proxy as a command, for the perf loop's slow-network measure. It carries one trial server's tunnels over
-// the bench's link: the same ShapingProxy at the link in profile.mjs, so the loads and the bench's scenarios share one
+// Shaping-proxy command for relay.mjs. relay.mjs runs the shaping proxy as a command and serves a target URL
+// under the link profile, applying the
 // link model.
 //
 //   node dev/poor-network/relay.mjs --target "$CHARLIEBOT_SERVE_URL"

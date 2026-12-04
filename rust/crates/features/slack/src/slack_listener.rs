@@ -114,11 +114,10 @@ async fn accept_app_mention(
 }
 
 /// The acceptance of one thread message, which arms its followed session when the message is eligible. A colleague's
-/// message arms it only when the admission check passes. `team_id` is the envelope's top-level `team_id`. A failure
-/// for a listed sender sends the owner one DM.
+/// message arms it only when the admission check passes. The workspace id is the message's own `team` or `team_id`.
+/// A failure for a listed sender sends the owner one DM.
 pub async fn handle_thread_message(
   event: &Value,
-  team_id: Option<&str>,
   features: &Arc<FeatureContext>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
@@ -133,7 +132,7 @@ pub async fn handle_thread_message(
     return Ok(None);
   }
   let sender = event.get("user").and_then(Value::as_str).expect("a listed message has a user");
-  let result = accept_thread_message(event, thread_ts, team_id, features, &client, slack_config, is_colleague).await;
+  let result = accept_thread_message(event, thread_ts, features, &client, slack_config, is_colleague).await;
   if let Err(error) = &result {
     notify_handler_failure(features, THREAD_MESSAGE_CHECK, event, sender, error).await;
   }
@@ -143,7 +142,6 @@ pub async fn handle_thread_message(
 async fn accept_thread_message(
   event: &Value,
   thread_ts: &str,
-  team_id: Option<&str>,
   features: &Arc<FeatureContext>,
   client: &Arc<SlackClient>,
   slack_config: &SlackConfig,
@@ -151,7 +149,9 @@ async fn accept_thread_message(
 ) -> Result<Option<String>, ThreadReplyError> {
   let channel_id = required_text(event, "channel")?;
   let message_ts = required_text(event, "ts")?;
-  let team_id = required_team_id(team_id)?;
+  let team_id = truthy_text(event.get("team"))
+    .or_else(|| truthy_text(event.get("team_id")))
+    .ok_or_else(|| ThreadReplyError::failure("Slack message has no team id"))?;
   let session_id = summon_session_id(team_id, channel_id, thread_ts);
   if is_colleague {
     let sender = required_text(event, "user")?;
@@ -168,7 +168,8 @@ async fn accept_thread_message(
   .await
 }
 
-/// The workspace id of an envelope. The listener reads it only from the envelope's top-level `team_id`.
+/// The workspace id of an app_mention: the envelope's top-level `team_id`, since an app_mention inner event carries no
+/// team field.
 fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
   team_id
     .ok_or_else(|| ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, "Slack event envelope has no team_id"))
@@ -289,10 +290,11 @@ async fn serve_socket_mode(
     let Some(inner) = inner.filter(|event| is_truthy(event)) else {
       continue;
     };
-    // The workspace id is the payload's top-level `team_id`: Slack documents it as the workspace the event occurred in.
-    let team_id = envelope.get("payload").and_then(|payload| truthy_text(payload.get("team_id")));
     match inner.get("type").and_then(Value::as_str) {
       Some("app_mention") => {
+        // The workspace id is the payload's top-level `team_id`. Slack documents it as the workspace the event
+        // occurred in, and an app_mention inner event carries no team field.
+        let team_id = envelope.get("payload").and_then(|payload| truthy_text(payload.get("team_id")));
         let channel = inner.get("channel");
         let thread_ts = truthy_text(inner.get("thread_ts")).or_else(|| truthy_text(inner.get("ts")));
         let slack_user = inner.get("user");
@@ -314,7 +316,7 @@ async fn serve_socket_mode(
         }
       }
       Some("message") => {
-        if let Err(error) = handle_thread_message(inner, team_id, features, Arc::clone(&client)).await {
+        if let Err(error) = handle_thread_message(inner, features, Arc::clone(&client)).await {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get("channel"),
@@ -539,7 +541,8 @@ mod tests {
   use charliebot_registry::colleague_gate::ColleagueGate;
 
   const TS: &str = "1700000000.000100";
-  /// The envelope's top-level `team_id` in these tests. The inner events carry no team field, as Slack sends them.
+  /// The workspace id in these tests: the envelope's top-level `team_id` for an app_mention, which Slack sends with no
+  /// team field inside, and the `team` field of a thread message.
   const TEAM: &str = "T_TEST";
 
   fn mention() -> Value {
@@ -846,13 +849,14 @@ mod tests {
     home.thread_session(&session_id, TS).await;
     let event = json!({
       "type": "message",
+      "team": TEAM,
       "channel": "C_TEST",
       "user": COLLEAGUE,
       "thread_ts": TS,
       "ts": LATER_TS,
     });
 
-    let armed = handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed, None);
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -972,13 +976,14 @@ mod tests {
       }
       let event = json!({
         "type": "message",
+        "team": TEAM,
         "channel": "C_TEST",
         "user": "U_ALLOWED",
         "thread_ts": thread_ts,
         "ts": message_ts,
       });
 
-      let armed = handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&client)).await.unwrap();
+      let armed = handle_thread_message(&event, &home.features, Arc::clone(&client)).await.unwrap();
 
       assert_eq!(armed.as_deref(), Some(session_id.as_str()));
       let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -1053,17 +1058,23 @@ mod tests {
       .unwrap()
       .expect("the Slack session remains present");
     for event in [
-      json!({"type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"}),
-      json!({"type": "message", "subtype": "message_deleted", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"}),
-      json!({"type": "message", "bot_id": "B_TEST", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"}),
-      json!({"type": "message", "user": "U_OTHER", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"}),
-      json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": TS}),
-      json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000040"}),
+      json!({
+        "type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "team": TEAM,
+        "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200",
+      }),
+      json!({
+        "type": "message", "subtype": "message_deleted", "user": "U_ALLOWED", "team": TEAM,
+        "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200",
+      }),
+      json!({"type": "message", "bot_id": "B_TEST", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+        "ts": "1700000000.000200"}),
+      json!({"type": "message", "user": "U_OTHER", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+        "ts": "1700000000.000200"}),
+      json!({"type": "message", "user": "U_ALLOWED", "team": TEAM, "channel": "C_TEST", "thread_ts": TS, "ts": TS}),
+      json!({"type": "message", "user": "U_ALLOWED", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+        "ts": "1700000000.000040"}),
     ] {
-      assert_eq!(
-        handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(),
-        None
-      );
+      assert_eq!(handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
     }
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
     assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
@@ -1105,6 +1116,8 @@ mod tests {
     assert_eq!(home.features.store.load_chat_events_sync(&session.id).unwrap(), events_before);
   }
 
+  /// An app_mention whose inner event has no team field, as Slack sends it. The envelope's `team_id` names the
+  /// workspace, and the mention is summoned from the socket frame.
   #[tokio::test]
   async fn envelope_team_id_admits_a_mention_whose_inner_event_has_no_team() {
     let home = Home::new();
@@ -1161,19 +1174,20 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_listed_thread_message_without_an_envelope_team_sends_one_owner_dm() {
+  async fn a_listed_thread_message_without_an_inner_team_is_rejected_and_sends_one_owner_dm() {
     let home = Home::new();
     let api = FakeApi::start(&[]).await;
     let event =
       json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"});
 
-    let result = handle_thread_message(&event, None, &home.features, Arc::clone(&api.client)).await;
+    let result = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await;
     assert!(result.is_err());
     let dms = home.owner_dms();
     assert_eq!(dms.len(), 1, "{dms:?}");
-    for expected in ["thread message handler", "C_TEST", TS, "U_ALLOWED", "Slack event envelope has no team_id"] {
+    for expected in ["thread message handler", "C_TEST", TS, "U_ALLOWED"] {
       assert!(dms[0].contains(expected), "{}", dms[0]);
     }
+    assert!(home.launches().is_empty());
   }
 
   #[tokio::test]

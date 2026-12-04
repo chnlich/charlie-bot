@@ -12,14 +12,15 @@ use crate::slack_listener::{SlackThreadAdapter, handle_thread_message, summon_se
 use crate::test_support::{FakeApi, Home};
 
 const TS: &str = "1700000000.000100";
-/// The envelope's top-level `team_id` in these tests. The inner events carry no team field, as Slack sends them.
+/// The workspace id of a thread message, carried in its inner event's `team` field.
 const TEAM: &str = "T_TEST";
 const COLLEAGUE: &str = "U_COLLEAGUE";
 const LATER_TS: &str = "1700000000.000200";
 
 /// A message event in the followed thread `TS` from `user`, with the subtype Slack puts on it when there is one.
 fn thread_event(subtype: Option<&str>, user: &str, ts: &str) -> Value {
-  let mut event = json!({"type": "message", "channel": "C_TEST", "user": user, "thread_ts": TS, "ts": ts});
+  let mut event =
+    json!({"type": "message", "team": TEAM, "channel": "C_TEST", "user": user, "thread_ts": TS, "ts": ts});
   if let Some(subtype) = subtype {
     event["subtype"] = json!(subtype);
   }
@@ -39,7 +40,7 @@ async fn operator_reply_shapes_arm_the_follow_like_a_plain_reply() {
     home.thread_session(&session_id, TS).await;
 
     let event = thread_event(subtype, "U_ALLOWED", LATER_TS);
-    let armed = handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -60,7 +61,7 @@ async fn colleague_reply_shapes_run_the_admission_gate_and_arm_when_admitted() {
     home.thread_session(&session_id, TS).await;
 
     let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed.as_deref(), Some(session_id.as_str()), "reply shape {subtype:?}");
     assert!(
@@ -83,7 +84,7 @@ async fn colleague_reply_shapes_run_the_admission_gate_and_log_a_refusal() {
     let _capture = log.install();
 
     let event = thread_event(subtype, COLLEAGUE, LATER_TS);
-    let armed = handle_thread_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed = handle_thread_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed, None, "reply shape {subtype:?}");
     assert!(

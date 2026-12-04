@@ -39,10 +39,10 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "archived");
 
   let follow = json!({
-    "type": "message", "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": FOLLOW_TS,
+    "type": "message", "team": TEAM, "channel": "C_TEST", "user": "U_ALLOWED", "thread_ts": TS, "ts": FOLLOW_TS,
     "text": "follow-up without a mention",
   });
-  let armed = handle_thread_message(&follow, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+  let armed = handle_thread_message(&follow, &home.features, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(armed, None);
   let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());

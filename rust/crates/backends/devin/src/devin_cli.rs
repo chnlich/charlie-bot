@@ -13,7 +13,7 @@ use anyhow::Context;
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::foreground::devin_config::{
-  session_devin_config_path, user_devin_config_path, write_devin_config,
+  devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_core::str_methods;
 use charliebot_registry::backend::{
@@ -54,6 +54,8 @@ pub struct DevinBackend {
   run_dir: Option<PathBuf>,
   /// The user's Devin config that the per-launch config extends. Its lookup error fails each turn's launch.
   user_config: io::Result<PathBuf>,
+  /// The Devin session store the silence rule reads. A test points it at a temporary store.
+  session_database: io::Result<PathBuf>,
 }
 
 impl DevinBackend {
@@ -67,6 +69,7 @@ impl DevinBackend {
       extra_flags: launch.extra_flags,
       run_dir: launch.log_dir,
       user_config: user_devin_config_path(),
+      session_database: devin_session_database(),
     }
   }
 
@@ -166,6 +169,15 @@ impl AgentBackend for DevinBackend {
     TransportKind::FinalStdout
   }
 
+  fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
+    let database = self.session_database.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(Some(database.clone()))
+  }
+
+  fn session_store_model(&self) -> Option<&str> {
+    Some(&self.model)
+  }
+
   fn finish_final_stdout(&mut self, stdout: &str, stderr: &str, exit_code: i32) -> FinalStdoutOutcome {
     self.finish(stdout, stderr, exit_code)
   }
@@ -255,7 +267,9 @@ mod tests {
   const SESSION_ID: &str = "devin-session-7f3a";
 
   fn backend(launch: LaunchArgs) -> DevinBackend {
-    DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch)
+    let mut backend = DevinBackend::from_launch("/synthetic/bin/devin".to_string(), "swe-2-test", launch);
+    backend.session_database = Ok(PathBuf::from("/synthetic/devin/sessions.db"));
+    backend
   }
 
   fn launch(log_dir: Option<&Path>, resume: Option<&str>) -> LaunchArgs {
@@ -322,6 +336,7 @@ mod tests {
     fs::write(&user_config, "{}\n").unwrap();
     let mut backend = DevinBackend::from_launch(devin_bin, "swe-2-test", launch.clone());
     backend.user_config = Ok(user_config);
+    backend.session_database = Ok(root.join("devin-sessions.db"));
     let runner = AgentRunner::new("devin", Box::new(backend), launch);
     let mut request = RunRequest::new(
       "Pick the number in number.txt.".into(),
@@ -445,6 +460,7 @@ mod tests {
     });
     let user_config = root.path().join("user_devin_config.json");
     instructed.user_config = Ok(user_config.clone());
+    instructed.session_database = Ok(root.path().join("devin-sessions.db"));
     instructed.prepare_transport(&run_dir).unwrap();
     let argv = instructed.build_command("do the work").unwrap();
     assert_eq!(fs::read_to_string(&prompt_file).unwrap(), frame_system_prompt("Build stuff.", "do the work"));

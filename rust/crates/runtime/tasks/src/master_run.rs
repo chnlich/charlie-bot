@@ -28,9 +28,10 @@ use crate::backend_retry;
 use crate::completion::TaskCompletion;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::run_support::{
-  extra_flags_of, read_stderr_tail, route_resume_session, silence_callback, stream_event_channel,
-  subprocess_buffer_bytes,
+  extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel, subprocess_buffer_bytes,
 };
+
+mod watchdog;
 use crate::spawner_backends;
 
 const NOTICE: &str = "[The model wrote no answer text; its thinking follows.]";
@@ -1105,14 +1106,20 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     charliebot_agents::transport::final_stdout::event_buffer_limit(&log_dir, subprocess_buffer_bytes(&cfg)?);
   let resume_meta = metadata.clone();
   let resume_run_id = item.task_run.run_id.clone();
-  charliebot_agents::transport::final_stdout::recover(
+  let resume_silence =
+    watchdog::resumed_turn_watch_for_manager(&features.registry, &option, &cfg, &log_dir, &cwd, &record)?;
+  let mut silence_error = watchdog::recover_final_stdout_for_manager(
+    &resume_silence,
+    &record,
     Arc::clone(&features.registry),
-    Some(&option),
+    &option,
     &cfg,
     &log_dir,
-    || is_alive(),
+    &features,
+    &session_id,
+    &resume_run_id,
+    &*is_alive,
     || *item.cancel.borrow(),
-    follow::TAIL_POLL_INTERVAL,
   )
   .await?;
   let cursor_read = cursor::read_raw_cursor(&cursor_path);
@@ -1172,76 +1179,83 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let persisted_events = Arc::clone(&stream_events);
   let stream_ack_ids = Arc::clone(&ack_ids);
   let serve_transport = features.registry.serve_transport(&option.backend_type);
-  let (on_silence, silence_threshold) = match serve_transport.as_ref() {
-    Some(transport) => match transport.recovery_silence(&log_dir)? {
-      Some(silence) => {
-        let threshold = silence.timeout;
-        (Some(silence_callback(silence)), threshold)
-      }
-      None => (None, Duration::ZERO),
-    },
-    None => (None, Duration::ZERO),
-  };
   let handler_state = midturn_state.clone();
   let handler_stopped_after_turn = Arc::clone(&stopped_after_turn);
   let follow_stopped_after_turn = Arc::clone(&stopped_after_turn);
   let follow_is_alive = Arc::clone(&is_alive);
-  let follow_result = follow::tail_follow_events(
+  let stream_session_id = session_id.clone();
+  let translate_transport = serve_transport.clone();
+  let mut translate_follow = move |raw| {
+    if let Some(transport) = &translate_transport {
+      transport.reject_event(&raw)?;
+    }
+    translate_stream(raw)
+  };
+  let mut handle_follow_event = move |event| {
+    let tracker = Arc::clone(&stream_tracker);
+    let callbacks = stream_callbacks.clone();
+    let features = Arc::clone(&stream_features);
+    let session_id = stream_session_id.clone();
+    let cc_session_id = Arc::clone(&stream_cc_session_id);
+    let events = Arc::clone(&persisted_events);
+    let ack_ids = Arc::clone(&stream_ack_ids);
+    let ack_run_id = ack_run_id.clone();
+    let handler_state = handler_state.clone();
+    let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
+    async move {
+      if let Some(state) = &handler_state {
+        state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
+      }
+      tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
+      crate::midturn_delivery::record_ack(
+        &mut ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"),
+        &ack_run_id,
+        &event,
+      )
+      .map_err(|error| std::io::Error::other(error.to_string()))?;
+      let mut cc_session_id_value = cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+      handle_event(&features, &callbacks, &session_id, event.clone(), &mut cc_session_id_value)
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+      *cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id_value;
+      events.lock().expect("resume event mutex is not poisoned").push(event);
+      if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
+        handler_stopped_after_turn.store(true, Ordering::Release);
+      }
+      Ok(())
+    }
+  };
+  let follow_result = follow::tail_follow_events_with_silence(
     &raw_path,
-    move |raw| {
-      if let Some(transport) = &serve_transport {
-        transport.reject_event(&raw)?;
-      }
-      translate_stream(raw)
-    },
-    {
-      move |event| {
-        let tracker = Arc::clone(&stream_tracker);
-        let callbacks = stream_callbacks.clone();
-        let features = Arc::clone(&stream_features);
-        let session_id = session_id.clone();
-        let cc_session_id = Arc::clone(&stream_cc_session_id);
-        let events = Arc::clone(&persisted_events);
-        let ack_ids = Arc::clone(&stream_ack_ids);
-        let ack_run_id = ack_run_id.clone();
-        let handler_state = handler_state.clone();
-        let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
-        async move {
-          if let Some(state) = &handler_state {
-            state.settle_turn().await.map_err(|error| std::io::Error::other(error.to_string()))?;
-          }
-          tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
-          crate::midturn_delivery::record_ack(
-            &mut ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"),
-            &ack_run_id,
-            &event,
-          )
-          .map_err(|error| std::io::Error::other(error.to_string()))?;
-          let mut cc_session_id_value = cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-          handle_event(&features, &callbacks, &session_id, event.clone(), &mut cc_session_id_value)
-            .await
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-          *cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id_value;
-          events.lock().expect("resume event mutex is not poisoned").push(event);
-          if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
-            handler_stopped_after_turn.store(true, Ordering::Release);
-          }
-          Ok(())
-        }
-      }
-    },
+    &mut translate_follow,
+    &mut handle_follow_event,
+    resume_silence.clone(),
     move || follow_is_alive() && !*cancel.borrow() && !follow_stopped_after_turn.load(Ordering::Acquire),
     Some(&cursor_path),
     cursor_read,
     POST_RESULT_TIMEOUT,
     buffer_limit,
     follow::TAIL_POLL_INTERVAL,
-    on_silence,
-    silence_threshold,
   )
   .await;
   if let Err(error) = follow_result {
     error_msg = Some(error.to_string());
+  }
+  if silence_error.is_none()
+    && let Some(message) = watchdog::end_if_silent(
+      &resume_silence,
+      &record,
+      &features,
+      &option.backend_type,
+      &session_id,
+      &resume_run_id,
+      &*is_alive,
+      || *item.cancel.borrow(),
+      true,
+    )
+    .await?
+  {
+    silence_error = Some(message);
   }
   if let Some(outcome) = charliebot_agents::transport::final_stdout::read_outcome(&log_dir)?
     && let Some(error) = outcome.guard_error
@@ -1278,7 +1292,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         Some(record.started_at.into_inner()),
         host_boot,
       );
-      if alive() {
+      if alive() && silence_error.is_none() {
         charliebot_agents::transport::kill::kill_group_escalating(pid, alive).await;
       }
     }
@@ -1303,6 +1317,10 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
       }
       Err(error) => error_msg = Some(error.to_string()),
     }
+    if let Some(message) = &silence_error {
+      exit_code = 1;
+      error_msg = Some(message.clone());
+    }
     let stderr = read_stderr_tail(&stderr_path).await?;
     if !stderr.is_empty() {
       tracing::warn!(target: "charliebot_tasks", session = %metadata.id, stderr, "master_cc_stderr");
@@ -1319,7 +1337,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
         Some(record.started_at.into_inner()),
         host_boot,
       );
-      if alive() {
+      if alive() && silence_error.is_none() {
         if !stopped_after_turn.load(Ordering::Acquire) {
           tracing::warn!(target: "charliebot_tasks", session = %metadata.id, pid, "master_cc_resumed_run_hung_after_result");
         }
@@ -1333,7 +1351,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     if let Some(native_id) = held_native_id.as_ref() {
       *callback_cc_session_id.lock().expect("native session id mutex is not poisoned") = Some(native_id.clone());
     }
-    if held_native_id.is_some() {
+    if held_native_id.is_some() && silence_error.is_none() {
       let context =
         turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?;
       let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;

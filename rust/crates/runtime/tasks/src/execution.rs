@@ -1,5 +1,7 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
+mod worker_finalize;
+
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
@@ -1071,6 +1073,17 @@ impl TaskExecutionAdapter {
         .lock()
         .expect("worker quota failure map is not poisoned")
         .insert((session_id.to_string(), run_id.to_string()), failure);
+    } else if error.downcast_ref::<charliebot_agents::transport::silence::SilentTurnError>().is_some() {
+      tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_silence_ended");
+      if let Err(record_error) = self.record_launch_error_event(session_id, run_id, &error.to_string(), None).await {
+        tracing::error!(
+          target: "charliebot_tasks",
+          session_id,
+          run_id,
+          error = %record_error,
+          "task_run_silence_error_record_failed"
+        );
+      }
     } else {
       tracing::error!(target: "charliebot_tasks", session_id, run_id, error = %error, "task_run_failed");
     }
@@ -1581,49 +1594,6 @@ impl TaskExecutionAdapter {
       )
       .await?;
     Ok((base_branch, branch_name, worktree_path.to_string_lossy().into_owned(), resolution.start_point))
-  }
-
-  async fn finalize_worker_run(
-    &self,
-    meta: &SessionMetadata,
-    run: &RunRecord,
-    option: &BackendOption,
-    exit_code: i32,
-    error: &str,
-    ended_at: Option<UtcDateTime>,
-  ) -> anyhow::Result<String> {
-    let session_id = meta.id.as_str();
-    let run_id = run.id.as_str();
-    let run_dir = self.features.store.run_dir(session_id, run_id);
-    let raw_path = run_dir.join(run_records::RAW_LOG_NAME);
-    let native_session_id = self.native_session_id(&raw_path, option).await?;
-    let outcome = self.worker_outcome(&run_dir, option).await?;
-    self
-      .features
-      .store
-      .record_observation(
-        session_id,
-        run_id,
-        Map::from_iter([
-          (OBSERVATION_NATIVE_SESSION_ID.to_string(), json!(native_session_id)),
-          (OBSERVATION_MODEL.to_string(), json!(option.model)),
-          (OBSERVATION_RAW_LOG_REF.to_string(), json!(raw_path.to_string_lossy())),
-          (OBSERVATION_EVENTS_REF.to_string(), json!(run_dir.join(run_records::RUN_EVENTS_NAME).to_string_lossy())),
-          (OBSERVATION_RESULT_REF.to_string(), json!(raw_path.to_string_lossy())),
-        ]),
-      )
-      .await?;
-    let outcome_kind =
-      RunOutcomeKind::parse(&outcome).unwrap_or_else(|| unreachable!("worker outcome comes from a durable run result"));
-    let mut finish = RunOutcome::new(outcome_kind);
-    finish.exit_code = Some(if error.is_empty() { exit_code } else { -1 });
-    finish.ended_at = ended_at;
-    self.dispatch.finish_run(session_id, run_id, finish).await?;
-    let durable = self.terminal_outcome(session_id, run_id)?.unwrap_or(outcome);
-    if !error.is_empty() {
-      tracing::warn!(target: "charliebot_tasks", session_id, run_id, error = %error.chars().take(500).collect::<String>(), "task_run_error");
-    }
-    Ok(durable)
   }
 
   async fn worker_outcome(&self, run_dir: &Path, option: &BackendOption) -> anyhow::Result<String> {
@@ -2596,13 +2566,27 @@ impl TaskExecutionAdapter {
         Ok(())
       })
     }));
-    let process_result = worker.resume(Arc::clone(&is_alive), None).await;
+    let process_result = worker.resume(Arc::clone(&is_alive)).await;
+    if self.features.store.run_has_terminal_outcome(session_id, run_id)? {
+      return Ok(());
+    }
     if process_result.is_err()
       && let Some(pid) = run.pid
       && is_alive()
     {
       // A re-attached process can outlive the error that ended its run; the end handling must not leave it running.
-      charliebot_agents::transport::kill::kill_group_escalating(pid, || is_alive()).await;
+      let identity = charliebot_agents::transport::identity::ProcessIdentity { pid, pid_start: run.pid_start.clone() };
+      if let Err(error) =
+        charliebot_agents::transport::kill::kill_group_escalating_for_identity(&identity, || is_alive()).await
+      {
+        tracing::error!(
+          target: "charliebot_tasks",
+          session_id,
+          run_id,
+          error = %error,
+          "worker_resume_termination_failed"
+        );
+      }
     }
     self.end_worker_run(meta, run, option, process_result, ended_at).await
   }
@@ -2681,6 +2665,23 @@ impl TaskExecutionAdapter {
 
           let guard = features.store.control_lock().await;
           let facts = features.store.load_all_facts(&session_id)?;
+          if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
+            let master_done_recorded = facts.iter().any(|event| {
+              event.get("type").and_then(CompactValue::as_str) == Some(event_types::MASTER_DONE)
+                && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id.as_str())
+            });
+            if !master_done_recorded {
+              persist_done(session_id.clone(), done_event).await?;
+            }
+            tracing::info!(
+              target: "charliebot_tasks",
+              session_id,
+              run_id,
+              "manager_finish_already_recorded"
+            );
+            drop(guard);
+            return Ok(true);
+          }
           let stop_requested = run_records::stop_requested_in_events(&facts, &run_id, None);
           let kind = if stop_requested {
             RunOutcomeKind::Interrupted
@@ -2703,7 +2704,16 @@ impl TaskExecutionAdapter {
         }
         .await;
         charliebot_registry::midturn_delivery::release_run(&run_id);
-        finished?;
+        if let Err(error) = finished {
+          tracing::error!(
+            target: "charliebot_tasks",
+            session_id,
+            run_id,
+            error = %error,
+            "run_finish_record_failed"
+          );
+          return Err(error);
+        }
         // Inputs admitted during this turn waited for the serialized consumer; the turn's finish is what dispatches
         // their next run.
         dispatch.dispatch_pending(&session_id).await?;
@@ -3412,7 +3422,7 @@ fn worker_binding(run_id: &str, session_id: &str, run: &RunRecord) -> ThreadMeta
     description: String::new(),
     status: ThreadStatus::Idle,
     created_at: UtcDateTime::now(),
-    started_at: None,
+    started_at: run.started_at,
     completed_at: None,
     pid: run.pid,
     pid_start: run.pid_start.clone(),

@@ -131,7 +131,6 @@ pub struct ServerTimeouts {
   #[cfg(test)]
   pub heavy_rss_override: Option<f64>,
   pub interrupt_settle: Duration,
-  pub progress: Duration,
 }
 
 impl Default for ServerTimeouts {
@@ -146,7 +145,6 @@ impl Default for ServerTimeouts {
       #[cfg(test)]
       heavy_rss_override: None,
       interrupt_settle: opencode_limits::OPENCODE_INTERRUPT_SETTLE_TIMEOUT,
-      progress: opencode_limits::OPENCODE_SSE_PROGRESS_TIMEOUT,
     }
   }
 }
@@ -1206,10 +1204,6 @@ impl OpenCodeServer {
 
   fn timeouts(&self) -> anyhow::Result<ServerTimeouts> {
     self.pool().map(|pool| pool.timeouts)
-  }
-
-  pub(crate) fn progress_timeout(&self) -> anyhow::Result<Duration> {
-    Ok(self.timeouts()?.progress)
   }
 
   fn pool(&self) -> anyhow::Result<Arc<OpenCodeServerPool>> {

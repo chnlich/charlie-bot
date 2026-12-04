@@ -3,14 +3,17 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{Context, anyhow};
 use charliebot_agents::runner::EventFn;
-use charliebot_agents::transport::follow::SilenceCallback;
+use charliebot_agents::transport::silence::SilenceWatch;
 use charliebot_agents::transport::spawn;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_registry::backend::{EXTRA_FLAGS_BACKEND_KWARG, RecoverySilence};
+use charliebot_registry::Registry;
+use charliebot_registry::backend::{EXTRA_FLAGS_BACKEND_KWARG, LaunchArgs};
 use charliebot_registry::context::FeatureContext;
+use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -72,13 +75,30 @@ pub(crate) fn route_resume_session(
   features.registry.resume_parts(&option.backend_type, cc_session_id)
 }
 
-/// The follow's silence callback for a recovered serve turn, from the deadline the serve transport reported.
-pub(crate) fn silence_callback(silence: RecoverySilence) -> SilenceCallback {
-  let message = silence.message;
-  Box::new(move || {
-    let message = message.clone();
-    Box::pin(async move { Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message)) })
-  })
+/// The silence rule of a resumed turn, judged on the transport of its backend. A FinalStdout run without a recorded
+/// native id resolves the session created since the run's start.
+pub(crate) fn resumed_turn_watch(
+  registry: &Registry,
+  option: &BackendOption,
+  cfg: &CharlieBotConfig,
+  run_dir: &Path,
+  working_directory: &Path,
+  native_session_id: Option<&str>,
+  started_at: SystemTime,
+) -> anyhow::Result<Option<Arc<SilenceWatch>>> {
+  let backend = registry.build_backend(option, cfg, LaunchArgs::default())?;
+  let transport = backend.transport();
+  let store = backend.session_store()?;
+  let model = backend.session_store_model().map(str::to_string);
+  charliebot_agents::transport::silence::reattached_turn_watch(
+    transport,
+    &run_dir.join(RAW_LOG_NAME),
+    store,
+    native_session_id,
+    working_directory,
+    model.as_deref(),
+    started_at,
+  )
 }
 
 /// The `extra_flags` a lifecycle put into a launch's backend arguments; empty when it put none.

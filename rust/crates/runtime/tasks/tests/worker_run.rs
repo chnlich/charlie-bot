@@ -22,6 +22,7 @@ use charliebot_agents::backend_pool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::model_pool;
 use charliebot_agents::test_final_stdout;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_claude_code::claude_config;
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
@@ -32,7 +33,7 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_registry::Registry;
-use charliebot_registry::backend::{BackendTraits, MemberReading, MemberWindow, ResumeStyle};
+use charliebot_registry::backend::{AgentBackend, BackendTraits, LaunchArgs, MemberReading, MemberWindow, ResumeStyle};
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
@@ -5423,5 +5424,62 @@ async fn a_symlinked_rust_directory_cannot_redirect_target_removal_outside_the_w
   let events = std::fs::read_to_string(run_dir.join(run_records::RUN_EVENTS_NAME))?;
   assert!(events.contains("refusing to remove rust/target through the symlink"), "the refusal is recorded");
   assert!(events.contains(&worktree.join("rust/target").display().to_string()), "the target path is recorded");
+  Ok(())
+}
+
+/// A resumed run whose previous run ran 919 commands: its events log alone is over one argument's 128 KiB limit. The
+/// handoff caps the summary that the launch prompt carries, and the codex launch sends that prompt on stdin, so no
+/// argument of the resumed command carries it and the launch does not fail with `Argument list too long`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> anyhow::Result<()> {
+  const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
+  const CODEX_CONVERSATION: &str = "0195c4f2-3c1a-7b0e-9d2e-1a2b3c4d5e6f";
+  let stack = scripted_stack(&Scripts::new(Vec::new())).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("w", Some(&manager.id), TaskProfile::Worker, None).await?;
+  let previous = register_run(&stack, work_run(&worker.id, "run-previous", None), "## Goal\n\nsynthetic\n").await?;
+
+  let mut events = String::new();
+  for index in 0..919 {
+    let id = format!("call-{index}");
+    let command = format!("cargo test --package synthetic-{index:04} -- {}", "x".repeat(120));
+    let call = json!({"type": "assistant", "message": {"content": [
+      {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}},
+    ]}});
+    let result = json!({"type": "user", "message": {"content": [
+      {"type": "tool_result", "tool_use_id": id, "content": "ok"},
+    ]}});
+    events.push_str(&format!("{call}\n{result}\n"));
+  }
+  let run_dir = stack.store().run_dir(&worker.id, &previous.id);
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(run_dir.join(run_records::RUN_EVENTS_NAME), &events)?;
+  assert!(events.len() > MAX_ARGUMENT_BYTES, "the previous run's events alone pass the argument limit");
+
+  let note = handoff::handoff(
+    &stack.features,
+    &worker,
+    handoff::HandoffSource::WorkerRun { run: &previous },
+    "the previous run ended on a CI wake",
+  )?
+  .note;
+  assert!(note.len() < MAX_ARGUMENT_BYTES, "the handoff note is {} bytes", note.len());
+  assert!(note.contains("synthetic-0918"), "the newest step stays in the capped summary");
+  let prompt = format!("{note}\n\nFix the failing check.");
+
+  let launch = LaunchArgs { resume_session_id: Some(CODEX_CONVERSATION.to_string()), ..LaunchArgs::default() };
+  let backend = charliebot_codex::CodexBackend::from_launch(
+    PathBuf::from("/synthetic/bin/codex"),
+    Path::new("/synthetic/home/.local/bin"),
+    "gpt-5.5",
+    &charliebot_codex::CodexOptions::default(),
+    launch,
+    SessionCgroupConfig::disabled(),
+  )?;
+  let argv = AgentBackend::build_command(&backend, &prompt)?;
+  assert_eq!(argv.last().map(String::as_str), Some("-"), "codex reads the prompt from stdin: {argv:?}");
+  assert!(argv.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{argv:?}");
+  assert_eq!(AgentBackend::stdin_prompt(&backend, &prompt).as_deref(), Some(prompt.as_str()));
   Ok(())
 }

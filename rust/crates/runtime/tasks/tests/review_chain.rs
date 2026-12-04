@@ -1876,6 +1876,21 @@ async fn register_work_and_review(
   branch: &str,
   worktree: &Path,
 ) -> anyhow::Result<()> {
+  register_work_and_review_pinned(stack, worker_id, repo, branch, worktree, &task_spec_markdown("add marker"), None)
+    .await
+}
+
+/// Register the work run pinned to `work_spec` and its review run, both ended with success. A review pinned to
+/// `review_spec` carries that text as its spec, as a review the server spawns does; `None` leaves the review unpinned.
+async fn register_work_and_review_pinned(
+  stack: &Stack,
+  worker_id: &str,
+  repo: &SyntheticRepo,
+  branch: &str,
+  worktree: &Path,
+  work_spec: &str,
+  review_spec: Option<&str>,
+) -> anyhow::Result<()> {
   let work = RunRecord {
     backend: Some("fake".to_string()),
     model: Some("fake-model".to_string()),
@@ -1885,7 +1900,7 @@ async fn register_work_and_review(
     worktree_path: Some(worktree.to_string_lossy().into_owned()),
     ..synthetic_run(worker_id, "run-work", RunKind::Work)
   };
-  stack.register_with_task_spec(work, &task_spec_markdown("add marker")).await?;
+  stack.register_with_task_spec(work, work_spec).await?;
   stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
   let review = RunRecord {
     backend: Some("fake2".to_string()),
@@ -1893,7 +1908,11 @@ async fn register_work_and_review(
     review_of_run_id: Some("run-work".to_string()),
     ..synthetic_run(worker_id, "review-run", RunKind::Review)
   };
-  stack.register(review).await?;
+  if let Some(spec) = review_spec {
+    stack.register_with_task_spec(review, spec).await?;
+  } else {
+    stack.register(review).await?;
+  }
   stack.record_terminal(worker_id, "review-run", RunOutcomeKind::Success).await?;
   Ok(())
 }
@@ -2109,6 +2128,98 @@ async fn a_squashed_landing_delivers_the_squash_commit() -> anyhow::Result<()> {
       .iter()
       .any(|value| value.as_str() == Some(format!("landed:origin/main@{commit}").as_str()))
   );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_review_after_a_blocked_work_run_is_the_run_the_close_cites() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let worker =
+    stack.node("worker", None, TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo)))).await?;
+  let branch = "task/review-after-blocked";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic gated commit"])?;
+  repo.publish_worktree(&worktree)?;
+  let commit = git(&repo.repo, &["rev-parse", branch])?;
+  write_landed_record(&stack, &worker.id, &repo, &commit)?;
+  register_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+  // The work run ended BLOCKED; the review run after it landed the work and says so in its closing words.
+  write_events(
+    &events_file(&stack, &worker.id, "run-work"),
+    &[json!({"type":"result","result":"BLOCKED: the marker is not on main yet."})],
+  )?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"W is landed on main."})],
+  )?;
+
+  stack.node_pass(&worker.id).await?;
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  let close = stack
+    .run_events(&worker.id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .context("review delivery closes the task")?;
+  assert_eq!(
+    close["summary"].as_str(),
+    Some(
+      format!("W is landed on main.\n\ncharliebot session conclusion --session {} --run review-run", worker.id)
+        .as_str()
+    )
+  );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_review_checks_the_outputs_its_work_run_declares() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  publish_ci_gate(&repo)?;
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("add marker", Some(&repo.repo))))
+    .await?;
+  stack.dispatch.set_executor(None);
+  let branch = "task/review-missing-output";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic gated commit"])?;
+  repo.publish_worktree(&worktree)?;
+  let commit = git(&repo.repo, &["rev-parse", branch])?;
+  write_landed_record(&stack, &worker.id, &repo, &commit)?;
+  // The work run declares an output that no run writes. The review run pins its own review text, as the server's
+  // review spawn does, so the declaration reaches the close only through the work run it reviews.
+  let missing = repo.repo.join("artifacts/never-written.txt");
+  let work_spec = format!("add marker\n\n## Expected Outputs\n- {}\n", missing.display());
+  register_work_and_review_pinned(
+    &stack,
+    &worker.id,
+    &repo,
+    branch,
+    &worktree,
+    &work_spec,
+    Some("review of work run run-work"),
+  )
+  .await?;
+  write_events(
+    &events_file(&stack, &worker.id, "review-run"),
+    &[json!({"type":"result","result":"W is landed on main."})],
+  )?;
+
+  stack.node_pass(&worker.id).await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
+  assert!(summary.contains(&format!("missing expected output: {}", missing.display())), "{summary}");
+  assert_eq!(summary.matches("missing expected output:").count(), 1, "{summary}");
+  assert_eq!(stack.store().task_state(&worker.id)?, "cancelled");
   Ok(())
 }
 

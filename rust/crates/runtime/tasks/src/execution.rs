@@ -2207,8 +2207,10 @@ impl TaskExecutionAdapter {
         landing: None,
       }
     };
+    // The close cites the review that landed the work: it is the newest successful run of the delivery, so its
+    // conclusion leads. The reviewed work run stays in the evidence as a delivered run.
     let completion_result =
-      completion.evaluate_automatic_completion(session_id, &work_run.id, None, None, None, Some(&evidence)).await;
+      completion.evaluate_automatic_completion(session_id, &run.id, None, None, None, Some(&evidence)).await;
     let cleanup_result = self.cleanup_worktree_if_delivered(session_id, &work_run).await;
     match completion_result {
       Ok(_) => cleanup_result?,
@@ -2216,7 +2218,7 @@ impl TaskExecutionAdapter {
         tracing::warn!(
           target: "charliebot_tasks",
           session_id,
-          run_id = %work_run.id,
+          run_id = %run.id,
           blockers = ?blockers,
           "task_delivery_close_blocked"
         );

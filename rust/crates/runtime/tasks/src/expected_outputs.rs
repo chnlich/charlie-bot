@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec};
-use charliebot_store::run_records::RunRecord;
+use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 
@@ -222,7 +222,7 @@ pub async fn assess_additional_outputs(
         continue;
       }
     };
-    match check_expected_outputs(meta, &run).await {
+    match check_expected_outputs(store, meta, &run).await {
       Ok(check) => {
         if check.declaration_missing {
           add_line(
@@ -254,7 +254,8 @@ pub async fn assess_delivery(store: &Store, meta: &SessionMetadata, run: &RunRec
   }
 }
 
-/// Inspect the primary run and any other run refs included in an automatic delivery.
+/// Inspect the run the close cites and any other run refs included in an automatic delivery. The cited run is the
+/// newest successful run of the delivery, so its conclusion leads.
 pub async fn assess_automatic_delivery(
   store: &Store,
   meta: &SessionMetadata,
@@ -266,9 +267,11 @@ pub async fn assess_automatic_delivery(
   if let Some(report) = report.filter(|report| !report.is_empty()) {
     assessment.summary = format!("{report}\n\n{}", assessment.summary);
   }
+  // The cited review checks the outputs of the work run it reviews (`declaring_run`), so that run is not checked again.
   let run_ids = result_refs
     .iter()
     .filter_map(|reference| reference.strip_prefix(RUN_REF_PREFIX).map(str::to_string))
+    .filter(|run_id| run.review_of_run_id.as_deref() != Some(run_id.as_str()))
     .collect::<Vec<_>>();
   let additional = assess_additional_outputs(store, meta, &run_ids, &run.id).await;
   if !additional.summary.is_empty() {
@@ -278,10 +281,10 @@ pub async fn assess_automatic_delivery(
   assessment
 }
 
-/// Inspect the pinned task spec and the conclusion of the work run.
+/// Inspect the outputs the run's declaring spec names and the run's own conclusion.
 pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<Assessment> {
   let run_dir = store.run_dir(&meta.id, &run.id);
-  let checked = check_expected_outputs(meta, run).await;
+  let checked = check_expected_outputs(store, meta, run).await;
   let conclusion = crate::review::read_run_conclusion(&run_dir)?;
   let mut notes = Vec::new();
   let mut blockers = match checked {
@@ -319,8 +322,22 @@ fn first_paragraph(text: &str) -> String {
     .join("\n")
 }
 
-async fn check_expected_outputs(meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
-  let spec = match &run.task_spec_ref {
+/// The run whose pinned spec declares the outputs of `run`. A review run may pin its own review text rather than the
+/// task spec, so it declares the outputs of the work run it reviews.
+fn declaring_run(store: &Store, session_id: &str, run: &RunRecord) -> anyhow::Result<RunRecord> {
+  if run.kind != RunKind::Review {
+    return Ok(run.clone());
+  }
+  let work_run_id =
+    run.review_of_run_id.as_deref().with_context(|| format!("review run {} names no work run", run.id))?;
+  store
+    .read_run_sync(session_id, work_run_id)?
+    .with_context(|| format!("review run {} reviews run {work_run_id}, which is not a run of this task", run.id))
+}
+
+async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> anyhow::Result<OutputCheck> {
+  let declaring = declaring_run(store, &meta.id, run)?;
+  let spec = match &declaring.task_spec_ref {
     Some(path) => {
       let text = std::fs::read_to_string(path).with_context(|| format!("reading task spec {path}"))?;
       if text.trim_start().starts_with('{') {
@@ -334,7 +351,7 @@ async fn check_expected_outputs(meta: &SessionMetadata, run: &RunRecord) -> anyh
   let parsed = parse(&spec)?;
   let declaration_missing = parsed.is_none();
   let entries = parsed.unwrap_or_default();
-  let repo = run.repo_path.as_deref().map(Path::new);
+  let repo = declaring.repo_path.as_deref().map(Path::new);
   Ok(OutputCheck { missing: missing(&entries, repo).await?, declaration_missing })
 }
 

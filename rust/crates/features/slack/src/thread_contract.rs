@@ -1,5 +1,5 @@
-//! The Slack part of the thread reply contract: the thread's address and the read and ack sentences. The shared
-//! contract supplies the platform line and joins the part with the common docs.
+//! The Slack part of the thread reply contract: the thread's address, the read sentence and the wake sentence. The
+//! shared contract supplies the platform line and joins the part with the common docs.
 
 use charliebot_chat_threads::listener::arrival::SENDER_USER_ID;
 use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_field};
@@ -59,10 +59,10 @@ pub fn thread_contract_part(origin: &SlackOrigin) -> String {
     "{}\n\
      本线程：channel `{}`、thread_ts `{}`；\
      用 slack 技能读线程（conversations.replies，channel 与 thread_ts 取上面的值）。\
-     本次召唤是线程里最新一条 @ 机器人的消息。\n\
-     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX} floor=<ts>`）：用 slack 技能从 floor 标注的消息读起\
-     （conversations.replies）；\
-     读到的消息用 `charliebot slack ack --message-id <ts> [...]` 确认，本轮沉默也要 ack。",
+     本次召唤是线程里最新一条 @ 机器人的消息，或挂着的监听收到的新消息。\n\
+     回复命令挂着整个频道时带 `--thread <ts>`（ts 是要回复的那条消息），挂着一个线程时不带。\n\
+     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 slack 技能读\
+     （conversations.replies）。",
     SLACK.platform_line(),
     origin.channel_id,
     origin.thread_ts,

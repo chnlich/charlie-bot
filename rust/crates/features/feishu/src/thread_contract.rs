@@ -68,7 +68,7 @@ pub fn thread_contract_part() -> String {
      用 `{READ_COMMAND}` 读这条话题（未读消息随之记为已读）；召唤指向话题外的内容时，用 `{READ_COMMAND} --chat` \
      读本群主聊天、`{READ_COMMAND} --topic <thread_id>` 读本群其他话题，两者只读、不记已读，也不读其他群。\n\
      读回里 `summon: true` 的消息就是本轮要回答的召唤。\n\
-     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX} floor=<id>`）：用 `{READ_COMMAND}` 读话题里的新消息\
+     跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：用 `{READ_COMMAND}` 读话题里的新消息\
      （本次返回的未读消息随之记为已读，本轮沉默也要先读）。",
     FEISHU.platform_line()
   )

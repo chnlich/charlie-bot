@@ -1539,8 +1539,8 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "Bash",
     owner: "infra/core",
-    hint: "Use `charliebot_core::event_types::SHELL_TOOL`; it is the shell tool's name in the events log on every \
-           backend.",
+    hint: "Use `charliebot_core::event_types::SHELL_TOOL`; it names the shell tool in the Claude Code, Codex and \
+           charlie_code events.",
   },
   OwnerRow {
     name: "/proc",

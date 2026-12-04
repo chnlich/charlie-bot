@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{GIT_DIR_NAME, output_within};
+use charliebot_core::paths::VENV_DIR_NAME;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_UNTRACKED_BYTES: u64 = 10 * 1024 * 1024;
@@ -22,7 +23,6 @@ pub(crate) struct WorktreeInspection {
 /// Caches and the one env file that a checkout rebuilds, so a removal may drop them. The 11-22 audit allowed exactly
 /// these. A real `.venv` directory is not among them.
 const REBUILDABLE_CACHE_DIRS: [&str; 4] = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"];
-const VENV_NAME: &str = ".venv";
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
 
 pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
@@ -111,7 +111,7 @@ fn head_keeping(path: &Path) -> Result<HeadKeeping> {
 fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
   let listed = git_output(repo, &["ls-files", "-o", "-i", "--exclude-standard", "-z"], None)?;
   let collapsed = git_output(repo, &["status", "--ignored=matching", "--porcelain=v1", "-z"], None)?;
-  let main_venv = main_checkout(repo)?.join(VENV_NAME);
+  let main_venv = main_checkout(repo)?.join(VENV_DIR_NAME);
   let ignored_files = listed.split(|byte| *byte == 0).filter(|raw| !raw.is_empty());
   let ignored_entries = collapsed
     .split(|byte| *byte == 0)
@@ -132,7 +132,7 @@ fn is_rebuildable(repo: &Path, relative: &Path, main_venv: &Path) -> Result<bool
   for component in relative.components() {
     prefix.push(component);
     let name = component.as_os_str();
-    if name == OsStr::new(VENV_NAME) {
+    if name == OsStr::new(VENV_DIR_NAME) {
       return venv_link_is_rebuildable(&repo.join(&prefix), main_venv);
     }
     if REBUILDABLE_CACHE_DIRS.iter().any(|cache| name == OsStr::new(cache)) {

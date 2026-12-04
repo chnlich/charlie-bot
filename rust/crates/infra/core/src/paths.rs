@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 /// The search path a process without a `PATH` variable uses: the glibc default executable path.
 pub const DEFAULT_PATH: &str = "/bin:/usr/bin";
 
+/// The name of a checkout's Python virtual environment directory, as `uv venv` and `python -m venv` create it.
+pub const VENV_DIR_NAME: &str = ".venv";
+
 /// The `HOME` variable as a path, or `None` when it is unset. Each caller decides what a missing `HOME` means.
 pub fn process_home() -> Option<OsString> {
   std::env::var_os("HOME")

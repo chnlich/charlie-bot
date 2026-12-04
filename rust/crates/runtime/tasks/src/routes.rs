@@ -1177,6 +1177,15 @@ async fn retry_run(
     Ok(run) => run,
     Err(error) => return task_http_error(error),
   };
+  // The operator's retry is the manual resume that clears a node's upstream refusal, so the node's next boot and resume
+  // run it again.
+  let adapter = match features.startup.require::<TaskExecutionAdapter>() {
+    Ok(adapter) => adapter,
+    Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
+  };
+  if let Err(error) = adapter.clear_upstream_refusal(&session_id) {
+    return responses::internal_error("RuntimeError", error.to_string());
+  }
   match dispatch::dispatcher(&features) {
     Ok(dispatch) => {
       if let Err(error) = dispatch.dispatch_pending(&session_id).await {

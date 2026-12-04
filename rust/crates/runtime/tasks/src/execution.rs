@@ -1,6 +1,6 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::io::BufRead;
@@ -104,16 +104,29 @@ pub(crate) struct LaunchState {
 /// The end-landing retry's cadence: the first round runs at once and later rounds every interval, with no round limit.
 pub const RUN_END_LANDING_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The process-local state of the recovery: the resume follows this process drives, and the nodes that run an
-/// end-landing retry. Nothing here is durable; every round re-derives its work from the facts on disk.
+/// The process-local state of the recovery: the resume follows this process drives, the nodes that run an end-landing
+/// retry, and the nodes whose recorded failure is an upstream refusal. The refused set is the boot marker's
+/// `refused_sessions`; every change writes it through to the marker (`recovery.rs`).
 #[derive(Default)]
 pub(crate) struct RecoveryState {
   pub(crate) resume_follows: Mutex<HashSet<(String, String)>>,
   pub(crate) landing_retries: Mutex<HashSet<String>>,
+  pub(crate) refused_nodes: Mutex<BTreeSet<String>>,
   #[cfg(feature = "test-hooks")]
   pub(crate) reconcile_node_calls: AtomicUsize,
   #[cfg(feature = "test-hooks")]
   pub(crate) landing_retry_interval: Mutex<Option<Duration>>,
+  #[cfg(feature = "test-hooks")]
+  pub(crate) injected_failures: Mutex<InjectedFailures>,
+}
+
+/// Test hook: the error text that a session's node pass and resume call fail with, and how many calls each session's
+/// injected failure answered.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub(crate) struct InjectedFailures {
+  pub(crate) errors: HashMap<String, String>,
+  pub(crate) hits: HashMap<String, usize>,
 }
 
 impl RecoveryState {

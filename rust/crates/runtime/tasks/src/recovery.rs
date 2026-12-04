@@ -17,7 +17,6 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_agents::runs::run_alive_probe;
 use charliebot_agents::transport::{identity, recovery as transport_recovery};
 use charliebot_core::config::BackendOption;
-use charliebot_core::home::boot_recovery_marker_path;
 use charliebot_core::parallel_walk;
 use charliebot_registry::context::{FeatureContext, StartupStop};
 use charliebot_registry::registry::ReattachHold;
@@ -33,11 +32,11 @@ use charliebot_store::run_records::{
 };
 use charliebot_store::{HistoryWork, PromptScope, Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::oneshot;
 
+use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
 use crate::completion::{RunEnd, TaskCompletion};
 use crate::dispatch::{self, Dispatcher};
 use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
@@ -52,81 +51,6 @@ const DRIVEN_RUN_RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The kernel stamps `st_mtime` from its coarse clock,
 /// which can lag the fine-clock pass start by about two ticks (~2 ms at 500 Hz), so the slack must exceed that lag.
 const MARKER_MTIME_SLACK_SECONDS: f64 = 1.0;
-
-/// The boot marker: the start of the last pass that wrote it and the nodes whose pass failed in that pass. Every node
-/// outside `failed_sessions` was clean at or after `pass_started_at`, so the next boot may serve its skip verdict from
-/// the startup-only skip proof; a node the proof cannot serve keeps the marker's file-age rule.
-struct BootMarker {
-  pass_started_at: UtcDateTime,
-  failed_sessions: BTreeSet<String>,
-}
-
-/// The last clean pass's marker, or None when the marker is absent or unreadable. None makes the pass check every node
-/// in full. Other read errors, such as a permission error, propagate.
-fn read_boot_recovery_marker(home: &std::path::Path) -> anyhow::Result<Option<BootMarker>> {
-  let path = boot_recovery_marker_path(home);
-  let raw = match std::fs::read(&path) {
-    Ok(raw) => raw,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-  };
-  match parse_boot_recovery_marker(&raw) {
-    Ok(marker) => Ok(Some(marker)),
-    Err(error_type) => {
-      tracing::error!(target: "charliebot_tasks", size = raw.len(), error_type, "boot_recovery_marker_unreadable");
-      Ok(None)
-    }
-  }
-}
-
-/// The marker that a file's bytes hold. On failure, the exception name that the boot logs as `error_type`. The boot logs
-/// only that name, so the parser's own message is not kept. A marker with no `failed_sessions` key is a clean pass's
-/// marker, so the key's absence reads as no failed node.
-fn parse_boot_recovery_marker(raw: &[u8]) -> Result<BootMarker, &'static str> {
-  let text = std::str::from_utf8(raw).map_err(|_| "UnicodeDecodeError")?;
-  let payload: Value = serde_json::from_str(text).map_err(|_| "JSONDecodeError")?;
-  let Value::Object(fields) = payload else {
-    return Err("TypeError");
-  };
-  let pass_started_at = match fields.get("pass_started_at") {
-    None => return Err("KeyError"),
-    Some(Value::String(pass_started_at)) => UtcDateTime::parse(pass_started_at).map_err(|_| "ValueError")?,
-    Some(_) => return Err("TypeError"),
-  };
-  let failed_sessions = match fields.get("failed_sessions") {
-    None => BTreeSet::new(),
-    Some(Value::Array(items)) => items
-      .iter()
-      .map(|item| match item {
-        Value::String(session_id) => Ok(session_id.clone()),
-        _ => Err("TypeError"),
-      })
-      .collect::<Result<BTreeSet<String>, &'static str>>()?,
-    Some(_) => return Err("TypeError"),
-  };
-  Ok(BootMarker { pass_started_at, failed_sessions })
-}
-
-/// Writes the marker. `failed_sessions` is written only when non-empty, so a pass that leaves no failed node writes the
-/// marker it always has.
-fn write_boot_recovery_marker(
-  home: &std::path::Path,
-  pass_started_at: UtcDateTime,
-  failed_sessions: &BTreeSet<String>,
-) -> anyhow::Result<()> {
-  let path = boot_recovery_marker_path(home);
-  let parent = path.parent().context("boot-recovery marker has no parent directory")?;
-  std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-  let mut payload = serde_json::Map::new();
-  payload.insert("pass_started_at".to_string(), Value::String(pass_started_at.to_isoformat_text()));
-  if !failed_sessions.is_empty() {
-    payload.insert("failed_sessions".to_string(), serde_json::json!(failed_sessions));
-  }
-  let text = charliebot_core::text_repr::json_dumps(&Value::Object(payload), &charliebot_core::text_repr::DEFAULT_JSON);
-  charliebot_core::fsutil::atomic_write_text_synced(&path, &text)
-    .with_context(|| format!("writing {}", path.display()))?;
-  Ok(())
-}
 
 /// The boot marker's verdict on one node.
 enum SkipCheck {
@@ -255,8 +179,14 @@ impl TaskExecutionAdapter {
     hold: ReattachHold,
   ) -> anyhow::Result<()> {
     let key = (session_id.to_string(), run_id.to_string());
+    if self.skip_refused_resume(session_id, run_id) {
+      return Ok(());
+    }
     self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").insert(key.clone());
     let result = resume_run_checked(self, session_id, run_id, is_alive, hold).await;
+    if let Err(error) = &result {
+      self.record_resume_refusal(session_id, run_id, error);
+    }
     // Ownership passes to the manager follow's tracker only on success; every other exit releases the pair here.
     if !matches!(result, Ok(true)) {
       self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").remove(&key);
@@ -408,6 +338,7 @@ pub async fn reconcile_task_tree(
   let started_at = UtcDateTime::now();
   let marker = read_boot_recovery_marker(&cfg.charliebot_home)?;
   let marker_text = marker.as_ref().map(|marker| marker.pass_started_at.to_isoformat_text());
+  adapter.replace_refused_nodes(marker.as_ref().map_or_else(BTreeSet::new, |marker| marker.refused_sessions.clone()));
   // The last pass's skip verdicts, each valid only while its node's log and metadata keep the identities it recorded.
   let skip_proof = BootProof::read(&cfg.charliebot_home);
   let mut failed_sessions = BTreeSet::new();
@@ -603,8 +534,12 @@ pub async fn reconcile_task_tree(
     };
     step_totals.add(&pass_timer.steps);
     if let Err(error) = result {
-      tracing::error!(target: "charliebot_tasks", session_id = %session_id, error = %format!("{error:#}"), "task_recovery_node_failed");
-      failed_sessions.insert(session_id.clone());
+      let text = format!("{error:#}");
+      tracing::error!(target: "charliebot_tasks", session_id = %session_id, error = %text, "task_recovery_node_failed");
+      // An upstream refusal goes to the refused set, which the next boot skips; any other failure takes a full pass.
+      if !adapter.record_node_failure(&session_id, &text)? {
+        failed_sessions.insert(session_id.clone());
+      }
       // An out-of-space pass enters the end-landing retry: it re-runs the pass until a round survives.
       if is_out_of_space_error(error.as_ref()) {
         adapter.start_run_end_landing_retry(&session_id, None);
@@ -616,10 +551,11 @@ pub async fn reconcile_task_tree(
   let node_pass_file_reads = features.store.history_work().file_reads - file_reads_before_passes;
   let node_pass_run_record_reads = features.store.run_record_read_count() - run_record_reads_before_passes;
   let (node_pass_step_ms, node_pass_step_file_reads, node_pass_step_file_read_bytes) = step_totals.texts();
-  // The marker advances for every node that the pass completed. A failed node stays in `failed_sessions`, so the next
-  // boot runs its full pass again while the other nodes keep the marker's rule or the proof's verdict.
+  // The marker advances for every node that the pass completed. A node that failed with another error stays in
+  // `failed_sessions`, so the next boot runs its full pass again. A refused node stays in the refused set, which the
+  // next boot skips. The other nodes keep the marker's rule or the proof's verdict.
   if !stop.is_cancelled() {
-    write_boot_recovery_marker(&cfg.charliebot_home, started_at, &failed_sessions)?;
+    adapter.write_pass_marker(&cfg.charliebot_home, started_at, &failed_sessions)?;
     match features.store.end_boot_lifecycle_pass() {
       Ok(carried) => {
         if let Err(error) = BootProof::write(&cfg.charliebot_home, &proven_skips, &carried) {
@@ -675,8 +611,14 @@ fn examine_session_dir(
   let _session_timer = SessionTimer { session_id: session_id.clone(), started: Instant::now() };
   let source =
     SkipProofSource::read(session_dir, meta_identity).with_context(|| format!("stating {}", session_dir.display()))?;
-  // A node whose last pass failed takes its full pass, whatever the marker or the proof says about its files.
   if let Some(marker) = marker {
+    // A node whose failure was an upstream refusal takes no pass, whatever its files say, until a manual retry clears
+    // it: repeating the refused call would fail the same way.
+    if marker.refused_sessions.contains(&session_id) {
+      tracing::info!(target: "charliebot_tasks", session_id, "task_recovery_refused_skip");
+      return Ok(WalkEntry::Skipped { session_id, newest_backend: None, source: None });
+    }
+    // A node whose last pass failed takes its full pass, whatever the marker or the proof says about its files.
     if marker.failed_sessions.contains(&session_id) {
       let Some(meta) = features.store.get_session_cached_or_read_sync(&session_id)? else {
         return Ok(WalkEntry::Absent);
@@ -941,6 +883,8 @@ async fn reconcile_node_inner(
 ) -> anyhow::Result<()> {
   #[cfg(feature = "test-hooks")]
   adapter.recovery.reconcile_node_calls.fetch_add(1, Ordering::SeqCst);
+  #[cfg(feature = "test-hooks")]
+  adapter.fail_if_injected_for_test(session_id)?;
 
   let store = &features.store;
   let has_meta = store.load_meta(session_id).await?.is_some();
@@ -1440,6 +1384,8 @@ async fn resume_run_checked(
   is_alive: Option<ResumeLiveness>,
   hold: ReattachHold,
 ) -> anyhow::Result<bool> {
+  #[cfg(feature = "test-hooks")]
+  adapter.fail_if_injected_for_test(session_id)?;
   let store = &adapter.features.store;
   let run = store
     .read_run_sync(session_id, run_id)?
@@ -1792,7 +1738,7 @@ mod tests {
   use charliebot_store::metadata::TaskSpec;
   use charliebot_store::run_records::{self, SequenceRef};
   use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
-  use serde_json::{Map, json};
+  use serde_json::{Map, Value, json};
   use std::sync::atomic::Ordering;
   use std::time::SystemTime;
 
@@ -2592,24 +2538,6 @@ mod tests {
     );
   }
 
-  #[cfg(feature = "test-hooks")]
-  #[test]
-  fn the_marker_write_syncs_the_temporary_file_once_before_the_rename() {
-    let home = tempfile::tempdir().expect("temporary directory exists");
-    let pass_started_at = UtcDateTime::parse("2026-10-21T03:00:00.123456+00:00").expect("the synthetic time parses");
-    charliebot_core::fsutil::clear_synced_write_steps();
-
-    write_boot_recovery_marker(home.path(), pass_started_at, &BTreeSet::new()).expect("the marker writes");
-
-    let steps = charliebot_core::fsutil::synced_write_steps();
-    assert_eq!(steps, ["sync", "rename"], "the temporary file syncs once, then the rename replaces the marker");
-    let marker_path = boot_recovery_marker_path(home.path());
-    let marker: Value =
-      serde_json::from_slice(&std::fs::read(&marker_path).expect("the marker exists")).expect("the marker is JSON");
-    assert_eq!(marker, json!({"pass_started_at": pass_started_at.to_isoformat_text()}));
-    assert!(!marker_path.with_extension("json.tmp").exists(), "the rename consumes the temporary file");
-  }
-
   #[tokio::test]
   async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
     let (_home, features) = startup_features().await;
@@ -2626,7 +2554,8 @@ mod tests {
         std::fs::File::open(&path).expect("the durable file exists").set_modified(stamp).expect("the mtime is set");
       }
 
-      let boot_marker = BootMarker { pass_started_at: marker, failed_sessions: BTreeSet::new() };
+      let boot_marker =
+        BootMarker { pass_started_at: marker, failed_sessions: BTreeSet::new(), refused_sessions: BTreeSet::new() };
       let source = SkipProofSource::read(
         &session_dir,
         SkipProofSource::metadata_file(&session_dir).expect("the metadata file stats"),
@@ -2662,6 +2591,7 @@ mod tests {
     let marker = BootMarker {
       pass_started_at: UtcDateTime::parse("2026-10-18T10:00:00Z").expect("the synthetic marker parses"),
       failed_sessions: BTreeSet::new(),
+      refused_sessions: BTreeSet::new(),
     };
     let stamp = SystemTime::from(UtcDateTime::parse("2026-10-18T09:50:00Z").expect("the stamp parses").into_inner());
     let session_dir = features.store.session_dir(&session_id);
@@ -2744,6 +2674,7 @@ mod tests {
     let marker = BootMarker {
       pass_started_at: UtcDateTime::parse("2030-01-01T00:00:00Z").expect("the synthetic marker parses"),
       failed_sessions: BTreeSet::new(),
+      refused_sessions: BTreeSet::new(),
     };
     let source = SkipProofSource::read(
       &session_dir,

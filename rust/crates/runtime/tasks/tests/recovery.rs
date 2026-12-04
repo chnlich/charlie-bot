@@ -4125,6 +4125,23 @@ fn marker_failed_sessions(stack: &Stack) -> anyhow::Result<Value> {
   Ok(marker.get("failed_sessions").cloned().unwrap_or(Value::Null))
 }
 
+/// The marker's nodes whose failure was an upstream refusal, read back from the file.
+fn marker_refused_sessions(stack: &Stack) -> anyhow::Result<Value> {
+  let marker: Value = serde_json::from_slice(&std::fs::read(boot_marker_path(stack))?)?;
+  Ok(marker.get("refused_sessions").cloned().unwrap_or(Value::Null))
+}
+
+/// The log lines that name both the event and the session.
+fn log_lines_naming(log: &LogCapture, event: &str, session_id: &str) -> usize {
+  log.text().lines().filter(|line| line.contains(event) && line.contains(session_id)).count()
+}
+
+/// The gateway's answer to a resume or a node pass on a model with no deployment (the 12-03 triage rows 5 and 6).
+const UPSTREAM_REFUSAL_TEXT: &str = "API Error: Request rejected (429) · No deployments available for selected model, \
+  Try again in 5 seconds. Passed model=deepseek-flash. pre-call-checks=True, cooldown_list=[]";
+/// A node pass failure that no gateway answered.
+const SYNTHETIC_PASS_FAILURE: &str = "synthetic pass failure: the node's facts could not be read";
+
 /// A boot whose node pass fails writes a marker that names that node and advances for the rest. The next boot takes the
 /// failed node's full pass and skips the clean node on the marker's word. Once the node's pass succeeds, the marker a
 /// clean boot writes names no failed node.
@@ -4176,6 +4193,82 @@ async fn a_failed_node_pass_is_retried_at_the_next_boot_while_the_marker_advance
   assert_eq!(retried.keep_reasons.get("failed_pass"), Some(&1), "the next boot retries the failed node: {retried:?}");
   assert!(retried.skipped >= 1, "the clean worker stays skipped while the failed node is retried: {retried:?}");
   assert_eq!(marker_failed_sessions(&stack)?, Value::Null, "a successful retry leaves no failed node in the marker");
+  Ok(())
+}
+
+/// A node whose pass fails on an upstream refusal takes no pass at the next boot, and that boot logs one skip. A node
+/// that another error failed takes its full pass again. A manual retry clears the refusal; the marker then drops it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_node_takes_no_second_pass_and_another_failure_still_does() -> anyhow::Result<()> {
+  let log = LogCapture::default();
+  let _subscriber = log.install();
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("refusal-manager", None, TaskProfile::Manager, None).await?;
+  let refused = stack.node("refused-worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  let failed = stack.node("failed-worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.adapter.inject_failure_for_test(&refused.id, Some(UPSTREAM_REFUSAL_TEXT));
+  stack.adapter.inject_failure_for_test(&failed.id, Some(SYNTHETIC_PASS_FAILURE));
+
+  stack.boot().await?;
+  assert_eq!(marker_refused_sessions(&stack)?, json!([refused.id]), "the refusal is recorded, not a failed pass");
+  assert_eq!(marker_failed_sessions(&stack)?, json!([failed.id]), "the other failure is a failed pass");
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&refused.id), 1);
+
+  let second = stack.boot().await?;
+  assert_eq!(second.keep_reasons.get("failed_pass"), Some(&1), "only the other failure takes a full pass: {second:?}");
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&refused.id), 1, "the refused node's pass is not repeated");
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&failed.id), 2, "the other failure's pass runs again");
+  assert_eq!(log_lines_naming(&log, "task_recovery_refused_skip", &refused.id), 1, "one skip event per boot");
+  assert_eq!(marker_refused_sessions(&stack)?, json!([refused.id]), "the refusal holds across the boot");
+
+  // The refusal holds while the marker names the node, even once its call would answer.
+  stack.adapter.inject_failure_for_test(&refused.id, None);
+  stack.adapter.inject_failure_for_test(&failed.id, None);
+  stack.boot().await?;
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&refused.id), 1, "no pass runs for the refused node");
+  assert_eq!(marker_failed_sessions(&stack)?, Value::Null, "the other failure's successful pass clears it");
+
+  stack.adapter.clear_upstream_refusal(&refused.id)?;
+  assert_eq!(marker_refused_sessions(&stack)?, Value::Null, "a manual retry clears the refusal in the marker");
+  stack.boot().await?;
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&refused.id), 1, "no injected failure is left to answer");
+  Ok(())
+}
+
+/// A resume after an upstream refusal does not repeat the refused call; the refusal is written through to the marker, a
+/// later boot skips the node, and a manual retry clears the refusal so the next resume runs the call again.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resume_after_an_upstream_refusal_does_not_repeat_the_refused_call() -> anyhow::Result<()> {
+  let log = LogCapture::default();
+  let _subscriber = log.install();
+  let (stack, _manager_id, worker_id) = ending_worker(false, Vec::new()).await?;
+  // The first boot writes the marker that the refusal writes through.
+  stack.boot().await?;
+  let run_id = "run-refused-resume";
+  ending_run(&stack, &worker_id, run_id, Vec::new()).await?;
+  stack.launch(&worker_id, run_id, DEAD_PID, DEAD_PID_START).await?;
+  stack.adapter.inject_failure_for_test(&worker_id, Some(UPSTREAM_REFUSAL_TEXT));
+
+  let first = stack.adapter.resume_run(&worker_id, run_id, None, ReattachHold::none()).await;
+  let error = first.expect_err("the refused call fails the resume");
+  assert!(format!("{error:#}").contains("Request rejected"), "{error:#}");
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&worker_id), 1);
+  assert_eq!(marker_refused_sessions(&stack)?, json!([worker_id]), "the refusal is written through to the marker");
+
+  stack.adapter.resume_run(&worker_id, run_id, None, ReattachHold::none()).await?;
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&worker_id), 1, "the second resume repeats no call");
+  assert_eq!(log_lines_naming(&log, "task_resume_skipped_refused", &worker_id), 1, "one skip event per resume");
+
+  stack.boot().await?;
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&worker_id), 1, "a later boot repeats no call either");
+
+  stack.adapter.clear_upstream_refusal(&worker_id)?;
+  assert_eq!(marker_refused_sessions(&stack)?, Value::Null, "a manual retry clears the marker's refusal");
+  let retried = stack.adapter.resume_run(&worker_id, run_id, None, ReattachHold::none()).await;
+  assert!(retried.is_err(), "the manual retry's resume runs the call again: {retried:?}");
+  assert_eq!(stack.adapter.injected_failure_hits_for_test(&worker_id), 2);
   Ok(())
 }
 

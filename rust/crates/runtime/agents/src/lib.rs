@@ -26,6 +26,7 @@ pub mod temporary_unavailable;
 #[cfg(feature = "test-support")]
 pub mod test_final_stdout;
 pub mod transport;
+pub mod upstream_refusal;
 
 pub use backend_types::build_backend;
 pub use entry::register_runtime;

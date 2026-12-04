@@ -172,7 +172,7 @@ function netlogPath(outDir, label, page, kind, index) {
 function sampleOf({ netlog, file, load, kind, traces, counting, evidence }) {
   try {
     const { sample, matches } = readLoadFromNetlog(netlog, {
-      ...counting, load, devtoolsNavigations: traces, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+      ...counting, load, devtoolsNavigations: traces, clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
     });
     return { sample: { ...sample, netlog: path.basename(file) }, matches };
   } catch (error) {

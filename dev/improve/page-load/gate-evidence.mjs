@@ -95,14 +95,17 @@ export function writeGateDump({
 }
 
 // Writes the matching-delta file of one side. Each row is one counted request of one load: its page, class, netlog,
-// load index, URL, match result, the NetLog begin, the DevTools start and their difference in ms, and the host's
-// 1-minute load average and whether another serve trial runs, as they stood when the load settled.
+// load index, URL, match result, the NetLog begin, the DevTools start, their raw difference, their corrected difference
+// and the navigation offset in ms, and the host's 1-minute load average and whether another serve trial runs, as they
+// stood when the load settled.
 export function writeMatchingDeltas(outDir, label, rows) {
   const body = rows.map((row) => ({
     ...row,
     netlog_begin_ms: round3(row.netlog_begin_ms),
     devtools_start_ms: round3(row.devtools_start_ms),
     delta_ms: round3(row.delta_ms),
+    corrected_delta_ms: round3(row.corrected_delta_ms),
+    navigation_offset_ms: round3(row.navigation_offset_ms),
   }));
   const text = `${JSON.stringify({ label, rows: body }, null, 2)}\n`;
   fs.writeFileSync(path.join(outDir, matchingDeltasNameOf(label)), text);

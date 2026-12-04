@@ -12,7 +12,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
-import { isStatusHref } from './devtools-netlog-correlation.mjs';
+import {
+  devtoolsRequestsFor, isStatusHref, missReportOf, netlogRequestFor, startDifferenceOf,
+} from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { hostStateOf } from './host-state.mjs';
 import { readPageSamples } from './pageloads.mjs';
@@ -108,7 +110,7 @@ function pageLoadFromNetlog(netlog, options) {
     ...options,
     devtoolsNavigations: options.devtoolsNavigations
       ?? devtoolsNavigationsOf(netlog, { origin: options.origin, documentPath: options.documentPath }),
-    toleranceMs: options.toleranceMs ?? 0,
+    clockToleranceMs: options.clockToleranceMs ?? 0,
   });
 }
 
@@ -525,7 +527,8 @@ test('a clean load writes the matching-delta file with every counted request and
   const netlog = JSON.parse(zlib.gunzipSync(fs.readFileSync(FIXTURE)).toString('utf8'));
   const counted = ['/', '/static/a.css', '/static/app.js', '/api/sessions/status', '/api/events?tail=1'];
   const traces = devtoolsNavigationsOf(netlog, { origin: FIXTURE_ORIGIN, documentPath: '/' });
-  // Each DevTools start is 0.5 ms before its NetLog begin, inside the 2 ms tolerance, so every check passes.
+  // Each DevTools start is 0.5 ms before its NetLog begin, so each navigation's clock offset is 0.5 ms and every
+  // corrected difference is 0.
   for (const request of traces.flatMap((trace) => trace.requests)) request.startMs -= 0.5;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
   try {
@@ -544,10 +547,142 @@ test('a clean load writes the matching-delta file with every counted request and
       assert.equal(row.load, 0);
       assert.equal(row.match, 'matched');
       assert.equal(row.delta_ms, 0.5);
+      assert.equal(row.corrected_delta_ms, 0);
+      assert.equal(row.navigation_offset_ms, 0.5);
       // Each row carries the host state of its navigation: the fixture's load and its other serve trial.
       assert.equal(row.host_loadavg_1m, 1.25);
       assert.equal(row.other_trial_serve_running, true);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The start matching. A navigation's clock is { netlogStartMs, devtoolsStartMs }: the NetLog begin and the DevTools
+// start of its document. A request pairs when its corrected start difference, which subtracts that clock's offset,
+// is below the pairing tolerance. Each fixture is labelled by its shape. The boundary fixtures C and D use the clock
+// below; their corrected differences are 2.999 ms and 3.000 ms in decimal. The check reads the floating-point value,
+// which differs from the decimal by less than 1e-12 for C, and is exact for D.
+const roundedMs = (value) => Number(value.toFixed(3));
+const MATCHED_URL = `${ORIGIN}/fixture/matched`;
+const REFUSED_URL = `${ORIGIN}/fixture/refused`;
+const OTHER_URL = `${ORIGIN}/fixture/other`;
+const BOUNDARY_CLOCK = { netlogStartMs: 1000, devtoolsStartMs: 999.5 };
+
+// Fixture A, must match: the raw difference is 2.684 ms, the navigation offset is 0.541 ms, the corrected difference is
+// 2.143 ms.
+test('a 2.684 ms raw start difference pairs at 2.143 ms once its 0.541 ms navigation offset is removed', () => {
+  const clock = { netlogStartMs: 5314841021, devtoolsStartMs: 5314841020.459 };
+  const netlogRequest = { href: MATCHED_URL, begin: 5314841056 };
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 5314841053.316 };
+  const difference = startDifferenceOf(netlogRequest, devtoolsRequest, clock);
+  assert.equal(roundedMs(difference.rawMs), 2.684);
+  assert.equal(roundedMs(difference.offsetMs), 0.541);
+  assert.equal(roundedMs(difference.correctedMs), 2.143);
+  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], clock), netlogRequest);
+});
+
+// Fixture B, must refuse: the raw difference is 10.154 ms, the navigation offset is 0.335 ms, the corrected difference
+// is 9.819 ms, and the report names that corrected difference.
+test('a request with a 10.154 ms raw start difference refuses at 9.819 ms after its 0.335 ms navigation offset', () => {
+  const clock = { netlogStartMs: 5306177000, devtoolsStartMs: 5306176999.665 };
+  const netlogRequest = { href: REFUSED_URL, begin: 5306177874 };
+  const devtoolsRequest = { href: REFUSED_URL, startMs: 5306177863.846 };
+  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], clock), null);
+  const report = missReportOf(devtoolsRequest, [netlogRequest], clock);
+  assert.match(report, /10\.154 ms/);
+  assert.match(report, /9\.819 ms/);
+});
+
+// Boundary fixture C, must match: the corrected difference is 2.999 ms, just below the pairing tolerance.
+test('a corrected start difference of 2.999 ms pairs (boundary fixture C)', () => {
+  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.501 };
+  assert.equal(roundedMs(startDifferenceOf(netlogRequest, devtoolsRequest, BOUNDARY_CLOCK).correctedMs), 2.999);
+  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), netlogRequest);
+});
+
+// Boundary fixture D, must refuse: the corrected difference is exactly 3.000 ms, which is the pairing tolerance. Every
+// value here is a multiple of 0.5, so the subtraction is exact.
+test('a corrected start difference of exactly 3.000 ms refuses (boundary fixture D)', () => {
+  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
+  assert.equal(startDifferenceOf(netlogRequest, devtoolsRequest, BOUNDARY_CLOCK).correctedMs, 3);
+  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), null);
+});
+
+test('the other direction refuses a corrected start difference of exactly 3.000 ms (boundary fixture D)', () => {
+  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
+  const devtoolsNavigations = [{ requests: [{ href: MATCHED_URL, startMs: 1001.5 }] }];
+  assert.deepEqual(devtoolsRequestsFor(netlogRequest, devtoolsNavigations, [BOUNDARY_CLOCK]), []);
+});
+
+test('each DevTools request pairs with the clock of its own navigation', () => {
+  const netlogRequest = { href: MATCHED_URL, begin: 1005 };
+  // Both navigations observe a DevTools start of 1001.6. Navigation 0 has a 0.5 ms offset, so its corrected difference
+  // is 2.9 ms and it pairs. Navigation 1 has no offset, so its corrected difference is 3.4 ms and it does not pair.
+  const observed = { href: MATCHED_URL, startMs: 1001.6 };
+  const devtoolsNavigations = [{ requests: [observed] }, { requests: [observed] }];
+  const clocks = [BOUNDARY_CLOCK, { netlogStartMs: 1000, devtoolsStartMs: 1000 }];
+  const pairs = devtoolsRequestsFor(netlogRequest, devtoolsNavigations, clocks);
+  assert.deepEqual(pairs.map((pair) => pair.navigationIndex), [0]);
+  assert.equal(roundedMs(pairs[0].correctedMs), 2.9);
+  assert.equal(roundedMs(pairs[0].rawMs), 3.4);
+});
+
+// Fixture E, absent: no NetLog request has the DevTools request's URL, so the report is the word "absent" alone.
+test('a DevTools request whose URL no NetLog request has reports absent', () => {
+  const netlogRequest = { href: OTHER_URL, begin: 1005 };
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
+  assert.equal(netlogRequestFor(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), null);
+  assert.equal(missReportOf(devtoolsRequest, [netlogRequest], BOUNDARY_CLOCK), 'absent');
+});
+
+// Fixture F, nearest candidate: both NetLog requests have the DevTools request's URL, and neither pairs. The nearer one
+// has a raw difference of 4.5 ms and a corrected difference of 4 ms; the farther one has 8.5 ms and 8 ms.
+test('a failed match names the nearer of two same-URL NetLog requests with both of its differences', () => {
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
+  const farther = { href: MATCHED_URL, begin: 1010 };
+  const nearer = { href: MATCHED_URL, begin: 1006 };
+  assert.equal(netlogRequestFor(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK), null);
+  const report = missReportOf(devtoolsRequest, [farther, nearer], BOUNDARY_CLOCK);
+  assert.match(report, /4\.500 ms/);
+  assert.match(report, /4\.000 ms/);
+  assert.doesNotMatch(report, /8\.500|8\.000/);
+});
+
+test('two NetLog requests that pair with one DevTools request are refused as a match gate', () => {
+  const devtoolsRequest = { href: MATCHED_URL, startMs: 1001.5 };
+  const netlogRequests = [1003, 1004].map((begin) => ({ href: MATCHED_URL, begin }));
+  assert.throws(
+    () => netlogRequestFor(devtoolsRequest, netlogRequests, BOUNDARY_CLOCK),
+    (error) => error.gate?.kind === 'match' && error.gate.href === MATCHED_URL,
+  );
+});
+
+test('a status request with a 4.5 ms raw start difference pairs at 2.5 ms when its navigation offset is 2 ms', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },
+    { path: '/api/sessions/status?filter=all&ids=painted', begin: 120, end: 200, coded: 55 },
+  ]);
+  const traces = devtoolsNavigationsOf(netlog);
+  // The DevTools clock runs 2 ms behind NetLog for every request, and the status request starts 2.5 ms later still.
+  for (const request of traces[0].requests) request.startMs -= 2;
+  traces[0].requests.find((request) => isStatusHref(request.href)).startMs -= 2.5;
+  const statusPath = '/api/sessions/status?filter=all&ids=painted';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    const counting = {
+      origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js', statusPath], background: [],
+    };
+    const { deltaRows } = readColdSession(dir, netlog, traces, counting, FIXTURE_HOST);
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-')), []);
+    const status = deltaRows.find((row) => row.url === new URL(statusPath, ORIGIN).href);
+    assert.equal(status.match, 'matched');
+    assert.equal(status.delta_ms, 4.5);
+    assert.equal(status.navigation_offset_ms, 2);
+    assert.equal(status.corrected_delta_ms, 2.5);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

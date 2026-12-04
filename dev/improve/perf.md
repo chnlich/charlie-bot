@@ -111,9 +111,10 @@ cached HTML to it (zero network body bytes); a navigation-preload 204 and other 
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
 The counted status request is the first `/api/sessions/status` request from the navigation's main-frame loader, matched
-by path and by the unique NetLog request with the same URL and a start within the validated clock tolerance; its end
-and bytes count as any counted request's do. The side output location holds a dump for each clock or request-start
-refusal and a matching-delta file for each run.
+by path and by the unique NetLog request with the same URL whose start difference, after the navigation's clock offset
+is subtracted, lies below the clock tolerance plus NetLog's 1 ms resolution; its end and bytes count as any counted
+request's do. The side output location holds a dump for each clock or request-start refusal and a matching-delta file
+for each run.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

@@ -88,7 +88,7 @@ async function main() {
       const netlog = redactSearchDomains(JSON.parse(fs.readFileSync(netLogPath, 'utf8')));
       const values = pageLoadFromNetlog(netlog, {
         origin: link.origin, documentPath: '/', counted: COUNTED, background: BACKGROUND, load: 0,
-        devtoolsNavigations: [devtoolsNavigation], toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+        devtoolsNavigations: [devtoolsNavigation], clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
       });
       fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
       const redacted = Buffer.from(JSON.stringify(netlog));

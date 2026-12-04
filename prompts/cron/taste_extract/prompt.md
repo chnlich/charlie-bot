@@ -139,17 +139,28 @@ When the daily run falls on a Monday, the run proposes patterns. A pattern is a 
 direction the user chose in one kind of situation. A pattern covers at least three active rows that choose
 that direction.
 
-Propose all patterns in one Waiting on you item in the run's own session. The item names the rows behind
-each pattern and asks for a yes or a no on each pattern.
+The run routes each pattern by what it changes:
+- A pattern that an active prompt, skill, or memory entry already covers: mark each row behind the pattern as covered
+  with `charliebot taste mark <id> --covered-by <pointer>`, where the pointer names the memory entry, or the repo file
+  and section, that covers the row. Report the marked rows.
+- A pattern that changes a reversible prompt or skill and leaves the approval and permission boundaries as they are,
+  such as resolving a stale rule that contradicts an active memory entry or adding a writing or style rule: report the
+  pattern and the rows behind it, so the bound manager lands the edit directly through `--task-type implement`. The
+  report states what the edit changes and how to undo it. The bound manager marks each row behind the pattern as
+  covered once the edit lands.
+- A pattern that touches an approval or permission boundary (`Action Boundaries` in `prompts/master.md`), or that
+  adds or changes a canonical memory entry, is a gated pattern.
 
-Commit nothing before the user's yes.
+When the run finds a gated pattern, it presents the gated patterns in one Waiting on you item in the run's own session,
+as clickable `div.fork` option blocks (`prompts/web_reply.md` and `prompts/plan_template.html`). The item names the rows
+behind each gated pattern and the effect of each option. Hold each commit and each mark for a gated pattern until the
+user answers it.
 
-When the user says yes to a pattern:
-- commit one memory entry for the pattern as a user-approved commit, following the `llm-context-guideline`
-  skill;
-- mark each row behind the pattern as covered: `charliebot taste mark <id> --covered-by <entry>`.
+When the user approves a gated pattern, apply its change and mark each row behind it as covered. The change is either
+a memory entry committed as a user-approved commit following the `llm-context-guideline` skill, or a rule edit landed
+through `--task-type implement`.
 
-When the user says no to a pattern, its rows stay active and nothing changes.
+When the user declines a gated pattern, its rows stay active, and the memory entries and rules keep their current text.
 
 ## Expected Outputs
 - (none)

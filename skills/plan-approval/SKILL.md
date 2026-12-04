@@ -55,13 +55,13 @@ follow their direction file).
   divergences rendered as `div.fork` blocks, each carrying its options and their consequences outside folds
   and the fork grammar's folded explainer (block kit section 5, `prompts/plan_template.html`). Add the Linear block
   when the next bullet applies.
-- Include the Linear block only when the repo is Linear-tracked on the memory entry
-  `charliebot/workspace-repos` (that whitelist decides which repos are tracked) or a ticket already exists for the
-  work. When the marker list is absent, write one line saying the whitelist is not configured instead. Use the
-  `linear` skill to list candidates or prepare a ready-to-file
-  draft. For a root session, the user decides which and the `linear` skill's confirmation rule applies.
-  For a sub session, follow the master prompt's External System Writes rule. Fill the draft from the Linear defaults
-  in memory.
+- For each work line that the memory entry `workflow/linear-work-context` covers, or for work that already has a
+  ticket, include the Linear block on the understanding page.
+  The block lists candidate issues under the OKR issue that the work serves, or it carries a ready-to-file draft
+  filled from the Linear defaults in memory.
+  Use the `linear` and `okr` skills to list the candidates and to prepare the draft.
+  For a root session, the user decides which issue to use, and the `linear` skill's confirmation rule applies.
+  For a sub session, follow the master prompt's External System Writes rule.
   After the ticket exists, carry its identifier as a header meta chip on the understanding page and the plan that
   follows.
 - Don't guess: any point the request leaves unstated where different readings lead to

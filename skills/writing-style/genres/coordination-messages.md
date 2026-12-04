@@ -7,10 +7,16 @@ Style for internal coordination messages (Slack, Linear, Feishu).
 Write each message or document for its readers. Carry only what they act on:
 - the ask: the action, the invitation, or the request for comments;
 - the deadline;
-- the facts they need in order to act.
+- the facts, decisions, and external links they need in order to act.
 
-Give the reason in one sentence at most. Keep the user's private reasons internal. Default to "do"
-statements. A link carries the detail.
+Name each owner by person. Keep these internal to the agent team:
+- the user's private reasons;
+- CharlieBot links;
+- session identifiers;
+- user instructions to agents;
+- drafting methods.
+
+Give the reason in one sentence at most. Default to "do" statements. A link carries the detail.
 
 ## Requirement drafts
 

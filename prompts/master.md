@@ -263,6 +263,8 @@ it does.
   `charliebot artifact check` reports the measured height and overage; page sharing, plan registration, and
   `web status set` accept any height.
 - Return a revision together with the intent of each change.
+- When the user reports that a page is unreadable, disorganized, or structurally wrong, rebuild the page from scratch
+  on a clean structure.
 
 ## Naming
 

@@ -4,7 +4,6 @@
 //! and the cold-read child session both build from here, so the foreground output and the completion report carry the
 //! same lines.
 
-use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,6 +17,7 @@ use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use charliebot_registry::backend::LaunchArgs;
 use serde_json::Value;
 
+use crate::cold_read_trim::sanitize_page_source;
 use crate::spawner_prompt;
 
 /// The cold-reader template under `prompts/`.
@@ -267,137 +267,12 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
   Ok(lines.join("\n"))
 }
 
-/// The scheme a data URI starts with.
-const DATA_SCHEME: &[u8] = b"data:";
-
-/// The bytes that end a data URI's payload: the quote of its attribute or `url("...")`, the `)` of `url(...)`, the
-/// `>` of an unquoted attribute or tag, and the whitespace before a `srcset` descriptor. A base64 payload holds none
-/// of them, and a percent-encoded payload writes them as `%XX`.
-const DATA_PAYLOAD_END: &[u8] = b"\"')<> \t\r\n\x0c";
-
-/// Whether `byte` can continue the name a scheme follows, so that `metadata:` is not read as `data:`.
-fn continues_name(byte: u8) -> bool {
-  byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+')
-}
-
-/// The byte offset of the comma that ends a data URI's header, when `bytes` at `start` holds a header. A header is an
-/// empty media type or a `type/subtype`, followed by `;name=value` parameters (RFC 2397).
-fn data_header_end(bytes: &[u8], start: usize) -> Option<usize> {
-  let mut index = start;
-  while index < bytes.len() {
-    match bytes[index] {
-      b',' => {
-        let header = &bytes[start..index];
-        let media = header.split(|&byte| byte == b';').next().unwrap_or(header);
-        let plausible = media.is_empty() || media.contains(&b'/');
-        return plausible.then_some(index);
-      }
-      b if DATA_PAYLOAD_END.contains(&b) => return None,
-      _ => index += 1,
-    }
-  }
-  None
-}
-
-/// Whether a data URI header (the bytes between `data:` and the comma) carries the `;base64` parameter, whose
-/// alphabet excludes the comma a `srcset` uses between candidates.
-fn is_base64_header(header: &[u8]) -> bool {
-  header.rsplit(|&byte| byte == b';').next().is_some_and(|part| part.eq_ignore_ascii_case(b"base64"))
-}
-
-/// Whether a byte belongs to the base64 alphabet, padding included.
-fn is_base64_byte(byte: u8) -> bool {
-  byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
-}
-
-/// Whether a token is a srcset descriptor: a number and its unit, as in `2x`, `480w`, or `1.5x`.
-fn is_srcset_descriptor(token: &[u8]) -> bool {
-  token.split_last().is_some_and(|(unit, number)| {
-    matches!(unit, b'w' | b'x' | b'h')
-      && !number.is_empty()
-      && number.iter().all(|&byte| byte.is_ascii_digit() || byte == b'.')
-  })
-}
-
-/// The byte offset where the payload starting at `start` ends. A base64 payload inside quotes (`wraps`) may wrap onto
-/// further lines, which a URL parser strips, so whitespace followed by a base64 token continues it; a srcset
-/// descriptor after whitespace does not.
-fn data_payload_end(bytes: &[u8], start: usize, base64: bool, wraps: bool) -> usize {
-  let mut end = start;
-  loop {
-    while end < bytes.len() && !DATA_PAYLOAD_END.contains(&bytes[end]) && !(base64 && bytes[end] == b',') {
-      end += 1;
-    }
-    if !wraps {
-      return end;
-    }
-    let token_start = end + bytes[end..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
-    let token_end = token_start + bytes[token_start..].iter().take_while(|&&byte| is_base64_byte(byte)).count();
-    if token_start == end || token_end == token_start || is_srcset_descriptor(&bytes[token_start..token_end]) {
-      return end;
-    }
-    end = token_end;
-  }
-}
-
-/// The omitted payload's size as the placeholder states it: `512 B`, `1.4 KB`, `2.0 MB`.
-fn omitted_size(bytes: usize) -> String {
-  const KB: f64 = 1024.0;
-  const MB: f64 = 1024.0 * 1024.0;
-  let size = bytes as f64;
-  if size >= MB {
-    format!("{:.1} MB", size / MB)
-  } else if size >= KB {
-    format!("{:.1} KB", size / KB)
-  } else {
-    format!("{bytes} B")
-  }
-}
-
-/// The page source a cold read sends: every `data:` URI replaced by `data:<header>,[<size> omitted]`. The header and
-/// everything else in the source stay byte for byte. Inline screenshots make a self-contained page megabytes wide,
-/// while a linked file keeps it at text size; the placeholder keeps the prompt at text size without touching the file.
-fn omit_data_uris(page_text: &str) -> Cow<'_, str> {
-  let bytes = page_text.as_bytes();
-  let mut replaced: Option<String> = None;
-  let mut copied = 0;
-  let mut index = 0;
-  while index + DATA_SCHEME.len() <= bytes.len() {
-    let scheme = &bytes[index..index + DATA_SCHEME.len()];
-    if !scheme.eq_ignore_ascii_case(DATA_SCHEME) || (index > 0 && continues_name(bytes[index - 1])) {
-      index += 1;
-      continue;
-    }
-    let header_start = index + DATA_SCHEME.len();
-    let Some(comma) = data_header_end(bytes, header_start) else {
-      index += 1;
-      continue;
-    };
-    let payload_start = comma + 1;
-    let base64 = is_base64_header(&bytes[header_start..comma]);
-    let quoted = index > 0 && matches!(bytes[index - 1], b'"' | b'\'');
-    let payload_end = data_payload_end(bytes, payload_start, base64, base64 && quoted);
-    let out = replaced.get_or_insert_with(|| String::with_capacity(page_text.len()));
-    out.push_str(&page_text[copied..payload_start]);
-    out.push_str(&format!("[{} omitted]", omitted_size(payload_end - payload_start)));
-    copied = payload_end;
-    index = payload_end;
-  }
-  match replaced {
-    None => Cow::Borrowed(page_text),
-    Some(mut out) => {
-      out.push_str(&page_text[copied..]);
-      Cow::Owned(out)
-    }
-  }
-}
-
-/// The cold-read run's whole input: the page text with every `data:` URI replaced by a size placeholder, the VISIBLE
-/// TEXT block of the page as it opens, then the questions with the trigger filled in. The visible text is read from
-/// the prepared source, so a page-wide attribute value never reaches the HTML parser; a data URI sits in an attribute
-/// value or CSS, which visible text does not carry, and a page without one is parsed as it came.
+/// The cold-read run's whole input: the page source as `sanitize_page_source` prepares it, the VISIBLE TEXT block of
+/// the page as it opens, then the questions with the trigger filled in. The visible text is read from the prepared
+/// source, so a page-wide attribute value never reaches the HTML parser, and the preparation leaves the visible text
+/// unchanged.
 pub fn probe_input(page_text: &str, questions: &str, trigger: &str) -> anyhow::Result<String> {
-  let source = omit_data_uris(page_text);
+  let source = sanitize_page_source(page_text);
   Ok(format!(
     "{source}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\n{}",
     visible_text(&source)?,
@@ -405,13 +280,12 @@ pub fn probe_input(page_text: &str, questions: &str, trigger: &str) -> anyhow::R
   ))
 }
 
-/// The ask probe's whole input: the item JSON, the host-served page text with every `data:` URI replaced by a size
-/// placeholder and its VISIBLE TEXT block when there is a page, then the questions (`ask_probe_input`), joined by blank
-/// lines.
+/// The ask probe's whole input: the item JSON, the host-served page text as `sanitize_page_source` prepares it and its
+/// VISIBLE TEXT block when there is a page, then the questions (`ask_probe_input`), joined by blank lines.
 pub fn ask_probe_input(item: &Value, linked_page: Option<&str>, questions: &str) -> anyhow::Result<String> {
   let mut pieces = vec![text_repr::json_dumps(item, &ITEM_JSON)];
   if let Some(page) = linked_page {
-    let source = omit_data_uris(page);
+    let source = sanitize_page_source(page);
     pieces.push(source.to_string());
     pieces.push(format!("{VISIBLE_TEXT_HEADER}\n{}", visible_text(&source)?));
   }
@@ -822,13 +696,49 @@ mod tests {
   }
 
   #[test]
-  fn probe_input_keeps_the_full_source_before_the_visible_text_block() {
+  fn probe_input_keeps_a_page_source_without_style_script_or_svg_before_the_visible_text_block() {
     let input = probe_input(FOLDED_PAGE, "questions", "the trigger").unwrap();
     let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
     assert_eq!(source, format!("{FOLDED_PAGE}\n\n"));
-    assert!(source.contains("Folded body."), "the other questions still read the whole source");
+    assert!(source.contains("Folded body."), "the folded body stays in the source for the other questions");
     assert!(rest.contains("Fold title"), "{rest}");
     assert!(!rest.contains("Folded body."), "{rest}");
+  }
+
+  /// A page whose head holds a style and a script, and whose figure holds an svg with a rectangle and a labelled text.
+  const STYLED_PAGE: &str = r#"<html><head><style>p{color:red}</style><script>var x=1;</script></head>
+<body><svg viewBox="0 0 10 10"><rect width="5" height="5"/><text x="1" y="9">Chart label</text></svg>
+<details open class="details-layer"><summary>Open title</summary><p>Open body.</p></details></body></html>"#;
+
+  #[test]
+  fn probe_input_strips_style_script_and_svg_geometry_and_keeps_the_labels_and_tags() {
+    let input = probe_input(STYLED_PAGE, "questions", "the trigger").unwrap();
+    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the probe carries the visible text block");
+    assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
+    assert!(source.contains("<script>[8 B omitted]</script>"), "{source}");
+    assert!(!source.contains("color:red") && !source.contains("var x=1"), "{source}");
+    assert!(!source.contains("<rect"), "{source}");
+    assert!(source.contains(r#"<text x="1" y="9">Chart label</text>"#), "{source}");
+    assert!(source.contains(r#"<details open class="details-layer">"#), "{source}");
+    assert!(rest.contains("Chart label") && rest.contains("Open body."), "{rest}");
+    assert!(!rest.contains("omitted"), "the placeholders stay out of the visible text: {rest}");
+  }
+
+  #[test]
+  fn the_prepared_source_has_the_same_visible_text_as_the_page() {
+    let prepared = sanitize_page_source(STYLED_PAGE);
+    assert_eq!(visible_text(&prepared).unwrap(), visible_text(STYLED_PAGE).unwrap());
+  }
+
+  #[test]
+  fn ask_probe_input_strips_the_linked_pages_style_and_svg_geometry() {
+    let item = serde_json::json!({"text": "Choose."});
+    let input = ask_probe_input(&item, Some(STYLED_PAGE), "questions").unwrap();
+    let (source, rest) = input.split_once(VISIBLE_TEXT_HEADER).expect("the ask probe carries the visible text block");
+    assert!(source.contains("<style>[12 B omitted]</style>"), "{source}");
+    assert!(!source.contains("color:red") && !source.contains("<rect"), "{source}");
+    assert!(rest.contains("Chart label"), "{rest}");
+    assert!(!rest.contains("omitted"), "{rest}");
   }
 
   #[test]
@@ -904,29 +814,6 @@ mod tests {
       input,
       format!("{FOLDED_PAGE}\n\n{VISIBLE_TEXT_HEADER}\n{}\n\nquestions", visible_text(FOLDED_PAGE).unwrap())
     );
-  }
-
-  #[test]
-  fn a_data_word_in_the_page_text_is_not_replaced() {
-    let page = "<p>metadata: a/b, and the data: schema, and data:foo, stay as prose.</p>";
-    assert_eq!(omit_data_uris(page).as_ref(), page);
-  }
-
-  #[test]
-  fn a_base64_payload_wrapped_inside_quotes_is_replaced_whole() {
-    let page = r#"<img src="data:image/png;base64,AAAA
-BBBB
-  CCCC" alt="wrapped"><p>after</p>"#;
-    assert_eq!(
-      omit_data_uris(page).as_ref(),
-      r#"<img src="data:image/png;base64,[16 B omitted]" alt="wrapped"><p>after</p>"#
-    );
-  }
-
-  #[test]
-  fn an_unquoted_base64_payload_ends_at_its_whitespace() {
-    let page = "<img src=data:image/png;base64,AAAA alt=Chart>";
-    assert_eq!(omit_data_uris(page).as_ref(), "<img src=data:image/png;base64,[4 B omitted] alt=Chart>");
   }
 
   #[tokio::test]

@@ -254,14 +254,16 @@ it does.
   explain page (Rich HTML Output). The chat reply then stays short, and the page carries the depth.
 - The session status stays outside the answer's length.
 - Write debug, explain, plan, understanding, sitrep, and waiting pages in layers from the first draft. Aim for an
-  open-part height of 2000 px or less at the 1280 px probe width.
+  open-part height of 2000 px or less at the 1280 px probe width. The 2000 px height is a soft target: a page over it
+  passes the check with `ok`, and no height blocks page sharing, plan registration, or `web status set`.
   Keep the conclusion, one figure, one worked example the reader can check by hand, and every choice with its options,
   demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of `prompts/explain_template.html`
   sets the figures and examples instead.
-  Use folding alone for an overage: fold secondary material until the page fits or only the required content remains
-  open, and keep all page text and the template style verbatim.
-  `charliebot artifact check` reports the measured height and overage; page sharing, plan registration, and
-  `web status set` accept any height.
+  Use folding alone for an overage, and keep all page text and the template style verbatim.
+  When a draft is over 2000 px, fold its secondary material in one batch, starting with the three tallest open blocks
+  that `charliebot artifact check` names.
+  When only the required content stays open, stop folding, even above 2000 px.
+  `charliebot artifact check` reports the measured height, the overage, and those blocks.
 - Return a revision together with the intent of each change.
 
 ## Naming
@@ -325,6 +327,8 @@ A lead keeps only coordination state and small material in its context: each lat
   worker reads with `git show origin/<branch>:<path>`. Carry facts and supersession from earlier rounds in the spec
   body. Leave each path that you cannot name to the worker. Under `## Expected Outputs`, declare each required file
   path or glob and each git reference, or only `- (none)` when no output is required.
+- When a delegation spec asks for a page, write its height as the soft target in `Explaining to the user` → `Length`,
+  never as a hard acceptance gate.
 - Judge worker, verify, and cold-read results from their conclusion reports so raw material stays out
   of the lead's context, and answer the user as soon as the conclusion is ready. Read other files of
   the worker only as small material.

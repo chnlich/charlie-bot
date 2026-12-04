@@ -15,10 +15,8 @@ use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 use fancy_regex::Regex;
 use serde::Serialize;
-use url::Url;
-use uuid::Uuid;
 
-use crate::headless_render;
+use crate::height_report;
 
 const STYLE_VERBATIM: &str = "style-verbatim";
 const HEAD_TEXT: &str = "head-text";
@@ -85,29 +83,8 @@ impl std::fmt::Display for Genre {
 const FIGURE_ELEMENT_TAGS: &[&str] = &["rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text"];
 /// The fewest shape or text elements one svg figure holds.
 const FIGURE_MIN_ELEMENTS: usize = 3;
-const PAGE_HEIGHT_TARGET: i32 = 2000;
-const PAGE_PROBE_WIDTH_PX: usize = 1280;
 const CODE_START: char = '\u{0001}';
 const CODE_END: char = '\u{0002}';
-
-const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
-<html><head><meta charset="utf-8">
-<style>html,body{margin:0;padding:0}iframe{width:{width}px;border:0;display:block}</style>
-</head><body>
-<iframe id="artifact" src="{src}"></iframe>
-<script>
-  const frame = document.getElementById('artifact');
-  frame.addEventListener('load', () => {
-    const doc = frame.contentDocument;
-    for (const mark of doc.querySelectorAll('.revbadge,.revnote')) mark.style.display = 'none';
-    const marker = document.createElement('pre');
-    marker.id = 'page-height';
-    marker.textContent = String(doc.documentElement.scrollHeight);
-    document.body.appendChild(marker);
-  });
-</script>
-</body></html>
-"##;
 
 const ORDINAL_PATTERN: &str = r"(?<![A-Za-z0-9_.])(?:(?:Trade-offs?|sections?|Section|fork|Fork|round|Round|divergence|Divergence|question|Question|item|Item|plan|Plan)(?:\s+\(|\s*)(\d+)\)?(?![\p{L}\p{N}_])|第\s*([0-9一二三四五六七八九十]+)\s*(?:节|章|题|轮|条|项|问)|分歧\s*([0-9一二三四五六七八九十]+)|(?:(?<=§)|(?<=section )|(?<=Section ))\s*([1-9])\.(\d)(?![\d.%])|(?<![\d.])([1-9])\.(\d)(?=\s*(?:节|Schema|Design Details|reading note)))";
 const INTERNAL_UNLESS_QUALIFIED_PATTERN: &str = r"round|Round|question|Question|item|Item|轮|条|项|题|问";
@@ -1353,42 +1330,10 @@ fn check_page_height(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutco
     if !chrome_bin.exists() {
       format!("not measured: configured headless_chrome_bin path does not exist: {}", chrome_bin.display())
     } else {
-      match measure_page_height(&chrome_bin, context.artifact)? {
-        Ok(height) if height > PAGE_HEIGHT_TARGET => {
-          format!(
-            "{height} px: {} px over the {PAGE_HEIGHT_TARGET} px target; fold secondary material",
-            height - PAGE_HEIGHT_TARGET
-          )
-        }
-        Ok(height) => format!("{height} px (target {PAGE_HEIGHT_TARGET})"),
-        Err(message) => format!("not measured: {message}"),
-      }
+      height_report::detail(height_report::measure(&chrome_bin, context.artifact)?)
     }
   };
   Ok(vec![outcome(PAGE_HEIGHT, true, detail)])
-}
-
-/// The inner error is a renderer failure. The check reports it as an informational outcome. Any other error,
-/// such as a probe that cannot be written, propagates and fails the check run.
-fn measure_page_height(chrome_bin: &Path, artifact: &Path) -> anyhow::Result<Result<i32, String>> {
-  let probe = artifact
-    .parent()
-    .expect("an artifact path has a parent")
-    .join(format!(".page-height-probe-{}.html", Uuid::new_v4().simple()));
-  let artifact_uri = Url::from_file_path(fs::canonicalize(artifact)?)
-    .map_err(|()| anyhow!("could not build a file URL for artifact {}", artifact.display()))?;
-  let page =
-    PAGE_PROBE_TEMPLATE.replace("{width}", &PAGE_PROBE_WIDTH_PX.to_string()).replace("{src}", artifact_uri.as_str());
-  fs::write(&probe, page.as_bytes())?;
-  let result = render_probe(chrome_bin, &probe);
-  fs::remove_file(&probe)?;
-  result
-}
-
-fn render_probe(chrome_bin: &Path, probe: &Path) -> anyhow::Result<Result<i32, String>> {
-  let probe_uri = Url::from_file_path(fs::canonicalize(probe)?)
-    .map_err(|()| anyhow!("could not build a file URL for probe {}", probe.display()))?;
-  Ok(headless_render::render_height(chrome_bin, probe_uri.as_str()))
 }
 
 fn decimal_integer(text: &str) -> Result<String, String> {
@@ -1911,8 +1856,10 @@ mod tests {
   use charliebot_shell_harness::write_executable;
   use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_PATH;
   use serde_json::{Value, json};
+  use uuid::Uuid;
 
   use super::*;
+  use crate::headless_render;
   use crate::test_support::{chrome_program, plan_page, repo_root};
 
   fn write_page(directory: &Path, name: &str, source: &str) -> PathBuf {
@@ -1941,11 +1888,11 @@ mod tests {
   }
 
   fn run_plan(path: &Path, chrome: &str) -> Vec<AssertionOutcome> {
-    run_plan_with_height(path, chrome, 800)
+    run_plan_with_height(path, chrome, "800")
   }
 
-  fn run_plan_with_height(path: &Path, chrome: &str, height: i32) -> Vec<AssertionOutcome> {
-    headless_render::set_test_height(Path::new(chrome), height);
+  fn run_plan_with_height(path: &Path, chrome: &str, marker: &str) -> Vec<AssertionOutcome> {
+    headless_render::set_test_height(Path::new(chrome), marker);
     run_assertions_sync(Genre::Plan, path, chrome, &repo_root()).unwrap()
   }
 
@@ -2242,6 +2189,18 @@ mod tests {
     serde_json::to_value(outcome).unwrap()
   }
 
+  /// A page-height outcome as the recorded differential compares it: the measured height. The recording predates the
+  /// soft-target wording and the tallest open blocks, and `height_report`'s tests cover those, so the wording stays out.
+  fn compare_height_only(outcome: &mut Value) {
+    if outcome["name"] != PAGE_HEIGHT {
+      return;
+    }
+    let detail = outcome["detail"].as_str().expect("each outcome has detail").to_owned();
+    if let Some((height, _)) = detail.split_once(" px") {
+      outcome["detail"] = height.into();
+    }
+  }
+
   #[test]
   #[ignore = "integration"]
   fn recorded_cases_match_every_plan_assertion_and_control_difference() {
@@ -2277,7 +2236,7 @@ mod tests {
             .expect("the recorded page height is an integer");
           let chrome = directory.join("recorded-chrome");
           fs::write(&chrome, "").unwrap();
-          headless_render::set_test_height(&chrome, height);
+          headless_render::set_test_height(&chrome, &height.to_string());
           chrome
         }
         "missing" => directory.join("missing-chrome"),
@@ -2293,7 +2252,7 @@ mod tests {
       let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_root()).unwrap();
       // The fixture predates the fork, schema-dropped, non-goals-line, added-state and head-text assertions, so those
       // outcomes have no recorded counterpart.
-      let actual = outcomes
+      let mut actual = outcomes
         .iter()
         .filter(|outcome| {
           ![FORK_OPTIONS, FORK_DEMOS, SCHEMA_DROPPED, NON_GOALS_LINE, ADDED_STATE, HEAD_TEXT]
@@ -2301,11 +2260,15 @@ mod tests {
         })
         .map(outcome_value)
         .collect::<Vec<_>>();
+      for outcome in &mut actual {
+        compare_height_only(outcome);
+      }
       let mut expected: Vec<Value> = serde_json::from_value(case["outcomes"].clone()).unwrap();
       for outcome in &mut expected {
         let detail = outcome["detail"].as_str().expect("each outcome has detail");
         outcome["detail"] =
           detail.replace("$TMPROOT", &directory.to_string_lossy()).replace("$CHROME", &chrome_text).into();
+        compare_height_only(outcome);
       }
       assert_eq!(actual, expected, "recorded Python plan case {name}");
       assert!(
@@ -2321,7 +2284,6 @@ mod tests {
           .iter()
           .find(|outcome| outcome["name"] == PAGE_HEIGHT)
           .and_then(|outcome| outcome["detail"].as_str())
-          .and_then(|detail| detail.split_once(" px").map(|(value, _)| value))
           .expect("the recorded real Chrome height is present")
           .parse::<u32>()
           .expect("the recorded real Chrome height is positive");
@@ -2379,10 +2341,10 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
     let chrome = stub_chrome(directory.path(), 2600);
-    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), 2600);
+    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), "2600");
     assert_eq!(
       by_name(&outcomes, PAGE_HEIGHT)[0].detail,
-      "2600 px: 600 px over the 2000 px target; fold secondary material"
+      "2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain"
     );
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
   }
@@ -2393,7 +2355,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
     let chrome = stub_chrome(directory.path(), 1967);
-    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), 1967);
+    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), "1967");
     assert_eq!(by_name(&outcomes, PAGE_HEIGHT)[0].detail, "1967 px (target 2000)");
     assert!(by_name(&outcomes, PAGE_HEIGHT)[0].passed);
   }
@@ -2424,21 +2386,6 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn test_warm_renderer_measures_real_page_height() {
-    let chrome = PathBuf::from(std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"));
-    let directory = tempfile::tempdir().unwrap();
-    let lines = (0..200).map(|index| format!("<p>line {index}</p>")).collect::<String>();
-    let page = write_page(directory.path(), "page.html", &format!("<html><body>{lines}</body></html>"));
-    let first = measure_page_height(&chrome, &page);
-    let second = measure_page_height(&chrome, &page);
-    headless_render::close_renderer().unwrap();
-    let first = first.unwrap().unwrap();
-    let second = second.unwrap().unwrap();
-    assert!(first > 0 && first == second, "the warm render must be deterministic for identical bytes");
-  }
-
-  #[test]
-  #[ignore = "integration"]
   fn test_plan_present_and_artifact_check_reject_the_same_assertions_on_one_fixture() {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
@@ -2458,7 +2405,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 2600);
     let page = write_page(directory.path(), "plan.html", &plan_page("Ship the fix."));
-    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), 2600);
+    let outcomes = run_plan_with_height(&page, chrome.to_str().unwrap(), "2600");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2979,6 +2926,31 @@ mod tests {
   }
 
   #[test]
+  fn every_genre_passes_a_page_over_the_soft_target_and_names_its_tallest_open_block() {
+    let directory = tempfile::tempdir().unwrap();
+    let chrome = directory.path().join("recorded-chrome");
+    fs::write(&chrome, "").unwrap();
+    let page = write_page(directory.path(), "page.html", "<html><body><p>Short.</p></body></html>");
+    let marker = r#"{"height":2600,"top":[{"label":"5 · div.fork","px":812}]}"#;
+    headless_render::set_test_height(&chrome, marker);
+    for genre in Genre::ALL {
+      let outcomes = run_assertions_sync_with_user_text(
+        genre,
+        &page,
+        chrome.to_str().unwrap(),
+        &repo_root(),
+        &UserTextChecksConfig::default(),
+        directory.path(),
+        Some(vec![PAGE_HEIGHT.to_owned()]),
+      )
+      .unwrap();
+      let height = by_name(&outcomes, PAGE_HEIGHT);
+      assert!(height[0].passed, "{genre}: {outcomes:#?}");
+      assert!(height[0].detail.ends_with("(tallest open: 5 · div.fork 812 px)"), "{genre}: {}", height[0].detail);
+    }
+  }
+
+  #[test]
   #[ignore = "integration"]
   fn each_user_text_hit_fails_with_its_snippet_block_and_fix() {
     let home = tempfile::tempdir().unwrap();
@@ -3027,7 +2999,7 @@ mod tests {
   fn the_waiting_sample_fails_the_understanding_set_on_sections_and_foot() {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
-    headless_render::set_test_height(&chrome, 800);
+    headless_render::set_test_height(&chrome, "800");
     let outcomes =
       run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_root()).unwrap();
     let failures =

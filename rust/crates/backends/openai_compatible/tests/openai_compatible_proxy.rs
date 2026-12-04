@@ -331,7 +331,8 @@ async fn a_stream_with_raw_separator_characters_translates_to_the_same_text() {
 
   let text = String::from_utf8(received).unwrap();
   let mut events = Vec::new();
-  for block in text.split("\n\n").filter(|block| !block.is_empty()) {
+  let blocks = text.split("\n\n").filter(|block| !block.is_empty());
+  for block in blocks {
     let (event, data) = block.split_once('\n').unwrap();
     let event = event.strip_prefix("event: ").unwrap();
     let data: Value = serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap();

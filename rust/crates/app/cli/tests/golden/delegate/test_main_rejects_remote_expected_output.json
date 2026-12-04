@@ -16,7 +16,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...).\\nacceptable forms:\\n- put repository changes in Acceptance Tests, not in Expected Outputs\\n- write a report in the run directory as a relative path such as artifacts/report.md\\n- write any other local file as an absolute path\\n- for a remote artifact, write its local result-report path\"}\n",
+    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...); for a remote artifact, write its local result-report path; each line must be one of: an absolute local path or glob, ref:refs/<full ref>, or only - (none)\"}\n",
     "exit": 2,
     "requests": []
   }

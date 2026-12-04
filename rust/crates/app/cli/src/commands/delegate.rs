@@ -31,15 +31,19 @@ mod task_spec_headings;
 
 use task_spec_headings::{is_heading, is_next_heading};
 
-const DELEGATE_EPILOG: &str = r#"Task spec (--task-spec-file), seven sections:
+/// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
+/// and the refusal name the same forms.
+fn delegate_epilog() -> String {
+  format!(
+    r#"Task spec (--task-spec-file), seven sections:
 
   ## Goal - one concise deliverable.
   ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
   With --repo, list only paths outside the repository's local copies; name repository files in the
   body by relative path, or <branch>:<path> for a pushed branch (`git show origin/<branch>:<path>`).
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
-  ## Expected Outputs - path/glob or ref:refs/<full ref> per line, or only - (none).
-  Run-relative or absolute; `host:path` is refused. With --repo, base-branch root paths go in Acceptance Tests.
+  ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
+  A relative path is refused. `host:path` is refused.
   Refs are checked after fetching origin.
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
@@ -94,7 +98,10 @@ Backend selection (--backend):
   verify skips the session backend. A worker out of quota continues on the next member in the same
   worktree. An explicit --backend replaces that routing for every task type, verify included. An options
   id runs every work Run and is never failed over; a pool id runs the work on the member the pool selects.
-"#;
+"#,
+    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS
+  )
+}
 
 const LONG_OPTIONS: [&str; 10] = [
   "session",
@@ -113,7 +120,7 @@ const TASK_SPEC_REQUIRED_HEADINGS: [&str; 6] =
   ["Goal", "Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist", "Out of Scope"];
 
 #[derive(Parser)]
-#[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = DELEGATE_EPILOG)]
+#[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = delegate_epilog())]
 struct DelegateCli {
   #[arg(
     long,
@@ -227,7 +234,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task_spec_file = cli.task_spec_file.as_deref().expect("clap requires --task-spec-file without --bound-task");
   let task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
-  charliebot_tasks::expected_outputs::validate(&task_spec, cli.repo.as_deref(), cli.base_branch.as_deref())
+  charliebot_tasks::expected_outputs::validate(&task_spec, cli.repo.as_deref())
     .map_err(|error| CliExit::usage(error.to_string()))?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
@@ -608,7 +615,10 @@ mod tests {
     assert!(!help.contains("--context-work"), "--context-work is still named in help");
     assert!(help.contains("Requester Words"), "Requester Words is missing from help");
     assert!(help.contains("`host:path` is refused"), "the remote-output refusal is missing from help");
-    assert!(help.contains("base-branch root"), "the repository-output rule is missing from help");
+    assert!(
+      help.contains(charliebot_tasks::expected_outputs::ACCEPTED_FORMS),
+      "the accepted forms are missing from help"
+    );
     for choice in [StoreTaskType::Implement, StoreTaskType::QuickEdit, StoreTaskType::ScriptRun, StoreTaskType::Verify]
     {
       assert!(help.contains(choice.as_str()), "{} is missing from help", choice.as_str());

@@ -116,7 +116,7 @@ pub async fn create_improve_child(
   base_branch: Option<&str>,
   backend: Option<&str>,
 ) -> StoreResult<SessionMetadata> {
-  let goal = crate::expected_outputs::task_goal(store, session_id, loop_id, goal, repo_path, base_branch)?;
+  let goal = crate::expected_outputs::task_goal(store, session_id, loop_id, goal, repo_path)?;
   let request = CreateTask {
     request_id: improve_child_request_id(loop_id),
     task_parent_id: Some(session_id.to_string()),

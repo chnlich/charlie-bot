@@ -1,6 +1,7 @@
 //! Fire routing of prompt tasks, the skips of a due fire, and the bound delegation's refusals, through the real
 //! scheduler, the real registry readers, and the tasks router.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -35,8 +36,9 @@ fn scheduled_steps_require_and_validate_explicit_outputs() {
   assert!(scheduled_step_prompt("Run the scheduled step.", None).is_err());
   let none = "Run the scheduled step.\n\n## Expected Outputs\n- (none)\n";
   assert_eq!(scheduled_step_prompt(none, None).unwrap(), none);
-  let explicit = "Run the scheduled step.\n\n## Expected Outputs\n- artifacts/result.txt\n";
+  let explicit = "Run the scheduled step.\n\n## Expected Outputs\n- /synthetic/result.txt\n";
   assert_eq!(scheduled_step_prompt(explicit, None).unwrap(), explicit);
+  assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- artifacts/result.txt\n", None).is_err());
   assert!(scheduled_step_prompt("Run it.\n\n## Expected Outputs\n- ref:refs/tags/v1\n", None).is_err());
 }
 
@@ -82,11 +84,51 @@ fn repo_owned_bound_round_prompts_pass_the_server_validator() {
       round_task_spec(&repo_less_task, None),
     ];
     for spec in specs {
-      if let Err(error) =
-        charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref(), spec.base_branch.as_deref())
-      {
+      if let Err(error) = charliebot_tasks::expected_outputs::validate(&spec.goal, spec.repo_path.as_deref()) {
         panic!("{path} refuses as a bound round: {error:#}");
       }
+    }
+  }
+}
+
+/// Every task spec the repository ships: each Markdown file under the prompt, direction-prompt and skill directories
+/// that declares `## Expected Outputs`. A spec the validator refuses would stop its round after the next switch, so
+/// each one passes the validator that the delegate route runs. The CLI-built specs have their own tests, one per
+/// builder: the cold read, improve, scheduled step and switch probe.
+#[test]
+fn every_repo_shipped_task_spec_passes_the_validator() {
+  let root = repo_root();
+  let mut files = Vec::new();
+  for directory in ["dev/improve", "prompts", "skills"] {
+    markdown_files(&root.join(directory), &mut files);
+  }
+  let mut checked = Vec::new();
+  for path in files {
+    let text = std::fs::read_to_string(&path).unwrap();
+    if !text.lines().any(|line| line.trim_end() == "## Expected Outputs") {
+      continue;
+    }
+    let relative = path.strip_prefix(&root).unwrap().display().to_string();
+    if let Err(error) = charliebot_tasks::expected_outputs::validate(&text, root.to_str()) {
+      panic!("{relative} refuses as a task spec: {error:#}");
+    }
+    checked.push(relative);
+  }
+  for shipped in
+    ["dev/improve/ux.md", "prompts/cron/proactive_agent/prompt.md", "skills/file-server/source_check_spec.md"]
+  {
+    assert!(checked.iter().any(|path| path == shipped), "{shipped} was not checked: {checked:?}");
+  }
+}
+
+/// Append every Markdown file under `dir`, recursively, to `found`.
+fn markdown_files(dir: &Path, found: &mut Vec<PathBuf>) {
+  for entry in std::fs::read_dir(dir).unwrap() {
+    let path = entry.unwrap().path();
+    if path.is_dir() {
+      markdown_files(&path, found);
+    } else if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
+      found.push(path);
     }
   }
 }

@@ -172,20 +172,21 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
     command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap()
   };
 
-  for (output_path, with_repo) in [("examplehost:~/scripts/out.txt", false), ("rust/src/lib.rs", true)] {
+  let accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS;
+  let refused = [("examplehost:~/scripts/out.txt", false), ("rust/src/lib.rs", true), ("artifacts/report.md", false)];
+  for (output_path, with_repo) in refused {
     let output = run_delegate(output_path, with_repo);
     assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    for needle in
-      ["acceptable forms", "Acceptance Tests", "artifacts/report.md", "absolute path", "local result-report path"]
-    {
+    for needle in [output_path, accepted_forms] {
       assert!(stderr.contains(needle), "missing {needle}: {stderr}");
     }
   }
   assert!(stub.requests.lock().unwrap().is_empty());
 
+  let report = tmp.path().join("report.md");
   for with_repo in [false, true] {
-    let output = run_delegate("artifacts/report.md", with_repo);
+    let output = run_delegate(report.to_str().unwrap(), with_repo);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
   assert_eq!(stub.requests.lock().unwrap().len(), 2);

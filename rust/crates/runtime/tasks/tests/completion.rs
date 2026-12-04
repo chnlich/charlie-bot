@@ -434,13 +434,13 @@ async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
     .await;
 
   for (run_id, output_spec, conclusion) in [
-    ("first-step", "## Goal\nFirst step.\n\n## Expected Outputs\n- artifacts/result.txt\n", None),
+    ("first-step", "## Goal\nFirst step.\n\n## Expected Outputs\n- {RUN_DIR}/artifacts/result.txt\n", None),
     ("last-step", "## Goal\nLast step.\n\n## Expected Outputs\n- (none)\n", Some("Sequence completed.")),
   ] {
     let run_dir = h.base.store.run_dir(&task.id, run_id);
     fs::create_dir_all(&run_dir).unwrap();
     let task_spec_path = run_dir.join("task_spec.md");
-    fs::write(&task_spec_path, output_spec).unwrap();
+    fs::write(&task_spec_path, output_spec.replace("{RUN_DIR}", &run_dir.to_string_lossy())).unwrap();
     if let Some(conclusion) = conclusion {
       fs::write(run_dir.join("report.md"), conclusion).unwrap();
     }
@@ -468,8 +468,12 @@ async fn automatic_sequence_delivery_checks_outputs_from_every_run() {
     })
     .unwrap();
   assert_eq!(report["outcome"], "blocked");
+  let absent = h.base.store.run_dir(&task.id, "first-step").join("artifacts/result.txt");
   assert!(
-    report["summary"].as_str().unwrap().contains("run first-step: missing expected output: artifacts/result.txt")
+    report["summary"]
+      .as_str()
+      .unwrap()
+      .contains(&format!("run first-step: missing expected output: {}", absent.display()))
   );
 }
 

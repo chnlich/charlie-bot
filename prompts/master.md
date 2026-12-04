@@ -327,8 +327,8 @@ A lead keeps only coordination state and small material in its context: each lat
   local paths, or `- (none)`. For a task with `--repo`, list only paths outside that repository's local copies;
   name repository files in the body by relative path, or by `<branch>:<path>` for another pushed branch, which the
   worker reads with `git show origin/<branch>:<path>`. Carry facts and supersession from earlier rounds in the spec
-  body. Leave each path that you cannot name to the worker. Under `## Expected Outputs`, declare each required file
-  path or glob and each git reference, or only `- (none)` when no output is required.
+  body. Leave each path that you cannot name to the worker. Under `## Expected Outputs`, declare each required absolute
+  file path or glob and each git reference, or only `- (none)` when no output is required.
 - When a delegation spec asks for a page, write its height as the soft target in `Explaining to the user` → `Length`,
   never as a hard acceptance gate.
 - Judge worker, verify, and cold-read results from their conclusion reports so raw material stays out

@@ -718,11 +718,13 @@ host_auth:
     assert_eq!(status, StatusCode::OK);
     assert!(!started.exists(), "a row refresh starts no login process");
 
-    // A row that shows as working has no approval to find a link for: its probe is refused before any login starts, and
-    // records nothing.
-    let (status, _, _) = call(home.router.clone(), Method::POST, &check(&ok_id, "?link_probe=true"), "").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a working login's link probe is refused");
-    assert!(!started.exists(), "a refused probe starts no login");
+    // A row that shows as working has no approval to find a link for: its probe is skipped as a normal answer, so the
+    // check answers the row, no login starts, and nothing is recorded.
+    let (status, _, body) = call(home.router.clone(), Method::POST, &check(&ok_id, "?link_probe=true"), "").await;
+    assert_eq!(status, StatusCode::OK, "a working login's link probe is skipped without an error");
+    let row: Value = serde_json::from_str(&body).expect("the row is JSON");
+    assert_eq!(row["state"], json!("ok"), "the skipped probe leaves the working row ok");
+    assert!(!started.exists(), "a skipped probe starts no login");
     let state = host_auth::read_state(&state_path).expect("the state reads");
     assert_eq!(login_state::login_state(&state, &home.ok_name).expect("the record reads").link_match, None);
 

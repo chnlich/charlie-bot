@@ -250,8 +250,8 @@ pub fn summary(rows: &[Value]) -> Value {
 
 /// `check_row`: run the row's check, persist what it found, and report whether the table has the row. A host row, and a
 /// host-bound login, check with the single-host probe that `probe` runs. A login with no host runs its readback. With
-/// `link_probe`, a login row that shows as needing approval also records its link probe. A host row, which has no
-/// login, refuses the request, and so does a login row that shows any other state.
+/// `link_probe`, a login row that shows as needing approval also records its link probe, and a login row in any other
+/// state skips the probe. A host row, which has no login, refuses the request.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -307,21 +307,22 @@ where
 
 /// The link probe of a login whose row shows that it needs approval. A passing check that ends the need during the probe
 /// drops its answer. The final state check and write share the round slot, so a passing check cannot race with a stale
-/// probe result. A row in any other state is refused, so a probe never records a link failure for a login that works.
-/// A probe that finds a concurrent wait has no result, and it records nothing.
-async fn probe_waiting_login(state_path: &Path, login: &BrowserLoginConfig) -> anyhow::Result<()> {
+/// probe result. A row in any other state skips the probe, so a probe never records a link failure for a login that
+/// works. A probe that finds a concurrent wait has no result, and it records nothing. The answer is whether the probe
+/// ran.
+async fn probe_waiting_login(state_path: &Path, login: &BrowserLoginConfig) -> anyhow::Result<bool> {
   if login_row_state(state_path, login)? != RowState::NeedsUser {
-    bail!("login {} does not show as needing approval, so its link probe does not run", login.name);
+    return Ok(false);
   }
   let Some(matched) = browser_login::probe_link(login).await? else {
-    return Ok(());
+    return Ok(true);
   };
   login_state::record_link_match_if(state_path, &login.name, matched, |state| {
     let hosts = host_auth::host_entries(state)?;
     Ok(login_row(state, &hosts, login, None)?.state == RowState::NeedsUser)
   })
   .await?;
-  Ok(())
+  Ok(true)
 }
 
 /// A row's busy state: the live work that its controls wait on.
@@ -536,12 +537,42 @@ mod tests {
     }))
     .expect("the login config parses");
 
-    let refused = probe_waiting_login(&state_path, &login).await.expect_err("a broken row does not probe");
-    assert!(refused.to_string().contains("does not show as needing approval"), "{refused:#}");
+    let ran = probe_waiting_login(&state_path, &login).await.expect("a broken row skips its probe without an error");
+    assert!(!ran, "a broken row does not probe");
     let kept = crate::state_file::read_state(&state_path).expect("the state reads");
     assert_eq!(
       login_state::login_state(&kept, "router-host1").expect("the record reads").link_match,
       Some(LinkMatch::Fail)
+    );
+  }
+
+  #[tokio::test]
+  async fn a_row_that_needs_approval_runs_its_link_probe() {
+    let dir = tempfile::tempdir().expect("a temporary home");
+    let state_path = dir.path().join("host_auth.json");
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "hosts".to_string(),
+      json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "router-rejected", "detail": ""}]),
+    );
+    crate::state_file::save_state(&state, &state_path).expect("the state writes");
+    let login: BrowserLoginConfig = serde_json::from_value(json!({
+      "name": "router-host1",
+      "label": "host1 login router",
+      "host": "host1",
+      "login_command": ["/nonexistent/login"],
+      "approval_url_pattern": "https://device\\.example\\S*",
+      "readback_command": ["/bin/true"],
+    }))
+    .expect("the login config parses");
+
+    let ran = probe_waiting_login(&state_path, &login).await.expect("a row that needs approval probes");
+    assert!(ran, "a row that needs approval runs its probe");
+    let kept = crate::state_file::read_state(&state_path).expect("the state reads");
+    assert_eq!(
+      login_state::login_state(&kept, "router-host1").expect("the record reads").link_match,
+      Some(LinkMatch::Fail),
+      "the probe ran: its missing login command records a failed link"
     );
   }
 

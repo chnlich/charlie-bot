@@ -53,6 +53,7 @@ use crate::cold_read::{self, ColdReadOutcome};
 use crate::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion, note_run_liveness};
 use crate::git;
 use crate::handoff::{self, HandoffSource};
+use crate::kept_worktree_detach;
 use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
@@ -2513,7 +2514,7 @@ impl TaskExecutionAdapter {
       if let Some(worktree_path) = run.worktree_path.as_deref()
         && !self.worktree_has_live_run(session_id, run, worktree_path)?
       {
-        git::git_detach_kept_worktree(Path::new(worktree_path), &run.id).await;
+        kept_worktree_detach::detach_kept_worktree(Path::new(worktree_path), &run.id).await;
       }
       return Ok(());
     }

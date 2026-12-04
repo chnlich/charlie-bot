@@ -24,7 +24,7 @@ mod landed;
 pub(crate) use landed::{git_verify_branch_landed, origin_repo_info};
 
 /// Timeout for each read-class git subprocess (`SUBPROCESS_GIT_READ_TIMEOUT_ASYNC`).
-const SUBPROCESS_GIT_READ_TIMEOUT_ASYNC: Duration = Duration::from_secs(30);
+pub(crate) const SUBPROCESS_GIT_READ_TIMEOUT_ASYNC: Duration = Duration::from_secs(30);
 /// Timeout for worktree creation and other write-class git subprocesses.
 #[cfg(not(feature = "test-hooks"))]
 const SUBPROCESS_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -141,14 +141,14 @@ impl std::fmt::Display for BaseBranchResolutionError {
 impl std::error::Error for BaseBranchResolutionError {}
 
 /// The spawn-and-capture outcome of one git subprocess: raw pipes plus the exit code.
-struct GitProc {
-  returncode: i32,
+pub(crate) struct GitProc {
+  pub(crate) returncode: i32,
   stdout: Vec<u8>,
-  stderr: Vec<u8>,
+  pub(crate) stderr: Vec<u8>,
 }
 
 /// Why a git subprocess produced no result: the pipes were read past the caller's limit, or the spawn failed.
-enum GitProcError {
+pub(crate) enum GitProcError {
   TimedOut,
   Spawn(String),
 }
@@ -165,7 +165,7 @@ impl GitProcError {
 
 /// Run git in *repo_path* with *args*, reading both pipes under *limit*, through the core git owner's timed run.
 /// The timeout surfaces as [`GitProcError::TimedOut`] so each caller keeps its own timeout policy.
-async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
+pub(crate) async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Result<GitProc, GitProcError> {
   match charliebot_core::git::output_within(repo_path, args, None, &[], limit).await {
     Ok(Some(output)) => {
       Ok(GitProc { returncode: output.status.code().unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
@@ -175,7 +175,7 @@ async fn git_proc_bytes(repo_path: &Path, args: &[&str], limit: Duration) -> Res
   }
 }
 
-fn trimmed(bytes: &[u8]) -> String {
+pub(crate) fn trimmed(bytes: &[u8]) -> String {
   String::from_utf8_lossy(bytes).trim().to_string()
 }
 
@@ -1042,26 +1042,6 @@ pub async fn git_worktree_prune(repo_path: &str, thread_id: &str) {
     }
     Err(GitProcError::Spawn(error)) => panic!("git worktree prune failed to spawn: {error}"),
   }
-}
-
-/// Detach a kept worktree's HEAD at the commit it holds, so its branch is free for other checkouts.
-///
-/// The commit and the files stay as they are. A failed detach is logged as `kept_worktree_detach_failed` with the
-/// worktree path and git's error; it changes no task outcome.
-pub async fn git_detach_kept_worktree(wt_path: &Path, owner_id: &str) {
-  let error = match git_proc_bytes(wt_path, &["checkout", "--detach"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
-    Ok(proc) if proc.returncode == 0 => return,
-    Ok(proc) => trimmed(&proc.stderr),
-    Err(GitProcError::TimedOut) => "git checkout --detach timed out".to_string(),
-    Err(GitProcError::Spawn(error)) => error.to_string(),
-  };
-  tracing::error!(
-    target: "charliebot_tasks",
-    thread_id = owner_id,
-    worktree = %wt_path.display(),
-    error = %error,
-    "kept_worktree_detach_failed"
-  );
 }
 
 /// Run `git fetch <remote> <branch>`; returns `(success, stderr)`.

@@ -1,0 +1,121 @@
+//! The detach step for a kept worktree: once its run ends, its HEAD leaves the task branch, so the branch is free for
+//! other checkouts.
+//!
+//! The commit and the files stay as they are. A worktree the step cannot detach is skipped and logged once with the
+//! reason: its directory is gone, or its HEAD names a branch with no commit yet. A failed detach is logged with git's
+//! error. Neither changes a task outcome.
+
+use std::path::Path;
+
+use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, trimmed};
+
+/// Why a kept worktree's detach is skipped, or `None` when the detach should run.
+async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
+  if !wt_path.exists() {
+    return Some("worktree directory is missing");
+  }
+  match git_proc_bytes(wt_path, &["rev-parse", "--verify", "-q", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+    Ok(proc) if proc.returncode == 0 => None,
+    // Exit 1 with no output: HEAD names a branch that has no commit yet, so there is nothing to detach at.
+    Ok(proc) if proc.returncode == 1 => Some("HEAD has no commit yet"),
+    // Any other failure runs into the detach below, which logs git's error.
+    Ok(_) | Err(_) => None,
+  }
+}
+
+/// Detach a kept worktree's HEAD at the commit it holds, so its branch is free for other checkouts.
+pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
+  if let Some(reason) = skip_reason(wt_path).await {
+    tracing::warn!(
+      target: "charliebot_tasks",
+      thread_id = owner_id,
+      worktree = %wt_path.display(),
+      reason,
+      "kept_worktree_detach_skipped"
+    );
+    return;
+  }
+  let error = match git_proc_bytes(wt_path, &["checkout", "--detach"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+    Ok(proc) if proc.returncode == 0 => return,
+    Ok(proc) => trimmed(&proc.stderr),
+    Err(GitProcError::TimedOut) => "git checkout --detach timed out".to_string(),
+    Err(GitProcError::Spawn(error)) => error.to_string(),
+  };
+  tracing::error!(
+    target: "charliebot_tasks",
+    thread_id = owner_id,
+    worktree = %wt_path.display(),
+    error = %error,
+    "kept_worktree_detach_failed"
+  );
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs;
+  use std::path::Path;
+  use std::process::Output;
+
+  use charliebot_core::test_support::LogCapture;
+
+  use super::detach_kept_worktree;
+  use crate::git::run_git;
+
+  fn git(repo: &Path, args: &[&str]) -> Output {
+    run_git(repo, args)
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_whose_directory_is_gone_logs_one_line_and_skips_git() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let gone = root.path().join("worktree-gone");
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&gone, "thread-gone").await;
+
+    let text = logs.text();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
+    assert!(text.contains("worktree directory is missing"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_on_an_unborn_branch_logs_the_reason_and_skips_the_detach() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let worktree = root.path().join("unborn");
+    fs::create_dir(&worktree).expect("worktree directory is created");
+    assert!(git(&worktree, &["init", "-q", "-b", "charliebot/task-unborn"]).status.success());
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&worktree, "thread-unborn").await;
+
+    let text = logs.text();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("kept_worktree_detach_skipped"), "{text}");
+    assert!(text.contains("HEAD has no commit yet"), "{text}");
+    assert!(!text.contains("kept_worktree_detach_failed"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn detach_of_a_kept_worktree_with_a_commit_detaches_its_head_without_a_skip() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = root.path();
+    assert!(git(repo, &["init", "-q", "-b", "task-committed"]).status.success());
+    assert!(git(repo, &["config", "user.email", "synthetic@example.test"]).status.success());
+    assert!(git(repo, &["config", "user.name", "Synthetic"]).status.success());
+    fs::write(repo.join("tracked.txt"), "base\n").expect("synthetic file is written");
+    assert!(git(repo, &["add", "."]).status.success());
+    assert!(git(repo, &["commit", "-q", "-m", "base"]).status.success());
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(repo, "thread-committed").await;
+
+    assert_eq!(logs.text(), "");
+    // A detached HEAD makes `symbolic-ref` fail.
+    assert!(!git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success());
+  }
+}

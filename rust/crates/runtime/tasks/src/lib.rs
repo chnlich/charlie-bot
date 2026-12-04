@@ -16,6 +16,7 @@ pub mod expected_outputs;
 pub mod git;
 pub mod github_api;
 pub mod handoff;
+mod kept_worktree_detach;
 pub mod land;
 mod land_push;
 pub mod land_queue;

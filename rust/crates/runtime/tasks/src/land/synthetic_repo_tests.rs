@@ -498,6 +498,128 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
   assert_eq!(head(&repo), before);
 }
 
+fn git_output(repo: &Path, args: &[&str]) -> String {
+  let output = Command::new("git").arg("-C").arg(repo).args(args).output().expect("git runs");
+  assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+}
+
+/// Commits `file` on origin's main from a fresh clone named `name` under `root`, and pushes it: the base moves on
+/// origin the way another landing moves it.
+fn move_origin_main(root: &Path, name: &str, file: &str, content: &str) {
+  let work = root.join(name);
+  let origin = root.join("origin.git");
+  git_ok(
+    root,
+    &[
+      "clone",
+      "-q",
+      origin.to_str().expect("the origin path is UTF-8"),
+      work.to_str().expect("the work path is UTF-8"),
+    ],
+  );
+  commit(&work, file, content);
+  git_ok(&work, &["push", "-q", "origin", "main"]);
+}
+
+/// The tree `git merge --squash <branch>` gives on top of `base`, in a scratch clone of origin: the tree that a
+/// landing's squash commit must carry.
+fn merge_squash_tree(root: &Path, base: &str, branch: &str) -> String {
+  let oracle = root.join("oracle");
+  let origin = root.join("origin.git");
+  git_ok(
+    root,
+    &[
+      "clone",
+      "-q",
+      origin.to_str().expect("the origin path is UTF-8"),
+      oracle.to_str().expect("the oracle path is UTF-8"),
+    ],
+  );
+  git_ok(&oracle, &["config", "user.name", "Synthetic"]);
+  git_ok(&oracle, &["config", "user.email", "synthetic@example.test"]);
+  git_ok(&oracle, &["switch", "-q", "--detach", base]);
+  git_ok(&oracle, &["merge", "-q", "--squash", branch]);
+  git_output(&oracle, &["write-tree"])
+}
+
+/// A feature branch that merged origin's main, then origin's main moved past that merge on `file`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "feature.txt", "feature side\n");
+  move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
+  git_ok(&repo, &["fetch", "-q", "origin", "main"]);
+  git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
+  git_ok(&repo, &["push", "-q", "origin", "feature"]);
+  move_origin_main(root.path(), "main-two", "main-two.txt", "main two\n");
+  git_ok(&repo, &["fetch", "-q", "origin", "main"]);
+  let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
+  let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/feature");
+
+  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
+  squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
+    .await
+    .expect("the squash lands the merged branch on the moved base");
+
+  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^"]), new_base);
+  assert_eq!(git_output(&repo, &["rev-parse", "HEAD^{tree}"]), expected_tree);
+  assert_eq!(git_output(&repo, &["rev-list", "--count", "origin/main..HEAD"]), "1");
+  assert_eq!(git_output(&repo, &["rev-list", "--merges", "origin/main..HEAD"]), "");
+  git_ok(&repo, &["push", "-q", "origin", "HEAD:main"]);
+  assert_eq!(git_output(&root.path().join("origin.git"), &["rev-parse", "main^{tree}"]), expected_tree);
+}
+
+/// A feature branch that merged origin's main, then origin's main moved on with a commit to the same file.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_merged_branch_whose_base_moved_onto_its_file_refuses_and_names_the_file() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "shared.txt", "feature side\n");
+  move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
+  git_ok(&repo, &["fetch", "-q", "origin", "main"]);
+  git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
+  git_ok(&repo, &["push", "-q", "origin", "feature"]);
+  move_origin_main(root.path(), "main-two", "shared.txt", "main side\n");
+  git_ok(&repo, &["fetch", "-q", "origin", "main"]);
+  let origin = root.path().join("origin.git");
+  let main_before = git_output(&origin, &["rev-parse", "main"]);
+  let head_before = head(&repo);
+
+  rebase_onto_base(&repo, "origin/main").await.expect("the rebase step accepts a branch that holds a merge");
+  let error = squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
+    .await
+    .expect_err("a merge that conflicts refuses the landing");
+
+  let message = format!("{error:#}");
+  assert!(message.contains("shared.txt"), "the refusal names the conflicting file: {message}");
+  assert_eq!(head(&repo), head_before);
+  assert_eq!(git_output(&origin, &["rev-parse", "main"]), main_before);
+}
+
+/// A feature branch that merged origin's main while main had not moved past it: the branch keeps its merge.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "feature");
+  commit(&repo, "feature.txt", "feature side\n");
+  move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
+  git_ok(&repo, &["fetch", "-q", "origin", "main"]);
+  git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
+  let before = head(&repo);
+
+  rebase_onto_base(&repo, "origin/main").await.expect("a branch that holds the base's tip is not rebased");
+  squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
+    .await
+    .expect("a branch whose base has not moved keeps its merge");
+
+  assert_eq!(head(&repo), before);
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_gate_reads_the_default_branch_workflows() {
@@ -1922,13 +2044,12 @@ async fn a_main_push_from_outside_starts_another_rebase_round() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_merge_with_a_moved_base_is_refused_without_rewriting() {
+async fn a_queued_merge_with_a_moved_base_lands_as_one_commit_on_the_base() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let work = task_clone(root.path(), "task");
   let remote_work = task_clone(root.path(), "remote-work");
-  let side = task_clone(root.path(), "side");
-  let dev = head(&side);
+  task_clone(root.path(), "side");
   git_ok(&work, &["fetch", "-q", "origin", "side"]);
   git_ok(&work, &["merge", "-q", "--no-ff", "origin/side", "-m", "Merge side"]);
   git_ok(&work, &["push", "-q", "origin", "task"]);
@@ -1938,18 +2059,26 @@ async fn a_queued_merge_with_a_moved_base_is_refused_without_rewriting() {
   fs::create_dir_all(&home).expect("the home is created");
   write_landing_record(&ctx.session_dir, &queue_record(504, &sha)).expect("the landing record is written");
   let base = push_main_commit(&remote_work).await.expect("main moves");
-  let remote = QueueRemote::new(&remote_work, &[(&sha, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+  let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/task");
+  let mut remote = QueueRemote::new(&remote_work, &[(&sha, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+  remote.pr_text = Some(("Merged work".to_string(), "Both branches, one commit.".to_string()));
 
-  let error = match queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE, Duration::from_secs(60)).await
-  {
-    Err(error) => format!("{error:#}"),
-    Ok(_) => panic!("a merge with a moved base must not land"),
-  };
+  let end = queued_landing(&ctx, &Registry::new(), &home, &sha, &remote, CADENCE, Duration::from_secs(60))
+    .await
+    .expect("the queued merge lands");
 
-  assert!(error.contains("merge origin/main") && error.contains("resolve any"), "{error}");
-  assert_eq!(head(&work), sha);
-  assert_eq!(git_async(&root.path().join("origin.git"), &["rev-parse", "main"]).await.unwrap(), base);
-  git_ok(&work, &["merge-base", "--is-ancestor", &dev, "HEAD"]);
+  let record = landed_record(Ok(end), "A");
+  assert_eq!(record.state, STATE_LANDED);
+  let origin = root.path().join("origin.git");
+  assert_eq!(git_async(&origin, &["rev-parse", "refs/heads/main^"]).await.unwrap(), base, "main gains one commit");
+  assert_eq!(
+    git_async(&origin, &["rev-parse", "refs/heads/main^{tree}"]).await.unwrap(),
+    expected_tree,
+    "the commit holds the tree that git merge --squash gives"
+  );
+  let message = git_async(&origin, &["log", "-1", "--format=%B", "refs/heads/main"]).await.unwrap();
+  assert!(message.starts_with("Merged work\n\nBoth branches, one commit.\n\n"), "{message}");
+  assert!(message.contains("- task.txt") && message.contains("- side.txt"), "{message}");
 }
 
 /// A queued head of two commits, from a landing that predates the squash, lands as one commit: the title and body of its

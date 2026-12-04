@@ -1,6 +1,9 @@
-//! First-parent merge detection for landing without losing merged ancestry.
+//! Branch-history reads of a landing: whether the branch holds a merge, whether it already holds the base's tip, and
+//! the commits whose `View:` lines the landing checks.
 
 use std::path::Path;
+
+use charliebot_core::git::ancestry_args;
 
 use super::shared::{CommitMessage, GIT_READ_TIMEOUT, parse_commit_messages};
 use crate::git;
@@ -15,6 +18,7 @@ pub(super) async fn commits_for_views(worktree: &Path, base_ref: &str) -> anyhow
   Ok(parse_commit_messages(&out))
 }
 
+/// Whether the branch holds a merge on its first-parent path past `base_ref`.
 pub(super) async fn has_merge(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
   let range = format!("{base_ref}..HEAD");
   let (ok, out, err) = git::git_stdout(
@@ -30,12 +34,16 @@ pub(super) async fn has_merge(worktree: &Path, base_ref: &str) -> anyhow::Result
   Ok(!out.trim().is_empty())
 }
 
-pub(super) async fn refuse_rebase_of_merge(worktree: &Path, base_ref: &str) -> anyhow::Result<()> {
-  if has_merge(worktree, base_ref).await? {
-    anyhow::bail!(
-      "the branch contains a merge and {base_ref} has moved; merge {base_ref} into the task branch, resolve any \
-       conflicts, and run charliebot land again"
-    );
+/// Whether HEAD holds `base_ref`'s tip, so the base has not moved past the branch. Exit 1 without stderr means "not an
+/// ancestor"; any other failure of the check is an error.
+pub(super) async fn holds_base_tip(worktree: &Path, base_ref: &str) -> anyhow::Result<bool> {
+  let (ok, _, err) =
+    git::git_stdout(worktree, &ancestry_args(base_ref, "HEAD"), GIT_READ_TIMEOUT, "git merge-base").await;
+  if ok {
+    return Ok(true);
   }
-  Ok(())
+  if err.trim().is_empty() {
+    return Ok(false);
+  }
+  anyhow::bail!("git merge-base --is-ancestor {base_ref} HEAD failed: {err}")
 }

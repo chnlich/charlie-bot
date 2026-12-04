@@ -556,43 +556,71 @@ fn a_multi_commit_merge_lands_without_rewriting_history() {
   let dev = merge_dev(&venue);
   commit(&venue.worktree, "after-merge.txt");
   let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
-  let missing = venue.land_output();
-  assert!(!missing.status.success());
-  assert!(String::from_utf8_lossy(&missing.stderr).contains("--title"));
 
-  let (code, record) = venue.land_with_args(&["--title", "Change", "--body", "Description"]);
+  // The base has not moved, so the branch keeps its merge and writes no squash message: it needs no title.
+  let (code, record) = venue.land();
 
   assert_eq!(code, 0, "{record}");
   assert_eq!(record["sha"], head);
   git(&venue.origin, &["merge-base", "--is-ancestor", &dev, "main"]);
 }
 
+/// The tree `git merge --squash` gives for the task's HEAD merged into `base`, in a scratch clone of the venue's origin
+/// that fetches the HEAD from the worktree, since the ungated landing never pushes the task branch.
+fn merge_squash_tree(venue: &Venue, base: &str) -> String {
+  let parent = venue.origin.parent().expect("the origin has a parent directory");
+  let scratch = parent.join("oracle");
+  let origin = venue.origin.to_str().expect("the origin path is UTF-8");
+  let worktree = venue.worktree.to_str().expect("the worktree path is UTF-8");
+  git(parent, &["clone", "-q", origin, "oracle"]);
+  git(&scratch, &["config", "user.name", "Synthetic"]);
+  git(&scratch, &["config", "user.email", "synthetic@example.test"]);
+  git(&scratch, &["fetch", "-q", worktree, "HEAD"]);
+  git(&scratch, &["switch", "-q", "--detach", base]);
+  git(&scratch, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+  git(&scratch, &["write-tree"])
+}
+
 #[test]
 #[ignore = "integration"]
-fn a_merge_branch_with_a_moved_base_is_refused_without_rewriting() {
+fn a_merge_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   let venue = Venue::new(false);
-  let dev = merge_dev(&venue);
-  let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  merge_dev(&venue);
   git(&venue.repo, &["switch", "-q", "main"]);
   let base = commit(&venue.repo, "moved.txt");
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+  let expected_tree = merge_squash_tree(&venue, "origin/main");
+
+  let (code, record) = venue.land_with_args(&["--title", "Change", "--body", "Description"]);
+
+  assert_eq!(code, 0, "{record}");
+  let main = git(&venue.origin, &["rev-parse", "main"]);
+  assert_eq!(record["sha"], main);
+  assert_eq!(git(&venue.origin, &["rev-parse", "main^"]), base);
+  assert_eq!(git(&venue.origin, &["rev-parse", "main^{tree}"]), expected_tree);
+  assert_eq!(git(&venue.origin, &["rev-list", "--count", "main^..main"]), "1");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_merge_branch_whose_base_moved_onto_its_file_is_refused_naming_the_file() {
+  let venue = Venue::new(false);
+  merge_dev(&venue);
+  let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  git(&venue.repo, &["switch", "-q", "main"]);
+  fs::write(venue.repo.join("dev-one.txt"), "main side\n").expect("the file is written");
+  git(&venue.repo, &["add", "dev-one.txt"]);
+  git(&venue.repo, &["commit", "-q", "-m", "main side"]);
+  let base = git(&venue.repo, &["rev-parse", "HEAD"]);
   git(&venue.repo, &["push", "-q", "origin", "main"]);
 
   let output = venue.land_output_with_args(&["--title", "Change", "--body", "Description"]);
 
   assert!(!output.status.success());
   let error = String::from_utf8_lossy(&output.stderr);
-  assert!(error.contains("merge origin/main") && error.contains("resolve any"), "{error}");
+  assert!(error.contains("dev-one.txt"), "{error}");
   assert_eq!(git(&venue.worktree, &["rev-parse", "HEAD"]), head);
   assert_eq!(git(&venue.origin, &["rev-parse", "main"]), base);
-  git(&venue.worktree, &["merge-base", "--is-ancestor", &dev, "HEAD"]);
-
-  git(&venue.worktree, &["merge", "-q", "--no-ff", "origin/main", "-m", "Merge main"]);
-  let resumed_head = git(&venue.worktree, &["rev-parse", "HEAD"]);
-  let (code, record) = venue.land_with_args(&["--title", "Change", "--body", "Description"]);
-  assert_eq!(code, 0, "{record}");
-  assert_eq!(record["sha"], resumed_head);
-  git(&venue.origin, &["merge-base", "--is-ancestor", &dev, "main"]);
-  git(&venue.origin, &["merge-base", "--is-ancestor", &base, "main"]);
 }
 
 #[test]

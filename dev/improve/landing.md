@@ -693,7 +693,8 @@ screenshots that the body names. Its squash message comes from the pull request'
 script checks before it sends them.
 `charliebot land` squashes a linear branch of several commits into one commit on main, whose subject is its `--title`
 and whose body is its `--body` or `--body-file` text followed by the squashed commit subjects. A branch that contains a
-merge keeps its history and lands without a squash.
+merge keeps its history while main has not moved; once main has moved, it lands as one commit on main whose tree is the
+branch merged into main, and a conflict in that merge refuses the landing.
 
 Read a red check with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --log-failed`.
 The failure class selects the fix steps below.

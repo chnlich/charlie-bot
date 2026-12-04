@@ -20,9 +20,10 @@
 //! block before the push, so the commit that reaches the
 //! base branch carries them for the release switch's live capture.
 //!
-//! Under the gate the call rebases onto `origin/<base>`, pushes the task branch with
-//! `--force-with-lease`, keeps one draft PR for the branch, and registers the landing queue's command
-//! (`charliebot land queue run --sha`, `land_queue`) with the head's CI pass time, so the record reads
+//! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
+//! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for
+//! the branch, and registers the landing queue's command (`charliebot land queue run --sha`, `land_queue`) with the
+//! head's CI pass time, so the record reads
 //! `waiting`. That command waits for CI, enters the queue, and, once it holds the turn, rebases onto the
 //! base, pushes the task branch, waits for CI on the rebased head, and writes `<sha>:<base>` in one
 //! atomic push that also releases the turn and the entry. The command works in a scratch worktree of
@@ -31,7 +32,7 @@
 //! the head that is current, and a newer `land` call of the task replaces the record before it arms
 //! its own command. Only a commit that passed CI on itself reaches the base branch. Both clocks — the
 //! 10-minute not-started clock and the 90-minute timeout — run per head sha from the time that sha was
-//! pushed to the task branch, so a rebase starts both again
+//! pushed to the task branch, so a rebase or a squash, each a new head sha, starts both again
 //! and a busy main costs `rebase_retries`, never a timeout. Main is never pushed on any state other than
 //! a pass, and no state falls back to a direct push.
 //!
@@ -54,7 +55,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_backend_check::{Hit, Vocabulary, gate};
 use charliebot_core::fsutil;
-use charliebot_core::git::ancestry_args;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_registry::Registry;
@@ -832,7 +832,7 @@ async fn land_in(
       return Ok(record);
     }
     RebaseStep::UpToDate => {}
-    RebaseStep::Rewrote => {
+    RebaseStep::Rewrote | RebaseStep::Squash => {
       if rewrite_counts_as_retry(prev.as_ref(), true) {
         retries += 1;
       }
@@ -1173,7 +1173,7 @@ async fn hold_and_publish<R: LandRemote>(
         return Ok(QueueEnd::Record(Box::new(record)));
       }
       RebaseStep::UpToDate => {}
-      RebaseStep::Rewrote => round.retries += 1,
+      RebaseStep::Rewrote | RebaseStep::Squash => round.retries += 1,
     }
     squash::squash_queued(ctx, &published, lane.prev.pr_url.as_deref(), remote).await?;
     let head = head_sha(&ctx.worktree).await?;
@@ -1411,15 +1411,15 @@ async fn abort_rebase(worktree: &Path) {
 }
 
 /// The one rebase step: a rebase onto the base tip only when the tip is not already an ancestor,
-/// so an unchanged head keeps its sha and its clocks.
+/// so an unchanged head keeps its sha and its clocks. A branch that holds a merge is not rebased
+/// (`RebaseStep::Squash`).
 async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<RebaseStep> {
-  let ancestor = git::git_stdout(worktree, &ancestry_args(base_ref, "HEAD"), GIT_READ_TIMEOUT, "git merge-base").await;
-  match ancestor {
-    (true, _, _) => return Ok(RebaseStep::UpToDate),
-    (false, _, err) if merge_base_unknown(&err) => {}
-    (false, _, err) => anyhow::bail!("git merge-base --is-ancestor {base_ref} HEAD failed: {err}"),
+  if history::holds_base_tip(worktree, base_ref).await? {
+    return Ok(RebaseStep::UpToDate);
   }
-  history::refuse_rebase_of_merge(worktree, base_ref).await?;
+  if history::has_merge(worktree, base_ref).await? {
+    return Ok(RebaseStep::Squash);
+  }
   let (ok, out, err) = git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
   if ok {
     return Ok(RebaseStep::Rewrote);
@@ -1431,17 +1431,14 @@ async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<Reb
   anyhow::bail!("git rebase {base_ref} failed in {}: {err}", worktree.display());
 }
 
-/// `git merge-base --is-ancestor` reports "not an ancestor" as exit 1 without stderr; any other
-/// output on a non-zero exit is a failure of the check itself.
-fn merge_base_unknown(err: &str) -> bool {
-  err.trim().is_empty()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RebaseStep {
   Rewrote,
   UpToDate,
   Conflict,
+  /// The base moved past a branch that holds a merge. The branch is not rebased, since a rebase would replay its
+  /// merges: the squash step writes its one commit on the base instead.
+  Squash,
 }
 
 /// The task branch push under `--force-with-lease`, so a rebase never clobbers another push. It pushes the worktree's

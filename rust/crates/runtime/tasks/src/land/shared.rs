@@ -190,11 +190,12 @@ pub(crate) struct ResolvedPrText {
   pub(super) body: String,
 }
 
-/// The first-parent commits the task branch holds ahead of the published base, each as its subject and body.
+/// The non-merge commits the task branch holds ahead of the published base, newest first, each as its subject and body.
+/// A merge carries no work of its own, so the title and body rules and the squash message count the work commits only.
 pub(super) async fn commits_ahead(worktree: &Path, published_base: &str) -> anyhow::Result<Vec<CommitMessage>> {
   let range = format!("origin/{published_base}..HEAD");
   let (ok, out, err) =
-    git::git_stdout(worktree, &["log", "--first-parent", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log")
+    git::git_stdout(worktree, &["log", "--no-merges", "-z", "--format=%s%n%b", &range], GIT_READ_TIMEOUT, "git log")
       .await;
   if !ok {
     anyhow::bail!("git log {range} failed: {err}");

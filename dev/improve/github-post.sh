@@ -627,7 +627,21 @@ case "$subcommand" in
       printf 'PR %s does not pass the citation check; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
-    changed=$(gh pr diff --name-only "$pr_selector" "${repo_args[@]}") || {
+    # The changed paths come from the pull request's files endpoint, one page at a time. `gh pr diff` asks GitHub for the
+    # whole diff in one request, and GitHub answers HTTP 422 ("The diff is taking too long to generate") for a large one.
+    # gh api takes the host of a HOST/OWNER/REPO name; an OWNER/REPO name uses gh's default host, as gh pr view does.
+    pr_number=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number --jq .number) || {
+      printf 'Cannot read the number of PR %s; nothing was merged.\n' "$pr_selector" >&2
+      exit 2
+    }
+    if [[ $pr_repo == */*/* ]]; then
+      files_host=(--hostname "${pr_repo%%/*}")
+      files_path=${pr_repo#*/}
+    else
+      files_host=()
+      files_path=$pr_repo
+    fi
+    changed=$(gh api "${files_host[@]}" --paginate "repos/$files_path/pulls/$pr_number/files" --jq '.[].filename') || {
       printf 'Cannot read the changed paths of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }

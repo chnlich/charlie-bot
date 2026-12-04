@@ -359,7 +359,8 @@ other_inflight_files() {
   # The round's own clone holds the snapshot and is the source of every transfer. The caller has checked its identity
   # before this scan writes into it.
   source_clone="$ROUND_ROOT/charlie-bot"
-  origin_url=$(git -C "$source_clone" remote get-url origin) || fail 1 "cannot read the origin of $source_clone"
+  origin_url=$(git -C "$source_clone" remote get-url origin) \
+    || fail 1 "cannot read the origin of $source_clone: git exited $?"
   mapfile -t clones < <(other_direction_clones "$HOME_DIR" "$direction" "$RUNNER_ROOT/charlie-bot")
   # The one origin read of the round, before any clone is compared: the snapshot holds the branch of each clone.
   read_round_origin "$source_clone" "$origin_url" "refs/improve/round-origin/$launch_id" "${clones[@]}"
@@ -374,7 +375,8 @@ other_inflight_files() {
       mark_worktree_state "$clone" closed
     fi
     git -C "$clone" fetch --quiet --no-tags --no-write-fetch-head "$source_clone" \
-      +"$round_origin_prefix/main:$main_ref" || fail 1 "cannot fetch origin/main in $clone from $source_clone"
+      +"$round_origin_prefix/main:$main_ref" \
+      || fail 1 "cannot fetch origin/main in $clone from $source_clone: git exited $?"
     if [[ $current_branch != detached ]]; then
       if merge_base=$(git -C "$clone" merge-base "$main_ref" "$current_branch" 2>/dev/null); then
         if worktree_has_live_claimant "$clone" "$current_branch"; then
@@ -1157,9 +1159,11 @@ check_round_dependencies() {
     member_record_value IMPROVE_CODEX_AUTH >/dev/null \
       || fail 7 "the round has no Codex login: $MEMBER_CREDENTIAL holds no IMPROVE_CODEX_AUTH record"
   fi
-  [[ ! -e $HOME_DIR/.charliebot ]] \
-    || fail 7 "a live profile home sits on this host: move $HOME_DIR/.charliebot off the host user's home," \
-      "for example into a dated scratch directory; the round's profile home $ROUND_HOME needs no change"
+  if [[ -e $HOME_DIR/.charliebot ]] && profile_home_is_live "$HOME_DIR/.charliebot"; then
+    fail 7 "a live profile home sits on this host: a process uses $HOME_DIR/.charliebot. Stop that process, then move" \
+      "the directory off the host user's home, for example into a dated scratch directory; the round's profile home" \
+      "$ROUND_HOME needs no change"
+  fi
 }
 
 # The write boundary must start before the round does. A kernel below Landlock ABI 6 makes improve-sandbox refuse at
@@ -1314,6 +1318,9 @@ source "$LAUNCH_DIR/clone-check.sh"
 [[ -r $LAUNCH_DIR/github-repo.sh ]] \
   || fail 1 "the repository module is missing: $LAUNCH_DIR/github-repo.sh"
 source "$LAUNCH_DIR/github-repo.sh"
+[[ -r $LAUNCH_DIR/profile-home.sh ]] \
+  || fail 1 "the profile home check is missing: $LAUNCH_DIR/profile-home.sh"
+source "$LAUNCH_DIR/profile-home.sh"
 read_launch_env
 check_round_dependencies
 install_pattern_file
@@ -1323,7 +1330,8 @@ rewrite_command
 check_clone_identity
 # The call runs in a subshell. A function that exits inside a redirection keeps the redirection's saved output open in this
 # shell, so the round record's output would never reach its end and the wrapper would wait on it forever.
-( other_inflight_files ) >>"$LAUNCH_DIR/inflight-files.txt" || exit 1
+( other_inflight_files ) >>"$LAUNCH_DIR/inflight-files.txt" \
+  || fail 1 "the in-flight scan of the clones exited $?; its failing step is named above"
 sync_clone
 check_clone
 

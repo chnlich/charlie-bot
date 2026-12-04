@@ -363,13 +363,14 @@ A pull request does not merge while the round's event log or its review record r
 
 Before the round's agent starts, the runner sets the clone to `origin/main`, the base of the round's topic: it fetches `origin` and detaches the clone's HEAD there.
 Git runs the clone's own `dev/git-hooks`, so the hooks come from that checkout and not from the kit.
+When the clone names no `core.hooksPath`, the runner sets it to `dev/git-hooks` in the same step, so the pushes of the round run the hook.
 The runner keeps the clone's local branches and its uncommitted changes.
 A checkout that would overwrite uncommitted work ends the launch with exit 4.
 
 The runner then ends the launch with exit 4 when the clone:
 
 - is missing;
-- does not set `core.hooksPath` to `dev/git-hooks`;
+- sets `core.hooksPath` to a path other than `dev/git-hooks`;
 - has no executable `dev/git-hooks/pre-push` in its tree;
 - has an origin that is not `charlie-bot`.
 

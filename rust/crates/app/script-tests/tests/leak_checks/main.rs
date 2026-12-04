@@ -2036,12 +2036,17 @@ fn a_pr_create_of_a_change_that_names_no_screenshot_and_alters_no_web_page_passe
 /// writes, runs a `--jq` filter over the comments file with jq as gh does, records every call, and copies the
 /// `--body-file` of a merge and of a comment aside so a test can read what reached GitHub.
 const MERGE_GH_STUB: &str = r#"if [[ "$1" == api ]]; then
-  if [[ "${2-}" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi
-  cat "$GH_CHECK_RUNS"
+  if [[ "$*" == *"/pulls/"*"/files"* ]]; then
+    cat "$GH_CHANGED_PATHS"
+  else
+    if [[ "${2-}" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi
+    cat "$GH_CHECK_RUNS"
+  fi
 fi
 case "$1 $2" in
   'pr diff')
-    cat "$GH_CHANGED_PATHS"
+    printf '%s\n' 'could not find pull request diff: HTTP 422: The diff is taking too long to generate' >&2
+    exit 1
     ;;
   'pr view')
     json=

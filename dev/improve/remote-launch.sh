@@ -82,9 +82,15 @@ readonly REATTACH_CALL_SECONDS=60
 # run sends the prompt on to the remote agent, from that copy.
 readonly SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=10)
 
+# The step the launch is in, and whether a fail call has reported the end. The exit report of the send step names the
+# step when no fail call did, as a signal ends a launch.
+launch_step='the launch inputs'
+launch_failed=0
+
 fail() {
   local code=$1
   shift
+  launch_failed=1
   printf '%s %s\n' "$STDERR_PREFIX" "$*" >&2
   exit "$code"
 }
@@ -545,6 +551,7 @@ cli_commit=$(git -C "$SCRIPT_DIR/../.." rev-parse HEAD 2>/dev/null) || cli_commi
   || fail 7 "dev/improve differs from HEAD $cli_commit in this checkout, so the round's kit is not at that revision"
 
 # ---------- 2. Round preflight ----------
+launch_step='the round preflight'
 set +e
 preflight_output=$(timeout "$PREFLIGHT_SECONDS" "${SSH[@]}" -n "$REMOTE_HOST" true 2>&1)
 preflight_status=$?
@@ -578,6 +585,7 @@ map_skill_roots() {
 }
 
 # ---------- 4. Send ----------
+launch_step='the launch payload'
 launch_id=$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM
 payload_parent=$TEMP_ROOT
 payload=$(mktemp -d "$payload_parent/improve-launch.XXXXXXXX") || fail 1 'cannot make the launch directory'
@@ -589,17 +597,24 @@ failure_dir=$(mktemp -d "$payload_parent/improve-failure.XXXXXXXX") \
 round_stream=$failure_dir/round.stdout
 prompt_copy=
 cleanup_payload() {
+  local status=$?
+  if (( status != 0 && launch_failed == 0 )); then
+    printf '%s exited %s during %s\n' "$STDERR_PREFIX" "$status" "$launch_step" >&2
+  fi
   [[ $payload == "$payload_parent"/improve-launch.* ]] && rm -rf -- "$payload"
   [[ $failure_dir == "$payload_parent"/improve-failure.* ]] && rm -rf -- "$failure_dir"
   [[ $prompt_copy == "$payload_parent"/improve-prompt.* ]] && rm -f -- "$prompt_copy"
   return 0
 }
 trap cleanup_payload EXIT
+# A TERM ends the launch with status 143 through the exit trap, which names the step.
+trap 'exit 143' TERM
 # The round's prompt is read once, here, from this launcher's standard input, and step 5 sends its bytes to the
 # agent with the skill roots mapped. Its settled items section goes with the launch when the prompt holds one
 # (settled-items.sh).
 prompt_copy=$(mktemp "$payload_parent/improve-prompt.XXXXXXXX") || fail 1 'cannot make the prompt copy'
 cat >"$prompt_copy"
+launch_step='the settled items section'
 settled_items_section "$prompt_copy" >"$payload/settled.md" || exit 1
 [[ -s $payload/settled.md ]] || rm -f -- "$payload/settled.md"
 
@@ -638,6 +653,8 @@ cp -- "$SCRIPT_DIR/inflight-files.sh" "$payload/inflight-files.sh"
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.
 cp -- "$SCRIPT_DIR/github-repo.sh" "$payload/github-repo.sh"
+# The runner checks the host for a live profile home from this copy before the round starts.
+cp -- "$SCRIPT_DIR/profile-home.sh" "$payload/profile-home.sh"
 # The runner sources a codex round's skill roots from this copy: its codex home lists only the round's skills.
 cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 # The runner sources the round's target cache trim from this copy, in the round's scope before its agent starts.
@@ -663,10 +680,13 @@ printf '%s\n' "$gh_repository" >"$payload/repository"
 # (dev/improve/inflight-files.sh, dev/improve/claim-check.sh).
 mkdir -- "$payload/local-only"
 inflight_stderr="$failure_dir/inflight-files.stderr"
-if ! INFLIGHT_LOCAL_ONLY_DIR="$payload/local-only" "$SCRIPT_DIR/inflight-files.sh" "improve/$direction/" \
-  >"$payload/inflight-files.txt" 2>"$inflight_stderr"; then
+launch_step='the in-flight list (inflight-files.sh)'
+inflight_status=0
+INFLIGHT_LOCAL_ONLY_DIR="$payload/local-only" "$SCRIPT_DIR/inflight-files.sh" "improve/$direction/" \
+  >"$payload/inflight-files.txt" 2>"$inflight_stderr" || inflight_status=$?
+if (( inflight_status != 0 )); then
   cat -- "$inflight_stderr" >&2
-  fail 1 'cannot list the in-flight files on this host'
+  fail 1 "cannot list the in-flight files on this host: inflight-files exited $inflight_status"
 fi
 if ! sed -n '/^inflight-files: dropped worktree /p' "$inflight_stderr" >"$payload/inflight-files-notices.txt"; then
   cat -- "$inflight_stderr" >&2
@@ -677,6 +697,7 @@ cat -- "$inflight_stderr" >&2
 # The live sessions record, which only this host can read: the live server is reachable from here alone. A failed read
 # sends no record and names why, in the failure directory's live-sessions.stderr. The round still starts, and a web page
 # PR of the round that names a session stops at pr-create for the missing record.
+launch_step='the live sessions record'
 if ! live_sessions_record "$payload/live-sessions.tsv" 2>"$failure_dir/live-sessions.stderr"; then
   cat -- "$failure_dir/live-sessions.stderr" >&2
   printf '%s no live sessions record was sent for this round; the failure text is in %s\n' \
@@ -758,6 +779,7 @@ if (( prepare_status != 0 )); then
 fi
 
 # ---------- 5. Start ----------
+launch_step='the round start'
 # The main run sends the round's prompt, the copy that step 4 read, to the agent with the skill roots mapped. The
 # start's output passes through the stream file, so the launch knows the bytes it has passed on when a connection drops.
 : >"$round_stream"
@@ -775,6 +797,7 @@ fi
 release_host_record
 
 # ---------- 6. End ----------
+launch_step='the round end'
 copy_evidence "$EVIDENCE_COPY_SECONDS"
 
 exec 3>&-

@@ -894,6 +894,7 @@ impl World {
       "inflight-files.sh",
       "github-repo.sh",
       "clone-check.sh",
+      "profile-home.sh",
       "codex-skill-roots.sh",
       "target-cache.sh",
       "round-cgroup.sh",
@@ -1573,6 +1574,7 @@ impl World {
     harness::copy_file(&self.repo.join("dev/improve/member_kinds.txt"), &launch.join("member_kinds.txt"));
     harness::copy_file(&self.repo.join("dev/improve/clone-check.sh"), &launch.join("clone-check.sh"));
     harness::copy_file(&self.repo.join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/profile-home.sh"), &launch.join("profile-home.sh"));
     fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n")).expect("the launch's repository");
     harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
     harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));

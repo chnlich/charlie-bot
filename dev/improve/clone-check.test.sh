@@ -98,6 +98,17 @@ check_stale_clone_passes_after_sync() {
   assert_equal "local main" "$(git -C "$ROUND_ROOT/charlie-bot" rev-parse main)" "$old_head"
 }
 
+# A clone that names no hooks path passes the identity check, and the sync sets the path, so the pushes of the round run
+# the clone's pre-push hook.
+check_unset_hooks_path_is_set_by_the_sync() {
+  setup_stale_clone unset-hooks
+  git -C "$ROUND_ROOT/charlie-bot" config --unset core.hooksPath
+  expect_exit 0 "" check_clone_identity
+  expect_exit 0 "" sync_clone
+  assert_equal "core.hooksPath" "$(git -C "$ROUND_ROOT/charlie-bot" config --get core.hooksPath)" "dev/git-hooks"
+  expect_exit 0 "" check_clone
+}
+
 check_wrong_hooks_path_exits_4() {
   local head
   setup_stale_clone hooks-path
@@ -149,6 +160,7 @@ check_missing_clone_exits_4() {
 }
 
 check_stale_clone_passes_after_sync
+check_unset_hooks_path_is_set_by_the_sync
 check_wrong_hooks_path_exits_4
 check_foreign_origin_exits_4
 check_uncommitted_work_blocks_the_sync

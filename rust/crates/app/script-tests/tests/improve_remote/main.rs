@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Sandbox};
@@ -1854,12 +1854,35 @@ fn a_codex_member_without_its_login_exits_7_before_any_input_is_sent() {
   assert_refused_before_input(&world, &run, &world.local_home.join(".codex/auth.json").display().to_string());
 }
 
+/// A process of this user that runs with CHARLIEBOT_HOME set to a host profile home, as a CharlieBot server on the host
+/// would. It ends when the value drops.
+struct ProfileHomeUser(std::process::Child);
+
+impl ProfileHomeUser {
+  fn start(profile_home: &Path) -> Self {
+    let child = Command::new("sleep")
+      .arg("600")
+      .env("CHARLIEBOT_HOME", profile_home)
+      .spawn()
+      .expect("a process that uses the host profile home");
+    Self(child)
+  }
+}
+
+impl Drop for ProfileHomeUser {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
 #[test]
 #[ignore = "integration"]
-fn a_profile_home_on_the_host_exits_7_and_starts_no_scope() {
+fn a_live_profile_home_on_the_host_exits_7_and_starts_no_scope() {
   let world = World::new();
   let host_profile_home = world.remote_home.join(".charliebot");
   fs::create_dir_all(&host_profile_home).expect("a profile home on the host");
+  let _user = ProfileHomeUser::start(&host_profile_home);
   let run = world.run(&world.env());
   assert_refused_before_start(&world, &run, &host_profile_home.display().to_string());
   let round_home = world.remote_home.join("improve/home").display().to_string();
@@ -1868,6 +1891,17 @@ fn a_profile_home_on_the_host_exits_7_and_starts_no_scope() {
     "the refusal does not say the round home needs no change: {}",
     run.describe()
   );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_dormant_profile_home_on_the_host_does_not_refuse_the_round() {
+  let world = World::new();
+  let host_profile_home = world.remote_home.join(".charliebot");
+  fs::create_dir_all(&host_profile_home).expect("a dormant profile home on the host");
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.scope_started(), "the round did not start its scope:\n{}", run.describe());
 }
 
 #[test]
@@ -3157,7 +3191,7 @@ fn a_missing_direction_clone_exits_4_and_starts_no_claude() {
 
 #[test]
 #[ignore = "integration"]
-fn a_clone_without_the_hooks_exits_4_and_starts_no_claude() {
+fn a_clone_without_a_hooks_path_gets_the_runner_hooks_before_the_round_starts() {
   let world = World::new();
   let clone = world.remote_home.join("improve").join(DIRECTION).join("charlie-bot");
   let mut env = world.env();
@@ -3167,9 +3201,54 @@ fn a_clone_without_the_hooks_exits_4_and_starts_no_claude() {
   let unset = harness::run(&mut command);
   assert_eq!(unset.code, 0, "{}", unset.describe());
   let run = world.run(&world.env());
-  assert_eq!(run.code, 4, "{}", run.describe());
-  assert!(!world.claude_ran(), "the round started in a clone without the hooks");
-  assert!(stderr(&run).contains("core.hooksPath"), "{}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the round did not start in the clone that named no hooks path:\n{}", run.describe());
+  let mut command = harness::command("git", &env);
+  command.arg("-C").arg(&clone).args(["config", "--get", "core.hooksPath"]);
+  let hooks = harness::run(&mut command);
+  assert_eq!(hooks.stdout.trim(), "dev/git-hooks", "{}", hooks.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_in_flight_list_names_its_step_and_exit_status() {
+  let world = World::new();
+  // The launcher's in-flight list fetches origin/main through the insteadOf rule, which names a bare copy. Removing the
+  // copy makes that fetch fail before any call reaches the host.
+  fs::remove_dir_all(world.sandbox.root().join("remotes/runtime.git")).expect("remove the bare copy of origin");
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    stderr(&run).contains("cannot list the in-flight files on this host: inflight-files exited 1"),
+    "the failed list does not name its exit status:\n{}",
+    run.describe()
+  );
+  assert!(stderr(&run).contains("cannot fetch origin/main"), "the failed fetch is not named:\n{}", run.describe());
+  assert!(!world.scope_started(), "a round started after its in-flight list failed:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_launch_ended_by_term_names_the_step_it_was_in() {
+  let world = World::new();
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_WAIT_FOR".to_string(), world.round_release.display().to_string());
+  let mut command = world.launcher_command(&env);
+  command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+  let launcher = harness::spawn(&mut command);
+  let started = wait_until(Duration::from_secs(30), || {
+    world.launch_directory().is_some_and(|launch| launch.join("started").exists())
+  });
+  assert!(started, "the round never started a scope:\n{}", world.ssh_arguments());
+  // SAFETY: kill sends a signal to the launcher's pid, which this test spawned and has not waited for.
+  let signalled = unsafe { libc::kill(launcher.id() as libc::pid_t, libc::SIGTERM) };
+  assert_eq!(signalled, 0, "the launcher did not take TERM");
+  // The exit trap runs once the send's foreground call returns, so the round ends first.
+  fs::write(&world.round_release, "").expect("release the round");
+  let output = launcher.wait_with_output().expect("the launcher's output");
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(output.status.code(), Some(143), "the launcher did not end with 143:\n{stderr}");
+  assert!(stderr.contains("exited 143 during the round start"), "the exit names no step:\n{stderr}");
 }
 
 #[test]

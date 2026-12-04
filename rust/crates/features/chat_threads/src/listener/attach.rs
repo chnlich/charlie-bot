@@ -204,6 +204,14 @@ pub async fn attach(
     })?
     .name;
   let (name, platform, place) = place_of_link(features, link, wanted).await?;
+  // A place can be listened to only when its platform's posts carry the posting session, which is how a listener
+  // skips the session's own posts. A platform without that mark attaches nothing yet.
+  if !platform.marks_own_posts() {
+    return Err(ThreadReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      format!("a {name} place cannot be attached yet; this release attaches Slack places"),
+    ));
+  }
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
   let guard = store.control_lock().await;
@@ -302,10 +310,9 @@ pub async fn attach(
     mark_sidebar_dirty(&from.session_id);
   }
   let moved_count = moved.len();
-  if let Some(first) = moved.first() {
-    let floor = first.pointer(&format!("/{name}/message_id")).and_then(Value::as_str).unwrap_or_default();
+  if !moved.is_empty() {
     cancel_wakes(features, session_id, platform.wake_prefix()).await?;
-    arm_wake(features, session_id, &platform.wake_label(floor)).await?;
+    arm_wake(features, session_id, &platform.wake_label()).await?;
   }
   Ok(json!({
     "listener": {"platform": name, "place": place.key, "label": place.label},

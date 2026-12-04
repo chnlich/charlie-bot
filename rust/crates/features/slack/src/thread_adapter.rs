@@ -1,0 +1,201 @@
+//! The Slack implementation of the shared thread adapter: the Web API calls that read, post and react in a thread, and
+//! the Slack address of a thread origin. A leaf of the Slack listener, so the listener and its intake both name it.
+
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use charliebot_chat_threads::thread_base::{ThreadAdapter, ThreadPlatform};
+use charliebot_chat_threads::thread_entry::ThreadMessage;
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::text_repr::is_truthy;
+use charliebot_registry::FeatureContext;
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value, json};
+
+use crate::colleague::sent_by;
+use crate::config::SlackConfig;
+use crate::slack_client::SlackClient;
+use crate::thread_contract::SLACK;
+
+/// The reaction that marks a summon as acknowledged.
+pub(crate) const ACCEPTANCE_REACTION: &str = "eyes";
+
+/// The Slack implementation of the shared thread adapter.
+pub(crate) struct SlackThreadAdapter {
+  features: Arc<FeatureContext>,
+  client: Mutex<Option<Arc<SlackClient>>>,
+  identity: Mutex<Option<Value>>,
+}
+
+impl SlackThreadAdapter {
+  pub(crate) fn lazy(features: Arc<FeatureContext>) -> Self {
+    Self { features, client: Mutex::new(None), identity: Mutex::new(None) }
+  }
+
+  pub(crate) fn with_client(features: Arc<FeatureContext>, client: Arc<SlackClient>) -> Self {
+    Self { features, client: Mutex::new(Some(client)), identity: Mutex::new(None) }
+  }
+
+  fn client(&self) -> Result<Arc<SlackClient>> {
+    let mut client = self.client.lock().expect("the Slack adapter client slot is never poisoned");
+    if client.is_none() {
+      *client = Some(Arc::new(SlackClient::from_features(&self.features)?));
+    }
+    Ok(Arc::clone(client.as_ref().expect("the Slack adapter client is initialized")))
+  }
+}
+
+impl ThreadAdapter for SlackThreadAdapter {
+  fn platform(&self) -> &ThreadPlatform {
+    &SLACK
+  }
+
+  fn post<'a>(
+    &'a self,
+    address: &'a Value,
+    text: &'a str,
+    post_key: &'a str,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<()>> {
+    Box::pin(async move {
+      self
+        .client()?
+        .post_message(object_text(address, "channel_id"), text, object_text(address, "thread_ts"), post_key, session_id)
+        .await?;
+      Ok(())
+    })
+  }
+
+  fn own_post_session(&self, message: &ThreadMessage) -> Option<String> {
+    let metadata = message.metadata.as_ref()?;
+    if metadata.get("event_type").and_then(Value::as_str) != Some("charliebot_post") {
+      return None;
+    }
+    metadata.pointer("/event_payload/session_id").and_then(Value::as_str).map(str::to_string)
+  }
+
+  fn find_own_post_by_key<'a>(
+    &'a self,
+    address: &'a Value,
+    post_key: &'a str,
+    _text: &'a str,
+    _created_after: &'a str,
+    messages: Option<&'a [ThreadMessage]>,
+  ) -> BoxFuture<'a, Result<bool>> {
+    Box::pin(async move {
+      let client = self.client()?;
+      let cached_identity = self.identity.lock().expect("the Slack identity slot is never poisoned").clone();
+      let identity = match cached_identity {
+        Some(identity) => identity,
+        None => {
+          let identity = client.auth_test().await?;
+          *self.identity.lock().expect("the Slack identity slot is never poisoned") = Some(identity.clone());
+          identity
+        }
+      };
+      let thread = match messages {
+        Some(messages) => messages.to_vec(),
+        None => client
+          .get_thread_replies(object_text(address, "channel_id"), object_text(address, "thread_ts"))
+          .await?
+          .into_iter()
+          .map(|message| -> Result<ThreadMessage> {
+            Ok(ThreadMessage {
+              id: message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string(),
+              user: message.get("user").and_then(Value::as_str).map(str::to_string),
+              text: message.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+              created_at: None,
+              metadata: message.get("metadata").cloned(),
+              bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
+              eligible: false,
+            })
+          })
+          .collect::<Result<Vec<_>>>()?,
+      };
+      Ok(thread.iter().any(|message| {
+        let is_own = identity
+          .get("user_id")
+          .and_then(Value::as_str)
+          .is_some_and(|user_id| message.user.as_deref() == Some(user_id))
+          || identity
+            .get("bot_id")
+            .and_then(Value::as_str)
+            .is_some_and(|bot_id| message.bot_id.as_deref() == Some(bot_id));
+        let metadata = message.metadata.as_ref();
+        let payload = metadata.and_then(|metadata| metadata.get("event_payload"));
+        is_own
+          && metadata.and_then(|metadata| metadata.get("event_type")).and_then(Value::as_str) == Some("charliebot_post")
+          && payload.and_then(|payload| payload.get("key")).and_then(Value::as_str) == Some(post_key)
+      }))
+    })
+  }
+
+  fn add_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, Result<()>> {
+    Box::pin(async move {
+      self
+        .client()?
+        .add_reaction(object_text(block, "channel_id"), ACCEPTANCE_REACTION, object_text(block, SLACK.mention_key))
+        .await?;
+      Ok(())
+    })
+  }
+
+  fn remove_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, Result<()>> {
+    Box::pin(async move {
+      self
+        .client()?
+        .remove_reaction(object_text(block, "channel_id"), ACCEPTANCE_REACTION, object_text(block, SLACK.mention_key))
+        .await?;
+      Ok(())
+    })
+  }
+
+  fn read_thread<'a>(
+    &'a self,
+    origin: &'a Value,
+    config: &'a CharlieBotConfig,
+  ) -> BoxFuture<'a, Result<Vec<ThreadMessage>>> {
+    Box::pin(async move {
+      let messages =
+        self.client()?.get_thread_replies(object_text(origin, "channel_id"), object_text(origin, "thread_ts")).await?;
+      let slack_config = config.section::<SlackConfig>("slack");
+      messages
+        .iter()
+        .map(|message| -> Result<ThreadMessage> {
+          let id = message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string();
+          let user = message.get("user").and_then(Value::as_str).map(str::to_string);
+          let text = message
+            .get("text")
+            .filter(|value| is_truthy(value))
+            .map(charliebot_core::text_repr::value_str)
+            .unwrap_or_default();
+          Ok(ThreadMessage {
+            id,
+            user,
+            text,
+            created_at: None,
+            metadata: message.get("metadata").cloned(),
+            bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
+            eligible: sent_by(message, &slack_config.allowed_user_ids)
+              || sent_by(message, &slack_config.colleague_user_ids),
+          })
+        })
+        .collect()
+    })
+  }
+
+  fn address_of(&self, origin: &Value) -> Value {
+    json!({"channel_id": object_text(origin, "channel_id"), "thread_ts": object_text(origin, "thread_ts")})
+  }
+
+  fn log_fields(&self, address: &Value) -> Value {
+    let mut fields = Map::new();
+    fields.insert("channel".to_string(), Value::String(object_text(address, "channel_id").to_string()));
+    fields.insert("thread_ts".to_string(), Value::String(object_text(address, "thread_ts").to_string()));
+    Value::Object(fields)
+  }
+}
+
+fn object_text<'a>(object: &'a Value, field: &str) -> &'a str {
+  object.get(field).and_then(Value::as_str).unwrap_or_else(|| panic!("Slack thread data has no string {field}"))
+}

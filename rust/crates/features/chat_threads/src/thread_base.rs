@@ -3,7 +3,7 @@
 //! the listener module, so both may depend on this module without a cycle.
 
 use std::fmt::Display;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::config::CharlieBotConfig;
@@ -13,7 +13,6 @@ use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult};
 use charliebot_triggers::triggers::{TriggerCreateError, TriggerManager};
 use futures_util::future::BoxFuture;
-use regex::Regex;
 use serde_json::Value;
 
 use crate::thread_message::{IdOrdering, ThreadMessage};
@@ -28,8 +27,6 @@ pub const LINKED_PAGES_LINE: &str = concat!(
 pub(crate) const FOLLOW_QUIET_SECONDS: i64 = 10;
 /// A follow chain never runs past this cap from its first message.
 const FOLLOW_CHAIN_CAP_SECONDS: i64 = 300;
-/// The follow-trigger floor the label carries.
-static FOLLOW_FLOOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"floor=([0-9.]+)").expect("valid pattern"));
 
 /// One platform's facts the shared helpers and the entries agree on (`ThreadPlatform`). `name` is the summon
 /// event-block key and the prefix of every persisted marker. `id_key` orders the platform's message ids.
@@ -104,8 +101,18 @@ pub trait ThreadAdapter: Send + Sync {
   /// The platform this adapter speaks for (the ABC's `platform` attribute).
   fn platform(&self) -> &ThreadPlatform;
 
-  /// Post one keyed text message into the thread `address` names.
-  fn post<'a>(&'a self, address: &'a Value, text: &'a str, post_key: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+  /// Post one keyed text message into the thread `address` names, marked with the session that posts it.
+  fn post<'a>(
+    &'a self,
+    address: &'a Value,
+    text: &'a str,
+    post_key: &'a str,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<()>>;
+
+  /// The session that posted `message`, when the platform's post carries that mark. A message without the mark is
+  /// another person's or another bot's post.
+  fn own_post_session(&self, message: &ThreadMessage) -> Option<String>;
 
   /// Find this bot's message for `post_key`, using its content and lower timestamp bound when the platform needs them.
   fn find_own_post_by_key<'a>(
@@ -205,14 +212,10 @@ impl From<anyhow::Error> for ThreadReplyError {
   }
 }
 
-/// The armed follow trigger's label: the platform prefix and the chain floor id (`follow_wake_label`).
-pub fn follow_wake_label(platform: &ThreadPlatform, floor: &str) -> String {
-  format!("{} floor={floor}", platform.follow_trigger_prefix)
-}
-
-/// The `floor=<id>` value on a follow-trigger label, or None when the label carries none (`follow_floor`).
-pub fn follow_floor(label: &str) -> Option<String> {
-  FOLLOW_FLOOR_RE.captures(label).map(|captures| captures[1].to_string())
+/// The armed follow trigger's label: the platform's prefix. The trigger only wakes the session; the messages it batches
+/// are stored as inputs already (`follow_wake_label`).
+pub fn follow_wake_label(platform: &ThreadPlatform) -> String {
+  platform.follow_trigger_prefix.to_string()
 }
 
 /// Run one blocking store read on a worker thread.
@@ -269,47 +272,38 @@ pub async fn cancel_armed_follow_triggers(
   Ok(armed.len())
 }
 
-/// Cancel-then-create the session's one persisted follow trigger. Returns the fresh record (`arm_follow_trigger`).
+/// Cancel-then-create the session's one persisted follow trigger: the wake of the batch that the session's stored
+/// inputs form. Returns the fresh record (`arm_follow_trigger`).
 ///
-/// The replaced record's `created_at` and floor id are read before the cancel: the new record keeps that `created_at`
-/// as the chain's start, so a steady trickle still flushes at `chain_start + FOLLOW_CHAIN_CAP_SECONDS`. The label keeps
-/// the chain's oldest unacked id as its floor. An archived session arms nothing and logs
-/// `<name>_follow_trigger_not_armed_archived`. The re-arm is never rejected by the pending-trigger limit.
+/// The replaced record's `created_at` is read before the cancel: the new record keeps that `created_at` as the batch's
+/// start, so a steady trickle still flushes at `chain_start + FOLLOW_CHAIN_CAP_SECONDS`. The wake fires
+/// `FOLLOW_QUIET_SECONDS` after the newest message, or at the cap, whichever comes first (`batch_fire_at`). An archived
+/// session arms nothing and logs `<name>_follow_trigger_not_armed_archived`. The re-arm is never rejected by the
+/// pending-trigger limit.
 pub async fn arm_follow_trigger(
   platform: &ThreadPlatform,
   features: &FeatureContext,
   session_id: &str,
-  floor: &str,
   log_fields: &Value,
 ) -> Result<Option<PendingTrigger>, ThreadReplyError> {
   let triggers = features.startup.require::<Arc<TriggerManager>>()?;
-  let mut floor = floor.to_string();
   let mut chain_start: Option<UtcDateTime> = None;
   for old in armed_follow_triggers(platform, features, session_id).await? {
     if chain_start.is_none() {
       chain_start = Some(old.created_at);
-      if let Some(parsed) = follow_floor(&old.message) {
-        floor = parsed;
-      }
     }
     triggers.cancel_trigger(session_id, &old.id).await?;
   }
   let now = UtcDateTime::now();
   let start = chain_start.unwrap_or(now);
-  let fire_at = (now.into_inner() + time::Duration::seconds(FOLLOW_QUIET_SECONDS))
-    .min(start.into_inner() + time::Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
-  let delay = (fire_at - now.into_inner()).whole_seconds().max(0);
-  match triggers
-    .create_trigger(session_id, delay, &follow_wake_label(platform, &floor), None, None, Some(start), false)
-    .await
-  {
+  let delay = batch_delay_seconds(now.into_inner(), start.into_inner());
+  match triggers.create_trigger(session_id, delay, &follow_wake_label(platform), None, None, Some(start), false).await {
     Ok(trigger) => {
       let event = format!("{}_follow_trigger_armed", platform.name);
       tracing::info!(
         %event,
         session = session_id,
         thread = %log_fields,
-        floor_id = %floor,
         fire_at = %trigger.fire_at.to_isoformat_text(),
         chain_start = %start.to_isoformat_text(),
       );
@@ -322,4 +316,12 @@ pub async fn arm_follow_trigger(
     }
     Err(error) => Err(ThreadReplyError::failure(error)),
   }
+}
+
+/// The seconds from `now` until a batch whose first message arrived at `chain_start` fires: the quiet delay after
+/// `now`, capped at `FOLLOW_CHAIN_CAP_SECONDS` from `chain_start` (`batch_fire_at`).
+pub fn batch_delay_seconds(now: time::OffsetDateTime, chain_start: time::OffsetDateTime) -> i64 {
+  let fire_at = (now + time::Duration::seconds(FOLLOW_QUIET_SECONDS))
+    .min(chain_start + time::Duration::seconds(FOLLOW_CHAIN_CAP_SECONDS));
+  (fire_at - now).whole_seconds().max(0)
 }

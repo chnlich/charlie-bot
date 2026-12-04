@@ -93,7 +93,9 @@ async fn send(router: Router, path: &str, body: Value) -> (StatusCode, Value) {
   let response = router.oneshot(request).await.expect("the router answers");
   let status = response.status();
   let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
-  (status, serde_json::from_slice(&bytes).expect("the answer is JSON"))
+  let answer = serde_json::from_slice(&bytes)
+    .unwrap_or_else(|error| panic!("the answer is JSON ({error}): {status} {}", String::from_utf8_lossy(&bytes)));
+  (status, answer)
 }
 
 /// The window starts at the oldest unread. The ack covers exactly its unread ids.
@@ -571,7 +573,7 @@ async fn read_on_a_non_discord_session_answers_409() {
 
 #[tokio::test]
 async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "first follow up"), Msg::new(2, "second follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;
@@ -602,7 +604,7 @@ async fn reply_refuses_412_while_unread_then_posts_after_a_read() {
 /// A stale reply returns the unread message and sends no post.
 #[tokio::test]
 async fn reply_refuses_412_while_unread() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "unread follow up")]);
   let session_id = make_session(&home, None).await;
   let router = home.router();
@@ -621,7 +623,7 @@ async fn reply_refuses_412_while_unread() {
 
 #[tokio::test]
 async fn reply_posts_after_reading_the_unread_thread() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   thread_messages(&home, &[Msg::new(1, "unread follow up")]);
   home.fake().channels.insert(PARENT.to_string(), Vec::new());
   let session_id = make_session(&home, None).await;

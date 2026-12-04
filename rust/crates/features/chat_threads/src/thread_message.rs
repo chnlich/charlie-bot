@@ -21,7 +21,29 @@ pub enum IdKey<'a> {
   TimeThenId(u64, &'a str),
 }
 
+/// Discord's snowflake epoch: 2015-01-01T00:00:00Z in milliseconds.
+const DISCORD_EPOCH_MILLIS: i64 = 1_420_070_400_000;
+
 impl IdOrdering {
+  /// The time a message id was posted at, in epoch milliseconds, read from the id itself: a Slack ts is
+  /// `<seconds>.<micro>`, a Discord snowflake carries its millisecond timestamp above bit 22, and a Feishu composite
+  /// starts with it. None when the id does not carry the time in that form.
+  pub fn epoch_millis(self, id: &str) -> Option<i64> {
+    match self {
+      IdOrdering::Text => {
+        let (seconds, fraction) = id.split_once('.').unwrap_or((id, "0"));
+        let seconds: i64 = seconds.parse().ok()?;
+        let micros: i64 = fraction.get(..3.min(fraction.len()))?.parse().ok()?;
+        Some(seconds * 1000 + micros)
+      }
+      IdOrdering::Snowflake => {
+        let snowflake: u64 = id.parse().ok()?;
+        Some((snowflake >> 22) as i64 + DISCORD_EPOCH_MILLIS)
+      }
+      IdOrdering::TimeThenId => id.split_once('-')?.0.parse().ok(),
+    }
+  }
+
   /// The ordering key of `id`. A snowflake that is not an unsigned integer, or a composite without its
   /// `<milliseconds>-` prefix, panics.
   pub fn key(self, id: &str) -> IdKey<'_> {

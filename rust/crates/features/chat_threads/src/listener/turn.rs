@@ -253,8 +253,18 @@ mod tests {
   /// A stand-in chat platform under the block name `turnchat`, whose operator is `OPERATOR`.
   struct TurnChat;
 
-  static TURN_CHAT_PLACE: ListenerPlace =
-    ListenerPlace { key_of: thread_key, thread_of: thread_field, origin_of_key: thread_origin };
+  static TURN_CHAT_PLACE: ListenerPlace = ListenerPlace {
+    key_of: thread_key,
+    channel_key_of: no_place,
+    thread_of: thread_field,
+    origin_of_key: thread_origin,
+    thread_origin_in_channel: no_thread_origin,
+  };
+
+  /// The fixture's channel place names no channel key.
+  fn no_place(_origin: &Value) -> Option<String> {
+    None
+  }
 
   /// The thread a block names in its `thread` field.
   fn thread_field(block: &Value) -> Option<String> {
@@ -269,6 +279,10 @@ mod tests {
   /// The thread origin that a listener key names. A whole-channel key has one part, so it names no thread.
   fn thread_origin(key: &str) -> Option<Value> {
     split_key(key, 2).map(|parts| json!({"thread": parts[1]}))
+  }
+
+  fn no_thread_origin(_key: &str, _thread: &str) -> Option<Value> {
+    None
   }
 
   impl ListenerPlatform for TurnChat {
@@ -296,8 +310,20 @@ mod tests {
       "turnchat-follow"
     }
 
-    fn wake_label(&self, floor: &str) -> String {
-      format!("turnchat-follow floor={floor}")
+    fn wake_label(&self) -> String {
+      "turnchat-follow".to_string()
+    }
+
+    fn marks_own_posts(&self) -> bool {
+      false
+    }
+
+    fn session_reopened<'a>(
+      &'a self,
+      _features: &'a Arc<FeatureContext>,
+      _session_id: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+      Box::pin(async { Ok(()) })
     }
 
     fn is_operator(&self, _features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {

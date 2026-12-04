@@ -1,12 +1,12 @@
-//! The arrival of a thread's messages in the session that listens to the thread.
+//! The arrival of a chat message in the session that listens to its place.
 //!
-//! A thread's listener file names one session and holds the thread's read point: the newest message id stored into
-//! that session. A message arrives by storing it as an `agent_message` input of the session, under the store's control
-//! lock, and the read point moves to it in the same lock, so the lookup and the store never interleave with a move or a
-//! removal of the listener.
+//! A message lands in the listener file of its thread when one exists, else in the file of its channel (`resolve`). The
+//! store takes the message under the store's control lock: it checks that the file still names the same session,
+//! appends the message as an `agent_message` input, and moves the read point to it (`land`). A thread's read point
+//! lives in its file, so the lookup and the store never interleave with a move or a removal of the listener.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -42,6 +42,59 @@ fn thread_place(platform: &ThreadPlatform, origin: &Value) -> Result<(String, St
   Ok((key, thread))
 }
 
+/// Where a message lands: the listener file that receives it and the read-point key it moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+  /// The session that listens to the place.
+  pub session_id: String,
+  /// The listener file key: the thread's key for a thread's own listener, the channel's key for a channel's.
+  pub key: String,
+  /// The read-point key the message moves: the thread id, or `""` for a channel's top-level post.
+  pub read_key: String,
+  /// Whether the file is the thread's own listener, rather than its channel's.
+  pub thread: bool,
+}
+
+/// The listener a message reaches, read without the store's lock: the thread's file first, then the channel's. A reply
+/// reaches a channel's file under its thread's read point; a top-level post under the channel's `""` read point.
+pub fn resolve(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  origin: &Value,
+  is_reply: bool,
+) -> Result<Option<Target>, ThreadReplyError> {
+  let home = home_of(features)?;
+  let (thread_key, thread) = thread_place(platform, origin)?;
+  if let Some(file) = listener_files::read_listener(&home, platform.name, &thread_key)? {
+    return Ok(Some(Target { session_id: file.session_id, key: thread_key, read_key: thread, thread: true }));
+  }
+  let channel_key = (platform.listener.channel_key_of)(origin)
+    .ok_or_else(|| ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name)))?;
+  let Some(file) = listener_files::read_listener(&home, platform.name, &channel_key)? else {
+    return Ok(None);
+  };
+  let read_key = if is_reply { thread } else { String::new() };
+  Ok(Some(Target { session_id: file.session_id, key: channel_key, read_key, thread: false }))
+}
+
+/// The thread target of a thread's own listener file that names `session_id`, or None when that file names another
+/// session or no file exists.
+pub fn thread_target(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  origin: &Value,
+  session_id: &str,
+) -> Result<Option<Target>, ThreadReplyError> {
+  let (key, thread) = thread_place(platform, origin)?;
+  let file = listener_files::read_listener(&home_of(features)?, platform.name, &key)?;
+  Ok(file.filter(|file| file.session_id == session_id).map(|file| Target {
+    session_id: file.session_id,
+    key,
+    read_key: thread,
+    thread: true,
+  }))
+}
+
 /// The read point of the thread `origin` names: the newest message id stored into the session that listens to it.
 /// None when the thread has no listener file or its read point is unset.
 pub fn read_point(
@@ -54,9 +107,23 @@ pub fn read_point(
   Ok(file.and_then(|file| file.read_points.get(&thread).cloned()))
 }
 
+/// The read point of a listener target: its file's read point under the target's read key.
+pub fn read_point_of(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  target: &Target,
+) -> Result<Option<String>, ThreadReplyError> {
+  let file = listener_files::read_listener(&home_of(features)?, platform.name, &target.key)?;
+  Ok(file.and_then(|file| file.read_points.get(&target.read_key).cloned()))
+}
+
 /// The origin of the thread `session_id` listens to on the platform, read from its listener file: the thread a session
 /// attached without an origin answers in. None when the session listens to no thread of the platform.
-pub fn listened_origin(platform: &ThreadPlatform, home: &Path, session_id: &str) -> anyhow::Result<Option<Value>> {
+pub fn listened_origin(
+  platform: &ThreadPlatform,
+  home: &std::path::Path,
+  session_id: &str,
+) -> anyhow::Result<Option<Value>> {
   let Some((key, _)) = listener_files::listener_of_session(home, platform.name, session_id)? else {
     return Ok(None);
   };
@@ -111,6 +178,17 @@ pub async fn advance_read_point(
   Ok(())
 }
 
+/// The stored arrival of message `id` in the session's chat log, when the session has taken it.
+pub fn stored_arrival(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  session_id: &str,
+  id: &str,
+) -> Result<Option<ChatEvent>, ThreadReplyError> {
+  let events = features.store.load_chat_events_sync(session_id)?;
+  Ok(events.into_iter().find(|event| event.to_value()[platform.name]["message_id"].as_str() == Some(id)))
+}
+
 /// Whether message id `id` sorts strictly after `point` under the platform's id ordering.
 pub fn id_after(platform: &ThreadPlatform, id: &str, point: &str) -> bool {
   platform.id_key.key(id) > platform.id_key.key(point)
@@ -130,6 +208,13 @@ pub async fn claim_thread_for_mention(
   let (key, thread) = thread_place(platform, origin)?;
   let home = home_of(features)?;
   let guard = features.store.control_lock().await;
+  // One place per session: a session that already listens to another place answers this mention in its thread without
+  // taking the thread, so the thread stays unlistened and the session's own place is unchanged.
+  if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, session_id)?
+    && held != key
+  {
+    return Ok(());
+  }
   let mut file = listener_files::read_listener(&home, platform.name, &key)?.unwrap_or_else(|| ListenerFile {
     session_id: session_id.to_string(),
     label: label.to_string(),
@@ -147,10 +232,57 @@ pub async fn claim_thread_for_mention(
   Ok(())
 }
 
-/// Store the messages of one thread that sit above its read point into the session that listens to it, under the store's
-/// control lock. The read point moves to the newest stored message in the same lock. Returns the events appended, in
-/// message order; a message the session already holds is not stored again. A thread that the session does not listen to
-/// stores nothing.
+/// Land one message in the listener `target` names. Under the control lock the file must still name the session and the
+/// message must sort above the read point; then the message is appended as an input and the read point moves to it. The
+/// session's own posts move the read point but are not stored. Returns the appended event, or None when nothing was
+/// stored.
+pub async fn land(
+  adapter: &Arc<dyn ThreadAdapter>,
+  features: &Arc<FeatureContext>,
+  target: &Target,
+  origin: &Value,
+  message: &ThreadMessage,
+) -> Result<Option<ChatEvent>, ThreadReplyError> {
+  let platform = adapter.platform();
+  let home = home_of(features)?;
+  let epoch = features.store.prime_aggregator(&target.session_id).await?;
+  let stored = {
+    let guard = features.store.control_lock().await;
+    let Some(mut file) = listener_files::read_listener(&home, platform.name, &target.key)? else {
+      return Ok(None);
+    };
+    if file.session_id != target.session_id {
+      return Ok(None);
+    }
+    let newer = file.read_points.get(&target.read_key).is_none_or(|point| id_after(platform, &message.id, point));
+    if !newer {
+      return Ok(None);
+    }
+    let own_post = adapter.own_post_session(message).as_deref() == Some(target.session_id.as_str());
+    let stored = if own_post {
+      None
+    } else {
+      let event = arrival_event(adapter.as_ref(), origin, &target.session_id, message);
+      let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+      let held = features
+        .store
+        .load_all_facts_view_sync(&target.session_id)?
+        .iter()
+        .any(|held| held.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()));
+      if held { None } else { Some(features.store.append_chat_event(&target.session_id, event).await?) }
+    };
+    file.read_points.insert(target.read_key.clone(), message.id.clone());
+    listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
+    stored
+  };
+  if let Some(event) = &stored {
+    features.store.announce_appended_event(&target.session_id, event, epoch).await?;
+  }
+  Ok(stored)
+}
+
+/// Store the messages of one thread that sit above its read point into the session that listens to it, one `land` each,
+/// in message order. Returns the events appended. A thread that the session does not listen to stores nothing.
 pub async fn store_messages(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -158,47 +290,14 @@ pub async fn store_messages(
   origin: &Value,
   messages: &[ThreadMessage],
 ) -> Result<Vec<ChatEvent>, ThreadReplyError> {
-  let platform = adapter.platform();
-  let (key, thread) = thread_place(platform, origin)?;
-  let home = home_of(features)?;
-  let epoch = features.store.prime_aggregator(session_id).await?;
-  let appended = {
-    let guard = features.store.control_lock().await;
-    let Some(mut file) = listener_files::read_listener(&home, platform.name, &key)? else {
-      return Ok(Vec::new());
-    };
-    if file.session_id != session_id {
-      return Ok(Vec::new());
-    }
-    let held: std::collections::HashSet<String> = features
-      .store
-      .load_all_facts_view_sync(session_id)?
-      .iter()
-      .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
-      .collect();
-    let floor = file.read_points.get(&thread).cloned();
-    let mut appended = Vec::new();
-    let mut newest: Option<String> = None;
-    for message in messages {
-      if floor.as_deref().is_some_and(|floor| platform.id_key.key(&message.id) <= platform.id_key.key(floor)) {
-        continue;
-      }
-      let event = arrival_event(adapter.as_ref(), origin, session_id, message);
-      let event_id = event.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-      newest = Some(message.id.clone());
-      if held.contains(&event_id) {
-        continue;
-      }
-      appended.push(features.store.append_chat_event(session_id, event).await?);
-    }
-    if let Some(newest) = newest {
-      file.read_points.insert(thread, newest);
-      listener_files::write_listener(&home, platform.name, &key, &file, &guard)?;
-    }
-    appended
+  let Some(target) = thread_target(features, adapter.platform(), origin, session_id)? else {
+    return Ok(Vec::new());
   };
-  for event in &appended {
-    features.store.announce_appended_event(session_id, event, epoch).await?;
+  let mut appended = Vec::new();
+  for message in messages {
+    if let Some(event) = land(adapter, features, &target, origin, message).await? {
+      appended.push(event);
+    }
   }
   Ok(appended)
 }

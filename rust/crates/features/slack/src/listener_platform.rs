@@ -1,6 +1,8 @@
 //! The Slack listener hook: the links a Slack channel or thread takes, and the reading of its place when a listener
 //! attaches. A place's listener file key is `<team>-<channel>[-<thread_ts>]`; the team is the workspace the bot is in.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use charliebot_chat_threads::thread_entry::follow_wake_label;
 use charliebot_registry::FeatureContext;
@@ -43,8 +45,20 @@ impl ListenerPlatform for SlackListenerPlatform {
     FOLLOW_TRIGGER_PREFIX
   }
 
-  fn wake_label(&self, floor: &str) -> String {
-    follow_wake_label(&SLACK, floor)
+  fn wake_label(&self) -> String {
+    follow_wake_label(&SLACK)
+  }
+
+  fn marks_own_posts(&self) -> bool {
+    true
+  }
+
+  fn session_reopened<'a>(
+    &'a self,
+    features: &'a Arc<FeatureContext>,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<()>> {
+    Box::pin(async move { crate::listener_intake::catch_up_session(features, session_id).await })
   }
 
   fn is_operator(&self, features: &FeatureContext, sender: &str) -> Result<bool> {

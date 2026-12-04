@@ -19,6 +19,7 @@ pub mod summon_backlog;
 pub mod test_support;
 pub mod thread_base;
 pub mod thread_entry;
+mod thread_event;
 mod thread_message;
 pub mod thread_read;
 

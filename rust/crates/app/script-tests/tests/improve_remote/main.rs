@@ -2384,7 +2384,10 @@ fn assert_short_before_input(world: &World, run: &harness::Run, login: &Path) {
     message.contains(&login.display().to_string()) && message.contains("min of access-token life left"),
     "the refusal does not name the login and its life: {message}"
   );
-  assert!(!message.contains("401") && !message.contains("403"), "the refusal names an auth status: {message}");
+  // The login's path names the runner's TMPDIR under /dev/shm, which carries the runner's process id, so a substring
+  // match fails whenever that id holds 401 or 403. The status codes are matched as whole words instead.
+  let words: Vec<&str> = message.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+  assert!(!words.contains(&"401") && !words.contains(&"403"), "the refusal names an auth status: {message}");
   assert!(world.ssh_arguments().is_empty(), "the short login sent input:\n{}", world.ssh_arguments());
 }
 

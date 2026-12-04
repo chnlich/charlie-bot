@@ -5,9 +5,13 @@
 // stored list reaches this owner as a `charliebot:stored-list` event (filters.js).
 //
 // Catch-up of an open: the socket replays from the first screen's event position (`event_count`) and
-// ends the replay with `catchup_complete`, which carries `event_total`. The content is current when the
-// replay has ended and, for a copy, the sidebar list refresh has succeeded. Only then does the
-// not-current mark clear and the session's read post.
+// ends the replay with `catchup_complete`, which carries `event_total`. The shown list is complete when that
+// replay has ended and any first-screen refetch has answered. Then the session frames the open held render in one
+// run, and the catch-up line (`#catch-up-line`) leaves. The content is current when, for a copy, the sidebar list
+// refresh has succeeded too. Only then does the not-current mark clear and the session's read post.
+//
+// While the shown list is incomplete, the open holds the session's frames (websocket.js `beginFrameHold`). A
+// refetch that fails releases them, so the socket's frames render as they arrive from then on.
 //
 // State: `catchUp` holds the open in progress, or null. Its fields:
 // - sessionId: the session the catch-up belongs to;
@@ -15,7 +19,9 @@
 // - copyBytes: the first screen's JSON size when the page paints a copy, null for network content. The
 //   socket replay of a copy may not carry more bytes than this (the gap is larger than the first screen);
 // - replayBytes: the replay bytes received so far, across the sockets of this open;
-// - socketPending, listPending: what still has to land before the content is current;
+// - socketPending, listPending: what still has to land before the shown list (socketPending) and the content
+//   (listPending) are current;
+// - refetchRequested: the open has asked for its first-screen refetch, which it asks for once;
 // - readDot: the dot the row showed when the open landed, which the session's read reports once current; null when
 //   the open posts no read.
 
@@ -44,6 +50,16 @@ function setNotCurrent(on) {
   mark.classList.toggle('hidden', !on);
   if (on) mark.setAttribute('data-freshness', 'not-current');
   else mark.removeAttribute('data-freshness');
+}
+
+// The catch-up line sits under the message list while the shown list is incomplete. The list's height changes with
+// the line, so a reader at the bottom stays there when the line leaves or returns.
+function setCatchUpLine(on) {
+  const container = document.getElementById('messages');
+  const line = document.getElementById('catch-up-line');
+  const wasAtBottom = shouldAutoScroll(container);
+  line.classList.toggle('hidden', !on);
+  if (wasAtBottom) scrollToBottom();
 }
 
 // A rejected first-screen request while offline: the switch's placeholder names the missing copy.
@@ -76,9 +92,12 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     replayBytes: 0,
     socketPending: true,
     listPending,
+    refetchRequested: false,
     readDot,
   };
   setNotCurrent(copyBytes !== null || listPending);
+  setCatchUpLine(true);
+  beginFrameHold();
   if (refreshList) requestListRefresh(sessionId, 0);
 }
 
@@ -99,6 +118,7 @@ function noteStoredList() {
       replayBytes: 0,
       socketPending: false,
       listPending: false,
+      refetchRequested: false,
       readDot: null,
     };
   }
@@ -129,21 +149,34 @@ function onListRefreshed(sessionId) {
   finishCatchUp(catchUp);
 }
 
-// The copy is set aside: session-view.js fetches the first screen (it owns the first-screen render).
+// The copy is set aside: session-view.js fetches the first screen (it owns the first-screen render). The open asks
+// once; every later trigger of the same open finds the request already sent.
 function requestFirstScreenRefetch(open) {
+  if (open.refetchRequested) return;
+  open.refetchRequested = true;
   document.dispatchEvent(new CustomEvent('charliebot:first-screen-refetch', {detail: {open}}));
+}
+
+// The shown list is complete: the replay has ended and no refetch is pending. The held frames render in one run,
+// and the catch-up line leaves in the same step.
+function shownListComplete(open) {
+  open.socketPending = false;
+  setCatchUpLine(false);
+  endFrameHold();
+  finishCatchUp(open);
 }
 
 // The socket's replay has ended. event_total is the session's event count at that point.
 function onSocketCatchupComplete(eventTotal) {
   const open = catchUp;
   if (open === null || !open.socketPending || open.sessionId !== SESSION_ID) return;
+  // The refetch the open sent answers for the shown list, so this replay's end does not decide it.
+  if (open.refetchRequested) return;
   if (open.copyBytes !== null && open.storedPosition > eventTotal) {
     requestFirstScreenRefetch(open);
     return;
   }
-  open.socketPending = false;
-  finishCatchUp(open);
+  shownListComplete(open);
 }
 
 // One replayed frame of the socket, before its catch-up ends. A copy whose gap needs more bytes than its
@@ -153,6 +186,25 @@ function onSocketReplayBytes(bytes) {
   if (open === null || !open.socketPending || open.copyBytes === null || open.sessionId !== SESSION_ID) return;
   open.replayBytes += bytes;
   if (open.replayBytes > open.copyBytes) requestFirstScreenRefetch(open);
+}
+
+// The first-screen refetch failed with an answer the page does not retry (session-view.js). The copy stays on
+// screen with its mark. No answer is pending that the line could wait for, so the line leaves and the held frames
+// render; the socket's frames then render as they arrive.
+function refetchFailed(open) {
+  if (catchUp !== open) return;
+  setCatchUpLine(false);
+  endFrameHold();
+}
+
+// The view is torn down for a switch, a new session or the welcome view (session-view.js). The shown list of the
+// open it leaves cannot complete on the view that replaces it, so its line leaves and its held frames go unrendered.
+// Its mark and list refresh run on as before, and the next open starts its own catch-up. A view with no open whose
+// shown list is pending has no line and no hold to drop.
+function dropCatchUp() {
+  if (catchUp === null || !catchUp.socketPending) return;
+  setCatchUpLine(false);
+  dropFrameHold();
 }
 
 function finishCatchUp(open) {

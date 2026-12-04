@@ -114,6 +114,12 @@ function baseSessionContext(overrides = {}) {
       context.switchPending = false;
     },
     canRetrySessionSubscription: () => !context.switchPending,
+    // websocket.js's frame hold, recorded so a harness asserts when an open holds the session's frames and when it
+    // releases them (websocket_subscribe.test.js covers the queue itself).
+    beginFrameHold: () => { context.frameHolds.push('begin'); },
+    endFrameHold: () => { context.frameHolds.push('end'); },
+    dropFrameHold: () => { context.frameHolds.push('drop'); },
+    frameHolds: [],
     closeSessionSocket: () => { context.closedSockets++; },
     closedSockets: 0,
     heldSwitchTargets: [],
@@ -371,6 +377,7 @@ function buildSwitchFlowHarness({rows, scrollHeight, fields, fetch, contextTweak
     ['backend-badge', createElement()],
     ['msg-input', createElement()],
     ['freshness-mark', createElement({id: 'freshness-mark'})],
+    ['catch-up-line', createElement({id: 'catch-up-line', className: 'hidden'})],
     ...rows.map((row) => [row.id, row]),
   ]);
   const h = {messages, elements, ...fields};

@@ -52,6 +52,9 @@ function buildOpenHarness() {
           respond(body, {stored = false} = {}) {
             resolve({ok: true, status: 200, headers: responseHeaders({stored}), json: async () => body});
           },
+          refuse(status) {
+            resolve({ok: false, status, headers: responseHeaders({stored: false}), json: async () => ({})});
+          },
           fail(error) { reject(error); },
         });
       });
@@ -93,6 +96,11 @@ function lastRequestTo(page, suffix) {
 function markOf(h) {
   const mark = h.elements.get('freshness-mark');
   return {shown: !mark.classList.contains('hidden'), state: mark.getAttribute('data-freshness') ?? null};
+}
+
+// The catch-up line under the message list: shown while the open's shown list is incomplete.
+function lineShown(h) {
+  return !h.elements.get('catch-up-line').classList.contains('hidden');
 }
 
 // Opens a session whose first screen answers from a stored copy, and leaves the sidebar list refresh and the
@@ -189,6 +197,79 @@ test('a socket replay larger than the stored first screen fetches the first scre
   const firstScreens = requestsTo(page, '/bootstrap');
   assert.equal(firstScreens.length, 2, 'a replay past the copy requests the first screen again');
   assert.equal(firstScreens[1].headers[NETWORK_ONLY_HEADER], '1');
+});
+
+test('a stored copy shows the catch-up line until the shown list is complete, and holds the frames until then', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  assert.equal(lineShown(h), true, 'the copy paints under the catch-up line');
+  assert.deepEqual(h.context.frameHolds, ['begin']);
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(lineShown(h), false, 'the line leaves when the replay ends');
+  assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
+  assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the mark still waits on the list refresh');
+});
+
+test('a network open shows the catch-up line until its replay completes', async () => {
+  const {h, page} = buildOpenHarness();
+
+  const opened = h.context.openSession('session-b', null);
+  page.requests[0].respond(bootstrapPayload('session-b', 0, false));
+  await opened;
+
+  assert.equal(lineShown(h), true, 'the network first screen waits for its replay under the line');
+  assert.deepEqual(h.context.frameHolds, ['begin']);
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(lineShown(h), false);
+  assert.deepEqual(h.context.frameHolds, ['begin', 'end']);
+});
+
+test('a replay past the copy sends one first-screen refetch per open, however many frames pass the copy', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  for (let i = 0; i < 5; i += 1) dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1000000});
+  assert.equal(requestsTo(page, '/bootstrap').length, 2, 'one refetch request, not one per replay frame');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(requestsTo(page, '/bootstrap').length, 2, 'the old replay\'s end asks nothing more');
+  assert.equal(lineShown(h), true, 'the refetch still owns the catch-up');
+
+  requestsTo(page, '/bootstrap')[1].respond(bootstrapPayload('session-b', 0, false));
+  await flush();
+  assert.equal(page.log.filter((entry) => entry === 'paint session-b').length, 2, 'the network first screen paints');
+  assert.equal(lineShown(h), true, 'the refetched first screen waits for its own replay');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(lineShown(h), false);
+  assert.deepEqual(h.context.frameHolds, ['begin', 'begin', 'end'], 'the refetch restarts the hold, then it ends');
+});
+
+test('a first-screen refetch the server refuses keeps the copy and its mark, and releases the held frames', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1000000});
+  requestsTo(page, '/bootstrap')[1].refuse(404);
+  await flush();
+
+  assert.equal(lineShown(h), false, 'no answer is pending for the line to wait on');
+  assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the socket\'s frames render as they arrive from here on');
+  assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the copy stays marked as not current');
+});
+
+test('a switch away from an open still catching up drops its line and its held frames', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.equal(lineShown(h), true);
+
+  h.context.switchSession('session-a');
+
+  assert.equal(lineShown(h), false, 'the placeholder shows under no catch-up line');
+  assert.deepEqual(h.context.frameHolds, ['begin', 'drop']);
 });
 
 test('a boot with no embedded first screen requests it at once, then reads after catch-up', async () => {

@@ -823,6 +823,7 @@ test('switchSession preserves worker icon until authoritative status returns', a
       ['spinner-session-b', createElement({className: 'hidden'})],
       ['unread-session-b', createElement({className: 'hidden'})],
       ['freshness-mark', createElement({className: 'hidden'})],
+      ['catch-up-line', createElement({id: 'catch-up-line', className: 'hidden'})],
     ]),
   });
   context.fetch = async (url) => {

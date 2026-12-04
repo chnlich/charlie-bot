@@ -106,6 +106,7 @@ function buildSwitchHarness() {
     ['thinking', createElement({className: 'hidden'})],
     ['thinking-time', createElement()],
     ['freshness-mark', createElement({id: 'freshness-mark'})],
+    ['catch-up-line', createElement({id: 'catch-up-line', className: 'hidden'})],
     ...rows.map((row) => [row.id, row]),
   ]);
 

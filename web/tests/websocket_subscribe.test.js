@@ -304,3 +304,39 @@ test('a page with no socket opens one for its first subscribe', () => {
   socket.emitMessage({type: 'message', message: {role: 'user', content: 'handshake replay', event_index: 6}});
   assert.deepEqual(h.messages, ['handshake replay'], 'the view bound to the handshake replay');
 });
+
+test('a frame hold queues the displayed session’s frames and renders them in one run when it ends', () => {
+  const h = buildContext('session-a');
+  h.context.connectWS();
+  const socket = lastSocket(h);
+  socket.emitOpen();
+  const sidebar = [];
+  h.context.registerWsMessageHandler('sidebar_probe', (ev) => sidebar.push(ev.n), {advancesCursor: false, sidebar: true});
+
+  h.context.beginFrameHold();
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'missed one', event_index: 0}});
+  socket.emitMessage({type: 'sidebar_probe', n: 1});
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'missed two', event_index: 1}});
+  assert.deepEqual(h.messages, [], 'a held frame paints nothing');
+  assert.deepEqual(sidebar, [1], 'a sidebar frame passes the hold');
+  assert.equal(h.context.eventCursor, 2, 'the cursor moves as the frames queue, so a reconnect does not replay them');
+
+  h.context.endFrameHold();
+  assert.deepEqual(h.messages, ['missed one', 'missed two'], 'the queue renders in arrival order');
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'live', event_index: 2}});
+  assert.deepEqual(h.messages, ['missed one', 'missed two', 'live'], 'a frame after the hold renders as it arrives');
+
+  // A restarted or dropped hold discards the frames it queued: they belong to a position the view has passed.
+  h.context.beginFrameHold();
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'superseded', event_index: 3}});
+  h.context.beginFrameHold();
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'first screen’s next', event_index: 3}});
+  h.context.endFrameHold();
+  assert.deepEqual(h.messages.slice(3), ['first screen’s next'], 'a restarted hold drops the frames it superseded');
+
+  h.context.beginFrameHold();
+  socket.emitMessage({type: 'message', message: {role: 'user', content: 'dropped', event_index: 4}});
+  h.context.dropFrameHold();
+  h.context.endFrameHold();
+  assert.equal(h.messages.includes('dropped'), false, 'a dropped hold renders nothing');
+});

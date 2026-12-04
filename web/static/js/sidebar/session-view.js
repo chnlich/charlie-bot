@@ -160,6 +160,7 @@ function teardownActiveSessionView() {
   stopActiveSessionViewPolling();
   stopTranscriptPolling();
   resetLazySessionData();
+  dropCatchUp();
   disposeActiveTurnEngine();
   document.dispatchEvent(new CustomEvent('charliebot:session-view-teardown'));
   uploadedFiles = [];
@@ -852,6 +853,7 @@ async function refetchFirstScreen(open) {
   } catch (err) {
     // The copy stays on screen with its mark: a page that cannot reach the server shows what it stored.
     console.error('first-screen refetch failed:', err);
+    refetchFailed(open);
     return;
   }
   if (screen === null || gen !== switchGeneration || catchUp !== open) return;

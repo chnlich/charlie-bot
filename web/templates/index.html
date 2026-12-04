@@ -259,6 +259,13 @@
           {{ icon('scroll-bottom', 20, 'block') }}
         </button>
 
+        <!-- Catch-up line: shown while an opened session's shown list is incomplete (sidebar/last-state.js). It sits
+             outside the message list, which the turn engine rebuilds on each projection. -->
+        <div id="catch-up-line" class="hidden px-4 py-2 flex items-center gap-2 text-sm text-slate-400">
+          {{ icon('dot', 8, 'text-blue-400 animate-pulse-dot') }}
+          Catching up to latest...
+        </div>
+
         <!-- Thinking indicator -->
         <div id="thinking" class="hidden px-4 py-2 flex items-center gap-2 text-sm text-slate-400">
           {{ icon('dot', 8, 'text-blue-400 animate-pulse-dot') }}

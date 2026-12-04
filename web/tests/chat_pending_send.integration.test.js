@@ -41,6 +41,7 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     ['header-session-name', headerName],
     ['msg-input', createElement({id: 'msg-input'})],
     ['freshness-mark', createElement({id: 'freshness-mark'})],
+    ['catch-up-line', createElement({id: 'catch-up-line', className: 'hidden'})],
     ['backend-badge', createElement()],
     ['thinking', createElement({className: 'hidden'})],
     ['thinking-time', createElement()],

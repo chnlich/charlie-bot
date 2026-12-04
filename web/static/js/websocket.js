@@ -86,6 +86,11 @@ let replaySubscription = 0;
 let replayBytes = 0;
 let replayDone = false;
 
+// The session frames an open's catch-up holds: while a hold is open, each frame of the displayed session (a sidebar
+// frame excepted) waits in this queue, and endFrameHold renders the queue in one run. The catch-up owner
+// (sidebar/last-state.js) opens and closes each hold; null means no hold.
+let heldFrames = null;
+
 // Event type -> {handler, advancesCursor, sidebar}. A package registers the handlers of
 // its own event types when its script loads, and websocket-handlers.js
 // registers core's. A handler runs for an event of this session after the
@@ -397,6 +402,13 @@ function connectWS() {
     if (!replayDone) {
       document.dispatchEvent(new CustomEvent('charliebot:client-socket-replay', {detail: {bytes: frameBytes}}));
     }
+    if (heldFrames !== null && !(registered && registered.sidebar)) {
+      // The cursor moves as the frame queues, as it moves when the frame renders, so a reconnect during the hold
+      // replays only the frames the queue has not taken.
+      if (!(registered && !registered.advancesCursor)) _bumpEventCursor(data);
+      heldFrames.push(data);
+      return;
+    }
     handleWSEvent(data);
   };
 
@@ -463,6 +475,24 @@ function handleCatchupComplete(data) {
   // working: the page diagnoses the mismatch, warms the release's shell for the next open, and offers the update.
   sessionStorage.removeItem(PROTOCOL_RECOVERY_KEY);
   if (data.asset_version !== STATIC_ASSET_VERSION) handleReleaseMismatch(data.asset_version);
+}
+
+// Opens a hold on the displayed session's frames. A hold that is already open restarts its queue: the frames an
+// earlier replay queued belong to a position the new first screen has passed.
+function beginFrameHold() {
+  heldFrames = [];
+}
+
+// Closes the hold and renders its queue in arrival order, in one synchronous run, so the page paints once.
+function endFrameHold() {
+  const frames = heldFrames || [];
+  heldFrames = null;
+  frames.forEach((frame) => handleWSEvent(frame));
+}
+
+// Closes the hold and discards its queue: the view the frames were held for is gone.
+function dropFrameHold() {
+  heldFrames = null;
 }
 
 // ---------------------------------------------------------------------------

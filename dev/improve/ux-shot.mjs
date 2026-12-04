@@ -27,6 +27,8 @@ import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES 
 // The pause after a view's load, so the app's own scripts draw the page before the check and the capture.
 const SETTLE_MS = 1000;
 const LOAD_WAIT_MS = 15000;
+// How long close() waits for the browser to exit after Browser.close before it kills the browser.
+const CLOSE_WAIT_MS = 10000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -102,10 +104,42 @@ export function pinnedBrowser() {
   return browserPath;
 }
 
-// Starts the Chrome at BINARY, by default the pinned Chrome, with the launch arguments of the input profile. Resolves
-// to a browser whose openPage opens one document of a view at a time.
+// Starts the Chrome at BINARY, by default the pinned Chrome, on a fresh profile that close() removes. Resolves to a
+// browser whose openPage opens one document of a view at a time.
 export async function launchChrome(binary = pinnedBrowser()) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ux-shot-'));
+  let browser;
+  try {
+    browser = await launchChromeOnProfile(binary, profile);
+  } catch (error) {
+    fs.rmSync(profile, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    openPage: browser.openPage,
+    async close() {
+      try {
+        await browser.close();
+      } finally {
+        fs.rmSync(profile, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+// Kills the browser's process group. A group that has already ended is not an error.
+function killGroup(pid) {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
+// Starts the Chrome at BINARY on PROFILE, a user-data directory that the caller owns, with the launch arguments of the
+// input profile. close() shuts the browser down through the protocol, so the profile is written to disk, and it leaves
+// PROFILE in place: a second launch on PROFILE is a warm profile.
+export async function launchChromeOnProfile(binary, profile) {
   const child = spawn(binary, [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--metrics-recording-only',
@@ -124,15 +158,20 @@ export async function launchChrome(binary = pinnedBrowser()) {
   const browser = {
     openPage: (target) => openPage(cdp, target),
     async close() {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
+      // The browser may exit before it answers Browser.close, so the exit below decides the outcome, not the answer.
+      let closeError = null;
+      cdp.send('Browser.close').catch((error) => {
+        closeError = error;
+      });
+      const exitedInTime = await Promise.race([exited.then(() => true), sleep(CLOSE_WAIT_MS).then(() => false)]);
+      if (!exitedInTime) {
+        console.error(`ux-shot: the browser did not exit ${CLOSE_WAIT_MS} ms after Browser.close `
+          + `(${closeError?.message ?? 'no answer'}); killing it`);
+        killGroup(child.pid);
+        await exited;
       }
-      await exited;
       child.stdio[3].destroy();
       child.stdio[4].destroy();
-      fs.rmSync(profile, { recursive: true, force: true });
     },
   };
   try {
@@ -160,8 +199,9 @@ async function answerPausedRequest(send, paused, origin, key) {
   await send('Fetch.continueRequest', { requestId: paused.requestId, headers });
 }
 
-async function evaluate(send, expression) {
-  const result = await send('Runtime.evaluate', { expression, returnByValue: true });
+// Evaluates EXPRESSION on the page of `send` and returns its value; awaitPromise waits for a promise it evaluates to.
+export async function evaluate(send, expression, awaitPromise = false) {
+  const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise });
   if (result.exceptionDetails) throw new Error(`page script failed: ${result.exceptionDetails.text}`);
   return result.result.value;
 }
@@ -240,6 +280,12 @@ async function gateProbeStatus(url) {
   } catch (error) {
     throw new Error(`the access-gate probe of the view failed: ${error.message}`);
   }
+}
+
+// Refuses a page that is not the app, as a capture does: the page of `send` after its load, the view's load status and
+// the view's URL.
+export async function checkAppPage(send, url, status) {
+  refuseNonAppPage(status, await renderedPageFacts(send), await gateProbeStatus(url));
 }
 
 // Refuses a page that is not the app: the view must answer 200, the keyless probe must answer 401, and the page must

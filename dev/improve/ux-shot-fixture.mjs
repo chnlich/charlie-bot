@@ -23,3 +23,19 @@ export function gatedServer() {
 export function originOf(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
+
+// Resolves to a listening server that answers each path of PAGES with its HTML and every other path with 404. The
+// fixtures of the first-screen check need no access gate. The caller closes it.
+export function pageServer(pages) {
+  const server = http.createServer((request, response) => {
+    const html = pages[request.url];
+    if (html === undefined) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(html);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}

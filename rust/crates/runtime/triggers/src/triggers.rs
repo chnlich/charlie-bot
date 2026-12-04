@@ -4602,7 +4602,8 @@ mod tests {
     let body = response_json(response).await;
     let detail = body["detail"].as_array().expect("detail list");
     assert_eq!(detail.len(), expected.len(), "{detail:?}");
-    for (error, (error_type, location)) in detail.iter().zip(expected) {
+    let pairs = detail.iter().zip(expected);
+    for (error, (error_type, location)) in pairs {
       assert_eq!(error["type"], *error_type);
       assert_eq!(error["loc"], *location);
     }

@@ -35,6 +35,13 @@ case "$*" in
 esac
 EOF
 chmod 755 -- "$HOME/bin/gh"
+# A round's merge runs as a holder job; the job starts in place here, since this case host's user has no round cgroup
+# (merge-turn.test.sh covers the holder).
+printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
+chmod 755 -- "$TMP_ROOT/launcher"
+export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
+export TMPDIR=$TMP_ROOT/tmp
+mkdir -p -- "$TMPDIR"
 
 # The module is sourced for its functions only; it runs nothing when sourced.
 source "$SCRIPT_DIR/round-merge.sh"

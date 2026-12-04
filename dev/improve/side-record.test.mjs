@@ -55,6 +55,12 @@ fs.writeFileSync(MEASURE, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$1" >"$IMPROVE
 // the head and the verdict reads with a clean verdict on HEAD_SHA, so a merge reaches the side record check.
 fs.mkdirSync(STUB_BIN);
 fs.mkdirSync(SKILLS);
+// A round's pr-merge runs its holder job in place: this test host's user has no round cgroup for the job to move into,
+// and merge-turn.test.sh covers the holder.
+fs.writeFileSync(path.join(STUB_BIN, 'job-in-place'), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
+// A holder's state sits in the round's scope TMPDIR, which this test keeps under its own root.
+const SCOPE_TMP = path.join(ROOT, 'scope-tmp');
+fs.mkdirSync(SCOPE_TMP);
 fs.writeFileSync(
   path.join(STUB_BIN, 'gh'),
   [
@@ -218,6 +224,8 @@ function post(args, body = '') {
       GH_LOG,
       STUB_BODY_FILE: STUB_BODY,
       EXTRA_PATTERNS_FILE: PATTERNS,
+      MERGE_TURN_JOB_LAUNCHER: path.join(STUB_BIN, 'job-in-place'),
+      TMPDIR: SCOPE_TMP,
     },
     encoding: 'utf8',
   });

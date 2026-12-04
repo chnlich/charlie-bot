@@ -439,7 +439,8 @@ mod tests {
       "RateLimitError: rate limit exceeded",
       "failed to load skill /home/synthetic/skills/a/SKILL.md: missing YAML frontmatter",
     ];
-    for (index, cause) in causes.iter().enumerate() {
+    let indexed_causes = causes.iter().enumerate();
+    for (index, cause) in indexed_causes {
       let events = if cause.contains("failed to load skill") { String::new() } else { error_event(cause) };
       let stderr = if cause.contains("failed to load skill") { format!("{cause}\n") } else { String::new() };
       fixture.add_run("session", &format!("run-{index}"), 1, "synthetic", &events, &stderr);

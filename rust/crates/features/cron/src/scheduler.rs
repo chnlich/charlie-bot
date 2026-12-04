@@ -1976,7 +1976,6 @@ mod tests {
     );
     let task = crate::loader::read_snapshot(features, &features.config.get().unwrap())
       .unwrap()
-      .0
       .tasks
       .into_iter()
       .find(|task| task.name == name)
@@ -2169,7 +2168,6 @@ mod tests {
     );
     let task = crate::loader::read_snapshot(&features, &features.config.get().unwrap())
       .unwrap()
-      .0
       .tasks
       .into_iter()
       .find(|task| task.name == "code-health")

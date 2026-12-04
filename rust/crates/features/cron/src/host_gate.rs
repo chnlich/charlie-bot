@@ -49,7 +49,7 @@ fn task_host(task: &ScheduledTaskConfig) -> Option<&str> {
 /// session is open.
 async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
   let cfg = features.config.get()?;
-  let (snapshot, _reloaded) = loader::read_snapshot(features, &cfg)?;
+  let snapshot = loader::read_snapshot(features, &cfg)?;
   let mut hosted = Vec::new();
   let enabled_tasks = snapshot.tasks.iter().filter(|task| task.enabled);
   for task in enabled_tasks {
@@ -217,7 +217,7 @@ mod tests {
     let node = child_manager(&features, &root.id, "router-node").await.unwrap();
     write_prompted_task(&home, "router-task", &task(&node.id, "synthetic-login-host", true));
     let cfg = features.config.get().unwrap();
-    let (snapshot, _reloaded) = loader::read_snapshot(&features, &cfg).unwrap();
+    let snapshot = loader::read_snapshot(&features, &cfg).unwrap();
     let scheduled = snapshot
       .tasks
       .iter()

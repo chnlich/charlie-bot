@@ -108,7 +108,7 @@ pub fn setup_step(cfg: &CharlieBotConfig, repo_root: &Path, dry_run: bool) -> Re
   // Effective scheduled task list: name / cron / resolved timezone. A task's backend belongs to its bound session,
   // which setup may not have yet.
   println!("  effective scheduled tasks:");
-  let (snapshot, _) =
+  let snapshot =
     loader::load_snapshot_for_paths(&loader::cron_dir(cfg), repo_root, &crate::config::browser_login_hosts(cfg))
       .map_err(|error| error.to_string())?;
   if snapshot.tasks.is_empty() {

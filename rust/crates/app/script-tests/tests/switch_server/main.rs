@@ -1869,3 +1869,87 @@ fn test_switch_on_a_real_pane_restores_then_round_trips_then_refuses_at_prefligh
   world.assert_server_scope_records(5);
   world.assert_untouched();
 }
+
+// ---- cron prompt gate: check_cron_prompts in scripts/switch/cron-prompts.sh ---------------------------------------
+
+/// Runs `git` in `clone` with a fixed test identity, and returns its stdout. The command must succeed.
+fn git_in(clone: &Path, args: &[&str]) -> String {
+  let output = std::process::Command::new("git")
+    .arg("-C")
+    .arg(clone)
+    .args(["-c", "user.name=CharlieBot Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"])
+    .args(args)
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8")
+}
+
+/// A runtime clone whose first commit holds `prompts/cron/failure_triage.md` and whose second commit renames it.
+/// Returns the clone and the two commits.
+fn clone_with_renamed_prompt(sandbox: &Sandbox) -> (PathBuf, String, String) {
+  let clone = sandbox.dir("clone");
+  git_in(&clone, &["init", "-q"]);
+  fs::create_dir_all(clone.join("prompts/cron")).expect("the prompt directory");
+  fs::write(clone.join("prompts/cron/failure_triage.md"), "Triage\n").expect("the prompt");
+  git_in(&clone, &["add", "-A"]);
+  git_in(&clone, &["commit", "-q", "-m", "first"]);
+  let first = git_in(&clone, &["rev-parse", "HEAD"]).trim().to_string();
+  git_in(&clone, &["mv", "prompts/cron/failure_triage.md", "prompts/cron/failure_triage_v2.md"]);
+  git_in(&clone, &["commit", "-q", "-m", "rename the prompt"]);
+  let second = git_in(&clone, &["rev-parse", "HEAD"]).trim().to_string();
+  (clone, first, second)
+}
+
+/// A cron directory with two task files that name the triage prompt: one at the task level and one in a step.
+fn write_cron_tasks_naming_triage_prompt(sandbox: &Sandbox) -> PathBuf {
+  let cron = sandbox.dir("home/config.d/cron.d");
+  fs::write(cron.join("failure-triage.yaml"), "cron: 7 8 * * *\nprompt_file: prompts/cron/failure_triage.md\n")
+    .expect("the task file");
+  fs::write(
+    cron.join("steps-task.yaml"),
+    "cron: 0 9 * * *\nsteps:\n- name: select\n  prompt_file: prompts/cron/failure_triage.md\n",
+  )
+  .expect("the steps task file");
+  cron
+}
+
+/// Runs `check_cron_prompts` from scripts/switch/cron-prompts.sh over `cron`, for `clone` at `commit`, through bash.
+fn run_cron_prompt_check(sandbox: &Sandbox, cron: &Path, clone: &Path, commit: &str) -> Run {
+  let script = harness::repo_root().join("scripts/switch/cron-prompts.sh");
+  let mut command = harness::command("bash", &sandbox.env());
+  command
+    .arg("-c")
+    .arg(r#". "$1" && check_cron_prompts "$2" "$3" "$4""#)
+    .arg("bash")
+    .arg(script)
+    .arg(cron)
+    .arg(clone)
+    .arg(commit);
+  harness::run(&mut command)
+}
+
+#[test]
+fn test_cron_prompt_gate_refuses_a_task_whose_prompt_the_target_commit_lacks() {
+  let sandbox = Sandbox::new();
+  let (clone, _first, second) = clone_with_renamed_prompt(&sandbox);
+  let cron = write_cron_tasks_naming_triage_prompt(&sandbox);
+
+  let run = run_cron_prompt_check(&sandbox, &cron, &clone, &second);
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  let missing = format!("prompt_file prompts/cron/failure_triage.md is not in {second}");
+  assert_eq!(run.stdout, format!("failure-triage.yaml: {missing}\nsteps-task.yaml: {missing}\n"), "{}", run.describe());
+}
+
+#[test]
+fn test_cron_prompt_gate_passes_when_the_target_commit_holds_every_prompt() {
+  let sandbox = Sandbox::new();
+  let (clone, first, _second) = clone_with_renamed_prompt(&sandbox);
+  let cron = write_cron_tasks_naming_triage_prompt(&sandbox);
+
+  let run = run_cron_prompt_check(&sandbox, &cron, &clone, &first);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(run.stdout, "", "{}", run.describe());
+}

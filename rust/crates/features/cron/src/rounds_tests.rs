@@ -152,7 +152,6 @@ fn written_prompt_task(features: &FeatureContext, name: &str, body: &Value) -> S
   write_prompted_task(&home, name, body);
   crate::loader::read_snapshot(features, &features.config.get().unwrap())
     .unwrap()
-    .0
     .tasks
     .into_iter()
     .find(|task| task.name == name)
@@ -537,7 +536,6 @@ fn gated_prompt_task(features: &FeatureContext, node_id: &str) -> ScheduledTaskC
   );
   crate::loader::read_snapshot(features, &features.config.get().unwrap())
     .unwrap()
-    .0
     .tasks
     .into_iter()
     .find(|task| task.name == "synthetic-gated")
@@ -676,7 +674,6 @@ fn steps_task(features: &FeatureContext, name: &str, node_id: &str) -> Scheduled
   );
   crate::loader::read_snapshot(features, &features.config.get().unwrap())
     .unwrap()
-    .0
     .tasks
     .into_iter()
     .find(|task| task.name == name)

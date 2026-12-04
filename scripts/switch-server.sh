@@ -57,6 +57,9 @@
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
+# The cron prompt check (scripts/switch/cron-prompts.sh) runs in the preflight after the target fetch: each prompt_file
+# that a cron task file in the home names inside the runtime clone must be a file of the target commit. A missing one
+# refuses the switch before anything stops, and the refusal names each missing file.
 #
 # The checks that need a model run after the readback, on the new server and the production home, so the release path
 # ends at server_ready: the probe turn and the delegation check. Each wait is bounded from the measured times (see
@@ -171,6 +174,8 @@ fi
 . "$SCRIPT_DIR/switch/prior-record.sh"
 # The live runs at a stop: runs_missing_from and record_live_runs, the second read before the old server's SIGTERM.
 . "$SCRIPT_DIR/switch/live-runs.sh"
+# The cron prompt gate: check_cron_prompts, which the preflight runs before the old server stops.
+. "$SCRIPT_DIR/switch/cron-prompts.sh"
 # The slice-unit install this switch calls. switch_forward points this at a copy outside the checkout, because the
 # clone moves to a switch-back target whose checkout may predate the owner.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
@@ -1702,6 +1707,10 @@ preflight() {
   git -C "$REPO_ROOT" fetch --quiet origin || fail "cannot fetch origin in $REPO_ROOT"
   git -C "$REPO_ROOT" cat-file -e "$TARGET_SHA^{commit}" 2> /dev/null \
     || fail "target commit $TARGET_SHA is not in the runtime clone after fetching origin"
+  local cron_missing
+  cron_missing="$(check_cron_prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
+    || fail "cron task files name prompt files that $TARGET_SHA lacks: ${cron_missing//$'\n'/; }"
+  log "cron prompt check: every prompt file the cron tasks name is in $TARGET_SHA"
   CONFIG="$(home_helper config)" || fail "cannot read $HOME_DIR/config.yaml and credentials.yaml"
   PORT="$(sed -n 1p <<<"$CONFIG")"
   KEY="$(sed -n 2p <<<"$CONFIG")"

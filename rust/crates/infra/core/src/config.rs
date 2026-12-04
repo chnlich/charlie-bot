@@ -918,11 +918,12 @@ pub struct UiConfig {
   pub home_services: Vec<HomeService>,
 }
 
-/// `telegram:` section: the notification target.
+/// `telegram:` section. No code reads it since the cron Telegram alert was removed; it still parses so existing configs
+/// load.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelegramConfig {
-  /// The Telegram chat that cron alerts post to. Unset, an alert fails with `telegram.chat_id is not configured`.
+  /// Unread since the cron Telegram alert was removed.
   #[serde(default)]
   pub chat_id: Option<String>,
 }

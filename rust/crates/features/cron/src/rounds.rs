@@ -282,7 +282,7 @@ fn binding_reader<'a>(
 ) -> BoxFuture<'a, anyhow::Result<Option<ScheduledBinding>>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    let (snapshot, _reloaded) = loader::read_snapshot(features, &cfg)?;
+    let snapshot = loader::read_snapshot(features, &cfg)?;
     let Some(task) = find_task(&snapshot, name) else { return Ok(None) };
     let kind = scheduled_kind(task);
     let host_hold = if kind == ScheduledKind::Prompt { host_gate::hold_reason(features, task).await? } else { None };
@@ -297,7 +297,7 @@ fn round_reader<'a>(
 ) -> BoxFuture<'a, anyhow::Result<ScheduledRoundStart>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    let (snapshot, _reloaded) = loader::read_snapshot(features, &cfg)?;
+    let snapshot = loader::read_snapshot(features, &cfg)?;
     let task =
       find_task(&snapshot, name).ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
     let session_id =
@@ -328,7 +328,7 @@ fn round_reader<'a>(
 
 fn round_in_flight_reader(features: &FeatureContext, name: &str, session_id: &str) -> anyhow::Result<Option<String>> {
   let cfg = features.config.get()?;
-  let (snapshot, _reloaded) = loader::read_snapshot(features, &cfg)?;
+  let snapshot = loader::read_snapshot(features, &cfg)?;
   let task =
     find_task(&snapshot, name).ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
   round_in_flight(features, task, session_id, &cfg)

@@ -1,4 +1,4 @@
-//! `cron.d` file loading, prompt pointers and backend startup validation. The broken-file alert is in `alert`.
+//! `cron.d` file loading, prompt pointers and backend startup validation.
 
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
@@ -14,7 +14,6 @@ use charliebot_registry::Registry;
 use charliebot_registry::context::FeatureContext;
 use serde_json::{Map, Value};
 
-use crate::alert::fire_error_alert;
 use crate::config::{ScheduledTaskConfig, ScheduledTaskError};
 use crate::schedule::parse_timezone;
 
@@ -222,19 +221,13 @@ pub fn valid_name(name: &str) -> bool {
     && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-/// The YAML and prompt snapshot, unchanged until one of its file mtimes moves. A reload that finds broken files
-/// raises their alert.
+/// The YAML and prompt snapshot, unchanged until one of its file mtimes moves.
 pub fn load_snapshot(features: &Arc<FeatureContext>, cfg: &CharlieBotConfig) -> anyhow::Result<CronSnapshot> {
-  let (snapshot, reloaded) = read_snapshot(features, cfg)?;
-  if reloaded {
-    fire_error_alert(features, cfg, &snapshot.errors);
-  }
-  Ok(snapshot)
+  read_snapshot(features, cfg)
 }
 
-/// The snapshot of the cron files, and whether it was reloaded, without raising the alert: a read that is not the
-/// scheduler's tick takes its tasks from here.
-pub(crate) fn read_snapshot(features: &FeatureContext, cfg: &CharlieBotConfig) -> anyhow::Result<(CronSnapshot, bool)> {
+/// The snapshot of the cron files for the features' repository.
+pub(crate) fn read_snapshot(features: &FeatureContext, cfg: &CharlieBotConfig) -> anyhow::Result<CronSnapshot> {
   let repo = repo_root(features);
   load_snapshot_for_paths(&cron_dir(cfg), repo.path(), &crate::config::browser_login_hosts(cfg))
 }
@@ -245,7 +238,7 @@ pub(crate) fn load_snapshot_for_paths(
   directory: &Path,
   repo: &Path,
   login_hosts: &[String],
-) -> anyhow::Result<(CronSnapshot, bool)> {
+) -> anyhow::Result<CronSnapshot> {
   let key =
     SnapshotKey { directory: directory.to_path_buf(), repo: repo.to_path_buf(), login_hosts: login_hosts.to_vec() };
   let snapshots = SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -253,14 +246,14 @@ pub(crate) fn load_snapshot_for_paths(
   if let Some(cached) = snapshots.get(&key) {
     let fingerprint = snapshot_fingerprint(directory, &cached.prompt_paths)?;
     if fingerprint.prompt_files.is_some() && fingerprint == cached.fingerprint {
-      return Ok((cached.snapshot.clone(), false));
+      return Ok(cached.snapshot.clone());
     }
   }
   let (mut snapshot, prompt_paths) = reload_snapshot(directory, repo, login_hosts)?;
   let fingerprint = snapshot_fingerprint(directory, &prompt_paths)?;
   snapshot.fingerprint = NEXT_SNAPSHOT_GENERATION.fetch_add(1, Ordering::Relaxed);
   snapshots.insert(key, CachedSnapshot { snapshot: snapshot.clone(), fingerprint, prompt_paths });
-  Ok((snapshot, true))
+  Ok(snapshot)
 }
 
 fn reload_snapshot(
@@ -560,8 +553,7 @@ pub fn backend_refs_check(_registry: &Registry, cfg: &CharlieBotConfig) -> Resul
 /// The problems of the cron files under `cfg`'s home, read for the repository at `repo`; `Ok` when there are none.
 fn cron_files_problems(cfg: &CharlieBotConfig, repo: &Path) -> Result<(), String> {
   let login_hosts = crate::config::browser_login_hosts(cfg);
-  let (snapshot, _) =
-    load_snapshot_for_paths(&cron_dir(cfg), repo, &login_hosts).map_err(|error| format!("{error:#}"))?;
+  let snapshot = load_snapshot_for_paths(&cron_dir(cfg), repo, &login_hosts).map_err(|error| format!("{error:#}"))?;
   let mut problems: Vec<String> =
     snapshot.errors.iter().map(|error| format!("{}: {}", error.path, error.error)).collect();
   for task in &snapshot.tasks {
@@ -860,6 +852,18 @@ mod tests {
     let error = cron_files_problems(&cfg, home.path()).unwrap_err();
     assert!(error.contains("keyed.yaml"), "{error}");
     assert!(error.contains("unknown field `backend`"), "{error}");
+  }
+
+  #[test]
+  fn a_cron_file_that_fails_to_load_logs_cron_task_load_failed() {
+    let (_home, features) = feature_context();
+    let cfg = features.config.get().unwrap();
+    write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "backend":"synthetic"}));
+    let capture = charliebot_core::test_support::LogCapture::default();
+    let _guard = capture.install();
+    let snapshot = load_snapshot(&features, &cfg).unwrap();
+    assert_eq!(snapshot.errors.len(), 1, "{:?}", snapshot.errors);
+    assert!(capture.text().contains("cron_task_load_failed"), "{}", capture.text());
   }
 
   #[test]

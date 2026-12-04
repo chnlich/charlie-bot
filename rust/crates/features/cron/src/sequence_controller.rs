@@ -238,7 +238,7 @@ impl CronSequenceController {
     match std::env::var_os(REPO_ROOT_ENV).map(PathBuf::from) {
       Some(repo) => match self
         .listing_login_hosts(&home)
-        .and_then(|hosts| loader::load_snapshot_for_paths(&directory, &repo, &hosts).map(|(snapshot, _)| snapshot))
+        .and_then(|hosts| loader::load_snapshot_for_paths(&directory, &repo, &hosts))
       {
         Ok(snapshot) => snapshot,
         Err(error) => {

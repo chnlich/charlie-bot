@@ -27,6 +27,7 @@ use charliebot_tasks::cold_read;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
+use crate::cold_read_record;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
@@ -413,17 +414,12 @@ fn post_remaining_check(
   remaining: &[Value],
   previous: &Option<Vec<Value>>,
 ) -> Result<(), CliExit> {
-  let mut payload = serde_json::Map::new();
-  payload.insert(REMAINING_FIELD.to_string(), json!(remaining));
-  if let Some(previous) = previous {
-    payload.insert("previous_remaining".to_string(), json!(previous));
-  }
   client::post(
     COLD_READ_CHECK_PATH,
     json!({
       "session_id": session_id,
       "name": cold_read::REMAINING,
-      "text": Value::Object(payload).to_string(),
+      "text": cold_read_record::remaining_read_text(remaining, previous.as_deref()),
       "backend": backend,
       "answer": answer,
     }),

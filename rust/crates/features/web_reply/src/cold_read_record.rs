@@ -14,6 +14,8 @@ use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Map, Value, json};
 
+use crate::status_record::REMAINING_FIELD;
+
 /// The event fields the record-name mapping reads, so the JSON form and the store's compact form share one mapping.
 pub trait RecordFields {
   fn record_type(&self) -> Option<&str>;
@@ -49,6 +51,18 @@ pub fn cold_read_record_name<E: RecordFields + ?Sized>(event: &E) -> Option<&str
     WEB_ASK_CHECK => Some(cold_read::ASK),
     _ => None,
   }
+}
+
+/// The text a Remaining cold read digests: the list the probe read, and the stored list it replaced when the set changed
+/// the list. A record's digest is the SHA-256 of this text, so the reminder rebuilds it from the stored history to match
+/// a record to the list it judged.
+pub fn remaining_read_text(remaining: &[Value], previous: Option<&[Value]>) -> String {
+  let mut payload = Map::new();
+  payload.insert(REMAINING_FIELD.to_string(), json!(remaining));
+  if let Some(previous) = previous {
+    payload.insert("previous_remaining".to_string(), json!(previous));
+  }
+  Value::Object(payload).to_string()
 }
 
 /// The `content` line of each recorded check's event.

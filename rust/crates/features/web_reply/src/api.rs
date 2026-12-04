@@ -21,6 +21,7 @@ use charliebot_tasks::cold_read;
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 
+use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
 use crate::status;
 
@@ -185,7 +186,8 @@ pub async fn post_cold_read_check(State(features): State<Arc<FeatureContext>>, r
   answer(dispatch(&features, &model, run_id).await)
 }
 
-/// `GET /api/internal/web/status?session_id=`: the session's status and its waiting descendants.
+/// `GET /api/internal/web/status?session_id=`: the session's status and its waiting descendants. With the
+/// `remaining_reminder` parameter, the answer also carries the session's Remaining reminder.
 pub async fn get_status(
   State(features): State<Arc<FeatureContext>>,
   Query(query): Query<HashMap<String, String>>,
@@ -194,6 +196,9 @@ pub async fn get_status(
     Ok(session_id) => session_id,
     Err(error) => return validation::response(&[*error]),
   };
+  if query.contains_key(remaining_reminder::REMINDER_FIELD) {
+    return answer(status::read_status_with_reminder(&features, &session_id).await);
+  }
   answer(status::read_status(&features, &session_id).await)
 }
 

@@ -60,6 +60,7 @@ use serde_json::{Map, Value, json};
 mod foreground_call;
 use foreground_call::judged_input;
 mod material;
+use super::remaining_reminder;
 
 /// The small-material budget of one turn, in characters (Direct Work, `prompts/master.md`).
 pub const BUDGET_CHARS: usize = 16_000;
@@ -282,6 +283,7 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include a string tool_use_id")))?;
   let cwd = event.get("cwd").and_then(Value::as_str);
   let judged = judged_input(tool_name, tool_input)?;
+  let reminder = remaining_reminder::reminder_for_tool(run_dir, tool_name, &judged)?;
   let session_rules = session_rule_files(run_dir)?;
   let response = if failure {
     let error = event
@@ -335,7 +337,7 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     }
     state.counted += size;
   })?;
-  Ok(decision)
+  Ok(remaining_reminder::with_reminder(decision, reminder, hook_event))
 }
 
 /// A failure's response carries only the error text the model reads.

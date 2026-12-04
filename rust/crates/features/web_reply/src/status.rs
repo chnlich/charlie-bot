@@ -34,9 +34,12 @@ use crate::cold_read_record;
 use crate::json_input::replace_unrepresentable_numbers;
 use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
+use crate::remaining_reminder;
 use crate::reply;
 pub use crate::reply::WebReplyError;
-use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus};
+use crate::status_record::{
+  GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
+};
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -69,9 +72,6 @@ const FIELD_REQUIRED: &str = "Field required";
 const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
 const NOW_BUDGET_CHARS: usize = 200;
 const ITEM_SHA256: &str = "item_sha256";
-/// The digest field of a `remaining` cold-read record: the SHA-256 of the lists the probe read. The store gate does
-/// not key on it; a record's presence after the turn's last input is what counts.
-const REMAINING_SHA256: &str = "remaining_sha256";
 /// The item fields that only the server writes; a set file carries neither.
 const SERVER_WRITTEN_ITEM_FIELDS: [&str; 2] = ["since", "since_exact"];
 /// The message a since field that is not a datetime raises.
@@ -776,17 +776,17 @@ fn scanned_texts(patch: &StatusPatch) -> Vec<&str> {
 }
 
 /// Whether a status command echoes `remaining_missing: true`: a manager session with a Goal and an empty Remaining, with
-/// no close request pending and not archived. Each call computes it; no status stores it.
+/// no close request pending and not archived. A session is archived when its metadata says so or the task tree's
+/// `task_closed` overlay does, which counts an archived ancestor too. Each call computes it; no status stores it.
 async fn remaining_missing(
   features: &FeatureContext,
   meta: &SessionMetadata,
   status: &WebStatus,
 ) -> Result<bool, WebReplyError> {
-  if !reply::is_manager_session(meta)
-    || status.goal.is_none()
-    || !status.remaining.is_empty()
-    || meta.status == SessionStatus::Archived
-  {
+  if !reply::is_manager_session(meta) || status.goal.is_none() || !status.remaining.is_empty() {
+    return Ok(false);
+  }
+  if meta.status == SessionStatus::Archived || features.store.archived_of(&meta.id)? {
     return Ok(false);
   }
   Ok(!audit::close_request_pending(&features.store, &meta.id).await?)
@@ -1107,6 +1107,18 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     "descendants": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
     "children": children.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
   }))
+}
+
+/// The status read with the session's Remaining reminder, which the read-budget hook asks for after a `web status set`.
+/// The reminder reads the session's event log, so only this read pays for it.
+pub async fn read_status_with_reminder(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
+  let mut answer = read_status(features, session_id).await?;
+  let meta = reply::require_manager_session(features, session_id).await?;
+  let stored = stored_status(&meta)?;
+  let stored_remaining = stored.as_ref().map_or(&[][..], |status| status.remaining.as_slice());
+  answer[remaining_reminder::REMINDER_FIELD] =
+    json!(remaining_reminder::reminder(features, session_id, stored_remaining)?);
+  Ok(answer)
 }
 
 /// The status as its JSON serialization renders it.

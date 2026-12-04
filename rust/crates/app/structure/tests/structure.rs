@@ -2710,6 +2710,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Han-character pattern that detects Chinese in reply text a user or a model writes.",
   },
   UiTextExemption {
+    file: "rust/crates/features/web_reply/src/remaining_reminder.rs",
+    reason: "The Chinese no-answers 否, 不是 and 不完整 that a cold read writes, which the reminder matches.",
+  },
+  UiTextExemption {
     file: "rust/crates/runtime/tasks/src/cold_read.rs",
     reason: "Accepted clean verdicts a model writes for Chinese cold reads; no browser shows these parser tokens.",
   },

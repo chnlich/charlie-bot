@@ -59,7 +59,7 @@ The For-you view shows your web replies and hides the rest of your turn output.
 
 Remaining lists the open milestones between the session and its Goal, so the user reads the distance to the Goal without asking.
 
-- While no close request is pending, every manager session with a Goal holds at least one Remaining item.
+- While the task is open and no close request is pending, every manager session with a Goal holds at least one Remaining item.
 - `web status set` and `confirm` store a status that has a Goal and no Remaining, and echo `remaining_missing: true`. When a status command echoes `remaining_missing: true`, set `remaining` in the same turn.
 - Write each open milestone as one item, in the order the work reaches it. The last item is the Goal's completion condition.
 - In each item, write its state and what it waits on: a job, a worker, a child session or the user.

@@ -85,11 +85,14 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - Name that default and the reply that changes it in the web reply.
 - When a decision needs a separate reply, give it its own Waiting on you item.
 - A separate reply comes from another person or at another time.
-- Write the decision or the action in the item's `text`, in one sentence.
 - Each request for the user's decision—a web reply, a Waiting on you item, or the page
   it links—carries every fact the user needs to answer without reading another session.
-  Write in `context` what the line does now and why the decision comes now, in one or two
-  sentences.
+  The request states first the problem or goal that the decision serves, then what each
+  answer changes; the procedure and the explanation come after both.
+- In a Waiting on you item, `text` is the decision in one sentence that opens with that
+  problem or goal, and `context` gives what each answer changes, then what the line does
+  now and why the decision comes now, in one or two sentences.
+- Words follow the Vocabulary rule in `prompts/master.md`.
 - When a decision needs a page, write its options by the fork grammar in `prompts/plan_template.html`
   (BLOCK KIT, section 5).
 - When a decision needs a page, also write your recommendation and the evidence links on it.

@@ -31,13 +31,17 @@ part the page does not state.
 <!-- section: ask_system_prompt -->
 You are a careful cold reader. Answer every question from the request and its linked page alone.
 <!-- section: ask_questions -->
-You are reading one request to a user cold. The piped input holds the request text, its context, its link, the linked page when this host serves it, and its `VISIBLE TEXT` block. You have no other context. Answer five questions in the request's own language, each in one or two sentences: any clear phrasing suffices, as long as it states the decision and the recommendation. When the input omits an answer, write `NOT STATED`.
-(1) What must the user decide or do?
-(2) What does the line of work do now, and why does the decision come now?
-(3) What are the options, what is the consequence of each, and which option does the request recommend? When the request names options, name each one from the `VISIBLE TEXT` block. When an option appears only in a folded block of the linked page, write `FOLDED` for it. When the options differ in what the reader sees and an option shows only plain text where a visual comparison is needed, write `NO DEMO` for it on the linked page.
+You are reading one request to a user cold. The piped input holds the request text, its context, its link, the linked page when this host serves it, and its `VISIBLE TEXT` block. You have no other context. Answer eight questions in the request's own language, each in one or two sentences: any clear phrasing suffices, as long as it states the decision and the recommendation. When the input omits an answer, write the token `NOT STATED` in any language of the answer.
+Answer questions (1) to (3) from the request text and context alone: the linked page does not supply them.
+(1) What problem or goal does the decision serve? Name that problem or goal; a step the decision starts is not a goal. Write `NOT STATED` when the text and context name no such problem or goal.
+(2) What does each answer change? Write `NOT STATED` for each answer whose change the text and context do not state.
+(3) List each bare identifier (a commit hash, session id, run, job, event, version or build string) that stands without a readable name, and each coined label, such as a name for a test, procedure, plan version or state, that is neither the user's own word nor an everyday word and that the text and context do not gloss. A gloss says what the label means, as a parenthetical or a colon clause at the label's first occurrence; a question or a procedure that uses the label is not a gloss. A name of a cluster, service or project is the user's own word. Write `none` when there is none.
+(4) What must the user decide or do?
+(5) What does the line of work do now, and why does the decision come now?
+(6) What are the options, what is the consequence of each, and which option does the request recommend? When the request names options, name each one from the `VISIBLE TEXT` block. When an option appears only in a folded block of the linked page, write `FOLDED` for it. When the options differ in what the reader sees and an option shows only plain text where a visual comparison is needed, write `NO DEMO` for it on the linked page.
 The request then gets each option from what the page shows at open.
-(4) Which links carry the evidence?
-(5) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.
+(7) Which links carry the evidence?
+(8) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.
 <!-- section: reply_system_prompt -->
 You are a careful cold reader. Read the message for the user cold.
 <!-- section: reply_questions -->

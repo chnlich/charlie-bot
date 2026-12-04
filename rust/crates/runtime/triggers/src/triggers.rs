@@ -2267,12 +2267,21 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
 /// The route patterns `routes` mounts. The registry's trailing-slash redirect matches a path against them.
 pub const ROUTE_PATTERNS: &[&str] = &[SCHEDULE_TRIGGER_PATH, CANCEL_TRIGGER_PATH];
 
-/// One manager built after recovery, with its durable pending triggers recovered. The manager also enters startup state
-/// as the pending-trigger owner that a worker's cancel reaches.
+/// The manager's pre-recovery step (`trigger_manager`). The manager enters startup state here, so each pre-recovery step
+/// registered after it reaches the manager. The thread-listener conversion cancels its old follow triggers through it,
+/// before `trigger_step` starts any pending trigger. Building the manager starts no trigger.
+pub fn manager_step(features: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>> {
+  Box::pin(async move {
+    features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features))))?;
+    Ok(())
+  })
+}
+
+/// The post-recovery trigger step: the durable pending triggers start here. The manager from `manager_step` also enters
+/// startup state as the pending-trigger owner that a worker's cancel reaches.
 pub fn trigger_step(features: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
-    let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-    features.startup.insert(Arc::clone(&manager))?;
+    let manager: Arc<TriggerManager> = (*features.startup.require::<Arc<TriggerManager>>()?).clone();
     let pending_cancel: Arc<dyn PendingTriggerCancel> = manager.clone();
     features.startup.insert(pending_cancel)?;
     manager.recover_pending().await

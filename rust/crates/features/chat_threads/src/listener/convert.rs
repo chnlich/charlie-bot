@@ -4,11 +4,12 @@
 //! each such session onto a listener file. It is a one-time migration, removed with the watermark fields in W8: a start
 //! converts the sessions that still carry a watermark, and a converted session carries none, so later starts skip it.
 //!
-//! The order is fixed. ① Write each session's listener file. Then record the old follow triggers the sessions hold and the
-//! three old watermark values in the backup file. ② Cancel those triggers. ③ Clear the watermark values last. A crash
-//! before ③ leaves the sessions marked, and the next start repeats ①② with the same result. The conversion makes no
-//! platform call, so a platform outage cannot hold the start; the start fails only when the conversion cannot write its own
-//! files, or when the stored records break a rule the plan checks.
+//! The order is fixed. ① Write each session's listener file from the session's current watermark. Then record the old
+//! follow triggers the sessions hold and the three old watermark values in the backup file. ② Cancel those triggers.
+//! ③ Clear the watermark values last. A crash before ③ leaves the sessions marked, and the next start repeats ①② from
+//! the watermarks as they then stand, since an older release may advance a watermark until the new release starts.
+//! The conversion makes no platform call, so a platform outage cannot hold the start; the start fails only when the
+//! conversion cannot write its own files, or when the stored records break a rule the plan checks.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -164,14 +165,12 @@ pub async fn convert(features: &FeatureContext, mut checkpoint: impl FnMut(Check
   {
     let guard = features.store.control_lock().await;
     for conversion in &plans {
-      if listener_files::read_listener(&home, conversion.platform, &conversion.key)?.is_none() {
-        let file = ListenerFile {
-          session_id: conversion.session_id.clone(),
-          label: conversion.label.clone(),
-          read_points: BTreeMap::from([(conversion.thread.clone(), conversion.watermark.clone())]),
-        };
-        listener_files::write_listener(&home, conversion.platform, &conversion.key, &file, &guard)?;
-      }
+      let file = ListenerFile {
+        session_id: conversion.session_id.clone(),
+        label: conversion.label.clone(),
+        read_points: BTreeMap::from([(conversion.thread.clone(), conversion.watermark.clone())]),
+      };
+      listener_files::write_listener(&home, conversion.platform, &conversion.key, &file, &guard)?;
     }
   }
   checkpoint(Checkpoint::ListenersWritten)?;
@@ -203,7 +202,8 @@ pub async fn convert(features: &FeatureContext, mut checkpoint: impl FnMut(Check
   Ok(plans.len())
 }
 
-/// The startup step (`thread_listener_conversion`), registered after the archive policy's reconcile.
+/// The startup step (`thread_listener_conversion`), registered after the archive policy's reconcile. The trigger manager
+/// is in startup state from the earlier `trigger_manager` step, so the conversion finds it before recovery starts.
 pub fn convert_step(features: Arc<FeatureContext>) -> BoxFuture<'static, Result<()>> {
   Box::pin(async move { convert(&features, |_| Ok(())).await.map(|_| ()) })
 }

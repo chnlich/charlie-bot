@@ -32,6 +32,8 @@ mod packages;
 mod request_log;
 mod request_path;
 mod routes;
+#[cfg(test)]
+mod startup_conversion_tests;
 mod state;
 mod store_setup;
 

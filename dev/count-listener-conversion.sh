@@ -8,6 +8,9 @@
 # - The origin must carry the platform's place keys as strings.
 # - No two sessions may name the same place of one platform.
 #
+# It reads only `sessions/<id>/metadata.json`, the depth the Rust reader reads. The run records under
+# `sessions/<id>/launches/<launch>/metadata.json` are not session records and are not read.
+#
 # It writes nothing. The Rust form `charliebot listeners count-conversion --home <dir>` applies the same rules, and the
 # two must print the same number.
 #
@@ -62,15 +65,35 @@ readout='
   end
 '
 
+# One jq process reads each batch of records, so the scan costs one process per batch, not one per record. A batch that
+# does not parse is read again one record at a time, which names the record that breaks. The failed batch's partial
+# output is discarded, so no record is counted twice.
+readout_batch() {  # <records...>: prints their readout lines, or exits 1 naming the first record that breaks
+  local meta out
+  if out=$(jq -r "$readout" "$@" 2>/dev/null); then
+    if [[ -n $out ]]; then printf '%s\n' "$out"; fi
+    return 0
+  fi
+  for meta in "$@"; do
+    out=$(jq -r "$readout" "$meta") || {
+      echo "the record $meta does not parse" >&2
+      exit 1
+    }
+    if [[ -n $out ]]; then printf '%s\n' "$out"; fi
+  done
+}
+
+lines=$(mktemp)
+trap 'rm -f "$lines"' EXIT
+mapfile -d '' -t metas < <(find "$sessions" -mindepth 2 -maxdepth 2 -name metadata.json -type f -print0 | sort -z)
+batch=1000
+for ((start = 0; start < ${#metas[@]}; start += batch)); do
+  readout_batch "${metas[@]:start:batch}" >> "$lines"
+done
+
 count=0
 declare -A holders=()
-while IFS= read -r -d '' meta; do
-  line=$(jq -r "$readout" "$meta") || {
-    echo "the record $meta does not parse" >&2
-    exit 1
-  }
-  [[ -n $line ]] || continue
-  IFS=$'\t' read -r kind a b c <<< "$line"
+while IFS=$'\t' read -r kind a b c; do
   if [[ $kind == ERR ]]; then
     echo "$a" >&2
     exit 1
@@ -83,6 +106,6 @@ while IFS= read -r -d '' meta; do
   fi
   holders["$platform/$key"]=$session
   count=$((count + 1))
-done < <(find "$sessions" -name metadata.json -type f -print0 | sort -z)
+done < "$lines"
 
 echo "$count"

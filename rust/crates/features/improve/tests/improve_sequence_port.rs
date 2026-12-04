@@ -915,7 +915,8 @@ async fn improve_controller_keeps_base_registry_lookups_and_skips_run_replay() -
 
   let controller_ids = [harness.manager.id.clone()];
   let mut base_listing = HashMap::from([(harness.manager.id.clone(), Map::new())]);
-  for base in harness.stack.features.registry.sequence_controllers().filter(|base| base.sequence_kind() != "improve") {
+  let bases = harness.stack.features.registry.sequence_controllers().filter(|base| base.sequence_kind() != "improve");
+  for base in bases {
     for (session_id, fields) in base.listing_fields(&controller_ids, UtcDateTime::now()) {
       base_listing.entry(session_id).or_default().extend(fields);
     }

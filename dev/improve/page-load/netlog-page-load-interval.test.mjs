@@ -1,7 +1,7 @@
 // Tests of the page-load interval read from a browser netlog: the value of the recorded fixture, and synthetic netlogs
 // for the overlap, window, byte and refusal rules. The netlogs use the event shapes that Chrome writes; no browser
 // starts.
-//   node --test dev/improve/page-load/netlog-critical-path.test.mjs
+//   node --test dev/improve/page-load/netlog-page-load-interval.test.mjs
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { pageLoadFromNetlog } from './netlog-critical-path.mjs';
+import { pageLoadFromNetlog } from './netlog-page-load-interval.mjs';
 
 const ORIGIN = 'https://localhost:8443';
 const FIXTURE = fileURLToPath(new URL('./fixtures/netlog/cold-load.netlog.json.gz', import.meta.url));
@@ -70,7 +70,7 @@ test('the recorded fixture gives the page-load interval, bytes and last path pin
 
 test('a request that overlaps a longer one adds nothing: the interval runs to the longer request, not a sum', () => {
   // The script runs from 100 to 400 and the status request sits inside it, from 150 to 250. A sum of the spans
-  // would be 100 + 300 + 100 = 500; the critical path ends with the script at 400.
+  // would be 100 + 300 + 100 = 500; the page-load interval ends with the script at 400.
   const netlog = netlogOf([
     { path: '/', begin: 0, end: 100, coded: 300 },
     { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },
@@ -83,10 +83,9 @@ test('a request that overlaps a longer one adds nothing: the interval runs to th
   assert.equal(value.last_path, '/static/app.js');
 });
 
-test('a request that overlaps another and runs past its end extends the path by the part after that end', () => {
-  // The status request runs from 300 to 500, past the script's end at 400: the path runs to 500, and the 100 ms the two
-  // share are counted once. A sum of the spans
-  // would be 100 + 300 + 200 = 600.
+test('a request that overlaps another and runs past its end extends the interval by the part after that end', () => {
+  // The status request runs from 300 to 500, past the script's end at 400: the interval runs to 500, and the 100 ms
+  // the two share are counted once. A sum of the spans would be 100 + 300 + 200 = 600.
   const netlog = netlogOf([
     { path: '/', begin: 0, end: 100, coded: 300 },
     { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },

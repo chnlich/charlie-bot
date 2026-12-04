@@ -1,5 +1,5 @@
-// Records the netlog fixture that netlog-critical-path.test.mjs reads: one cold load of a small page, through the same
-// link and session the driver uses (browser-load.mjs), against a synthetic serve on loopback.
+// Records the netlog fixture that netlog-page-load-interval.test.mjs reads: one cold load of a small page, through
+// the same link and session the driver uses (browser-load.mjs), against a synthetic serve on loopback.
 //
 //   POOR_NETWORK_CHROME=<chrome> node dev/improve/page-load/record-netlog-fixture.mjs
 //
@@ -7,7 +7,7 @@
 // event, as the chat page does. The network log's DNS search domains, which name the recording host's network, are
 // replaced with a reserved name; the parser never reads them. The network log is gzipped into
 // fixtures/netlog/cold-load.netlog.json.gz, and the run prints the counted paths and the values
-// netlog-critical-path.mjs reads from it, which the test pins.
+// netlog-page-load-interval.mjs reads from it, which the test pins.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
-import { pageLoadFromNetlog } from './netlog-critical-path.mjs';
+import { pageLoadFromNetlog } from './netlog-page-load-interval.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'fixtures', 'netlog', 'cold-load.netlog.json.gz');

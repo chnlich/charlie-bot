@@ -5,9 +5,10 @@
 // there and no number is assumed. A URL request source begins at its REQUEST_ALIVE begin event and ends at its
 // REQUEST_ALIVE end event, which follows the final response byte.
 //
-// The critical path runs from the document request's start to the final response byte of the counted requests, and the
-// page-load interval is its length. A request that overlaps another shares the time they both cover, so concurrent
-// requests never add up; a request that outlasts the others extends the path by the part after their end.
+// The page-load interval is the wall-clock length from the document request's start to the final response byte of the
+// counted requests; idle gaps between requests count in it. A request that overlaps another shares the time they both
+// cover, so concurrent requests never add up; a request that outlasts the others extends the interval by the part after
+// their end.
 
 const OK_STATUSES = new Set([200, 304]);
 // The read event that carries the encoded body bytes when a content coding applies.
@@ -78,7 +79,7 @@ const sumOf = (values) => values.reduce((total, value) => total + value, 0);
 // its load, one that never ends, or one that answers neither 200 nor 304 is refused by name.
 export function pageLoadFromNetlog(netlog, { origin, documentPath, counted, background, load }) {
   if (counted.length === 0) {
-    throw new Error(`the counted list of ${documentPath} is empty, so the load has no critical path`);
+    throw new Error(`the counted list of ${documentPath} is empty, so the load has no page-load interval`);
   }
   const requests = requestsOf(netlog).sort((a, b) => a.begin - b.begin);
   const hrefOf = (path) => new URL(path, origin).href;

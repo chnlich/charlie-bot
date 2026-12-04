@@ -1,8 +1,8 @@
 // Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
 // revision, the capture window that feeds the fetch list, and the server-side measure's fields on one procfs sample.
 // The cases use fixed arrays and synthetic captures, with no browser; the measure case starts a loopback HTTP server.
-// The page-load interval itself is tested in netlog-critical-path.test.mjs. A test file's name ends in .test.mjs, so
-// the bench-lock naming check reads it as a test.
+// The page-load interval itself is tested in netlog-page-load-interval.test.mjs. A test file's name ends in
+// .test.mjs, so the bench-lock naming check reads it as a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';

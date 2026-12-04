@@ -1,0 +1,185 @@
+// The browser side of the page-load driver. A link is the bench's slow path to the trial server: a TLS front that
+// forwards to the serve (dev/poor-network/front.mjs), and per session a shaping proxy at the bench's LINK profile in
+// front of it (dev/poor-network/proxy.mjs). A session is one Chrome that the bench's launchBrowser
+// (dev/poor-network/chrome.mjs) starts with a network log. Nothing here changes dev/poor-network.
+
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { launchBrowser } from '../../poor-network/chrome.mjs';
+import { startFront } from '../../poor-network/front.mjs';
+import { ShapingProxy } from '../../poor-network/proxy.mjs';
+
+// The serve's access key is kept in this local storage item, as the bench's tabs and the capture keep it.
+const ACCESS_KEY_NAME = 'charliebot_access_key';
+// A navigation that has not settled in this time names the requests it still waits for and stops the run.
+const NAVIGATION_TIMEOUT_MS = 120000;
+// The DevTools events that end a request.
+const FINISHED_EVENTS = new Set(['Network.loadingFinished', 'Network.loadingFailed', 'Network.requestServedFromCache']);
+
+// A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name.
+// The same openssl call as dev/poor-network/bench.mjs's makeCertificate, which that file does not export.
+function makeCertificate(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+        '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
+        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+  } catch (error) {
+    throw new Error(`openssl could not make the TLS front's certificate: ${error.message}`);
+  }
+  const certPem = fs.readFileSync(cert);
+  const spkiDer = new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' });
+  return {
+    key: fs.readFileSync(key),
+    cert: certPem,
+    spki: crypto.createHash('sha256').update(spkiDer).digest('base64'),
+  };
+}
+
+// The link every session shares: the TLS front in front of the serve. `origin` is the page's origin in the browser.
+// `startProxy()` starts one session's shaping proxy and returns its port and its stop function.
+export async function startLink({ serve, dir }) {
+  const tls = makeCertificate(dir);
+  let front;
+  try {
+    front = await startFront({ key: tls.key, cert: tls.cert, target: serve });
+  } catch (error) {
+    throw new Error(`the TLS front did not start in front of ${serve.host}:${serve.port}: ${error.message}`);
+  }
+  return {
+    origin: `https://localhost:${front.port}`,
+    trustedSpki: tls.spki,
+    async startProxy() {
+      const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: front.port } });
+      let port;
+      try {
+        port = await proxy.start();
+      } catch (error) {
+        throw new Error(`the shaping relay did not start in front of the TLS front: ${error.message}`);
+      }
+      return { port, stop: () => proxy.stop() };
+    },
+    close: () => front.close(),
+  };
+}
+
+// The page's own requests and load event, from the tab's DevTools events. A navigation settles when its load event has
+// fired and each expected request has finished inside that navigation. Events from an earlier navigation are ignored.
+class NavigationWatch {
+  #sessionId;
+  #generation = 0;
+  #requests = new Map();
+  #pending = new Set();
+  #loaded = false;
+  #wake = null;
+
+  constructor(sessionId) {
+    this.#sessionId = sessionId;
+  }
+
+  onMessage(message) {
+    if (message.sessionId !== this.#sessionId || message.method === undefined) {
+      return;
+    }
+    const { method, params } = message;
+    if (method === 'Page.loadEventFired') {
+      this.#loaded = true;
+    } else if (method === 'Network.requestWillBeSent') {
+      this.#requests.set(params.requestId, { href: new URL(params.request.url).href, generation: this.#generation });
+    } else if (FINISHED_EVENTS.has(method)) {
+      const request = this.#requests.get(params.requestId);
+      if (request !== undefined && request.generation === this.#generation) {
+        this.#pending.delete(request.href);
+      }
+    } else {
+      return;
+    }
+    this.#wake?.();
+  }
+
+  // Starts a navigation's wait: the load event and each expected request are pending until the navigation settles.
+  begin(expectedHrefs) {
+    this.#generation += 1;
+    this.#loaded = false;
+    this.#pending = new Set(expectedHrefs);
+  }
+
+  settled() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#wake = null;
+        const state = this.#loaded ? 'fired' : 'not fired';
+        reject(new Error(`the load did not settle within ${NAVIGATION_TIMEOUT_MS} ms: the load event has ${state}, `
+          + `still waiting for ${[...this.#pending].join(', ') || 'nothing'}`));
+      }, NAVIGATION_TIMEOUT_MS);
+      this.#wake = () => {
+        if (!this.#loaded || this.#pending.size > 0) {
+          return;
+        }
+        clearTimeout(timer);
+        this.#wake = null;
+        resolve();
+      };
+      this.#wake();
+    });
+  }
+}
+
+// The tab of one session. It sends the serve's access key as the capture does, with the Authorization header and the
+// local storage item. Returns `navigate(url, expectedPaths)`, which loads the URL and resolves once it has settled.
+async function openTab(browser, { accessKey, origin }) {
+  const page = await browser.newPage();
+  await page.send('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${accessKey}` } });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `if (location.origin === ${JSON.stringify(origin)}) `
+      + `localStorage.setItem(${JSON.stringify(ACCESS_KEY_NAME)}, ${JSON.stringify(accessKey)});`,
+  });
+  const watch = new NavigationWatch(page.sessionId);
+  browser.onMessage((message) => watch.onMessage(message));
+  return async (url, expectedPaths) => {
+    watch.begin(expectedPaths.map((expected) => new URL(expected, origin).href));
+    const navigation = await page.send('Page.navigate', { url });
+    if (navigation.errorText) {
+      throw new Error(`the navigation to ${url} failed: ${navigation.errorText}`);
+    }
+    await watch.settled();
+  };
+}
+
+// One Chrome session: a fresh profile behind a fresh shaping proxy, and one tab. `drive(navigate)` loads the pages it
+// needs. The browser then shuts down, which completes the network log at `netLogPath`; the profile is removed.
+export async function recordSession({ link, binary, accessKey, profileDir, logPath, netLogPath }, drive) {
+  const proxy = await link.startProxy();
+  try {
+    const browser = await launchBrowser({
+      binary,
+      proxyPort: proxy.port,
+      userDataDir: profileDir,
+      logPath,
+      trustedSpki: link.trustedSpki,
+      netLogPath,
+    });
+    try {
+      await drive(await openTab(browser, { accessKey, origin: link.origin }));
+    } finally {
+      await browser.shutdown();
+    }
+  } finally {
+    await proxy.stop();
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  }
+  if (!fs.existsSync(netLogPath)) {
+    throw new Error(`Chrome wrote no network log at ${netLogPath}`);
+  }
+}

@@ -1,42 +1,43 @@
-// Slow-link page loads of the chat page, the events viewer and the home page through the poor-network shaping relay.
+// Slow-link page loads of the chat page, the events viewer and the home page, measured in Chromium.
 //
-//   IMPROVE_KIT_REVISION=<40-hex commit id> RELAY_PORT=<relay port> CHARLIEBOT_SERVE_URL=<serve url> \
-//     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' node pageloads.mjs <label> <out dir>
+//   IMPROVE_KIT_REVISION=<40-hex commit id> CHARLIEBOT_SERVE_URL=<serve url> \
+//     CHARLIEBOT_SERVE_AUTH_HEADER='Authorization: Bearer <key>' POOR_NETWORK_CHROME=<chrome> \
+//     node pageloads.mjs <label> <out dir>
 //
-// The relay is dev/poor-network/relay.mjs, started by the caller on the port RELAY_PORT names. This driver neither
-// starts the relay nor changes it. <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs
-// wrote on this side; the driver writes pageloads-<label>.json there and prints one PAGELOAD line per page.
+// Each load runs in a Chrome behind the bench's link (browser-load.mjs): the shaping proxy at the bench's LINK profile,
+// the TLS front, and the serve. Chrome writes a network log for each session, and netlog-critical-path.mjs reads each
+// load's page-load interval from it: the critical path from the document request's start to the final response byte of
+// the counted requests. The same method runs on both sides, and each side reads its own netlog.
 //
-// A load is the page's request list in the order the browser asked for it: the document, then its GET API responses
-// and static files. Each fetch runs after the one before it, in served order. A load's time runs from the document
-// request until the final response byte, and its bytes are every response body the client receives.
+// The sample kinds, each a median over its samples:
+//   cold    each sample is a new Chrome session: a new profile, so no cache and no open connection; one load;
+//   warm    one session, with warm-up loads and then warm loads in the same browser context;
+//   repeat  each sample is a new session with one unmeasured load, which stores the responses, and then one measured
+//           load that reuses them.
+// The idle voice prefetch is a page's request for the voice module's static files after its load event. It stays in the
+// page's load but not in the interval; each cold sample reports its bytes and time as background cost.
 //
-// Each page takes 10 cold loads first: each fetch opens its own tunnel through the relay. Then 5 warm-up loads and 10
-// warm loads share one kept-alive tunnel that is opened before the series, so the warm figures carry no connection
-// setup.
-//
-// Each cold and warm series reports its median and interquartile range (IQR: Q3 minus Q1, inclusive method) over the
-// 10 loads. Every response must answer 200, or the run stops.
-//
-// Each row carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a
-// 40-character lowercase hex commit id refuses before it reads a capture or writes a row.
-import { once } from 'node:events';
+// <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs wrote on this side. The driver
+// writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, and pageloads-<label>.json, and
+// prints one PAGELOAD line per page. Each row carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose
+// value is missing or is not a 40-character lowercase hex commit id refuses before it reads a capture or starts a
+// browser.
 import fs from 'node:fs';
-import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
-const ENCODING = 'gzip, deflate, br, zstd';
+import { chromeBinary } from '../../poor-network/chrome.mjs';
+import { recordSession, startLink } from './browser-load.mjs';
+import { pageLoadFromNetlog } from './netlog-critical-path.mjs';
+
 const PAGES = ['chat', 'events', 'home'];
-const COLD_LOADS = 10;
-const WARM_UP_LOADS = 5;
-const WARM_LOADS = 10;
-const TIMEOUT_MS = 900000;
+const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
+// The idle voice prefetch: the voice module's static files, which the page requests after its load event.
+const VOICE_PREFETCH_PREFIX = '/static/features/voice/';
 const KIT_REVISION = /^[0-9a-f]{40}$/;
 
 const round3 = (value) => Math.round(value * 1000) / 1000;
-const text = (bytes) => bytes.toString('latin1');
 
 function requiredEnv(env, name) {
   const value = env[name];
@@ -58,233 +59,24 @@ export function resultsHeader(label, env) {
   return {
     label,
     kit_revision: kitRevisionOf(env),
-    link: 'poor-network shaping relay, default profile (CONNECT tunnels, one connection per cold fetch)',
-    load_model: 'served order; cold: one connection per fetch, 10 loads; warm: one kept-alive connection, '
-      + '5 warm-up and 10 loads',
+    link: 'poor-network shaping proxy (dev/poor-network/proxy.mjs, LINK profile) in front of the TLS front '
+      + '(dev/poor-network/front.mjs), one Chrome session per sample',
+    load_model: 'browser netlog critical path: the document request to the final response byte of the counted '
+      + 'requests; cold: a new Chrome session, 10 loads; warm: one session, 5 warm-up and 10 loads; repeat: a new '
+      + 'session with one unmeasured and one measured load, 10 loads',
   };
 }
 
-// The relay's port, the serve authority the tunnels name, and the auth header the fetches send.
-function serveFromEnv() {
-  const relayPort = Number(requiredEnv(process.env, 'RELAY_PORT'));
-  if (!Number.isInteger(relayPort) || relayPort <= 0) {
-    throw new Error(`RELAY_PORT must be a port number, got ${JSON.stringify(process.env.RELAY_PORT)}`);
+// The serve's target for the TLS front, and the access key that the Authorization header carries.
+export function serveFromEnv(env) {
+  const url = new URL(requiredEnv(env, 'CHARLIEBOT_SERVE_URL'));
+  if (url.port === '') throw new Error(`CHARLIEBOT_SERVE_URL needs a port, got ${url.href}`);
+  const authHeader = requiredEnv(env, 'CHARLIEBOT_SERVE_AUTH_HEADER');
+  const match = /^Authorization:\s*Bearer\s+(\S+)\s*$/i.exec(authHeader);
+  if (match === null) {
+    throw new Error('CHARLIEBOT_SERVE_AUTH_HEADER must be "Authorization: Bearer <key>"');
   }
-  const serveUrl = new URL(requiredEnv(process.env, 'CHARLIEBOT_SERVE_URL'));
-  const authHeader = requiredEnv(process.env, 'CHARLIEBOT_SERVE_AUTH_HEADER');
-  const colon = authHeader.indexOf(':');
-  if (colon < 0) throw new Error('CHARLIEBOT_SERVE_AUTH_HEADER must be "Name: value"');
-  return {
-    relayPort,
-    authority: serveUrl.host,
-    authName: authHeader.slice(0, colon),
-    authValue: authHeader.slice(colon + 1).trim(),
-  };
-}
-
-// Reads one socket's bytes in order, as a buffered reader does: a line, an exact count, or everything to the end. Bytes
-// stay in chunks until a read needs them, so a large body is joined once.
-class SocketReader {
-  #chunks = [];
-  #length = 0;
-  #ended = false;
-  #error = null;
-  #wake = null;
-
-  constructor(socket) {
-    socket.on('data', (chunk) => {
-      this.#chunks.push(chunk);
-      this.#length += chunk.length;
-      this.#notify();
-    });
-    socket.on('end', () => this.#finish());
-    socket.on('close', () => this.#finish());
-    socket.on('error', (error) => {
-      this.#error = error;
-      this.#notify();
-    });
-  }
-
-  #finish() {
-    this.#ended = true;
-    this.#notify();
-  }
-
-  #notify() {
-    const wake = this.#wake;
-    this.#wake = null;
-    wake?.();
-  }
-
-  // Waits for more bytes. Resolves false once the socket has ended, and throws the socket's error when it failed.
-  async #more() {
-    if (this.#error !== null) throw this.#error;
-    if (this.#ended) return false;
-    await new Promise((resolve) => {
-      this.#wake = resolve;
-    });
-    return true;
-  }
-
-  #merged() {
-    if (this.#chunks.length > 1) this.#chunks = [Buffer.concat(this.#chunks, this.#length)];
-    return this.#chunks[0] ?? Buffer.alloc(0);
-  }
-
-  #take(count) {
-    const all = this.#merged();
-    const taken = all.subarray(0, count);
-    const rest = all.subarray(count);
-    this.#chunks = rest.length > 0 ? [rest] : [];
-    this.#length = rest.length;
-    return taken;
-  }
-
-  // The next line through its LF, or the bytes left when the socket ends first; empty at the end.
-  async readLine() {
-    for (;;) {
-      const end = this.#merged().indexOf(0x0a);
-      if (end >= 0) return this.#take(end + 1);
-      if (!(await this.#more())) return this.#take(this.#length);
-    }
-  }
-
-  // Exactly `count` bytes, or fewer when the socket ends first.
-  async readExact(count) {
-    while (this.#length < count) {
-      if (!(await this.#more())) break;
-    }
-    return this.#take(count);
-  }
-
-  // Every byte up to the end of the socket.
-  async readToEnd() {
-    let more = true;
-    while (more) more = await this.#more();
-    return this.#take(this.#length);
-  }
-}
-
-// Opens a tunnel to the serve authority through the relay. Throws when the relay refuses it.
-async function openTunnel(serve) {
-  const socket = net.createConnection({ host: '127.0.0.1', port: serve.relayPort });
-  socket.setTimeout(TIMEOUT_MS, () => socket.destroy(new Error(`the relay socket was idle for ${TIMEOUT_MS} ms`)));
-  const reader = new SocketReader(socket);
-  await once(socket, 'connect');
-  socket.write(Buffer.from(`CONNECT ${serve.authority} HTTP/1.1\r\nHost: ${serve.authority}\r\n\r\n`, 'latin1'));
-  const status = text(await reader.readLine());
-  if (!status.startsWith('HTTP/1.1 200')) throw new Error(`the relay refused the tunnel: ${JSON.stringify(status)}`);
-  await readHeaders(reader);
-  return { socket, reader };
-}
-
-// Reads header lines up to the blank line or the end. Returns them keyed by lower-case name; a repeated name keeps its
-// last value.
-async function readHeaders(reader) {
-  const headers = new Map();
-  for (;;) {
-    const line = text(await reader.readLine());
-    if (line === '' || line === '\r\n') return headers;
-    const colon = line.indexOf(':');
-    const name = colon < 0 ? line : line.slice(0, colon);
-    headers.set(name.trim().toLowerCase(), colon < 0 ? '' : line.slice(colon + 1).trim());
-  }
-}
-
-// Reads a chunked body and returns its length in bytes.
-async function readChunked(reader) {
-  let total = 0;
-  for (;;) {
-    const sizeLine = text(await reader.readLine());
-    const hex = sizeLine.split(';')[0].trim();
-    if (!/^[0-9a-fA-F]+$/.test(hex)) throw new Error(`a chunk size is not hex: ${JSON.stringify(sizeLine)}`);
-    const size = parseInt(hex, 16);
-    if (size === 0) {
-      await readHeaders(reader);
-      return total;
-    }
-    const chunk = await reader.readExact(size);
-    if (chunk.length !== size) throw new Error(`a chunk came up short: ${chunk.length} of ${size} bytes`);
-    total += size;
-    await reader.readLine();
-  }
-}
-
-// Sends one GET on the connection and reads its response in full. Returns the status code, the headers and the body
-// length.
-async function fetchOn(conn, serve, requestPath) {
-  const request = `GET ${requestPath} HTTP/1.1\r\nHost: ${serve.authority}\r\n${serve.authName}: ${serve.authValue}\r\n`
-    + `Accept: */*\r\nAccept-Encoding: ${ENCODING}\r\nConnection: keep-alive\r\n\r\n`;
-  conn.socket.write(Buffer.from(request, 'latin1'));
-  const statusLine = text(await conn.reader.readLine());
-  if (statusLine === '') throw new Error(`no response line for ${requestPath}`);
-  const token = statusLine.trim().split(/\s+/)[1] ?? '';
-  if (!/^\d+$/.test(token)) throw new Error(`no status code in ${JSON.stringify(statusLine)} for ${requestPath}`);
-  const code = Number(token);
-  const headers = await readHeaders(conn.reader);
-  let bytes;
-  if ((headers.get('transfer-encoding') ?? '').toLowerCase() === 'chunked') {
-    bytes = await readChunked(conn.reader);
-  } else if (headers.has('content-length')) {
-    const declared = headers.get('content-length');
-    if (!/^\d+$/.test(declared)) {
-      throw new Error(`${requestPath} has a bad content-length: ${JSON.stringify(declared)}`);
-    }
-    const expected = Number(declared);
-    bytes = (await conn.reader.readExact(expected)).length;
-    if (bytes !== expected) throw new Error(`${requestPath} came up short: ${bytes} of ${expected} bytes`);
-  } else {
-    bytes = (await conn.reader.readToEnd()).length;
-  }
-  return { code, headers, bytes };
-}
-
-// Runs one load's fetches in served order. `connectFor` gives each fetch its connection and says whether the fetch
-// closes it. A fetch's time covers its connection's setup and its close.
-async function fetchInOrder(items, start, serve, connectFor) {
-  const fetches = [];
-  for (const item of items) {
-    const began = performance.now();
-    const { conn, closeAfter } = await connectFor();
-    const { code, headers, bytes } = await fetchOn(conn, serve, item.path);
-    if (closeAfter) conn.socket.destroy();
-    const ended = performance.now();
-    if (code !== 200) throw new Error(`the GET ${item.path} answers ${code}`);
-    fetches.push({
-      path: item.path,
-      type: item.type,
-      status: code,
-      bytes,
-      content_encoding: headers.get('content-encoding') ?? 'identity',
-      ms: round3(ended - began),
-      end_ms: round3(ended - start),
-    });
-  }
-  return fetches;
-}
-
-function loadRecord(start, fetches) {
-  return {
-    total_ms: round3(performance.now() - start),
-    document_ms: fetches[0].end_ms,
-    bytes: fetches.reduce((sum, fetch) => sum + fetch.bytes, 0),
-    fetches,
-  };
-}
-
-async function coldLoad(items, serve) {
-  const start = performance.now();
-  const fetches = await fetchInOrder(items, start, serve, async () => ({
-    conn: await openTunnel(serve),
-    closeAfter: true,
-  }));
-  return loadRecord(start, fetches);
-}
-
-async function warmLoad(conn, items, serve) {
-  const start = performance.now();
-  const fetches = await fetchInOrder(items, start, serve, async () => ({ conn, closeAfter: false }));
-  return loadRecord(start, fetches);
+  return { target: { host: url.hostname, port: Number(url.port) }, accessKey: match[1] };
 }
 
 function sortedCopy(values) {
@@ -313,27 +105,27 @@ export function quartiles(values) {
   });
 }
 
-// One series' statistics, each rounded to three decimals: the median, the quartiles, the IQR and the extremes.
+// One series' statistics, each rounded to three decimals: the median, the quartiles, the IQR and the extremes. A single
+// value has no quartiles, so its IQR is null.
 export function summarize(values) {
-  const [q1, , q3] = quartiles(values);
+  const [q1, , q3] = values.length >= 2 ? quartiles(values) : [null, null, null];
   return {
     n: values.length,
     median: round3(median(values)),
-    q1: round3(q1),
-    q3: round3(q3),
-    iqr: round3(q3 - q1),
+    q1: q1 === null ? null : round3(q1),
+    q3: q3 === null ? null : round3(q3),
+    iqr: q1 === null ? null : round3(q3 - q1),
     min: round3(Math.min(...values)),
     max: round3(Math.max(...values)),
   };
 }
 
-function seriesSummary(loads) {
+function seriesSummary(reps) {
   return {
-    total_ms: summarize(loads.map((load) => load.total_ms)),
-    document_ms: summarize(loads.map((load) => load.document_ms)),
-    bytes: summarize(loads.map((load) => load.bytes)),
-    fetch_count: loads[0].fetches.length,
-    samples_total_ms: loads.map((load) => load.total_ms),
+    interval_ms: summarize(reps.map((rep) => rep.interval_ms)),
+    document_ms: summarize(reps.map((rep) => rep.document_ms)),
+    bytes: summarize(reps.map((rep) => rep.bytes)),
+    reps,
   };
 }
 
@@ -352,13 +144,89 @@ export function fetchListFromCapture(capture) {
   });
 }
 
+// The counted paths and the idle voice prefetch's paths of a fetch list. The voice prefetch stays out of the count.
+export function countedAndBackground(items) {
+  const isVoice = (item) => item.path.startsWith(VOICE_PREFETCH_PREFIX);
+  return {
+    counted: items.filter((item) => !isVoice(item)).map((item) => item.path),
+    background: items.filter(isVoice).map((item) => item.path),
+  };
+}
+
 // The number of requests in a capture: the length of its request list. perf-side.sh prints it for each page.
 export function requestCount(capture) {
   if (!Array.isArray(capture?.requests)) throw new Error('the capture has no request list');
   return capture.requests.length;
 }
 
-export async function main(argv) {
+function netlogPath(outDir, label, page, kind, index) {
+  return path.join(outDir, `netlog-${label}-${page}-${kind}-${index}.json`);
+}
+
+// The page-load interval and the rest of one load, read from one netlog file.
+function sampleOf(netlog, file, load, counting) {
+  return { ...pageLoadFromNetlog(netlog, { ...counting, load }), netlog: path.basename(file) };
+}
+
+function readNetlog(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+// Measures one page's cold, warm and repeat samples. Each session's profile is fresh and removed after the session.
+async function measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch }) {
+  if (items[0].type !== 'Document') throw new Error(`the capture of ${page} does not start with its document`);
+  const { counted, background } = countedAndBackground(items);
+  const counting = { origin: link.origin, documentPath: items[0].path, counted, background };
+  const url = new URL(items[0].path, link.origin).href;
+  const expected = items.map((item) => item.path);
+  const session = async (file, drive) => {
+    const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
+    await recordSession({
+      link, binary, accessKey, profileDir, logPath: path.join(outDir, `chrome-${label}.log`), netLogPath: file,
+    }, drive);
+  };
+
+  const cold = [];
+  for (let i = 0; i < samples.cold; i += 1) {
+    const file = netlogPath(outDir, label, page, 'cold', i);
+    await session(file, async (navigate) => navigate(url, expected));
+    cold.push(sampleOf(readNetlog(file), file, 0, counting));
+  }
+
+  const warmLoads = samples.warmUp + samples.warm;
+  const warmFile = netlogPath(outDir, label, page, 'warm', 0);
+  await session(warmFile, async (navigate) => {
+    for (let i = 0; i < warmLoads; i += 1) await navigate(url, expected);
+  });
+  const warmNetlog = readNetlog(warmFile);
+  const warm = [];
+  for (let load = samples.warmUp; load < warmLoads; load += 1) {
+    warm.push(sampleOf(warmNetlog, warmFile, load, counting));
+  }
+
+  const repeat = [];
+  for (let i = 0; i < samples.repeat; i += 1) {
+    const file = netlogPath(outDir, label, page, 'repeat', i);
+    await session(file, async (navigate) => {
+      await navigate(url, expected);
+      await navigate(url, expected);
+    });
+    repeat.push(sampleOf(readNetlog(file), file, 1, counting));
+  }
+
+  return {
+    fetch_list: expected,
+    cold: seriesSummary(cold),
+    warm: seriesSummary(warm),
+    repeat: seriesSummary(repeat),
+    voice_prefetch: {
+      bytes: summarize(cold.map((rep) => rep.voice_bytes)),
+      ms: summarize(cold.map((rep) => rep.voice_ms)),
+    },
+  };
+}
+
+export async function main(argv, { pages = PAGES, samples = SAMPLES } = {}) {
   if (argv[0] === '--request-count') {
     if (argv.length !== 2) {
       console.error('usage: node pageloads.mjs --request-count <capture file>');
@@ -373,32 +241,32 @@ export async function main(argv) {
     return 2;
   }
   const results = { ...resultsHeader(label, process.env), pages: {} };
-  const serve = serveFromEnv();
-  for (const page of PAGES) {
-    const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
-    const items = fetchListFromCapture(capture);
-    const cold = [];
-    for (let i = 0; i < COLD_LOADS; i += 1) cold.push(await coldLoad(items, serve));
-    const conn = await openTunnel(serve);
-    const warm = [];
+  const binary = chromeBinary();
+  const { target, accessKey } = serveFromEnv(process.env);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'page-load-'));
+  try {
+    const link = await startLink({ serve: target, dir: path.join(scratch, 'tls') });
     try {
-      for (let i = 0; i < WARM_UP_LOADS; i += 1) await warmLoad(conn, items, serve);
-      for (let i = 0; i < WARM_LOADS; i += 1) warm.push(await warmLoad(conn, items, serve));
+      for (const page of pages) {
+        const capture = JSON.parse(fs.readFileSync(path.join(outDir, `requests-${label}-${page}.json`), 'utf8'));
+        const items = fetchListFromCapture(capture);
+        const measured = await measurePage({ page, label, outDir, link, binary, accessKey, items, samples, scratch });
+        results.pages[page] = measured;
+        const { cold, warm, repeat, voice_prefetch: voice } = measured;
+        console.log(`PAGELOAD ${label} ${page} fetches=${items.length} `
+          + `cold_median_ms=${cold.interval_ms.median} cold_iqr_ms=${cold.interval_ms.iqr} `
+          + `cold_doc_median_ms=${cold.document_ms.median} cold_bytes=${cold.bytes.median} `
+          + `warm_median_ms=${warm.interval_ms.median} warm_iqr_ms=${warm.interval_ms.iqr} `
+          + `warm_bytes=${warm.bytes.median} `
+          + `repeat_median_ms=${repeat.interval_ms.median} repeat_iqr_ms=${repeat.interval_ms.iqr} `
+          + `repeat_bytes=${repeat.bytes.median} `
+          + `voice_bytes=${voice.bytes.median} voice_ms=${voice.ms.median}`);
+      }
     } finally {
-      conn.socket.destroy();
+      await link.close();
     }
-    results.pages[page] = {
-      fetch_list: items.map((item) => item.path),
-      cold: { ...seriesSummary(cold), reps: cold },
-      warm: { ...seriesSummary(warm), reps: warm },
-    };
-    const coldSummary = results.pages[page].cold;
-    const warmSummary = results.pages[page].warm;
-    console.log(`PAGELOAD ${label} ${page} fetches=${items.length} `
-      + `cold_median_ms=${coldSummary.total_ms.median} cold_iqr_ms=${coldSummary.total_ms.iqr} `
-      + `cold_doc_median_ms=${coldSummary.document_ms.median} cold_bytes=${coldSummary.bytes.median} `
-      + `warm_median_ms=${warmSummary.total_ms.median} warm_iqr_ms=${warmSummary.total_ms.iqr} `
-      + `warm_bytes=${warmSummary.bytes.median}`);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
   fs.writeFileSync(path.join(outDir, `pageloads-${label}.json`), `${JSON.stringify(results, null, 2)}\n`);
   console.log(`PAGELOADS_DONE ${label}`);
@@ -406,5 +274,13 @@ export async function main(argv) {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main(process.argv.slice(2));
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      console.error(`pageloads.mjs: ${error.message}`);
+      process.exitCode = 1;
+    },
+  );
 }

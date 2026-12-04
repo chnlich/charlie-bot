@@ -138,7 +138,7 @@ function median(values) {
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-// One connection for a pass of requests: every request of the pass reuses its socket.
+// A single connection carries a pass of requests: every request of the pass reuses its socket.
 function keepAliveAgent() {
   return new http.Agent({ keepAlive: true, maxSockets: 1 });
 }
@@ -224,7 +224,7 @@ class StatmSampler {
   }
 }
 
-// The workload: 200 requests for the chat page over one connection, with the CPU ticks and the sampled peak.
+// The workload: 200 requests for the chat page over a single connection, with the CPU ticks and the sampled peak.
 async function workload(runLabel, serve, requestPath, pageSize) {
   const { pid } = serve;
   const preVmrss = readStatusField(pid, 'VmRSS');

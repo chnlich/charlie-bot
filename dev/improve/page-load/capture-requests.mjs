@@ -6,8 +6,8 @@
 // The round's Chrome loads the view on the serve trial directly, with no link shaping, and records each same-origin GET
 // the page sends from navigation start until 4 s after the load event (WINDOW_AFTER_LOAD_S). The list holds the
 // document, the page's GET API responses and its static files, in the order the browser asked for them, with one entry
-// per URL. pageloads.mjs fetches that list in that order through the shaping relay. The desktop input profile's launch
-// arguments come from the kit's dev/improve/ux-input-profile.mjs, as the screenshot driver uses them.
+// per URL. pageloads.mjs counts that list's requests in Chromium behind the shaping link. The desktop input profile's
+// launch arguments come from the kit's dev/improve/ux-input-profile.mjs, as the screenshot driver uses them.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

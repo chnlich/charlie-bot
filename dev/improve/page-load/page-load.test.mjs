@@ -1,7 +1,8 @@
-// Tests of the page-load driver: its statistics, its fetch list, its kit revision, the capture window that feeds the
-// fetch list, and the server-side measure's fields on one procfs sample. The cases use fixed arrays and synthetic
-// captures, with no browser and no subprocess; the measure case starts a loopback HTTP server. A test file's name ends
-// in .test.mjs, so the bench-lock naming check reads it as a test.
+// Tests of the page-load driver: its statistics, its fetch list and the idle voice prefetch's split from it, its kit
+// revision, the capture window that feeds the fetch list, and the server-side measure's fields on one procfs sample.
+// The cases use fixed arrays and synthetic captures, with no browser; the measure case starts a loopback HTTP server.
+// The page-load interval itself is tested in netlog-critical-path.test.mjs. A test file's name ends in .test.mjs, so
+// the bench-lock naming check reads it as a test.
 //   node --test dev/improve/page-load/page-load.test.mjs
 
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { windowRequests } from './capture-requests.mjs';
 import { main as measureMain } from './measure-server.mjs';
 import {
-  fetchListFromCapture, kitRevisionOf, main, median, quartiles, resultsHeader, summarize,
+  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, median, quartiles, resultsHeader, summarize,
 } from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';
@@ -94,6 +95,19 @@ test('the fetch list is the capture requests read in served order, each with its
 test('a capture without requests is refused, whether the key is missing or the list is empty', () => {
   assert.throws(() => fetchListFromCapture({ view: '/chat' }), /no requests/);
   assert.throws(() => fetchListFromCapture({ view: '/chat', requests: [] }), /no requests/);
+});
+
+test('the idle voice prefetch leaves the counted list and keeps its place in the background list', () => {
+  const items = [
+    { path: '/chat', type: 'Document' },
+    { path: '/static/features/voice/voice-input.js', type: 'Script' },
+    { path: '/api/sessions/status', type: 'XHR' },
+    { path: '/static/features/voice/voice-overlay.css', type: 'Stylesheet' },
+  ];
+  assert.deepEqual(countedAndBackground(items), {
+    counted: ['/chat', '/api/sessions/status'],
+    background: ['/static/features/voice/voice-input.js', '/static/features/voice/voice-overlay.css'],
+  });
 });
 
 test('the capture window keeps requests up to load+4 s and drops the later ones', () => {

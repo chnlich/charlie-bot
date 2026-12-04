@@ -17,7 +17,7 @@ A change to a web page takes its screenshots and serve trial from landing.md's W
 
 ## Topics
 
-Rank topics by the user's wait in seconds: page topics use slow-network load time, and GET-route topics use slow-network
+Rank topics by the user's wait in seconds: page topics use the page-load interval, and GET-route topics use slow-network
 transfer time. Byte-class and ratio-class scenarios in the poor-network bench do not rank. The bench's verdict decides
 whether a round whose change can affect one of those scenarios takes it as a topic.
 The poor-network rule sits in its own section, `## Poor-network scenarios`.
@@ -75,29 +75,36 @@ shared task-tree load, and preserve both workloads between sides.
 Cold-query latency represents the first query with server content uncached, without changing the shared mock home.
 Take 10 cold samples per round and report their median.
 
-Slow-network page loads use the poor-network bench's shared link profile and shaping proxy. The page-load driver is
-`dev/improve/page-load/`, and its relay is `dev/poor-network/relay.mjs`. If the required relay cannot run on the host,
-report that defect instead of substituting another link model. A load includes the document, its GET API responses and
-its referenced static files in served order, under one counting rule: each startup GET counts once; repeats of recurring
-polls (status, badge) do not count; the first status request counts; and each URL counts once. Count all response-body
-bytes received by the client for the counted requests. The measured pages are the chat page with the largest mock-home
-session open, that session's events viewer and the home page. Each page takes 10 cold loads first, then 5 warm-up loads
-and 10 warm loads, and reports the median of the 10 cold loads and of the 10 warm loads.
+Slow-network page loads run in Chromium over the poor-network bench's shared link profile: the shaping proxy
+(`dev/poor-network/proxy.mjs`) in front of the TLS front (`dev/poor-network/front.mjs`). The page-load driver is
+`dev/improve/page-load/`. If Chrome, the shaping proxy, the TLS front or a network log is missing on the host, the
+driver stops and names the missing part. The round reports that defect instead of substituting another link model or
+browser. A load includes the document, its GET API responses and its referenced static files in served order, under
+one counting rule: each startup GET counts once; repeats of recurring polls (status, badge) do not count; the first
+status request counts; and each URL counts once. Count all response-body bytes received by the client for the counted
+requests. The measured pages are the chat page with the largest mock-home session open, that session's events viewer
+and the home page. Each page takes 10 cold loads, 5 warm-up loads, 10 warm loads and 10 repeat-visit loads, and
+reports the median of each kind.
 
-M1 (idle voice prefetch): The idle voice prefetch does not count toward the page-load interval that M3 defines. Each
-round row reports the idle voice prefetch's bytes and time separately, as background cost. Any request that the user
-does not wait for stays out of the page-load interval.
+Cold: each cold sample starts in a new browser context, with no cache and no open connection. Warm: each warm sample
+repeats the load in the same browser context, after the warm-up loads. Repeat visit: each repeat-visit sample loads the
+page once in a fresh context without measuring it, so the browser stores the responses, and then measures a repeat visit
+that reuses those stored responses.
 
-M2 (cacheability candidates): The page-load interval does not change for a cacheability candidate. A candidate that
-changes cacheability adds a repeat-visit measurement under a browser cache. A repeat-visit load reuses the responses
-that the browser stored on an earlier visit. The candidate passes only when both its cold load and its repeat-visit
-load are no worse than the baseline. A gain on one visit never offsets a regression on the other.
-
-M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. The
-page-load interval of each load is the critical path of the before-side browser netlog, computed from the real request
-times in that netlog. The critical path covers the counted requests and runs from the document request until the final
-response byte. Overlapping requests count only their longest span, so concurrent requests never add up in the
+M1 (idle voice prefetch): The idle voice prefetch is the page's requests for its voice module's static files after the
+load event. It does not count toward the page-load interval that M3 defines. Each round row reports the idle voice
+prefetch's bytes and time separately, as background cost. Any request that the user does not wait for stays out of the
 page-load interval.
+
+M2 (cacheability candidates): A candidate that changes cacheability is measured with the same page-load interval on both
+visits: its cold load in a new context, and its repeat-visit load, which reuses the responses that the browser stored on
+the earlier visit. The candidate passes only when both its cold load and its repeat-visit load are no worse than the
+baseline. A gain on one visit never offsets a regression on the other.
+
+M3 (page-load interval): The page-load interval measures when the page finishes loading over the slow link. Each side
+computes the interval of each load from its own browser netlog, by the same method: the critical path runs from the
+start of the document request to the final response byte of the counted requests, and its length is the interval. Time
+that two or more requests share counts once, so concurrent requests never add up in the page-load interval.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

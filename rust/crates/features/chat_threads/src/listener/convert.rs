@@ -217,7 +217,8 @@ fn record_backup(path: &Path, plans: &[Conversion], pending: &[(String, String, 
       .sessions
       .entry(conversion.session_id.clone())
       .or_insert_with(|| BackupEntry { watermarks: conversion.watermarks.clone(), cancelled_triggers: Vec::new() });
-    for (_, _, label) in pending.iter().filter(|(session_id, _, _)| session_id == &conversion.session_id) {
+    let session_pending = pending.iter().filter(|(session_id, _, _)| session_id == &conversion.session_id);
+    for (_, _, label) in session_pending {
       if !entry.cancelled_triggers.contains(label) {
         entry.cancelled_triggers.push(label.clone());
       }
@@ -250,7 +251,8 @@ pub async fn restore(
   }
   let backup = read_backup(backup_path)?;
   for (session_id, entry) in &backup.sessions {
-    for (field, value) in entry.watermarks.iter().filter(|(_, value)| !value.is_null()) {
+    let non_null_watermarks = entry.watermarks.iter().filter(|(_, value)| !value.is_null());
+    for (field, value) in non_null_watermarks {
       let Some((owner, _)) = platforms.iter().find(|(_, listener)| listener.watermark_field() == field) else {
         bail!("the backup names the watermark {field}, which no listener platform owns");
       };

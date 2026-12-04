@@ -112,13 +112,10 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
   }
   hooks.push(json!({"type": "command", "command": charliebot_agents::foreground::HOOK_COMMAND}));
   let event_hooks = settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
-  event_hooks
-    .as_object_mut()
-    .expect("Claude hook settings are an object")
-    .insert(
-      PRE_TOOL_USE_HOOK_EVENT.to_string(),
-      json!([{"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks}]),
-    );
+  event_hooks.as_object_mut().expect("Claude hook settings are an object").insert(
+    PRE_TOOL_USE_HOOK_EVENT.to_string(),
+    json!([{"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks}]),
+  );
 }
 
 /// The read-budget hook entry: one command that checks this run's counted total on every tool

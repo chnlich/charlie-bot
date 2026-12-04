@@ -41,6 +41,9 @@ const HEARTBEAT_SECONDS: u64 = 30;
 const SILENCE_SECONDS: u64 = 90;
 /// How long a session waits before it reconnects.
 const RECONNECT_PAUSE_SECONDS: u64 = 30;
+/// How long a session waits for its stderr reader once ssh has ended. The reader ends at the pipe's end, and a process
+/// that inherited the pipe can hold it open, so the wait is bounded and the close reason goes out without the line.
+const STDERR_DRAIN_SECONDS: u64 = 1;
 
 /// The script one held session runs on the remote host. The `@...@` words are replaced with the wait set and the
 /// sacct query before it is sent. The pid and job checks use the same predicates as the interval probes: `kill -0`
@@ -411,7 +414,8 @@ fn die_with_server(command: &mut std::process::Command) {
   }
 }
 
-/// One ssh session from its start to its end. It returns the reason the session ended.
+/// One ssh session from its start to its end. It returns the reason the session ended, with the ssh exit status and the
+/// last stderr line that ssh printed.
 async fn run_once(
   shared: &StdMutex<State>,
   host: &str,
@@ -443,20 +447,18 @@ async fn run_once(
     Ok(child) => child,
     Err(error) => return format!("spawn failed: {error}"),
   };
-  // The last stderr line names the failure ssh printed. A reader task keeps it and is never awaited. A script that
-  // outlives its killed session keeps the stderr pipe open, so the session must not wait for the pipe to close.
-  let last_stderr = Arc::new(StdMutex::new(None::<String>));
-  let stderr_lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
-  let sink = Arc::clone(&last_stderr);
-  tokio::spawn(async move {
-    let mut stderr_lines = stderr_lines;
+  // The last stderr line names the failure ssh printed. A reader task keeps it, and the close awaits that reader once
+  // ssh has ended, so the reason carries the line ssh printed just before its stdout closed.
+  let mut stderr_lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
+  let stderr_reader = tokio::spawn(async move {
+    let mut last = None;
     loop {
       match stderr_lines.next_line().await {
-        Ok(Some(line)) => *sink.lock().expect("stderr sink is not poisoned") = Some(line),
-        Ok(None) => break,
+        Ok(Some(line)) => last = Some(line),
+        Ok(None) => return last,
         Err(error) => {
           tracing::warn!(target: "charliebot_triggers", error = %error, "held_session_stderr_failed");
-          break;
+          return last;
         }
       }
     }
@@ -477,10 +479,24 @@ async fn run_once(
   if let Err(error) = child.kill().await {
     tracing::warn!(target: "charliebot_triggers", host = %host, error = %error, "held_session_kill_failed");
   }
-  let stderr_line = last_stderr.lock().expect("stderr sink is not poisoned").take();
-  match stderr_line {
-    Some(line) => format!("{reason}; last stderr line: {line}"),
-    None => reason,
+  let exit = match child.wait().await {
+    Ok(status) => format!("ssh ended with {status}"),
+    Err(error) => format!("waiting for ssh failed: {error}"),
+  };
+  let last_stderr = match timeout(Duration::from_secs(STDERR_DRAIN_SECONDS), stderr_reader).await {
+    Ok(Ok(line)) => line,
+    Ok(Err(error)) => {
+      tracing::warn!(target: "charliebot_triggers", host = %host, error = %error, "held_session_stderr_failed");
+      None
+    }
+    Err(_) => {
+      tracing::warn!(target: "charliebot_triggers", host = %host, "held_session_stderr_undrained");
+      None
+    }
+  };
+  match last_stderr {
+    Some(line) => format!("{reason}; {exit}; last stderr line: {line}"),
+    None => format!("{reason}; {exit}"),
   }
 }
 
@@ -527,6 +543,8 @@ fn dispatch(shared: &StdMutex<State>, host: &str, end: HeldEnd) {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
   use super::*;
 
   #[test]
@@ -535,5 +553,122 @@ mod tests {
     assert!(enabled_from_value(Ok("1".to_string())));
     assert!(!enabled_from_value(Ok("0".to_string())));
     assert!(!enabled_from_value(Ok(" False ".to_string())));
+  }
+
+  const TERMINAL: &[&str] = &["COMPLETED"];
+
+  fn timing() -> HeldTiming {
+    HeldTiming { silence: Duration::from_secs(60), reconnect_pause: Duration::from_millis(50) }
+  }
+
+  /// An argv builder whose remote command runs as a local shell command, so each held script runs here. It counts the
+  /// sessions it starts. `exec` makes the shell the script's own process, so killing the session kills the script.
+  fn local_argv(starts: Arc<AtomicUsize>) -> SshArgv {
+    Arc::new(move |_host: &str, remote: &str| {
+      starts.fetch_add(1, Ordering::SeqCst);
+      Ok(vec!["sh".to_string(), "-c".to_string(), format!("exec {remote}")])
+    })
+  }
+
+  fn spawn_sleeper() -> std::process::Child {
+    std::process::Command::new("sleep").arg("600").spawn().expect("spawn a sleeper")
+  }
+
+  fn end_sleeper(mut child: std::process::Child) {
+    child.kill().expect("kill the sleeper");
+    child.wait().expect("reap the sleeper");
+  }
+
+  fn pid_target(host: &str, child: &std::process::Child) -> HeldTarget {
+    HeldTarget::Pid { host: host.to_string(), pid: i64::from(child.id()) }
+  }
+
+  async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !condition() {
+      assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+      sleep(Duration::from_millis(20)).await;
+    }
+  }
+
+  /// Whether the host's session is open: it has an entry, and its task has not ended.
+  fn session_open(held: &HeldSessions, host: &str) -> bool {
+    let state = held.state.lock().expect("held session state is not poisoned");
+    state.hosts.get(host).and_then(|entry| entry.session.as_ref()).is_some_and(|session| !session.task.is_finished())
+  }
+
+  /// The reason one session's close writes, for a command that stands in for the ssh session.
+  async fn close_reason(held: &HeldSessions, command: &str) -> String {
+    let command = command.to_string();
+    let argv: SshArgv =
+      Arc::new(move |_host: &str, _remote: &str| Ok(vec!["sh".to_string(), "-c".to_string(), command.clone()]));
+    run_once(&held.state, "host2", "held script", "synthetic-trigger", &argv, Duration::from_secs(5)).await
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_held_session_stays_open_while_its_triggers_are_attached() {
+    let cases = [("host2", 1), ("host2", 2), ("host2", 3), ("host2", 4), ("host2", 5), ("host3", 1), ("host3", 2)];
+    for (host, count) in cases {
+      let starts = Arc::new(AtomicUsize::new(0));
+      let held = HeldSessions::new(true, local_argv(Arc::clone(&starts)), timing(), TERMINAL);
+      let sleepers: Vec<_> = (0..count).map(|_| spawn_sleeper()).collect();
+      let mut watches = Vec::new();
+      for (index, sleeper) in sleepers.iter().enumerate() {
+        watches.push(held.watch(&format!("synthetic-trigger-{index}"), vec![pid_target(host, sleeper)]));
+        // Each new trigger reopens the host's session, so the next trigger waits until that session has started.
+        wait_until(|| starts.load(Ordering::SeqCst) > index, "the session start").await;
+      }
+      sleep(Duration::from_secs(1)).await;
+      assert_eq!(starts.load(Ordering::SeqCst), count, "{host} with {count} triggers: no close and no reopen");
+      assert!(session_open(&held, host), "{host} with {count} triggers: the session is open");
+      drop(watches);
+      for sleeper in sleepers {
+        end_sleeper(sleeper);
+      }
+    }
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_held_session_stays_open_until_its_last_trigger_ends() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let held = HeldSessions::new(true, local_argv(Arc::clone(&starts)), timing(), TERMINAL);
+    let host = "host2";
+    let first = spawn_sleeper();
+    let second = spawn_sleeper();
+    let first_pid = i64::from(first.id());
+    let second_pid = i64::from(second.id());
+    let mut first_watch = held.watch("synthetic-first", vec![pid_target(host, &first)]);
+    wait_until(|| starts.load(Ordering::SeqCst) >= 1, "the first session").await;
+    let mut second_watch = held.watch("synthetic-second", vec![pid_target(host, &second)]);
+    wait_until(|| starts.load(Ordering::SeqCst) >= 2, "the reopened session").await;
+
+    end_sleeper(first);
+    let end = timeout(Duration::from_secs(20), first_watch.recv()).await.expect("the first trigger's end arrives");
+    assert_eq!(end, HeldEnd::Pid { host: host.to_string(), pid: first_pid });
+    assert!(session_open(&held, host), "the second trigger keeps the session open");
+
+    end_sleeper(second);
+    let end = timeout(Duration::from_secs(20), second_watch.recv()).await.expect("the second trigger's end arrives");
+    assert_eq!(end, HeldEnd::Pid { host: host.to_string(), pid: second_pid });
+    assert!(session_open(&held, host), "the session stays open while the last trigger is attached");
+
+    drop(first_watch);
+    assert!(session_open(&held, host), "the session stays open while one trigger is still attached");
+    drop(second_watch);
+    wait_until(|| !session_open(&held, host), "the session to close once no trigger is attached").await;
+  }
+
+  #[tokio::test]
+  async fn a_close_writes_the_ssh_exit_and_its_last_stderr_line() {
+    let held = HeldSessions::new(true, local_argv(Arc::new(AtomicUsize::new(0))), timing(), TERMINAL);
+    let with_stderr = close_reason(&held, "echo 'read from master failed: Broken pipe' >&2; exit 255").await;
+    assert_eq!(
+      with_stderr,
+      "the session closed; ssh ended with exit status: 255; last stderr line: read from master failed: Broken pipe"
+    );
+    let killed = close_reason(&held, "kill -9 $$").await;
+    assert!(killed.starts_with("the session closed; ssh ended with signal: 9"), "{killed}");
   }
 }

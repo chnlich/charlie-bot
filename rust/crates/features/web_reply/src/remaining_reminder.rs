@@ -27,8 +27,8 @@ pub const REMAINING_READ_FIELD: &str = REMAINING_SHA256;
 
 /// The reminder's opening: the outcome the agent takes and the boundary the reminder keeps.
 const REMINDER_OPENING: &str = concat!(
-  "Remaining reminder. This turn's cold read of the Remaining list answered no: update Remaining so it shows the ",
-  "milestone change the answer names. The answer is advice; the turn is not blocked.",
+  "Remaining reminder. This turn's cold read of the Remaining list answered no: update Remaining for each change and ",
+  "each item the answer names. The answer is advice; the turn is not blocked.",
 );
 
 /// The reminder for a session whose stored Remaining list is `stored`, or `None` when no reminder applies.

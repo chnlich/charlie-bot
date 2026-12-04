@@ -93,7 +93,7 @@ fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group
   let mut fixture_text = String::new();
   decoder.read_to_string(&mut fixture_text).unwrap();
   let fixture: Value = serde_json::from_str(&fixture_text).unwrap();
-  assert_eq!(fixture["base_commit"], "a572e7ca71858d9ba52f0abc2726fa44213210ac");
+  assert_eq!(fixture["base_commit"], "708b6a84c8f5e16ee8bcb9ecb8d75be1fb8b28bf");
   let cases = fixture["cases"].as_array().unwrap();
   assert_eq!(cases.len(), 21);
   let (key, package, register) = PACKAGES[package_index];

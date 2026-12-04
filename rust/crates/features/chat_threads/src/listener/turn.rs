@@ -129,10 +129,9 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
         continue;
       };
       platform_input = true;
-      if author_of(features, platform.as_ref(), block)? == Author::Operator {
-        continue;
+      if author_of(features, platform.as_ref(), block)? != Author::Operator {
+        operator_only = false;
       }
-      operator_only = false;
       let thread = thread_of(platform.as_ref(), block)
         .with_context(|| format!("input {input} is a {name} message that names no thread"))?;
       concerned.push(ConcernedThread { name, platform: Arc::clone(platform), thread });
@@ -681,6 +680,20 @@ mod tests {
       !home.refused(&caller).await,
       "a whole-channel place names no thread, so no colleague's thread concerns it"
     );
+  }
+
+  #[tokio::test]
+  async fn a_trigger_mixed_with_an_operator_platform_input_concerns_that_inputs_thread() {
+    let home = Home::new().await;
+    home.listen_to(CHANNEL_KEY).await;
+    let events = vec![
+      sent_by("evt-colleague", THREAD_A, COLLEAGUE),
+      operator_mention("evt-mention", THREAD_A),
+      scheduled_trigger("evt-schedule"),
+    ];
+    let caller = home.launch_run("run-operator-input-and-trigger", events, &["evt-mention", "evt-schedule"]).await;
+
+    assert!(home.refused(&caller).await, "the platform input concerns thread A, even with a whole-channel listener");
   }
 
   #[tokio::test]

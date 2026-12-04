@@ -1182,8 +1182,14 @@ async fn hold_and_publish<R: LandRemote>(
       round.sha = head;
       round.head_pushed_at = Some(now_rfc3339());
       round.snapshot = None;
-      if claim.beat(&round.sha).await? != land_queue::Pushed::Done {
+      if let land_queue::Renewal::Removed(err) = claim.renew_on(&round.sha).await? {
         // A newer landing call replaced this head's entry; the worktree's branch holds the head it serves.
+        tracing::info!(
+          target: "charliebot_tasks",
+          holder = %claim.holder,
+          error = %err,
+          "land_queue_heartbeat_superseded"
+        );
         claim.release().await?;
         return Ok(QueueEnd::Superseded);
       }
@@ -1271,23 +1277,26 @@ async fn hold_and_publish<R: LandRemote>(
   )
 }
 
-/// Renews the turn's heartbeat when it is due. A refused renewal ends the holder: when a newer landing call replaced
-/// the queued landing, the landing is superseded and the turn is released; otherwise the refs were removed under the
-/// holder and that is an error.
+/// Renews the turn's heartbeat when it is due. A refused push keeps the turn while origin still holds its refs at the
+/// sha this landing wrote, as `Claim::renew_on` reads them. Otherwise the refs are gone or moved: when a newer landing
+/// call replaced the queued landing, the landing is superseded and the turn is released; otherwise the refs were
+/// removed under the holder and that is an error.
 async fn keep_turn_alive(
   lane: &Lane<'_>,
   claim: &mut land_queue::Claim,
   sha: &str,
 ) -> anyhow::Result<Option<QueueEnd>> {
-  if !claim.beat_due(lane.cadence) {
-    return Ok(None);
-  }
-  let parent = claim.parent.clone();
-  let land_queue::Pushed::Refused(err) = claim.beat(&parent).await? else {
+  let land_queue::Renewal::Removed(err) = claim.renew_if_due(lane.cadence).await? else {
     return Ok(None);
   };
   claim.release().await?;
   if superseded(lane.ctx, lane.queued)? {
+    tracing::info!(
+      target: "charliebot_tasks",
+      holder = %claim.holder,
+      error = %err,
+      "land_queue_heartbeat_superseded"
+    );
     return Ok(Some(QueueEnd::Superseded));
   }
   anyhow::bail!("the landing queue refs of {} were removed while {sha} held the turn: {err}", claim.holder)

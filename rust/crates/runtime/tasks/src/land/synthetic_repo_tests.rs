@@ -1901,6 +1901,128 @@ async fn a_waiter_whose_entry_is_gone_when_its_heartbeat_is_declined_reports_the
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_holder_whose_heartbeat_push_is_refused_keeps_the_turn_and_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let a_work = task_clone(root.path(), "task-a");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let a = venue(&a_work, "task-a", SESSION_A);
+  let sha_a = head(&a_work);
+  write_landing_record(&a.session_dir, &queue_record(401, &sha_a)).expect("the landing record is written");
+  let flag = root.path().join("decline-flag");
+  let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
+  let remote = QueueRemote::new(&remote_work, &[(&sha_a, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+  // The queued command passes CI before it queues; the holder then waits on CI, so its heartbeats fall due while it
+  // holds the turn.
+  remote.answer(&sha_a, std::iter::once(CiVerdict::Pass).chain(std::iter::repeat_n(CiVerdict::Waiting, 400)).collect());
+  let registry = Registry::new();
+  let site = land_queue::Site { worktree: a_work.clone() };
+  let mut a_run = Box::pin(queued_landing(&a, &registry, &home, &sha_a, &remote, CADENCE, Duration::from_secs(60)));
+  wait_for_turn(&site, &mut a_run).await;
+  // Origin refuses the holder's next heartbeat while the turn and the entry still hold the sha it wrote.
+  fs::write(&flag, land_queue::TURN_REF).expect("the decline flag is written");
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while !declined.exists() {
+      tokio::select! {
+        result = a_run.as_mut() => panic!(
+          "the holder ended before the test saw its heartbeat refused: {}",
+          match result {
+            Ok(QueueEnd::Record(record)) => format!("with state {}", record.state),
+            Ok(QueueEnd::Superseded) => "superseded".to_string(),
+            Err(error) => format!("with error {error:#}"),
+          }
+        ),
+        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+      }
+    }
+  })
+  .await
+  .expect("a heartbeat push was refused within 30 s");
+  // The refusals stop, so a later heartbeat renews the turn and the holder lands.
+  fs::remove_file(&flag).expect("the decline flag is removed");
+  let end = a_run.await;
+  assert_eq!(landed_record(end, "A").state, STATE_LANDED);
+  assert_eq!(main_subjects(&a_work).await.last().map(String::as_str), Some("task-a.txt"));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_holder_whose_refs_are_gone_when_its_heartbeat_is_refused_reports_the_removal() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let a_work = task_clone(root.path(), "task-a");
+  let remote_work = task_clone(root.path(), "remote-work");
+  let home = root.path().join("home");
+  fs::create_dir_all(&home).expect("the home is created");
+  let a = venue(&a_work, "task-a", SESSION_A);
+  let sha_a = head(&a_work);
+  write_landing_record(&a.session_dir, &queue_record(402, &sha_a)).expect("the landing record is written");
+  let remote = QueueRemote::new(&remote_work, &[(&sha_a, "2026-11-27T00:00:01Z")], "2026-11-27T00:00:09Z");
+  remote.answer(&sha_a, std::iter::once(CiVerdict::Pass).chain(std::iter::repeat_n(CiVerdict::Waiting, 400)).collect());
+  let registry = Registry::new();
+  let site = land_queue::Site { worktree: a_work.clone() };
+  let mut a_run = Box::pin(queued_landing(&a, &registry, &home, &sha_a, &remote, CADENCE, Duration::from_secs(60)));
+  wait_for_turn(&site, &mut a_run).await;
+  // Another client removes the turn and the entry, so the holder's next heartbeat is refused and finds them gone.
+  let view = site.read().await.expect("the queue reads");
+  let turn = view.turn.clone().expect("the turn is held");
+  let mut changes = vec![land_queue::Change::Delete { refname: land_queue::TURN_REF.to_string(), from: turn.sha }];
+  changes.extend(
+    view
+      .entries
+      .iter()
+      .map(|(_, beat)| land_queue::Change::Delete { refname: beat.refname.clone(), from: beat.sha.clone() }),
+  );
+  assert_eq!(site.push(&changes).await.expect("the refs are removed"), land_queue::Pushed::Done);
+  let error = a_run.await.err().expect("the holder reports the removal");
+  let text = format!("{error:#}");
+  assert!(text.contains("were removed while"), "{text}");
+  assert!(text.contains("failed to push"), "the error names git's reason: {text}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_holder_whose_heartbeat_is_refused_after_a_newer_call_moved_its_entry_ends_superseded() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let a_work = task_clone(root.path(), "task-a");
+  let a = venue(&a_work, "task-a", SESSION_A);
+  let site = land_queue::Site { worktree: a_work.clone() };
+  let sha_a = head(&a_work);
+  write_landing_record(&a.session_dir, &queue_record(403, &sha_a)).expect("the landing record is written");
+  let owner = land_queue::owner_token(SESSION_A).expect("the session id names a token");
+  let name = land_queue::EntryName::new(1_000, 403, &owner);
+  let mut claim = land_queue::Claim::enter(&site, &name, &sha_a).await.expect("the holder enters the queue");
+  assert_eq!(claim.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  // A newer landing call of the same PR writes its record and moves the entry to its head.
+  commit(&a_work, "two.txt", "two\n");
+  let sha_b = head(&a_work);
+  write_landing_record(&a.session_dir, &queue_record(403, &sha_b)).expect("the newer landing record is written");
+  land_queue::Claim::enter_or_resume(&site, &name, &sha_b).await.expect("the newer call moves the entry");
+  let prev = queue_record(403, &sha_a);
+  let registry = Registry::new();
+  let lane = Lane {
+    ctx: &a,
+    registry: &registry,
+    home: root.path(),
+    prev: &prev,
+    gated: true,
+    cadence: CADENCE,
+    queued: &sha_a,
+  };
+  // The holder's heartbeat is due and origin refuses it: the entry now holds the newer call's heartbeat.
+  tokio::time::sleep(CADENCE.beat * 2).await;
+  let end = keep_turn_alive(&lane, &mut claim, &sha_a).await.expect("the superseded holder ends without an error");
+  assert!(matches!(end, Some(QueueEnd::Superseded)), "a newer call superseded the holder");
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.turn.is_none(), "the superseded holder released the turn");
+  assert_eq!(view.entry_of(403, &owner).map(|(_, beat)| beat.parent.clone()), Some(sha_b));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_removes_its_entry() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   synthetic_queue_repo(root.path(), "main");

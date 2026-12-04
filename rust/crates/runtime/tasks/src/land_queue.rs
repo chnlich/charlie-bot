@@ -244,10 +244,11 @@ pub enum Step {
 /// What a heartbeat renewal found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Renewal {
-  /// The claim still holds its entry: no renewal was due, the renewal landed, or a refused push left the entry in
-  /// place.
+  /// The claim still holds its refs: no renewal was due, the renewal landed, or a refused push left each held ref at
+  /// the sha the claim last wrote.
   Held,
-  /// Origin no longer holds the entry at the sha the claim last wrote. The reason is git's stderr for the refused push.
+  /// Origin no longer holds a ref this claim holds at the sha it last wrote. The reason is git's stderr for the refused
+  /// push.
   Removed(String),
 }
 
@@ -567,7 +568,9 @@ impl Claim {
     self.beat_at.elapsed() >= cadence.beat
   }
 
-  /// Moves the held refs to a new heartbeat on `parent`. `Pushed::Refused` means a ref is no longer this claim's.
+  /// Moves the held refs to a new heartbeat on `parent`. A `Pushed::Refused` leaves the claim as it was: the held refs
+  /// keep the sha this claim last wrote. Callers that must tell a transient refusal from a removed ref read it back
+  /// through `renew_on`.
   pub async fn beat(&mut self, parent: &str) -> anyhow::Result<Pushed> {
     let sha = self.site.commit_beat(parent, &self.holder).await?;
     let mut changes = Vec::new();
@@ -594,34 +597,43 @@ impl Claim {
     Ok(pushed)
   }
 
-  /// Renews the heartbeat when it is due. A refused renewal is read back: when origin still holds this claim's entry at
-  /// the sha the claim last wrote, the refusal was a failed push, so the claim keeps its place and logs the refusal's
-  /// stderr. Otherwise the entry is gone or moved, and `Removed` carries git's stderr as the reason.
+  /// Renews the heartbeat when it is due, on the claim's parent. A refused push is read back as `renew_on` describes.
   pub async fn renew_if_due(&mut self, cadence: Cadence) -> anyhow::Result<Renewal> {
     if !self.beat_due(cadence) {
       return Ok(Renewal::Held);
     }
     let parent = self.parent.clone();
-    let Pushed::Refused(err) = self.beat(&parent).await? else {
-      return Ok(Renewal::Held);
-    };
-    if self.entry_holds_lease().await? {
-      eprintln!(
-        "heartbeat of {} was refused while its entry still holds its sha; it keeps its place: {err}",
-        self.holder
-      );
-      return Ok(Renewal::Held);
-    }
-    Ok(Renewal::Removed(err))
+    self.renew_on(&parent).await
   }
 
-  /// Whether origin still holds this claim's entry at the sha this claim last wrote, read from origin now.
-  async fn entry_holds_lease(&self) -> anyhow::Result<bool> {
-    let Some(entry) = &self.entry else {
-      return Ok(false);
+  /// Moves the held refs to a new heartbeat on `parent` and reads back a refused push. When origin still holds each
+  /// held ref at the sha this claim last wrote, the refusal left the refs in place: the claim logs git's stderr, takes
+  /// `parent` as the parent of its next heartbeat, and renews at the next beat that falls due, one beat interval
+  /// later. Otherwise a held ref is gone or moved, and `Removed` carries git's stderr as the reason.
+  pub async fn renew_on(&mut self, parent: &str) -> anyhow::Result<Renewal> {
+    let Pushed::Refused(err) = self.beat(parent).await? else {
+      return Ok(Renewal::Held);
     };
+    if !self.held_refs_hold().await? {
+      return Ok(Renewal::Removed(err));
+    }
+    eprintln!("heartbeat of {} was refused while its refs still hold their sha; it keeps them: {err}", self.holder);
+    self.parent = parent.to_string();
+    self.beat_at = Instant::now();
+    Ok(Renewal::Held)
+  }
+
+  /// Whether origin holds each ref this claim holds at the sha this claim last wrote, read from origin now. Each such
+  /// sha is a heartbeat that names this holder. A ref that a newer call of the same owner moved to its own heartbeat
+  /// fails this check although its name is unchanged.
+  async fn held_refs_hold(&self) -> anyhow::Result<bool> {
     let view = self.site.read().await?;
-    Ok(view.entries.iter().any(|(_, beat)| beat.refname == entry.refname && beat.sha == entry.sha))
+    let turn_holds = self.turn.as_ref().is_none_or(|sha| view.turn.as_ref().is_some_and(|turn| &turn.sha == sha));
+    let entry_holds = self
+      .entry
+      .as_ref()
+      .is_none_or(|entry| view.entries.iter().any(|(_, beat)| beat.refname == entry.refname && beat.sha == entry.sha));
+    Ok(turn_holds && entry_holds)
   }
 
   /// Deletes the refs this claim still holds. A ref that a pruner or a newer head moved is forgotten, and the rest are
@@ -834,12 +846,9 @@ async fn run_under_turn(claim: &mut Claim, merge_cmd: &str, cadence: Cadence) ->
     tokio::select! {
       status = child.wait() => break status.context("the merge command failed to report its status")?,
       _ = tokio::time::sleep(cadence.poll) => {
-        if claim.beat_due(cadence) {
-          let parent = claim.parent.clone();
-          if let Pushed::Refused(err) = claim.beat(&parent).await? {
-            child.kill().await.context("could not stop the merge command after its turn was lost")?;
-            anyhow::bail!("the turn of {} was lost while its merge ran: {err}", claim.holder);
-          }
+        if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
+          child.kill().await.context("could not stop the merge command after its turn was lost")?;
+          anyhow::bail!("the turn of {} was lost while its merge ran: {err}", claim.holder);
         }
       }
     }
@@ -1041,8 +1050,8 @@ pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<Str
 }
 
 /// One step toward the turn: renews the heartbeat when it is due, then takes the turn when the queue lets this claim.
-/// A renewal that finds the entry removed is an error; a refused push that leaves the entry in place keeps the claim
-/// waiting at its key.
+/// A renewal that finds a held ref removed is an error; a refused push that leaves the held refs in place keeps the
+/// claim waiting at its key.
 pub async fn turn_step(claim: &mut Claim, cadence: Cadence) -> anyhow::Result<Step> {
   if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
     anyhow::bail!("the queue entry of {} was removed while it waited: {err}", claim.holder);

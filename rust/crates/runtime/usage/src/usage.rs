@@ -15,7 +15,7 @@ use charliebot_registry::usage::{
 use charliebot_registry::{FeatureContext, Registry, RegistryError};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::RunKind;
-use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, UnnamedPass};
+use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -189,7 +189,10 @@ impl UsageFold {
           | event_types::TOOL_PROGRESS,
         ) => {}
         Some(other) => unnamed.note("event type", other, Some(source)),
-        // A record with no `type` is counted under the name `<absent>`.
+        // A record with no `type` that carries a `session_id` is a session-attach marker. The store's interval scan
+        // reads it as a session start (`message_events::interval_scan`), and it carries no usage figure. A record with
+        // neither is counted under the name `<absent>`.
+        None if is_untyped_session_marker(*event) => {}
         None => unnamed.note("event type", "<absent>", Some(source)),
       }
     }
@@ -952,6 +955,21 @@ mod tests {
     let text = log.text();
     assert_eq!(text.matches("store_fold_unnamed_type").count(), 1, "{text}");
     assert!(text.contains("count=1000") && text.contains("<absent>"), "{text}");
+  }
+
+  #[test]
+  fn a_session_marker_is_skipped_but_untyped_and_malformed_types_still_log() {
+    let events = vec![
+      json!({"session_id": "ses_synthetic", "id": "marker", "timestamp": "2026-08-18T23:24:02Z"}),
+      json!({"id": "fault", "content": "x"}),
+      json!({"type": 7, "session_id": "ses_malformed", "id": "malformed", "content": "x"}),
+    ];
+    let log = LogCapture::default();
+    let _capture = log.install();
+    fold_usage(&event_refs(&events), RunKind::Work, &registry(), None).unwrap();
+    let text = log.text();
+    assert_eq!(text.matches("store_fold_unnamed_type").count(), 1, "{text}");
+    assert!(text.contains("count=2") && text.contains("<absent>"), "{text}");
   }
 
   #[test]

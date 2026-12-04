@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use charliebot_core::event_types::{self, EventFields};
 use serde_json::{Value, json};
 
-use crate::chat_event_type::{ChatEventType, UnnamedPass};
+use crate::chat_event_type::{ChatEventType, UnnamedPass, is_untyped_session_marker};
 use crate::{StoreError, StoreResult};
 
 const ATTACHED_FILES_MARKER: &str = "\n\n[Attached files]\n";
@@ -150,9 +150,8 @@ fn interval_scan<'a, E: EventFields + 'a>(events: impl IntoIterator<Item = &'a E
   for (index, event) in indexed_events {
     let type_value = event.field("type");
     let has_session_id = event.field("session_id").is_some_and(event_types::is_truthy);
-    let no_type = type_value.is_none_or(E::is_null);
     match ChatEventType::of(type_value.and_then(EventFields::as_str_field)) {
-      ChatEventType::Untyped if no_type && has_session_id => interval_start = Some(index),
+      ChatEventType::Untyped if is_untyped_session_marker(event) => interval_start = Some(index),
       ChatEventType::SessionAttached if has_session_id => interval_start = Some(index),
       ChatEventType::DiscordReply => {}
       ChatEventType::SlackReply => {}

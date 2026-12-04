@@ -13,7 +13,12 @@
 
 use std::collections::BTreeMap;
 
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, EventFields};
+
+/// Whether a record is a legacy session marker with no event type.
+pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
+  event.field("type").is_none_or(E::is_null) && event.field("session_id").is_some_and(event_types::is_truthy)
+}
 
 /// The stored `type` of a chat record.
 #[derive(Clone, Debug, PartialEq, Eq)]

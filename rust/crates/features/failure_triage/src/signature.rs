@@ -483,7 +483,8 @@ fn match_cause(text: &str) -> Option<String> {
     text
   };
   let folded = text.to_ascii_lowercase();
-  for (index, pattern) in PATTERNS.iter().enumerate() {
+  let indexed_patterns = PATTERNS.iter().enumerate();
+  for (index, pattern) in indexed_patterns {
     if !pattern_may_match(index, text, &folded) {
       continue;
     }

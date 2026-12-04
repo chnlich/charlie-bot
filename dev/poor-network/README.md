@@ -698,7 +698,10 @@ tree when it ends; a run that is killed leaves the tree, which the next person r
 ## Relay for the perf loop
 
 `relay.mjs` runs the same shaping proxy as a command, so a trial server's loads cross the bench's link without the
-browser. The perf loop's slow-network measure starts it against the trial's `CHARLIEBOT_SERVE_URL`:
+browser. `perf-side.sh` starts `relay.mjs` only as a startup check (`dev/improve/page-load/perf-side.sh:80`), and the
+page loads cross the bench's link through the in-process link (`startLink` in
+`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:369`). Both facts were read
+at origin/main 024acae526.
 
 ```sh
 node dev/poor-network/relay.mjs --target "$CHARLIEBOT_SERVE_URL"

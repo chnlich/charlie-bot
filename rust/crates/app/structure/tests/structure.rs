@@ -860,6 +860,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "master_runs", owner: "runtime/store", hint: "Use `charliebot_store::layout::master_runs_dir`." },
   OwnerRow { name: "archives", owner: "runtime/store", hint: "Use `charliebot_store::layout::archives_dir`." },
   OwnerRow {
+    name: "received_at",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::session_turn::RECEIVED_AT_FIELD`, the key of a turn input's receipt time.",
+  },
+  OwnerRow {
     name: "launch_prompt.md",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME`.",

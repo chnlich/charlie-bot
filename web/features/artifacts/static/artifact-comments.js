@@ -79,10 +79,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var artifactPath = artifactPathFromPath(window.location.pathname);
     var sessionNameCache = {};
     var sessionNameRequests = {};
-    // The archived refusal the target session's detail carries, cached by the name fetch: the refusal
-    // message, or null while the session can take a send. An id the cache lacks is one whose detail
-    // fetch has not answered yet.
-    var sessionRoutableCache = {};
     var hovered = null;
     var hideTimer = null;
     var trigger = null;
@@ -427,7 +423,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var request = fetchSessionDetail(id).then(function(data) {
         var name = data && data.name ? String(data.name).trim() : '';
         sessionNameCache[id] = name || fallbackSessionLabel(id);
-        sessionRoutableCache[id] = archivedRefusalOf(data);
         delete sessionNameRequests[id];
         return sessionNameCache[id];
       }).catch(function(err) {
@@ -437,14 +432,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       sessionNameRequests[id] = request;
       return request;
-    }
-
-    // The refusal for the session detail the server answers a session fetch with, or null when the session can take
-    // a send. An archived primary session is unroutable: POST /api/chat/{id}/message admits to {id} directly without
-    // redirecting to a successor, so sending would reopen the archived session.
-    function archivedRefusalOf(detail) {
-      if (!detail || !detail.archived) return null;
-      return 'Cannot send: this page\'s primary session is archived.';
     }
 
     function ensureTargetSessionName() {
@@ -1265,9 +1252,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // last send did. Null when Send is ready and no send has reported.
     function trayStatusOf() {
       if (!resolveTargetSessionId()) return {text: NO_SESSION_MESSAGE, error: true};
-      if (trayStage === 'checking') {
-        return {text: 'Checking that the target session can receive the message.', error: false};
-      }
       if (trayStage === 'sending') {
         return {
           text: 'Sending to ' + sessionLabelOf(sendTarget) +
@@ -1335,8 +1319,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       tray.setAttribute('data-cbc-mode', mode);
       tray.setAttribute('data-cbc-open', String(open));
       trayHeader.textContent = 'Pending (' + pending.length + ')' + targetSuffix;
-      traySendBtn.textContent = trayStage === 'checking'
-        ? 'Checking' : idle ? 'Send ' + pending.length + (bottom ? '' : targetSuffix) : 'Sending';
+      traySendBtn.textContent = idle ? 'Send ' + pending.length + (bottom ? '' : targetSuffix) : 'Sending';
       trayExpandText.textContent = expanded ? 'Hide list' : 'Show list';
       setIcon(trayExpandIcon, expanded ? 'expand-up' : 'expand-down', 12);
       trayExpandButton.setAttribute('aria-expanded', String(expanded));
@@ -1611,38 +1594,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     // The one send of the tray: every pending entry, picks and comments, goes as one message to the comment target at
-    // once. The target is the one the click names. While the post is in flight Send stays disabled; entries that land
+    // once. The target is the one the click names, archived or not: the server admits the message to that session and
+    // reopens it, as it does for a typed message. While the post is in flight Send stays disabled; entries that land
     // leave the list. Every outcome sets the tray's status line.
-    // The send checks the target session first: an archived primary session is refused in the tray and the entries stay
-    // pending. The check reads the session as it is now, so an archive that lands after the page loaded is caught too.
     function sendBatch() {
       var target = resolveTargetSessionId();
       if (!target || pending.length === 0 || trayStage !== 'editing') return;
       var batch = batchOrder(pending);
-      var message = buildBatchMessage(batch);
-      var count = batch.length;
-      trayStage = 'checking';
-      trayNotice = null;
-      refreshTray();
-      fetchSessionDetail(target).then(function(detail) {
-        var refusal = archivedRefusalOf(detail);
-        sessionRoutableCache[target] = refusal;
-        if (refusal) {
-          trayStage = 'editing';
-          trayNotice = {text: refusal, error: true};
-          refreshTray();
-          return;
-        }
-        startSend(target, batch, message, count);
-      }, function(err) {
-        trayStage = 'editing';
-        console.error('Batch session check failed:', err);
-        trayNotice = {
-          text: 'Not sent: ' + endWithPeriod(err.message) + ' The entries are still pending; press Send to try again.',
-          error: true,
-        };
-        refreshTray();
-      });
+      startSend(target, batch, buildBatchMessage(batch), batch.length);
     }
 
     function startSend(target, batch, message, count) {

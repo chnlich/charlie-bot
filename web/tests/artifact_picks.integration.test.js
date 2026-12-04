@@ -11,6 +11,7 @@
 // - two picks and one comment share one tray and one Send; the Send posts one message at once, to the session a
 //   comment on the page reaches (the session named in the address, or the session the app shows inside the plan
 //   panel);
+// - a send from a page opened on its own reaches its archived session, and the tray reports it sent;
 // - the bottom-sheet tray folds to one line and expands on tap; with every question picked neither the no-pick line
 //   nor Rest as recommended shows, and with nothing pending no panel covers the plan.
 //
@@ -71,7 +72,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // address the page is served at, so a genre's own file name reaches the page's pick pattern. `sessionDetail`
 // is the body the fake server answers each session fetch with.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
-  sessionDetail = {name: 'Viewing session'}, sessionDetailDelayMs = 0) {
+  sessionDetail = {name: 'Viewing session'}) {
   const template = fs.readFileSync(sourcePath, 'utf8');
   const tags = `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>\n` +
     `<script>${iconTableScript()}</script>\n` +
@@ -110,12 +111,8 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     }
     // The tray names its target session; a name the server does not answer would fall back to the page owner.
     if (req.method === 'GET' && url.pathname.startsWith('/api/sessions/')) {
-      const sendSessionDetail = () => {
-        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
-        res.end(JSON.stringify(sessionDetail));
-      };
-      if (sessionDetailDelayMs) setTimeout(sendSessionDetail, sessionDetailDelayMs);
-      else sendSessionDetail();
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+      res.end(JSON.stringify(sessionDetail));
       return;
     }
     if (req.method === 'GET' && statics[url.pathname]) {
@@ -196,10 +193,9 @@ async function withPlanPage(check, {
   reply,
   pagePath = PAGE_PATH,
   sessionDetail,
-  sessionDetailDelayMs = 0,
 } = {}) {
   const sent = [];
-  const {server, base} = await serve(sent, source, reply, pagePath, sessionDetail, sessionDetailDelayMs);
+  const {server, base} = await serve(sent, source, reply, pagePath, sessionDetail);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
@@ -687,18 +683,19 @@ test('a not-a-question pick on a high-consequence recommendation carries the ful
   });
 });
 
-test('a send to an archived primary session is refused and the tray reports the reason', async () => {
+test('a send from a page opened on its own reaches its archived session and the tray reports the send', async () => {
   await withPlanPage(async (page, sent) => {
     await page.evaluate(ONE_PICK);
     await sleep(FRAME_WAIT_MS);
     await page.evaluate(CLICK_SEND);
     await sleep(SEND_WAIT_MS);
 
-    assert.deepEqual(sent, [], 'nothing is posted to the archived session');
-    assert.equal(await page.evaluate(TRAY_ITEMS), 1, 'the pick stays pending');
-    assert.equal(await page.evaluate(TRAY_STATUS_IS_ERROR), true);
-    assert.match(await page.evaluate(TRAY_STATUS), /archived/);
-  }, {sessionDetail: {name: 'Viewing session', archived: true, successor_session_id: 'next-session'}});
+    assert.equal(sent.length, 1, 'one message is posted');
+    assert.equal(sent[0].session, OWNER, 'the post names the session the page address names');
+    assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the sent pick leaves the tray');
+    assert.equal(await page.evaluate(TRAY_STATUS_IS_ERROR), false, 'the send is not an error');
+    assert.match(await page.evaluate(TRAY_STATUS), /^Sent 1 to /);
+  }, {url: PAGE_PATH, sessionDetail: {name: 'Owner', archived: true, successor_session_id: 'next-session'}});
 });
 
 test('picks and a comment from a page in the plan panel reach the session the app shows, not the page owner', async () => {
@@ -919,40 +916,36 @@ if (TASK_A_SHOTS_PREFIX) {
         await saveTaskAShot(page, viewport, 'ready-to-send');
 
         await page.evaluate(CLICK_SEND);
-        await sleep(60);
-        assert.equal(await page.evaluate('document.querySelector(".__cbc-tray-send").textContent'), 'Checking',
-          'the send preflight state is visible');
-        assert.match(await page.evaluate(TRAY_STATUS), /Checking that the target session can receive/);
-        const checkingReport = await page.evaluate(`(${coverProbe})()`);
-        assertCoverClear(checkingReport, 'checking state');
-        await saveTaskAShot(page, viewport, 'checking-session');
         await sleep(SEND_WAIT_MS);
-        assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the checked send delivers once the preflight passes');
+        assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the send delivers the pick and the comment');
+        assert.match(await page.evaluate(TRAY_STATUS), /^Sent 2 to /);
         await page.evaluate(SCROLL_TO_NOT_A_QUESTION);
         await sleep(60);
         assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").disabled'), true,
           'the answered question disables its not-a-question button');
         await saveTaskAShot(page, viewport, 'answered');
-      }, {viewport, source: COVER_PAGE_PATH, sessionDetailDelayMs: 500});
+      }, {viewport, source: COVER_PAGE_PATH});
 
-      await withPlanPage(async (page) => {
+      await withPlanPage(async (page, sent) => {
         await page.evaluate('document.querySelector(".__cbc-pick-naq").click()');
         await sleep(FRAME_WAIT_MS);
         assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").getAttribute("aria-pressed")'),
           'true', 'the not-a-question pick is selected before the archived send');
         await page.evaluate(CLICK_SEND);
         await sleep(SEND_WAIT_MS);
-        assert.equal(await page.evaluate(TRAY_ITEMS), 1, 'the refused pick stays pending');
-        assert.equal(await page.evaluate(TRAY_STATUS_IS_ERROR), true, 'the archive refusal is an error');
-        assert.match(await page.evaluate(TRAY_STATUS), /archived/);
+        assert.equal(sent.length, 1, 'the send posts to the archived session');
+        assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'the sent pick leaves the tray');
+        assert.equal(await page.evaluate(TRAY_STATUS_IS_ERROR), false, 'the send is not an error');
+        assert.match(await page.evaluate(TRAY_STATUS), /^Sent 1 to /);
         await page.evaluate(SCROLL_TO_NOT_A_QUESTION);
         const archivedReport = await page.evaluate(`(${coverProbe})()`);
-        assertCoverClear(archivedReport, 'archived-session refusal state');
-        await saveTaskAShot(page, viewport, 'archived-session');
+        assertCoverClear(archivedReport, 'archived-session sent state');
+        await saveTaskAShot(page, viewport, 'archived-session-sent');
       }, {
         viewport,
         source: COVER_PAGE_PATH,
-        sessionDetail: {name: 'Viewing session', archived: true, successor_session_id: 'next-session'},
+        url: PAGE_PATH,
+        sessionDetail: {name: 'Owner', archived: true, successor_session_id: 'next-session'},
       });
     });
   }

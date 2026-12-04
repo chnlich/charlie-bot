@@ -2026,7 +2026,10 @@ test('the not-a-question pick toggles, stays mutually exclusive with option pick
       'the message carries the full recommendation line');
   });
 
-test('a send to an archived primary session fails fast in the tray even when a successor exists', async () => {
+// An archived primary session takes a page send as a typed message does: the post names the session the page
+// address names, the server reopens it, and the tray reports the send. The successor a session detail names plays no
+// part in the send.
+test('a send to an archived primary session posts to it and the tray reports the send', async () => {
   for (const successor of [null, 'next-session']) {
     const calls = [];
     const clock = manualTimers();
@@ -2053,46 +2056,10 @@ test('a send to an archived primary session fails fast in the tray even when a s
     await flushPromises(3);
     clickElement(traySend(body));
     await flushPromises(5);
-    assert.equal(postsOf(calls).length, 0, 'nothing is posted to an archived primary session');
-    assert.equal(trayItemsOf(body).length, 1, 'the pick stays pending');
+    assert.deepEqual(postsOf(calls).map((call) => call.url), ['/api/chat/owner/message'],
+      'the send reaches the archived primary session itself');
+    assert.equal(trayItemsOf(body).length, 0, 'the sent pick leaves the list');
     const status = findChildByClass(trayOf(body), '__cbc-tray-status');
-    assert.match(status.textContent, /archived/, 'the tray status reports the archived session');
+    assert.match(status.textContent, /^Sent 1 to /, 'the tray status reports the send');
   }
-});
-
-test('a session archived after the page loads is checked again before the pick is sent', async () => {
-  const calls = [];
-  const clock = manualTimers();
-  let detailReads = 0;
-  const fetch = async (url, options = {}) => {
-    calls.push({url, method: options.method || 'GET', body: JSON.parse(options.body || 'null')});
-    if (url.endsWith('/message')) return {ok: true, status: 202, async json() { return {}; }};
-    return {
-      ok: true,
-      status: 200,
-      async json() {
-        detailReads += 1;
-        return detailReads === 1
-          ? {name: 'Owner'}
-          : {name: 'Owner', archived: true, successor_session_id: 'next-session'};
-      },
-    };
-  };
-  const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
-    bodyChildren: [pickForkOne()],
-    serverSessionId: 'owner',
-    fetch,
-    setTimeout: clock.setTimeout,
-  });
-  clickElement(pickButton(forksOf(body)[0], 'keep'));
-  await flushPromises(3);
-  assert.equal(detailReads, 1, 'the page initially sees an open primary session');
-
-  clickElement(traySend(body));
-  await flushPromises(6);
-
-  assert.equal(detailReads, 2, 'the send checks the current session state');
-  assert.equal(postsOf(calls).length, 0, 'nothing is posted after the primary session is archived');
-  assert.equal(trayItemsOf(body).length, 1, 'the pick stays pending');
-  assert.match(findChildByClass(trayOf(body), '__cbc-tray-status').textContent, /archived/);
 });

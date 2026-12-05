@@ -35,6 +35,15 @@ function loadPageModules(context) {
   runStaticModules(context, chatModules());
 }
 
+// A click on a round button. A button whose markup names an inline handler runs it. The explain button names none: its
+// click reaches the document's delegated click listeners, which find the button by its class (`.class` selectors only).
+function pressButton(rig, button) {
+  if (button.onclick) return button.onclick();
+  const target = {closest: (selector) => (button.className.split(/\s+/).includes(selector.slice(1)) ? button : null)};
+  for (const listener of rig.documentListeners.get('click') || []) listener({target});
+  return undefined;
+}
+
 function appendButtonMarkup(parent, html, context) {
   const buttons = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
   let match;
@@ -96,6 +105,8 @@ function loadRoundActionModules(context, wsHandlers) {
     context, {filename: 'templates/js/sidebar/modals.js'});
   context.AbortController = AbortController;
   vm.runInContext(readStatic('view-requests.js'), context, {filename: 'view-requests.js'});
+  vm.runInContext(readPackageStatic('features', 'explain', 'explain-button.js'), context,
+    {filename: 'explain-button.js'});
   vm.runInContext(readPackageStatic('features', 'explain', 'explain.js'), context, {filename: 'explain.js'});
 }
 
@@ -123,6 +134,7 @@ function forYouRig(
   const wsHandlers = new Map();
   const fetchCalls = [];
   const timers = makeEngineTimers();
+  const documentListeners = new Map();
   const context = {
     CSS: {escape: (value) => String(value)},
     SESSION_ID: 'sess-fy',
@@ -140,7 +152,7 @@ function forYouRig(
       return {ok: true, status: 200, json: async () => ({id: 'new-session', round_ratings: {}})};
     },
     document: {
-      addEventListener() {},
+      addEventListener: (type, listener) => documentListeners.set(type, [...(documentListeners.get(type) || []), listener]),
       createElement: (tag) => new FakeElement(tag),
       createTreeWalker: () => ({}),
       querySelector: (selector) => root.querySelector(selector),
@@ -180,7 +192,7 @@ function forYouRig(
   // A worker page hands its sentinel to the engine after the mount, as
   // session-view.js renderSessionView does.
   if (sentinel && profile === 'worker') engine.holdWorkerSentinel(sentinel);
-  return {context, root, stream, sentinel, timers, engine, modalElements, wsHandlers, fetchCalls};
+  return {context, root, stream, sentinel, timers, engine, modalElements, wsHandlers, fetchCalls, documentListeners};
 }
 
 test('worker For you holds one summary card and no transcript or empty-state rows', () => {
@@ -374,7 +386,7 @@ test('For-you and Everything use the same round buttons and action boundaries', 
       : separatorLineFor(rig.root, separatorMessage.event_index).querySelector('.round-buttons');
     const button = buttonsOf(group).find((candidate) => candidate.getAttribute('title') === title);
     assert.ok(button, `${title} exists in ${view}`);
-    button.onclick();
+    pressButton(rig, button);
     assert.equal(rig.modalElements.get('session-action-modal-overlay').classList.contains('flex'), true);
     const firstRequest = rig.fetchCalls.length;
     await rig.context.submitSessionActionModal();
@@ -399,7 +411,8 @@ test('Everything separator HTML carries the round group and no label', () => {
   }), 'sess-fy');
   const hash = crypto.createHash('sha256').update(html).digest('hex');
 
-  assert.equal(hash, 'e61f626d49a1d7857062a61fe687a93fa78b2ebebaa3d9f2800bdeaa0631b09f');
+  // The hash moves with the explain button's markup: it names its round in data attributes, and its click is delegated.
+  assert.equal(hash, '54e62f66acbdcc428ed917afdb02ad453bb9764cbf4500b9f4d9704a19926f06');
   assert.doesNotMatch(html, /response complete/);
   assert.doesNotMatch(html, /separator-label/);
   assert.equal((html.match(/\bseparator-hairline\b/g) || []).length, 2, 'both hairlines stay');
@@ -437,8 +450,9 @@ test('run_end separator HTML is unchanged; ordinary shapes drop only the label',
       '1244e816f399c551fc1dfc1b81668b21fb409b146f66c32bb3c7dfbdb2f712dc'],
     [eMsg('separator', 'noidx-s', '', {thinking_seconds: 4}),
       '1c538b99203e41f01e23b06ea3bf2315842dcbe9c4cf5783e9a89b78fba3b972'],
+    // The explain button's markup, as above, is the only change in this shape.
     [eMsg('separator', 'nosec-s', '', {event_index: 705}),
-      '8e5c1ee17575f02eea339c0bfab6dd5dc0b679d55ede15caa4c8cac1c4c2f757'],
+      '2559971d6c87bc7635cc0714d555e60200734d6ac526930eb9aac485c441db6d'],
   ];
   for (const [msg, expected] of shapes) {
     const html = rig.context.renderMessage(msg, 'sess-fy');
@@ -847,7 +861,7 @@ test('an Explain click in For you opens the panel below the bubble and marks the
   const group = roundGroupFor(rig.root, 701);
   const replyNode = replyOfGroup(group);
   const explain = buttonsOf(group).find((button) => button.classList.contains('explain-toggle'));
-  explain.onclick();
+  pressButton(rig, explain);
   await rig.context.submitSessionActionModal();
   rig.wsHandlers.get('explain_status')({upto: 701, state: 'pending', backend: 'test'});
 
@@ -864,7 +878,7 @@ test('a For-you panel survives the Everything round trip, and closing it drops t
   const rig = forYouRig(replyRound());
   const group = roundGroupFor(rig.root, 701);
   const replyNode = replyOfGroup(group);
-  buttonsOf(group).find((button) => button.classList.contains('explain-toggle')).onclick();
+  pressButton(rig, buttonsOf(group).find((button) => button.classList.contains('explain-toggle')));
   await rig.context.submitSessionActionModal();
   const slot = replyNode.nextElementSibling;
   assert.ok(slot && slot.classList.contains('for-you-panel-slot'));
@@ -890,7 +904,7 @@ test('a For-you panel survives the Everything round trip, and closing it drops t
 
   // A second confirm on the open panel re-fetches in place; the slot holds one
   // panel and no empty slot takes a row gap.
-  buttonsOf(roundGroupFor(rig.root, 701)).find((button) => button.classList.contains('explain-toggle')).onclick();
+  pressButton(rig, buttonsOf(roundGroupFor(rig.root, 701)).find((button) => button.classList.contains('explain-toggle')));
   await rig.context.submitSessionActionModal();
   assert.equal(replyNode.nextElementSibling.querySelectorAll('.explain-panel').length, 1);
 

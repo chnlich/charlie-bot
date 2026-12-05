@@ -52,10 +52,13 @@ function renderRoundRatingButtons(sessionId, roundId) {
     + cbIcon('rate-down', 14) + '</button>';
 }
 
+// A button already in its state is not written: the open session's poll repaints every round button, and a write to a
+// button whose state is unchanged still rewrites its node.
 function applyRoundRatingButtonState(btn, activeRating) {
   const buttonRating = btn.dataset.roundRating;
   const style = ratingStyle(buttonRating);
   const isActive = buttonRating === activeRating;
+  if (btn.getAttribute('aria-pressed') === String(isActive)) return;
   btn.classList.toggle('text-slate-500', !isActive);
   btn.classList.toggle(style.active, isActive);
   btn.classList.toggle(style.hover, !isActive);

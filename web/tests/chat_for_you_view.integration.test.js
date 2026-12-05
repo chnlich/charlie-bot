@@ -729,6 +729,32 @@ test('a For-you reprojection with nothing new rewrites no row and moves no scrol
   assert.equal(rig.root.scrollTop, top, 'the reader stays where the paint put them');
 });
 
+test('a rating repaint of the open session writes no rating button whose state is unchanged', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const ratingButtons = rig.root.querySelectorAll('.round-buttons')
+    .flatMap((group) => buttonsOf(group))
+    .filter((button) => button.dataset.roundRating);
+  assert.ok(ratingButtons.length > 0, 'the fixture paints rating buttons');
+  const writes = [];
+  ratingButtons.forEach((button) => {
+    const setAttribute = button.setAttribute.bind(button);
+    button.setAttribute = (...args) => {
+      writes.push('setAttribute');
+      return setAttribute(...args);
+    };
+    ['add', 'remove', 'toggle'].forEach((name) => {
+      const original = button.classList[name].bind(button.classList);
+      button.classList[name] = (...args) => {
+        writes.push(name);
+        return original(...args);
+      };
+    });
+  });
+  // The open session's poll repaints every round button the page holds with the ratings the server answered.
+  rig.context.Chat.refreshAllRoundRatingButtons({querySelectorAll: () => ratingButtons});
+  assert.deepEqual(writes, [], 'a repaint with the same ratings writes no rating button');
+});
+
 test('a For-you live round adds only its rows, and a reader at the bottom ends there', () => {
   const rig = forYouRig(fixture(), {clampScrollTop: true});
   const writes = countRowWrites(rig.root);

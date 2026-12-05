@@ -12,8 +12,10 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::SectionValue;
 use charliebot_core::paths;
 use charliebot_core::proc_status;
+use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
+use charliebot_store::metadata::TaskProfile;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde::Deserialize;
 use serde_yaml::Value;
@@ -70,8 +72,35 @@ fn parse_args(args: &[OsString]) -> Result<PublishArgs, CliExit> {
 }
 
 fn publish_parsed(args: &PublishArgs, host: &CliHost) -> Result<String, CliExit> {
+  let session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
+  publish_parsed_for_session(args, host, session_id.as_deref())
+}
+
+fn publish_parsed_for_session(args: &PublishArgs, host: &CliHost, session_id: Option<&str>) -> Result<String, CliExit> {
   let config = parse_config(host.cfg.section::<Value>("publish"))?;
+  refuse_unchecked_page(host, &args.artifact, session_id)?;
   publish_artifact(&args.artifact, &config, &args.lane_options)
+}
+
+/// The pre-delivery gate of a manager's page: a page of the calling manager session goes out only when the taste gate
+/// passes it, before anything is copied or the publish command runs. Other callers publish without the gate.
+fn refuse_unchecked_page(host: &CliHost, artifact: &Path, session_id: Option<&str>) -> Result<(), CliExit> {
+  let Some(session_id) = session_id else {
+    return Ok(());
+  };
+  if super::artifact::session_profile(&host.cfg, session_id)? != TaskProfile::Manager.as_str() {
+    return Ok(());
+  }
+  let page =
+    std::fs::canonicalize(artifact).map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
+  let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let refusal = taste
+    .check_delivery_page(&*host.registry, None, &host.cfg.charliebot_home, session_id, &page)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  match refusal {
+    Some(reason) => Err(CliExit::error(reason)),
+    None => Ok(()),
+  }
 }
 
 /// A config section kept as its YAML value until the owning package's reader types it.
@@ -237,12 +266,59 @@ mod tests {
   use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::backend_pool::BackendPool;
   use charliebot_registry::Registry;
+  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_shell_harness::write_executable;
+  use charliebot_store::layout;
   use serde_yaml::Value;
 
   use super::*;
 
   static UMASK_LOCK: Mutex<()> = Mutex::new(());
+
+  struct RefusingTasteHooks;
+
+  impl TasteHooks for RefusingTasteHooks {
+    fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
+      Ok((true, "no citations".to_owned()))
+    }
+
+    fn spawn_taste_check(
+      &self,
+      _source: &dyn PageForksSource,
+      _repo_root: &Path,
+      _home: &Path,
+      _session_id: &str,
+      _page: &Path,
+    ) -> anyhow::Result<String> {
+      anyhow::bail!("the publish test starts no taste check")
+    }
+
+    fn check_delivery_page(
+      &self,
+      _source: &dyn PageForksSource,
+      _store: Option<&charliebot_store::Store>,
+      _home: &Path,
+      _session_id: &str,
+      _page: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      Ok(Some("unchecked taste-match page".to_owned()))
+    }
+
+    fn check_delivery_text(
+      &self,
+      _source: &dyn PageForksSource,
+      _store: Option<&charliebot_store::Store>,
+      _home: &Path,
+      _session_id: &str,
+      _text: &str,
+    ) -> anyhow::Result<Option<String>> {
+      anyhow::bail!("the publish test checks a page directly")
+    }
+  }
+
+  fn register_taste_hooks(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+    registry.register_taste_hooks(Arc::new(RefusingTasteHooks))
+  }
 
   struct UmaskReset(libc::mode_t);
 
@@ -278,6 +354,7 @@ mod tests {
 
   fn test_host(home: &Path) -> CliHost {
     let mut registry = Registry::new();
+    registry.register_package("tests.taste", register_taste_hooks).unwrap();
     registry.register_package(crate::PACKAGE, crate::register).unwrap();
     let registry = Arc::new(registry);
     let cfg = registry.load_config(home).unwrap();
@@ -309,6 +386,19 @@ mod tests {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "<p>hello</p>").unwrap();
     path
+  }
+
+  fn manager_page(home: &Path, session_id: &str) -> PathBuf {
+    let session = home.join("sessions").join(session_id);
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+      layout::metadata_path(&session),
+      serde_json::json!({ "id": session_id, "profile": "manager" }).to_string(),
+    )
+    .unwrap();
+    let page = session.join("plan_choices_v1.html");
+    fs::write(&page, "<p>Choose.</p>").unwrap();
+    page
   }
 
   fn directory_config(dir: Option<PathBuf>, public_base_url: Option<&str>) -> PublishConfig {
@@ -368,7 +458,7 @@ mod tests {
     let args = [OsString::from(artifact.display().to_string())];
 
     let parsed = parse_args(&args).unwrap();
-    let url = publish_parsed(&parsed, &host).unwrap();
+    let url = publish_parsed_for_session(&parsed, &host, None).unwrap();
 
     assert_token_url(&url, &lane, &artifact);
   }
@@ -385,9 +475,47 @@ mod tests {
     let args = [OsString::from(artifact.display().to_string())];
 
     let parsed = parse_args(&args).unwrap();
-    let url = publish_parsed(&parsed, &host).unwrap();
+    let url = publish_parsed_for_session(&parsed, &host, None).unwrap();
 
     assert_token_url(&url, &lane, &artifact);
+  }
+
+  #[test]
+  fn a_manager_page_refused_by_the_gate_is_not_copied() {
+    let home = tempfile::tempdir().unwrap();
+    let lane = home.path().join("publish");
+    setup_directory_lane(home.path(), &lane);
+    let page = manager_page(home.path(), "manager-session");
+    let host = test_host(home.path());
+    let args = PublishArgs { artifact: page, lane_options: Vec::new() };
+
+    let message = publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
+
+    assert!(message.contains("unchecked taste-match page"));
+    assert_eq!(fs::read_dir(&lane).unwrap().count(), 1);
+  }
+
+  #[test]
+  fn a_manager_page_refused_by_the_gate_does_not_run_the_publish_command() {
+    let home = tempfile::tempdir().unwrap();
+    let page = manager_page(home.path(), "manager-session");
+    let marker = home.path().join("command-ran");
+    let program = write_publish_program(home.path(), &format!("touch '{}'\n", marker.display()));
+    let mut publish = serde_yaml::Mapping::new();
+    let mut publish_config = serde_yaml::Mapping::new();
+    publish_config.insert(
+      serde_yaml::Value::String("command".to_owned()),
+      serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(program.display().to_string())]),
+    );
+    publish.insert(serde_yaml::Value::String("publish".to_owned()), serde_yaml::Value::Mapping(publish_config));
+    fs::write(home.path().join("config.yaml"), serde_yaml::to_string(&publish).unwrap()).unwrap();
+    let host = test_host(home.path());
+    let args = PublishArgs { artifact: page, lane_options: Vec::new() };
+
+    let message = publish_error_message(publish_parsed_for_session(&args, &host, Some("manager-session")));
+
+    assert!(message.contains("unchecked taste-match page"));
+    assert!(!marker.exists());
   }
 
   #[test]

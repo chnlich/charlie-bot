@@ -15,7 +15,9 @@ pub(super) fn drop_covered_rebuildables(selections: &mut [ClassSelection]) {
     .filter(|selection| selection.class == ClassName::ScriptsDirs)
     .flat_map(|selection| selection.candidates.iter().map(|candidate| candidate.path.clone()))
     .collect();
-  for selection in selections.iter_mut().filter(|selection| selection.class == ClassName::ScriptsRebuildable) {
+  let rebuildable_selections =
+    selections.iter_mut().filter(|selection| selection.class == ClassName::ScriptsRebuildable);
+  for selection in rebuildable_selections {
     selection.candidates = outermost(std::mem::take(&mut selection.candidates), &dirs);
   }
 }

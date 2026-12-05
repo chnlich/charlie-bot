@@ -60,8 +60,8 @@ web_evidence_layout() {
 # web_evidence_record <evidence dir> <top names file> <record file>: write the pre-review record that pr-create's
 # screenshot check reads. No review has run, so the record opens with WEB_EVIDENCE_PRE_REVIEW_LINE and names a
 # successful Read of each PNG the top-names file lists. The check's read rule then holds for a body that
-# web_evidence_layout accepted, and its window-size and coverage rules still run on the files. The merge checks the
-# review's own record instead.
+# web_evidence_layout accepted, and its size rules still run on every top-level PNG that no Demo line names. The merge
+# checks the review's own record instead.
 web_evidence_record() {
   local dir=$1 names=$2 record=$3 name path index=0
   printf '%s\n' "$WEB_EVIDENCE_PRE_REVIEW_LINE" >"$record" || return 1

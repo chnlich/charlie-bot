@@ -26,7 +26,7 @@ const CLASS: ClassName = ClassName::ReleaseLogs;
 pub(super) fn select(
   settings: &ClassConfig,
   protected: &[PathBuf],
-  inputs: Inputs,
+  inputs: &Inputs,
   deadline: &Deadline,
 ) -> Result<ClassScan> {
   let unchanged_hours = keys::unchanged_hours(CLASS, settings)?;
@@ -43,7 +43,8 @@ pub(super) fn select(
     let Some(logs) = logs_newest_first(children, &real_root, protected, deadline)? else {
       return Ok(ClassScan { candidates, expired: true });
     };
-    for (rank, log) in logs.into_iter().enumerate() {
+    let ranked_logs = logs.into_iter().enumerate();
+    for (rank, log) in ranked_logs {
       if rank < keep_newest {
         continue;
       }

@@ -46,6 +46,10 @@ after(() => {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
 
+// Runs in the page: true once the Send button exists and is enabled.
+const SEND_ENABLED = '(() => { const send = document.querySelector(".cbdc-send");'
+  + ' return Boolean(send) && !send.disabled; })()';
+
 async function openFirstFile(page) {
   await until(() => page.evaluate('document.querySelectorAll(".diff-file-row").length > 0'), 'the file list');
   await page.evaluate('document.querySelector(".diff-file-row").click()');
@@ -150,7 +154,9 @@ test('Send posts the batch that the pending comments build, and the folded tray 
   try {
     await openFirstFile(page);
     await page.evaluate(`(${addCommentOnRow.toString()})(10, "first note")`);
-    await settle();
+    // Send enables once the target session has loaded (diff_comments.js sets its disabled state); a click before
+    // that does nothing, so the test waits for the enabled state instead of a fixed time.
+    await until(() => page.evaluate(SEND_ENABLED), 'Send to be enabled');
     await page.evaluate('document.querySelector(".cbdc-send").click()');
     await until(() => posted.length > 0, 'the batch POST');
     assert.equal(posted.length, 1, 'one batch is posted');

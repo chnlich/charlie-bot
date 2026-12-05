@@ -195,30 +195,62 @@ fn set_approver_refuses_an_unknown_approver_before_any_request() {
 }
 
 #[test]
+fn create_refuses_an_approver_without_a_task_before_creating() {
+  let stub = StubApi::start();
+  let sandbox = Sandbox::new(stub.port);
+
+  let (code, stderr) = sandbox.run(&["create", "--name", "root", "--approver", "parent"]);
+
+  assert_eq!(code, Some(2), "{stderr}");
+  assert!(stderr.contains("--approver"), "{stderr}");
+  assert!(stub.requests().is_empty(), "an approver outside a v2 create sent a request");
+}
+
+#[test]
 #[ignore = "integration"]
-fn create_sends_the_approver_with_the_task_object() {
+fn create_sends_the_approver_inside_the_task_object() {
   let stub = StubApi::start();
   let sandbox = Sandbox::new(stub.port);
   let task_file = sandbox.root.path().join("task.json");
   fs::write(&task_file, json!({"goal": "deliver the page"}).to_string()).expect("the task file is written");
+  let task_file = task_file.to_str().expect("the task path is UTF-8");
 
-  let (code, stderr) = sandbox.run(&[
-    "create",
-    "--parent",
-    PARENT_ID,
-    "--profile",
-    "manager",
-    "--task-file",
-    task_file.to_str().expect("the task path is UTF-8"),
-    "--approver",
-    "parent",
-  ]);
+  for approver in ["parent", "user"] {
+    let (code, stderr) = sandbox.run(&[
+      "create",
+      "--parent",
+      PARENT_ID,
+      "--profile",
+      "manager",
+      "--task-file",
+      task_file,
+      "--approver",
+      approver,
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+  }
+
+  let requests = stub.requests();
+  assert_eq!(requests.len(), 2);
+  for (request, approver) in requests.iter().zip(["parent", "user"]) {
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.body["task_parent_id"], PARENT_ID);
+    assert_eq!(request.body["task"], json!({"goal": "deliver the page", "approver": approver}));
+    assert!(request.body.get("approver").is_none(), "the approver travels only inside the task object");
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn create_without_an_approver_sends_the_request_it_sent_before() {
+  let stub = StubApi::start();
+  let sandbox = Sandbox::new(stub.port);
+
+  let (code, stderr) = sandbox.run(&["create", "--parent", PARENT_ID, "--profile", "manager"]);
 
   assert_eq!(code, Some(0), "{stderr}");
   let requests = stub.requests();
   assert_eq!(requests.len(), 1);
-  assert_eq!(requests[0].method, "POST");
-  assert_eq!(requests[0].body["approver"], "parent");
-  assert_eq!(requests[0].body["task_parent_id"], PARENT_ID);
-  assert_eq!(requests[0].body["task"], json!({"goal": "deliver the page"}));
+  assert!(requests[0].body.get("task").is_none(), "no task file and no approver send no task object");
+  assert!(requests[0].body.get("approver").is_none());
 }

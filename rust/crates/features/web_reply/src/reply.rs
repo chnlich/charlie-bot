@@ -30,6 +30,7 @@ use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
+use crate::taste_delivery::unchecked_taste_reason;
 
 /// The web reply rules file under `prompts/`.
 pub const RULES_FILE: &str = "web_reply.md";
@@ -452,6 +453,10 @@ pub async fn post_web_reply_with_identity(
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
+  if let Some(reason) = unchecked_taste_reason(features, &config.charliebot_home, session_id, text)? {
+    tracing::info!(session = %session_id, reason = %reason, "web_reply_taste_refused");
+    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+  }
   let checks = UserTextChecks::new(
     config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
     &config.charliebot_home,
@@ -577,11 +582,37 @@ mod tests {
   use std::time::Duration;
 
   use axum::http::Method;
+  use charliebot_core::test_support::{RecordedEvents, install_events};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{SIDEBAR_CHANNEL, Subscription};
 
   use super::*;
-  use crate::test_support::{Home, id_of, user_event, user_event_with_id};
+  use crate::test_support::{Home, TASTE_REFUSAL, id_of, user_event, user_event_with_id};
+
+  #[tokio::test]
+  async fn a_web_reply_the_taste_gate_refuses_is_not_recorded() {
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let recorded = RecordedEvents::default();
+    let _capture = install_events(Arc::new(recorded.clone()));
+
+    let refusal = post_web_reply(&home.features, &sid, &format!("the answer {TASTE_REFUSAL}"), None)
+      .await
+      .expect_err("the taste gate refuses the reply");
+
+    assert!(matches!(refusal, WebReplyError::Refused { status: StatusCode::UNPROCESSABLE_ENTITY, .. }));
+    let WebReplyError::Refused { detail, .. } = refusal else { unreachable!("the refusal is asserted above") };
+    assert!(home.events(&sid).iter().all(|event| event["type"] != WEB_REPLY));
+
+    let refused = recorded
+      .events()
+      .into_iter()
+      .filter(|event| event.get("message").map(String::as_str) == Some("web_reply_taste_refused"))
+      .collect::<Vec<_>>();
+    let [event] = refused.as_slice() else { panic!("one taste refusal logs one event, got {refused:?}") };
+    assert_eq!(event["session"], sid);
+    assert_eq!(event["reason"], detail);
+  }
 
   #[tokio::test]
   async fn event_readers_share_the_store_snapshot() {

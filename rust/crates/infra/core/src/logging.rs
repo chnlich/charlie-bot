@@ -21,6 +21,10 @@ use crate::{logline, timefmt};
 /// one rename here changes every agent-side log line.
 pub const AGENTS_LOG_TARGET: &str = "charliebot_agents";
 
+/// The tracing target of the trigger runtime's events. The `charliebot_triggers` crate logs under it, so one rename
+/// here changes every trigger-side log line.
+pub const TRIGGERS_LOG_TARGET: &str = "charliebot_triggers";
+
 /// Install the line layer as the process's global subscriber: CharlieBot's own events from INFO, library events (axum,
 /// hyper, tower) from WARN.
 pub fn init() {

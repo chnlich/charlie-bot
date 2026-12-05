@@ -41,6 +41,7 @@ walkdir.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+charliebot-taste.workspace = true
 http-body-util.workspace = true
 nix.workspace = true
 rusqlite.workspace = true

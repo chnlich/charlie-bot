@@ -20,6 +20,7 @@ use axum::response::Response;
 use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, TaggedVariant};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
+use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::{event_types, parallel_walk, ssh, text_repr};
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::colleague_gate::guard_agent_work;
@@ -424,7 +425,7 @@ impl TriggerManager {
     self.save_trigger(&trigger).await.map_err(TriggerCreateError::Failure)?;
     self.start_task(trigger.clone(), false);
     tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = session_id,
       fire_at = %trigger.fire_at,
@@ -541,7 +542,7 @@ impl TriggerManager {
     if let Some(task) = self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id) {
       task.abort();
     }
-    tracing::info!(target: "charliebot_triggers", trigger_id, session = session_id, "trigger_cancelled");
+    tracing::info!(target: TRIGGERS_LOG_TARGET, trigger_id, session = session_id, "trigger_cancelled");
     Ok(true)
   }
 
@@ -571,7 +572,7 @@ impl TriggerManager {
           Ok(trigger) => trigger,
           Err(error) => {
             tracing::warn!(
-              target: "charliebot_triggers",
+              target: TRIGGERS_LOG_TARGET,
               path = %path.display(),
               error = %error,
               "trigger_recovery_load_failed"
@@ -583,7 +584,7 @@ impl TriggerManager {
           self.start_task(trigger.clone(), true);
           recovered += 1;
           tracing::info!(
-            target: "charliebot_triggers",
+            target: TRIGGERS_LOG_TARGET,
             trigger_id = %trigger.id,
             session = %trigger.session_id,
             "trigger_recovered"
@@ -596,7 +597,7 @@ impl TriggerManager {
     // The rows this boot proved: the files it read as not pending, and the files the index served. The write keeps the
     // next boot's walk to the files that are pending or new.
     if let Err(error) = trigger_index::write(&home, &walk.index_rows) {
-      tracing::warn!(target: "charliebot_triggers", error = %error, "trigger_index_write_failed");
+      tracing::warn!(target: TRIGGERS_LOG_TARGET, error = %error, "trigger_index_write_failed");
     }
     Ok(())
   }
@@ -609,7 +610,7 @@ impl TriggerManager {
     let handle = tokio::spawn(async move {
       let _ = wait.await;
       if let Err(error) = manager.wait_and_fire(trigger, recovered).await {
-        tracing::error!(target: "charliebot_triggers", trigger_id = %id, error = %error, "trigger_wait_failed");
+        tracing::error!(target: TRIGGERS_LOG_TARGET, trigger_id = %id, error = %error, "trigger_wait_failed");
       }
       manager.tasks.lock().expect("trigger task map is not poisoned").remove(&id);
     });
@@ -716,7 +717,7 @@ impl TriggerManager {
       Err(error) => return SshRun { result: Err(format!("spawn failed: {error}")), local_mid_ns: None },
     };
     tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_ids = %trigger_id,
       host = %host,
       purpose = %purpose,
@@ -783,7 +784,7 @@ impl TriggerManager {
     if !output.status.success() {
       let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
       tracing::warn!(
-        target: "charliebot_triggers",
+        target: TRIGGERS_LOG_TARGET,
         trigger_id,
         host = host.unwrap_or(""),
         returncode = output.status.code().unwrap_or(-1),
@@ -801,7 +802,7 @@ impl TriggerManager {
       Err(error) => {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let message = if stderr.is_empty() { error } else { format!("{error}: {stderr}") };
-        tracing::warn!(target: "charliebot_triggers", trigger_id, host = host.unwrap_or(""), %message, "slurm_probe_unreadable");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, host = host.unwrap_or(""), %message, "slurm_probe_unreadable");
         return SacctReading::error(message);
       }
     };
@@ -819,7 +820,7 @@ impl TriggerManager {
     let remote = match end_record::exit_read_command(exit_file) {
       Ok(remote) => remote,
       Err(error) => {
-        tracing::debug!(target: "charliebot_triggers", host = %target.host, error = %error, "ssh_exit_read_failed");
+        tracing::debug!(target: TRIGGERS_LOG_TARGET, host = %target.host, error = %error, "ssh_exit_read_failed");
         return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
     };
@@ -828,7 +829,7 @@ impl TriggerManager {
       Ok(output) if output.status.success() => output,
       Ok(output) => {
         tracing::debug!(
-          target: "charliebot_triggers",
+          target: TRIGGERS_LOG_TARGET,
           host = %target.host,
           returncode = output.status.code().unwrap_or(-1),
           "ssh_exit_read_failed"
@@ -836,7 +837,7 @@ impl TriggerManager {
         return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
       Err(error) => {
-        tracing::debug!(target: "charliebot_triggers", host = %target.host, error, "ssh_exit_read_failed");
+        tracing::debug!(target: TRIGGERS_LOG_TARGET, host = %target.host, error, "ssh_exit_read_failed");
         return failed(end_record::ExitRead { code: None, mtime_ns: None, now_ns: None });
       }
     };
@@ -868,7 +869,7 @@ impl TriggerManager {
         )
         .unwrap_or_else(|| seen_gone_only(seen_gone_at)),
         (None, _, _) | (_, None, _) | (_, _, None) => {
-          tracing::warn!(target: "charliebot_triggers", trigger_id, target = %base, "remote_end_read_failed");
+          tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, target = %base, "remote_end_read_failed");
           seen_gone_only(seen_gone_at)
         }
       };
@@ -881,7 +882,7 @@ impl TriggerManager {
           .unwrap_or_else(|| seen_gone_only(seen_gone_at))
       }
       (None, _, _) | (_, None, _) | (_, _, None) => {
-        tracing::warn!(target: "charliebot_triggers", trigger_id, target = %base, "remote_end_read_failed");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, target = %base, "remote_end_read_failed");
         seen_gone_only(seen_gone_at)
       }
     };
@@ -901,7 +902,7 @@ impl TriggerManager {
         (!content.is_empty()).then_some(content)
       }
       Err(error) => {
-        tracing::debug!(target: "charliebot_triggers", exit_file, error = %error, "local_exit_read_failed");
+        tracing::debug!(target: TRIGGERS_LOG_TARGET, exit_file, error = %error, "local_exit_read_failed");
         None
       }
     };
@@ -1024,7 +1025,7 @@ impl TriggerManager {
       Err(error)
         if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound) =>
       {
-        tracing::warn!(target: "charliebot_triggers", trigger_id = %trigger.id, "trigger_file_missing_after_sleep");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, "trigger_file_missing_after_sleep");
         return Ok(None);
       }
       Err(error) => return Err(error),
@@ -1038,7 +1039,7 @@ impl TriggerManager {
     self.save_trigger(trigger).await?;
     self.tasks.lock().expect("trigger task map is not poisoned").remove(&trigger.id);
     tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = %trigger.session_id,
       reason,
@@ -1058,7 +1059,7 @@ impl TriggerManager {
       Ok(_) => {}
       Err(StoreError::Archived(_)) => {
         tracing::info!(
-          target: "charliebot_triggers",
+          target: TRIGGERS_LOG_TARGET,
           trigger_id = %trigger.id,
           session = %trigger.session_id,
           "trigger_cancelled_archived_target"
@@ -1070,7 +1071,7 @@ impl TriggerManager {
     }
     dispatcher.dispatch_pending(&trigger.session_id).await?;
     tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = %trigger.session_id,
       "trigger_delivered_to_task_tree"
@@ -1091,7 +1092,7 @@ impl TriggerManager {
     self.tasks.lock().expect("trigger task map is not poisoned").remove(&trigger.id);
     match fire_log {
       None => tracing::info!(
-        target: "charliebot_triggers",
+        target: TRIGGERS_LOG_TARGET,
         trigger_id = %trigger.id,
         session = %trigger.session_id,
         reason = %reason,
@@ -1215,7 +1216,7 @@ impl TriggerManager {
             } else {
               if outcome.status != ProbeStatus::Alive {
                 tracing::debug!(
-                  target: "charliebot_triggers",
+                  target: TRIGGERS_LOG_TARGET,
                   trigger_id = %trigger.id,
                   host,
                   pid,
@@ -1241,7 +1242,7 @@ impl TriggerManager {
           else {
             continue;
           };
-          tracing::info!(target: "charliebot_triggers", trigger_id = %trigger.id, host = %host, pid, "held_end_received");
+          tracing::info!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, host = %host, pid, "held_end_received");
           let target = remaining[index].2.clone();
           let outcome = self.held_readback_pid(&target, &trigger.id).await;
           if outcome.status == ProbeStatus::Dead {
@@ -1255,7 +1256,7 @@ impl TriggerManager {
             }
           } else {
             tracing::debug!(
-              target: "charliebot_triggers",
+              target: TRIGGERS_LOG_TARGET,
               trigger_id = %trigger.id,
               host = %host,
               pid,
@@ -1324,7 +1325,7 @@ impl TriggerManager {
   ) -> anyhow::Result<WaitGroupOutcome> {
     remaining.sort_unstable();
     if host.is_none() && !program_available(&self.probe_programs.sacct) {
-      tracing::warn!(target: "charliebot_triggers", trigger_id = %trigger.id, job_ids = ?remaining, "slurm_watch_no_sacct_skip");
+      tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, job_ids = ?remaining, "slurm_watch_no_sacct_skip");
       sleep(remaining_until(trigger.fire_at)).await;
       return Ok(WaitGroupOutcome {
         finished: Vec::new(),
@@ -1356,11 +1357,11 @@ impl TriggerManager {
         _ = sleep_until(next_probe) => {
           let reading = self.probe_sacct(&remaining, &trigger.id, host, SshPurpose::Probe).await;
           if let Some(error) = &reading.error {
-            tracing::debug!(target: "charliebot_triggers", trigger_id = %trigger.id, host = host.unwrap_or(""), %error, "sacct_probe_transient_error");
+            tracing::debug!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, host = host.unwrap_or(""), %error, "sacct_probe_transient_error");
             let dark_for = last_success.elapsed();
             if host.is_some() && dark_for >= self.timing.remote_sacct_grace {
               tracing::warn!(
-                target: "charliebot_triggers",
+                target: TRIGGERS_LOG_TARGET,
                 trigger_id = %trigger.id,
                 host = host.unwrap_or_default(),
                 dark_seconds = dark_for.as_secs(),
@@ -1395,7 +1396,7 @@ impl TriggerManager {
             continue;
           }
           tracing::info!(
-            target: "charliebot_triggers",
+            target: TRIGGERS_LOG_TARGET,
             trigger_id = %trigger.id,
             host = host.unwrap_or(""),
             job_id,
@@ -1404,7 +1405,7 @@ impl TriggerManager {
           );
           let reading = self.probe_sacct(&remaining, &trigger.id, host, SshPurpose::Readback).await;
           if let Some(error) = &reading.error {
-            tracing::debug!(target: "charliebot_triggers", trigger_id = %trigger.id, host = host.unwrap_or(""), %error, "held_readback_failed");
+            tracing::debug!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, host = host.unwrap_or(""), %error, "held_readback_failed");
           }
           remaining = self.settle_sacct(trigger, host, &reading, remaining, &mut outcome);
           if remaining.is_empty() || !outcome.held.is_empty() {
@@ -1459,7 +1460,7 @@ impl TriggerManager {
       } else if SLURM_ACTIVE_STATES.contains(&state_key) {
         keep.push(job_id);
       } else {
-        tracing::warn!(target: "charliebot_triggers", trigger_id = %trigger.id, job_id, state = %row.state, "slurm_unknown_state");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, job_id, state = %row.state, "slurm_unknown_state");
         keep.push(job_id);
       }
     }
@@ -1494,7 +1495,7 @@ impl TriggerManager {
       )
       .unwrap_or_else(|| seen_gone_only(seen_gone_at));
     }
-    tracing::warn!(target: "charliebot_triggers", trigger_id, target = %label, "remote_end_read_failed");
+    tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, target = %label, "remote_end_read_failed");
     seen_gone_only(seen_gone_at)
   }
 
@@ -1660,7 +1661,7 @@ fn log_remote_fired(trigger: &PendingTrigger, reason: WaitReason, log: &FireLog)
   let wait_s = format!("{:.3}", log.wait_s);
   match (&log.end, log.seen_gone_at) {
     (Some(end), Some(seen_gone_at)) => tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = %trigger.session_id,
       reason = %reason,
@@ -1674,7 +1675,7 @@ fn log_remote_fired(trigger: &PendingTrigger, reason: WaitReason, log: &FireLog)
       "trigger_fired"
     ),
     (None, Some(seen_gone_at)) => tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = %trigger.session_id,
       reason = %reason,
@@ -1685,7 +1686,7 @@ fn log_remote_fired(trigger: &PendingTrigger, reason: WaitReason, log: &FireLog)
       "trigger_fired"
     ),
     (None, None) => tracing::info!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       trigger_id = %trigger.id,
       session = %trigger.session_id,
       reason = %reason,
@@ -1712,7 +1713,7 @@ fn end_reading_or_warn(
   match end_record::reading(end_remote_ns, remote_now_ns, local_midpoint_ns, source, seen_gone_at) {
     Some(end) => Some(end),
     None => {
-      tracing::warn!(target: "charliebot_triggers", trigger_id, target, "remote_end_read_failed");
+      tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id, target, "remote_end_read_failed");
       None
     }
   }
@@ -2127,7 +2128,7 @@ fn log_slow_trigger_recovery(session_dir: &Path, recovered: u64, read_time: std:
     return;
   }
   let session = session_dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
-  tracing::info!(target: "charliebot_triggers", session, triggers = recovered, elapsed_ms, "trigger_recovery_session_slow");
+  tracing::info!(target: TRIGGERS_LOG_TARGET, session, triggers = recovered, elapsed_ms, "trigger_recovery_session_slow");
 }
 
 /// One session's trigger files, each with its load result, in the stat walk's order.
@@ -2463,7 +2464,7 @@ async fn schedule_trigger(State(features): State<Arc<FeatureContext>>, request: 
     }
   };
   tracing::info!(
-    target: "charliebot_triggers",
+    target: TRIGGERS_LOG_TARGET,
     session = %request.session_id,
     trigger_id = %trigger.id,
     watch_targets = %serde_json::to_string(&trigger.watch_targets).expect("watch targets serialize"),

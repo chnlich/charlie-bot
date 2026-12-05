@@ -3,6 +3,7 @@
 mod end_record;
 mod entry;
 mod held_session;
+pub mod pending_scan;
 mod trigger_index;
 mod trigger_list;
 pub mod triggers;

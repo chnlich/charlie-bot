@@ -6,7 +6,9 @@
 //! session's events when it runs, so the marker keeps no state.
 
 use anyhow::Context;
-use charliebot_core::event_types::{AGENT_MESSAGE, FROM_SESSION, IDLE, INPUT_EVENT_TYPES, MASTER_DONE};
+use charliebot_core::event_types::{
+  AGENT_MESSAGE, FROM_SESSION, IDLE, INPUT_EVENT_TYPES, MASTER_DONE, USER, is_real_user_message,
+};
 use charliebot_registry::FeatureContext;
 use charliebot_store::CompactValue;
 use serde_json::Value;
@@ -16,7 +18,7 @@ use serde_json::Value;
 /// The turn is the events after the previous `master_done`, read now, so a parent message queued during the turn counts.
 /// That boundary is the one `charliebot_tasks::session_turn::split_turn` reads; this crate does not depend on that crate.
 /// The rule needs at least one input, every input an `agent_message` from the session's task parent, and the newest
-/// input marked idle. A session with no task parent passes no turn.
+/// input marked idle. A session with no task parent passes no turn. The inputs are picked by `is_turn_input`.
 pub fn turn_waits_for_parent(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool> {
   let meta = features
     .store
@@ -33,8 +35,7 @@ pub fn turn_waits_for_parent(features: &FeatureContext, session_id: &str) -> any
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
     .map_or(0, |index| index + 1);
   let turn: Vec<Value> = events[start..].iter().map(|event| event.as_ref().to_value()).collect();
-  let inputs: Vec<&Value> =
-    turn.iter().filter(|event| INPUT_EVENT_TYPES.contains(&event["type"].as_str().unwrap_or_default())).collect();
+  let inputs: Vec<&Value> = turn.iter().filter(|event| is_turn_input(event)).collect();
   let Some(newest) = inputs.last() else {
     return Ok(false);
   };
@@ -51,6 +52,17 @@ pub fn turn_waits_for_parent(features: &FeatureContext, session_id: &str) -> any
     );
   }
   Ok(passes)
+}
+
+/// Whether a turn event is an input the input path wrote, not a stream event. The Claude stream writes its tool results
+/// as `user` events, so a `user` event counts only as a real user message: the input path writes one with a top-level
+/// `content`, and a stream event carries its text under `message`. The other input types never come from the stream.
+fn is_turn_input(event: &Value) -> bool {
+  match event["type"].as_str() {
+    Some(USER) => is_real_user_message(event),
+    Some(event_type) => INPUT_EVENT_TYPES.contains(&event_type),
+    None => false,
+  }
 }
 
 #[cfg(test)]
@@ -137,8 +149,46 @@ mod tests {
     let (home, parent, child) = parent_and_child().await;
     home.append(&child, agent_message(&parent, false)).await;
     home.append(&child, agent_message(&parent, true)).await;
-    home.append(&child, json!({"type": "assistant", "content": "ok"})).await;
+    home.append(&child, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}})).await;
     assert!(turn_waits_for_parent(&home.features, &child).unwrap());
+  }
+
+  /// The events of the reproduced turn: a real Claude run's chat events from the parent's idle message up to the turn's
+  /// first `turn_hooks`, as the store wrote them, with long text trimmed. The reproduction's parent is another session,
+  /// so each parent message here names `parent`, and `idle` decides whether it keeps the mark.
+  fn real_turn(parent: &str, idle: bool) -> Vec<Value> {
+    include_str!("../tests/fixtures/parent_idle_turn.jsonl")
+      .lines()
+      .map(|line| {
+        let mut event: Value = serde_json::from_str(line).expect("the fixture line parses");
+        if event["type"] == AGENT_MESSAGE {
+          event[FROM_SESSION] = json!(parent);
+          if !idle {
+            event.as_object_mut().expect("a chat event is an object").remove(IDLE);
+          }
+        }
+        event
+      })
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn a_real_claude_turn_after_the_idle_message_passes_though_its_tool_results_are_user_events() {
+    let (home, parent, child) = parent_and_child().await;
+    for event in real_turn(&parent, true) {
+      home.append(&child, event).await;
+    }
+    assert_eq!(check_pending_wake(&home.features, &turn_input(&home, &child)).await.unwrap(), CheckResult::Pass);
+  }
+
+  #[tokio::test]
+  async fn the_same_real_claude_turn_without_the_mark_blocks() {
+    let (home, parent, child) = parent_and_child().await;
+    for event in real_turn(&parent, false) {
+      home.append(&child, event).await;
+    }
+    let answer = check_pending_wake(&home.features, &turn_input(&home, &child)).await.unwrap();
+    assert!(matches!(answer, CheckResult::Block(_)), "an unmarked parent message blocks the turn: {answer:?}");
   }
 
   #[tokio::test]

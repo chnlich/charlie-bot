@@ -194,8 +194,11 @@ fn error_text(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<S
 }
 
 /// Wait until a node has no run without a terminal fact (`_settle_parent`, over the durable views).
-/// Waits until every run of `session_id` is terminal and no input is pending on it, so no launch of the test's
-/// making sits at the gate when the stack drops.
+/// Waits until every run of `session_id` is terminal, the adapter drives none of them, and no input is pending on it,
+/// so no launch of the test's making sits at the gate when the stack drops.
+///
+/// A worker run's terminal fact lands before its launch runs the after-run chain, which delivers the run's report to
+/// the parent. The node therefore waits for its launches to end, so a parent settled after it holds that report.
 ///
 /// A delivered child report schedules the parent's manager turn in the background. Its run record may not exist yet
 /// when the state above already holds, so the node also waits for one manager turn per delivered report.
@@ -206,6 +209,9 @@ async fn settle_node(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
       if run_records::terminal_outcome(&events, &run.id)?.is_none() {
         return Ok(false);
       }
+    }
+    if stack.adapter.drives_a_run_of_for_test(session_id) {
+      return Ok(false);
     }
     if !stack.dispatch.pending_inputs(session_id)?.is_empty() {
       return Ok(false);

@@ -11,18 +11,22 @@ mod apply;
 mod cover;
 pub mod deadline;
 mod evidence;
+mod guard_records;
 mod guards;
 mod keys;
 mod pkg_caches;
 mod rebuildable;
 pub mod records;
+mod references;
 mod release_logs;
+mod resume_guard;
 mod roots;
 mod scripts_dirs;
 pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
 mod tmp;
+mod transcripts;
 mod types;
 
 use std::fs;
@@ -35,6 +39,7 @@ pub use apply::{ApplyContext, ApplyOutcome, apply};
 
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use deadline::Deadline;
+use guard_records::GuardRecords;
 use roots::{children_of, expanded};
 use types::ClassScan;
 pub use types::{Candidate, ClassSelection, Inputs};
@@ -77,6 +82,12 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
   for &(class, settings) in &enabled {
     keys::check_required(class, settings)?;
   }
+  if enabled.is_empty() {
+    return Ok(Selection::default());
+  }
+  // The guards read their records once, before any class selects, so an unreadable record stops the run before any path
+  // is looked at.
+  let records = GuardRecords::load(&inputs.home)?;
   let mut classes = Vec::new();
   let mut expired = false;
   for (class, settings) in enabled {
@@ -84,8 +95,10 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
       expired = true;
       break;
     }
-    let scan = select_class(class, settings, &protected, inputs, deadline)?;
+    let scan = select_class(class, settings, &protected, &inputs, deadline, &records)?;
+    // A candidate that a record names is kept. A transcript unit is judged whole by its class before this point.
     let mut candidates = scan.candidates;
+    candidates.retain(|candidate| !references::names(&records.references, std::slice::from_ref(candidate)));
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
     classes.push(ClassSelection { class, unchanged_hours: settings.unchanged_hours, candidates });
     if scan.expired {
@@ -131,8 +144,9 @@ fn select_class(
   class: ClassName,
   settings: &ClassConfig,
   protected: &[PathBuf],
-  inputs: Inputs,
+  inputs: &Inputs,
   deadline: &Deadline,
+  records: &GuardRecords,
 ) -> Result<ClassScan> {
   match class {
     ClassName::Tmp => {
@@ -143,6 +157,7 @@ fn select_class(
     ClassName::ScriptsRebuildable => rebuildable::select(settings, protected, inputs, deadline),
     ClassName::PkgCaches => pkg_caches::select(settings, protected, deadline),
     ClassName::ReleaseLogs => release_logs::select(settings, protected, inputs, deadline),
+    ClassName::Transcripts => transcripts::select(settings, protected, inputs, deadline, records),
     ClassName::TaskWorktrees => unreachable!("task_worktrees is selected by the sweep, not a root's children"),
   }
 }
@@ -154,7 +169,7 @@ fn children_candidates(
   class: ClassName,
   settings: &ClassConfig,
   protected: &[PathBuf],
-  inputs: Inputs,
+  inputs: &Inputs,
   deadline: &Deadline,
   admits: impl Fn(&fs::Metadata) -> bool,
 ) -> Result<ClassScan> {

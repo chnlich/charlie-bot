@@ -2,9 +2,9 @@
 //!
 //! `check` reads the changed paths on stdin, one per line, and passes at once when none alters a CharlieBot
 //! web page. Otherwise the directory it names must hold two PNGs of each window size, the states before and
-//! after the change, and the review record it names must show a read of each screenshot the PR body names. The
-//! pass prints a `web page change: <n> path(s)` line, which is how a caller tells a web page change from any
-//! other. `sizes` prints each window size, one `WIDTHxHEIGHT` per line, which is how
+//! after the change, except the Demo files the PR body names, and the review record it names must show a read of
+//! each screenshot the PR body names. The pass prints a `web page change: <n> path(s)` line, which is how a caller
+//! tells a web page change from any other. `sizes` prints each window size, one `WIDTHxHEIGHT` per line, which is how
 //! `scripts/live-capture.sh` reads the set for its live capture without a second copy of it. `resolve` asks the live
 //! server whether it resolves one View line's view, which the capture stage checks before it captures that view.
 //!
@@ -29,13 +29,14 @@ struct ScreenshotsCli {
 
 #[derive(Subcommand)]
 enum ScreenshotsCommand {
-  /// Read the changed paths on stdin; with a web page change, require two PNGs of each window size in --dir and a
-  /// review record that shows a read of each screenshot the --pr-body names.
+  /// Read the changed paths on stdin; with a web page change, require two PNGs of each window size in --dir, except
+  /// the Demo files the --pr-body names, and a review record that shows a read of each screenshot the --pr-body names.
   Check {
     /// The evidence directory that holds the round's before and after screenshots.
     #[arg(long, value_name = "DIR")]
     dir: Option<PathBuf>,
-    /// The PR body, whose screenshot file names the review record must show a read of.
+    /// The PR body: its Demo files are exempt from the window-size rule, and its screenshot file names are the ones
+    /// the review record must show a read of.
     #[arg(long, value_name = "FILE")]
     pr_body: Option<PathBuf>,
     /// The review's `events.ndjson`: the raw event stream that `charliebot backend run` wrote in the review's
@@ -86,9 +87,15 @@ fn check(dir: Option<&Path>, pr_body: Option<&Path>, review_record: Option<&Path
        screenshots of each window size",
     )
   })?;
-  web_screenshots::check_screenshot_dir(dir, web_screenshots::ROUND_SHOTS_PER_SIZE)
+  let body = pr_body
+    .map(|path| {
+      std::fs::read_to_string(path)
+        .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", path.display())))
+    })
+    .transpose()?;
+  web_screenshots::check_screenshot_dir(dir, web_screenshots::ROUND_SHOTS_PER_SIZE, body.as_deref())
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let pr_body = pr_body.ok_or_else(|| {
+  let body = body.ok_or_else(|| {
     CliExit::error("the changed paths alter a web page, so this check needs --pr-body naming the pull request body")
   })?;
   let review_record = review_record.ok_or_else(|| {
@@ -96,8 +103,6 @@ fn check(dir: Option<&Path>, pr_body: Option<&Path>, review_record: Option<&Path
       "the changed paths alter a web page, so this check needs --review-record naming the review's events.ndjson",
     )
   })?;
-  let body = std::fs::read_to_string(pr_body)
-    .map_err(|error| CliExit::error(format!("cannot read the PR body {}: {error}", pr_body.display())))?;
   web_screenshots::check_review_reads(review_record, &web_screenshots::named_screenshots(&body))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let pages = changed.iter().filter(|path| web_screenshots::is_web_page_path(path)).count();

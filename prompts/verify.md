@@ -9,9 +9,10 @@ Adequacy findings use the labelled block form defined in the plan scope block in
 
 <!-- section: scope -->
 Verification scope:
-Check exactly the scope the task spec declares. A spec that declares neither scope is verified as full.
+Check exactly the scope the task spec declares. A spec that declares no scope is verified as full.
 - Full verification (the spec declares full): read the canonical plan template at `{{canonical_template_path}}` and all task-provided evidence, and check the plan against every canonical rule in the template's BLOCK KIT.
 - Delta verification (the spec declares delta): check exactly the declared terms, their dependent claims, prior mismatches (including whether previously reported findings are closed), and document structure. The scope check below runs on every round. Other unchanged content keeps its verdict from the round that checked it.
+- Taste-match verification (the spec declares taste-match): read only the page named under Source Files and judge its listed open decisions against the user's active choice precedents, skipping the plan template, adequacy, and plan-scope checks below (including the lineage-first-version rule).
 - Adequacy (full scope only): assume the plan's claims are true and its design implemented as written, then test each outcome its section 1 claims by attempted refutation, and test each design element against the Coding Principles in `prompts/task_base.md`. Report one labelled block per claimed outcome, one aspect per line:
   `mismatch:` or `confirmed:` — the outcome being judged
   `gap-design:` — why the described mechanism does not entail it, or `gap-goal:` — why the goal statement itself is the defect (omit both when confirmed)
@@ -22,3 +23,4 @@ Check exactly the scope the task spec declares. A spec that declares neither sco
 - For a lineage whose first version carries the non-goals paragraph, report each exclusion stated outside it as mismatch. An exclusion is a sentence that puts a task or outcome outside the plan, with or without a label. Schema alternatives listed under 4.1 are not exclusions.
 - Measure section 1 and the non-goals paragraph against the ruler. Report gap-goal for an omitted requested outcome, an outcome claimed beyond the ruler, a non-goal that removes a requested outcome, or a fit the ruler leaves unclear. A non-goal explicitly supported by the decided ruler is confirmed.
 - A verify spec names the lineage’s first version under Source Files; a new lineage that replaces another also names the replaced lineage’s first version. A missing source section is refused before delegation; an absent or wrong path cannot receive a passing verdict.
+- Precedent citations (full and delta scope): when an open fork cites a choice-precedent identifier, verify that the cited active row supports the stated recommendation and report a contradicted recommendation as `mismatch`. Open-fork plans take their precedent recall check through the parallel taste-match verify run.

@@ -15,25 +15,27 @@
 //!
 //! Each ref points at a heartbeat commit: an empty commit whose parent is the commit to land, whose subject names the
 //! holder, and whose committer time is the last heartbeat. A ref whose heartbeat is older than `DEAD_AFTER_SECS` is
-//! dead, and any client that reads it deletes it with a lease and prints the name and the reason. Every change is a
-//! push with a lease, and a change of several refs is one atomic push, so two clients never both create the turn and
-//! never move one entry under each other.
+//! dead, and any client that reads it deletes it with a lease and prints the name and the reason, except that a client
+//! never deletes a ref it holds at the sha it last wrote (`Claim::read_own`). Every change is a push with a lease, and
+//! a change of several refs is one atomic push, so two clients never both create the turn and never move one entry
+//! under each other.
+//!
+//! git's text for each refused heartbeat push is printed and recorded, and the push is tried again at once. A waiter
+//! whose entry another client removed while its owner lives re-enters at its original key, which carries its CI pass
+//! time, so the queue order holds. The heartbeat module (`heartbeat`) owns the renewal, the re-entry and the read.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_core::text_repr::sha256_bytes_hex;
-use charliebot_store::layout;
-use charliebot_store::metadata::read_metadata_value;
-use charliebot_store::trigger_files;
-use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::git;
 use crate::github_api::run_gh;
 use crate::land::ci_gate::{CheckRead, ci_passed_at, read_check_runs};
+
+mod owner;
 
 /// The turn ref. Git's receive-pack refuses a one-level name under `refs/`, so the turn sits one level deeper.
 pub const TURN_REF: &str = "refs/land-turn/main";
@@ -47,8 +49,6 @@ pub const TURN_ENV: &str = "CHARLIEBOT_LAND_TURN";
 /// `land queue pr <PR>`.
 pub const WAKE_PREFIX: &str = "land queue ";
 const PR_WAKE_PREFIX: &str = "land queue pr ";
-/// The longest wait a queued command registers, in seconds: the trigger cap.
-pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
 /// The bound of a merge's foreground wait for the turn, inside a round or outside one, in seconds. A round's tool call
 /// ends at 900 s (`BASH_MAX_TIMEOUT_MS` in the round environment), which leaves room to merge and release after the
 /// wait; a test asserts the margin.
@@ -60,6 +60,11 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
 const READ_ATTEMPTS: usize = 3;
+/// How many pushes of one heartbeat are tried in a row when origin refuses each. Each try is a new heartbeat commit on
+/// the same lease, so a try that lands renews the heartbeat at once.
+const HEARTBEAT_ATTEMPTS: usize = 3;
+/// The pause between two tries of a refused heartbeat push.
+const HEARTBEAT_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// How often a queued command polls origin and renews its heartbeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,31 +95,9 @@ pub struct Site {
   pub worktree: PathBuf,
 }
 
-/// The session that owns a waiting entry and its wake: the entry name carries the session's `owner_token`, and the wake
-/// is a trigger in the session's directory, registered and cancelled through `program` (`charliebot`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Owner {
-  pub session_id: String,
-  pub session_dir: PathBuf,
-  pub worktree: PathBuf,
-  pub program: PathBuf,
-}
-
-impl Owner {
-  /// The owner key of this session's entries and turn: `owner_token` of its id.
-  pub fn token(&self) -> anyhow::Result<String> {
-    owner_token(&self.session_id)
-  }
-}
-
-/// The owner token of a session: the first 16 hex digits of the SHA-256 of its id. The queue writes the token into its
-/// ref names and heartbeat messages in place of the id, so the pushed text carries no session id. Sixteen digits, 64
-/// bits, keep the entries of distinct sessions apart. An empty id names no session, so it is an error.
-pub fn owner_token(session_id: &str) -> anyhow::Result<String> {
-  anyhow::ensure!(!session_id.is_empty(), "the landing queue needs a session id to name its entry; nothing was queued");
-  let digest = sha256_bytes_hex(session_id.as_bytes());
-  Ok(digest[..16].to_string())
-}
+/// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
+/// wake registration.
+pub use owner::{Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
 
 /// One waiting entry's name: its CI pass time in milliseconds, the PR, and its owner key, which is a session's token
 /// or a merge's owner id as it is. The derived order is the queue order: earliest CI pass first, then the lower PR
@@ -244,8 +227,8 @@ pub enum Step {
 /// What a heartbeat renewal found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Renewal {
-  /// The claim still holds its refs: no renewal was due, the renewal landed, or a refused push left each held ref at
-  /// the sha the claim last wrote.
+  /// The claim still holds its refs: no renewal was due, a try of the renewal landed, or every try was refused while
+  /// each held ref stayed at the sha the claim last wrote. The next poll tries again in the last case.
   Held,
   /// Origin no longer holds a ref this claim holds at the sha it last wrote. The reason is git's stderr for the refused
   /// push.
@@ -255,11 +238,17 @@ pub enum Renewal {
 impl Site {
   /// Reads the queue from origin. A dead ref is deleted first, with a message naming it and the reason.
   pub async fn read(&self) -> anyhow::Result<QueueView> {
+    self.read_keeping(|_| false).await
+  }
+
+  /// Reads the queue as a client that keeps the refs `keeps` accepts: a dead ref it keeps stays on origin and in the
+  /// view, and every other dead ref is deleted as `read` does.
+  pub async fn read_keeping(&self, keeps: impl Fn(&Beat) -> bool) -> anyhow::Result<QueueView> {
     let now = now_secs();
     let mut turn = None;
     let mut entries = Vec::new();
     for beat in self.beats().await? {
-      if beat.age(now) > DEAD_AFTER_SECS {
+      if beat.age(now) > DEAD_AFTER_SECS && !keeps(&beat) {
         self.prune(&beat, now).await?;
         continue;
       }
@@ -439,6 +428,8 @@ pub struct Claim {
   entry: Option<Ref>,
   turn: Option<String>,
   beat_at: Instant,
+  /// Git's text for each refused heartbeat push of this claim, in order. The owner's log prints each one as it happens.
+  refused: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -461,6 +452,7 @@ impl Claim {
         entry: Some(Ref { refname: holder, sha }),
         turn: None,
         beat_at: Instant::now(),
+        refused: Vec::new(),
       }),
       Pushed::Refused(err) => anyhow::bail!("could not enter the landing queue as {holder}: {err}"),
     }
@@ -476,13 +468,14 @@ impl Claim {
       entry: Some(Ref { refname: refname.to_string(), sha: beat.sha.clone() }),
       turn,
       beat_at: Instant::now(),
+      refused: Vec::new(),
     }
   }
 
   /// Enters the queue as `name` for `parent`, or resumes the entry this owner already waits in: an entry for the same
   /// PR and owner keeps its place, and one that points at an older commit moves to `parent`.
   pub async fn enter_or_resume(site: &Site, name: &EntryName, parent: &str) -> anyhow::Result<Claim> {
-    let view = site.read().await?;
+    let view = site.read_keeping(keeps_owner(&name.owner)).await?;
     let Some((_, beat)) = view.entry_of(name.pr, &name.owner) else {
       return Claim::enter(site, name, parent).await;
     };
@@ -499,6 +492,7 @@ impl Claim {
         entry: Some(Ref { refname: name.refname(), sha }),
         turn: None,
         beat_at: Instant::now(),
+        refused: Vec::new(),
       }),
       Pushed::Refused(err) => anyhow::bail!("could not resume the landing queue entry of {}: {err}", name.refname()),
     }
@@ -507,6 +501,29 @@ impl Claim {
   /// Whether this claim holds the turn.
   pub fn holds_turn(&self) -> bool {
     self.turn.is_some()
+  }
+
+  /// Git's text for each heartbeat push this claim saw refused, in order.
+  pub fn refusals(&self) -> &[String] {
+    &self.refused
+  }
+
+  /// Reads the queue as this claim: a ref this claim holds at the sha it last wrote stays on origin when its
+  /// heartbeat is old, so a read-back after refused pushes never deletes a ref this claim renews. A dead ref this
+  /// claim does not hold is pruned even when it names this holder: a turn an earlier run of this owner left stale
+  /// must not block this claim from taking over.
+  async fn read_own(&self) -> anyhow::Result<QueueView> {
+    self.site.read_keeping(|beat| self.holds_beat(beat)).await
+  }
+
+  /// Whether origin's beat is one this claim holds at the sha it last wrote: the turn at this claim's turn sha, or
+  /// the entry at this claim's entry sha.
+  fn holds_beat(&self, beat: &Beat) -> bool {
+    if beat.refname == TURN_REF {
+      self.turn.as_deref() == Some(beat.sha.as_str())
+    } else {
+      self.entry.as_ref().is_some_and(|entry| entry.refname == beat.refname && entry.sha == beat.sha)
+    }
   }
 
   /// A claim with no entry: a direct writer of `main` for PR `pr`, which holds the turn only.
@@ -518,6 +535,7 @@ impl Claim {
       entry: None,
       turn: None,
       beat_at: Instant::now(),
+      refused: Vec::new(),
     }
   }
 
@@ -557,7 +575,7 @@ impl Claim {
         Ok(Take::Taken)
       }
       Pushed::Refused(_) => {
-        let view = self.site.read().await?;
+        let view = self.read_own().await?;
         Ok(if view.turn.is_some() { Take::Busy } else { Take::Lost })
       }
     }
@@ -606,28 +624,54 @@ impl Claim {
     self.renew_on(&parent).await
   }
 
-  /// Moves the held refs to a new heartbeat on `parent` and reads back a refused push. When origin still holds each
-  /// held ref at the sha this claim last wrote, the refusal left the refs in place: the claim logs git's stderr, takes
-  /// `parent` as the parent of its next heartbeat, and renews at the next beat that falls due, one beat interval
-  /// later. Otherwise a held ref is gone or moved, and `Removed` carries git's stderr as the reason.
+  /// Moves the held refs to a new heartbeat on `parent`. Each refused push is printed with git's text and recorded, and
+  /// the next try follows after `HEARTBEAT_RETRY_PAUSE`, up to `HEARTBEAT_ATTEMPTS` in a row. When every try is refused,
+  /// the refs are read back: origin still holding each held ref at the sha this claim last wrote keeps the claim, which
+  /// takes `parent` and tries again at the next poll, because its heartbeat stays due. Otherwise a held ref is gone or
+  /// moved, and `Removed` carries git's text from the last try.
   pub async fn renew_on(&mut self, parent: &str) -> anyhow::Result<Renewal> {
-    let Pushed::Refused(err) = self.beat(parent).await? else {
-      return Ok(Renewal::Held);
-    };
+    let mut err = String::new();
+    for attempt in 1..=HEARTBEAT_ATTEMPTS {
+      let Pushed::Refused(refused) = self.beat(parent).await? else {
+        return Ok(Renewal::Held);
+      };
+      eprintln!("heartbeat of {} was refused (try {attempt} of {HEARTBEAT_ATTEMPTS}): {refused}", self.holder);
+      self.refused.push(refused.clone());
+      if attempt < HEARTBEAT_ATTEMPTS {
+        tokio::time::sleep(HEARTBEAT_RETRY_PAUSE).await;
+      }
+      err = refused;
+    }
     if !self.held_refs_hold().await? {
       return Ok(Renewal::Removed(err));
     }
-    eprintln!("heartbeat of {} was refused while its refs still hold their sha; it keeps them: {err}", self.holder);
+    eprintln!("heartbeat of {} keeps its refs at their sha; it tries again at the next poll", self.holder);
     self.parent = parent.to_string();
-    self.beat_at = Instant::now();
     Ok(Renewal::Held)
+  }
+
+  /// Re-enters this waiting entry at its original key after another client removed it while its owner lives. The key
+  /// carries the CI pass time, so the entry keeps its place in the queue order. A ref that a newer call of the owner
+  /// moved is superseded instead: the error carries the removal's reason, and the entry stays where the newer call put
+  /// it.
+  async fn reenter_at_key(&mut self, removal: &str) -> anyhow::Result<()> {
+    let name = EntryName::parse(&self.holder)?;
+    let view = self.read_own().await?;
+    if view.entries.iter().any(|(entry, _)| entry.refname() == self.holder) {
+      anyhow::bail!("the queue entry of {} was superseded while it waited: {removal}", self.holder);
+    }
+    let site = self.site.clone();
+    let parent = self.parent.clone();
+    *self = Claim::enter(&site, &name, &parent).await?;
+    eprintln!("{} was removed while it waited ({removal}); re-entered at its original key", self.holder);
+    Ok(())
   }
 
   /// Whether origin holds each ref this claim holds at the sha this claim last wrote, read from origin now. Each such
   /// sha is a heartbeat that names this holder. A ref that a newer call of the same owner moved to its own heartbeat
   /// fails this check although its name is unchanged.
   async fn held_refs_hold(&self) -> anyhow::Result<bool> {
-    let view = self.site.read().await?;
+    let view = self.read_own().await?;
     let turn_holds = self.turn.as_ref().is_none_or(|sha| view.turn.as_ref().is_some_and(|turn| &turn.sha == sha));
     let entry_holds = self
       .entry
@@ -691,74 +735,6 @@ impl Claim {
       Change::Create { .. } | Change::Move { .. } => false,
     }
   }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingWake {
-  pub id: String,
-  pub message: String,
-}
-
-impl Owner {
-  /// The session's pending triggers on disk, with their labels.
-  pub async fn pending(&self) -> anyhow::Result<Vec<PendingWake>> {
-    let triggers_dir = layout::triggers_dir(&self.session_dir);
-    if !triggers_dir.is_dir() {
-      return Ok(Vec::new());
-    }
-    let mut wakes = Vec::new();
-    for (path, _) in trigger_files::iter_trigger_file_stats(&triggers_dir)? {
-      let stored = match read_metadata_value(&path) {
-        Ok(stored) => stored,
-        Err(error) => {
-          // A trigger file the server is still writing reads as unreadable for a moment; the next read sees it whole.
-          tracing::warn!(target: "charliebot_tasks", path = %path.display(), error = %error, "land_queue_trigger_unreadable");
-          continue;
-        }
-      };
-      if stored.get("status").and_then(Value::as_str) != Some("pending") {
-        continue;
-      }
-      let id =
-        stored.get("id").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("{} has no id", path.display()))?;
-      let message = stored.get("message").and_then(Value::as_str).unwrap_or_default();
-      wakes.push(PendingWake { id: id.to_string(), message: message.to_string() });
-    }
-    Ok(wakes)
-  }
-
-  /// Registers a wake that runs `cmd` detached and wakes the session when it exits.
-  pub async fn register(&self, message: &str, cmd: &str) -> anyhow::Result<()> {
-    let max_wait = WAKE_MAX_WAIT_SECS.to_string();
-    self.charliebot(&["session", "trigger", "--max-wait", &max_wait, "--message", message, "--cmd", cmd]).await
-  }
-
-  /// Cancels one pending wake of the session.
-  pub async fn cancel(&self, id: &str) -> anyhow::Result<()> {
-    self.charliebot(&["session", "trigger", "cancel", id]).await
-  }
-
-  async fn charliebot(&self, args: &[&str]) -> anyhow::Result<()> {
-    run_program(&self.program, &self.worktree, args).await.map(|_| ())
-  }
-}
-
-async fn run_program(program: &Path, worktree: &Path, args: &[&str]) -> anyhow::Result<String> {
-  let mut command = tokio::process::Command::new(program);
-  command.args(args).current_dir(worktree).kill_on_drop(true);
-  let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
-    .await
-    .map_err(|_| anyhow::anyhow!("charliebot {} timed out", args.join(" ")))?
-    .with_context(|| format!("charliebot {} failed to start", args.join(" ")))?;
-  if !output.status.success() {
-    anyhow::bail!(
-      "charliebot {} failed (exit {}): {}",
-      args.join(" "),
-      output.status.code().unwrap_or(-1),
-      String::from_utf8_lossy(&output.stderr).trim()
-    );
-  }
-  Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// What `arm_landing` did.
@@ -965,7 +941,7 @@ pub async fn acquire(
   bound: Duration,
   cadence: Cadence,
 ) -> anyhow::Result<Acquired> {
-  let view = site.read().await?;
+  let view = site.read_keeping(keeps_owner(owner)).await?;
   let name = match view.entry_of(pr, owner) {
     Some((existing, _)) => existing.clone(),
     None => EntryName::new(ci_passed_ms, pr, owner),
@@ -977,12 +953,10 @@ pub async fn acquire(
   let started = Instant::now();
   loop {
     if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
-      // A prune after a stalled push removes an entry whose heartbeat went stale; the waiter keeps its place.
-      eprintln!("{} was removed while it waited ({err}); re-entered at its original key {owner}", name.refname());
-      claim = Claim::enter(site, &name, head).await?;
+      claim.reenter_at_key(&err).await?;
       continue;
     }
-    let view = site.read().await?;
+    let view = claim.read_own().await?;
     if may_take(&view, claim.entry_refname()) && claim.take_turn().await? == Take::Taken {
       return Ok(Acquired::Held);
     }
@@ -1008,6 +982,7 @@ pub async fn release(site: &Site, owner: &str, pr: u64) -> anyhow::Result<()> {
       entry: None,
       turn: None,
       beat_at: Instant::now(),
+      refused: Vec::new(),
     },
   };
   if claim.turn.is_none()
@@ -1050,13 +1025,13 @@ pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<Str
 }
 
 /// One step toward the turn: renews the heartbeat when it is due, then takes the turn when the queue lets this claim.
-/// A renewal that finds a held ref removed is an error; a refused push that leaves the held refs in place keeps the
-/// claim waiting at its key.
+/// A renewal that finds the entry removed re-enters it at its original key; an entry a newer call superseded is an
+/// error. A refused push keeps the claim waiting at its key.
 pub async fn turn_step(claim: &mut Claim, cadence: Cadence) -> anyhow::Result<Step> {
   if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
-    anyhow::bail!("the queue entry of {} was removed while it waited: {err}", claim.holder);
+    claim.reenter_at_key(&err).await?;
   }
-  let view = claim.site.read().await?;
+  let view = claim.read_own().await?;
   if may_take(&view, claim.entry_refname()) && claim.take_turn().await? == Take::Taken {
     return Ok(Step::Held);
   }
@@ -1102,8 +1077,30 @@ async fn git_ok(worktree: &Path, args: &[&str], timeout: Duration, label: &str) 
   Ok(out)
 }
 
+// Seconds that the test clock runs ahead of the wall clock. A test ages a live entry with it instead of waiting out
+// `DEAD_AFTER_SECS`; each test runs on its own thread, so one test's offset never reaches another.
+#[cfg(test)]
+thread_local! {
+  pub(crate) static CLOCK_OFFSET_SECS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// The owner key that a beat names: its ref's key for an entry, or its holder's key for the turn. None when the holder
+/// is a direct writer, which names no entry.
+fn owner_key_of(beat: &Beat) -> Option<String> {
+  EntryName::parse(&beat.refname).or_else(|_| EntryName::parse(&beat.holder)).ok().map(|name| name.owner)
+}
+
+/// The keep rule of an owner's read: the owner's entry and the turn that names it stay on origin when their heartbeat
+/// is old.
+fn keeps_owner(owner: &str) -> impl Fn(&Beat) -> bool + '_ {
+  move |beat: &Beat| owner_key_of(beat).as_deref() == Some(owner)
+}
+
 fn now_secs() -> i64 {
-  OffsetDateTime::now_utc().unix_timestamp()
+  let now = OffsetDateTime::now_utc().unix_timestamp();
+  #[cfg(test)]
+  let now = now + CLOCK_OFFSET_SECS.with(std::cell::Cell::get);
+  now
 }
 
 fn short_sha(sha: &str) -> &str {

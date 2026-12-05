@@ -270,6 +270,7 @@ async fn validate_new_version_file(
     &config,
     repo_root.path().to_path_buf(),
     only,
+    &features.registry,
   )
   .await
   .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: format!("{error:#}") })?;

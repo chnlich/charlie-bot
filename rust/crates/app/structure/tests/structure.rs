@@ -1005,7 +1005,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use the `TASK_FILE_NAME` of `backends/charlie_code/src/charlie_code_cli.rs`.",
   },
   OwnerRow { name: ".claude", owner: "infra/core", hint: "Use `charliebot_core::home::CLAUDE_CONFIG_DIR_NAME`." },
-  OwnerRow { name: ".codex", owner: "backends/codex", hint: "Use `charliebot_codex::CODEX_HOME_DIR_NAME`." },
+  OwnerRow { name: ".codex", owner: "infra/core", hint: "Use `charliebot_core::home::CODEX_HOME_DIR_NAME`." },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow { name: ".venv", owner: "infra/core", hint: "Use `charliebot_core::paths::VENV_DIR_NAME`." },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
@@ -1114,6 +1114,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     name: "charliebot_agents",
     owner: "infra/core",
     hint: "Use `charliebot_core::logging::AGENTS_LOG_TARGET`.",
+  },
+  OwnerRow {
+    name: "charliebot_triggers",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::logging::TRIGGERS_LOG_TARGET`.",
   },
   OwnerRow {
     name: "user_text_checks",
@@ -2708,6 +2713,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/features/artifacts/src/artifact_check.rs",
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
+  },
+  UiTextExemption {
+    file: "rust/crates/features/taste/src/citation_check.rs",
+    reason: "The Chinese historical-status words that a page writes beside a cited precedent, and the GPU terms.",
   },
   UiTextExemption {
     file: "rust/crates/features/slack/src/thread_contract.rs",

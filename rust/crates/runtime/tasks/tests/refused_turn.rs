@@ -6,6 +6,7 @@
 //! A run's terminal fact lands before its finish handoff, and the handoff sends a notice. A test that expects a notice
 //! waits for the notice; a test that expects none waits a grace window after the terminal fact.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use anyhow::Context;
 use charliebot_agents::backend_availability;
 use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
+use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_registry::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
@@ -246,18 +248,10 @@ fn register_spent_quota(registry: &mut Registry) -> Result<(), RegistryError> {
 #[tokio::test]
 #[ignore = "integration"]
 async fn e3_a_child_manager_refused_at_launch_on_a_spent_quota_notifies_its_parent_once() -> anyhow::Result<()> {
-  let option = BackendOption { backend_type: "spent_quota".to_string(), ..script_option(BACKEND_ID, "exit 0") };
-  let stack =
-    Stack::start_with_package(vec![option], vec![BACKEND_ID.to_string()], ("spent_quota", register_spent_quota))
-      .await?;
-  stack.write_access_key()?;
-  let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
-  let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
-  stack.dispatch.admit_input(&child.id, event_types::USER, "run the turn", ACTOR_USER, json!({})).await?;
-  let decision = stack.dispatch.dispatch_pending(&child.id).await?;
-  let run_id = decision["run_id"].as_str().context("the child's turn launched a run")?.to_string();
+  let (stack, parent, child) = spent_quota_stack_with_child().await?;
+  let run_id = refuse_child_turn(&stack, &child).await?;
 
-  let notices = wait_for_notice(&stack, &parent.id, &child.id, &run_id).await?;
+  let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
   let content = the_notice_text(&notices)?;
   assert!(content.contains("quota exhausted"), "{content}");
   assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
@@ -500,21 +494,7 @@ async fn e7_a_run_error_notice_to_an_archived_parent_is_skipped() -> anyhow::Res
   stack.write_access_key()?;
   let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
   let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
-  let close = control_events::archived_close_event(
-    &parent.id,
-    "archive-parent",
-    "archived by the user",
-    None,
-    None,
-    None,
-    ACTOR_USER,
-    &[],
-    &[],
-  );
-  let guard = stack.store().control_lock().await;
-  stack.store().append_control_fact(&guard, &parent.id, close).await?;
-  drop(guard);
-  stack.store().invalidate_tree_index();
+  archive_session(&stack, &parent.id).await?;
 
   let completion = stack.features.startup.require::<TaskCompletion>()?;
   completion.notify_initiator_of_run_error(&child.id, "run-closed", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
@@ -526,5 +506,117 @@ async fn e7_a_run_error_notice_to_an_archived_parent_is_skipped() -> anyhow::Res
     .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["from_session"] == child.id.as_str())
     .count();
   assert_eq!(child_notices, 0);
+  Ok(())
+}
+
+/// A child manager under a parent, on the spent-quota backend. Returns the stack, the parent id and the child id.
+async fn spent_quota_stack_with_child() -> anyhow::Result<(Stack, String, String)> {
+  let option = BackendOption { backend_type: "spent_quota".to_string(), ..script_option(BACKEND_ID, "exit 0") };
+  let stack =
+    Stack::start_with_package(vec![option], vec![BACKEND_ID.to_string()], ("spent_quota", register_spent_quota))
+      .await?;
+  stack.write_access_key()?;
+  let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
+  let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
+  Ok((stack, parent.id, child.id))
+}
+
+/// Admits one user input to `child_id` and dispatches it, which the spent-quota backend refuses at launch. Returns the
+/// refused run's id.
+async fn refuse_child_turn(stack: &Stack, child_id: &str) -> anyhow::Result<String> {
+  stack.dispatch.admit_input(child_id, event_types::USER, "run the turn", ACTOR_USER, json!({})).await?;
+  let decision = stack.dispatch.dispatch_pending(child_id).await?;
+  Ok(decision["run_id"].as_str().context("the child's turn launched a run")?.to_string())
+}
+
+/// Archives `session_id` through its own close event, as the user's archive does.
+async fn archive_session(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  let close = control_events::archived_close_event(
+    session_id,
+    "archive-parent",
+    "archived by the user",
+    None,
+    None,
+    None,
+    ACTOR_USER,
+    &[],
+    &[],
+  );
+  let guard = stack.store().control_lock().await;
+  stack.store().append_control_fact(&guard, session_id, close).await?;
+  drop(guard);
+  stack.store().invalidate_tree_index();
+  Ok(())
+}
+
+/// The `refused_turn_notice` lines the test thread logged, as their recorded fields.
+fn refused_turn_notice_lines(events: &RecordedEvents) -> Vec<BTreeMap<String, String>> {
+  events.events().into_iter().filter(|event| event["message"] == "refused_turn_notice").collect()
+}
+
+/// E: the notice a refused launch sends logs one `refused_turn_notice` line that names the child, the parent, the run,
+/// the notice id and the part `e`.
+#[tokio::test]
+#[ignore = "integration"]
+async fn e3_the_refused_launch_notice_logs_one_refused_turn_notice_line() -> anyhow::Result<()> {
+  let events = RecordedEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  let (stack, parent, child) = spent_quota_stack_with_child().await?;
+  let run_id = refuse_child_turn(&stack, &child).await?;
+  wait_for_notice(&stack, &parent, &child, &run_id).await?;
+
+  settle_until(|| Ok(!refused_turn_notice_lines(&events).is_empty())).await?;
+  let lines = refused_turn_notice_lines(&events);
+  assert_eq!(lines.len(), 1, "{lines:?}");
+  assert_eq!(lines[0]["session_id"], child);
+  assert_eq!(lines[0]["parent_id"], parent);
+  assert_eq!(lines[0]["run_id"], run_id);
+  assert_eq!(lines[0]["notice_id"], control_events::stable_run_error_notice_id(&child, &run_id));
+  assert_eq!(lines[0]["part"], "e");
+  Ok(())
+}
+
+/// A run-error notice is admitted once for a stable run id. A repeated end and a notice to an archived parent add no
+/// input, so the refused-turn line has no new notice to log. The production launch does not start a run under an
+/// archived parent, so the skip is tested on the notice itself.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_run_error_notice_is_admitted_once_and_skipped_for_an_archived_parent() -> anyhow::Result<()> {
+  let (stack, parent, child) = spent_quota_stack_with_child().await?;
+  let completion = stack.features.startup.require::<TaskCompletion>()?;
+
+  completion.notify_initiator_of_run_error(&child, "run-1", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
+  assert_eq!(run_error_notices(&stack, &parent, &child, "run-1")?.len(), 1);
+  completion.notify_initiator_of_run_error(&child, "run-1", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
+  assert_eq!(run_error_notices(&stack, &parent, &child, "run-1")?.len(), 1);
+  archive_session(&stack, &parent).await?;
+  completion.notify_initiator_of_run_error(&child, "run-2", QUOTA_ERROR, &[], RUN_NOT_RERUN_CLOSING).await?;
+  assert!(run_error_notices(&stack, &parent, &child, "run-2")?.is_empty());
+  Ok(())
+}
+
+/// F: a resumed turn's notice logs one `refused_turn_notice` line with the part `f`, and a restart that replays the
+/// run's end logs no second line.
+#[tokio::test]
+#[ignore = "integration"]
+async fn f1_the_resumed_notice_logs_one_refused_turn_notice_line_and_a_restart_logs_none() -> anyhow::Result<()> {
+  let events = RecordedEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  let stack = Stack::start("exit 0").await?;
+  stack.write_access_key()?;
+  let (parent, child, run_id) =
+    drained_child_turn(&stack, &result_error_event("no deployments available"), event_types::USER, ACTOR_USER).await?;
+  wait_for_notice(&stack, &parent, &child, &run_id).await?;
+
+  settle_until(|| Ok(!refused_turn_notice_lines(&events).is_empty())).await?;
+  stack.boot().await?;
+  tokio::time::sleep(NO_NOTICE_GRACE).await;
+  let lines = refused_turn_notice_lines(&events);
+  assert_eq!(lines.len(), 1, "{lines:?}");
+  assert_eq!(lines[0]["session_id"], child);
+  assert_eq!(lines[0]["parent_id"], parent);
+  assert_eq!(lines[0]["run_id"], run_id);
+  assert_eq!(lines[0]["notice_id"], control_events::stable_run_error_notice_id(&child, &run_id));
+  assert_eq!(lines[0]["part"], "f");
   Ok(())
 }

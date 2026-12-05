@@ -11,6 +11,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args as cli_args;
@@ -245,6 +246,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     }
     None => None,
   };
+  gate_taste_delivery(lazy_host, &session_id, &text)?;
   if unread.is_empty() && now_to_check.is_none() && settle.is_empty() && remaining.is_none() {
     let result = client::post(STATUS_PATH, request, None, &[])?;
     print!("{}", json_out::render(&result, None));
@@ -437,6 +439,49 @@ fn post_remaining_check(
     &[],
   )?;
   Ok(())
+}
+
+/// The taste gate of a status: every local page among the submitted `waiting` links runs the pre-delivery gate before
+/// the status is stored or any cold read starts. It runs whether or not an item is unread. A refused page stops the
+/// command with exit 3, as the fork gate does.
+fn gate_taste_delivery(lazy_host: &LazyHost, session_id: &str, text: &str) -> Result<(), CliExit> {
+  let pages = waiting_page_links(text)?;
+  if pages.is_empty() {
+    return Ok(());
+  }
+  let host = lazy_host.get().map_err(anyhow_exit)?;
+  if let Some(reason) = check_taste_pages(&host.registry, &host.cfg.charliebot_home, session_id, &pages)? {
+    println!("{reason}");
+    println!("Nothing was stored.");
+    std::process::exit(3);
+  }
+  Ok(())
+}
+
+fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
+  let status: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
+  let mut pages = Vec::new();
+  for item in status.get("waiting").and_then(Value::as_array).into_iter().flatten() {
+    if let Some(page) = file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)? {
+      pages.push(page);
+    }
+  }
+  Ok(pages)
+}
+
+fn check_taste_pages(
+  registry: &charliebot_registry::Registry,
+  home: &Path,
+  session_id: &str,
+  pages: &[PathBuf],
+) -> Result<Option<String>, CliExit> {
+  let taste = registry.taste_hooks().map_err(anyhow_exit)?;
+  for page in pages {
+    if let Some(reason) = taste.check_delivery_page(registry, None, home, session_id, page).map_err(anyhow_exit)? {
+      return Ok(Some(reason));
+    }
+  }
+  Ok(None)
 }
 
 /// The gate before the cold reads: every unread item's host-served page runs the fork assertions of its genre, taken
@@ -673,9 +718,65 @@ fn anyhow_exit(error: anyhow::Error) -> CliExit {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+  use std::sync::Arc;
+
+  use charliebot_registry::Registry;
+  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
   use serde_json::{Value, json};
 
-  use super::{render_status, requested_now, should_cold_read_now, waiting_for_read};
+  use super::{
+    check_taste_pages, render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links,
+  };
+
+  struct RefusingTasteHooks;
+
+  impl TasteHooks for RefusingTasteHooks {
+    fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
+      Ok((true, "no citations".to_owned()))
+    }
+
+    fn spawn_taste_check(
+      &self,
+      _source: &dyn PageForksSource,
+      _repo_root: &Path,
+      _home: &Path,
+      _session_id: &str,
+      _page: &Path,
+    ) -> anyhow::Result<String> {
+      anyhow::bail!("the status test starts no taste check")
+    }
+
+    fn check_delivery_page(
+      &self,
+      _source: &dyn PageForksSource,
+      _store: Option<&charliebot_store::Store>,
+      _home: &Path,
+      _session_id: &str,
+      page: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      Ok(Some(format!("unchecked page {}", page.display())))
+    }
+
+    fn check_delivery_text(
+      &self,
+      _source: &dyn PageForksSource,
+      _store: Option<&charliebot_store::Store>,
+      _home: &Path,
+      _session_id: &str,
+      _text: &str,
+    ) -> anyhow::Result<Option<String>> {
+      anyhow::bail!("the status test checks pages directly")
+    }
+  }
+
+  fn refusing_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry
+      .register_package("tests.taste", |registry| registry.register_taste_hooks(Arc::new(RefusingTasteHooks)))
+      .unwrap();
+    registry
+  }
 
   /// A GET result for a status that carries `status` and no descendant, child or derived rows.
   fn status_result(status: serde_json::Value) -> serde_json::Value {
@@ -747,5 +848,29 @@ mod tests {
     assert_eq!(waiting_for_read(&json!({"goal": "Ship"}), &stored).unwrap(), stored["waiting"]);
     assert_eq!(waiting_for_read(&json!({"waiting": null}), &stored).unwrap(), stored["waiting"]);
     assert_eq!(waiting_for_read(&json!({"goal": "Ship"}), &Value::Null).unwrap(), json!([]));
+  }
+
+  #[test]
+  fn status_waiting_links_are_gated_as_a_set_before_the_early_store_case() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("waiting-first.html");
+    let second = temp.path().join("waiting-already-read.html");
+    let submitted = json!({
+      "now": "Unchanged",
+      "waiting": [
+        {"text": "new item", "link": format!("/absolute_filepath{}", first.display())},
+        {"text": "already-read item", "link": format!("/absolute_filepath{}", second.display())}
+      ],
+      "remaining": []
+    })
+    .to_string();
+
+    let pages = waiting_page_links(&submitted).unwrap();
+    assert_eq!(pages, vec![first, second]);
+    let reason = check_taste_pages(&refusing_registry(), temp.path(), "session", &pages)
+      .unwrap()
+      .expect("a waiting page is refused before status storage");
+
+    assert!(reason.contains("waiting-first.html"));
   }
 }

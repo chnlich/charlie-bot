@@ -24,6 +24,7 @@ fn fixture(base: &Path) -> SweepRoots {
     sessions_root: base.join("sessions"),
     proc_root: base.join("proc"),
     records_dir: base.join("records"),
+    charliebot_home: base.to_path_buf(),
     disk_sweep: DiskSweepConfig {
       classes: [(
         ClassName::TaskWorktrees,

@@ -1116,6 +1116,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::logging::AGENTS_LOG_TARGET`.",
   },
   OwnerRow {
+    name: "charliebot_triggers",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::logging::TRIGGERS_LOG_TARGET`.",
+  },
+  OwnerRow {
     name: "user_text_checks",
     owner: "runtime/user_text_checks",
     hint: "Use `charliebot_user_text_checks::CONFIG_SECTION`.",

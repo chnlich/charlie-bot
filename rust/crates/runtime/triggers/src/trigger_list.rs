@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_store::trigger_files::{self, PendingTrigger};
 
 /// One session's trigger files, in newest-first creation order.
@@ -18,7 +19,7 @@ pub(crate) fn list(directory: &Path) -> anyhow::Result<Vec<PendingTrigger>> {
     match trigger_files::read_trigger(&path) {
       Ok(trigger) => triggers.push(trigger),
       Err(error) => {
-        tracing::warn!(target: "charliebot_triggers", path = %path.display(), error = %error, "trigger_load_failed")
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %path.display(), error = %error, "trigger_load_failed")
       }
     }
   }

@@ -17,6 +17,7 @@ use std::path::Path;
 
 use charliebot_core::home::boot_trigger_index_path;
 use charliebot_core::home::startup_rows;
+use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 
 /// The format version of the index file. A file of another version serves no row.
 const TRIGGER_INDEX_VERSION: u64 = 1;
@@ -65,7 +66,7 @@ impl TriggerIndex {
       Ok(raw) => raw,
       Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
       Err(error) => {
-        tracing::warn!(target: "charliebot_triggers", path = %path.display(), error = %error, "trigger_index_unreadable");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %path.display(), error = %error, "trigger_index_unreadable");
         return Self::default();
       }
     };
@@ -78,7 +79,7 @@ impl TriggerIndex {
         index
       }
       None => {
-        tracing::warn!(target: "charliebot_triggers", path = %path.display(), size = raw.len(), "trigger_index_malformed");
+        tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %path.display(), size = raw.len(), "trigger_index_malformed");
         Self::default()
       }
     }

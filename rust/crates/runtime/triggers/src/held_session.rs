@@ -13,6 +13,7 @@
 //! The switch `USE_REMOTE_HELD_SESSION` turns the module off. Unset or `1` opens sessions, `0` or `false` (any
 //! case) leaves every watch inert, and the waiter then runs the interval probes alone.
 
+use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -377,7 +378,7 @@ async fn run_session(
   loop {
     let error = run_once(&shared, &host, &script, &trigger_ids, &argv, timing.silence).await;
     tracing::error!(
-      target: "charliebot_triggers",
+      target: TRIGGERS_LOG_TARGET,
       host = %host,
       trigger_ids = %trigger_ids,
       error = %error,
@@ -432,7 +433,7 @@ async fn run_once(
     Err(error) => return format!("building the ssh command failed: {error}"),
   };
   tracing::info!(
-    target: "charliebot_triggers",
+    target: TRIGGERS_LOG_TARGET,
     trigger_ids = %trigger_ids,
     host = %host,
     purpose = "held",
@@ -456,7 +457,7 @@ async fn run_once(
         Ok(Some(line)) => last = Some(line),
         Ok(None) => return last,
         Err(error) => {
-          tracing::warn!(target: "charliebot_triggers", error = %error, "held_session_stderr_failed");
+          tracing::warn!(target: TRIGGERS_LOG_TARGET, error = %error, "held_session_stderr_failed");
           return last;
         }
       }
@@ -476,7 +477,7 @@ async fn run_once(
     }
   };
   if let Err(error) = child.kill().await {
-    tracing::warn!(target: "charliebot_triggers", host = %host, error = %error, "held_session_kill_failed");
+    tracing::warn!(target: TRIGGERS_LOG_TARGET, host = %host, error = %error, "held_session_kill_failed");
   }
   let exit = match child.wait().await {
     Ok(status) => format!("ssh ended with {status}"),
@@ -485,11 +486,11 @@ async fn run_once(
   let last_stderr = match timeout(Duration::from_secs(STDERR_DRAIN_SECONDS), stderr_reader).await {
     Ok(Ok(line)) => line,
     Ok(Err(error)) => {
-      tracing::warn!(target: "charliebot_triggers", host = %host, error = %error, "held_session_stderr_failed");
+      tracing::warn!(target: TRIGGERS_LOG_TARGET, host = %host, error = %error, "held_session_stderr_failed");
       None
     }
     Err(_) => {
-      tracing::warn!(target: "charliebot_triggers", host = %host, "held_session_stderr_undrained");
+      tracing::warn!(target: TRIGGERS_LOG_TARGET, host = %host, "held_session_stderr_undrained");
       None
     }
   };
@@ -513,7 +514,7 @@ fn dispatch_line(shared: &StdMutex<State>, host: &str, line: &str) -> Result<(),
       let job_id = job_id.parse::<i64>().map_err(|error| format!("malformed END slurm line {line:?}: {error}"))?;
       dispatch(shared, host, HeldEnd::Slurm { host: host.to_string(), job_id, state: state.join(" ") });
     }
-    _ => tracing::debug!(target: "charliebot_triggers", host = %host, line = %line, "held_session_unknown_line"),
+    _ => tracing::debug!(target: TRIGGERS_LOG_TARGET, host = %host, line = %line, "held_session_unknown_line"),
   }
   Ok(())
 }
@@ -535,7 +536,7 @@ fn dispatch(shared: &StdMutex<State>, host: &str, end: HeldEnd) {
     }
     watcher.set.remove(&end);
     if watcher.tx.send(end.clone()).is_err() {
-      tracing::debug!(target: "charliebot_triggers", trigger_id = %watcher.trigger_id, "held_watch_closed");
+      tracing::debug!(target: TRIGGERS_LOG_TARGET, trigger_id = %watcher.trigger_id, "held_watch_closed");
     }
   }
 }

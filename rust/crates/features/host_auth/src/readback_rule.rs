@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use charliebot_core::config::{BrowserLoginConfig, CharlieBotConfig};
+use charliebot_core::paths::HOME_ENV;
 use serde::{Deserialize, Serialize};
 
 use crate::config::browser_logins;
@@ -131,19 +132,25 @@ pub fn check_config(cfg: &CharlieBotConfig) -> Result<(), String> {
   check_load(&RuleFacts::new(cfg.charliebot_home.clone(), &logins), &logins)
 }
 
-/// `judge_exec`: the gate's verdict on one exec. `program` is the file the exec names, `args` its argv after argv[0], and
-/// `env` its environment. A wrapper is not unwrapped here: the wrapper's own exec is judged, and the program it runs is
-/// judged when the gate sees that exec.
-pub fn judge_exec(facts: &RuleFacts, program: &str, args: &[String], env: &[(String, String)]) -> Result<(), Refusal> {
+/// `judge_exec`: the gate's verdict on one exec. `program` is the file the exec names, `args` its argv after argv[0],
+/// `env` its environment, and `cwd` the process's working directory when it called exec. A wrapper is not unwrapped here:
+/// the wrapper's own exec is judged, and the program it runs is judged when the gate sees that exec.
+pub fn judge_exec(
+  facts: &RuleFacts,
+  program: &str,
+  args: &[String],
+  env: &[(String, String)],
+  cwd: Option<&Path>,
+) -> Result<(), Refusal> {
   let mut argv = Vec::with_capacity(args.len() + 1);
   argv.push(program.to_string());
   argv.extend(args.iter().cloned());
-  judge_one(facts, &argv, env, Scope::Local(SshView::Config))
+  judge_one(facts, &argv, env, Scope::Local(SshView::Config), cwd)
 }
 
 /// `walk`: judge one command, then the commands its wrapper or script runs, with the environment they inherit.
 fn walk(facts: &RuleFacts, argv: &[String], env: Vec<(String, String)>, scope: Scope) -> Result<(), Refusal> {
-  judge_one(facts, argv, &env, scope)?;
+  judge_one(facts, argv, &env, scope, None)?;
   let Some(program) = argv.first() else { return Ok(()) };
   let (name, _) = program_and_args(argv);
   if matches!(name, "rancher" | "kubelogin" | "kubectl-oidc_login") {
@@ -180,7 +187,13 @@ fn walk_script(facts: &RuleFacts, script: &str, base_env: &[(String, String)], s
 }
 
 /// `judge_one`: the rules for one command that runs as written. The remote command of an `ssh` call is walked here too.
-fn judge_one(facts: &RuleFacts, argv: &[String], env: &[(String, String)], scope: Scope) -> Result<(), Refusal> {
+fn judge_one(
+  facts: &RuleFacts,
+  argv: &[String],
+  env: &[(String, String)],
+  scope: Scope,
+  cwd: Option<&Path>,
+) -> Result<(), Refusal> {
   let Some(program) = argv.first() else { return Ok(()) };
   if let Some(login) = facts.logins.iter().find(|login| starts_with_login(argv, &login.argv)) {
     return Err(refusal("R0", format!("the login command of '{}'", login.name), program));
@@ -194,7 +207,7 @@ fn judge_one(facts: &RuleFacts, argv: &[String], env: &[(String, String)], scope
   }
   if let Scope::Local(view) = scope {
     match name {
-      "ssh" | "scp" | "sftp" => match ssh_batch_mode(program, name, args, view) {
+      "ssh" | "scp" | "sftp" => match ssh_batch_mode(program, name, args, view, env, cwd) {
         Ok(true) => {}
         Ok(false) => return Err(refusal("R1", format!("{name} with BatchMode no"), program)),
         Err(error) => return Err(refusal("R1", format!("{name} whose options cannot be read ({error})"), program)),
@@ -370,7 +383,14 @@ fn resolved_program(program: &str) -> PathBuf {
 
 /// The ssh call's effective `BatchMode` is yes. The check runs `ssh -G` with the call's own options, and for `scp` and
 /// `sftp` the `ssh` beside them, since those programs take no `-G`.
-fn ssh_batch_mode(program: &str, name: &str, args: &[String], view: SshView) -> Result<bool, String> {
+fn ssh_batch_mode(
+  program: &str,
+  name: &str,
+  args: &[String],
+  view: SshView,
+  env: &[(String, String)],
+  cwd: Option<&Path>,
+) -> Result<bool, String> {
   let ssh = if name == "ssh" {
     program.to_string()
   } else if program.contains('/') {
@@ -382,6 +402,19 @@ fn ssh_batch_mode(program: &str, name: &str, args: &[String], view: SshView) -> 
   command.arg("-G");
   if matches!(view, SshView::CommandLine) {
     command.args(["-F", "none"]);
+  } else {
+    // `ssh -G` must resolve the same per-user config as the process at the held exec.
+    command.current_dir(cwd.expect("runtime ssh checks have the readback process's working directory"));
+    for key in [HOME_ENV, "PATH"] {
+      match env_value(env, key) {
+        Some(value) => {
+          command.env(key, value);
+        }
+        None => {
+          command.env_remove(key);
+        }
+      }
+    }
   }
   command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
   let output = process_tree::run_tracked(&mut command).map_err(|error| format!("{ssh} -G did not run: {error}"))?;

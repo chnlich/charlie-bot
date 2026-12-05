@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use charliebot_core::config::BrowserLoginConfig;
+use tempfile::TempDir;
 
 use super::*;
 
@@ -28,6 +31,10 @@ fn login(name: &str, login_command: &[&str], readback_command: &[&str]) -> Brows
 
 fn facts() -> RuleFacts {
   RuleFacts::new(PathBuf::from(HOME), &[login("other", &["/bin/echo", "login-now"], &["/bin/true"])])
+}
+
+fn run_exec(facts: &RuleFacts, program: &str, args: &[String], env: &[(String, String)]) -> Result<(), Refusal> {
+  judge_exec(facts, program, args, env, Some(Path::new("/")))
 }
 
 /// The rule that refuses a row's readback at load, and the load text, or `None` when the readback passes.
@@ -117,10 +124,10 @@ fn a_kubelogin_whose_effective_grant_is_not_authcode_keyboard_is_refused() {
 #[test]
 fn a_kubelogin_plugin_is_judged_at_run_time_by_its_grant() {
   let facts = facts();
-  let grant = |extra: &str| judge_exec(&facts, "/usr/bin/kubectl-oidc_login", &["get-token".into(), extra.into()], &[]);
+  let grant = |extra: &str| run_exec(&facts, "/usr/bin/kubectl-oidc_login", &["get-token".into(), extra.into()], &[]);
   assert!(grant("--grant-type=authcode-keyboard").is_ok());
   assert_eq!(grant("--listen-address=127.0.0.1:8000").expect_err("the default grant listens").rule, "R4");
-  let through_kubectl = judge_exec(&facts, "/usr/bin/kubectl", &["oidc-login".into(), "get-token".into()], &[]);
+  let through_kubectl = run_exec(&facts, "/usr/bin/kubectl", &["oidc-login".into(), "get-token".into()], &[]);
   assert_eq!(through_kubectl.expect_err("kubectl's oidc-login is the same plugin").rule, "R4");
 }
 
@@ -140,7 +147,7 @@ fn a_login_subcommand_is_refused_wherever_it_is_run() {
 fn a_rancher_token_is_judged_by_its_auth_provider_at_run_time() {
   let facts = facts();
   let token = |provider: &str| {
-    judge_exec(&facts, "/usr/bin/rancher", &["token".into(), "--server=rancher.example".into(), provider.into()], &[])
+    run_exec(&facts, "/usr/bin/rancher", &["token".into(), "--server=rancher.example".into(), provider.into()], &[])
   };
   assert!(token("--auth-provider=readbackNoLogin").is_ok());
   assert_eq!(token("--auth-provider=oktaProvider").expect_err("another provider logs in").rule, "R4");
@@ -164,18 +171,57 @@ fn env_s_and_another_rows_login_command_are_refused_at_load() {
 #[test]
 fn a_run_time_exec_of_ssh_reads_the_ssh_configuration() {
   let facts = facts();
-  let refused = judge_exec(&facts, "/usr/bin/ssh", &["-n".into(), "host1".into(), "true".into()], &[])
-    .expect_err("BatchMode defaults to no");
+  let refused = run_exec(
+    &facts,
+    "/usr/bin/ssh",
+    &["-F".into(), "/dev/null".into(), "-n".into(), "host1".into(), "true".into()],
+    &[],
+  )
+  .expect_err("BatchMode defaults to no");
   assert_eq!(refused.rule, "R1");
-  let passing = ["-o".into(), "BatchMode=yes".into(), "-n".into(), "host1".into(), "true".into()];
-  assert!(judge_exec(&facts, "/usr/bin/ssh", &passing, &[]).is_ok());
+  let passing =
+    ["-F".into(), "/dev/null".into(), "-o".into(), "BatchMode=yes".into(), "-n".into(), "host1".into(), "true".into()];
+  assert!(run_exec(&facts, "/usr/bin/ssh", &passing, &[]).is_ok());
+}
+
+#[test]
+fn a_runtime_ssh_check_uses_the_readback_home_and_working_directory() {
+  let dir = TempDir::new().expect("temporary directory exists");
+  let home = dir.path().join("home");
+  let ssh_config = home.join(".ssh");
+  let cwd = dir.path().join("cwd");
+  let bin = dir.path().join("bin");
+  fs::create_dir_all(&ssh_config).expect("the SSH config directory exists");
+  fs::create_dir_all(&cwd).expect("the readback working directory exists");
+  fs::create_dir_all(&bin).expect("the fake SSH directory exists");
+  fs::write(ssh_config.join("allow"), "").expect("the HOME marker exists");
+  fs::write(cwd.join("allow"), "").expect("the working-directory marker exists");
+  let ssh = bin.join("ssh");
+  fs::write(
+    &ssh,
+    r#"#!/bin/sh
+if [ -f "$HOME/.ssh/allow" ] && [ -f "allow" ]; then
+  echo 'batchmode yes'
+else
+  echo 'batchmode no'
+fi
+"#,
+  )
+  .expect("the fake SSH command is written");
+  fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).expect("the fake SSH command is executable");
+  let home = home.to_string_lossy().into_owned();
+  let env = [("HOME".to_string(), home), ("PATH".to_string(), "/usr/bin:/bin".to_string())];
+
+  assert!(
+    judge_exec(&facts(), ssh.to_str().expect("the path is UTF-8"), &["example.test".into()], &env, Some(&cwd)).is_ok()
+  );
 }
 
 #[test]
 fn a_login_command_is_matched_by_its_program_and_arguments() {
   let facts = facts();
-  assert_eq!(judge_exec(&facts, "/bin/echo", &["login-now".into()], &[]).expect_err("the login").rule, "R0");
-  assert!(judge_exec(&facts, "/bin/echo", &["other".into()], &[]).is_ok());
+  assert_eq!(run_exec(&facts, "/bin/echo", &["login-now".into()], &[]).expect_err("the login").rule, "R0");
+  assert!(run_exec(&facts, "/bin/echo", &["other".into()], &[]).is_ok());
 }
 
 #[test]

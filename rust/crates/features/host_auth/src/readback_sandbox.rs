@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -346,7 +346,8 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
     }
     let argv = memory.string_array(args[1])?;
     let env = memory.string_array(args[2])?;
-    return Ok(exec_verdict(facts, &program, &argv, &env));
+    let cwd = ssh_program(&program).then(|| process_cwd(pid)).transpose()?;
+    return Ok(exec_verdict(facts, &program, &argv, &env, cwd.as_deref()));
   }
   if nr == SYS_EXECVEAT {
     let dirfd = args[0] as i32;
@@ -360,7 +361,8 @@ fn read_call(facts: &RuleFacts, pid: u32, notif: &libc::seccomp_notif) -> io::Re
     }
     let argv = memory.string_array(args[2])?;
     let env = memory.string_array(args[3])?;
-    return Ok(exec_verdict(facts, &program, &argv, &env));
+    let cwd = ssh_program(&program).then(|| process_cwd(pid)).transpose()?;
+    return Ok(exec_verdict(facts, &program, &argv, &env, cwd.as_deref()));
   }
   if nr == SYS_BIND {
     let family = memory.family(args[1])?;
@@ -385,16 +387,25 @@ fn names_a_program(program: &str) -> bool {
 }
 
 /// The verdict of the rules on one exec.
-fn exec_verdict(facts: &RuleFacts, program: &str, argv: &[String], env: &[String]) -> Call {
+fn exec_verdict(facts: &RuleFacts, program: &str, argv: &[String], env: &[String], cwd: Option<&Path>) -> Call {
   let env: Vec<(String, String)> = env
     .iter()
     .filter_map(|entry| entry.split_once('=').map(|(key, value)| (key.to_string(), value.to_string())))
     .collect();
   let args = argv.get(1..).unwrap_or(&[]);
-  match readback_rule::judge_exec(facts, program, args, &env) {
+  match readback_rule::judge_exec(facts, program, args, &env, cwd) {
     Ok(()) => Call::Allowed,
     Err(refusal) => Call::Refused(refusal),
   }
+}
+
+fn process_cwd(pid: u32) -> io::Result<PathBuf> {
+  let process = proc_identity::process_dir(pid);
+  proc_identity::read_link_target(&process, proc_identity::CWD_LINK)
+}
+
+fn ssh_program(program: &str) -> bool {
+  matches!(PathBuf::from(program).file_name().and_then(|name| name.to_str()), Some("ssh" | "scp" | "sftp"))
 }
 
 fn refusal(rule: &'static str, what: &str, program: &str) -> Refusal {

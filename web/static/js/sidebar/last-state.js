@@ -158,11 +158,14 @@ function requestFirstScreenRefetch(open) {
 }
 
 // The shown list is complete: the replay has ended and no refetch is pending. The held frames render in one run,
-// and the catch-up line leaves in the same step.
+// and the catch-up line leaves in the same step. The reader's place is read before the line leaves. The line's
+// removal does not move the scroll itself, so a reader at the bottom is moved once, to the bottom after the insert.
 function shownListComplete(open) {
   open.socketPending = false;
-  setCatchUpLine(false);
+  const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
+  document.getElementById('catch-up-line').classList.add('hidden');
   endFrameHold();
+  if (wasAtBottom) scrollToBottom();
   finishCatchUp(open);
 }
 

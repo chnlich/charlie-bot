@@ -73,13 +73,22 @@
     );
   }
 
-  // Replaces a container's children with `children`. A list that already is
-  // the container's children writes nothing.
+  // Makes a container's children `children`, in order. A node that stays keeps its place in the DOM: the nodes that
+  // leave are removed first, and each arriving node goes in before the node that follows it. A list that only grows
+  // at its end therefore writes only its arrivals, and a list that is already in order writes nothing.
   function setChildren(container, children) {
-    const current = container.children;
-    if (current.length === children.length && children.every((el, i) => el === current[i])) return;
-    while (container.firstChild) container.removeChild(container.firstChild);
-    children.forEach((child) => container.appendChild(child));
+    const wanted = new Set(children);
+    Array.from(container.childNodes).forEach((node) => {
+      if (!wanted.has(node)) container.removeChild(node);
+    });
+    let next = container.firstChild;
+    children.forEach((child) => {
+      if (child === next) {
+        next = next.nextSibling;
+        return;
+      }
+      container.insertBefore(child, next);
+    });
   }
 
   function isStable(msg) {
@@ -1357,17 +1366,19 @@
 
     // Hangs the round's button group on the reply bubble's time row. The
     // attach recomputes from the reply and the round-end event on every
-    // projection. The group is built fresh from the current rating and Explain
-    // state, and a group left by an earlier mapping goes.
+    // projection. The group is built and repainted from the current rating and
+    // Explain state, off the page. The page's group stays when its markup is the
+    // same, so a projection that changes no round writes no node of the reply.
     attachRoundButtons(entry, roundEnd) {
       if (!entry.node) return;
       const timeRow = entry.node.querySelector('.bubble-time-row');
       if (!timeRow) return;
-      const stale = timeRow.querySelector('.round-buttons');
-      if (stale) stale.remove();
       const group = Chat.buildRoundButtonGroup(this.sessionId, roundEnd);
-      timeRow.appendChild(group);
       Chat.repaintRoundButtons(group);
+      const stale = timeRow.querySelector('.round-buttons');
+      if (stale && stale.dataset.roundId === group.dataset.roundId && stale.innerHTML === group.innerHTML) return;
+      if (stale) stale.remove();
+      timeRow.appendChild(group);
     }
 
     forYouEntryNode(entry) {

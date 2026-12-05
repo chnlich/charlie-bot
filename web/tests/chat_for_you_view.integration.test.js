@@ -103,10 +103,11 @@ function forYouRig(
     messages,
     {
       view = 'foryou', clientHeight = 900, profile = null, workerSummary = null, hasMore = false, forYouHead,
-      onForYouFirstRow = null,
+      onForYouFirstRow = null, clampScrollTop = false,
     } = {}) {
   const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
   root.clientHeight = clientHeight;
+  if (clampScrollTop) installScrollTopClamp(root);
   const sentinel = hasMore ? new FakeElement('DIV', {id: 'load-more-sentinel'}) : null;
   if (sentinel) root.appendChild(sentinel);
   const stream = new FakeElement('DIV', {id: 'streaming-msg'});
@@ -693,6 +694,51 @@ test('a reprojection with nothing to move keeps every row element', () => {
   const after = rig.root.children;
   assert.equal(after.length, before.length);
   after.forEach((el, i) => assert.equal(el, before[i], `row ${i} is the same element`));
+});
+
+// Counts the writes the list and its rows make from now on. A write that moves, removes or re-adds a node of the paint,
+// or that changes the children of a painted row, rewrites a message node. A new node added to the list is an insert.
+function countRowWrites(root) {
+  const painted = new Set();
+  const collect = (node) => {
+    painted.add(node);
+    (node.childNodes || []).forEach(collect);
+  };
+  root.childNodes.forEach(collect);
+  const writes = {rewrites: 0, inserts: 0};
+  [root, ...painted].filter((node) => typeof node.appendChild === 'function').forEach((parent) => {
+    ['appendChild', 'insertBefore', 'removeChild'].forEach((name) => {
+      const original = parent[name];
+      parent[name] = function countedWrite(child, ...rest) {
+        if (painted.has(child) || (parent !== root && painted.has(parent))) writes.rewrites++;
+        else writes.inserts++;
+        return original.call(this, child, ...rest);
+      };
+    });
+  });
+  return writes;
+}
+
+test('a For-you reprojection with nothing new rewrites no row and moves no scroll position', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const writes = countRowWrites(rig.root);
+  const top = rig.root.scrollTop;
+  rig.engine.reproject('resize');
+  rig.engine.reproject('jump');
+  assert.deepEqual(writes, {rewrites: 0, inserts: 0}, 'no node of the paint is written');
+  assert.equal(rig.root.scrollTop, top, 'the reader stays where the paint put them');
+});
+
+test('a For-you live round adds only its rows, and a reader at the bottom ends there', () => {
+  const rig = forYouRig(fixture(), {clampScrollTop: true});
+  const writes = countRowWrites(rig.root);
+  rig.engine.appendMessage(eMsg('user', 'n-u', 'a newer question'));
+  rig.engine.appendMessage(eMsg('web_reply', 'n-r', 'a newer reply'));
+  rig.engine.appendMessage(eMsg('separator', 'n-s', '', {thinking_seconds: 4, event_index: 103}));
+  assert.equal(writes.rewrites, 0, 'no node of the paint is written');
+  assert.ok(writes.inserts > 0, 'the new rows arrive');
+  assert.equal(rig.root.scrollHeight - rig.root.scrollTop - rig.root.clientHeight <= 1, true,
+      'the reader is at the bottom');
 });
 
 test('rating and Explain state repaint the round group each view places', async () => {

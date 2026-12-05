@@ -479,6 +479,20 @@ Every other reversible step proceeds directly, and the session reply or report s
 Reversible steps include task-branch pushes, draft pull requests, landings on a single-user repository's main branch,
 releasing merged main commits to the CharlieBot run directory, jobs on free cluster capacity, and wording or
 deduplication edits to rule and memory text.
+When a question is reversible and an active row in the taste store clearly matches its situation without conflicting
+with another active row, settle the question directly by that row's chosen option.
+When that row came from a pick entry whose answer starts with `This should not be a question` and its option waits
+for the user, choose a reversible option that does not wait for the user if one exists.
+State the chosen option, the matching `T<id>`, and the reply that undoes the choice in one concise line of the session
+reply or report.
+When any of these holds, keep the question with the user:
+- it involves a high-consequence step above, a decision that resident memory assigns to the user, or another explicit
+  approval that a rule requires;
+- it asks for an action or a fact that only the user has, the review of a delivered product, or whether to pursue an
+  open cause that an investigation stopped at (`Waiting on you` above);
+- it changes a UI look whose demo the user has not seen;
+- matching active rows disagree, no reversible non-waiting option exists for a `This should not be a question` entry,
+  or a matching row outside such an entry chose to wait for the user.
 
 ## External System Writes
 

@@ -1,0 +1,173 @@
+//! The precedent-delegation contract: its rule in `prompts/master.md` (Action Boundaries) and the two pointers to it in
+//! `skills/plan-approval/SKILL.md` and `prompts/web_reply.md`.
+//!
+//! Each test checks the words that carry an invariant. Whitespace is collapsed first, so a re-wrapped line never fails
+//! a test, and no test pins a whole paragraph.
+
+use std::fs;
+use std::path::PathBuf;
+
+/// Collapses every run of whitespace to one space, so a line break in the source never splits a phrase.
+fn squeeze(text: &str) -> String {
+  text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn repo_file(relative: &str) -> String {
+  let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root").to_path_buf();
+  fs::read_to_string(root.join(relative)).unwrap_or_else(|error| panic!("read {relative}: {error}"))
+}
+
+/// The `## Action Boundaries` section of `prompts/master.md`, from its heading to the next level-two heading.
+fn action_boundaries_section() -> String {
+  let master = repo_file("prompts/master.md");
+  let heading = "\n## Action Boundaries\n";
+  let start = master.find(heading).expect("master.md has an Action Boundaries section") + heading.len();
+  let end = master[start..].find("\n## ").map_or(master.len(), |offset| start + offset);
+  master[start..end].to_string()
+}
+
+/// The bullet whose first line starts with `lead`: that line and the indented lines that continue it, squeezed.
+fn bullet(text: &str, lead: &str) -> String {
+  let mut lines = text.lines().skip_while(|line| !line.starts_with(lead));
+  let first = lines.next().unwrap_or_else(|| panic!("no bullet starts with `{lead}`"));
+  let mut body = vec![first];
+  body.extend(lines.take_while(|line| line.starts_with("  ")));
+  squeeze(&body.join(" "))
+}
+
+fn assert_carries(text: &str, phrases: &[&str], place: &str) {
+  for phrase in phrases {
+    assert!(text.contains(phrase), "{place} lacks the invariant `{phrase}`");
+  }
+}
+
+#[test]
+fn action_boundaries_settles_a_reversible_question_by_a_clearly_matching_row() {
+  let section = squeeze(&action_boundaries_section());
+  assert_carries(
+    &section,
+    &[
+      "When a question is reversible",
+      "an active row in the taste store clearly matches its situation",
+      "without conflicting with another active row",
+      "settle the question directly by that row's chosen option",
+    ],
+    "Action Boundaries",
+  );
+}
+
+#[test]
+fn a_should_not_be_a_question_row_falls_back_to_a_reversible_option_that_does_not_wait() {
+  let section = squeeze(&action_boundaries_section());
+  assert_carries(
+    &section,
+    &[
+      "a pick entry whose answer starts with `This should not be a question`",
+      "its option waits for the user",
+      "choose a reversible option that does not wait for the user if one exists",
+    ],
+    "Action Boundaries",
+  );
+}
+
+#[test]
+fn the_settled_choice_names_its_t_id_and_its_undo_reply_in_the_reply_or_report() {
+  let section = squeeze(&action_boundaries_section());
+  assert_carries(
+    &section,
+    &[
+      "State the chosen option, the matching `T<id>`, and the reply that undoes the choice",
+      "in one concise line of the session reply or report",
+    ],
+    "Action Boundaries",
+  );
+}
+
+/// The keep-with-user list holds four kinds, and each kind keeps its key words in the list.
+#[test]
+fn the_keep_with_the_user_list_holds_its_four_kinds() {
+  let section = action_boundaries_section();
+  let lines: Vec<&str> = section.lines().collect();
+  let intro = lines
+    .iter()
+    .position(|line| line.starts_with("When any of these holds, keep the question with the user:"))
+    .expect("the keep-with-the-user list has its introducing line");
+  let mut items: Vec<String> = Vec::new();
+  for line in lines[intro + 1..].iter().take_while(|line| !line.trim().is_empty()) {
+    if let Some(text) = line.strip_prefix("- ") {
+      items.push(text.to_string());
+    } else if let Some(item) = items.last_mut() {
+      item.push(' ');
+      item.push_str(line.trim());
+    }
+  }
+  assert_eq!(items.len(), 4, "the list keeps four kinds, found: {items:#?}");
+  let kinds: [&[&str]; 4] = [
+    &["high-consequence step above", "resident memory assigns to the user", "explicit approval that a rule requires"],
+    &["only the user has", "the review of a delivered product", "whether to pursue an open cause", "Waiting on you"],
+    &["changes a UI look", "demo the user has not seen"],
+    &[
+      "matching active rows disagree",
+      "no reversible non-waiting option exists for a `This should not be a question` entry",
+      "a matching row outside such an entry chose to wait for the user",
+    ],
+  ];
+  for (item, phrases) in items.iter().zip(kinds) {
+    assert_carries(item, phrases, "the keep-with-the-user list");
+  }
+}
+
+#[test]
+fn the_plan_approval_dont_guess_bullet_defers_to_action_boundaries_and_never_picks_silently() {
+  let skill = repo_file("skills/plan-approval/SKILL.md");
+  assert_carries(
+    &bullet(&skill, "- Don't guess:"),
+    &[
+      "numbered divergence",
+      "except points settled by an active row under Action Boundaries in `prompts/master.md`",
+      "never silently pick a reading",
+    ],
+    "the Don't guess bullet of skills/plan-approval/SKILL.md",
+  );
+}
+
+#[test]
+fn the_plan_approval_established_practice_bullet_yields_to_a_settling_row() {
+  let skill = repo_file("skills/plan-approval/SKILL.md");
+  assert_carries(
+    &bullet(&skill, "- When established practice answers a choice"),
+    &[
+      "an active row in the taste store settles the choice under Action Boundaries in `prompts/master.md`",
+      "disagrees with established practice",
+      "follow that row",
+      "name the departed practice in the reply",
+    ],
+    "the established practice bullet of skills/plan-approval/SKILL.md",
+  );
+}
+
+#[test]
+fn the_web_reply_points_to_action_boundaries_and_names_the_t_id_and_undo_reply() {
+  let reply = repo_file("prompts/web_reply.md");
+  assert_carries(
+    &bullet(&reply, "- When a plan trade-off is a reversible design choice"),
+    &["an active row settles a reversible question under Action Boundaries in `prompts/master.md`"],
+    "the trade-off bullet of prompts/web_reply.md",
+  );
+  assert_carries(
+    &bullet(&reply, "- Name that default or chosen option"),
+    &["the matching `T<id>` when a precedent applies", "the reply that undoes the choice"],
+    "the default-naming bullet of prompts/web_reply.md",
+  );
+}
+
+/// The contract has one home. The two pointers name Action Boundaries and do not restate the rule.
+#[test]
+fn the_pointers_do_not_restate_the_contract() {
+  for file in ["skills/plan-approval/SKILL.md", "prompts/web_reply.md"] {
+    let text = squeeze(&repo_file(file));
+    for phrase in ["clearly matches its situation", "settle the question directly by that row's chosen option"] {
+      assert!(!text.contains(phrase), "{file} restates the contract: `{phrase}` belongs only in prompts/master.md");
+    }
+  }
+}

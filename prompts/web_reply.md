@@ -82,8 +82,10 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - Put the decisions and actions that one user reply settles into one Waiting on you item.
 - The high-consequence steps that one take off settles form one Waiting on you item.
 - When a plan trade-off is a reversible design choice, take its recommendation and keep only high-consequence steps
-  in Waiting on you.
-- Name that default and the reply that changes it in the web reply.
+  in Waiting on you; when an active row settles a reversible question under Action Boundaries in `prompts/master.md`,
+  apply that rule directly.
+- Name that default or chosen option, the matching `T<id>` when a precedent applies, and the reply that undoes the
+  choice in the web reply.
 - When a decision needs a separate reply, give it its own Waiting on you item.
 - A separate reply comes from another person or at another time.
 - Each request for the user's decision—a web reply, a Waiting on you item, or the page

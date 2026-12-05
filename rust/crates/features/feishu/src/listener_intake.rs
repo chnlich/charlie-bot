@@ -187,7 +187,8 @@ async fn catch_up_chat(
   let mut landed = 0;
   let mut topics = BTreeSet::new();
   // Oldest first, so a topic's replies and a group's posts land in the order they were sent.
-  for item in window.iter().rev() {
+  let oldest_first = window.iter().rev();
+  for item in oldest_first {
     let message_id = text_of(item, MESSAGE_ID)?;
     let root = item.get(ROOT_ID).and_then(Value::as_str).filter(|root| !root.is_empty()).unwrap_or(message_id);
     let thread_id = item.get(THREAD_ID).and_then(Value::as_str).filter(|id| !id.is_empty());

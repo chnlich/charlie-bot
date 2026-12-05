@@ -118,7 +118,6 @@ fn pending_trigger_count(session_id: &str) -> Result<usize, CliExit> {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::sync::Arc;
 
   use axum::body::Body;
   use charliebot_core::event_types::TASK_CLOSED;
@@ -133,13 +132,7 @@ mod tests {
 
   /// A home whose startup state holds the trigger manager, as the server's does.
   fn new_home() -> Home {
-    let home = Home::new();
-    home
-      .features
-      .startup
-      .insert(Arc::new(charliebot_triggers::triggers::TriggerManager::new(Arc::clone(&home.features))))
-      .expect("the trigger manager registers");
-    home
+    Home::new()
   }
 
   /// Closes the task of `session_id` through the event the close route writes.

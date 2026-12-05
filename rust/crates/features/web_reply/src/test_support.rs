@@ -23,6 +23,8 @@ use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState}
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{CreateTask, Store, Subscription, TaskCaller, session_channel};
+use charliebot_triggers::triggers::TriggerManager;
+use charliebot_usage::SessionUsage;
 use futures_util::future::BoxFuture;
 use http::{Method, Request};
 use serde_json::{Map, Value, json};
@@ -179,6 +181,19 @@ fn check_login_stub<'a>(
 
 /// The bound-next-fire reader of this harness: it binds no scheduled task, so no session holds a next fire. The real
 /// reader is `features/cron`'s, and the bound-task cases of the pending-wake check run against it in `app/packages`.
+/// The services a bootstrap payload reads for its live state, registered as the server registers them at startup: the
+/// session usage owner, the trigger manager and the usage feature's external-usage snapshot.
+fn install_live_state_services(features: &Arc<FeatureContext>) {
+  let usage =
+    SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.registry));
+  features.startup.insert(usage).expect("one session usage owner per startup");
+  features
+    .startup
+    .insert(Arc::new(TriggerManager::new(Arc::clone(features))))
+    .expect("one trigger manager per startup");
+  features.startup.insert(charliebot_usage_page::panel_snapshot()).expect("one external-usage snapshot per startup");
+}
+
 fn no_bound_next_fire(_features: &Arc<FeatureContext>, _now: UtcDateTime) -> anyhow::Result<HashSet<String>> {
   Ok(HashSet::new())
 }
@@ -336,6 +351,7 @@ impl Home {
     ));
     let startup = StartupState::default();
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
+    install_live_state_services(&features);
     Self { _dir: dir, features }
   }
 

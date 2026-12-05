@@ -67,11 +67,9 @@ fn is_turn_input(event: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::Arc;
 
   use charliebot_core::event_types::{CHILD_REPORT, USER};
   use charliebot_registry::turn::{CheckResult, TurnInput};
-  use charliebot_triggers::triggers::TriggerManager;
   use serde_json::json;
 
   use super::*;
@@ -103,13 +101,7 @@ mod tests {
 
   /// A home whose startup state holds the trigger manager, as the server's does, for the whole check.
   fn new_home() -> Home {
-    let home = Home::new();
-    home
-      .features
-      .startup
-      .insert(Arc::new(TriggerManager::new(Arc::clone(&home.features))))
-      .expect("the trigger manager registers");
-    home
+    Home::new()
   }
 
   /// A parent with a child manager under it.

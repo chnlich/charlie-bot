@@ -64,6 +64,7 @@ pub(crate) fn composed_app(
   });
   let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   features.startup.insert(Templating::new(&repo_root, &[])).expect("no other Templating was inserted");
+  charliebot_packages::page_live_state::install_page_live_state(&features);
   let state = Arc::new(AppState {
     features: Arc::clone(&features),
     build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },

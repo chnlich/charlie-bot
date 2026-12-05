@@ -371,13 +371,7 @@ mod tests {
 
   /// A home whose startup state holds the trigger manager, as the server's does.
   fn new_home() -> Home {
-    let home = Home::new();
-    home
-      .features
-      .startup
-      .insert(Arc::new(charliebot_triggers::triggers::TriggerManager::new(Arc::clone(&home.features))))
-      .expect("the trigger manager registers");
-    home
+    Home::new()
   }
 
   /// Records a run of `session_id` whose process is this test's own, so the run reads as running.

@@ -10,6 +10,7 @@
 
 mod entry;
 pub mod helper_entry;
+pub mod page_live_state;
 mod ui_text_config;
 
 pub use entry::{registry, seed_default_cron_tasks};

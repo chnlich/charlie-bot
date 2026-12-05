@@ -21,6 +21,7 @@ mod sql;
 mod test_support;
 mod usd;
 
+pub use api::panel_snapshot;
 pub use capture::{capture_charliebot, capture_local, capture_runs, capture_usage, host_name, rebuild_run_records};
 pub use count::Count;
 pub use entry::register;

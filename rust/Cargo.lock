@@ -1853,6 +1853,8 @@ dependencies = [
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-triggers",
+ "charliebot-usage",
+ "charliebot-usage-page",
  "charliebot-user-text-checks",
  "clap",
  "futures-util",

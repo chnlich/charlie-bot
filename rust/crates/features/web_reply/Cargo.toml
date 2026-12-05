@@ -30,6 +30,8 @@ url.workspace = true
 
 [dev-dependencies]
 charliebot-core = { workspace = true, features = ["test-support"] }
+charliebot-usage.workspace = true
+charliebot-usage-page.workspace = true
 charliebot-store = { workspace = true, features = ["write-faults"] }
 tempfile.workspace = true
 tower.workspace = true

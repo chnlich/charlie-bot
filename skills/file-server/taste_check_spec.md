@@ -13,7 +13,7 @@ Judge each listed open decision against those full active rows and assign exactl
 ### Open Forks Checked
 {open_forks_list}
 ## Acceptance Tests
-- Every listed open decision on `{page}` has one report line in the harness verify format naming the open-decision text, its category, checked domains, and matching `T<id>` (or `none`).
+- Each listed open decision has one harness verify line `<verdict> | <claim> | <anchor> | <one-line evidence>`: `<claim>` begins with that decision's listed fork tag (`[F1]`, `[F2]`, …); `<anchor>` carries its single assigned category and its matching active `T<id>`s (or `none`); `<one-line evidence>` carries the checked domains and rationale, including any ruled-out precedents.
 - The final line matches the harness `RESULT:` trailer.
 ## Expected Outputs
 - (none)

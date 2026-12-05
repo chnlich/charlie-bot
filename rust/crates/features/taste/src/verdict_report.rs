@@ -1,6 +1,9 @@
 //! The verify report a taste-match child writes: one verdict line per checked open decision, then the `RESULT:` trailer.
-//! The parser checks that the trailer's counts agree with the verdict lines, and that no taste finding hides under a
-//! clean trailer. A report that fails a check is unusable, and the gate refuses the page it judges.
+//! Each verdict line has four `|`-separated fields: the verdict, the claim (which starts with the decision's fork tag),
+//! the anchor (its category and matching `T<id>`s), and the evidence (prose). Only the anchor carries a category, so
+//! prose in the evidence never changes it. The parser checks that the trailer's counts agree with the verdict lines,
+//! and that no taste finding hides under a clean trailer. A report that fails a check is unusable, and the gate
+//! refuses the page it judges.
 
 use std::sync::LazyLock;
 
@@ -41,12 +44,13 @@ pub enum Category {
   Uncovered,
 }
 
-/// One verdict line of a report, with its full text.
+/// One verdict line of a report: its parsed verdict and category, its claim and anchor fields, and its full text.
 #[derive(Debug, Clone)]
 pub struct Line {
   pub verdict: Verdict,
   pub category: Category,
   pub claim: String,
+  pub anchor: String,
   pub text: String,
 }
 
@@ -96,7 +100,7 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
     if verdict == Verdict::Unverifiable {
       return Err(format!("a taste-match decision is unverifiable: {line}"));
     }
-    let category = category_of(line)?;
+    let category = category_of(fields[2], line)?;
     let valid_verdict = match category {
       Category::SettledByTaste | Category::OmittedTaste => verdict == Verdict::Mismatch,
       Category::HighConsequence => verdict != Verdict::Unverifiable,
@@ -105,7 +109,13 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
     if !valid_verdict {
       return Err(format!("the verdict contradicts the {} category: {line}", category_name(category)));
     }
-    verdicts.push(Line { verdict, category, claim: fields[1].to_owned(), text: (*line).to_owned() });
+    verdicts.push(Line {
+      verdict,
+      category,
+      claim: fields[1].to_owned(),
+      anchor: fields[2].to_owned(),
+      text: (*line).to_owned(),
+    });
   }
   if verdicts.is_empty() {
     return Err("the report has no verdict line".to_owned());
@@ -130,7 +140,8 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
   Ok(verdicts)
 }
 
-fn category_of(line: &str) -> Result<Category, String> {
+/// The one category the anchor names. `line` is the whole verdict line, which the error names.
+fn category_of(anchor: &str, line: &str) -> Result<Category, String> {
   let categories = [
     (SETTLED, Category::SettledByTaste),
     (OMITTED, Category::OmittedTaste),
@@ -138,11 +149,11 @@ fn category_of(line: &str) -> Result<Category, String> {
     (UNCOVERED, Category::Uncovered),
   ];
   let found: Vec<Category> =
-    categories.iter().filter(|(name, _)| line.contains(name)).map(|(_, category)| *category).collect();
+    categories.iter().filter(|(name, _)| anchor.contains(name)).map(|(_, category)| *category).collect();
   match found.as_slice() {
     [category] => Ok(*category),
-    [] => Err(format!("a taste-match verdict has no decision category: {line}")),
-    _ => Err(format!("a taste-match verdict names more than one decision category: {line}")),
+    [] => Err(format!("a taste-match verdict's anchor names no decision category: {line}")),
+    _ => Err(format!("a taste-match verdict's anchor names more than one decision category: {line}")),
   }
 }
 
@@ -195,7 +206,7 @@ fn trimmed_lines(text: &str) -> Vec<&str> {
 mod tests {
   use super::*;
 
-  const CONFIRMED: &str = "confirmed | Which store? | work/coordination | uncovered; no matching precedent";
+  const CONFIRMED: &str = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches";
 
   #[test]
   fn a_clean_report_with_confirmed_lines_parses() {
@@ -206,23 +217,23 @@ mod tests {
 
   #[test]
   fn a_clean_trailer_under_a_mismatch_is_refused() {
-    let report = format!("{CONFIRMED}\nmismatch | Q | a | omitted-taste T1652\nRESULT: clean");
+    let report = format!("{CONFIRMED}\nmismatch | Q | omitted-taste; T901 | a precedent applies\nRESULT: clean");
     assert!(parse(&report).unwrap_err().contains("contradicts 1 mismatch"));
   }
 
   #[test]
   fn a_clean_trailer_under_an_omitted_finding_is_refused() {
-    let report = "confirmed | Q | a | omitted-taste T1652\nRESULT: clean";
+    let report = "confirmed | Q | omitted-taste; T1652 | a precedent applies\nRESULT: clean";
     assert!(parse(report).unwrap_err().contains("contradicts the omitted-taste category"));
   }
 
   #[test]
   fn counted_trailers_must_match_the_lines() {
-    let good = "mismatch | Q | a | omitted-taste T1652\n\
-                mismatch-approval | R | b | high-consequence T2\n\
+    let good = "mismatch | Q | omitted-taste; T1652 | a precedent applies\n\
+                mismatch-approval | R | high-consequence; T2 | a boundary applies\n\
                 RESULT: 2 mismatches (1 approval)";
     assert_eq!(parse(good).expect("counts agree").len(), 2);
-    let wrong = "mismatch | Q | a | omitted-taste T1652\nRESULT: 2 mismatches (0 approval)";
+    let wrong = "mismatch | Q | omitted-taste; T1652 | a precedent applies\nRESULT: 2 mismatches (0 approval)";
     assert!(parse(wrong).unwrap_err().contains("states 2 mismatch(es)"));
   }
 
@@ -259,5 +270,28 @@ mod tests {
   fn prose_lines_without_a_verdict_word_are_ignored() {
     let report = format!("Summary of the check.\n{CONFIRMED}\nRESULT: clean");
     assert_eq!(parse(&report).expect("prose is ignored").len(), 1);
+  }
+
+  #[test]
+  fn the_category_is_read_from_the_anchor_and_prose_cannot_change_it() {
+    let report = "mismatch | [F1] Q | omitted-taste; T901 | not settled-by-taste, not uncovered\n\
+                  RESULT: 1 mismatch (0 approval)";
+    let lines = parse(report).expect("the anchor names one category");
+
+    assert_eq!(lines[0].category, Category::OmittedTaste);
+    assert_eq!(lines[0].anchor, "omitted-taste; T901");
+    assert_eq!(lines[0].claim, "[F1] Q");
+  }
+
+  #[test]
+  fn two_categories_in_the_anchor_are_refused() {
+    let report = "mismatch | Q | omitted-taste; settled-by-taste T1 | a finding\nRESULT: 1 mismatch (0 approval)";
+    assert!(parse(report).unwrap_err().contains("more than one decision category"));
+  }
+
+  #[test]
+  fn a_category_named_only_in_the_evidence_is_refused() {
+    let report = "mismatch | Q | T901 | omitted-taste\nRESULT: 1 mismatch (0 approval)";
+    assert!(parse(report).unwrap_err().contains("names no decision category"));
   }
 }

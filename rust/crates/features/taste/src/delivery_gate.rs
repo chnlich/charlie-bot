@@ -16,8 +16,9 @@ use charliebot_tasks::review::read_run_conclusion;
 
 use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::citation_check;
+use crate::fork_tag;
 use crate::store::{self, RowStatus, Store as TasteRows};
-use crate::verdict_report::{self, Line};
+use crate::verdict_report::{self, Category, Line};
 
 /// The file-name prefixes of the page genres this gate judges.
 const GENRE_PREFIXES: [&str; 6] = ["plan_", "understanding_", "debug_", "waiting_", "sitrep_", "explain_"];
@@ -79,63 +80,108 @@ pub fn check_page(
       &format!("open decision(s) not in the completed taste-match check: {names}; run the taste check again"),
     )));
   }
+  let indexed = match usable_verdicts(home, check, report)? {
+    Ok(indexed) => indexed,
+    Err(reason) => return Ok(Some(refusal(&page, &reason))),
+  };
+  Ok(judge(&page, &indexed, &current, check, &cited.cited, &taste))
+}
+
+/// One verdict line of a completed check's report, with the index of the checked open decision it names.
+pub(crate) struct IndexedVerdict {
+  pub index: usize,
+  pub line: Line,
+}
+
+/// The verdict lines of a completed check's report, each with the index of the checked open decision it names. The
+/// inner error is the reason the report is unusable: it holds no verdict text, it fails `verdict_report::parse`, or
+/// its lines do not name every checked open decision exactly once. An I/O failure reading the report is the outer
+/// error.
+pub(crate) fn usable_verdicts(
+  home: &Path,
+  check: &TasteCheck,
+  report: &ChildReport,
+) -> anyhow::Result<Result<Vec<IndexedVerdict>, String>> {
   let Some(text) = report_text(home, check, report)? else {
-    return Ok(Some(refusal(&page, "the completed taste-match check holds no verdict report")));
+    return Ok(Err("the completed taste-match check holds no verdict report".to_owned()));
   };
   let verdicts = match verdict_report::parse(&text) {
     Ok(verdicts) => verdicts,
-    Err(reason) => return Ok(Some(refusal(&page, &format!("the taste-match report is unusable: {reason}")))),
+    Err(reason) => return Ok(Err(format!("the taste-match report is unusable: {reason}"))),
   };
-  if let Err(reason) = report_coverage(&verdicts, &check.checked) {
-    return Ok(Some(refusal(&page, &format!("the taste-match report is incomplete: {reason}"))));
+  match index_verdicts(verdicts, &check.checked) {
+    Ok(indexed) => Ok(Ok(indexed)),
+    Err(reason) => Ok(Err(format!("the taste-match report is incomplete: {reason}"))),
   }
-  Ok(judge(&page, &verdicts, &current, check, &cited.cited, &taste))
 }
 
-/// Whether every open decision in the delegated spec has exactly one report line naming it.
-fn report_coverage(verdicts: &[Line], checked: &[String]) -> Result<(), String> {
+/// Maps each verdict line to its checked open decision, and requires each checked open decision to have one line.
+fn index_verdicts(verdicts: Vec<Line>, checked: &[String]) -> Result<Vec<IndexedVerdict>, String> {
   let mut counts = vec![0_usize; checked.len()];
+  let mut indexed = Vec::with_capacity(verdicts.len());
   for line in verdicts {
-    let claim = check_history::normalize(&line.claim);
-    let matches: Vec<usize> = checked
-      .iter()
-      .enumerate()
-      .filter(|(_, question)| claim.contains(question.as_str()))
-      .map(|(index, _)| index)
-      .collect();
-    if matches.len() != 1 {
-      return Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text));
-    }
-    counts[matches[0]] += 1;
+    let index = verdict_index(&line, checked)?;
+    counts[index] += 1;
+    indexed.push(IndexedVerdict { index, line });
   }
   for (question, count) in checked.iter().zip(counts) {
     if count != 1 {
       return Err(format!("open decision \"{question}\" has {count} verdict lines; expected one"));
     }
   }
-  Ok(())
+  Ok(indexed)
+}
+
+/// The index of the checked open decision that `line` names. A claim with a fork tag names the decision at that
+/// position, however the rest of the claim paraphrases the question. A claim without one names the decision whose
+/// normalized question it contains, and it must contain exactly one.
+fn verdict_index(line: &Line, checked: &[String]) -> Result<usize, String> {
+  let tags = fork_tag::numbers_in(&line.claim);
+  if tags.len() > 1 {
+    return Err(format!("a verdict line names more than one fork tag: {}", line.text));
+  }
+  if let Some(number) = tags.first() {
+    return number
+      .parse::<usize>()
+      .ok()
+      .filter(|position| (1..=checked.len()).contains(position))
+      .map(|position| position - 1)
+      .ok_or_else(|| {
+        format!("a verdict line names fork tag [F{number}], which no checked open decision has: {}", line.text)
+      });
+  }
+  let claim = check_history::normalize(&line.claim);
+  let matches: Vec<usize> = checked
+    .iter()
+    .enumerate()
+    .filter(|(_, question)| claim.contains(question.as_str()))
+    .map(|(index, _)| index)
+    .collect();
+  match matches.as_slice() {
+    [index] => Ok(*index),
+    _ => Err(format!("a verdict line names {} checked open decisions: {}", matches.len(), line.text)),
+  }
 }
 
 /// The reason the verdicts hold the page back: an omission it still has, or a settled decision still open.
 fn judge(
   page: &Path,
-  verdicts: &[Line],
+  verdicts: &[IndexedVerdict],
   current: &[String],
   check: &TasteCheck,
   cited: &BTreeSet<String>,
   taste: &TasteRows,
 ) -> Option<String> {
-  for line in verdicts {
-    let claim = check_history::normalize(&line.claim);
-    let question = check.checked.iter().find(|question| claim.contains(question.as_str())).unwrap();
+  for IndexedVerdict { index, line } in verdicts {
+    let question = &check.checked[*index];
     let still_open = current.iter().any(|open| open == question);
     if line.is_mismatch() && line.settles_by_precedent() && still_open {
       return Some(refusal(page, &format!("settled-by-taste decision is still open: \"{question}\"")));
     }
     let requires_citations =
-      line.omits_precedent() || line.category == verdict_report::Category::HighConsequence && !line.is_mismatch();
+      line.omits_precedent() || (line.category == Category::HighConsequence && !line.is_mismatch());
     if requires_citations && still_open {
-      let ids = citation_check::named_ids(&line.text);
+      let ids = citation_check::named_ids(&line.anchor);
       if ids.is_empty() && line.omits_precedent() {
         return Some(refusal(page, &format!("an omission names no precedent: {}", line.text)));
       }
@@ -198,7 +244,11 @@ mod tests {
   use super::*;
   use crate::test_support::{Home, SESSION, active_row, delegation, registry, report};
 
-  const CLEAN_OMISSION: &str = "mismatch | Which store? | plan | omitted-taste T1\nRESULT: 1 mismatch (0 approval)";
+  const CLEAN_OMISSION: &str =
+    "mismatch | Which store? | omitted-taste; T1 | a plan precedent applies\nRESULT: 1 mismatch (0 approval)";
+  const UNCOVERED: &str = "uncovered; none | no active precedent matches";
+  const LONG_STORE: &str = "是否把导出任务迁移到区域性存储，并保留本地回退路径，包括跨区域复制的一致性与延迟预算？";
+  const LABEL: &str = "Which label?";
 
   fn gate(home: &Home, page: &Path) -> Option<String> {
     check_page(&registry(), None, home.path(), SESSION, page).expect("the gate runs")
@@ -220,7 +270,7 @@ mod tests {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
     home.rows(&[active_row("T1")]);
-    let summary = "mismatch | Which store? | plan | omitted-taste T1\nRESULT: clean";
+    let summary = "mismatch | Which store? | omitted-taste; T1 | a precedent applies\nRESULT: clean";
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", summary)]);
 
     let reason = gate(&home, &page).expect("the page is refused");
@@ -233,17 +283,19 @@ mod tests {
     let home = Home::new();
     let questions = ["Which store?", "Which label?"];
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &questions);
-    let incomplete = "confirmed | Which store? | plan | uncovered\nRESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &questions), report("c1", "completed", incomplete)]);
+    let incomplete = format!("confirmed | Which store? | {UNCOVERED}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &page, &questions), report("c1", "completed", &incomplete)]);
 
     let reason = gate(&home, &page).expect("the incomplete report is refused");
 
     assert!(reason.contains("report is incomplete") && reason.contains("Which label?"), "{reason}");
 
-    let unverifiable = "confirmed | Which store? | plan | uncovered\n\
-                       unverifiable | Which label? | plan | the taste rows are unavailable\n\
-                       RESULT: clean";
-    home.events(SESSION, &[delegation("c2", &page, &questions), report("c2", "completed", unverifiable)]);
+    let unverifiable = format!(
+      "confirmed | Which store? | {UNCOVERED}\n\
+       unverifiable | Which label? | none | the taste rows are unavailable\n\
+       RESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c2", &page, &questions), report("c2", "completed", &unverifiable)]);
     let reason = gate(&home, &page).expect("the unverifiable report is refused");
 
     assert!(reason.contains("unverifiable"), "{reason}");
@@ -253,8 +305,8 @@ mod tests {
   fn a_report_claim_matches_after_whitespace_normalization() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    let clean = "confirmed | Which  store? | plan | uncovered\nRESULT: clean";
-    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", clean)]);
+    let clean = format!("confirmed | Which  store? | {UNCOVERED}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", &clean)]);
 
     assert_eq!(gate(&home, &page), None);
   }
@@ -278,10 +330,12 @@ mod tests {
     home.rows(&[active_row("T1")]);
     let both = ["Which store?", "Which label?"];
     let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
-    let settled = "mismatch | Which store? | plan | settled-by-taste T1\n\
-                     confirmed | Which label? | plan | uncovered\n\
-                     RESULT: 1 mismatch (0 approval)";
-    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", settled)]);
+    let settled = format!(
+      "mismatch | Which store? | settled-by-taste; T1 | an active row answers it\n\
+       confirmed | Which label? | {UNCOVERED}\n\
+       RESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", &settled)]);
     assert!(gate(&home, &v1).expect("v1 is refused").contains("settled-by-taste decision is still open"));
 
     let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick.</p>", &["Which label?"]);
@@ -295,8 +349,8 @@ mod tests {
     let both = ["Which store?", "Which label?"];
     let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
     let clean =
-      "confirmed | Which store? | plan | uncovered\nconfirmed | Which label? | plan | uncovered\nRESULT: clean";
-    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", clean)]);
+      format!("confirmed | Which store? | {UNCOVERED}\nconfirmed | Which label? | {UNCOVERED}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &v1, &both), report("c1", "completed", &clean)]);
 
     let merged = home.page(SESSION, "plan_export_v2.html", "<p>Pick.</p>", &["Which store?"]);
     assert_eq!(gate(&home, &merged), None);
@@ -331,6 +385,135 @@ mod tests {
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Settled.</p>", &[]);
 
     assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn paraphrased_and_truncated_titles_match_by_fork_tag() {
+    let home = Home::new();
+    let both = [LONG_STORE, LABEL];
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let clean = format!(
+      "confirmed | [F1] 迁移导出任务...（截断） | {UNCOVERED}\nconfirmed | [F2] 标签? | {UNCOVERED}\nRESULT: clean"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &clean)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_settled_finding_on_a_paraphrased_title_is_refused_naming_its_question() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let both = [LONG_STORE, LABEL];
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let settled = format!(
+      "confirmed | [F1] 迁移导出任务 | {UNCOVERED}\n\
+       mismatch | [F2] 标签 | settled-by-taste; T1 | an active row answers it\n\
+       RESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &settled)]);
+
+    let reason = gate(&home, &page).expect("the settled decision is refused");
+
+    assert!(reason.contains(&format!("settled-by-taste decision is still open: \"{LABEL}\"")), "{reason}");
+  }
+
+  #[test]
+  fn an_omission_on_a_paraphrased_title_is_refused_naming_its_question() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let both = [LONG_STORE, LABEL];
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let omitted = format!(
+      "confirmed | [F1] 迁移导出任务 | {UNCOVERED}\n\
+       mismatch | [F2] 标签 | omitted-taste; T1 | a precedent applies\n\
+       RESULT: 1 mismatch (0 approval)"
+    );
+    home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &omitted)]);
+
+    let reason = gate(&home, &page).expect("the omission is refused");
+
+    assert!(reason.contains(&format!("open decision \"{LABEL}\" still omits precedent(s) T1")), "{reason}");
+  }
+
+  #[test]
+  fn malformed_fork_tags_fail_the_completeness_check() {
+    let home = Home::new();
+    let both = ["Which store?", LABEL];
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &both);
+    let cases = [
+      (
+        format!("confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F1] Which store? | {UNCOVERED}"),
+        "has 2 verdict lines",
+      ),
+      (format!("confirmed | [F1] Which store? | {UNCOVERED}"), "\"Which label?\" has 0 verdict lines"),
+      (
+        format!("confirmed | [F1] Which store? | {UNCOVERED}\nconfirmed | [F99] Which label? | {UNCOVERED}"),
+        "fork tag [F99]",
+      ),
+      (
+        format!("confirmed | [F0] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
+        "fork tag [F0]",
+      ),
+      (
+        format!("confirmed | [F1] [F2] Which store? | {UNCOVERED}\nconfirmed | [F2] Which label? | {UNCOVERED}"),
+        "more than one fork tag",
+      ),
+    ];
+    for (lines, needle) in cases {
+      let summary = format!("{lines}\nRESULT: clean");
+      home.events(SESSION, &[delegation("c1", &page, &both), report("c1", "completed", &summary)]);
+
+      let reason = gate(&home, &page).expect("the malformed report is refused");
+
+      assert!(reason.contains("report is incomplete") && reason.contains(needle), "{needle}: {reason}");
+    }
+  }
+
+  #[test]
+  fn a_claim_paraphrased_without_a_tag_is_refused() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let paraphrased = format!("confirmed | Which store, the export one? | {UNCOVERED}\nRESULT: clean");
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", &paraphrased)]);
+
+    let reason = gate(&home, &page).expect("the paraphrased claim is refused");
+
+    assert!(reason.contains("names 0 checked open decisions"), "{reason}");
+  }
+
+  #[test]
+  fn a_ruled_out_precedent_in_the_evidence_is_not_demanded_of_an_omission() {
+    let home = Home::new();
+    home.rows(&[active_row("T901")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T901 decided.</p>", &["Which store?"]);
+    let omitted =
+      "mismatch | [F1] Which store? | omitted-taste; T901 | T1667 does not match\nRESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", omitted)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_ruled_out_precedent_in_the_evidence_is_not_demanded_of_a_confirmed_high_consequence() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let confirmed = "confirmed | [F1] Which store? | high-consequence; none | T1667 does not match\nRESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn an_omission_whose_anchor_names_no_precedent_is_refused_even_when_the_evidence_names_one() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let omitted = "mismatch | [F1] Which store? | omitted-taste; none | T901 applies\nRESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", omitted)]);
+
+    let reason = gate(&home, &page).expect("the omission is refused");
+
+    assert!(reason.contains("an omission names no precedent"), "{reason}");
   }
 
   #[test]

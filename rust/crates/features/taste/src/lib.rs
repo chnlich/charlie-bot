@@ -9,6 +9,7 @@ pub mod citation_check;
 pub mod cli;
 mod delivery_gate;
 mod entry;
+mod fork_tag;
 pub mod store;
 mod turn_contribution;
 mod verdict_report;

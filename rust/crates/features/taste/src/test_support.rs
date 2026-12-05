@@ -86,9 +86,11 @@ pub fn active_row(id: &str) -> Row {
   }
 }
 
-/// A `task_delegated` event of a verify child that checks `checked` on the page `source`.
+/// A `task_delegated` event of a verify child that checks `checked` on the page `source`, each open decision listed
+/// under its fork tag as the spec renders it.
 pub fn delegation(child: &str, source: &Path, checked: &[&str]) -> Value {
-  let forks: String = checked.iter().map(|question| format!("- {question}\n")).collect();
+  let forks: String =
+    checked.iter().enumerate().map(|(index, question)| format!("- [F{}] {question}\n", index + 1)).collect();
   let description = format!(
     "# Taste check\n\nJudge the open decisions. Scope: taste-match.\n\n## Source Files\n- {}\n\n## Required Behavior\n\
      None.\n\n### Open Forks Checked\n{forks}\n## Expected Outputs\n- (none)\n",

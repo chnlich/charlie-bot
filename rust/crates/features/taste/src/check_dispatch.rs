@@ -15,7 +15,7 @@ use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::check_history;
+use crate::{check_history, delivery_gate, fork_tag};
 
 /// The spec template, read from the repository.
 const SPEC_PATH: &str = "skills/file-server/taste_check_spec.md";
@@ -35,7 +35,7 @@ pub fn spawn(
 ) -> anyhow::Result<String> {
   let questions = source.page_forks_reader()?.open_fork_questions(page)?;
   let events = check_history::session_events(None, home, session_id)?;
-  if let Some(check) = reusable_check(&events, page, &questions) {
+  if let Some(check) = reusable_check(home, &events, page, &questions)? {
     return Ok(format!("taste check reused: session {}\n", check.child));
   }
   let description = render_spec(repo_root, page, &questions)?;
@@ -75,24 +75,40 @@ pub fn spawn(
   Ok(format!("taste check started: session {child} run {run}\n"))
 }
 
-/// The newest check of the page's lineage that is running or completed and whose spec covers every open decision.
-/// A failed check is never reused.
+/// The newest check of the page's lineage that is running or completed and whose spec covers every open decision, when
+/// it can be reused. A failed check is never reused. A running check is reused. A completed check is reused only when
+/// its report is usable, so a report the gate cannot judge leads to a fresh check instead of a refusal loop.
 pub(crate) fn reusable_check(
+  home: &Path,
   events: &[serde_json::Value],
   page: &Path,
   questions: &[String],
-) -> Option<check_history::TasteCheck> {
-  check_history::lineage_checks(events, page)
+) -> anyhow::Result<Option<check_history::TasteCheck>> {
+  let Some(check) = check_history::lineage_checks(events, page)
     .into_iter()
     .rev()
     .find(|check| check.reusable() && check.covers(questions))
+  else {
+    return Ok(None);
+  };
+  let Some(report) = check.completed_report() else {
+    return Ok(Some(check));
+  };
+  let usable = delivery_gate::usable_verdicts(home, &check, report)?.is_ok();
+  Ok(usable.then_some(check))
 }
 
-/// The spec of the page's taste-match check: the template with the page's path and its open decisions filled in.
+/// The spec of the page's taste-match check: the template with the page's path and its open decisions filled in. Each
+/// open decision is listed under its fork tag, `[F1]` for the first, in the order the page lists them.
 fn render_spec(repo_root: &Path, page: &Path, questions: &[String]) -> anyhow::Result<String> {
   let path = repo_root.join(SPEC_PATH);
   let template = std::fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
-  let forks = questions.iter().map(|question| format!("- {question}")).collect::<Vec<_>>().join("\n");
+  let forks = questions
+    .iter()
+    .enumerate()
+    .map(|(index, question)| format!("- {} {question}", fork_tag::tag(index + 1)))
+    .collect::<Vec<_>>()
+    .join("\n");
   Ok(template.replace(PAGE_PLACEHOLDER, &paths::display(page)).replace(OPEN_FORKS_PLACEHOLDER, &forks))
 }
 
@@ -118,7 +134,7 @@ mod tests {
     let questions = vec!["Which store?".to_owned(), "Which label?".to_owned()];
     let spec = render_spec(repo.path(), page, &questions).unwrap();
     assert!(spec.contains("- /synthetic/home/sessions/s1/plan_export_v1.html"));
-    assert!(spec.contains("### Open Forks Checked\n- Which store?\n- Which label?\n## Expected"));
+    assert!(spec.contains("### Open Forks Checked\n- [F1] Which store?\n- [F2] Which label?\n## Expected"));
     assert!(!spec.contains("{page}") && !spec.contains("{open_forks_list}"));
   }
 }
@@ -129,30 +145,77 @@ mod reuse_tests {
   use crate::check_history::session_events;
   use crate::test_support::{Home, SESSION, delegation, report};
 
+  const BOTH: [&str; 2] = ["Which store?", "Which label?"];
+
+  /// The child of the newest check of the page that can be reused for the open decisions `questions`, read from the
+  /// home's chat events.
+  fn reuse(home: &Home, page: &Path, questions: &[&str]) -> Option<String> {
+    let events = session_events(None, home.path(), SESSION).expect("the history reads");
+    let questions: Vec<String> = questions.iter().map(|question| (*question).to_owned()).collect();
+    reusable_check(home.path(), &events, page, &questions).expect("the reuse check reads").map(|check| check.child)
+  }
+
   #[test]
   fn a_running_check_covering_every_open_decision_is_reused() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
     home.events(SESSION, &[delegation("c1", &page, &["Which store?"])]);
-    let events = session_events(None, home.path(), SESSION).expect("the history reads");
 
-    let reused = reusable_check(&events, &page, &["Which store?".to_owned()]).expect("the running check is reused");
-
-    assert_eq!(reused.child, "c1");
+    assert_eq!(reuse(&home, &page, &["Which store?"]).as_deref(), Some("c1"));
   }
 
   #[test]
   fn a_failed_check_is_not_reused_and_a_partial_check_is_not_reused() {
     let home = Home::new();
-    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?", "Which label?"]);
-    home.events(SESSION, &[delegation("c1", &page, &["Which store?", "Which label?"]), report("c1", "failed", "")]);
-    let events = session_events(None, home.path(), SESSION).expect("the history reads");
-    let both = ["Which store?".to_owned(), "Which label?".to_owned()];
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "failed", "")]);
 
-    assert!(reusable_check(&events, &page, &both).is_none());
+    assert_eq!(reuse(&home, &page, &BOTH), None);
 
     home.events(SESSION, &[delegation("c2", &page, &["Which store?"])]);
-    let events = session_events(None, home.path(), SESSION).expect("the history reads");
-    assert!(reusable_check(&events, &page, &both).is_none());
+    assert_eq!(reuse(&home, &page, &BOTH), None);
+  }
+
+  #[test]
+  fn a_completed_check_with_a_usable_report_is_reused_even_when_it_holds_findings() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    let findings = "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\n\
+                    confirmed | [F2] Which label? | uncovered; none | no precedent matches\n\
+                    RESULT: 1 mismatch (0 approval)";
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", findings)]);
+
+    assert_eq!(reuse(&home, &page, &BOTH).as_deref(), Some("c1"));
+  }
+
+  #[test]
+  fn a_completed_check_whose_report_fails_verdict_to_question_matching_is_not_reused() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    let paraphrased = "confirmed | Which store, the export one? | uncovered; none | no precedent\n\
+                       confirmed | Which label? | uncovered; none | no precedent\n\
+                       RESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", paraphrased)]);
+
+    assert_eq!(reuse(&home, &page, &BOTH), None);
+  }
+
+  #[test]
+  fn a_completed_check_whose_report_is_unparseable_is_not_reused() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    let unparseable = "confirmed | [F1] Which store? | uncovered | no precedent\nRESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", unparseable)]);
+
+    assert_eq!(reuse(&home, &page, &BOTH), None);
+  }
+
+  #[test]
+  fn a_completed_check_with_no_report_text_is_not_reused() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &BOTH);
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", "")]);
+
+    assert_eq!(reuse(&home, &page, &BOTH), None);
   }
 }

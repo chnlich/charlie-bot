@@ -10,6 +10,8 @@ use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_store::{ChatEvent, Store, layout};
 use serde_json::Value;
 
+use crate::fork_tag;
+
 /// The scope line that marks a delegation as a taste-match check.
 const SCOPE_LINE: &str = "Scope: taste-match.";
 
@@ -32,6 +34,8 @@ pub struct ChildReport {
 pub struct TasteCheck {
   pub child: String,
   pub run: Option<String>,
+  /// The normalized question of each checked open fork, without its tag. In a spec that tags its forks, `checked[k]` is
+  /// the fork tagged `[F{k+1}]`.
   pub checked: Vec<String>,
   pub report: Option<ChildReport>,
 }
@@ -102,7 +106,7 @@ pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
         checked: section(description, "### Open Forks Checked")
           .into_iter()
           .filter_map(|line| line.strip_prefix("- "))
-          .map(normalize)
+          .map(|question| normalize(fork_tag::strip_leading(question)))
           .collect(),
         report: None,
       })
@@ -261,6 +265,26 @@ mod tests {
   fn the_lineage_drops_only_a_trailing_version() {
     assert_eq!(lineage_of(Path::new("/a/plan_x_v12.html")), lineage_of(Path::new("/a/plan_x.html")));
     assert_ne!(lineage_of(Path::new("/a/plan_x_vx.html")), lineage_of(Path::new("/a/plan_x.html")));
+  }
+
+  #[test]
+  fn tagged_and_legacy_delegations_parse_to_the_same_checked_forks() {
+    let both = ["Which store?".to_owned(), "Which label?".to_owned()];
+    let tagged =
+      lineage_checks(&[delegation("c1", PAGE, &["[F1] Which store?", "[F2] Which label?"])], Path::new(PAGE));
+    let legacy = lineage_checks(&[delegation("c1", PAGE, &["Which store?", "Which label?"])], Path::new(PAGE));
+
+    assert_eq!(tagged[0].checked, both);
+    assert_eq!(tagged[0].checked, legacy[0].checked);
+    assert!(tagged[0].covers(&both) && legacy[0].covers(&both));
+  }
+
+  #[test]
+  fn a_tag_is_stripped_before_a_long_cjk_question_is_normalized() {
+    let question = "[F1]   是否把导出任务迁移到区域性存储，并保留回退路径？";
+    let checks = lineage_checks(&[delegation("c1", PAGE, &[question])], Path::new(PAGE));
+
+    assert_eq!(checks[0].checked, vec!["是否把导出任务迁移到区域性存储，并保留回退路径？"]);
   }
 
   #[test]

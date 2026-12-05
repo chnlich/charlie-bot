@@ -46,7 +46,7 @@ host_auth:
       label: "Browser login"
       login_command: ["true"]
       approval_url_pattern: "https://.*"
-      readback_command: ["true"]
+      readback_command: ["/bin/echo", "ready"]
       input_prompt: "Code"
 accounts:
   claude:

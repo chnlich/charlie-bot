@@ -9,9 +9,9 @@
 //!   the single-host probe instead, so its readback is that probe.
 //!
 //! Only [`start_login`] and [`probe_link`] start a login command. [`probe_link`] ends its command as soon as the link
-//! prints or its timeout passes, and never runs a readback or records an approval. The status table otherwise runs the
-//! checks alone, through [`check_readback`] and the host probe. An ended attempt is recorded in `host_auth.json` by
-//! `login_state`. A live attempt lives in memory, in the one map of live attempts keyed by login name.
+//! prints or its timeout passes, and never runs a readback or records an approval. A readback runs under the sandbox of
+//! `readback_sandbox`; the status table's checks run through `readback_task`, and the host probe. An ended attempt is recorded
+//! in `host_auth.json` by `login_state`. A live attempt lives in memory, in the one map of live attempts keyed by login name.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_core::proc_status;
 use regex::Regex;
@@ -34,6 +34,9 @@ use crate::config::BrowserLoginConfig;
 use crate::host_auth;
 use crate::login_state::{self, AttemptRecord, LinkMatch, Outcome};
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX};
+use crate::readback_rule::{self, RuleFacts};
+use crate::readback_sandbox::{self, Readback, Report};
+use crate::readback_watch::{self, CONCURRENT_WAIT_PREFIX};
 use crate::terminal_controls::strip_control_sequences;
 use crate::timestamps::{self, isoformat};
 use time::OffsetDateTime;
@@ -51,9 +54,6 @@ pub const READBACK_SHOWN_CHARS: usize = 300;
 
 /// The 502 body of a start whose driver died before the link or the failure was known.
 const ABANDONED_START_BODY: &str = "the browser login ended before it gave an approval link";
-/// The output of a router that holds its key for another Okta authorization. The text is matched as printed, so a
-/// changed wording is an ordinary start failure.
-const CONCURRENT_WAIT_PREFIX: &str = "A previous Okta authorization is still waiting for browser confirmation";
 
 /// Where an attempt in progress stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,20 +72,6 @@ impl Phase {
       Phase::ReadingBack => "reading back",
     }
   }
-}
-
-/// How a readback ended: its exit code and merged output, the timeout that ended its process tree, or the reason it
-/// could not run at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Readback {
-  Exited { code: i32, output: String },
-  TimedOut { after_sec: u64 },
-  CannotRun { reason: String },
-}
-
-/// The text a readback shows once its timeout has ended it.
-pub fn timeout_text(after_sec: u64) -> String {
-  format!("readback timed out after {after_sec} s; its process tree was ended")
 }
 
 /// Why a start gave no approval link. A failure carries the 502 body of the click that waited on it. A concurrent wait
@@ -136,10 +122,12 @@ pub fn missing_path(argv: &[String]) -> Option<&str> {
 }
 
 /// The files an attempt reads and writes: the host-auth state, and the ssh config that names the hosts its probe checks.
+/// It carries the readback rule facts too, since the check that follows an approval runs under the sandbox.
 #[derive(Clone)]
 struct AttemptPaths {
   state: PathBuf,
   ssh_config: PathBuf,
+  rules: RuleFacts,
 }
 
 /// The stdin a login reads its input from, held until the input value is given.
@@ -307,10 +295,12 @@ pub fn live_attempt(name: &str) -> Option<LiveAttempt> {
 /// reaches that terminal rather than the server's. Such a login may name an `enter_after_pattern`, which writes one
 /// newline to the terminal on its first match. It may also name a `user_code_pattern`, whose first capture group is
 /// appended to the approval link as `user_code=`.
-pub async fn start_login(login: &BrowserLoginConfig) -> Result<String, StartFailed> {
+pub async fn start_login(login: &BrowserLoginConfig, logins: &[BrowserLoginConfig]) -> Result<String, StartFailed> {
   let state = host_auth::default_state_path()
     .map_err(|error| StartFailed::Failed(format!("could not resolve the host-auth state path: {error}")))?;
-  let paths = AttemptPaths { state, ssh_config: host_auth::ssh_config_path() };
+  let rules = readback_rule::profile_facts(logins)
+    .map_err(|error| StartFailed::Failed(format!("could not read the readback rules: {error}")))?;
+  let paths = AttemptPaths { state, ssh_config: host_auth::ssh_config_path(), rules };
   start_login_with_paths(login, paths).await
 }
 
@@ -395,32 +385,25 @@ pub async fn give_input(name: &str, value: String) -> Result<(), InputRefused> {
   written.map_err(InputRefused::Write)
 }
 
-/// `check_readback`: run a readback once and answer how it ended. The login never runs here.
-///
-/// The capture runs as a task of its own, so its timeout ends the readback's process tree even when the request that
-/// asked for the check has gone.
-pub async fn check_readback(argv: &[String]) -> Readback {
-  match start_readback(argv) {
-    Ok(child) => finish_readback(child).await,
-    Err(reason) => Readback::CannotRun { reason },
-  }
-}
-
-/// `start_readback`: the readback's child, or the reason it cannot run.
-fn start_readback(argv: &[String]) -> Result<Child, String> {
+/// `start_readback`: the readback's child under the sandbox, or the reason it cannot run. The login never runs here.
+pub(crate) fn start_readback(argv: &[String], rules: &RuleFacts) -> Result<Child, String> {
   if let Some(path) = missing_path(argv) {
     return Err(format!("missing file: {path}"));
   }
-  spawn_readback(argv).map_err(|error| format!("could not start the readback command: {error}"))
+  spawn_readback(argv, rules).map_err(|error| format!("could not start the readback command: {error}"))
 }
 
-/// `finish_readback`: the child's output and exit within the readback timeout. A supervisor's report that the command
-/// could not start is a readback that cannot run.
-async fn finish_readback(child: Child) -> Readback {
+/// `finish_readback`: the child's output and exit within the readback timeout. The capture runs as a task of its own, so
+/// the timeout ends the readback's process tree even when the request that asked for the check has gone. A report line of
+/// the supervisor is the readback's refusal, or the reason it cannot run.
+pub(crate) async fn finish_readback(child: Child) -> Readback {
   let capture = tokio::spawn(finish_capture(child, Duration::from_secs(READBACK_TIMEOUT_SEC)));
   match capture.await.expect("the readback capture task does not panic") {
     Ok(Readback::Exited { output, .. }) if output.starts_with(ROUTE_ERROR_PREFIX) => {
-      Readback::CannotRun { reason: output.strip_prefix(ROUTE_ERROR_PREFIX).unwrap_or_default().trim().to_string() }
+      match readback_sandbox::parse_report(&output) {
+        Report::Refused(refusal) => Readback::Refused(refusal),
+        Report::CannotRun(reason) => Readback::CannotRun { reason },
+      }
     }
     Ok(readback) => readback,
     Err(error) => Readback::CannotRun { reason: format!("the readback did not finish: {error}") },
@@ -714,13 +697,17 @@ async fn read_back(core: &Arc<Mutex<AttemptCore>>) -> io::Result<()> {
   };
   let (readback_exit, readback_output) = match &login.host {
     Some(alias) => probe_bound_host(&paths, &login, alias).await,
-    None => match start_readback(&login.readback_command) {
+    None => match start_readback(&login.readback_command, &paths.rules) {
       Ok(child) => {
         record_child(core, child.id());
-        match finish_readback(child).await {
+        let started = Instant::now();
+        let readback = finish_readback(child).await;
+        readback_watch::report(&login.name, &readback, started.elapsed(), &paths.rules);
+        match readback {
           Readback::Exited { code, output } => (Some(code), output),
-          Readback::TimedOut { after_sec } => (None, timeout_text(after_sec)),
+          Readback::TimedOut { after_sec } => (None, readback_sandbox::timeout_text(after_sec)),
           Readback::CannotRun { reason } => (None, reason),
+          Readback::Refused(refusal) => (None, refusal.check_text()),
         }
       }
       Err(reason) => (None, reason),
@@ -788,22 +775,10 @@ fn spawn(argv: &[String], stdin: Stdio) -> io::Result<Child> {
   spawn_command(command, stdin)
 }
 
-/// A readback under a dedicated subreaper so descendants stay discoverable after their parent exits.
-fn spawn_readback(argv: &[String]) -> io::Result<Child> {
-  #[cfg(test)]
-  let command = {
-    let (program, arguments) = argv.split_first().expect("the config requires a non-empty command");
-    let mut command = tokio::process::Command::new(program);
-    command.args(arguments);
-    command
-  };
-  #[cfg(not(test))]
-  let command = {
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
-    command.arg(crate::process_tree::SUPERVISOR_ARG).args(argv);
-    command
-  };
-  spawn_command(command, Stdio::null())
+/// A readback under the sandbox supervisor, which runs it as a subreaper with its execs and binds judged by the rules.
+fn spawn_readback(argv: &[String], rules: &RuleFacts) -> io::Result<Child> {
+  let command = readback_sandbox::supervisor_command(rules, argv)?;
+  spawn_command(tokio::process::Command::from(command), Stdio::null())
 }
 
 /// A spawned command in its own process group, with its output merged and the given stdin.
@@ -1256,10 +1231,23 @@ mod tests {
       self
     }
 
+    /// The readback rules of the stub's home, with the stub login as the only configured login.
+    fn rules(&self) -> RuleFacts {
+      RuleFacts::new(self.dir.path().to_path_buf(), std::slice::from_ref(&self.login))
+    }
+
     fn paths(&self) -> AttemptPaths {
       let ssh_config = self.dir.path().join("ssh_config");
       fs::write(&ssh_config, SSH_CONFIG).expect("the ssh config writes");
-      AttemptPaths { state: self.dir.path().join(host_auth::STATE_FILENAME), ssh_config }
+      AttemptPaths { state: self.dir.path().join(host_auth::STATE_FILENAME), ssh_config, rules: self.rules() }
+    }
+  }
+
+  /// A readback run as a check runs it: started under the sandbox, then finished within its timeout.
+  async fn check_readback(argv: &[String], rules: &RuleFacts) -> Readback {
+    match start_readback(argv, rules) {
+      Ok(child) => finish_readback(child).await,
+      Err(reason) => Readback::CannotRun { reason },
     }
   }
 
@@ -1493,15 +1481,16 @@ mod tests {
   async fn a_check_reports_its_merged_output_and_a_missing_script_cannot_run() {
     let _serial = SERIAL.lock().await;
     let stub = LoginStub::new("check", PRINT_LINK, "exit 0\n");
+    let rules = stub.rules();
     let merged = write_script(stub.dir.path(), "merged", "echo valid; echo broken 1>&2\nexit 0\n");
-    let Readback::Exited { code, output } = check_readback(std::slice::from_ref(&merged)).await else {
+    let Readback::Exited { code, output } = check_readback(std::slice::from_ref(&merged), &rules).await else {
       panic!("the check ends within its limit");
     };
     assert_eq!(code, 0);
     assert_eq!(output.trim(), "valid\nbroken", "the child's own stderr reaches the same capture");
 
     let gone = stub.dir.path().join("gone.py").display().to_string();
-    let Readback::CannotRun { reason } = check_readback(&[merged, gone.clone()]).await else {
+    let Readback::CannotRun { reason } = check_readback(&[merged, gone.clone()], &rules).await else {
       panic!("a check whose script is gone cannot run");
     };
     assert_eq!(reason, format!("missing file: {gone}"));

@@ -157,6 +157,15 @@ const MAIN_AREA = `(() => {
   };
 })()`;
 
+// The usage strip paints when its fetch lands, which can come after withSessionPage's settle wait. The measurement waits
+// for the paint that the test asserts, so both pages are measured after the same render.
+async function measureMainArea(page) {
+  await until(async () => page.evaluate(
+    `!document.getElementById('ext-usage-strip').classList.contains('hidden')`,
+  ), 'the usage strip to paint');
+  return page.evaluate(MAIN_AREA);
+}
+
 // The Scheduled task section of the open dialog. Its code blocks are compared by the element classes they carry, against
 // the Goal's own code block, which the dialog paints with the same renderer.
 const DIALOG_SECTION = `(() => {
@@ -282,10 +291,8 @@ for (const {width, height} of VIEWPORTS) {
 for (const {width, height} of VIEWPORTS) {
   test(`a bound session shows the same main area as an unbound one outside its message list at ${width} px`,
     {timeout: 120000}, async () => {
-      const unbound = await withSessionPage({width, height, usage: USAGE, bound: false},
-        (page) => page.evaluate(MAIN_AREA));
-      const bound = await withSessionPage({width, height, usage: USAGE, bound: true},
-        (page) => page.evaluate(MAIN_AREA));
+      const unbound = await withSessionPage({width, height, usage: USAGE, bound: false}, measureMainArea);
+      const bound = await withSessionPage({width, height, usage: USAGE, bound: true}, measureMainArea);
       assert.equal(bound.html, unbound.html, 'the main area outside the message list is the same for both sessions');
       for (const m of [bound, unbound]) {
         assert.equal(m.panelRendered, false, 'no cron panel is rendered');

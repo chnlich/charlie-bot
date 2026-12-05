@@ -22,6 +22,7 @@ use crate::browser_login::{self, InputRefused, StartFailed};
 use crate::config::{self, BrowserLoginConfig};
 use crate::host_auth::{self, RoundSlot};
 use crate::page;
+use crate::readback_task;
 use crate::redirect::{see_other, see_other_to, unusable_link};
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::rows;
@@ -205,12 +206,18 @@ async fn browser_login_start(
   State(features): State<Arc<FeatureContext>>,
   RoutePath(name): RoutePath<String>,
 ) -> Response {
-  let login = match login_named(&features, &name) {
-    Ok(Some(login)) => login,
-    Ok(None) => return no_such_login(&name),
+  let logins = match load_logins(&features) {
+    Ok(logins) => logins,
     Err(error) => return failure(error),
   };
-  match browser_login::start_login(&login).await {
+  let Some(login) = logins.iter().find(|login| login.name == name) else {
+    return no_such_login(&name);
+  };
+  // The row's own check ends before the login starts, so the check holds no router or port the login needs.
+  if let Err(error) = readback_task::end_check(&name).await {
+    return failure(anyhow::Error::from(error));
+  }
+  match browser_login::start_login(login, &logins).await {
     Ok(link) => match see_other_to(&link) {
       Ok(redirect) => redirect,
       Err(error) => unusable_link(&name, &error),

@@ -7,19 +7,20 @@ use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_registry::pages::HomeCard;
 use charliebot_registry::{Registry, RegistryError};
 
-use crate::{api, config, poller, process_tree, readers};
+use crate::{api, config, poller, process_tree, readback_rule, readback_sandbox, readers};
 
 pub const READBACK_SUPERVISOR_ARG: &str = process_tree::SUPERVISOR_ARG;
 
 /// The helper entry that runs one readback as a supervised process.
 pub fn readback_supervisor_entry(args: &[std::ffi::OsString]) -> Option<u8> {
-  process_tree::helper_entry(args)
+  readback_sandbox::helper_entry(args)
 }
 
 /// `register`: the config section, the router, the `host_auth` service in phase Ready, the host readers the cron gate
 /// and the Waiting on you read use, then the home card.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.config_section(config::section())?;
+  registry.config_check("check_readback_commands", readback_rule::check_config)?;
   registry.router(api::routes, api::matches)?;
   registry.service(Arc::new(poller::HostAuthPoller::default()))?;
   registry.host_logins(readers::host_logins)?;

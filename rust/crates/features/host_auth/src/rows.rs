@@ -5,22 +5,23 @@
 //! failure makes a row broken only while that check says a login is needed. A check runs through [`check_row`], which
 //! persists its result before it answers.
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, bail};
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 
 use crate::attention::{Finding, RowState, classify_row_attention};
-use crate::browser_login::{self, LiveAttempt, Readback, timeout_text};
+use crate::browser_login::{self, LiveAttempt};
+use crate::checking::{self, CheckGuard};
 use crate::config::{BrowserLoginConfig, login_bound_to};
 use crate::host_auth::{self, State};
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
 use crate::probe::ProbeStatus;
+use crate::readback_rule;
+use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::timestamps::{self, LocalFormat, isoformat};
 
@@ -39,25 +40,6 @@ fn parse_id(id: &str) -> Option<RowId<'_>> {
     ("login", name) => Some(RowId::Login(name)),
     ("host", alias) => Some(RowId::Host(alias)),
     _ => None,
-  }
-}
-
-/// The rows whose check runs now. The row's JSON reports a check in progress from this set.
-static CHECKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-
-/// The guard that marks a row as checking until it drops, on every path.
-struct CheckGuard(String);
-
-impl CheckGuard {
-  fn start(id: &str) -> Self {
-    CHECKING.lock().expect("the checking set is never poisoned").insert(id.to_string());
-    CheckGuard(id.to_string())
-  }
-}
-
-impl Drop for CheckGuard {
-  fn drop(&mut self) {
-    CHECKING.lock().expect("the checking set is never poisoned").remove(&self.0);
   }
 }
 
@@ -270,7 +252,6 @@ where
   if link_probe && !matches!(target, RowId::Login(_)) {
     bail!("row {id} has no login whose link to probe");
   }
-  let _checking = CheckGuard::start(id);
   match target {
     RowId::Login(name) => {
       let Some(login) = logins.iter().find(|login| login.name == name) else {
@@ -281,24 +262,24 @@ where
       }
       match &login.host {
         Some(alias) => {
+          let _checking = CheckGuard::start(id);
           host_auth::probe_alias_with(state_path, config_path, alias, std::slice::from_ref(login), probe).await?;
         }
         None => {
-          let (finding, detail) = match browser_login::check_readback(&login.readback_command).await {
-            Readback::Exited { code, output } => (Finding::Check { exit: Some(code) }, output),
-            Readback::TimedOut { after_sec } => (Finding::Check { exit: None }, timeout_text(after_sec)),
-            Readback::CannotRun { reason } => (Finding::CannotRun, reason),
-          };
-          let state = classify_row_attention(finding);
-          let detail = browser_login::shown_output(&detail);
-          login_state::record_check(state_path, name, state, detail, timestamps::utc_now()).await?;
+          // The readback task marks the row as checking itself, so a request that goes away leaves no check unowned.
+          let rules = readback_rule::profile_facts(logins).map_err(anyhow::Error::msg)?;
+          readback_task::spawn_row_check(state_path, login, &rules)
+            .await
+            .context("the readback check task did not finish")??;
         }
       }
       if link_probe {
+        let _checking = CheckGuard::start(id);
         probe_waiting_login(state_path, login).await?;
       }
     }
     RowId::Host(alias) => {
+      let _checking = CheckGuard::start(id);
       host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?;
     }
   }
@@ -350,7 +331,7 @@ impl RowBusy {
 fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<Value> {
   let approved = approved_text(row, now)?;
   let (expires, expiry_soon) = expires_text(row, now)?;
-  let checking = CHECKING.lock().expect("the checking set is never poisoned").contains(&row.id);
+  let checking = checking::is_checking(&row.id);
   let busy = match (&row.live, checking) {
     (Some(_), _) => RowBusy::Login,
     (None, true) => RowBusy::Check,

@@ -1,12 +1,12 @@
 //! A readback's process tree: the process group its root leads, and the descendants that left that group. A readback that
-//! its timeout ends takes the whole tree with it.
+//! its timeout ends takes the whole tree with it. The supervisor's children are tracked, so its reaping of orphans leaves
+//! the children that its own gate runs for.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -15,65 +15,77 @@ use charliebot_core::proc_identity::{PROC_ROOT, list_process_dirs, parse_stat_fi
 pub const SUPERVISOR_ARG: &str = "--host-auth-readback-supervisor";
 pub const ROUTE_ERROR_PREFIX: &str = "\0host-auth-readback-route-error: ";
 
-/// The helper entry the server uses to run a readback as a child subreaper.
-pub fn helper_entry(args: &[OsString]) -> Option<u8> {
-  if args.first().is_some_and(|arg| arg == SUPERVISOR_ARG) {
-    Some(match supervise(&args[1..]) {
-      Ok(code) => code,
-      Err(error) => {
-        eprintln!("{ROUTE_ERROR_PREFIX}supervisor failed: {error}");
-        1
-      }
-    })
-  } else {
-    None
-  }
+/// The children that a tracked run started and has not yet waited for. The orphan reap leaves them to their run.
+static TRACKED: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// `run_tracked`: run `command` to its output, with its child registered so the orphan reap of the supervisor leaves it to
+/// this call. The child is waited for here, before it leaves the registry.
+pub fn run_tracked(command: &mut Command) -> io::Result<Output> {
+  let child = {
+    let mut tracked = TRACKED.lock().expect("the tracked-child set is never poisoned");
+    let child = command.spawn()?;
+    tracked.insert(child.id());
+    child
+  };
+  let pid = child.id();
+  let output = child.wait_with_output();
+  TRACKED.lock().expect("the tracked-child set is never poisoned").remove(&pid);
+  output
 }
 
-/// The readback command's run, adopting any descendant whose own parent exits.
-fn supervise(args: &[OsString]) -> io::Result<u8> {
-  let Some((program, arguments)) = args.split_first() else {
-    eprintln!("readback supervisor needs a command");
-    return Ok(2);
-  };
-  // SAFETY: PR_SET_CHILD_SUBREAPER changes only this dedicated helper's process state.
-  if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
-    return Err(io::Error::last_os_error());
-  }
-  let status = match Command::new(program).args(arguments).status() {
-    Ok(status) => status,
-    Err(error) => {
-      eprintln!("{ROUTE_ERROR_PREFIX}readback command could not start: {error}");
-      return Ok(127);
-    }
-  };
-  reap_adopted_children()?;
-  let code = match status.code() {
-    Some(code) => code,
-    None => 128 + status.signal().expect("a signaled process has a signal number"),
-  };
-  Ok(code as u8)
-}
-
-/// The orphaned descendants reaped after the readback command ends.
-fn reap_adopted_children() -> io::Result<()> {
+/// `reap_orphans`: wait for every process that `parent` still has as a child, the orphans its command left behind included,
+/// and reap each one that has exited. A child a tracked run owns is left to that run.
+pub fn reap_orphans(parent: u32) -> io::Result<()> {
   loop {
-    let mut status = 0;
-    // SAFETY: waitpid only updates the local status for a child of this dedicated helper.
-    let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-    if pid > 0 {
-      continue;
-    }
-    if pid == 0 {
-      thread::sleep(Duration::from_millis(10));
-      continue;
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ECHILD) {
+    let children = children_of(parent)?;
+    if children.is_empty() {
       return Ok(());
     }
-    return Err(error);
+    {
+      let tracked = TRACKED.lock().expect("the tracked-child set is never poisoned");
+      for (pid, exited) in children {
+        if exited && !tracked.contains(&pid) {
+          let mut status = 0;
+          // SAFETY: waitpid reaps one exited child of this process and writes only the local status.
+          if unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ECHILD) {
+              return Err(error);
+            }
+          }
+        }
+      }
+    }
+    thread::sleep(Duration::from_millis(10));
   }
+}
+
+/// The direct children of `parent` from `/proc`, each with whether it has exited and waits to be reaped.
+fn children_of(parent: u32) -> io::Result<Vec<(u32, bool)>> {
+  let mut children = Vec::new();
+  for entry in list_process_dirs(Path::new(PROC_ROOT))? {
+    let (pid, _) = entry?;
+    let stat = match read_stat_text(pid) {
+      Ok(stat) => stat,
+      Err(error) if is_gone(&error) => continue,
+      Err(error) => return Err(error),
+    };
+    let fields =
+      parse_stat_fields(&stat).map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
+    if fields.parent_pid == parent {
+      children.push((pid, fields.state == 'Z'));
+    }
+  }
+  Ok(children)
+}
+
+/// SIGKILL to every descendant of `root`, `root` itself excluded. A supervisor ends its command's tree this way and stays
+/// alive to report.
+pub fn kill_descendants(root: u32) -> io::Result<()> {
+  for pid in descendants(root)? {
+    send_sigkill(pid as libc::pid_t, false)?;
+  }
+  Ok(())
 }
 
 /// SIGKILL to every descendant of `root` and the process group `root` leads.
@@ -204,59 +216,6 @@ mod tests {
         assert!(tokio::time::Instant::now() < deadline, "process {pid} survived the kill");
         tokio::time::sleep(Duration::from_millis(10)).await;
       }
-    }
-  }
-
-  const SUPERVISOR_TEST_ARGS: &str = "CHARLIEBOT_HOST_AUTH_SUPERVISOR_TEST_ARGS";
-
-  #[test]
-  fn supervisor_test_entry() {
-    let Ok(encoded) = std::env::var(SUPERVISOR_TEST_ARGS) else {
-      return;
-    };
-    let args: Vec<String> = serde_json::from_str(&encoded).expect("the supervisor test arguments decode");
-    let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
-    match supervise(&args) {
-      Ok(code) => std::process::exit(code.into()),
-      Err(error) => {
-        eprintln!("readback supervisor test failed: {error}");
-        std::process::exit(1);
-      }
-    }
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
-  async fn kill_tree_ends_a_detached_descendant_after_its_parent_exits() {
-    let dir = TempDir::new().expect("temporary directory exists");
-    let pid_file = dir.path().join("detached.pid");
-    let command = format!("setsid sh -c 'echo $$ > \"$1\"; exec sleep 600' sh '{}' & exit 0", pid_file.display());
-    let encoded = serde_json::to_string(&["/bin/sh", "-c", &command]).expect("the supervisor arguments encode");
-    let executable = std::env::current_exe().expect("the test executable exists");
-    let mut helper = tokio::process::Command::new(executable)
-      .args(["--exact", "process_tree::tests::supervisor_test_entry", "--nocapture"])
-      .env(SUPERVISOR_TEST_ARGS, encoded)
-      .process_group(0)
-      .stdin(std::process::Stdio::null())
-      .stdout(std::process::Stdio::null())
-      .stderr(std::process::Stdio::null())
-      .spawn()
-      .expect("the subreaper helper starts");
-    let helper_pid = helper.id().expect("a child not yet waited for has a pid");
-    let child_pid = pid_in(&pid_file).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while parent_of(child_pid).expect("the parent reads") != Some(helper_pid) {
-      assert!(tokio::time::Instant::now() < deadline, "the helper did not adopt detached child {child_pid}");
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(is_running(child_pid), "the detached child outlives its shell parent");
-
-    kill_tree(helper_pid).expect("the helper and its adopted descendant are killed");
-    helper.wait().await.expect("the helper is reaped");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while is_running(child_pid) {
-      assert!(tokio::time::Instant::now() < deadline, "process {child_pid} survived the kill");
-      tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
 

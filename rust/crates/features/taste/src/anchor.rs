@@ -23,7 +23,8 @@ fn strip_parentheticals(text: &str) -> String {
   let chars: Vec<char> = text.chars().collect();
   let mut removed = vec![false; chars.len()];
   let mut open = Vec::new();
-  for (index, ch) in chars.iter().enumerate() {
+  let indexed_chars = chars.iter().enumerate();
+  for (index, ch) in indexed_chars {
     match ch {
       '(' | '（' => open.push(index),
       ')' | '）' => {

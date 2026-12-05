@@ -172,7 +172,7 @@ fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
     if stat.pid_start != process.pid_start || stat.state != "Z" {
       continue;
     }
-    let Ok(status) = std::fs::read_to_string(format!("/proc/{}/status", process.pid)) else { continue };
+    let Ok(status) = charliebot_core::proc_identity::read_status_text(process.pid) else { continue };
     let ppid: i32 =
       status.lines().find(|line| line.starts_with("PPid:")).and_then(|line| line[5..].trim().parse().ok()).unwrap_or(0);
     if ppid == self_pid {

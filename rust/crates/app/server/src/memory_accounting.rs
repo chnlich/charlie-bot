@@ -103,7 +103,7 @@ struct ProcessStatus {
 }
 
 fn read_status() -> io::Result<ProcessStatus> {
-  let text = std::fs::read_to_string("/proc/self/status")?;
+  let text = charliebot_core::proc_identity::read_status_text(std::process::id())?;
   Ok(ProcessStatus { vm_rss_kb: status_kb(&text, "VmRSS:")?, vm_hwm_kb: status_kb(&text, "VmHWM:")? })
 }
 

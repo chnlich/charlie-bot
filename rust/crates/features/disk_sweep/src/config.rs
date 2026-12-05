@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use charliebot_core::config::{ConfigSection, SectionModel};
+use charliebot_core::git::GIT_DIR_NAME;
 use serde::{Deserialize, Serialize};
 
 /// The name of the registered `disk_sweep:` config section.
@@ -41,6 +42,9 @@ impl SectionModel for DiskSweepConfig {
 pub enum ClassName {
   Tmp,
   ScriptsDirs,
+  ScriptsRebuildable,
+  PkgCaches,
+  ReleaseLogs,
   ImproveEvidence,
 }
 
@@ -50,12 +54,16 @@ impl ClassName {
     match self {
       Self::Tmp => "tmp",
       Self::ScriptsDirs => "scripts_dirs",
+      Self::ScriptsRebuildable => "scripts_rebuildable",
+      Self::PkgCaches => "pkg_caches",
+      Self::ReleaseLogs => "release_logs",
       Self::ImproveEvidence => "improve_evidence",
     }
   }
 }
 
-/// One class's entry under `classes:`.
+/// One class's entry under `classes:`. Each class reads its own keys: `standing::keys` fails the run when a class
+/// lacks a key it reads or sets a key it does not read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassConfig {
@@ -64,8 +72,58 @@ pub struct ClassConfig {
   pub enabled: bool,
   /// The directories whose children the class considers. A leading `~` is the home directory.
   pub roots: Vec<PathBuf>,
-  /// A child is selected once no entry in its tree has changed for longer than this many hours.
-  pub unchanged_hours: u64,
+  /// A child is selected once no entry in its tree has changed for longer than this many hours. Every class but
+  /// `pkg_caches` reads it, and that class has no age line.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub unchanged_hours: Option<u64>,
+  /// `scripts_rebuildable`: the proofs a directory may pass, one per marker.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub markers: Option<Vec<Marker>>,
+  /// `release_logs`: the newest entries of each root that are kept whatever their age.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub keep_newest: Option<usize>,
+  /// `release_logs`: the release root whose `current` link and rollback release name the logs to keep.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub releases_dir: Option<PathBuf>,
+}
+
+/// The name of the file that makes its directory a Python environment, as a `pyvenv.cfg` marker names it.
+pub const PYVENV_CFG_NAME: &str = "pyvenv.cfg";
+
+/// A marker that `scripts_rebuildable` reads. A `pyvenv.cfg` file makes its directory a Python environment. A `.git`
+/// directory makes its directory a clone, which is a candidate only when git proves it rebuildable.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Marker {
+  PyvenvCfg,
+  Git,
+}
+
+impl Marker {
+  /// The name the config spells the marker with, which is also the name of the file or directory that holds it.
+  fn entry_name(self) -> &'static str {
+    match self {
+      Self::PyvenvCfg => PYVENV_CFG_NAME,
+      Self::Git => GIT_DIR_NAME,
+    }
+  }
+}
+
+impl TryFrom<String> for Marker {
+  type Error = String;
+
+  fn try_from(name: String) -> Result<Self, Self::Error> {
+    [Self::PyvenvCfg, Self::Git]
+      .into_iter()
+      .find(|marker| marker.entry_name() == name)
+      .ok_or_else(|| format!("unknown marker {name}: a marker is {PYVENV_CFG_NAME} or {GIT_DIR_NAME}"))
+  }
+}
+
+impl From<Marker> for String {
+  fn from(marker: Marker) -> Self {
+    marker.entry_name().to_string()
+  }
 }
 
 fn enabled_by_default() -> bool {

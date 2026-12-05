@@ -4,6 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
@@ -205,12 +206,46 @@ fn test_unknown_config_keys_and_class_names_are_rejected() {
     serde_json::from_value(json!({"classes": {}, "protected": [], "run_deadline_seconds": 300, "bogus": 1}));
   assert!(section_key.is_err());
   let class_key: Result<DiskSweepConfig, _> =
-    serde_json::from_value(json!({"classes": {"tmp": {"roots": [], "unchanged_hours": 24, "markers": []}}}));
+    serde_json::from_value(json!({"classes": {"tmp": {"roots": [], "unchanged_hours": 24, "bogus": []}}}));
   assert!(class_key.is_err());
   let class_name: Result<DiskSweepConfig, _> = serde_json::from_value(json!({"classes": {"bogus": class}}));
   assert!(class_name.is_err());
-  let missing_hours: Result<DiskSweepConfig, _> = serde_json::from_value(json!({"classes": {"tmp": {"roots": []}}}));
-  assert!(missing_hours.is_err());
+  let unknown_marker: Result<DiskSweepConfig, _> = serde_json::from_value(
+    json!({"classes": {"scripts_rebuildable": {"roots": [], "unchanged_hours": 24, "markers": ["node_modules"]}}}),
+  );
+  assert!(unknown_marker.is_err());
+}
+
+#[test]
+fn test_a_key_a_class_reads_must_be_set_and_a_key_it_does_not_read_is_refused() {
+  let cases = [
+    (json!({"tmp": {"roots": []}}), "tmp.unchanged_hours is missing"),
+    (json!({"tmp": {"roots": [], "unchanged_hours": 24, "markers": []}}), "tmp.markers is set, but the class does not"),
+    (json!({"scripts_rebuildable": {"roots": [], "unchanged_hours": 24}}), "scripts_rebuildable.markers is missing"),
+    (
+      json!({"pkg_caches": {"roots": [], "unchanged_hours": 24}}),
+      "pkg_caches.unchanged_hours is set, but the class does not",
+    ),
+    (
+      json!({"release_logs": {"roots": [], "unchanged_hours": 72, "releases_dir": "/x"}}),
+      "release_logs.keep_newest is missing",
+    ),
+    (
+      json!({"release_logs": {"roots": [], "unchanged_hours": 72, "keep_newest": 5}}),
+      "release_logs.releases_dir is missing",
+    ),
+    (
+      json!({
+        "release_logs": {"roots": [], "unchanged_hours": 72, "keep_newest": 5, "releases_dir": "/x"},
+        "tmp": {"roots": [], "unchanged_hours": 24, "keep_newest": 1},
+      }),
+      "tmp.keep_newest is set, but the class does not",
+    ),
+  ];
+  for (classes, needle) in cases {
+    let error = select(&section(classes.clone()), fixed_inputs()).unwrap_err();
+    assert!(format!("{error:#}").contains(needle), "{classes}: {error:#}");
+  }
 }
 
 #[test]
@@ -268,4 +303,317 @@ fn test_a_protected_path_under_a_candidate_fails_the_whole_run() {
 
   let error = select(&config, fixed_inputs()).unwrap_err();
   assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
+}
+
+/// A `scripts_rebuildable` section over `root`, with both markers the config names.
+fn rebuildable_section(root: &Path) -> DiskSweepConfig {
+  section(json!({
+    "scripts_rebuildable": {"roots": [root.to_str().unwrap()], "unchanged_hours": 24, "markers": ["pyvenv.cfg", ".git"]},
+  }))
+}
+
+/// The `scripts_rebuildable` candidates under `root`.
+fn rebuildable_candidates(root: &Path) -> Vec<PathBuf> {
+  candidate_paths(&select(&rebuildable_section(root), fixed_inputs()).unwrap(), ClassName::ScriptsRebuildable)
+}
+
+/// A directory holding a `pyvenv.cfg` and one module under `lib`: the smallest Python environment.
+fn make_venv(path: &Path) -> PathBuf {
+  fs::create_dir_all(path.join("lib")).unwrap();
+  fs::write(path.join("pyvenv.cfg"), b"home = /usr/bin\n").unwrap();
+  fs::write(path.join("lib").join("site.py"), b"").unwrap();
+  path.to_path_buf()
+}
+
+#[test]
+fn test_name_matched_build_trees_are_not_selected() {
+  let (_base, root) = temp_root();
+  // The 20 rows the first run matched by name: `__pycache__`, `*copy*` and `build` directories, and the other build
+  // names the old program matched. None is a Python environment or a clone, and each is past its age line.
+  let named = [
+    "daily/__pycache__",
+    "daily/proof/__pycache__",
+    "archive/base/apps/copyparty",
+    "archive/infra-charts/gdrcopy-installer",
+    "seed_copy_check",
+    "seed_copy_delete",
+    "archive/discovery/build",
+    "archive/gpud/build",
+    "tool/dist",
+    "tool/target",
+    "tool/node_modules",
+    "tool/.venv",
+    "tool/venv",
+    "tool/.pytest_cache",
+    "tool/.mypy_cache",
+    "tool/.next",
+    "tool/.eggs",
+    "tool/.tox",
+    "tool/.pixi",
+    "tool/.ruff_cache",
+  ];
+  for name in named {
+    set_tree_mtime(&make_tree(&root.join(name)), days_before_now(5));
+  }
+  assert!(rebuildable_candidates(&root).is_empty());
+
+  // A `pyvenv.cfg` is the proof, so an environment is selected whatever its directory is called.
+  let venv = make_venv(&root.join("tool").join("env"));
+  set_tree_mtime(&venv, days_before_now(5));
+  assert_eq!(rebuildable_candidates(&root), vec![venv]);
+}
+
+#[test]
+fn test_a_python_environment_uses_its_whole_tree_age() {
+  let (_base, root) = temp_root();
+  let venv = make_venv(&root.join("env"));
+  let line = fixed_now().timestamp() - 24 * 3600;
+
+  set_tree_mtime(&venv, epoch_at(line - 1));
+  assert_eq!(rebuildable_candidates(&root), vec![venv.clone()], "every entry one second past the age line");
+
+  // A module changed inside the line renews the whole tree, though `pyvenv.cfg` is still old.
+  set_mtime(&venv.join("lib").join("site.py"), epoch_at(line + 1));
+  assert!(rebuildable_candidates(&root).is_empty(), "a changed module keeps the environment");
+
+  // The reverse: a fresh `pyvenv.cfg` keeps the environment while everything else is old.
+  set_tree_mtime(&venv, epoch_at(line - 1));
+  set_mtime(&venv.join("pyvenv.cfg"), epoch_at(line + 1));
+  assert!(rebuildable_candidates(&root).is_empty(), "a changed pyvenv.cfg keeps the environment");
+}
+
+#[test]
+fn test_an_environment_inside_a_project_is_selected_and_the_project_is_not() {
+  let (_base, root) = temp_root();
+  let project = make_tree(&root.join("project"));
+  let venv = make_venv(&project.join(".venv"));
+  set_tree_mtime(&venv, days_before_now(5));
+  assert_eq!(rebuildable_candidates(&root), vec![venv]);
+}
+
+#[test]
+fn test_a_rebuildable_inside_a_selected_scripts_dir_is_not_selected_twice() {
+  let (_base, root) = temp_root();
+  let outer = make_tree(&root.join("outer"));
+  make_venv(&outer.join("env"));
+  set_tree_mtime(&outer, days_before_now(5));
+  let config = section(json!({
+    "scripts_dirs": {"roots": [root.to_str().unwrap()], "unchanged_hours": 72},
+    "scripts_rebuildable": {"roots": [root.to_str().unwrap()], "unchanged_hours": 24, "markers": ["pyvenv.cfg", ".git"]},
+  }));
+
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![outer]);
+  assert!(candidate_paths(&selections, ClassName::ScriptsRebuildable).is_empty());
+}
+
+#[test]
+fn test_a_pkg_cache_unit_with_a_second_link_is_kept_and_environments_are_untouched() {
+  let (_base, root) = temp_root();
+  let archive = root.join("archive-v0");
+  let linked = make_tree(&archive.join("linked"));
+  let environment = root.join("environments-v2").join("env");
+  fs::create_dir_all(environment.join("lib")).unwrap();
+  // The environment links the unit's file, so the unit holds a second hard link and stays.
+  fs::hard_link(linked.join("inner").join("file"), environment.join("lib").join("file")).unwrap();
+  // The class has no age line: a unit written a moment ago is still a candidate.
+  let alone = make_tree(&archive.join("alone"));
+  let wheel = make_tree(&root.join("wheels-v5").join("fetched"));
+  set_tree_mtime(&wheel, days_before_now(40));
+  // A directory outside every store group is not a unit, and an unlinked tree in an environment store is never one.
+  let loose = make_tree(&root.join("misc").join("loose"));
+  set_tree_mtime(&loose, days_before_now(40));
+  let other_environment = make_tree(&root.join("environments-v2").join("other"));
+  set_tree_mtime(&other_environment, days_before_now(40));
+
+  let config = section(json!({"pkg_caches": {"roots": [root.to_str().unwrap()]}}));
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::PkgCaches), vec![alone, wheel]);
+  assert!(environment.join("lib").join("file").is_file(), "the environment store keeps its linked file");
+  let pkg = selections.iter().find(|selection| selection.class == ClassName::PkgCaches).unwrap();
+  assert_eq!(pkg.unchanged_hours, None);
+}
+
+#[test]
+fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases() {
+  let (base, logs) = temp_root();
+  let releases = base.path().join("releases");
+  // Each release's own time orders them: `sha-current` is current, and `sha-rollback` is the release just older.
+  for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-older", 9), ("sha-oldest", 20)] {
+    let release = releases.join(name);
+    fs::create_dir_all(&release).unwrap();
+    set_mtime(&release, days_before_now(days));
+  }
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  // Newest first by tree time: the first five are kept by rank, then the rollback, the oldest, the current and the
+  // stale log. The rollback and current logs are kept by their release even past the fifth rank.
+  let entries = [
+    ("new-1", 1),
+    ("new-2", 1),
+    ("new-3", 1),
+    ("new-4", 2),
+    ("sha-older-stamp", 4),
+    ("sha-rollback-stamp", 11),
+    ("sha-oldest-stamp", 20),
+    ("sha-current-stamp", 25),
+    ("stale-stamp", 30),
+  ];
+  for (name, days) in entries {
+    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(days));
+  }
+  let config = section(json!({"release_logs": {
+    "roots": [logs.to_str().unwrap()],
+    "unchanged_hours": 72,
+    "keep_newest": 5,
+    "releases_dir": releases.to_str().unwrap(),
+  }}));
+
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(
+    candidate_paths(&selections, ClassName::ReleaseLogs),
+    vec![logs.join("sha-oldest-stamp"), logs.join("stale-stamp")]
+  );
+}
+
+#[test]
+fn test_release_logs_fails_the_run_without_a_current_link_or_a_releases_root() {
+  let (base, logs) = temp_root();
+  let releases = base.path().join("releases");
+  // A releases root with no `current` link: the current release cannot be named.
+  fs::create_dir_all(releases.join("sha-a")).unwrap();
+  let config = |releases: &Path| {
+    section(json!({"release_logs": {
+      "roots": [logs.to_str().unwrap()],
+      "unchanged_hours": 72,
+      "keep_newest": 5,
+      "releases_dir": releases.to_str().unwrap(),
+    }}))
+  };
+  let error = select(&config(&releases), fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("resolving"), "{error:#}");
+  let error = select(&config(&base.path().join("absent")), fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("resolving"), "{error:#}");
+}
+
+#[test]
+fn test_a_release_log_that_links_outside_its_root_fails_the_run() {
+  let (base, logs) = temp_root();
+  let releases = base.path().join("releases");
+  fs::create_dir_all(releases.join("sha-a")).unwrap();
+  symlink(releases.join("sha-a"), releases.join("current")).unwrap();
+  let outside = base.path().join("outside");
+  fs::create_dir_all(&outside).unwrap();
+  symlink(&outside, logs.join("escape")).unwrap();
+  let config = section(json!({"release_logs": {
+    "roots": [logs.to_str().unwrap()],
+    "unchanged_hours": 72,
+    "keep_newest": 5,
+    "releases_dir": releases.to_str().unwrap(),
+  }}));
+
+  let error = select(&config, fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("outside its class root"), "{error:#}");
+}
+
+/// Runs git in `dir` under a fixed identity, and fails the test when git fails.
+fn git(dir: &Path, arguments: &[&str]) {
+  let status = Command::new("git")
+    .args(["-c", "user.name=disk-sweep-test", "-c", "user.email=disk-sweep-test@example.invalid"])
+    .args(["-c", "commit.gpgSign=false"])
+    .args(arguments)
+    .current_dir(dir)
+    .status()
+    .unwrap();
+  assert!(status.success(), "git {arguments:?} in {} failed", dir.display());
+}
+
+/// A bare origin whose `main` holds one commit, made by a seed checkout that stays outside the scanned root.
+fn origin_with_one_commit(base: &Path) -> PathBuf {
+  let origin = base.join("origin.git");
+  let seed = base.join("seed");
+  git(base, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+  git(base, &["init", "-q", "-b", "main", seed.to_str().unwrap()]);
+  fs::write(seed.join("README.md"), b"seed").unwrap();
+  git(&seed, &["add", "README.md"]);
+  git(&seed, &["commit", "-q", "-m", "seed"]);
+  git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
+  origin
+}
+
+/// A clone of `origin` at `path`, on `main` tracking `origin/main`.
+fn clone_of(origin: &Path, path: &Path) {
+  git(origin.parent().unwrap(), &["clone", "-q", origin.to_str().unwrap(), path.to_str().unwrap()]);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_clone_is_selected_only_when_git_proves_it_rebuildable() {
+  let (base, root) = temp_root();
+  let origin = origin_with_one_commit(base.path());
+  // Each case is a clone changed one way, then aged past the line. Only the clean clone is rebuildable.
+  type Change = fn(&Path);
+  let cases: [(&str, Change, bool); 8] = [
+    ("clean", |_| {}, true),
+    ("edited", |repo| fs::write(repo.join("README.md"), b"edited").unwrap(), false),
+    ("untracked", |repo| fs::write(repo.join("notes.txt"), b"notes").unwrap(), false),
+    (
+      "ignored",
+      |repo| {
+        fs::write(repo.join(".gitignore"), b"*.ckpt\n").unwrap();
+        git(repo, &["add", ".gitignore"]);
+        git(repo, &["commit", "-q", "-m", "ignore checkpoints"]);
+        git(repo, &["push", "-q", "origin", "main"]);
+        fs::write(repo.join("model.ckpt"), b"weights").unwrap();
+      },
+      false,
+    ),
+    (
+      "stashed",
+      |repo| {
+        fs::write(repo.join("README.md"), b"edited").unwrap();
+        git(repo, &["stash", "push", "-q"]);
+      },
+      false,
+    ),
+    (
+      "unpushed",
+      |repo| {
+        fs::write(repo.join("local.txt"), b"local").unwrap();
+        git(repo, &["add", "local.txt"]);
+        git(repo, &["commit", "-q", "-m", "local"]);
+      },
+      false,
+    ),
+    ("branch-without-upstream", |repo| git(repo, &["branch", "-q", "feature"]), false),
+    ("detached", |repo| git(repo, &["checkout", "-q", "--detach"]), false),
+  ];
+  for (name, change, _) in cases {
+    let repo = root.join(name);
+    clone_of(&origin, &repo);
+    change(&repo);
+    set_tree_mtime(&repo, days_before_now(5));
+  }
+
+  let config = rebuildable_section(&root);
+  let selections = tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap();
+  let clean: Vec<PathBuf> = cases.iter().filter(|(_, _, clean)| *clean).map(|(name, _, _)| root.join(name)).collect();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsRebuildable), clean);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_git_read_that_fails_fails_the_whole_run() {
+  let (base, root) = temp_root();
+  let origin = origin_with_one_commit(base.path());
+  let repo = root.join("broken");
+  clone_of(&origin, &repo);
+  // An unterminated section makes every git command in the clone fail.
+  let config_path = repo.join(".git").join("config");
+  let config_text = fs::read_to_string(&config_path).unwrap();
+  fs::write(&config_path, format!("{config_text}[core\n")).unwrap();
+  set_tree_mtime(&repo, days_before_now(5));
+
+  let config = rebuildable_section(&root);
+  let error = tokio::task::spawn_blocking(move || select(&config, fixed_inputs())).await.unwrap().unwrap_err();
+  assert!(format!("{error:#}").contains("failed in"), "{error:#}");
 }

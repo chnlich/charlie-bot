@@ -1,0 +1,161 @@
+//! The `scripts_rebuildable` class: directories under its roots that the code can prove it rebuilds. Each marker in the
+//! class's `markers` list is one proof. A directory holding a `pyvenv.cfg` file is a Python environment. A directory
+//! holding a `.git` directory is a clone, and it is a candidate only when `clean_clone` holds. A name alone selects
+//! nothing: `__pycache__`, `build` and `*copy*` directories stay unless a proof holds.
+//!
+//! The candidate is the directory that holds the marker, at any depth under the root, so a project keeps its source
+//! while its environment goes. The age is the whole tree's, as for every class.
+
+use std::collections::HashMap;
+use std::fs::{self, Metadata};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::paths;
+use walkdir::WalkDir;
+
+use super::roots::{expanded, root_is_present};
+use super::types::{Candidate, Inputs};
+use super::{age, guards, keys};
+use crate::config::{ClassConfig, ClassName, Marker, PYVENV_CFG_NAME};
+use crate::git::{decode_error, run_git};
+
+/// The candidates of the class: each marked directory whose guards pass, whose tree is unchanged past the age line,
+/// and which is not a clone that git cannot prove rebuildable.
+pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], inputs: Inputs) -> Result<Vec<Candidate>> {
+  let class = ClassName::ScriptsRebuildable;
+  let markers = keys::markers(class, settings)?;
+  let unchanged_hours = keys::unchanged_hours(class, settings)?;
+  let mut candidates = Vec::new();
+  for root in &settings.roots {
+    let root = expanded(root);
+    if !root_is_present(&root)? {
+      continue;
+    }
+    let real_root = paths::realpath(&root);
+    for marked in marked_dirs(&root, markers)? {
+      guards::check_child(&real_root, &marked.path, protected)?;
+      let Some(scan) = age::TreeScan::of(&marked.path)? else {
+        continue;
+      };
+      if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
+        continue;
+      }
+      if marked.git && !clean_clone(&marked.path)? {
+        continue;
+      }
+      candidates.push(Candidate { path: marked.path, bytes: scan.bytes });
+    }
+  }
+  Ok(candidates)
+}
+
+/// A directory that holds a marker. `git` says it holds a `.git` directory, which `clean_clone` must still prove.
+struct Marked {
+  path: PathBuf,
+  git: bool,
+}
+
+/// The directories under `root` that hold one of `markers`, in walk order. A directory with a `pyvenv.cfg` is one
+/// environment, so the walk does not look inside it. A `.git` directory is not searched, but a clone's working tree is,
+/// so an environment inside a clone is still found.
+fn marked_dirs(root: &Path, markers: &[Marker]) -> Result<Vec<Marked>> {
+  let venv = markers.contains(&Marker::PyvenvCfg);
+  let git = markers.contains(&Marker::Git);
+  let mut found = Vec::new();
+  let mut walk = WalkDir::new(root).min_depth(1).follow_links(false).into_iter();
+  while let Some(entry) = walk.next() {
+    let Some(entry) = age::walked(entry)? else {
+      continue;
+    };
+    if !entry.file_type().is_dir() {
+      continue;
+    }
+    if entry.file_name() == GIT_DIR_NAME {
+      walk.skip_current_dir();
+      continue;
+    }
+    let path = entry.path();
+    let is_env = venv && holds(&path.join(PYVENV_CFG_NAME), Metadata::is_file)?;
+    let is_clone = git && holds(&path.join(GIT_DIR_NAME), Metadata::is_dir)?;
+    if is_env || is_clone {
+      found.push(Marked { path: path.to_path_buf(), git: is_clone });
+    }
+    if is_env {
+      walk.skip_current_dir();
+    }
+  }
+  Ok(found)
+}
+
+/// Whether `path` exists as the kind of entry `is_wanted` names. An absent path holds nothing, and any other read
+/// failure fails the run. A symbolic link is judged by its own metadata, so a link is never a marker.
+fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
+  match fs::symlink_metadata(path) {
+    Ok(metadata) => Ok(is_wanted(&metadata)),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+  }
+}
+
+/// Whether git proves the clone at `repo` rebuildable from its remote: nothing uncommitted, untracked or ignored, no
+/// stash, a checked-out branch, and every local branch at the commit of its upstream branch. Ignored entries count,
+/// because git cannot restore them.
+fn clean_clone(repo: &Path) -> Result<bool> {
+  if !git_stdout(repo, &["status", "--porcelain", "--ignored", "--untracked-files=all"])?.is_empty() {
+    return Ok(false);
+  }
+  if !git_stdout(repo, &["stash", "list"])?.is_empty() {
+    return Ok(false);
+  }
+  if !on_a_branch(repo)? {
+    return Ok(false);
+  }
+  let remotes = remote_branches(repo)?;
+  let heads = git_stdout(repo, &["for-each-ref", "--format=%(refname) %(objectname) %(upstream)", "refs/heads"])?;
+  for line in heads.lines() {
+    let mut fields = line.splitn(3, ' ');
+    let (Some(_), Some(sha), Some(upstream)) = (fields.next(), fields.next(), fields.next()) else {
+      bail!("unexpected branch line in {}: {line}", repo.display());
+    };
+    if upstream.is_empty() || remotes.get(upstream).map(String::as_str) != Some(sha) {
+      return Ok(false);
+    }
+  }
+  Ok(true)
+}
+
+/// Whether `HEAD` names a branch. `symbolic-ref -q` exits 1 for a detached HEAD, and prints nothing.
+fn on_a_branch(repo: &Path) -> Result<bool> {
+  let output = run_git(repo, &["symbolic-ref", "-q", "HEAD"], None)?;
+  match output.status.code() {
+    Some(0) => Ok(true),
+    Some(1) => Ok(false),
+    _ => bail!("git symbolic-ref failed in {}: {}", repo.display(), decode_error(&output.stderr)),
+  }
+}
+
+/// The remote-tracking branches of `repo`, by full name, each with the commit it names.
+fn remote_branches(repo: &Path) -> Result<HashMap<String, String>> {
+  let mut branches = HashMap::new();
+  let listing = git_stdout(repo, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"])?;
+  for line in listing.lines() {
+    let Some((name, sha)) = line.split_once(' ') else {
+      bail!("unexpected remote branch line in {}: {line}", repo.display());
+    };
+    branches.insert(name.to_string(), sha.to_string());
+  }
+  Ok(branches)
+}
+
+/// The standard output of a git command that must succeed in `repo`.
+fn git_stdout(repo: &Path, arguments: &[&str]) -> Result<String> {
+  let output = run_git(repo, arguments, None)?;
+  if !output.status.success() {
+    bail!("git {} failed in {}: {}", arguments.join(" "), repo.display(), decode_error(&output.stderr));
+  }
+  String::from_utf8(output.stdout)
+    .with_context(|| format!("git {} printed non-UTF-8 output in {}", arguments.join(" "), repo.display()))
+}

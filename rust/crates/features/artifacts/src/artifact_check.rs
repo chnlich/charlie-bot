@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
-use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
@@ -16,6 +15,7 @@ use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig
 use fancy_regex::Regex;
 use serde::Serialize;
 
+pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::height_report;
 
 const STYLE_VERBATIM: &str = "style-verbatim";
@@ -42,6 +42,7 @@ const BYTE_INTEGRITY: &str = "byte-integrity";
 const TRACKER_ID_NEARBY: &str = user_text_checks::TRACKER_ID_NEARBY;
 const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
 const LINK_RENDERABLE: &str = user_text_checks::LINK_RENDERABLE;
+pub(crate) const TASTE_CITED: &str = "taste-cited";
 
 /// An artifact genre: the page kind that `charliebot artifact` checks and wraps. Its `as_str` name is the `--genre`
 /// value, the file-name prefix and the cold-read task value.
@@ -158,6 +159,7 @@ fn describe_count(count: &RangeInclusive<usize>) -> String {
 fn assertion_set(genre: Genre) -> &'static [&'static str] {
   match genre {
     Genre::Plan => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -178,6 +180,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       LINK_RENDERABLE,
     ],
     Genre::Understanding => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -194,6 +197,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       LINK_RENDERABLE,
     ],
     Genre::Sitrep => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -211,6 +215,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       LINK_RENDERABLE,
     ],
     Genre::Debug => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -226,6 +231,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       LINK_RENDERABLE,
     ],
     Genre::Explain => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -244,6 +250,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       LINK_RENDERABLE,
     ],
     Genre::Waiting => &[
+      TASTE_CITED,
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
@@ -317,17 +324,17 @@ pub struct AssertionOutcome {
 }
 
 #[derive(Clone, Debug)]
-struct Element {
-  tag: String,
-  classes: HashSet<String>,
+pub(crate) struct Element {
+  pub(crate) tag: String,
+  pub(crate) classes: HashSet<String>,
   /// Every attribute's raw value. A bare attribute is `None`.
   attrs: HashMap<String, Option<String>>,
   parent: Option<usize>,
-  children: Vec<Child>,
+  pub(crate) children: Vec<Child>,
 }
 
 #[derive(Clone, Debug)]
-enum Child {
+pub(crate) enum Child {
   Element(usize),
   Text(String),
 }
@@ -349,45 +356,7 @@ struct CodeText {
 type AssertionCheck = for<'a> fn(&Context<'a>) -> anyhow::Result<Vec<AssertionOutcome>>;
 type OrdinalFailure = (usize, Vec<String>, String);
 
-/// One genre's assertion set, run on a blocking thread. `only` narrows the run to the named assertions. `None` runs
-/// the whole set.
-pub async fn run_assertions(
-  genre: Genre,
-  artifact: PathBuf,
-  config: &CharlieBotConfig,
-  repo_root: PathBuf,
-  only: Option<Vec<String>>,
-) -> anyhow::Result<Vec<AssertionOutcome>> {
-  run_assertions_with_chrome(
-    genre,
-    artifact,
-    config.headless_chrome_bin.clone(),
-    repo_root,
-    config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION).clone(),
-    config.charliebot_home.clone(),
-    only,
-  )
-  .await
-}
-
-/// One genre's assertion set, run with an explicit Chrome path on a blocking thread.
-pub async fn run_assertions_with_chrome(
-  genre: Genre,
-  artifact: PathBuf,
-  chrome_bin: String,
-  repo_root: PathBuf,
-  checks_config: UserTextChecksConfig,
-  home: PathBuf,
-  only: Option<Vec<String>>,
-) -> anyhow::Result<Vec<AssertionOutcome>> {
-  tokio::task::spawn_blocking(move || {
-    run_assertions_sync_with_user_text(genre, &artifact, &chrome_bin, &repo_root, &checks_config, &home, only)
-  })
-  .await
-  .context("plan assertion worker failed")?
-}
-
-fn run_assertions_sync_with_user_text(
+pub(crate) fn run_assertions_sync_with_user_text(
   genre: Genre,
   artifact: &Path,
   chrome_bin: &str,
@@ -413,7 +382,8 @@ fn run_assertions_sync_with_user_text(
   let context = Context { genre, artifact, chrome_bin, repo_root, nodes };
   let mut outcomes = Vec::new();
   for name in names {
-    if only.as_ref().is_some_and(|only| !only.iter().any(|wanted| wanted == name)) {
+    // taste-cited runs in the assertion run, which holds the taste hooks.
+    if *name == TASTE_CITED || only.as_ref().is_some_and(|only| !only.iter().any(|wanted| wanted == name)) {
       continue;
     }
     if user_text_checks::CHECK_NAMES.contains(name) {
@@ -456,7 +426,7 @@ fn run_assertions_sync_with_user_text(
   Ok(outcomes)
 }
 
-fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
+pub(crate) fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
   let mut nodes = vec![Element {
     tag: "#root".to_owned(),
     classes: HashSet::new(),
@@ -529,7 +499,7 @@ fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
   result
 }
 
-fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {
+pub(crate) fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {
   descendants(nodes, element)
     .into_iter()
     .filter(|&candidate| {
@@ -538,7 +508,7 @@ fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<u
     .collect()
 }
 
-fn element_text(nodes: &[Element], element: usize) -> String {
+pub(crate) fn element_text(nodes: &[Element], element: usize) -> String {
   fn append(nodes: &[Element], element: usize, output: &mut String) {
     for child in &nodes[element].children {
       match child {
@@ -959,11 +929,11 @@ fn check_foot_present(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
   }
 }
 
-fn open_forks(nodes: &[Element]) -> Vec<(usize, usize)> {
+pub(crate) fn open_forks(nodes: &[Element]) -> Vec<(usize, usize)> {
   find(nodes, 0, "div", &["fork"])
     .into_iter()
     .enumerate()
-    .filter_map(|(index, fork)| find(nodes, fork, "p", &["resolved"]).is_empty().then_some((index + 1, fork)))
+    .filter_map(|(index, fork)| crate::taste_gate::fork_is_open(nodes, fork).then_some((index + 1, fork)))
     .collect()
 }
 

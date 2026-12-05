@@ -27,7 +27,7 @@ use charliebot_tasks::routes as task_routes;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 
-use crate::artifact_check;
+use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
 #[command(name = "artifact", about = "Artifact checks")]
@@ -165,6 +165,7 @@ fn check_with_host(
     &host.cfg,
     inputs.repo_root.clone(),
     None,
+    &host.registry,
   ));
   let close = crate::close_renderer();
   let outcomes = match (assertions, close) {
@@ -206,7 +207,7 @@ fn check_with_host(
       Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
     };
     if profile == TaskProfile::Manager.as_str() {
-      return match delegate_cold_read(args, artifact, &session_id, inputs) {
+      return match delegate_manager_checks(host, args, artifact, &session_id, inputs) {
         Ok(line) => {
           stdout.push_str(&line);
           Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }))
@@ -258,7 +259,7 @@ fn session_identity(config: &CharlieBotConfig, inputs: &CheckInputs) -> Option<S
 }
 
 /// The requesting session's `profile` from its metadata.
-fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Result<String, CliExit> {
+pub(super) fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Result<String, CliExit> {
   let path = layout::metadata_path(&config.sessions_dir().join(session_id));
   let unreadable = |detail: String| {
     CliExit::error(format!("cannot read the requesting session's profile from {}: {detail}", paths::display(&path)))
@@ -269,6 +270,28 @@ fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Result<String
     Some(Value::String(profile)) => Ok(profile.clone()),
     _ => Err(unreadable("the metadata carries no profile".to_string())),
   }
+}
+
+/// The manager's background checks of a page, started in one turn: the taste-match check when the page has an open
+/// fork, then the cold read. The returned lines name the taste check that started or was reused, then the cold read.
+fn delegate_manager_checks(
+  host: &CliHost,
+  args: &CheckArgs,
+  artifact: &Path,
+  session_id: &str,
+  inputs: &CheckInputs,
+) -> Result<String, CliExit> {
+  let mut started = String::new();
+  let open_forks = taste_gate::open_fork_questions(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if !open_forks.is_empty() {
+    let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+    let line = taste
+      .spawn_taste_check(&host.registry, &inputs.repo_root, &inputs.home, session_id, artifact)
+      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    started.push_str(&line);
+  }
+  started.push_str(&delegate_cold_read(args, artifact, session_id, inputs)?);
+  Ok(started)
 }
 
 /// The spec of a cold read of `artifact`. It declares no output file: a cold read delivers its conclusion, not a file.
@@ -386,6 +409,7 @@ mod tests {
   fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = Registry::new();
     registry.register_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
+    registry.register_package("tests.taste", crate::test_support::register_taste_stub).unwrap();
     registry.register_package(crate::PACKAGE, crate::register).unwrap();
     let cfg = registry.load_config(home).unwrap();
     let registry = Arc::new(registry);

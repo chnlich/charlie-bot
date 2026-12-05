@@ -90,12 +90,61 @@ pub(crate) fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
   (home, features)
 }
 
+/// The taste hooks of the artifacts tests: every page passes `taste-cited`, and a taste check starts as a no-op. The
+/// taste package's own tests cover the real hooks; these tests cover the artifacts call sites.
+pub(crate) struct StubTasteHooks;
+
+impl charliebot_registry::taste_hooks::TasteHooks for StubTasteHooks {
+  fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
+    Ok((true, "no citations".to_owned()))
+  }
+
+  fn spawn_taste_check(
+    &self,
+    _registry: &Registry,
+    _repo_root: &Path,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<String> {
+    Ok("taste check started: session stub run stub\n".to_owned())
+  }
+
+  fn check_delivery_page(
+    &self,
+    _registry: &Registry,
+    _store: Option<&Store>,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn check_delivery_text(
+    &self,
+    _registry: &Registry,
+    _store: Option<&Store>,
+    _home: &Path,
+    _session_id: &str,
+    _text: &str,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+}
+
+/// Registers the stub taste hooks, which the artifact assertions and the manager's checks read through the registry.
+pub(crate) fn register_taste_stub(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+  registry.register_taste_hooks(Arc::new(StubTasteHooks))
+}
+
 /// A feature context over the home at `home`, with the artifacts package registered and the checkout as the repo root.
 fn features_in(home: &Path) -> Arc<FeatureContext> {
   let mut registry = Registry::new();
   registry
     .register_package("features.user_text_checks", charliebot_user_text_checks::register)
     .expect("the user text checks package registers");
+  registry.register_package("tests.taste", register_taste_stub).expect("the taste stub registers");
   registry.register_package(crate::PACKAGE, crate::register).expect("the artifacts package registers");
   let registry = Arc::new(registry);
   let config_value = registry.load_config(home).expect("the default config loads");

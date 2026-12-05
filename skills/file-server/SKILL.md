@@ -173,3 +173,12 @@ The cold read judges readability, and the source check judges the facts.
 - Any other page is shared at once; the same worker starts its check in the turn that shares it, and the author corrects
   the page in place.
 - `source_check_spec.md` in this skill's directory is the task spec for the fact-check worker.
+
+### Taste Check
+
+Every page with an open decision (`div.fork` without `p.resolved` or class `resolved`) passes a dedicated read-only taste-match check before reaching the user.
+- Start the taste-match check in the same turn and in parallel with `verify`, `Source Check`, or the cold read.
+- `taste_check_spec.md` in this skill's directory defines the worker contract (`Scope: taste-match`) for every page genre.
+- On a non-assertions-only page check of an open-fork page, the page checker dispatches the taste-match worker alongside the cold read automatically; pages whose cold read runs separately dispatch the same contract through read-only verify delegation before delivery.
+- A pure merge revision that adds or modifies no open decision reuses its lineage's completed taste-match check.
+- The harness enforces two deterministic contracts: page assertions verify every cited choice-precedent identifier against the taste store (`taste-cited`), and the pre-delivery gate refuses replies, status updates, and publishes whose open decisions lack a completed taste-match verdict with every reported omission or settled precedent addressed.

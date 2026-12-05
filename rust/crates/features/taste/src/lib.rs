@@ -3,10 +3,18 @@
 //! every manager and worker run.
 
 pub mod candidates;
+mod check_dispatch;
+mod check_history;
+pub mod citation_check;
 pub mod cli;
+mod delivery_gate;
 mod entry;
 pub mod store;
 mod turn_contribution;
+mod verdict_report;
+
+#[cfg(test)]
+mod test_support;
 
 pub use entry::register;
 

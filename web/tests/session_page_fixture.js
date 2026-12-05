@@ -280,6 +280,7 @@ async function until(check, what) {
 
 module.exports = {
   SESSION_ID,
+  renderJinja,
   sessionPageHtml,
   startFixtureServer,
   launchChrome,

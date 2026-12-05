@@ -169,6 +169,24 @@ test('the clamp verdict is kept while the message is open, so its control stays'
   assert.equal(unobserved, true);
 });
 
+test('a clamp verdict that repeats writes no attribute of its message', () => {
+  const context = loadChatScript();
+  const writes = [];
+  const dataset = new Proxy({folded: 'true', overflows: 'false'}, {
+    set(target, key, value) {
+      writes.push(key);
+      target[key] = value;
+      return true;
+    },
+  });
+  const fold = {dataset};
+  // The first layout of a short message decides the verdict its markup already holds.
+  context.Chat.fitUserMessageClamp({isConnected: true, parentElement: fold, scrollHeight: 200, clientHeight: 200},
+    {unobserve() {}});
+  assert.deepEqual(writes, []);
+  assert.equal(fold.dataset.overflows, 'false');
+});
+
 test('renderUserMessageBubble shows a registered input mode\'s badge, and none for a typed message', () => {
   const context = loadChatScript();
   context.Chat.registerInputMode('voice', '&#127908; Voice');

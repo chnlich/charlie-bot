@@ -23,7 +23,8 @@ pub(crate) fn item_id(item: &WaitingItem) -> String {
 /// (T1666).
 pub(crate) fn refuse_duplicate_items(items: &[WaitingItem]) -> Result<(), WebReplyError> {
   let mut first_position: HashMap<String, usize> = HashMap::new();
-  for (index, item) in items.iter().enumerate() {
+  let numbered_items = items.iter().enumerate();
+  for (index, item) in numbered_items {
     let position = index + 1;
     if let Some(first) = first_position.insert(item_id(item), position) {
       return Err(WebReplyError::refused(

@@ -20,6 +20,7 @@ pub mod expected_outputs;
 pub mod git;
 pub mod github_api;
 pub mod handoff;
+mod initiator_notice;
 mod kept_worktree_detach;
 pub mod land;
 mod land_push;

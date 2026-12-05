@@ -11,11 +11,12 @@ use charliebot_core::event_types;
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::ACTOR_FIELD;
+use charliebot_store::control_events::{self, ACTOR_FIELD};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::RunRecord;
 
-use crate::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING, TaskCompletion};
+use crate::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
+use crate::initiator_notice;
 
 /// How many characters of a consumed input's text the notice quotes.
 const QUOTED_INPUT_CHARS: usize = 500;
@@ -57,7 +58,7 @@ pub(crate) async fn notify_unstarted_turn(
   if meta.profile != TaskProfile::Manager {
     return Ok(());
   }
-  send(features, session_id, &run.id, error, inputs, closing(true, inputs)).await
+  send(features, session_id, &run.id, error, inputs, closing(true, inputs), "e").await
 }
 
 /// F: tell the parent of a resumed manager turn that ended on an upstream error. The resume path calls it after the
@@ -75,7 +76,7 @@ pub(crate) async fn notify_resumed_turn(
     .read_run_sync(session_id, run_id)?
     .with_context(|| format!("run {run_id} does not exist in session {session_id}"))?;
   let inputs = claimed_inputs(features, session_id, &run)?;
-  send(features, session_id, run_id, error, &inputs, closing(handed_off, &inputs)).await
+  send(features, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f").await
 }
 
 /// The closing line: a turn that handed off with a claimed scheduled trigger leaves it to the cron owner's retry.
@@ -85,7 +86,8 @@ fn closing(handed_off: bool, inputs: &[ChatEvent]) -> &'static str {
   if handed_off && has_trigger { TRIGGER_RETRY_CLOSING } else { RUN_NOT_RERUN_CLOSING }
 }
 
-/// Send the run-error notice to the session's parent. A root session has no one to tell, so it renders nothing.
+/// Send the run-error notice to the session's parent. A root session has no one to tell, so it renders nothing. A
+/// notice this call admits logs one `refused_turn_notice` line; `part` names the notice's end, `e` or `f`.
 async fn send(
   features: &FeatureContext,
   session_id: &str,
@@ -93,13 +95,22 @@ async fn send(
   error: &str,
   inputs: &[ChatEvent],
   closing: &str,
+  part: &str,
 ) -> anyhow::Result<()> {
-  if features.store.load_task_meta(session_id).await?.task_parent_id.is_none() {
-    return Ok(());
-  }
   let lines = inputs.iter().map(consumed_line).collect::<anyhow::Result<Vec<_>>>()?;
-  let completion = features.startup.require::<TaskCompletion>()?;
-  completion.notify_initiator_of_run_error(session_id, run_id, error, &lines, closing).await?;
+  let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
+  initiator_notice::notify_run_error(features, session_id, run_id, error, &lines, closing, |parent_id| {
+    tracing::info!(
+      target: "charliebot_tasks",
+      session_id = %session_id,
+      parent_id = %parent_id,
+      run_id = %run_id,
+      notice_id = %notice_id,
+      part = %part,
+      "refused_turn_notice"
+    );
+  })
+  .await?;
   Ok(())
 }
 

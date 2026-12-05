@@ -82,6 +82,23 @@ impl Dispatcher {
     actor: &str,
     fields: Value,
   ) -> StoreResult<ChatEvent> {
+    self.admit_input_with_admission(session_id, event_type, content, actor, fields, || {}).await
+  }
+
+  /// Persist one task input as `admit_input` does, calling `on_admitted` only after this call appends a new event and
+  /// before it announces the event. A replay with the same request or input id does not call it.
+  pub(crate) async fn admit_input_with_admission<F>(
+    &self,
+    session_id: &str,
+    event_type: &str,
+    content: &str,
+    actor: &str,
+    fields: Value,
+    on_admitted: F,
+  ) -> StoreResult<ChatEvent>
+  where
+    F: FnOnce() + Send,
+  {
     if !event_types::INPUT_EVENT_TYPES.contains(&event_type) {
       return Err(StoreError::invalid(format!("{event_type} is not a task input type")));
     }
@@ -192,6 +209,7 @@ impl Dispatcher {
       }
       self.store.append_control_fact(&guard, session_id, event).await?
     };
+    on_admitted();
     for (node_id, reopened, reopen_epoch) in restore_announcements {
       self.store.announce_appended_event(&node_id, &reopened, reopen_epoch).await?;
     }

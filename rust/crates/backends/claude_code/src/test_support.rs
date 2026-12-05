@@ -7,15 +7,18 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use charliebot_agents::backend_pool::{BackendPool, insert_owners};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME};
 use charliebot_registry::backend::Env;
-use charliebot_registry::{Registry, RegistryError};
+use charliebot_registry::{Registry, RegistryError, StartupState};
 
+use crate::claude_accounts::ClaudeAccountState;
+use crate::entry::register_with_state;
 use crate::usage_quota::QuotaHttp;
 use crate::{ClaudeHost, PACKAGE, register_with_host, usage_quota};
 
@@ -30,6 +33,50 @@ pub fn quota_http() -> QuotaHttp {
   let client =
     CLIENT.get_or_init(|| http_client::client(&Settings::default()).expect("the test HTTP client builds")).clone();
   QuotaHttp::with_endpoints(client, usage_quota::USAGE_URL, usage_quota::TOKEN_REFRESH_URL)
+}
+
+/// The owners of one Claude test home: the config it loads, the registry with the Claude backend type over `state`, the
+/// startup state the pool owners are inserted in, and the pool that the startup step builds.
+pub struct PoolFixture {
+  pub cfg: Arc<CharlieBotConfig>,
+  pub registry: Arc<Registry>,
+  pub state: Arc<ClaudeAccountState>,
+  pub startup: StartupState,
+  pub pool: Arc<BackendPool>,
+}
+
+/// Writes `config_yaml` as the home's config and builds the owners the startup step builds over it.
+pub fn pool_fixture(home: &Path, config_yaml: &str) -> anyhow::Result<PoolFixture> {
+  fs::create_dir_all(home)?;
+  fs::write(home.join(charliebot_core::config::CONFIG_FILENAME), config_yaml)?;
+  let state = Arc::new(ClaudeAccountState::new());
+  let mut registry = Registry::new();
+  registry.register_package(PACKAGE, |registry| {
+    register_with_state(registry, synthetic_host(), quota_http(), Arc::clone(&state))
+  })?;
+  let cfg = Arc::new(registry.load_config(home)?);
+  let registry = Arc::new(registry);
+  let startup = StartupState::default();
+  insert_owners(&startup, home, Arc::clone(&registry), true)?;
+  let pool = startup.require::<BackendPool>()?;
+  Ok(PoolFixture { cfg, registry, state, startup, pool })
+}
+
+/// The `accounts` section of a Claude home that lists `accounts` as `accounts.claude`.
+pub fn accounts_yaml(accounts: &[(&str, &Path)]) -> String {
+  let mut rows = String::new();
+  for (label, dir) in accounts {
+    rows.push_str(&format!("    - label: {label}\n      config_dir: '{}'\n", dir.display()));
+  }
+  format!("accounts:\n  claude:\n{rows}")
+}
+
+/// The `config.yaml` of a Claude home with the one `fable` option and `accounts` as `accounts.claude`.
+pub fn claude_config(accounts: &[(&str, &Path)]) -> String {
+  format!(
+    "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: synthetic-claude\n{}",
+    accounts_yaml(accounts)
+  )
 }
 
 pub fn register_synthetic(registry: &mut Registry) -> Result<(), RegistryError> {

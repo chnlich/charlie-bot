@@ -34,7 +34,8 @@ pub fn report_exit_error(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::backend_availability::REASON_ACCESS_REFUSED;
+  use charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED;
+
   use crate::backend_pool::classify_member_failure;
 
   /// A manager turn's result text, as the Vertex route's policy refusal carried it (2026-11-12).
@@ -44,7 +45,7 @@ mod tests {
   fn a_vertex_policy_refusal_sorts_apart_from_an_authentication_failure() {
     assert_eq!(classify_member_failure(VERTEX_POLICY_REFUSAL, None), MemberFailure::PolicyRefused);
     // The member is recorded out with the access-refusal reason, as before, so the turn does not return to the route.
-    assert_eq!(MemberFailure::PolicyRefused.availability_reason(), Some(REASON_ACCESS_REFUSED));
+    assert_eq!(MemberFailure::PolicyRefused.availability_reason(), Some(QUOTA_REASON_ACCESS_REFUSED));
     let (message, failure) = report_exit_error(Some(VERTEX_POLICY_REFUSAL.to_string()), None);
     assert_eq!(failure, Some(MemberFailure::PolicyRefused));
     let message = message.expect("a policy refusal reports its own error");

@@ -828,10 +828,6 @@ async fn broadcast_running_changed(
 
 #[cfg(test)]
 mod tests {
-  use std::path::{Path, PathBuf};
-  use std::time::Duration;
-
-  use charliebot_agents::backend_availability::BackendAvailability;
   use charliebot_claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
   use charliebot_claude_code::claude_compaction;
   use charliebot_claude_code::claude_idle_compaction;
@@ -849,6 +845,8 @@ mod tests {
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel};
   use serde_json::Map;
+  use std::path::{Path, PathBuf};
+  use std::time::Duration;
 
   use super::*;
   use crate::master_state::{TaskFinishCallback, TaskRunBinding};
@@ -875,9 +873,10 @@ mod tests {
   fn test_pool() -> Arc<BackendPool> {
     let home = tempfile::tempdir().unwrap();
     Arc::new(BackendPool::new(
-      Arc::new(BackendAvailability::load(home.path()).unwrap()),
       Arc::new(Registry::new()),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     ))
   }
 

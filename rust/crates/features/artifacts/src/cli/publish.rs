@@ -364,9 +364,10 @@ mod tests {
       repo_root: PathBuf::from("/synthetic/checkout"),
       base_env: agent_base(home),
       pool: Arc::new(BackendPool::new(
-        Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(home).unwrap()),
         Arc::clone(&registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+        Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home)),
+        Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+        Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
       )),
     }
   }

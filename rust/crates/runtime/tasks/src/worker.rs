@@ -578,9 +578,19 @@ impl Worker {
   ) -> anyhow::Result<LaunchContext> {
     let session_meta =
       self.session_meta.clone().context("a task run with a backend option needs its session metadata")?;
+    let account_session_id = session_meta.lock().expect("the session metadata mutex is not poisoned").id.clone();
+    let account_features = Arc::clone(&self.features);
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
     let emit_sink = Arc::clone(sink);
     let context_sink = Arc::clone(sink);
+    let record_account = Arc::new(move |label: String| {
+      let features = Arc::clone(&account_features);
+      let session_id = account_session_id.clone();
+      Box::pin(async move {
+        features.store.persist_account_label(&session_id, &label).await?;
+        Ok(())
+      }) as BoxFuture<'static, anyhow::Result<()>>
+    });
     Ok(LaunchContext {
       cfg: Arc::clone(&self.cfg),
       option: option.clone(),
@@ -595,8 +605,7 @@ impl Worker {
         let sink = Arc::clone(&emit_sink);
         Box::pin(async move { sink.emit(event).await })
       }),
-      // A task keeps no account label: the label is a manager turn's session field.
-      record_account: Arc::new(|_label: String| Box::pin(async { Ok(()) })),
+      record_account,
       context_state: Arc::new(move || {
         let tokens = context_sink.context_tokens();
         Box::pin(async move { Ok((tokens, None)) })

@@ -15,7 +15,6 @@ use crate::options;
 use crate::resolver;
 use crate::rollout;
 use crate::usage_logs::{self, USAGE_SOURCE};
-use crate::usage_quota;
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.codex";
@@ -46,10 +45,6 @@ pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(
   registry.option_schema(backend_types::CODEX, options::SCHEMA)?;
   let sessions_dir = codex_home(host).join(rollout::CODEX_SESSIONS_DIR_NAME);
   registry.account_provider(backend_types::CODEX, Arc::new(CodexAccounts::new(sessions_dir.clone())))?;
-  registry.member_reading(
-    backend_types::CODEX,
-    Arc::new(move |_cfg, _option, now| usage_quota::member_reading(&sessions_dir, now)),
-  )?;
   let codex_home_dir = codex_home(host);
   registry.usage_resolver(
     backend_types::CODEX,

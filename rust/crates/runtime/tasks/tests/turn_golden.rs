@@ -573,13 +573,7 @@ fn config_with_features_from_config_and_agent_path(
   agent_env.insert("CLAUDECODE".to_string(), "stale-parent".to_string());
   agent_env.insert(charliebot_agents::launch_loop::SESSION_ID_ENV.to_string(), "stale-session".to_string());
   startup.insert(AgentBaseEnvironment { values: agent_env })?;
-  startup.insert(charliebot_agents::backend_availability::BackendAvailability::load(&cfg.charliebot_home)?)?;
-  startup.insert(charliebot_agents::model_pool::RotationPositions::default())?;
-  startup.insert(BackendPool::new(
-    startup.require::<charliebot_agents::backend_availability::BackendAvailability>()?,
-    Arc::clone(&registry),
-    startup.require::<charliebot_agents::model_pool::RotationPositions>()?,
-  ))?;
+  charliebot_agents::backend_pool::insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), true)?;
   startup.insert(RepoRoot::new(Some(checkout.as_os_str().to_os_string()))?)?;
   if install_queue {
     let features = Arc::new(FeatureContext {
@@ -874,10 +868,11 @@ fn replace_fixture_times(value: &mut Value) {
 async fn manager_turn_matches_recorded_event_stream_matrix() -> anyhow::Result<()> {
   let cases = golden_cases()?;
   assert_eq!(cases.len(), CASE_COUNT, "turn golden matrix size changed");
-  let registry = registry();
   let temp = tempfile::tempdir()?;
   let numbered_cases = cases.iter().enumerate();
   for (zero_index, case) in numbered_cases {
+    // Each case binds its own startup, and a registry binds its lifecycles once, so each case has a registry of its own.
+    let registry = registry();
     let index = zero_index + 1;
     let (actual, unread) = if case.mode == "resume" {
       run_resume_case(case, &temp, index, Arc::clone(&registry)).await?
@@ -2655,9 +2650,10 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
   cfg.backends.calls = calls;
   let home = tempfile::tempdir().unwrap();
   let pool = Arc::new(BackendPool::new(
-    Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(home.path()).unwrap()),
     Arc::new(Registry::new()),
-    Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+    Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+    Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+    Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
   ));
   let selected = charliebot_agents::backend_pool::one_shot_members(
     &cfg,
@@ -2667,7 +2663,7 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
   )
   .collect::<anyhow::Result<Vec<_>>>()?
   .into_iter()
-  .map(|option| option.id)
+  .map(|choice| choice.option.id)
   .collect::<Vec<_>>();
   assert_eq!(selected, ["light-a", "light-b"]);
   Ok(())
@@ -2678,10 +2674,11 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
 async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> anyhow::Result<()> {
   let temp = tempfile::tempdir()?;
   let guard = Arc::new(ProcessGroupGuard::new());
-  let registry = registry();
   for (index, backend_type, backend_id, expected_unread) in
     [(1, "covered_script", "covered-option", false), (2, "uncovered_script", "uncovered-option", true)]
   {
+    // Each case binds its own startup, and a registry binds its lifecycles once, so each case has a registry of its own.
+    let registry = registry();
     let assistant = json!({"type":"assistant","message":{"content":[{"type":"text","text":"in-flight answer"}]}});
     let line = serde_json::to_string(&assistant)?;
     let script = format!("cat <<'CB_FIRST'\n{line}\nCB_FIRST\n/bin/sleep 1\n");

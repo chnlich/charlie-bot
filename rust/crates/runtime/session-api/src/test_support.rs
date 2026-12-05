@@ -14,8 +14,11 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::slot::QuotaBucketKey;
+use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
 use charliebot_registry::backend::{
-  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_CONFIG_DIR_ENV, Env,
+  LaunchArgs, ResumeStyle,
 };
 use charliebot_registry::sequence::{
   QuotaFailure, RestoreOutcome, SequenceBinding, SequenceCompletion, SequenceController, SequenceTree,
@@ -31,14 +34,60 @@ use serde_json::{Map, Value};
 
 struct TestBackendFactory;
 
-/// The lifecycle of the `twin` test options: every `twin` option continues the same conversation domain.
-struct TwinLifecycle;
+struct TestAccountProvider;
 
-impl BackendLifecycle for TwinLifecycle {
-  fn continuation_domain(&self, _option: &BackendOption, _cfg: &CharlieBotConfig) -> String {
-    "twin-domain".to_string()
+impl AccountProvider for TestAccountProvider {
+  fn provider_id(&self) -> &'static str {
+    "test"
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(if option.id == "accounted" {
+      vec![ProviderAccount { label: "main".to_string(), config_dir: None }]
+    } else {
+      Vec::new()
+    })
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(match label {
+      Some(label) => vec![QuotaBucketKey::Account {
+        provider: self.provider_id().to_string(),
+        account: label.to_string(),
+        scope: "*".to_string(),
+      }],
+      None => option_bucket(option),
+    })
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+    _label: &str,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    Ok(None)
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+    Ok(Env::from([(CLAUDE_CONFIG_DIR_ENV.to_string(), "/synthetic/account".to_string())]))
   }
 }
+
+/// The lifecycle of the `twin` test options, which holds no launch state of its own.
+struct TwinLifecycle;
+
+impl BackendLifecycle for TwinLifecycle {}
 
 struct TestSequenceController;
 
@@ -126,6 +175,7 @@ fn register_test_backend(registry: &mut Registry) -> Result<(), charliebot_regis
     lifecycle: None,
     translate_fallback: false,
   })?;
+  registry.account_provider("synthetic", Arc::new(TestAccountProvider))?;
   registry.sequence_controller("session_api_test", Arc::new(TestSequenceController))?;
   registry.backend_type(BackendTypeRegistration {
     type_name: "twin",

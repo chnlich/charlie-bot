@@ -31,7 +31,6 @@ use crate::account_usage::AccountProvider;
 pub use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
 use crate::lost_turn::LostTurn;
-pub use crate::member::{MemberReading, MemberWindow};
 use crate::member_failure::MemberFailure;
 use crate::route_claims::RouteClaims;
 use crate::sequence::{SequenceBinding, SequenceController};
@@ -169,7 +168,6 @@ pub struct Registry {
   pub(crate) backend_reading_limits: Vec<BackendReadingLimitsRegistration>,
   pub(crate) usage_resolvers: Ledger<UsageResolverConstructor>,
   /// Each backend type's quota reading, keyed by the type name: what the Auto set selects on.
-  pub(crate) member_readings: Ledger<MemberReadingFn>,
   /// Each backend type's account provider, keyed by the type name: the logins, quota buckets and live usage of the
   /// type's personal-subscription accounts.
   pub(crate) account_providers: Ledger<Arc<dyn AccountProvider>>,
@@ -246,7 +244,6 @@ impl Registry {
       reading_limits,
       backend_reading_limits,
       usage_resolvers,
-      member_readings,
       account_providers,
       sequence_controllers,
       draft_platforms,
@@ -313,7 +310,6 @@ impl Registry {
       ));
     }
     append_ledger_inventory(&mut inventory, usage_resolvers);
-    append_ledger_inventory(&mut inventory, member_readings);
     append_ledger_inventory(&mut inventory, account_providers);
     append_ledger_inventory(&mut inventory, sequence_controllers);
     append_ledger_inventory(&mut inventory, draft_platforms);
@@ -340,7 +336,11 @@ impl Registry {
 
   /// The run of one package's `register`, which lists the package's page parts after those of the earlier packages.
   /// The composition root calls this for each package in order (`page_render.register_page_package`).
-  pub fn register_package(&mut self, package: &'static str, register: RegisterFn) -> Result<(), RegistryError> {
+  pub fn register_package(
+    &mut self,
+    package: &'static str,
+    register: impl FnOnce(&mut Self) -> Result<(), RegistryError>,
+  ) -> Result<(), RegistryError> {
     if self.page_packages.contains(&package) {
       return Err(RegistryError { package, message: "is listed more than once in the package list".to_string() });
     }
@@ -694,11 +694,6 @@ pub type ReadingLimitsFn = fn(RunKind) -> ContextLimits;
 
 /// A reading kind's limits from one backend option (`register_backend_reading_limits`).
 pub type BackendReadingLimitsFn = fn(&BackendOption, RunKind) -> ContextLimits;
-
-/// The reader of one backend option's quota state now, or `None` when the backend exposes no reading
-/// (`register_member_reading`). A member with no reading counts as under the 90% line until its first quota error.
-pub type MemberReadingFn =
-  Arc<dyn Fn(&CharlieBotConfig, &BackendOption, UtcDateTime) -> anyhow::Result<Option<MemberReading>> + Send + Sync>;
 
 /// One context-limits provider registered for a backend type and reading kind.
 pub(crate) struct BackendReadingLimitsRegistration {
@@ -1065,15 +1060,6 @@ pub trait LaunchWatch: Send {
   }
 }
 
-/// What a backend's login pool says about a model whose member failed on its quota.
-#[derive(Clone, Debug, PartialEq)]
-pub struct QuotaOutlook {
-  /// Whether some login of the pool can still serve the model.
-  pub can_run: bool,
-  /// The earliest instant a login of the pool serves the model again, when a login states one.
-  pub earliest_reset: Option<UtcDateTime>,
-}
-
 /// The hold a backend's login reservation took for a recovered run (`BackendLifecycle::reattach_hold`). The
 /// recovered run's follow keeps it alive, so the hold ends when the follow ends or the pool's own hold passes.
 pub struct ReattachHold {
@@ -1091,9 +1077,9 @@ impl ReattachHold {
 /// A backend type's lifecycle (`backend_lifecycle.BackendLifecycle`). The defaults serve a type with no login pool:
 /// one process per run, its conversation resumed as held.
 pub trait BackendLifecycle: Send + Sync {
-  /// The domain in which backend options continue each other's conversation. One option is its own domain.
-  fn continuation_domain(&self, option: &BackendOption, _cfg: &CharlieBotConfig) -> String {
-    option.id.clone()
+  /// Binds the lifecycle to the owners the startup state holds, once those owners exist. The default binds nothing.
+  fn bind_startup(&self, _startup: &StartupState) -> anyhow::Result<()> {
+    Ok(())
   }
 
   /// Plans the first process of the run, or refuses it.
@@ -1123,22 +1109,6 @@ pub trait BackendLifecycle: Send + Sync {
     _native_id: Option<&'a str>,
   ) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async { panic!("next_launch is called only for a lifecycle whose watch asks for a relay") })
-  }
-
-  /// The login pool's answer on a quota failure of `option`'s model: whether a login can still run it, and when the
-  /// earliest login recovers. `None` for a backend type with no login pool.
-  fn quota_outlook(&self, _option: &BackendOption, _cfg: &CharlieBotConfig) -> anyhow::Result<Option<QuotaOutlook>> {
-    Ok(None)
-  }
-
-  /// The account directory for one resolved run of `option`, when the backend type picks among configured logins.
-  /// `Ok(Ok(None))` when the option needs none; `Ok(Err(reason))` when no login is usable.
-  fn resolve_account_dir(
-    &self,
-    _option: &BackendOption,
-    _cfg: &CharlieBotConfig,
-  ) -> anyhow::Result<Result<Option<String>, String>> {
-    Ok(Ok(None))
   }
 
   /// The hold the login that a recovered run's process already uses takes for that run, read from the process's
@@ -1377,6 +1347,15 @@ impl Registry {
   }
 
   /// Every registered lifecycle, each once, in registration order. Types without one are left out.
+  /// Binds every registered lifecycle to the owners the startup state holds. A lifecycle that needs an owner the state
+  /// does not hold fails here.
+  pub fn bind_lifecycles(&self, startup: &StartupState) -> anyhow::Result<()> {
+    for lifecycle in self.lifecycles() {
+      lifecycle.bind_startup(startup)?;
+    }
+    Ok(())
+  }
+
   pub fn lifecycles(&self) -> Vec<Arc<dyn BackendLifecycle>> {
     let mut found: Vec<Arc<dyn BackendLifecycle>> = Vec::new();
     for registration in self.backend_types.values() {
@@ -1474,19 +1453,6 @@ impl Registry {
   /// The usage-resolver constructor of `backend_type`, or `None` when the type has none.
   pub fn usage_resolver_for(&self, backend_type: &str) -> Option<UsageResolverConstructor> {
     self.usage_resolvers.get(backend_type).cloned()
-  }
-
-  /// The registration of a backend type's quota reading (`register_member_reading`). A type whose quota is readable
-  /// registers one;
-  /// a type with no reading registers none, and the Auto set treats it as under the 90% line.
-  pub fn member_reading(&mut self, backend_type: &'static str, read: MemberReadingFn) -> Result<(), RegistryError> {
-    let package = self.owner()?;
-    self.member_readings.insert(package, backend_type, read)
-  }
-
-  /// The quota reading of `backend_type`, or `None` when the type exposes none.
-  pub fn member_reading_for(&self, backend_type: &str) -> Option<MemberReadingFn> {
-    self.member_readings.get(backend_type).cloned()
   }
 }
 

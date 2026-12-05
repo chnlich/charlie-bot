@@ -12,9 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use charliebot_agents::backend_availability::BackendAvailability;
 use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
+use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_registry::Registry;
@@ -35,13 +37,20 @@ const ACCESS_KEY: &str = "synthetic-access-key";
 /// when the state never arrives, and a wait that reaches it names the state it awaited.
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
-/// A pool whose availability owner reads the empty state of a fresh home and persists to it.
+/// A pool over the quota ledger of a fresh home, which persists to it.
+/// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
+fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime> {
+  let key = charliebot_core::slot::QuotaBucketKey::Option { option_id: option.to_string() };
+  pool.ledger().active(&key, UtcDateTime::now()).unwrap().map(|entry| entry.out_until.into_inner())
+}
+
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   BackendPool::new(
-    std::sync::Arc::new(BackendAvailability::load(home.path()).unwrap()),
     std::sync::Arc::new(Registry::new()),
-    Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+    std::sync::Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+    Arc::new(RotationPositions::default()),
   )
 }
 
@@ -524,14 +533,12 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
   .await?;
   let pool = test_pool();
   pool
-    .availability()
-    .record(
+    .record_member_failure(
       &*stack.features.config.get()?,
-      &pool.registry(),
       "fake2",
-      None,
-      charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+      event_types::QUOTA_REASON_QUOTA_ERROR,
       "synthetic quota error",
+      None,
     )
     .unwrap();
   let used = HashSet::from(["fake".to_string()]);
@@ -1129,13 +1136,12 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
     stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
   stack.dispatch.set_executor(None);
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
-  pool.availability().record(
+  pool.record_member_failure(
     &*stack.features.config.get()?,
-    &pool.registry(),
     "fake",
-    None,
-    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
@@ -1172,13 +1178,12 @@ async fn a_single_model_first_review_that_runs_out_blocks_and_names_its_recovery
   stack.replace_config(cfg)?;
   stack.dispatch.set_executor(None);
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
-  pool.availability().record(
+  pool.record_member_failure(
     &*stack.features.config.get()?,
-    &pool.registry(),
     "fake",
-    None,
-    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
@@ -1230,7 +1235,7 @@ async fn review_ending_on_a_spent_quota_moves_to_the_next_reviewer() -> anyhow::
   assert!(prompt.contains("If you find issues, fix them and commit each kept change"), "{prompt}");
   assert!(prompt.contains("11. This step is the review's delivery"), "{prompt}");
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
-  assert!(pool.availability().out_until("fake2").is_some(), "the reviewer that spent its quota cools");
+  assert!(cooled_until(&pool, "fake2").is_some(), "the reviewer that spent its quota cools");
 
   let retry = wait_for_new_run(&stack, &worker.id, &HashSet::from([first_review.id.clone()]), RunKind::Review).await?;
   assert_eq!(retry.backend.as_deref(), Some("fake3"));
@@ -1255,13 +1260,12 @@ async fn successful_worker_uses_the_writer_when_it_is_the_only_selectable_review
     stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_task("write a report", None))).await?;
   stack.dispatch.set_executor(None);
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
-  pool.availability().record(
+  pool.record_member_failure(
     &*stack.features.config.get()?,
-    &pool.registry(),
     "fake2",
-    None,
-    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
   let guard = ProcessGroupGuard::new();
   queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
@@ -2697,7 +2701,7 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   assert_eq!(wait_for_run(&stack, &guard, &worker.id, &continuation.id).await?, RunOutcomeKind::Failed);
 
   let pool = charliebot_agents::backend_pool::backend_pool(&stack.features)?;
-  assert!(pool.availability().out_until("fake2").is_some(), "the spent reviewer cools");
+  assert!(cooled_until(&pool, "fake2").is_some(), "the spent reviewer cools");
   let retry = wait_for_new_run(
     &stack,
     &worker.id,

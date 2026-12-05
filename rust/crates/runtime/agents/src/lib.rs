@@ -1,7 +1,6 @@
 //! Agent process transport, backend implementations, launch planning, and environment setup.
 
 pub mod agent_environment;
-pub mod backend_availability;
 pub mod backend_pool;
 pub mod backend_run;
 pub mod backend_types;
@@ -23,7 +22,11 @@ pub mod pool_recovery;
 pub mod quota_ledger;
 pub mod runner;
 pub mod runs;
+pub mod slot_environment;
+pub mod slot_failure;
 pub mod slot_reservation;
+pub mod slot_scoring;
+pub mod slot_selector;
 pub mod ssh_guard;
 pub mod temporary_unavailable;
 #[cfg(feature = "test-support")]

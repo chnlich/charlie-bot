@@ -13,12 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
-use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool;
 use charliebot_agents::backend_types;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, session_cgroup_dir};
 use charliebot_agents::launch_loop;
 use charliebot_agents::model_pool;
+use charliebot_agents::quota_ledger::{CooldownReason, switch_after_reason, switch_cause, switch_recovery_label};
+use charliebot_agents::slot_failure;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::cgroup::system_cgroup_base_dir;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
@@ -926,10 +928,13 @@ impl TaskExecutionAdapter {
       )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
     } else if let Some((previous, from)) = worker_failover_source(&self.features, meta, run, option)? {
-      let reason = backend_availability::backend_availability(&self.features)?
-        .row(&from)
-        .map(|row| row.reason)
-        .unwrap_or_default();
+      let reason = {
+        let cfg = self.features.config.get()?;
+        backend_pool::backend_pool(&self.features)?
+          .selector(&cfg)
+          .member_reason_code(&from, &SelectionContext::new(UtcDateTime::now()))?
+          .unwrap_or_default()
+      };
       let handoff = crate::handoff::handoff(
         &self.features,
         meta,
@@ -937,7 +942,7 @@ impl TaskExecutionAdapter {
         &format!(
           "this task switched from backend {from} to {} after {from} {}",
           option.id,
-          backend_availability::switch_after_reason(&reason)
+          switch_after_reason(reason)
         ),
       )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
@@ -1668,7 +1673,7 @@ impl TaskExecutionAdapter {
     let failure = QuotaFailure {
       resets_at,
       message: "synthetic quota error".to_string(),
-      reason: Some(backend_availability::REASON_QUOTA_ERROR.to_string()),
+      reason: Some(event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
     };
     self
       .quota_failures
@@ -1677,8 +1682,8 @@ impl TaskExecutionAdapter {
       .insert((session_id.to_string(), run_id.to_string()), failure);
   }
 
-  /// Test hook: the member failure of one class (`reason`, a `backend_availability` reason) that a run's end records,
-  /// with no stated reset.
+  /// Test hook: the member failure of one class (`reason`, a switch event reason) that a run's end records, with no
+  /// stated reset.
   #[cfg(feature = "test-hooks")]
   pub fn record_failure_class_for_test(&self, session_id: &str, run_id: &str, reason: &str) {
     let failure =
@@ -1725,9 +1730,18 @@ impl TaskExecutionAdapter {
       && let Some(reason) = failure.reason.as_deref()
       && let Some(backend) = run.backend.as_deref()
     {
-      let availability = backend_availability::backend_availability(&self.features)?;
       let cfg = self.features.config.get()?;
-      availability.record(&cfg, &self.features.registry, backend, failure.resets_at, reason, &failure.message)?;
+      let pool = backend_pool::backend_pool(&self.features)?;
+      let selector = pool.selector(&cfg);
+      slot_failure::record_session_failure(
+        &selector,
+        meta,
+        backend,
+        reason,
+        &failure.message,
+        failure.resets_at,
+        UtcDateTime::now(),
+      )?;
     }
 
     if run.kind == RunKind::Review {
@@ -1953,7 +1967,7 @@ impl TaskExecutionAdapter {
     let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
     let cfg = self.features.config.get()?;
-    let selector = model_pool::Selector::from_features(&self.features, &cfg)?;
+    let selector = SlotSelector::from_features(&self.features, &cfg)?;
     let meta = store.load_meta(session_id).await?;
     let route = meta
       .as_ref()
@@ -2384,8 +2398,8 @@ impl TaskExecutionAdapter {
       .filter(|backend| !backend.is_empty())
       .ok_or_else(|| anyhow!("run {} records no backend; refusing to substitute one", run.id))?;
     let cfg = self.features.config.get()?;
-    let selector = model_pool::Selector::from_features(&self.features, &cfg)?;
-    let exhausted = selector.exhausted_message(backend)?;
+    let selector = SlotSelector::from_features(&self.features, &cfg)?;
+    let exhausted = selector.exhausted_message(backend, &SelectionContext::new(UtcDateTime::now()))?;
     let own = self.worker_failure_summary(&meta.id, run).await?;
     Ok(format!("{exhausted}\n\n{own}"))
   }
@@ -2670,10 +2684,10 @@ impl TaskExecutionAdapter {
 
   /// Continue a pool session's manager turn on its next member when this run ended on a member's spent quota.
   ///
-  /// Every quota end records its member out. A pool-id session then switches through the one member-switch path
+  /// Every quota end records its failed slot. A pool-id session uses the one member-switch path
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
   /// When no member is selectable the turn ends with one error that lists every member, and the parent of a launched
-  /// run hears that error (`refused_turn`). A concrete session records the member out and ends its turn with the quota
+  /// run hears that error (`refused_turn`). A concrete session records its failed slot and ends its turn with the quota
   /// error, as every other run does. Each end that leaves the turn failed reports the turn's scheduled-trigger inputs to
   /// their owner (`report_lost_trigger`).
   async fn auto_quota_failover(
@@ -2691,12 +2705,21 @@ impl TaskExecutionAdapter {
     if let (Some(backend), Some(reason)) =
       (run.backend.as_deref().filter(|backend| !backend.is_empty()), failure.reason.as_deref())
     {
-      let availability = backend_availability::backend_availability(&self.features)?;
       let cfg = self.features.config.get()?;
-      availability.record(&cfg, &self.features.registry, backend, failure.resets_at, reason, &failure.message)?;
+      let pool = backend_pool::backend_pool(&self.features)?;
+      let selector = pool.selector(&cfg);
+      slot_failure::record_session_failure(
+        &selector,
+        meta,
+        backend,
+        reason,
+        &failure.message,
+        failure.resets_at,
+        UtcDateTime::now(),
+      )?;
     }
     if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
-      if failure.reason.as_deref() == Some(backend_availability::REASON_QUOTA_ERROR) && run.started_at.is_some() {
+      if failure.reason.as_deref() == Some(event_types::QUOTA_REASON_QUOTA_ERROR) && run.started_at.is_some() {
         let backend = run
           .backend
           .as_deref()
@@ -3130,29 +3153,29 @@ fn auto_switch_source(
   if from == option.id || from.is_empty() {
     return Ok(None);
   }
-  let switched = features.store.load_chat_events_sync(&meta.id)?.iter().rev().any(|event| {
+  let events = features.store.load_chat_events_sync(&meta.id)?;
+  let Some(switch) = events.iter().rev().find(|event| {
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::QUOTA_FAILOVER)
       && event
         .get(event_types::QUOTA_FAILOVER_REASON)
         .and_then(CompactValue::as_str)
-        .is_some_and(backend_availability::is_recorded_reason)
+        .is_some_and(|reason| CooldownReason::from_event_reason(reason).is_some())
       && event.get("from").and_then(CompactValue::as_str) == Some(from.as_str())
       && event.get("to").and_then(CompactValue::as_str) == Some(option.id.as_str())
-  });
-  if !switched {
+  }) else {
     return Ok(None);
-  }
-  let availability = backend_availability::backend_availability(features)?;
-  let recovers_at = availability.out_until_minutes(&from).unwrap_or_default();
-  let reason = availability.row(&from).map(|row| row.reason).unwrap_or_default();
+  };
+  let reason = switch.get(event_types::QUOTA_FAILOVER_REASON).and_then(CompactValue::as_str).unwrap_or_default();
+  let recovers_at =
+    switch.get(event_types::QUOTA_FAILOVER_RECOVERS_AT).and_then(CompactValue::as_str).unwrap_or_default();
   Ok(Some((
     previous,
     format!(
       "pool '{}' switched from {from} to {}: {}, {} {recovers_at}",
       meta.backend,
       option.id,
-      backend_availability::switch_cause(&reason),
-      backend_availability::switch_recovery_label(&reason)
+      switch_cause(reason),
+      switch_recovery_label(reason)
     ),
   )))
 }
@@ -3419,7 +3442,7 @@ fn worker_failover_source(
       && event
         .get(event_types::QUOTA_FAILOVER_REASON)
         .and_then(CompactValue::as_str)
-        .is_some_and(backend_availability::is_recorded_reason)
+        .is_some_and(|reason| CooldownReason::from_event_reason(reason).is_some())
       && event.get("from").and_then(CompactValue::as_str) == Some(from.as_str())
       && event.get("to").and_then(CompactValue::as_str) == Some(option.id.as_str())
   });
@@ -3612,7 +3635,6 @@ mod tests {
   async fn the_startup_step_inserts_the_master_queue_that_reports_an_idle_session() {
     use std::sync::Arc;
 
-    use charliebot_agents::backend_pool::BackendPool;
     use charliebot_core::credentials::load_credentials;
     use charliebot_core::hot_reload::HotReload;
     use charliebot_registry::store_hooks::store_hooks;
@@ -3638,23 +3660,9 @@ mod tests {
       Box::new(move || load_credentials(&credential_home)),
     ));
     let startup = Arc::new(StartupState::default());
-    startup
-      .insert(
-        charliebot_agents::backend_availability::BackendAvailability::load(home.path())
-          .expect("the availability owner loads"),
-      )
-      .expect("the owner inserts once");
-    startup
-      .insert(BackendPool::new(
-        startup
-          .require::<charliebot_agents::backend_availability::BackendAvailability>()
-          .expect("the owner is in the startup state"),
-        Arc::clone(&registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))
-      .expect("the pool inserts once");
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
 
+    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
     pre_recovery_step(Arc::clone(&features)).await.expect("the startup step runs");
 
     let busy = crate::master_queue::session_is_busy(&features, "synthetic-session").expect("the queue is in startup");
@@ -3669,7 +3677,6 @@ mod tests {
 
     use crate::master_queue::{MasterQueue, PersistAndBroadcastFn};
     use crate::master_state::{MasterTurnRequest, TaskRunBinding};
-    use charliebot_agents::backend_pool::BackendPool;
     use charliebot_core::credentials::load_credentials;
     use charliebot_core::hot_reload::HotReload;
     use charliebot_registry::store_hooks::store_hooks;
@@ -3696,24 +3703,10 @@ mod tests {
       Box::new(move || load_credentials(&credential_home)),
     ));
     let startup = Arc::new(StartupState::default());
-    startup
-      .insert(
-        charliebot_agents::backend_availability::BackendAvailability::load(home.path())
-          .expect("the availability owner loads"),
-      )
-      .expect("the owner inserts once");
-    startup
-      .insert(BackendPool::new(
-        startup
-          .require::<charliebot_agents::backend_availability::BackendAvailability>()
-          .expect("the owner is in the startup state"),
-        Arc::clone(&registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))
-      .expect("the pool inserts once");
     crate::test_fixtures::insert_checkout(&startup, home.path());
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
 
+    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
     pre_recovery_step(Arc::clone(&features)).await.expect("the startup step runs");
     let queue = features.startup.require::<MasterQueue>().expect("the startup step inserts the queue");
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -3796,23 +3789,11 @@ mod tests {
     use std::sync::Arc;
 
     use crate::test_fixtures;
-    use charliebot_agents::backend_pool::BackendPool;
     use serde_json::json;
 
     let home = tempfile::tempdir().unwrap();
     let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-    features
-      .startup
-      .insert(charliebot_agents::backend_availability::BackendAvailability::load(&home.path().join("home")).unwrap())
-      .unwrap();
-    features
-      .startup
-      .insert(BackendPool::new(
-        features.startup.require::<charliebot_agents::backend_availability::BackendAvailability>().unwrap(),
-        Arc::clone(&features.registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))
-      .unwrap();
+    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
     pre_recovery_step(Arc::clone(&features)).await.unwrap();
     let meta = test_fixtures::manager_session(&features, "await-terminal-count", "fable", None, "claude-await").await;
     features.store.append_chat_event(&meta.id, json!({"type":"user","content":"synthetic input"})).await.unwrap();
@@ -3837,7 +3818,6 @@ mod tests {
   async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
     use std::sync::Arc;
 
-    use charliebot_agents::backend_pool::BackendPool;
     use charliebot_core::config::BackendOption;
     use charliebot_store::HistoryWork;
     use charliebot_store::run_records::RunKind;
@@ -3848,18 +3828,7 @@ mod tests {
 
     let home = tempfile::tempdir().unwrap();
     let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-    features
-      .startup
-      .insert(charliebot_agents::backend_availability::BackendAvailability::load(&home.path().join("home")).unwrap())
-      .unwrap();
-    features
-      .startup
-      .insert(BackendPool::new(
-        features.startup.require::<charliebot_agents::backend_availability::BackendAvailability>().unwrap(),
-        Arc::clone(&features.registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))
-      .unwrap();
+    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
     pre_recovery_step(Arc::clone(&features)).await.unwrap();
     let meta = test_fixtures::manager_session(&features, "launch-history-count", "fable", None, "claude-launch").await;
     for (id, content) in [("input-a", "first input"), ("input-b", "second input")] {

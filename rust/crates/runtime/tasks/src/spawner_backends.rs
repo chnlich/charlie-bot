@@ -4,10 +4,11 @@ use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_store::Store;
 use charliebot_store::StoreError;
-use charliebot_store::metadata::{SessionMetadata, TaskType};
+use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 
 /// Backend-resolution input errors that the improve route answers as bad requests.
 #[derive(Debug)]
@@ -193,8 +194,9 @@ pub async fn resolve_requested_subagent_backend_model(
       None | Some(CallTarget::Session) => inherited_backend_id(cfg, &meta)?,
     },
   };
-  let Some(member) = selector.select(&backend_id, &excluded)? else {
-    return Err(value_error(selector.exhausted_message(&backend_id)?));
+  let ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+  let Some(member) = selector.select(&backend_id, &ctx)?.choice.map(|choice| choice.option) else {
+    return Err(value_error(selector.exhausted_message(&backend_id, &SelectionContext::new(ctx.now))?));
   };
   let model = member.required_model("backend").map_err(value_error)?;
   let session_backend = if cfg.backends.pool(&backend_id).is_some() { backend_id } else { member.id.clone() };
@@ -286,14 +288,12 @@ mod tests {
 
   #[tokio::test]
   async fn a_delegation_request_naming_a_pool_selects_a_member_and_keeps_the_pool_id() {
-    use std::sync::Arc;
-
-    use charliebot_agents::backend_availability::BackendAvailability;
     use charliebot_registry::Registry;
     use charliebot_registry::store_hooks::store_hooks;
     use charliebot_store::metadata::TaskProfile;
     use charliebot_store::{CreateTask, Store, TaskCaller};
     use serde_json::Map;
+    use std::sync::Arc;
 
     let home = tempfile::tempdir().unwrap();
     let mut cfg = pool_config();
@@ -301,9 +301,10 @@ mod tests {
     let registry = Arc::new(Registry::new());
     let store = Store::new(cfg.clone(), registry.metadata_slots(), store_hooks(Arc::clone(&registry))).unwrap();
     let pool = BackendPool::new(
-      Arc::new(BackendAvailability::load(home.path()).unwrap()),
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     );
     let session = store
       .create_task(
@@ -346,15 +347,7 @@ mod tests {
     assert_eq!(model_subagent.run_backend, subagent.run_backend);
 
     pool
-      .availability()
-      .record(
-        &cfg,
-        &pool.registry(),
-        "synthetic",
-        None,
-        charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
-        "spent",
-      )
+      .record_member_failure(&cfg, "synthetic", charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR, "spent", None)
       .unwrap();
     for backend_id in ["synthetic", POOL_ID] {
       let error = resolve_requested_subagent_backend_model(

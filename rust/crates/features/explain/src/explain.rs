@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::agent_environment;
+use charliebot_agents::slot_environment;
+use charliebot_agents::slot_selector::Choice;
 use charliebot_agents::{agent_one_shot_text, build_backend};
-use charliebot_core::config::{BackendOption, CharlieBotConfig};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::{fsutil, tempdir, timefmt};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::backend::LaunchArgs;
@@ -192,7 +194,7 @@ struct Generation {
   features: Arc<FeatureContext>,
   session_id: String,
   upto: i64,
-  option: BackendOption,
+  choice: Choice,
   cfg: Arc<CharlieBotConfig>,
   requested_at: String,
 }
@@ -247,9 +249,10 @@ impl Generation {
       backend_kwargs: Map::new(),
       manager_turn: false,
     };
-    let built = build_backend(Arc::clone(&self.features.registry), &self.option, &self.cfg, launch)?;
+    let built = build_backend(Arc::clone(&self.features.registry), &self.choice.option, &self.cfg, launch)?;
     let base_env = agent_environment::spawn_base_environment(&self.features)?;
-    agent_one_shot_text(built, &base_env.values, &prompt, prompt::SYSTEM, Some(timeout)).await
+    let env = slot_environment::with_slot_env(&base_env.values, &self.features.registry, &self.cfg, &self.choice.slot)?;
+    agent_one_shot_text(built, &env, &prompt, prompt::SYSTEM, Some(timeout)).await
   }
 
   /// The landing of the terminal entry, followed by the broadcast of the state the file now holds.
@@ -258,12 +261,12 @@ impl Generation {
       Outcome::Ready(answer) => ("ready", answer, None),
       Outcome::Error(error) => ("error", String::new(), Some(error)),
     };
-    let entry = terminal_entry(&self.option.id, &self.requested_at, state, &answer, error.as_deref());
+    let entry = terminal_entry(&self.choice.option.id, &self.requested_at, state, &answer, error.as_deref());
     let store = Arc::clone(&self.features.store);
     let session_id = self.session_id.clone();
     let upto = self.upto;
     blocking(move || write_entry(&results_path(&store, &session_id), upto, entry)).await?;
-    let frame = json!({"type": "explain_status", "upto": upto, "state": state, "backend": self.option.id});
+    let frame = json!({"type": "explain_status", "upto": upto, "state": state, "backend": self.choice.option.id});
     self.features.store.broadcast(&session_channel(&self.session_id), frame).await?;
     tracing::info!(session_id = %self.session_id, upto = self.upto, state, "explain_finished");
     Ok(())
@@ -299,7 +302,7 @@ pub async fn request_explain(
   features: &Arc<FeatureContext>,
   session_id: &str,
   upto: i64,
-  option: BackendOption,
+  choice: Choice,
   cfg: Arc<CharlieBotConfig>,
 ) -> anyhow::Result<(Map<String, Value>, bool)> {
   let _register = REGISTER_LOCK.lock().await;
@@ -316,14 +319,14 @@ pub async fn request_explain(
     }
   }
   let requested_at = timefmt::utc_now_iso();
-  let fresh = pending_entry(&option.id, &requested_at);
+  let fresh = pending_entry(&choice.option.id, &requested_at);
   let write = fresh.clone();
   blocking(move || write_entry(&path, upto, write)).await?;
   spawn_generation(Generation {
     features: Arc::clone(features),
     session_id: session_id.to_string(),
     upto,
-    option,
+    choice,
     cfg,
     requested_at,
   });
@@ -374,6 +377,9 @@ mod tests {
   use std::os::unix::fs::PermissionsExt;
   use std::time::SystemTime;
 
+  use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+  use charliebot_core::utc_datetime::UtcDateTime;
+
   use super::*;
   use crate::test_support::{
     Home, OPTION_ID, Start, answer_script, delayed_answer_script, empty_script, failing_script, hanging_script,
@@ -382,8 +388,14 @@ mod tests {
 
   const ANSWER: &str = "The round set up the plan.";
 
-  fn option_of(home: &Home) -> BackendOption {
-    home.features.config.get().expect("the config loads").get_backend_option(OPTION_ID).expect("the option").clone()
+  fn choice_of(home: &Home) -> Choice {
+    let cfg = home.features.config.get().expect("the config loads");
+    let selector = SlotSelector::from_features(&home.features, &cfg).expect("the selector is ready");
+    selector
+      .select(OPTION_ID, &SelectionContext::new(UtcDateTime::now()))
+      .expect("the option is selectable")
+      .choice
+      .expect("the selection has a slot")
   }
 
   fn cfg_of(home: &Home) -> Arc<CharlieBotConfig> {
@@ -396,7 +408,7 @@ mod tests {
       features: Arc::clone(&home.features),
       session_id: session_id.to_string(),
       upto,
-      option: option_of(home),
+      choice: choice_of(home),
       cfg: cfg_of(home),
       requested_at: timefmt::utc_now_iso(),
     }
@@ -612,8 +624,8 @@ mod tests {
     let mut frames = subscribe(&home.features.store, "s1");
 
     let (first, second) = tokio::join!(
-      request_explain(&home.features, "s1", 2, option_of(&home), cfg_of(&home)),
-      request_explain(&home.features, "s1", 2, option_of(&home), cfg_of(&home)),
+      request_explain(&home.features, "s1", 2, choice_of(&home), cfg_of(&home)),
+      request_explain(&home.features, "s1", 2, choice_of(&home), cfg_of(&home)),
     );
 
     let created = [first.unwrap().1, second.unwrap().1];
@@ -630,7 +642,7 @@ mod tests {
     let pending = pending_entry(OPTION_ID, &timefmt::utc_now_iso());
     write_raw_entry(&home, "s1", 2, pending.clone());
 
-    let (entry, created) = request_explain(&home.features, "s1", 2, option_of(&home), cfg_of(&home)).await.unwrap();
+    let (entry, created) = request_explain(&home.features, "s1", 2, choice_of(&home), cfg_of(&home)).await.unwrap();
 
     assert!(!created);
     assert_eq!(entry, pending);
@@ -644,7 +656,7 @@ mod tests {
     write_raw_entry(&home, "s1", 3, pending_entry(OPTION_ID, &stale_time()));
     let mut frames = subscribe(&home.features.store, "s1");
 
-    let (entry, created) = request_explain(&home.features, "s1", 3, option_of(&home), cfg_of(&home)).await.unwrap();
+    let (entry, created) = request_explain(&home.features, "s1", 3, choice_of(&home), cfg_of(&home)).await.unwrap();
 
     assert!(created);
     assert_eq!(entry["state"], "pending");

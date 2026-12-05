@@ -6,8 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::context::FeatureContext;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunFacts, RunOutcomeKind, RunRecord};
 
 use crate::config::{ScheduledTaskConfig, StepConfig};
@@ -36,10 +38,11 @@ pub(crate) fn select_step_member(
   backend: &str,
   exclude: &[String],
 ) -> anyhow::Result<StepMember> {
-  let selector = charliebot_agents::model_pool::Selector::from_features(features, cfg)?;
-  match selector.select(backend, exclude)? {
-    Some(option) => Ok(StepMember::Selected(option)),
-    None => Ok(StepMember::Exhausted(selector.exhausted_message(backend)?)),
+  let selector = SlotSelector::from_features(features, cfg)?;
+  let now = UtcDateTime::now();
+  match selector.select(backend, &SelectionContext::new(now).excluding(exclude))?.choice {
+    Some(choice) => Ok(StepMember::Selected(choice.option)),
+    None => Ok(StepMember::Exhausted(selector.exhausted_message(backend, &SelectionContext::new(now))?)),
   }
 }
 
@@ -138,7 +141,8 @@ pub(crate) fn steps_chain_awaits_next_step(
 mod tests {
   use super::*;
   use crate::test_support::feature_context;
-  use charliebot_agents::backend_availability;
+  use charliebot_agents::backend_pool;
+  use charliebot_agents::quota_ledger::CooldownReason;
 
   #[test]
   fn a_step_names_its_own_backend_before_the_session_backend() {
@@ -159,15 +163,14 @@ mod tests {
     };
     assert_eq!(selected_id(model), selected_id(pool));
 
-    backend_availability::backend_availability(&features)
+    backend_pool::backend_pool(&features)
       .unwrap()
-      .record(
+      .record_member_failure(
         &cfg,
-        &features.registry,
         "synthetic",
-        None,
-        backend_availability::REASON_QUOTA_ERROR,
+        CooldownReason::QuotaError.event_reason(),
         "synthetic quota error",
+        None,
       )
       .unwrap();
     let model = select_step_member(&features, &cfg, "synthetic", &[]).unwrap();

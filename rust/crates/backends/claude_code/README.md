@@ -1,7 +1,8 @@
 # charliebot-claude-code
 
-The `cc-claude` backend type (`web/backends/claude_code`): the Claude Code process, its account pool, launch,
-lifecycle, environment, event translation, compaction, mid-turn delivery, and the Claude Code usage source.
+The `cc-claude` backend type (`web/backends/claude_code`): the Claude Code process, its logins (placed through the
+agents crate's slot selector by `claude_pool.rs`), launch, lifecycle, environment, event translation, compaction,
+mid-turn delivery, and the Claude Code usage source.
 
 The endpoint backends built here (`AnthropicEndpointBackend`) disallow Claude Code's built-in `WebSearch` and mount
 the server's `charliebot-web` MCP tool instead, which `features/web_search` serves.

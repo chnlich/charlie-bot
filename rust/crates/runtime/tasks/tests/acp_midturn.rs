@@ -13,11 +13,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_agents::agent_environment::agent_environment;
-use charliebot_agents::backend_availability::BackendAvailability;
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::backend_types;
 use charliebot_agents::cli_base::CliHost;
-use charliebot_agents::model_pool::RotationPositions;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity;
@@ -232,13 +230,7 @@ impl AcpStack {
     )?;
     let startup = Arc::new(StartupState::default());
     startup.insert(base_env)?;
-    startup.insert(BackendAvailability::load(&cfg.charliebot_home)?)?;
-    startup.insert(RotationPositions::default())?;
-    startup.insert(BackendPool::new(
-      startup.require::<BackendAvailability>()?,
-      Arc::clone(&registry),
-      startup.require::<RotationPositions>()?,
-    ))?;
+    insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), true)?;
     startup.insert(RepoRoot::new(Some(served_repo.into_os_string()))?)?;
     let cfg_copy = (*cfg).clone();
     let config_reload = HotReload::new(cfg.config_file(), "acp_test_cfg", Box::new(move || Ok(cfg_copy.clone())));

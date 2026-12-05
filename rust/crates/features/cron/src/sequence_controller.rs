@@ -1070,6 +1070,7 @@ mod tests {
   use std::collections::BTreeMap;
   use std::sync::Arc;
 
+  use charliebot_agents::slot_selector::SelectionContext;
   use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
   use charliebot_core::event_types;
   use charliebot_core::test_support::RecordedEvents;
@@ -1413,7 +1414,7 @@ mod tests {
     let quota = QuotaFailure {
       resets_at: None,
       message: "API Error: 402 Insufficient Balance".to_string(),
-      reason: Some(charliebot_agents::backend_availability::REASON_QUOTA_ERROR.to_string()),
+      reason: Some(event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
     };
 
     let state = switch_failed_step(&features, &leaf.id, &failed, &quota, &tree, &task).await.unwrap();
@@ -1440,8 +1441,12 @@ mod tests {
     assert_eq!(switches[0]["from"], "member-a");
     assert_eq!(switches[0]["to"], "member-b");
     assert_eq!(switches[0]["set"], AUTO_POOL_ID);
-    let availability = charliebot_agents::backend_availability::backend_availability(&features).unwrap();
-    assert!(availability.out_until("member-a").is_some(), "the spent member is recorded out");
+    let cfg = features.config.get().unwrap();
+    let pool = charliebot_agents::backend_pool::backend_pool(&features).unwrap();
+    assert!(
+      pool.selector(&cfg).cooling_until("member-a", &SelectionContext::new(UtcDateTime::now())).unwrap().is_some(),
+      "the spent member is recorded out"
+    );
     let leaf_meta = features.store.get_session(&leaf.id).await.unwrap().unwrap();
     assert_eq!(leaf_meta.backend, AUTO_POOL_ID, "the step child keeps the pool id");
     assert_eq!(leaf_meta.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!("member-b")));

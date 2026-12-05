@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_agents::backend_availability;
+use charliebot_agents::quota_ledger::{switch_cause, switch_recovery_label};
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_registry::context::FeatureContext;
@@ -205,9 +205,9 @@ pub fn turn_start_reason(pool: &str, from: &str, to: &str, reason: &str, recover
       format!("{switch}: the member is near quota exhaustion, resets at {at}")
     }
     _ => {
-      let cause = backend_availability::switch_cause(reason);
+      let cause = switch_cause(reason);
       match recovers_at {
-        Some(at) => format!("{switch}: {cause}, {} {at}", backend_availability::switch_recovery_label(reason)),
+        Some(at) => format!("{switch}: {cause}, {} {at}", switch_recovery_label(reason)),
         None => format!("{switch}: {cause}"),
       }
     }

@@ -1,13 +1,16 @@
 //! Account placement and transcript adoption for Claude manager turns.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::claude_pool::{self, PlaceRequest, Placement};
 use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_selector::{SwitchMode, log_switch};
+use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_registry::backend::{LaunchContext, LaunchKind, LaunchRefused, MemberFailure, RunningTurnsFn};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -47,67 +50,6 @@ async fn compact_session_transcript(
     ctx.run_kind,
   )
   .await
-}
-
-/// The login a placement put a run on and the reservation handle that holds the placement.
-#[derive(Debug)]
-pub struct AccountPlacement {
-  pub account: charliebot_core::accounts::ClaudeAccount,
-  pub handle: Option<Arc<claude_accounts::ReservationHandle>>,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn choose_turn_account(
-  state: &claude_accounts::ClaudeAccountState,
-  cfg: &CharlieBotConfig,
-  session_meta: &SessionMetadata,
-  model: Option<&str>,
-  last_request_at: Option<UtcDateTime>,
-  now: Option<UtcDateTime>,
-  account_pool: Option<&str>,
-  running_turns: &[SessionMetadata],
-  is_resuming: bool,
-  run_id: &str,
-) -> anyhow::Result<(
-  Option<charliebot_core::accounts::ClaudeAccount>,
-  bool,
-  Option<Arc<claude_accounts::ReservationHandle>>,
-)> {
-  let moment = claude_accounts::now_or(now);
-  let current_label = claude_metadata::account_of(session_meta);
-  let current = claude_accounts::account_by_label(cfg, current_label.as_deref())?;
-  let cold = claude_compaction::cache_expired(last_request_at, Some(moment));
-  let busy = running_turns
-    .iter()
-    .filter(|metadata| metadata.id != session_meta.id)
-    .filter_map(claude_metadata::account_of)
-    .collect::<BTreeSet<_>>();
-  if let Some(current) = current.as_ref()
-    && is_resuming
-    && claude_accounts::in_pool(cfg, &current.label, account_pool)?
-    && !busy.contains(&current.label)
-    && !cold
-    && claude_accounts::healthy(state, current, Some(moment))
-  {
-    let reading = claude_accounts::latest_reading(state, &current.label, model, Some(moment));
-    let rejected = claude_accounts::rejected_until(state, &current.label, model, Some(moment)).is_some();
-    if reading.as_ref().is_none_or(|reading| reading.utilization < claude_accounts::WARNING_UTILIZATION && !rejected) {
-      let handle = claude_accounts::reserve_on(state, run_id, &current.label, "redirect", Some(moment));
-      return Ok((Some(current.clone()), cold, Some(handle)));
-    }
-  }
-  let busy = busy.into_iter().collect::<BTreeSet<_>>();
-  let reservation = claude_accounts::reserve_pick(
-    state,
-    cfg,
-    model,
-    &Default::default(),
-    Some(&busy),
-    Some(moment),
-    account_pool,
-    run_id,
-  )?;
-  Ok((reservation.as_ref().map(|pick| pick.account.clone()), cold, reservation.map(|pick| pick.handle)))
 }
 
 pub async fn adopt_transcript_holder(
@@ -156,24 +98,27 @@ async fn probe_reconcile_label(ctx: &LaunchContext, session_id: Option<&str>) ->
 
 pub async fn place_turn(
   state: &ClaudeAccountStateRef,
+  pool: &BackendPool,
   ctx: &LaunchContext,
   resume_id: Option<&str>,
   context_tokens: Option<i64>,
   last_request_at: Option<UtcDateTime>,
   now: Option<UtcDateTime>,
-) -> Result<AccountPlacement, LaunchRefused> {
-  place_turn_with_hook(state, ctx, resume_id, context_tokens, last_request_at, now, std::future::ready(())).await
+) -> Result<Placement, LaunchRefused> {
+  place_turn_with_hook(state, pool, ctx, resume_id, context_tokens, last_request_at, now, std::future::ready(())).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn place_turn_with_hook<F>(
   state: &ClaudeAccountStateRef,
+  pool: &BackendPool,
   ctx: &LaunchContext,
   resume_id: Option<&str>,
   context_tokens: Option<i64>,
   last_request_at: Option<UtcDateTime>,
   now: Option<UtcDateTime>,
   after_running_turns: F,
-) -> Result<AccountPlacement, LaunchRefused>
+) -> Result<Placement, LaunchRefused>
 where
   F: Future<Output = ()> + Send,
 {
@@ -183,30 +128,33 @@ where
     read_running_turns(ctx.running_turns.as_ref()).map_err(|error| refusal(error, MemberFailure::Other, None))?;
   after_running_turns.await;
   let meta = session_metadata(ctx);
-  let account_pool = claude_accounts::option_pool(&ctx.option);
-  let (chosen, cold, handle) = choose_turn_account(
-    state,
+  let moment = claude_accounts::now_or(now);
+  let (placement, cold) = match claude_pool::choose_turn(
+    pool,
     &ctx.cfg,
+    state,
+    &ctx.option,
     &meta,
-    Some(&ctx.option.model),
     last_request_at,
-    now,
-    account_pool.as_deref(),
-    &running_turns,
     resume_id.is_some_and(|id| !id.is_empty()),
+    &running_turns,
     &claude_accounts::run_key(ctx),
+    moment,
   )
-  .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-  let Some(chosen) = chosen else {
-    let message =
-      claude_relay::pool_exhausted_message(state, &ctx.cfg, Some(&ctx.option.model), now, account_pool.as_deref())
-        .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-    let no_login =
-      claude_accounts::no_usable_login(state, &ctx.cfg, Some(&ctx.option.model), now, account_pool.as_deref())
-        .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-    return Err(LaunchRefused { message, failure: no_login.failure, resets_at: no_login.recovers_at });
+  .map_err(|error| refusal(error, MemberFailure::Other, None))?
+  {
+    Ok(found) => found,
+    Err(exhaustion) => {
+      return Err(LaunchRefused {
+        message: exhaustion.message,
+        failure: exhaustion.failure,
+        resets_at: exhaustion.recovers_at,
+      });
+    }
   };
-  let previous = claude_accounts::account_by_label(&ctx.cfg, claude_metadata::account_of(&meta).as_deref())
+  let chosen = placement.account.clone();
+  let previous_label = claude_metadata::account_of(&meta);
+  let previous = claude_accounts::account_by_label(&ctx.cfg, previous_label.as_deref())
     .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   let account_changed = previous.as_ref().is_none_or(|previous| previous.label != chosen.label);
   if account_changed {
@@ -224,6 +172,14 @@ where
       adopt_transcript_holder(ctx, Some(resume_id), &chosen, Some(&previous.label), GUARD_REFUSED_NEWER_TRANSCRIPT)
         .await
         .map_err(|error| refusal(error, MemberFailure::Other, None))?;
+    }
+    if let Some(previous_label) = previous_label.as_deref() {
+      let reason = placement
+        .skipped
+        .iter()
+        .find(|skip| skip.slot.account_label.as_deref() == Some(previous_label))
+        .map_or("turn_start", |skip| skip.code);
+      log_account_switch(ctx, previous_label, &chosen.label, &placement, SwitchMode::Handoff, reason);
     }
     claude_metadata::set_account(
       &mut ctx.session_meta.lock().expect("launch metadata mutex is not poisoned"),
@@ -264,7 +220,7 @@ where
     .await
     .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   }
-  Ok(AccountPlacement { account: chosen, handle })
+  Ok(placement)
 }
 
 async fn report_login_required(
@@ -284,12 +240,14 @@ async fn report_login_required(
   (ctx.emit)(claude_relay::login_required_event(account, reason)).await
 }
 
+/// Records a refused authentication on `account` and reports the login as needing a login.
 pub async fn report_login_failure(
-  state: &ClaudeAccountStateRef,
+  pool: &BackendPool,
   ctx: &LaunchContext,
+  option: &BackendOption,
   account: &charliebot_core::accounts::ClaudeAccount,
 ) -> anyhow::Result<()> {
-  claude_accounts::record_auth_failure(state, &account.label, None);
+  claude_pool::record_auth_failure(pool, &ctx.cfg, option, &account.label, claude_accounts::now_or(None))?;
   report_login_required(ctx, account, claude_relay::LOGIN_REASON_AUTH_FAILED).await
 }
 
@@ -303,52 +261,74 @@ async fn report_empty_credentials(state: &ClaudeAccountStateRef, ctx: &LaunchCon
   Ok(())
 }
 
-/// Moves a run off `current` to a login it has not used. `used` holds the logins the run has launched on.
+/// Moves a run off `current` to a login of its option it has not used. `used` holds the logins the run has launched on.
+/// The move never picks one of them, `current` included, so each login serves a run at most once.
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_relay(
+  pool: &BackendPool,
   state: &ClaudeAccountStateRef,
   ctx: &LaunchContext,
   current: &charliebot_core::accounts::ClaudeAccount,
   session_id: Option<&str>,
-  reason: Option<&str>,
+  reason: &str,
   used: &HashSet<String>,
   relays: usize,
-) -> Result<AccountPlacement, LaunchRefused> {
-  let account_pool = claude_accounts::option_pool(&ctx.option);
-  let pool_choice = if ctx.kind == LaunchKind::Turn { Some(state.pool_choice.lock().await) } else { None };
-  let movement = claude_relay::relay_move_excluding(
-    state,
-    &ctx.cfg,
-    Some(&ctx.option.model),
-    current,
-    used,
-    session_id,
-    None,
-    account_pool.as_deref(),
-    &claude_accounts::run_key(ctx),
-  )
-  .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-  let Some(next) = movement.account else {
-    let message = movement.error.expect("failed account move has an error");
-    if let Some(holder) = movement.refused_holder.filter(|_| ctx.kind == LaunchKind::Turn) {
-      adopt_transcript_holder(ctx, session_id, &holder, Some(&current.label), GUARD_REFUSED_NEWER_TRANSCRIPT)
-        .await
-        .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-      return Ok(AccountPlacement { account: holder, handle: movement.handle });
-    }
-    let (failure, resets_at) = if movement.pool_exhausted {
-      let no_login =
-        claude_accounts::no_usable_login(state, &ctx.cfg, Some(&ctx.option.model), None, account_pool.as_deref())
-          .map_err(|error| refusal(error, MemberFailure::Other, None))?;
-      (no_login.failure, no_login.recovers_at)
-    } else {
-      (MemberFailure::Other, None)
-    };
-    return Err(LaunchRefused { message, failure, resets_at });
+) -> Result<Placement, LaunchRefused> {
+  let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
+    return Err(LaunchRefused {
+      message: "Claude account relay impossible: the run produced no session id to resume.".to_string(),
+      failure: MemberFailure::Other,
+      resets_at: None,
+    });
   };
+  let pool_choice = if ctx.kind == LaunchKind::Turn { Some(state.pool_choice.lock().await) } else { None };
+  let now = claude_accounts::now_or(None);
+  let run_key = claude_accounts::run_key(ctx);
+  let mut excluded = used.iter().map(|label| claude_pool::login_slot(&ctx.option, label)).collect::<Vec<_>>();
+  excluded.push(claude_pool::login_slot(&ctx.option, &current.label));
+  let request = PlaceRequest { excluded, same_option: true, ..PlaceRequest::new(&run_key, false, now) };
+  let next = match claude_pool::place(pool, &ctx.cfg, &ctx.option, &request)
+    .map_err(|error| refusal(error, MemberFailure::Other, None))?
+  {
+    Ok(placement) => placement,
+    Err(exhaustion) => {
+      return Err(LaunchRefused {
+        message: exhaustion.message,
+        failure: exhaustion.failure,
+        resets_at: exhaustion.recovers_at,
+      });
+    }
+  };
+  let moved =
+    claude_accounts::move_transcript(session_id, Path::new(&current.config_dir), Path::new(&next.account.config_dir));
+  match moved {
+    Ok(_) => {}
+    Err(error) if claude_accounts::is_newer_transcript_refusal(&error) && ctx.kind == LaunchKind::Turn => {
+      adopt_transcript_holder(
+        ctx,
+        Some(session_id),
+        &next.account,
+        Some(&current.label),
+        GUARD_REFUSED_NEWER_TRANSCRIPT,
+      )
+      .await
+      .map_err(|error| refusal(error, MemberFailure::Other, None))?;
+      log_account_switch(ctx, &current.label, &next.account.label, &next, SwitchMode::Relay, reason);
+      return Ok(next);
+    }
+    Err(error) => {
+      return Err(LaunchRefused {
+        message: format!("Claude account relay failed: {error}"),
+        failure: MemberFailure::Other,
+        resets_at: None,
+      });
+    }
+  }
+  log_account_switch(ctx, &current.label, &next.account.label, &next, SwitchMode::Relay, reason);
   if ctx.kind == LaunchKind::Turn {
     claude_metadata::set_account(
       &mut ctx.session_meta.lock().expect("launch metadata mutex is not poisoned"),
-      Some(&next.label),
+      Some(&next.account.label),
     );
   }
   drop(pool_choice);
@@ -360,7 +340,7 @@ pub async fn prepare_relay(
       cc_session_id = session_id,
       reason,
       from_account = current.label,
-      to_account = next.label,
+      to_account = next.account.label,
       "master_cc_account_relay"
     ),
     LaunchKind::Task => tracing::warn!(
@@ -368,7 +348,7 @@ pub async fn prepare_relay(
       session = %meta.id,
       reason,
       from_account = current.label,
-      to_account = next.label,
+      to_account = next.account.label,
       relays,
       "worker_account_relay"
     ),
@@ -378,12 +358,24 @@ pub async fn prepare_relay(
     && claude_compaction::relay_compaction_wanted(&ctx.cfg, Some(&ctx.option.model), context_tokens)
       .map_err(|error| refusal(error, MemberFailure::Other, None))?
   {
-    let session_id = session_id.expect("a successful relay has a session id");
-    compact_session_transcript(ctx, session_id, &next, "relay", context_tokens)
+    compact_session_transcript(ctx, session_id, &next.account, "relay", context_tokens)
       .await
       .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   }
-  Ok(AccountPlacement { account: next, handle: movement.handle })
+  Ok(next)
+}
+
+fn log_account_switch(
+  ctx: &LaunchContext,
+  from: &str,
+  to: &str,
+  placement: &Placement,
+  mode: SwitchMode,
+  reason: &str,
+) {
+  let from = claude_pool::login_slot(&ctx.option, from);
+  let to = claude_pool::login_slot(&ctx.option, to);
+  log_switch(Some(&from), &to, mode, reason, &placement.skipped);
 }
 
 fn refusal(error: anyhow::Error, failure: MemberFailure, resets_at: Option<UtcDateTime>) -> LaunchRefused {
@@ -397,39 +389,79 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::time::{Duration, UNIX_EPOCH};
 
-  use charliebot_registry::Registry;
+  use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
+  use charliebot_agents::slot_reservation::ReservationHandle;
   use charliebot_registry::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
   use tokio::sync::Barrier;
 
   use crate::login_dirs;
+  use crate::test_support::PoolFixture;
 
   use super::*;
 
-  fn config(home: &Path, accounts: &[(&str, &Path)]) -> charliebot_core::config::CharlieBotConfig {
-    std::fs::create_dir_all(home).unwrap();
-    let mut configured = String::new();
-    let mut labels = Vec::new();
-    for (label, path) in accounts {
-      configured.push_str(&format!("    - label: {label}\n      config_dir: '{}'\n", path.display()));
-      labels.push((*label).to_string());
-    }
-    std::fs::write(
-      home.join("config.yaml"),
-      format!(
-        "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n      account_pool: alpha\naccounts:\n  claude:\n{configured}  claude_pools:\n    alpha: [{}]\n",
-        labels.join(", ")
-      ),
-    )
-    .unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::register).unwrap();
-    registry.load_config(home).unwrap()
+  /// The owners of a Claude home whose logins are `accounts`, over the `fable` option.
+  fn owners(home: &Path, accounts: &[(&str, &Path)]) -> PoolFixture {
+    crate::test_support::pool_fixture(home, &crate::test_support::claude_config(accounts)).unwrap()
   }
 
+  /// The login a turn of `meta` takes, with the turn's cold flag and its reservation, as the turn placement chooses
+  /// them. `None` when no login is selectable.
+  /// Observes a rate-limit event for `label` at `now` in the fixture's state, and holds the login out of the scope a
+  /// rejection names in the pool's ledger.
+  fn observe(fixture: &PoolFixture, label: &str, info: &serde_json::Value, now: UtcDateTime) {
+    claude_accounts::observe_rate_limit(&fixture.state, label, info, Some(now));
+    let option = fixture.cfg.backends.options[0].clone();
+    if let Some(rejection) = claude_accounts::rejection_of(info, Some(&option.model)) {
+      claude_pool::record_rejection(&fixture.pool, &fixture.cfg, &option, label, &rejection, "rejected", now).unwrap();
+    }
+  }
+
+  /// Samples `label`'s usage panel at `now`, its five-hour window at `utilization` (a ratio) resetting at `resets_at`.
+  fn observe_panel(fixture: &PoolFixture, label: &str, utilization: f64, resets_at: UtcDateTime, now: UtcDateTime) {
+    let panel = serde_json::json!({
+      "fetched_at": now.to_str(),
+      "windows": [{"utilization": utilization * 100.0, "window_minutes": 300, "resets_at": resets_at.to_str()}],
+    });
+    claude_accounts::observe_usage_panel(&fixture.state, label, &panel);
+  }
+
+  /// Holds `label` out of every model for an authentication refused at `now`, for the default cooldown.
+  fn refuse_auth(fixture: &PoolFixture, label: &str, now: UtcDateTime) {
+    let option = fixture.cfg.backends.options[0].clone();
+    claude_pool::record_auth_failure(&fixture.pool, &fixture.cfg, &option, label, now).unwrap();
+  }
+
+  fn choose_turn_account(
+    fixture: &PoolFixture,
+    meta: &SessionMetadata,
+    last_request_at: Option<UtcDateTime>,
+    now: Option<UtcDateTime>,
+    running_turns: &[SessionMetadata],
+    is_resuming: bool,
+    run_id: &str,
+  ) -> anyhow::Result<(Option<charliebot_core::accounts::ClaudeAccount>, bool, Option<Arc<ReservationHandle>>)> {
+    let option = fixture.cfg.backends.options[0].clone();
+    let chosen = claude_pool::choose_turn(
+      &fixture.pool,
+      &fixture.cfg,
+      &fixture.state,
+      &option,
+      meta,
+      last_request_at,
+      is_resuming,
+      running_turns,
+      run_id,
+      claude_accounts::now_or(now),
+    )?;
+    Ok(match chosen {
+      Ok((placement, cold)) => (Some(placement.account), cold, Some(placement.handle)),
+      Err(_) => (None, false, None),
+    })
+  }
   fn context(
-    cfg: charliebot_core::config::CharlieBotConfig,
+    cfg: Arc<charliebot_core::config::CharlieBotConfig>,
     session_id: &str,
     account_label: Option<&str>,
     held_native_id: Option<&str>,
@@ -443,7 +475,7 @@ mod tests {
     let emit: EmitFn = Arc::new(|_| Box::pin(async { Ok(()) }));
     let context_state: ContextStateFn = Arc::new(|| Box::pin(async { Ok((None, None)) }));
     LaunchContext {
-      cfg: Arc::new(cfg),
+      cfg,
       option,
       session_meta,
       kind: LaunchKind::Turn,
@@ -501,8 +533,7 @@ mod tests {
     let account_b = root.path().join("account-b");
     account_credentials(&account_a);
     account_credentials(&account_b);
-    let cfg = config(&home, &[("a", &account_a), ("b", &account_b)]);
-    let state = claude_accounts::ClaudeAccountState::new();
+    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
     let mut running = SessionMetadata::new("running", "Running", TaskProfile::Manager);
     claude_metadata::set_account(&mut running, Some("a"));
     let running = Arc::new(std::sync::Mutex::new(running));
@@ -512,19 +543,7 @@ mod tests {
     };
     let current = SessionMetadata::new("current", "Current", TaskProfile::Manager);
 
-    let (chosen, _, _) = choose_turn_account(
-      &state,
-      &cfg,
-      &current,
-      Some("claude-fable-5-1"),
-      None,
-      None,
-      Some("alpha"),
-      &running_turns(),
-      false,
-      "run",
-    )
-    .unwrap();
+    let (chosen, _, _) = choose_turn_account(&fixture, &current, None, None, &running_turns(), false, "run").unwrap();
 
     assert_eq!(chosen.unwrap().label, "b");
   }
@@ -540,14 +559,15 @@ mod tests {
     }
     let accounts =
       labels.iter().zip(&directories).map(|(label, directory)| (*label, directory.as_path())).collect::<Vec<_>>();
-    let cfg = config(&home, &accounts);
-    let state = claude_accounts::ClaudeAccountState::new();
+    let fixture = owners(&home, &accounts);
     let now = UtcDateTime::parse("2026-10-19T23:23:37Z").unwrap();
     let readings =
       [("ext-3", 0.07), ("invite-1", 0.23), ("ext-4", 0.47), ("ext-1", 0.73), ("main", 0.96), ("ext-2", 0.90)];
+    let resets_at = UtcDateTime::parse("2026-10-20T02:23:37Z").unwrap();
     for (label, utilization) in readings {
       let info = serde_json::json!({"unifiedWindows":{"five_hour":{"utilization":utilization}}});
-      claude_accounts::observe_rate_limit(&state, label, &info, Some(now), None);
+      observe(&fixture, label, &info, now);
+      observe_panel(&fixture, label, utilization, resets_at, now);
     }
     let running = ["ext-3", "invite-1", "ext-4", "ext-1", "main"]
       .into_iter()
@@ -562,19 +582,8 @@ mod tests {
     claude_metadata::set_account(&mut current, Some("ext-4"));
     let last_request = UtcDateTime::parse("2026-10-19T23:13:37Z").unwrap();
 
-    let (chosen, cold, _) = choose_turn_account(
-      &state,
-      &cfg,
-      &current,
-      Some("claude-fable-5-1"),
-      Some(last_request),
-      Some(now),
-      Some("alpha"),
-      &running,
-      true,
-      "run",
-    )
-    .unwrap();
+    let (chosen, cold, _) =
+      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &running, true, "run").unwrap();
 
     assert_eq!(chosen.map(|account| account.label), Some("ext-3".to_string()));
     assert!(!cold);
@@ -590,49 +599,27 @@ mod tests {
     let account_b = root.path().join("account-b");
     account_credentials(&account_a);
     account_credentials(&account_b);
-    let cfg = config(&home, &[("a", &account_a), ("b", &account_b)]);
-    let state = claude_accounts::ClaudeAccountState::new();
+    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
     let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
     // "a" is warm (a request ten minutes ago) and under the line, but six runs hold all of its five-hour headroom.
     let info =
       serde_json::json!({"unifiedWindows":{"five_hour":{"utilization":0.70},"seven_day":{"utilization":0.10}}});
-    claude_accounts::observe_rate_limit(&state, "a", &info, Some(now), None);
-    for index in 0..6 {
-      claude_accounts::reserve_on(&state, &format!("run-{index}"), "a", "redirect", Some(now));
-    }
+    observe(&fixture, "a", &info, now);
+    let slot = claude_pool::login_slot(&fixture.cfg.backends.options[0], "a");
+    let _holds = (0..6)
+      .map(|index| claude_pool::reserve(&fixture.pool, &fixture.cfg, &slot, &format!("run-{index}"), now).unwrap())
+      .collect::<Vec<_>>();
     let mut current = SessionMetadata::new("current", "Current", TaskProfile::Manager);
     claude_metadata::set_account(&mut current, Some("a"));
     let last_request = UtcDateTime::parse("2025-01-01T11:50:00Z").unwrap();
 
-    let (chosen, cold, _) = choose_turn_account(
-      &state,
-      &cfg,
-      &current,
-      Some("claude-fable-5-1"),
-      Some(last_request),
-      Some(now),
-      Some("alpha"),
-      &[],
-      false,
-      "turn-run",
-    )
-    .unwrap();
+    let (chosen, cold, _) =
+      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &[], false, "turn-run").unwrap();
     assert_eq!(chosen.unwrap().label, "b", "a fresh conversation picks even though the kept login qualifies");
     assert!(!cold);
 
-    let (kept, cold, handle) = choose_turn_account(
-      &state,
-      &cfg,
-      &current,
-      Some("claude-fable-5-1"),
-      Some(last_request),
-      Some(now),
-      Some("alpha"),
-      &[],
-      true,
-      "turn-run",
-    )
-    .unwrap();
+    let (kept, cold, handle) =
+      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &[], true, "turn-run").unwrap();
     assert_eq!(kept.unwrap().label, "a", "a resuming turn keeps its login");
     assert!(!cold);
     assert!(handle.is_some(), "the kept placement holds a handle");
@@ -646,8 +633,9 @@ mod tests {
     let account_b = root.path().join("account-b");
     account_credentials(&account_a);
     account_credentials(&account_b);
-    let cfg = config(&home, &[("a", &account_a), ("b", &account_b)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
+    let cfg = Arc::clone(&fixture.cfg);
+    let state = Arc::clone(&fixture.state);
     let metadata_a = Arc::new(std::sync::Mutex::new(SessionMetadata::new("turn-a", "A", TaskProfile::Manager)));
     let metadata_b = Arc::new(std::sync::Mutex::new(SessionMetadata::new("turn-b", "B", TaskProfile::Manager)));
     let running_a: RunningTurnsFn = {
@@ -665,24 +653,31 @@ mod tests {
     let arrivals = Arc::new(AtomicUsize::new(0));
     let barrier = Arc::new(Barrier::new(2));
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = Arc::clone(&fixture.pool);
     let placement_a = {
       let state = Arc::clone(&state);
+      let pool = Arc::clone(&pool);
       let arrivals = Arc::clone(&arrivals);
       let barrier = Arc::clone(&barrier);
       let seen = Arc::clone(&seen);
       tokio::spawn(async move {
         barrier.wait().await;
-        place_turn_with_hook(&state, &ctx_a, None, None, None, None, record_hook_entry(arrivals, seen)).await.unwrap()
+        place_turn_with_hook(&state, &pool, &ctx_a, None, None, None, None, record_hook_entry(arrivals, seen))
+          .await
+          .unwrap()
       })
     };
     let placement_b = {
       let state = Arc::clone(&state);
+      let pool = Arc::clone(&pool);
       let arrivals = Arc::clone(&arrivals);
       let barrier = Arc::clone(&barrier);
       let seen = Arc::clone(&seen);
       tokio::spawn(async move {
         barrier.wait().await;
-        place_turn_with_hook(&state, &ctx_b, None, None, None, None, record_hook_entry(arrivals, seen)).await.unwrap()
+        place_turn_with_hook(&state, &pool, &ctx_b, None, None, None, None, record_hook_entry(arrivals, seen))
+          .await
+          .unwrap()
       })
     };
     let account_a = placement_a.await.unwrap();
@@ -701,9 +696,10 @@ mod tests {
     let account_b = root.path().join("account-b");
     account_credentials(&account_a);
     account_credentials(&account_b);
-    let cfg = config(&home, &[("a", &account_a), ("b", &account_b)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
-    claude_accounts::record_auth_failure(&state, "a", None);
+    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
+    let cfg = Arc::clone(&fixture.cfg);
+    let state = Arc::clone(&fixture.state);
+    refuse_auth(&fixture, "a", UtcDateTime::now());
     let source = account_a.join("projects/p/session-id.jsonl");
     let destination = account_b.join("projects/p/session-id.jsonl");
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -733,10 +729,13 @@ mod tests {
     };
     let running_turns: RunningTurnsFn = Arc::new(Vec::new);
     let ctx = context(cfg, "turn", Some("a"), Some("session-id"), running_turns, record_account);
-    tokio::time::timeout(Duration::from_secs(5), place_turn(&state, &ctx, Some("session-id"), None, None, None))
-      .await
-      .unwrap()
-      .unwrap();
+    tokio::time::timeout(
+      Duration::from_secs(5),
+      place_turn(&state, &fixture.pool, &ctx, Some("session-id"), None, None, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(claude_metadata::account_of(&session_metadata(&ctx)).as_deref(), Some("b"));
     assert_eq!(*account_calls.lock().unwrap(), [true, false]);
   }
@@ -751,18 +750,20 @@ mod tests {
     let b = root.path().join("b");
     account_credentials(&a);
     account_credentials(&b);
-    let cfg = config(&home, &[("a", &a), ("b", &b)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &[("a", &a), ("b", &b)]);
+    let cfg = Arc::clone(&fixture.cfg);
+    let state = Arc::clone(&fixture.state);
     let first = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
-    claude_accounts::record_auth_failure(&state, "a", Some(first));
-    claude_accounts::record_auth_failure(&state, "b", Some(UtcDateTime::parse("2025-01-01T12:05:00Z").unwrap()));
+    refuse_auth(&fixture, "a", first);
+    refuse_auth(&fixture, "b", UtcDateTime::parse("2025-01-01T12:05:00Z").unwrap());
     let ctx = context(cfg, "turn", None, None, Arc::new(Vec::new), record_account());
 
-    let refused =
-      place_turn(&state, &ctx, None, None, None, Some(first)).await.expect_err("no login can take the turn");
+    let refused = place_turn(&state, &fixture.pool, &ctx, None, None, None, Some(first))
+      .await
+      .expect_err("no login can take the turn");
 
     assert_eq!(refused.failure, MemberFailure::AccessRefused);
-    assert_eq!(refused.resets_at, Some(UtcDateTime::parse("2025-01-01T12:15:00Z").unwrap()));
+    assert_eq!(refused.resets_at, Some(UtcDateTime::parse("2025-01-01T12:30:00Z").unwrap()));
   }
 
   /// A relay whose next login is under its failure disable refuses with the same classification and recovery time.
@@ -774,22 +775,21 @@ mod tests {
     let b = root.path().join("b");
     account_credentials(&a);
     account_credentials(&b);
-    let cfg = config(&home, &[("a", &a), ("b", &b)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &[("a", &a), ("b", &b)]);
+    let cfg = Arc::clone(&fixture.cfg);
+    let state = Arc::clone(&fixture.state);
     let failed = UtcDateTime::now();
-    claude_accounts::record_auth_failure(&state, "a", Some(failed));
-    claude_accounts::record_auth_failure(&state, "b", Some(failed));
+    refuse_auth(&fixture, "a", failed);
+    refuse_auth(&fixture, "b", failed);
     let current = claude_accounts::account_by_label(&cfg, Some("a")).unwrap().unwrap();
     let ctx = context(cfg, "turn", Some("a"), None, Arc::new(Vec::new), record_account());
 
-    let refused = prepare_relay(&state, &ctx, &current, Some("session-id"), None, &HashSet::new(), 0)
-      .await
-      .expect_err("no login can take the relay");
+    let refused =
+      prepare_relay(&fixture.pool, &state, &ctx, &current, Some("session-id"), "quota_error", &HashSet::new(), 0)
+        .await
+        .expect_err("no login can take the relay");
 
     assert_eq!(refused.failure, MemberFailure::AccessRefused);
-    assert_eq!(
-      refused.resets_at,
-      Some(UtcDateTime::from(failed.into_inner() + claude_accounts::AUTH_FAILURE_COOLDOWN))
-    );
+    assert_eq!(refused.resets_at, Some(UtcDateTime::from(failed.into_inner() + DEFAULT_COOLDOWN)));
   }
 }

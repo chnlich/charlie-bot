@@ -35,9 +35,17 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 /// The registration `register` performs, with the host and HTTP client supplied by the caller.
 pub fn register_with_host(registry: &mut Registry, host: ClaudeHost, http: QuotaHttp) -> Result<(), RegistryError> {
-  // The lifecycle, the quota accounts and the log source share one state value: the pool's readings and the panel's
-  // readings are the same observations.
-  let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+  register_with_state(registry, host, http, Arc::new(claude_accounts::ClaudeAccountState::new()))
+}
+
+/// The registration `register_with_host` performs over the caller's observation state. The lifecycle, the quota accounts
+/// and the log source share that state: the pool's readings and the panel's readings are the same observations.
+pub fn register_with_state(
+  registry: &mut Registry,
+  host: ClaudeHost,
+  http: QuotaHttp,
+  state: Arc<claude_accounts::ClaudeAccountState>,
+) -> Result<(), RegistryError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: backend_types::CC_CLAUDE,
     traits: BackendTraits {
@@ -54,12 +62,6 @@ pub fn register_with_host(registry: &mut Registry, host: ClaudeHost, http: Quota
     translate_fallback: true,
   })?;
   registry.option_schema(backend_types::CC_CLAUDE, options::SCHEMA)?;
-  // The Auto set reads this member through the same shared observations the pool selects logins from.
-  let reading_state = Arc::clone(&state);
-  registry.member_reading(
-    backend_types::CC_CLAUDE,
-    Arc::new(move |cfg, option, now| claude_accounts::member_reading(&reading_state, cfg, option, now)),
-  )?;
   registry
     .account_provider(backend_types::CC_CLAUDE, Arc::new(account_provider::ClaudeAccounts::new(Arc::clone(&state))))?;
   registry.config_section(charliebot_core::config::ConfigSection {

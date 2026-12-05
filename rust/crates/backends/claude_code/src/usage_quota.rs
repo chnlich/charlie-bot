@@ -39,9 +39,11 @@ use reqwest::header::{AUTHORIZATION, USER_AGENT};
 use serde_json::{Map, Value, json};
 
 pub use super::claude_accounts::QuotaState;
-use super::claude_accounts::{self, ClaudeAccountState};
+use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
+use crate::account_provider::account_bucket;
 use crate::usage_outage::UsageOutage;
+use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_core::accounts::ClaudeAccount;
 
 /// The OAuth usage endpoint.
@@ -123,6 +125,7 @@ impl QuotaAccounts {
   /// the config keeps its account object, and a login the config dropped is forgotten. `quota_accounts` returns this
   /// list.
   pub fn derive(&self, host: &ClaudeHost, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
+    let ledger = Arc::new(QuotaLedger::open(&cfg.charliebot_home));
     let pool: Vec<(String, String)> =
       cfg.accounts.claude.iter().map(|account| (account.label.clone(), account.config_dir.clone())).collect();
     let mut pool_dirs = HashMap::new();
@@ -142,6 +145,7 @@ impl QuotaAccounts {
           &label,
           dir.join(CREDENTIALS_FILE),
           Arc::clone(&self.state),
+          Arc::clone(&ledger),
           Arc::clone(&self.http),
         )),
       };
@@ -163,17 +167,25 @@ pub struct ClaudeQuotaAccount {
   /// `login_required` mark.
   login_dir: Mutex<Option<String>>,
   state: Arc<ClaudeAccountState>,
+  ledger: Arc<QuotaLedger>,
   http: Arc<QuotaHttp>,
   round: Arc<Mutex<Round>>,
 }
 
 impl ClaudeQuotaAccount {
-  pub fn new(label: &str, credentials_path: PathBuf, state: Arc<ClaudeAccountState>, http: Arc<QuotaHttp>) -> Self {
+  pub fn new(
+    label: &str,
+    credentials_path: PathBuf,
+    state: Arc<ClaudeAccountState>,
+    ledger: Arc<QuotaLedger>,
+    http: Arc<QuotaHttp>,
+  ) -> Self {
     Self {
       label: label.to_string(),
       credentials_path,
       login_dir: Mutex::new(None),
       state,
+      ledger,
       http,
       round: Arc::new(Mutex::new(Round::default())),
     }
@@ -186,6 +198,7 @@ impl ClaudeQuotaAccount {
       credentials_path: self.credentials_path.clone(),
       login_dir: Mutex::new(None),
       state: Arc::clone(&self.state),
+      ledger: Arc::clone(&self.ledger),
       http: Arc::clone(&self.http),
       round: Arc::clone(&self.round),
     }
@@ -416,16 +429,20 @@ impl QuotaAccount for ClaudeQuotaAccount {
     Box::pin(async move { self.fetch_round().await })
   }
 
-  fn mark_login_required(&self, entry: &mut Map<String, Value>) {
+  /// Marks the entry when the login needs a login: its credentials are absent, or its authentication was refused and
+  /// the quota ledger still holds that refusal.
+  fn mark_login_required(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let Some(login_dir) = self.login_dir() else {
-      return;
+      return Ok(());
     };
     let account = ClaudeAccount { label: self.label.clone(), config_dir: login_dir.clone() };
-    if claude_accounts::healthy(&self.state, &account, None) {
+    let refused = self.ledger.active(&account_bucket(&self.label, ALL_MODELS), now)?.is_some();
+    if claude_accounts::credentials_present(&account) && !refused {
       entry.remove("login_required");
     } else {
       entry.insert("login_required".to_string(), Value::String(login_dir));
     }
+    Ok(())
   }
 
   fn mark_expired(&self, entry: &Map<String, Value>, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
@@ -1027,11 +1044,11 @@ mod tests {
     });
     let mut entry = entry_json.as_object().unwrap().clone();
 
-    invite.mark_login_required(&mut entry);
+    invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
     assert_eq!(entry["login_required"], json!(pool_dir.display().to_string()));
     fs::create_dir_all(&pool_dir).unwrap();
     fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
-    invite.mark_login_required(&mut entry);
+    invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
     assert!(!entry.contains_key("login_required"));
 
     let emitted = invite.mark_expired(&entry, UtcDateTime::parse("2026-01-02T00:00:00+00:00").unwrap()).unwrap();
@@ -1040,7 +1057,7 @@ mod tests {
     assert_eq!(marks, vec![Some(&Value::Bool(true)), None]);
     assert!(entry[PANEL_WINDOWS].as_array().unwrap().iter().all(|window| window.get(PANEL_EXPIRED).is_none()));
 
-    main.mark_login_required(&mut entry);
+    main.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
     assert!(!entry.contains_key("login_required"));
   }
 }

@@ -1,18 +1,21 @@
-//! Process-local backend rotation for unpinned work, reading "out until" from the shared availability owner.
+//! Process-local backend rotation for unpinned work. Each call selects a slot through the shared quota ledger.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::fmt::{Display, Formatter};
 use std::io::ErrorKind;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use charliebot_core::config::{BackendOption, CallTarget, CharlieBotConfig, PoolConfig};
+use charliebot_core::config::{CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::API_ERROR_STATUS;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::slot::Slot;
 use charliebot_core::text_repr;
 use charliebot_core::timeouts::ROUTER_TIMEOUT_SECONDS;
 use charliebot_registry::context::FeatureContext;
+use charliebot_registry::registry::StartupState;
 use charliebot_registry::{Registry, RegistryError};
 use futures_util::future::BoxFuture;
 use nix::sys::signal::{self, Signal};
@@ -23,9 +26,10 @@ use time::{OffsetDateTime, UtcOffset};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
-use crate::backend_availability::BackendAvailability;
-use crate::model_pool::{self, RotationPositions};
 use crate::policy_refusal;
+use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
+use crate::slot_reservation::{ReservationTable, herd_reservation_enabled};
+use crate::slot_selector::{Choice, RotationPositions, SelectionContext, SlotSelector};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_store::metadata::UtcDateTime;
 
@@ -137,44 +141,66 @@ impl Display for RouterError {
 
 impl std::error::Error for RouterError {}
 
-/// The state every unpinned backend caller shares: the availability owner, the registry whose member readings the
-/// selection reads, and the rotation positions of the rotate pools.
+/// The state every unpinned backend caller shares: the quota ledger, the reservations of the runs in flight, the rotation
+/// positions of the rotate pools, and the registry whose account providers expand each option into its slots.
 pub struct BackendPool {
-  availability: Arc<BackendAvailability>,
   registry: Arc<Registry>,
+  ledger: Arc<QuotaLedger>,
+  reservations: Arc<ReservationTable>,
   positions: Arc<RotationPositions>,
 }
 
 impl BackendPool {
-  /// Build the pool on top of the availability owner, the registry and the rotation positions. Every caller reads "out
-  /// until" from the availability owner, and the rotate rule consults the registry's member readings. Every caller of a
-  /// pool shares the rotation positions.
+  /// Build the pool on top of the owners that the startup step or the CLI host creates.
   pub fn new(
-    availability: Arc<BackendAvailability>,
     registry: Arc<Registry>,
+    ledger: Arc<QuotaLedger>,
+    reservations: Arc<ReservationTable>,
     positions: Arc<RotationPositions>,
   ) -> Self {
-    Self { availability, registry, positions }
+    Self { registry, ledger, reservations, positions }
   }
 
-  /// The availability owner this pool reads "out until" from, for callers that record a member out.
-  pub fn availability(&self) -> Arc<BackendAvailability> {
-    Arc::clone(&self.availability)
+  /// The quota ledger every caller reads cooldowns from and records failures into.
+  pub fn ledger(&self) -> Arc<QuotaLedger> {
+    Arc::clone(&self.ledger)
   }
 
-  /// The registry this pool's members are read and recorded through, for the availability owner's write.
+  /// The reservation table the runs in flight hold their headroom in.
+  pub fn reservations(&self) -> Arc<ReservationTable> {
+    Arc::clone(&self.reservations)
+  }
+
+  /// The registry whose account providers this pool's options are expanded through.
   pub fn registry(&self) -> Arc<Registry> {
     Arc::clone(&self.registry)
   }
 
-  /// One selection over the process-wide owners this pool holds: the registry whose usage readings it consults, the
-  /// availability owner, and the lane positions.
-  pub fn selector<'a>(&'a self, cfg: &'a CharlieBotConfig) -> model_pool::Selector<'a> {
-    model_pool::Selector::new(cfg, &self.registry, Arc::clone(&self.availability), Arc::clone(&self.positions))
+  /// One selector over the process-wide owners this pool holds.
+  pub fn selector<'a>(&'a self, cfg: &'a CharlieBotConfig) -> SlotSelector<'a> {
+    SlotSelector::new(
+      cfg,
+      Arc::clone(&self.registry),
+      Arc::clone(&self.ledger),
+      Arc::clone(&self.reservations),
+      Arc::clone(&self.positions),
+    )
   }
 
-  fn out_until(&self, member: &str) -> Option<OffsetDateTime> {
-    self.availability.out_until(member)
+  /// Hold the option `backend_id` out at its own bucket for a failure `reason` names, until `resets_at` or the default
+  /// cooldown. A reason that no bucket records is an error.
+  pub fn record_member_failure(
+    &self,
+    cfg: &CharlieBotConfig,
+    backend_id: &str,
+    reason: &str,
+    detail: &str,
+    resets_at: Option<UtcDateTime>,
+  ) -> anyhow::Result<LedgerEntry> {
+    let reason = CooldownReason::from_event_reason(reason)
+      .ok_or_else(|| anyhow::anyhow!("failure reason '{reason}' names no cooldown reason"))?;
+    let failed = Slot { option_id: backend_id.to_string(), account_label: None };
+    self.selector(cfg).record_failure(&failed, None, reason, detail, resets_at, UtcDateTime::now())
   }
 
   /// Ask `backends.routing.command` for one request's answer. `session_backend` is the delegating session's backend id,
@@ -192,7 +218,7 @@ impl BackendPool {
     let payload = json!({
       (ROUTER_ROLE_FIELD): role,
       (ROUTER_TEXT_FIELD): text,
-      (ROUTER_CANDIDATES_FIELD): self.route_candidates(cfg, candidates),
+      (ROUTER_CANDIDATES_FIELD): self.route_candidates(cfg, candidates)?,
       (ROUTER_SESSION_BACKEND_FIELD): session_backend,
     });
     self.route_command(&routing.command, payload, candidates, StdDuration::from_secs(ROUTER_TIMEOUT_SECONDS)).await
@@ -209,7 +235,7 @@ impl BackendPool {
       anyhow::bail!("{caller}: a routed answer names exactly one backend id, got {}", backends.len());
     };
     let backend = backend.clone();
-    if self.selector(cfg).peek(&backend, &[])?.is_some() {
+    if self.selector(cfg).peek(&backend, &SelectionContext::new(UtcDateTime::now()))?.choice.is_some() {
       return Ok(RoutedRequest { route: BackendRoute { backends, reason }, target: RouteTarget::Backend(backend) });
     }
     let reason = format!("{reason}; {backend} cooling; ran on the default path");
@@ -259,66 +285,62 @@ impl BackendPool {
     parse_router_output(program, output, candidates)
   }
 
-  /// The candidate entries the router reads. A pool id reports the moment its last selectable member recovers, and no
-  /// moment while any member is selectable.
-  fn route_candidates(&self, cfg: &CharlieBotConfig, candidates: &[String]) -> Vec<Value> {
-    let now = UtcDateTime::now().into_inner();
+  /// The candidate entries the router reads. A candidate names the moment it becomes selectable again, and no moment while
+  /// one of its slots is selectable.
+  fn route_candidates(&self, cfg: &CharlieBotConfig, candidates: &[String]) -> Result<Vec<Value>, RouterError> {
+    let now = UtcDateTime::now();
+    let selector = self.selector(cfg);
     candidates
       .iter()
       .map(|candidate| {
-        let cooling_until = match cfg.backends.pool(candidate) {
-          Some(pool) => self.pool_cooling_until(pool, now),
-          None => self.out_until(candidate).filter(|until| *until > now).map(format_isoformat),
-        };
-        json!({(ROUTER_CANDIDATE_ID_FIELD): candidate, (ROUTER_CANDIDATE_COOLING_UNTIL_FIELD): cooling_until})
+        let cooling_until = selector
+          .cooling_until(candidate, &SelectionContext::new(now))
+          .map_err(|error| RouterError(format!("could not read the cooling of {candidate}: {error:#}")))?
+          .map(|until| format_isoformat(until.into_inner()));
+        Ok(json!({(ROUTER_CANDIDATE_ID_FIELD): candidate, (ROUTER_CANDIDATE_COOLING_UNTIL_FIELD): cooling_until}))
       })
       .collect()
   }
-
-  /// The moment a pool becomes selectable again: `None` while one member has no out record, else the earliest recovery.
-  fn pool_cooling_until(&self, pool: &PoolConfig, now: OffsetDateTime) -> Option<String> {
-    let recoveries = pool
-      .members
-      .iter()
-      .map(|member| self.out_until(&member.backend).filter(|until| *until > now))
-      .collect::<Option<Vec<_>>>()?;
-    recoveries.into_iter().min().map(format_isoformat)
-  }
 }
 
-/// The members one call of a `backends.calls` class tries, in order. Each selected member is excluded on the next pass,
-/// so a caller that records a failed member out moves to the next one. An unset class yields nothing. The caller
+/// The slots one call of a `backends.calls` class tries, in selector order. Each selected slot is excluded on the next
+/// pass, so a caller that records a failed slot out moves to the next one. An unset class yields nothing. The caller
 /// decides what an unset class means.
 pub fn one_shot_members<'a>(
   cfg: &'a CharlieBotConfig,
   pool: Arc<BackendPool>,
   caller: &'a str,
   target: Option<&'a CallTarget>,
-) -> impl Iterator<Item = anyhow::Result<BackendOption>> + 'a {
-  let mut tried: Vec<String> = Vec::new();
+) -> impl Iterator<Item = anyhow::Result<Choice>> + 'a {
+  let mut tried: Vec<Slot> = Vec::new();
   let mut done = false;
   std::iter::from_fn(move || {
     if done {
       return None;
     }
-    let next = (|| -> anyhow::Result<Option<BackendOption>> {
+    let next = (|| -> anyhow::Result<Option<Choice>> {
       match target {
         None => Ok(None),
         Some(CallTarget::Session) => Err(anyhow::anyhow!("backends.calls.{caller} cannot name the session")),
         Some(CallTarget::Backend(id)) => {
           let selector = pool.selector(cfg);
-          match selector.select(id, &tried)? {
-            Some(option) => Ok(Some(option)),
-            None if tried.is_empty() => Err(anyhow::anyhow!(selector.exhausted_message(id)?)),
+          let now = UtcDateTime::now();
+          let mut ctx = SelectionContext::new(now);
+          ctx.excluded_slots.clone_from(&tried);
+          match selector.select(id, &ctx)?.choice {
+            Some(choice) => Ok(Some(choice)),
+            None if tried.is_empty() => {
+              Err(anyhow::anyhow!(selector.exhausted_message(id, &SelectionContext::new(now))?))
+            }
             None => Ok(None),
           }
         }
       }
     })();
     match next {
-      Ok(Some(option)) => {
-        tried.push(option.id.clone());
-        Some(Ok(option))
+      Ok(Some(choice)) => {
+        tried.push(choice.slot.clone());
+        Some(Ok(choice))
       }
       Ok(None) => {
         done = true;
@@ -409,18 +431,33 @@ pub fn backend_pool(features: &FeatureContext) -> anyhow::Result<Arc<BackendPool
   Ok(features.startup.require::<BackendPool>()?)
 }
 
-/// Insert the process-wide availability owner and the pool that reads it before recovery starts. A state file that
-/// exists but cannot be read fails the step, and the startup stops with the error that names the file.
+/// Insert the process-wide owners and the pool that reads them before recovery starts. A ledger file that exists but
+/// cannot be read fails the step, and the startup stops with the error that names the file.
 pub fn pre_recovery_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    features.startup.insert(BackendAvailability::load(&cfg.charliebot_home)?)?;
-    let availability = features.startup.require::<BackendAvailability>()?;
-    features.startup.insert(RotationPositions::default())?;
-    let positions = features.startup.require::<RotationPositions>()?;
-    features.startup.insert(BackendPool::new(availability, Arc::clone(&features.registry), positions))?;
-    Ok(())
+    insert_owners(&features.startup, &cfg.charliebot_home, Arc::clone(&features.registry), herd_reservation_enabled()?)
   })
+}
+
+/// Insert the owners every unpinned backend caller shares into the startup state: the quota ledger under `home`, the
+/// reservation table, the rotation positions, and the pool over them. Each owner is inserted once.
+pub fn insert_owners(
+  startup: &StartupState,
+  home: &Path,
+  registry: Arc<Registry>,
+  reservations_enabled: bool,
+) -> anyhow::Result<()> {
+  startup.insert(QuotaLedger::open(home))?;
+  startup.insert(ReservationTable::new(reservations_enabled))?;
+  startup.insert(RotationPositions::default())?;
+  startup.insert(BackendPool::new(
+    Arc::clone(&registry),
+    startup.require::<QuotaLedger>()?,
+    startup.require::<ReservationTable>()?,
+    startup.require::<RotationPositions>()?,
+  ))?;
+  registry.bind_lifecycles(startup)
 }
 
 /// The package label the composition list registers this module's package under.
@@ -562,12 +599,15 @@ impl Drop for RouterProcessGroupGuard {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::backend_availability;
+  use crate::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger};
+  use crate::slot_reservation::ReservationTable;
+  use crate::slot_selector::SelectionContext;
   use charliebot_core::config::{
-    BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig, TelegramConfig,
-    UiConfig,
+    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
+    TelegramConfig, UiConfig,
   };
-  use charliebot_registry::backend::MemberReading;
+  use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
+  use charliebot_core::slot::QuotaBucketKey;
   use serde_yaml::Mapping;
   use std::fs;
   use std::path::{Path, PathBuf};
@@ -633,55 +673,59 @@ mod tests {
   }
 
   fn select_id(pool: &BackendPool, cfg: &CharlieBotConfig, _caller: &str, exclude: &[&str]) -> Option<String> {
-    let excluded = exclude.iter().map(|member| (*member).to_string()).collect::<Vec<_>>();
-    pool.selector(cfg).select(POOL, &excluded).unwrap().map(|option| option.id)
+    let mut ctx = SelectionContext::new(UtcDateTime::now());
+    ctx.excluded_options = exclude.iter().map(|member| (*member).to_string()).collect();
+    pool.selector(cfg).select(POOL, &ctx).unwrap().choice.map(|choice| choice.option.id)
   }
 
-  /// A pool whose owner holds no record and never persists one: the selection tests never record.
+  fn peek_id(pool: &BackendPool, cfg: &CharlieBotConfig) -> Option<String> {
+    let ctx = SelectionContext::new(UtcDateTime::now());
+    pool.selector(cfg).peek(POOL, &ctx).unwrap().choice.map(|choice| choice.option.id)
+  }
+
+  fn ordered_id(pool: &BackendPool, cfg: &CharlieBotConfig, backends: &[&str], exclude: &[&str]) -> Option<String> {
+    let mut ctx = SelectionContext::new(UtcDateTime::now());
+    ctx.excluded_options = exclude.iter().map(|member| (*member).to_string()).collect();
+    let backends = backends.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    pool.selector(cfg).ordered(&backends, &ctx).unwrap().map(|choice| choice.option.id)
+  }
+
+  fn exhausted(pool: &BackendPool, cfg: &CharlieBotConfig, backend_id: &str) -> String {
+    pool.selector(cfg).exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now())).unwrap()
+  }
+
+  /// A pool whose owners hold no record and persist none: the selection tests never record.
   fn pool() -> BackendPool {
     let home = tempfile::tempdir().unwrap();
     pool_at(home.path())
   }
 
-  /// A pool on a live home, for the tests that record a member out through the owner.
+  /// A pool on a live home, for the tests that record a member out through the ledger.
   fn pool_at(home: &Path) -> BackendPool {
-    pool_with(home, Arc::new(Registry::new()))
-  }
-
-  fn pool_with(home: &Path, registry: Arc<Registry>) -> BackendPool {
     BackendPool::new(
-      Arc::new(BackendAvailability::load(home).unwrap()),
-      registry,
+      Arc::new(Registry::new()),
+      Arc::new(QuotaLedger::open(home)),
+      Arc::new(ReservationTable::new(true)),
       Arc::new(RotationPositions::default()),
     )
   }
 
-  /// A registry whose `codex` reading says member `b` is exhausted and says nothing about the other members.
-  fn exhausted_b_registry() -> Arc<Registry> {
-    fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-      registry.member_reading(
-        "codex",
-        Arc::new(|_cfg, option, _now| {
-          Ok((option.id == "b").then(|| MemberReading {
-            windows: Vec::new(),
-            weekly_resets_at: None,
-            near_exhaustion: false,
-            exhausted: true,
-            fully_reserved: false,
-          }))
-        }),
-      )
-    }
-    let mut registry = Registry::new();
-    registry.register_package("test.backend_pool", register).unwrap();
-    Arc::new(registry)
+  /// Hold `member` out with a quota error that resets at `reset`, or with the default cooldown when `reset` is `None`.
+  fn record(pool: &BackendPool, _cfg: &CharlieBotConfig, member: &str, reset: Option<UtcDateTime>) {
+    record_reason(pool, member, reset, CooldownReason::QuotaError, "synthetic quota error");
   }
 
-  fn record(pool: &BackendPool, cfg: &CharlieBotConfig, member: &str, reset: Option<UtcDateTime>) {
+  fn record_reason(
+    pool: &BackendPool,
+    member: &str,
+    reset: Option<UtcDateTime>,
+    reason: CooldownReason,
+    detail: &str,
+  ) -> LedgerEntry {
     pool
-      .availability()
-      .record(cfg, &pool.registry(), member, reset, backend_availability::REASON_QUOTA_ERROR, "synthetic quota error")
-      .unwrap();
+      .ledger()
+      .record(QuotaBucketKey::Option { option_id: member.to_string() }, reason, detail, reset, UtcDateTime::now())
+      .unwrap()
   }
 
   /// The payload of a task-role routing request, as `route` builds it for a task.
@@ -709,15 +753,6 @@ mod tests {
   }
 
   #[test]
-  fn selection_skips_a_member_whose_reading_says_it_is_exhausted() {
-    let home = tempfile::tempdir().unwrap();
-    let cfg = config(&["a", "b", "c"]);
-    let pool = pool_with(home.path(), exhausted_b_registry());
-    assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("a".to_string()));
-    assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("c".to_string()), "b's reading says it is exhausted");
-  }
-
-  #[test]
   fn selection_skips_out_members_and_callers_exclusions() {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a", "b", "c"]);
@@ -739,16 +774,16 @@ mod tests {
   }
 
   #[test]
-  fn cooling_ends_at_the_reported_reset() {
+  fn cooling_holds_to_the_reported_reset_and_a_sooner_reset_does_not_shorten_it() {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a"]);
     let pool = pool_at(home.path());
     let reset = UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap();
     record(&pool, &cfg, "a", Some(reset));
     assert_eq!(select_id(&pool, &cfg, "test", &[]), None);
-    let expired = UtcDateTime::parse("2000-01-02T03:04:00Z").unwrap();
-    record(&pool, &cfg, "a", Some(expired));
-    assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("a".to_string()));
+    let sooner = UtcDateTime::parse("2000-01-02T03:04:00Z").unwrap();
+    record(&pool, &cfg, "a", Some(sooner));
+    assert_eq!(select_id(&pool, &cfg, "test", &[]), None, "the later end wins for a bucket that is already out");
   }
 
   #[test]
@@ -756,15 +791,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a"]);
     let pool = pool_at(home.path());
-    let until = pool
-      .availability()
-      .record(&cfg, &pool.registry(), "a", None, backend_availability::REASON_QUOTA_ERROR, "synthetic quota error")
-      .unwrap()
-      .expect("a quota record without a login pool is written");
-    let after = OffsetDateTime::now_utc();
-    let remaining = until - after;
-    assert!(remaining >= backend_availability::DEFAULT_COOLDOWN - Duration::seconds(5));
-    assert!(remaining <= backend_availability::DEFAULT_COOLDOWN + Duration::seconds(5));
+    let entry = record_reason(&pool, "a", None, CooldownReason::QuotaError, "synthetic quota error");
+    let remaining = entry.out_until.into_inner() - OffsetDateTime::now_utc();
+    assert!(remaining >= DEFAULT_COOLDOWN - Duration::seconds(5));
+    assert!(remaining <= DEFAULT_COOLDOWN + Duration::seconds(5));
     assert_eq!(select_id(&pool, &cfg, "test", &[]), None);
   }
 
@@ -773,18 +803,12 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let cfg = config(&["a", "b"]);
     let pool = pool_at(home.path());
-    pool
-      .availability()
-      .record(&cfg, &pool.registry(), "a", None, backend_availability::REASON_ACCESS_REFUSED, "Failed to authenticate")
-      .unwrap();
+    record_reason(&pool, "a", None, CooldownReason::AccessRefused, "Failed to authenticate");
     assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("b".to_string()));
-    assert_eq!(pool.selector(&cfg).peek(POOL, &[]).unwrap().map(|option| option.id), Some("b".to_string()));
+    assert_eq!(peek_id(&pool, &cfg), Some("b".to_string()));
 
-    pool
-      .availability()
-      .record(&cfg, &pool.registry(), "b", None, backend_availability::REASON_ACCESS_REFUSED, "Failed to authenticate")
-      .unwrap();
-    let message = pool.selector(&cfg).exhausted_message(POOL).unwrap();
+    record_reason(&pool, "b", None, CooldownReason::AccessRefused, "Failed to authenticate");
+    let message = exhausted(&pool, &cfg, POOL);
     assert!(message.contains("- a: access_refused, recovers at "), "{message}");
     assert!(message.contains("- b: access_refused, recovers at "), "{message}");
   }
@@ -795,7 +819,7 @@ mod tests {
     let cfg = config(&["a", "b"]);
     let pool = pool_at(home.path());
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
-    let message = pool.selector(&cfg).exhausted_message(POOL).unwrap();
+    let message = exhausted(&pool, &cfg, POOL);
     assert!(message.starts_with("pool 'light' has no selectable member:\n"), "{message}");
     assert!(message.contains("\n- a: ") && message.contains("recovers at 2030-01-02T03:04"), "{message}");
     assert!(message.contains("(synthetic quota error)"), "{message}");
@@ -818,17 +842,17 @@ mod tests {
   fn peek_names_the_member_select_would_pick_without_moving_the_rotation() {
     let cfg = config(&["a", "b", "c"]);
     let pool = pool();
-    assert_eq!(pool.selector(&cfg).peek(POOL, &[]).unwrap().map(|option| option.id), Some("a".to_string()));
-    assert_eq!(pool.selector(&cfg).peek(POOL, &[]).unwrap().map(|option| option.id), Some("a".to_string()));
+    assert_eq!(peek_id(&pool, &cfg), Some("a".to_string()));
+    assert_eq!(peek_id(&pool, &cfg), Some("a".to_string()));
     assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("a".to_string()));
-    assert_eq!(pool.selector(&cfg).peek(POOL, &[]).unwrap().map(|option| option.id), Some("b".to_string()));
+    assert_eq!(peek_id(&pool, &cfg), Some("b".to_string()));
   }
 
   #[test]
   fn a_route_order_takes_the_first_available_member() {
     let cfg = config(&["a", "b", "c"]);
-    let selected = pool().selector(&cfg).ordered(&["b".to_string(), "a".to_string()], &[]).unwrap();
-    assert_eq!(selected.map(|option| option.id), Some("b".to_string()));
+    let pool = pool();
+    assert_eq!(ordered_id(&pool, &cfg, &["b", "a"], &[]), Some("b".to_string()));
   }
 
   #[test]
@@ -837,11 +861,8 @@ mod tests {
     let cfg = config(&["a", "b", "c"]);
     let pool = pool_at(home.path());
     record(&pool, &cfg, "b", None);
-    assert_eq!(
-      pool.selector(&cfg).ordered(&["b".to_string(), "a".to_string()], &[]).unwrap().map(|option| option.id),
-      Some("a".to_string())
-    );
-    assert_eq!(pool.selector(&cfg).ordered(&["b".to_string(), "a".to_string()], &["a".to_string()]).unwrap(), None);
+    assert_eq!(ordered_id(&pool, &cfg, &["b", "a"], &[]), Some("a".to_string()));
+    assert_eq!(ordered_id(&pool, &cfg, &["b", "a"], &["a"]), None);
   }
 
   #[test]
@@ -851,10 +872,7 @@ mod tests {
     let pool = pool_at(home.path());
     record(&pool, &cfg, "a", None);
     assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("b".to_string()));
-    assert_eq!(
-      pool.selector(&cfg).ordered(&["a".to_string(), "b".to_string()], &[]).unwrap().map(|option| option.id),
-      Some("b".to_string())
-    );
+    assert_eq!(ordered_id(&pool, &cfg, &["a", "b"], &[]), Some("b".to_string()));
   }
 
   #[test]
@@ -923,8 +941,8 @@ mod tests {
     assert_eq!(classify_member_failure("500 Internal Server Error: quota exhausted", None), MemberFailure::Other);
     assert_eq!(classify_member_failure("at capacity", Some(false)), MemberFailure::Other);
     assert_eq!(classify_member_failure("the build broke", None), MemberFailure::Other);
-    assert_eq!(MemberFailure::Quota.availability_reason(), Some(backend_availability::REASON_QUOTA_ERROR));
-    assert_eq!(MemberFailure::AccessRefused.availability_reason(), Some(backend_availability::REASON_ACCESS_REFUSED));
+    assert_eq!(MemberFailure::Quota.availability_reason(), Some(QUOTA_REASON_QUOTA_ERROR));
+    assert_eq!(MemberFailure::AccessRefused.availability_reason(), Some(QUOTA_REASON_ACCESS_REFUSED));
     assert_eq!(MemberFailure::Other.availability_reason(), None);
   }
 
@@ -932,7 +950,7 @@ mod tests {
   fn selecting_an_unknown_pool_id_fails() {
     let cfg = config(&["a"]);
     assert_eq!(
-      pool().selector(&cfg).select("missing", &[]).unwrap_err().to_string(),
+      pool().selector(&cfg).select("missing", &SelectionContext::new(UtcDateTime::now())).unwrap_err().to_string(),
       "backend 'missing' is not a backends.options or backends.pools id; valid ids: ['a', 'b', 'c', 'light']"
     );
   }
@@ -1018,7 +1036,7 @@ mod tests {
     for backend_id in ["a", POOL] {
       let target = CallTarget::Backend(backend_id.to_string());
       let mut attempts = one_shot_members(&cfg, Arc::clone(&pool), "probe", Some(&target));
-      assert_eq!(attempts.next().unwrap().unwrap().id, "a", "{backend_id}");
+      assert_eq!(attempts.next().unwrap().unwrap().option.id, "a", "{backend_id}");
     }
 
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));

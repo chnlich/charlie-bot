@@ -76,7 +76,12 @@ impl Panel {
 
   /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch keeps a real reading,
   /// and otherwise writes the error entry. The account then sets or clears its login mark on the stored entry.
-  fn record_fetch(&self, account: &dyn QuotaAccount, reading: Option<Map<String, Value>>) {
+  fn record_fetch(
+    &self,
+    account: &dyn QuotaAccount,
+    reading: Option<Map<String, Value>>,
+    now: UtcDateTime,
+  ) -> anyhow::Result<()> {
     let key = cache_key(account);
     let mut state = self.lock();
     let cached = &mut state.cached;
@@ -99,7 +104,8 @@ impl Panel {
       }
     }
     let entry = cached.get_mut(&key).and_then(Value::as_object_mut).expect("the round wrote this entry");
-    account.mark_login_required(entry);
+    account.mark_login_required(entry, now)?;
+    Ok(())
   }
 
   /// The entries as one emit shows them at `now`: each account's expiry marks judged on a copy, plus its provider's
@@ -160,7 +166,7 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
         None
       }
     };
-    panel.record_fetch(account.as_ref(), reading);
+    panel.record_fetch(account.as_ref(), reading, host.now())?;
     host.broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?})).await?;
     tracing::info!(providers = ?panel.cache_keys(), "ext_usage_fetched");
     tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;

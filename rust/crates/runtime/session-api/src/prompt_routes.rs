@@ -13,7 +13,7 @@ use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::str_repr;
 use charliebot_registry::FeatureContext;
-use charliebot_store::metadata::TaskProfile;
+use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::{self, PromptEnv, TaskPromptError};
 use serde_json::{Value, json};
 
@@ -75,13 +75,16 @@ async fn effective_prompt(
     };
     preview_meta.backend = backend;
   }
-  let selector = match charliebot_agents::model_pool::Selector::from_features(&features, &cfg) {
+  let selector = match charliebot_agents::slot_selector::SlotSelector::from_features(&features, &cfg) {
     Ok(selector) => selector,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let backend_id = match charliebot_agents::model_pool::turn_member(&features, &cfg, &preview_meta) {
     Ok(Some(backend_id)) => backend_id,
-    Ok(None) => match selector.exhausted_message(&preview_meta.backend) {
+    Ok(None) => match selector.exhausted_message(
+      &preview_meta.backend,
+      &charliebot_agents::slot_selector::SelectionContext::new(UtcDateTime::now()),
+    ) {
       Ok(message) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message),
       Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
     },
@@ -132,8 +135,8 @@ fn is_run_kind(kind: &str) -> bool {
 mod tests {
   use std::collections::HashMap;
 
-  use charliebot_agents::backend_availability::{self, BackendAvailability};
-  use charliebot_agents::model_pool::RotationPositions;
+  use charliebot_agents::backend_pool::{backend_pool, insert_owners};
+  use charliebot_agents::quota_ledger::CooldownReason;
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::Map;
 
@@ -173,8 +176,7 @@ backends:
   #[tokio::test]
   async fn a_pool_session_previews_200_like_the_model_it_holds() {
     let (home, features) = feature_context_with_auto(CONFIG);
-    features.startup.insert(BackendAvailability::load(home.path()).unwrap()).unwrap();
-    features.startup.insert(RotationPositions::default()).unwrap();
+    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
     features.startup.insert(repo_root()).unwrap();
     let mut session_ids = Vec::new();
     for (request_id, backend) in [("preview-model-ok", "synthetic-a"), ("preview-pool-ok", "auto")] {
@@ -212,8 +214,7 @@ backends:
   #[tokio::test]
   async fn a_cooling_model_and_its_singleton_pool_preview_the_same_exhaustion() {
     let (home, features) = feature_context_with_auto(CONFIG);
-    features.startup.insert(BackendAvailability::load(home.path()).unwrap()).unwrap();
-    features.startup.insert(RotationPositions::default()).unwrap();
+    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
     let mut session_ids = Vec::new();
     for (request_id, backend) in [("preview-model", "synthetic-a"), ("preview-pool", "auto")] {
       let created = features
@@ -236,15 +237,14 @@ backends:
         .unwrap();
       session_ids.push(created.id);
     }
-    backend_availability::backend_availability(&features)
+    backend_pool(&features)
       .unwrap()
-      .record(
+      .record_member_failure(
         &features.config.get().unwrap(),
-        &features.registry,
         "synthetic-a",
-        None,
-        backend_availability::REASON_QUOTA_ERROR,
+        CooldownReason::QuotaError.event_reason(),
         "synthetic quota error",
+        None,
       )
       .unwrap();
 

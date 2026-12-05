@@ -7,10 +7,9 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, PoolBilling};
-use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES,
-  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, WEEKLY_WINDOW_MINUTES, member_reading_from_windows,
+  PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -118,11 +117,6 @@ impl QuotaAccount for OpenCodeQuotaAccount {
 }
 
 impl OpenCodeQuotaState {
-  /// The Auto member reader backed only by the last official response.
-  pub fn member_reading(state: Arc<Self>) -> MemberReadingFn {
-    Arc::new(move |_cfg, option, now| read_member(&state, option, now))
-  }
-
   /// Store a successful usage response and clear the last error, as a fetch round does.
   pub(crate) fn install_reading(&self, entry: Map<String, Value>) {
     let mut current = self.current.lock().expect("the OpenCode quota state is not poisoned");
@@ -156,15 +150,6 @@ pub(crate) fn plan_windows(
   let windows =
     entry.get(PANEL_WINDOWS).and_then(Value::as_array).expect("a successful OpenCode Go reading carries its windows");
   Ok(Some((windows.clone(), sampled)))
-}
-
-fn read_member(
-  state: &OpenCodeQuotaState,
-  option: &BackendOption,
-  now: UtcDateTime,
-) -> anyhow::Result<Option<MemberReading>> {
-  let Some((windows, sampled)) = plan_windows(state, option)? else { return Ok(None) };
-  member_reading_from_windows(&windows, sampled, now)
 }
 
 fn read_access_token(db: &std::path::Path) -> anyhow::Result<String> {
@@ -276,33 +261,5 @@ mod tests {
     account.state.current.lock().unwrap().last_error.clear();
     assert!(account.fetch().await.unwrap().is_none());
     assert_eq!(reports(&events), 2);
-  }
-
-  #[test]
-  fn a_subscription_on_another_provider_does_not_use_go_quota() {
-    let now = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap();
-    let state = OpenCodeQuotaState::default();
-    state.current.lock().unwrap().reading = Some(
-      parse_usage(
-        &json!({"usage": {
-          "rolling": {"percent": 0}, "weekly": {"percent": 3}, "monthly": {"percent": 97}
-        }}),
-        now,
-      )
-      .unwrap(),
-    );
-    let mut option = BackendOption {
-      id: "member".into(),
-      label: "Member".into(),
-      model: "other/model".into(),
-      prompt_overlay: None,
-      billing: Some(PoolBilling::Subscription),
-      backend_type: "opencode".into(),
-      type_fields: Default::default(),
-      visible: true,
-    };
-    assert!(read_member(&state, &option, now).unwrap().is_none());
-    option.model = "opencode-go/model".into();
-    assert!(read_member(&state, &option, now).unwrap().unwrap().near_exhaustion);
   }
 }

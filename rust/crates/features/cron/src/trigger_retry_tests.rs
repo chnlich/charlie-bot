@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use charliebot_agents::backend_availability::BackendAvailability;
+use charliebot_agents::backend_pool::backend_pool;
+use charliebot_agents::quota_ledger::CooldownReason;
 use charliebot_core::event_types;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::lost_turn::LostTurn;
@@ -81,17 +82,14 @@ async fn a_fire_on_an_exhausted_pool_is_retried_once_at_the_reset_and_fails_on_t
   let reset = utc_whole_second(Utc::now() + Duration::hours(2));
   let reset_utc = UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
   let cfg = features.config.get().unwrap();
-  features
-    .startup
-    .require::<BackendAvailability>()
+  backend_pool(&features)
     .unwrap()
-    .record(
+    .record_member_failure(
       &cfg,
-      &features.registry,
       "member-a",
-      Some(reset_utc),
-      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+      CooldownReason::QuotaError.event_reason(),
       "Claude account pool has no available account",
+      Some(reset_utc),
     )
     .unwrap();
   let node = bound_task(&features).await;

@@ -1,17 +1,14 @@
 //! The `accounts:` config section: the personal-subscription logins that the backends run under.
 //!
-//! `accounts.claude` lists the Claude Code logins. `accounts.claude_pools` names subsets of them for an option's
-//! `account_pool`, and `accounts.claude_compaction` holds the master session's compaction thresholds. The loader refuses
-//! a list whose labels or config directories repeat, a pool that names an unlisted login, and a `cc-claude` option that
-//! names an undefined pool.
+//! `accounts.claude` lists the Claude Code logins, every one of them a slot of each `cc-claude` option, and
+//! `accounts.claude_compaction` holds the master session's compaction thresholds. The loader refuses a list whose
+//! labels or config directories repeat.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
-use serde_yaml::{Mapping, Value};
-
-use crate::backend_types;
+use serde_yaml::Value;
 
 /// The `accounts:` config section key.
 pub const ACCOUNTS_SECTION_KEY: &str = "accounts";
@@ -20,7 +17,7 @@ pub const ACCOUNTS_SECTION_KEY: &str = "accounts";
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeAccount {
-  /// The account's name. `accounts.claude_pools` lists members by label, and a session's account selection names one.
+  /// The account's name, which a slot of an option names.
   pub label: String,
   /// The account's Claude config directory, `~` expanded. The account can log in while this directory's
   /// `.credentials.json` holds a `claudeAiOauth.accessToken`.
@@ -84,17 +81,13 @@ where
   Ok(value)
 }
 
-/// The `accounts:` config section: the Claude Code logins and pools a `cc-claude` backend option draws from.
+/// The `accounts:` config section: the Claude Code logins a `cc-claude` backend option draws from.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountsConfig {
-  /// The accounts a host runs Claude Code under. A non-empty list gives every `cc-claude` option a pool of accounts
-  /// to choose from.
+  /// The accounts a host runs Claude Code under. Every `cc-claude` option selects among all of them.
   #[serde(default)]
   pub claude: Vec<ClaudeAccount>,
-  /// The named pools: each key lists the account labels it holds. A `cc-claude` option's `account_pool` picks one.
-  #[serde(default)]
-  pub claude_pools: BTreeMap<String, Vec<String>>,
   /// The master session's compaction thresholds. A key the host omits takes the struct's default.
   #[serde(default)]
   pub claude_compaction: ClaudeCompactionConfig,
@@ -110,64 +103,10 @@ pub fn dump_accounts(accounts: &AccountsConfig) -> Result<serde_json::Value, Str
   serde_json::to_value(accounts).map_err(|error| error.to_string())
 }
 
-/// The checks every config load runs on the accounts and the options that name them.
-///
-/// Labels and config directories are unique across `accounts.claude`. Each `accounts.claude_pools` entry is non-empty
-/// and names only listed logins. Each `cc-claude` option names a pool when pools are defined, and names a defined one.
-///
-/// `options` yields each `backends.options` entry as its backend type, its id and its type-specific fields. Taking
-/// these plain values keeps this module free of the config types, so the config module can import it.
-pub fn check_accounts<'a>(
-  accounts: &AccountsConfig,
-  options: impl Iterator<Item = (&'a str, &'a str, &'a Mapping)>,
-) -> Result<(), String> {
+/// The checks every config load runs on the accounts: labels and config directories are unique across `accounts.claude`.
+pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
   check_unique(accounts.claude.iter().map(|account| account.label.as_str()), "label")?;
-  check_unique(accounts.claude.iter().map(|account| account.config_dir.as_str()), "config_dir")?;
-  let labels = accounts.claude.iter().map(|account| account.label.as_str()).collect::<HashSet<_>>();
-  for (pool_name, pool_labels) in &accounts.claude_pools {
-    let unknown =
-      pool_labels.iter().filter(|label| !labels.contains(label.as_str())).map(String::as_str).collect::<Vec<_>>();
-    if !unknown.is_empty() {
-      return Err(format!(
-        "accounts.claude_pools['{pool_name}'] names accounts missing from accounts.claude: {}",
-        unknown.join(", ")
-      ));
-    }
-    if pool_labels.is_empty() {
-      return Err(format!("accounts.claude_pools['{pool_name}'] lists no account"));
-    }
-  }
-  for (backend_type, option_id, type_fields) in options {
-    if backend_type != backend_types::CC_CLAUDE {
-      continue;
-    }
-    let pool = type_fields.get(Value::String("account_pool".to_string())).and_then(Value::as_str);
-    if accounts.claude_pools.is_empty() {
-      if let Some(pool) = pool {
-        return Err(format!(
-          "backend '{}' sets account_pool '{}' but accounts.claude_pools defines no pools",
-          option_id, pool
-        ));
-      }
-      continue;
-    }
-    let Some(pool) = pool else {
-      return Err(format!(
-        "backend '{}' (cc-claude) names no account_pool; defined pools: {}",
-        option_id,
-        accounts.claude_pools.keys().cloned().collect::<Vec<_>>().join(", ")
-      ));
-    };
-    if !accounts.claude_pools.contains_key(pool) {
-      return Err(format!(
-        "backend '{}' names undefined account_pool '{}'; defined pools: {}",
-        option_id,
-        pool,
-        accounts.claude_pools.keys().cloned().collect::<Vec<_>>().join(", ")
-      ));
-    }
-  }
-  Ok(())
+  check_unique(accounts.claude.iter().map(|account| account.config_dir.as_str()), "config_dir")
 }
 
 /// Refuse a value that two logins of `accounts.claude` share under `field`.
@@ -184,6 +123,7 @@ fn check_unique<'a>(values: impl Iterator<Item = &'a str>, field: &str) -> Resul
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::backend_types;
   use crate::config::{CharlieBotConfig, ConfigError, ConfigSchema, load_config};
 
   /// Load `config.yaml` with one `cc-claude` backend option and the given extra top-level text.
@@ -197,17 +137,16 @@ mod tests {
     ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec![backend_types::CC_CLAUDE] }
   }
 
-  fn with_option(accounts_yaml: &str, account_pool: Option<&str>) -> String {
-    let pool_field = account_pool.map_or_else(String::new, |pool| format!("      account_pool: {pool}\n"));
+  fn with_option(accounts_yaml: &str) -> String {
     format!(
-      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n{pool_field}{accounts_yaml}"
+      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n{accounts_yaml}"
     )
   }
 
   #[test]
   fn existing_claude_logins_and_compaction_load_verbatim() {
     let yaml = "accounts:\n  claude:\n    - {label: main, config_dir: ~/.claude}\n    - {label: ext-1, config_dir: ~/.claude-ext-1}\n  claude_compaction:\n    families: [fable]\n    relay_tokens: 90000\n";
-    let cfg = load(&with_option(yaml, None)).unwrap();
+    let cfg = load(&with_option(yaml)).unwrap();
     assert_eq!(cfg.accounts.claude.len(), 2);
     assert_eq!(cfg.accounts.claude[1], ClaudeAccount { label: "ext-1".into(), config_dir: "~/.claude-ext-1".into() });
     assert_eq!(cfg.accounts.claude_compaction.relay_tokens, 90_000);
@@ -228,35 +167,20 @@ mod tests {
   #[test]
   fn a_duplicate_label_or_config_dir_fails_the_load() {
     let same_label = "accounts:\n  claude:\n    - {label: main, config_dir: /synthetic/a}\n    - {label: main, config_dir: /synthetic/b}\n";
-    let error = load(&with_option(same_label, None)).unwrap_err().to_string();
+    let error = load(&with_option(same_label)).unwrap_err().to_string();
     assert!(error.contains("two logins with the same label 'main'"), "{error}");
 
     let same_dir =
       "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n    - {label: b, config_dir: /synthetic/a}\n";
-    let error = load(&with_option(same_dir, None)).unwrap_err().to_string();
+    let error = load(&with_option(same_dir)).unwrap_err().to_string();
     assert!(error.contains("two logins with the same config_dir '/synthetic/a'"), "{error}");
   }
 
   #[test]
-  fn a_pool_naming_an_unlisted_login_or_an_empty_pool_fails_the_load() {
-    let unlisted =
-      "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  claude_pools:\n    blue: [missing]\n";
-    let error = load(&with_option(unlisted, None)).unwrap_err().to_string();
-    assert!(error.contains("missing from accounts.claude"), "{error}");
-
-    let empty = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  claude_pools:\n    alpha: []\n";
-    let error = load(&with_option(empty, None)).unwrap_err().to_string();
-    assert!(error.contains("accounts.claude_pools['alpha'] lists no account"), "{error}");
-  }
-
-  #[test]
-  fn an_option_whose_pool_binding_is_missing_or_undefined_fails_the_load() {
-    let pools = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  claude_pools:\n    alpha: [a]\n";
-    let error = load(&with_option(pools, Some("beta"))).unwrap_err().to_string();
-    assert!(error.contains("names undefined account_pool 'beta'"), "{error}");
-
-    let error = load(&with_option(pools, None)).unwrap_err().to_string();
-    assert!(error.contains("backend 'fable' (cc-claude) names no account_pool"), "{error}");
+  fn unsupported_account_fields_fail_the_load() {
+    let config = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  unsupported: {}\n";
+    let error = load(&with_option(config)).unwrap_err().to_string();
+    assert!(error.contains("unsupported"), "{error}");
   }
 
   #[test]

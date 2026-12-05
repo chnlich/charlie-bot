@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use charliebot_agents::slot_scoring::FIVE_HOUR_WINDOW_MINUTES;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::model_id;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::account_usage::{
-  AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
+  AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket, quota_windows,
 };
 use charliebot_registry::backend::Env;
 use charliebot_registry::usage::PANEL_SCOPE_LABEL;
@@ -39,7 +40,7 @@ impl ClaudeAccounts {
 }
 
 /// The bucket of one login's quota at one scope.
-fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
+pub(crate) fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
   QuotaBucketKey::Account { provider: PROVIDER_ID.to_string(), account: login.to_string(), scope: scope.to_string() }
 }
 
@@ -95,17 +96,41 @@ impl AccountProvider for ClaudeAccounts {
     label: &str,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>> {
-    let Some((sampled_at, windows, last_event_at)) = claude_accounts::observations(&self.state, label) else {
-      return Ok(None);
+    let panel = claude_accounts::observations(&self.state, label);
+    let event = claude_accounts::event_reading(&self.state, label);
+    let mut windows = match &panel {
+      Some((sampled_at, panel_windows)) => quota_windows(panel_windows, *sampled_at, now, window_scope)?,
+      None => Vec::new(),
     };
+    // A streamed observation newer than the panel's sample states the five-hour window before the panel samples it.
+    if let Some(event) = &event
+      && let Some(five_hour) = event.five_hour
+      && panel.as_ref().is_none_or(|(sampled_at, _)| event.at > *sampled_at)
+    {
+      let streamed = windows
+        .iter_mut()
+        .find(|window| window.window_minutes == Some(FIVE_HOUR_WINDOW_MINUTES) && window.scope == ALL_MODELS);
+      match streamed {
+        Some(window) => window.utilization = five_hour,
+        None => windows.push(QuotaWindowReading {
+          utilization: five_hour,
+          resets_at: None,
+          window_minutes: Some(FIVE_HOUR_WINDOW_MINUTES),
+          scope: ALL_MODELS.to_string(),
+        }),
+      }
+    }
+    let sampled_at =
+      panel.as_ref().map(|(sampled_at, _)| *sampled_at).into_iter().chain(event.as_ref().map(|event| event.at)).max();
+    let last_event_at = event.as_ref().map(|event| event.at);
     let account = claude_accounts::account_by_label(cfg, Some(label))?
-      .ok_or_else(|| anyhow!("account {label:?} has a usage reading but is not in accounts.claude"))?;
+      .ok_or_else(|| anyhow!("login {label:?} is not in accounts.claude"))?;
     let token_ttl_seconds = claude_accounts::oauth_with_access_token(&account)
       .and_then(|oauth| claude_accounts::token_expiry(&oauth).ok())
       .map(|expires_at| expires_at.into_inner().unix_timestamp() - now.into_inner().unix_timestamp());
     Ok(Some(AccountUsageReading {
       sampled_at,
-      windows: quota_windows(&windows, sampled_at, now, window_scope)?,
+      windows,
       last_event_at,
       credentials_present: claude_accounts::credentials_present(&account),
       token_ttl_seconds,
@@ -225,7 +250,7 @@ mod tests {
     );
     let fable = cfg.get_backend_option("fable").unwrap();
     let reading = provider.read_usage(&cfg, fable, "main", at("2026-12-04T10:05:00Z")).unwrap().unwrap();
-    assert_eq!(reading.sampled_at, at("2026-12-04T09:00:00Z"));
+    assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
     let scopes =
       reading.windows.iter().map(|window| (window.scope.as_str(), window.window_minutes)).collect::<Vec<_>>();
     assert_eq!(scopes, [("*", Some(10080)), ("opus", Some(10080))]);
@@ -242,7 +267,9 @@ mod tests {
     let (provider, state) = provider();
     let fable = cfg.get_backend_option("fable").unwrap();
     let now = at("2026-12-04T10:05:00Z");
-    assert_eq!(provider.read_usage(&cfg, fable, "main", now).unwrap(), None, "an unread login is unmeasured");
+    let unread = provider.read_usage(&cfg, fable, "main", now).unwrap().unwrap();
+    assert_eq!(unread.sampled_at, None, "an unread login has no sample");
+    assert!(unread.windows.is_empty(), "an unread login has no windows");
 
     claude_accounts::observe_usage_panel(
       &state,

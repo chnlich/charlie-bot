@@ -74,7 +74,6 @@ pub fn register_usage_source(registry: &mut Registry) -> Result<(), RegistryErro
 pub(crate) fn register_source(registry: &mut Registry, db: PathBuf, proc_root: PathBuf) -> Result<(), RegistryError> {
   let quota_state = Arc::new(usage_quota::OpenCodeQuotaState::default());
   registry.account_provider("opencode", Arc::new(OpenCodeAccounts::new(Arc::clone(&quota_state))))?;
-  registry.member_reading("opencode", usage_quota::OpenCodeQuotaState::member_reading(Arc::clone(&quota_state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["opencode-", "oc-"],

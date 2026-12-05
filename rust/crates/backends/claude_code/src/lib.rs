@@ -2,6 +2,8 @@
 
 pub mod account_labels;
 mod account_provider;
+mod claude_account_session;
+pub use account_provider::ClaudeAccounts;
 pub mod claude_accounts;
 pub mod claude_compaction;
 pub mod claude_config;
@@ -10,6 +12,7 @@ pub mod claude_idle_compaction;
 pub mod claude_launch;
 pub mod claude_lifecycle;
 pub mod claude_metadata;
+pub mod claude_pool;
 pub mod claude_relay;
 mod entry;
 pub mod event_types;

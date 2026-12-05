@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_agents::backend_availability;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_core::test_support::{RecordedEvents, install_events};
@@ -141,8 +141,8 @@ async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_notifies_the_parent_onc
   let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
   let content = the_notice_text(&notices)?;
   let cfg = stack.features.config.get()?;
-  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
-  let exhausted = selector.exhausted_message(BACKEND_ID)?;
+  let selector = SlotSelector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   Ok(())
 }
@@ -323,8 +323,8 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_its_parent_once(
   let notices = wait_for_notice(&stack, &parent.id, &child.id, &run_id).await?;
   let content = the_notice_text(&notices)?;
   let cfg = stack.features.config.get()?;
-  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
-  let exhausted = selector.exhausted_message(BACKEND_ID)?;
+  let selector = SlotSelector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(BACKEND_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
   assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
@@ -382,14 +382,13 @@ async fn pool_stack(script: &str) -> anyhow::Result<Stack> {
 /// Record a pool member out until the far-future reset, as a quota end of the member does.
 fn record_out(stack: &Stack, member: &str) -> anyhow::Result<()> {
   let cfg = stack.features.config.get()?;
-  backend_availability::backend_availability(&stack.features)?
-    .record(
+  charliebot_agents::backend_pool::backend_pool(&stack.features)?
+    .record_member_failure(
       &cfg,
-      &stack.features.registry,
       member,
-      Some(UtcDateTime::parse("2999-01-02T03:04:05Z")?),
-      backend_availability::REASON_QUOTA_ERROR,
+      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
       QUOTA_ERROR,
+      Some(UtcDateTime::parse("2999-01-02T03:04:05Z")?),
     )
     .map(|_| ())
 }

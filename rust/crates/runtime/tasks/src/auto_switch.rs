@@ -1,17 +1,21 @@
 //! The switch a pool makes when the member a run ran on failed: a spent quota, a refused access, or a token shortage.
 //!
-//! Every pool switch goes through [`switch_member`]. The failed member is recorded out with the shared
-//! classification's reason when the failure has one; a token shortage records no member out, and the caller keeps that
-//! member off the pool's next pick. The pool's rule selects the next member. The switch record is persisted in the
-//! session that owns the switch, and a pool session's current member moves. The caller registers the retry run on the
-//! chosen member. The retry's switch note is built when it launches, from the same `handoff` assembly every retry
+//! Every pool switch goes through [`switch_member`]. The failed member's own bucket is held out with the failure's
+//! reason when the failure has one. A login-backed member's failed login is held by the run that failed on it, so the
+//! member's own bucket constrains only an option with no login. A token shortage records nothing out, and the caller
+//! keeps that member off the pool's next pick. The selector picks the next member. The switch record is persisted in
+//! the session that owns the switch, and a pool session's current member moves. The caller registers the retry run on
+//! the chosen member. The retry's switch note is built when it launches, from the same `handoff` assembly every retry
 //! uses.
 
-use charliebot_agents::backend_availability;
-use charliebot_agents::model_pool::{self, MemberChange, Selector};
+use anyhow::anyhow;
+use charliebot_agents::model_pool::{self, MemberChange};
+use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label};
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector, SwitchMode, format_minutes, log_switch};
+use charliebot_core::slot::Slot;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::sequence::QuotaFailure;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::handoff::{self, HandoffSource};
 
@@ -41,46 +45,60 @@ pub async fn switch_member(
   left: &[String],
 ) -> anyhow::Result<MemberSwitch> {
   let cfg = features.config.get()?;
-  let availability = backend_availability::backend_availability(features)?;
-  if let Some(reason) = failure.reason.as_deref() {
-    availability.record(&cfg, &features.registry, from, failure.resets_at, reason, &failure.message)?;
-  }
-  let selector = Selector::from_features(features, &cfg)?;
-  let mut excluded = crate::spawner_backends::switch_exclusions(&cfg, &features.store, session).await?;
-  excluded.extend(left.iter().cloned());
-  let Some(member) = selector.select(pool_id, &excluded)? else {
-    return Ok(MemberSwitch::Exhausted(selector.exhausted_message(pool_id)?));
+  let selector = SlotSelector::from_features(features, &cfg)?;
+  let now = UtcDateTime::now();
+  let member_slot = Slot { option_id: from.to_string(), account_label: None };
+  let failed = model_pool::slot_for_session_member(&selector, &cfg, session, from)?;
+  // A member with a login that can still run is not out: the failed login holds its own rejection, so the member keeps
+  // its place and writes no row. A member with no login, or with none left, is recorded out as a whole.
+  let own_login_runs =
+    selector.peek(from, &SelectionContext::new(now))?.choice.is_some_and(|choice| choice.slot.account_label.is_some());
+  let held = match failure.reason.as_deref() {
+    Some(reason) if !own_login_runs => {
+      let reason = CooldownReason::from_event_reason(reason)
+        .ok_or_else(|| anyhow!("failure reason '{reason}' names no cooldown reason"))?;
+      // An explicit reset governs the row. Without one, the row runs to the member's earliest login recovery, which the
+      // login rejections already hold; a member with no login keeps the default cooldown.
+      let resets_at = match failure.resets_at {
+        Some(at) => Some(at),
+        None => selector.cooling_until(from, &SelectionContext::new(now))?,
+      };
+      Some(selector.record_failure(&member_slot, None, reason, &failure.message, resets_at, now)?)
+    }
+    _ => None,
   };
-  let reason_code = failure.reason.as_deref().unwrap_or(backend_availability::REASON_TOKEN_SHORT);
-  let (recovers_at, recovery) = match failure.reason.as_deref() {
-    Some(recorded) => {
-      let recovers_at = availability.out_until_minutes(from);
-      let recovery = format!(
-        ", {} {}",
-        backend_availability::switch_recovery_label(recorded),
-        recovers_at.clone().unwrap_or_default()
-      );
-      (recovers_at, recovery)
+  let mut ctx = SelectionContext::new(now);
+  let excluded = crate::spawner_backends::switch_exclusions(&cfg, &features.store, session).await?;
+  ctx.excluded_options.extend(excluded.iter().cloned());
+  ctx.excluded_options.extend(left.iter().cloned());
+  let selection = selector.select(pool_id, &ctx)?;
+  let Some(choice) = selection.choice else {
+    return Ok(MemberSwitch::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(now))?));
+  };
+  let reason_code = failure.reason.as_deref().unwrap_or(REASON_TOKEN_SHORT);
+  let (recovers_at, recovery) = match &held {
+    Some(entry) => {
+      let recovers_at = format_minutes(entry.out_until);
+      let recovery = format!(", {} {recovers_at}", switch_recovery_label(reason_code));
+      (Some(recovers_at), recovery)
     }
     None => (None, String::new()),
   };
-  let reason = format!(
-    "pool '{pool_id}' switched from {from} to {}: {}{recovery}",
-    member.id,
-    backend_availability::switch_cause(reason_code),
-  );
+  let reason =
+    format!("pool '{pool_id}' switched from {from} to {}: {}{recovery}", choice.option.id, switch_cause(reason_code),);
   let handoff = handoff::handoff(features, session, source, &reason)?;
+  log_switch(Some(&failed), &choice.slot, SwitchMode::Handoff, reason_code, &selection.skipped);
   let change = MemberChange {
     pool: pool_id.to_string(),
     from: from.to_string(),
-    to: member.id.clone(),
+    to: choice.option.id.clone(),
     reason: reason_code.to_string(),
     recovers_at,
     summary: Some(handoff.summary),
   };
   features.store.persist_and_broadcast(&session.id, change.event()).await?;
   if session.backend == pool_id && cfg.backends.pool(&session.backend).is_some() {
-    model_pool::set_current_member(features, &session.id, &member.id).await?;
+    model_pool::set_current_member(features, &session.id, &choice.option.id).await?;
   }
-  Ok(MemberSwitch::Moved { member: member.id })
+  Ok(MemberSwitch::Moved { member: choice.option.id })
 }

@@ -4,9 +4,10 @@
 //! `POST /api/backends/resolve` and the `charliebot backend` verbs both resolve here, so every caller reads the same
 //! pick. A refusal names the key or the id to change.
 
-use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
+use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
+use charliebot_store::metadata::UtcDateTime;
 
-use crate::model_pool::Selector;
+use crate::slot_selector::{Choice, SelectionContext, SlotSelector};
 
 /// The path of the resolve route: the server answers it, and the `backend` verbs call it.
 pub const RESOLVE_PATH: &str = "/api/backends/resolve";
@@ -20,14 +21,14 @@ pub enum ResolveError {
   Failed(anyhow::Error),
 }
 
-/// The option a call of `class` runs on. `author` is the backend of the run that asks: an `improve_review` call leaves
+/// The slot a call of `class` runs on. `author` is the backend of the run that asks: an `improve_review` call leaves
 /// that member out first, and falls back to it only when no other member in the target is selectable.
 pub fn resolve_call(
   cfg: &CharlieBotConfig,
-  selector: &Selector<'_>,
+  selector: &SlotSelector<'_>,
   class: CallClass,
   author: Option<&str>,
-) -> Result<BackendOption, ResolveError> {
+) -> Result<Choice, ResolveError> {
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
@@ -48,9 +49,9 @@ pub fn resolve_call(
   };
   if class == CallClass::ImproveReview
     && let Some(author) = author
-    && let Some(option) = selector.select(id, &[author.to_string()]).map_err(ResolveError::Failed)?
+    && let Some(choice) = select_choice(selector, id, &[author.to_string()])?
   {
-    return Ok(option);
+    return Ok(choice);
   }
   select(selector, id, &[])
 }
@@ -82,20 +83,27 @@ pub fn call_target_members(cfg: &CharlieBotConfig, class: CallClass) -> Result<(
   Ok((id, members))
 }
 
-/// The option a backend id names: an option that selects itself, or a pool's selectable member.
-pub fn resolve_backend(
-  cfg: &CharlieBotConfig,
-  selector: &Selector<'_>,
-  id: &str,
-) -> Result<BackendOption, ResolveError> {
+/// The slot a backend id runs on: an option that selects itself, or a pool's selectable member.
+pub fn resolve_backend(cfg: &CharlieBotConfig, selector: &SlotSelector<'_>, id: &str) -> Result<Choice, ResolveError> {
   cfg.backends.check_backend_id(id).map_err(ResolveError::Refused)?;
   select(selector, id, &[])
 }
 
-fn select(selector: &Selector<'_>, id: &str, excluded: &[String]) -> Result<BackendOption, ResolveError> {
-  match selector.select(id, excluded).map_err(ResolveError::Failed)? {
-    Some(option) => Ok(option),
-    None => Err(ResolveError::Refused(selector.exhausted_message(id).map_err(ResolveError::Failed)?)),
+/// The first slot of `id` that is selectable, or `None` when none is. Failures of the selection itself are errors.
+fn select_choice(selector: &SlotSelector<'_>, id: &str, excluded: &[String]) -> Result<Option<Choice>, ResolveError> {
+  let mut ctx = SelectionContext::new(UtcDateTime::now());
+  ctx.excluded_options = excluded.to_vec();
+  Ok(selector.select(id, &ctx).map_err(ResolveError::Failed)?.choice)
+}
+
+fn select(selector: &SlotSelector<'_>, id: &str, excluded: &[String]) -> Result<Choice, ResolveError> {
+  match select_choice(selector, id, excluded)? {
+    Some(choice) => Ok(choice),
+    None => {
+      let message =
+        selector.exhausted_message(id, &SelectionContext::new(UtcDateTime::now())).map_err(ResolveError::Failed)?;
+      Err(ResolveError::Refused(message))
+    }
   }
 }
 
@@ -116,8 +124,30 @@ mod tests {
   use charliebot_registry::Registry;
 
   use super::*;
-  use crate::backend_availability::BackendAvailability;
-  use crate::model_pool::RotationPositions;
+  use charliebot_core::slot::QuotaBucketKey;
+
+  use crate::quota_ledger::{CooldownReason, QuotaLedger};
+  use crate::slot_reservation::ReservationTable;
+  use crate::slot_selector::RotationPositions;
+
+  /// The selector over `cfg`, with an empty reservation table and the given ledger.
+  fn selector_over<'a>(cfg: &'a CharlieBotConfig, ledger: &Arc<QuotaLedger>) -> SlotSelector<'a> {
+    SlotSelector::new(
+      cfg,
+      Arc::new(Registry::new()),
+      Arc::clone(ledger),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
+    )
+  }
+
+  /// Hold the option `id` out until `until`, as a quota error.
+  fn hold_out(ledger: &QuotaLedger, id: &str, until: Option<charliebot_store::metadata::UtcDateTime>) {
+    let now = charliebot_store::metadata::UtcDateTime::now();
+    ledger
+      .record(QuotaBucketKey::Option { option_id: id.to_string() }, CooldownReason::QuotaError, "exhausted", until, now)
+      .unwrap();
+  }
 
   fn load(yaml: &str) -> (tempfile::TempDir, CharlieBotConfig) {
     let home = tempfile::tempdir().unwrap();
@@ -132,20 +162,18 @@ mod tests {
     let (home, cfg) = load(
       "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n    - {id: b, label: B, type: synthetic, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [a, b]}\n  calls:\n    improve_review: rev\n",
     );
-    let registry = Registry::new();
-    let availability = Arc::new(BackendAvailability::load(home.path()).unwrap());
-    let positions = Arc::new(RotationPositions::default());
-    let selector = Selector::new(&cfg, &registry, Arc::clone(&availability), positions);
+    let ledger = Arc::new(QuotaLedger::open(home.path()));
+    let selector = selector_over(&cfg, &ledger);
 
     let picked = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("a")).unwrap();
-    assert_eq!(picked.id, "b");
+    assert_eq!(picked.option.id, "b");
 
     // When `b` is unavailable, fall back to `a` instead of failing on a single selectable member.
     let future =
       charliebot_store::metadata::UtcDateTime::from(time::OffsetDateTime::now_utc() + time::Duration::hours(1));
-    availability.record(&cfg, &registry, "b", Some(future), "quota_error", "exhausted").unwrap();
+    hold_out(&ledger, "b", Some(future));
     let fallback = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("a")).unwrap();
-    assert_eq!(fallback.id, "a");
+    assert_eq!(fallback.option.id, "a");
   }
 
   #[test]
@@ -153,16 +181,13 @@ mod tests {
     let (home, cfg) = load(
       "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n  calls:\n    review: session\n",
     );
-    let registry = Registry::new();
-    let availability = Arc::new(BackendAvailability::load(home.path()).unwrap());
-    let positions = Arc::new(RotationPositions::default());
-    let selector = Selector::new(&cfg, &registry, availability, positions);
+    let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
     let err = resolve_call(&cfg, &selector, CallClass::Review, None).unwrap_err();
     assert!(matches!(err, ResolveError::Refused(ref msg) if msg.contains("backends.calls.review")), "{err}");
 
     let picked = resolve_call(&cfg, &selector, CallClass::Review, Some("a")).unwrap();
-    assert_eq!(picked.id, "a");
+    assert_eq!(picked.option.id, "a");
   }
 
   /// The call classes ImproveReview, Compaction, WebSearch and Judge each refuse an unset key, naming the key to set
@@ -170,10 +195,7 @@ mod tests {
   #[test]
   fn each_new_call_class_refuses_its_unset_key_by_name() {
     let (home, cfg) = load("backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n");
-    let registry = Registry::new();
-    let availability = Arc::new(BackendAvailability::load(home.path()).unwrap());
-    let positions = Arc::new(RotationPositions::default());
-    let selector = Selector::new(&cfg, &registry, availability, positions);
+    let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
     for class in [CallClass::ImproveReview, CallClass::Compaction, CallClass::WebSearch, CallClass::Judge] {
       let err = resolve_call(&cfg, &selector, class, Some("a")).unwrap_err();

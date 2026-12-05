@@ -1212,9 +1212,7 @@ pub fn load_config_file(
   let accounts = parse_accounts(&accounts_raw).map_err(|message| {
     ConfigError(format!("{config_path_text}: invalid config key {ACCOUNTS_SECTION_KEY}: {message}"))
   })?;
-  let options =
-    backends.options.iter().map(|option| (option.backend_type.as_str(), option.id.as_str(), &option.type_fields));
-  check_accounts(&accounts, options).map_err(ConfigError)?;
+  check_accounts(&accounts).map_err(ConfigError)?;
 
   Ok(CharlieBotConfig {
     charliebot_home: home.to_path_buf(),

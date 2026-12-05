@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::insert_owners;
 use charliebot_core::config::{
   BackendOption, CONFIG_FILENAME, ConfigSection, HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig,
   PoolMember, PoolRule, SectionValue,
@@ -225,22 +225,7 @@ fn feature_context_at(
   startup
     .insert(AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(home.path(), "/usr/bin") })
     .expect("agent base environment inserts");
-  startup
-    .insert(
-      charliebot_agents::backend_availability::BackendAvailability::load(home.path())
-        .expect("the availability owner loads"),
-    )
-    .expect("the owner inserts");
-  startup.insert(charliebot_agents::model_pool::RotationPositions::default()).expect("the rotation positions insert");
-  startup
-    .insert(BackendPool::new(
-      startup
-        .require::<charliebot_agents::backend_availability::BackendAvailability>()
-        .expect("the owner is in the startup state"),
-      Arc::clone(&registry),
-      startup.require::<charliebot_agents::model_pool::RotationPositions>().expect("the positions are in startup"),
-    ))
-    .expect("backend pool inserts");
+  insert_owners(&startup, home.path(), Arc::clone(&registry), true).expect("the pool owners insert");
   startup.insert(RepoRoot::new(Some(repo.into_os_string())).expect("repo root value")).expect("repo root inserts");
   let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
   (home, features)

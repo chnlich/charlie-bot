@@ -10,11 +10,14 @@ use std::sync::Arc;
 use anyhow::bail;
 use charliebot_agents::backend_pool;
 use charliebot_agents::cli_host::CliHost;
+use charliebot_agents::slot_environment;
+use charliebot_agents::slot_failure;
 use charliebot_agents::{backend_types, one_shot_text};
 use charliebot_core::config::CallClass;
 use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use charliebot_registry::backend::LaunchArgs;
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use crate::cold_read_format::ITEM_JSON;
@@ -374,14 +377,14 @@ pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> any
     bail!("no probe backend resolvable: backends.calls.probe is unset");
   }
   let mut attempts = Vec::new();
-  for option in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), CallClass::Probe.key(), target) {
-    let option = option?;
+  for choice in backend_pool::one_shot_members(&host.cfg, Arc::clone(&host.pool), CallClass::Probe.key(), target) {
+    let choice = choice?;
+    let option = choice.option;
+    let selector = host.pool.selector(&host.cfg);
+    let env = slot_environment::with_slot_env(&host.base_env.values, &host.registry, &host.cfg, &choice.slot)?;
     let (error_type, outcome) =
       match backend_types::build_backend(Arc::clone(&host.registry), &option, &host.cfg, LaunchArgs::default()) {
-        Ok(built) => (
-          "RuntimeError",
-          one_shot_text(built, &host.base_env.values, prompt, system_prompt, Some(PROBE_TIMEOUT)).await,
-        ),
+        Ok(built) => ("RuntimeError", one_shot_text(built, &env, prompt, system_prompt, Some(PROBE_TIMEOUT)).await),
         Err(error) => ("ValueError", Err(error)),
       };
     match outcome {
@@ -391,8 +394,7 @@ pub async fn run_probe(host: &CliHost, prompt: &str, system_prompt: &str) -> any
       Err(error) => {
         let message = format!("{error:#}");
         if let Some(reason) = backend_pool::classify_member_failure(&message, None).availability_reason() {
-          let availability = host.pool.availability();
-          availability.record(&host.cfg, &host.registry, &option.id, None, reason, &message)?;
+          slot_failure::record_slot_failure(&selector, &choice.slot, reason, &message, None, UtcDateTime::now())?;
         }
         attempts.push((option.id, format!("{error_type}: {message}")));
       }
@@ -438,6 +440,7 @@ mod tests {
     TransportKind,
   };
   use charliebot_registry::{Registry, RegistryError};
+  use charliebot_store::metadata::UtcDateTime;
   use futures_util::future::BoxFuture;
   use serde_json::Value;
   use serde_yaml::Mapping;
@@ -788,9 +791,10 @@ mod tests {
         ]),
       },
       pool: std::sync::Arc::new(charliebot_agents::backend_pool::BackendPool::new(
-        std::sync::Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(home.path()).unwrap()),
         Arc::clone(&registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+        Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+        Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+        Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
       )),
     };
 
@@ -815,9 +819,10 @@ mod tests {
       option.backend_type = REFUSED_PROBE_TYPE.to_string();
     }
     let pool = std::sync::Arc::new(charliebot_agents::backend_pool::BackendPool::new(
-      std::sync::Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(home.path()).unwrap()),
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     ));
     let host = CliHost {
       cfg,
@@ -840,8 +845,8 @@ mod tests {
       "the probe tries every member after a refusal"
     );
     assert!(probe.attempts.iter().all(|(_, error)| error.contains("Failed to authenticate")));
-    let row = pool.availability().row("alpha").expect("the refused member is recorded out");
-    assert_eq!(row.reason, charliebot_agents::backend_availability::REASON_ACCESS_REFUSED);
+    let state = pool.selector(&host.cfg).member_state_reason("alpha", UtcDateTime::now()).unwrap();
+    assert!(state.starts_with("access_refused"), "the refused member is recorded out: {state}");
     assert_eq!(probe.backend_id, None);
     assert_eq!(probe.answer, None);
   }

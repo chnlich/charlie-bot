@@ -16,12 +16,15 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::http::StatusCode;
-use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool;
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::model_pool;
+use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
+use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_claude_code::ClaudeAccounts;
 use charliebot_claude_code::claude_accounts::ClaudeAccountState;
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_claude_code::login_dirs;
@@ -29,6 +32,7 @@ use charliebot_core::config::{
   BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
 };
 use charliebot_core::event_types;
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{AgentBackend, BackendTraits, LaunchArgs, ResumeStyle};
 use charliebot_registry::caller::CallerIdentity;
@@ -70,10 +74,25 @@ fn member_ids<'a>(cfg: &'a charliebot_core::config::CharlieBotConfig, pool_id: &
     .collect()
 }
 
-fn backend_availability(
-  features: &Arc<charliebot_registry::context::FeatureContext>,
-) -> anyhow::Result<Arc<backend_availability::BackendAvailability>> {
-  backend_availability::backend_availability(features)
+/// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
+fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
+  pool.ledger().active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
+}
+
+/// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
+fn cooled_until(pool: &BackendPool, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
+  Ok(bucket(pool, option)?.map(|entry| entry.out_until.into_inner()))
+}
+
+/// The record the option's own quota bucket holds, whether or not its reset has passed. A reset that a fixed test date
+/// states can lie in the past, and the record still names it.
+fn recorded(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
+  pool.ledger().stored(&QuotaBucketKey::Option { option_id: option.to_string() })
+}
+
+/// The reset the option's own quota bucket records, whether or not it has passed.
+fn recorded_until(pool: &BackendPool, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
+  Ok(recorded(pool, option)?.map(|entry| entry.out_until.into_inner()))
 }
 
 /// Tracks every run process in a test stack and kills its process group when the test scope ends.
@@ -1494,13 +1513,12 @@ async fn a_cooling_routed_model_refuses_the_delegation_with_its_recovery_time() 
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&["fake2"]), &[])?;
-  backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &*stack.features.config.get()?,
-    &stack.features.registry,
     "fake2",
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
 
   let (status, response) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
@@ -1520,21 +1538,19 @@ async fn every_backend_unavailable_returns_400_with_recovery_times() -> anyhow::
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
   install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
-  backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &*stack.features.config.get()?,
-    &stack.features.registry,
     "fake",
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
-  backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &*stack.features.config.get()?,
-    &stack.features.registry,
     "fake2",
-    None,
-    backend_availability::REASON_QUOTA_ERROR,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    None,
   )?;
 
   let (status, response) = post_delegate(&routes::routes(&stack.features), quick_edit_body(&manager)).await?;
@@ -1864,7 +1880,7 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
   assert!(failures.is_empty(), "a failover sends no failure report: {failures:?}");
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
   settle_node(&stack, &manager.id).await?;
-  assert!(backend_availability(&stack.features)?.out_until("fake2").is_some(), "the failed member cooled");
+  assert!(cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake2")?.is_some(), "the failed member cooled");
   // The retry's success wakes the parent in the background; wait for the turn it launches before the stack drops.
   settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty())).await?;
   settle_node(&stack, &worker).await?;
@@ -2020,11 +2036,11 @@ async fn a_verify_quota_switch_leaves_the_initiating_sessions_member_out() -> an
   Ok(())
 }
 
-/// A priority pool's delegations take its subscription members in turn: two quick edits delegated from one Auto session
-/// run on `fake`, then `fake2`.
+/// A priority pool's delegations take the declared subscription member while no reset or reading separates the options:
+/// two quick edits delegated from one Auto session both run on `fake`.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_priority_pool_delegation_rotates_its_subscription_members() -> anyhow::Result<()> {
+async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_without_a_reset() -> anyhow::Result<()> {
   let scripts = Scripts::new(vec![result_script("distributed"), result_script("distributed")]);
   let options = ["fake", "fake2"]
     .map(|id| BackendOption { billing: Some(PoolBilling::Subscription), ..scripts.option(id, BACKEND_TYPE) })
@@ -2049,9 +2065,9 @@ async fn a_priority_pool_delegation_rotates_its_subscription_members() -> anyhow
   // The request id derives from the description, so a second delegation needs its own description.
   let second_body = json!({"session_id": parent.id, "description": task_spec_markdown("run the second quick edit"), "task_type": "quick-edit"});
   let (second_id, second_run) = delegate_and_run(&stack, second_body, &members).await?;
-  assert_eq!(second_run.backend.as_deref(), Some("fake2"), "the position moved past fake");
+  assert_eq!(second_run.backend.as_deref(), Some("fake"), "no reset separates the subscription options");
 
-  for (child_id, member) in [(first_id, "fake"), (second_id, "fake2")] {
+  for (child_id, member) in [(first_id, "fake"), (second_id, "fake")] {
     let child = stack.store().load_task_meta(&child_id).await?;
     assert_eq!(child.backend, AUTO_POOL_ID, "the child keeps the pool id");
     assert_eq!(child.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!(member)));
@@ -2177,7 +2193,7 @@ async fn assert_single_model_failure(
   assert_eq!(meta.backend, model, "the session keeps its model");
   assert!(meta.extra(model_pool::POOL_MEMBER_FIELD).is_none_or(Value::is_null), "no pool member is recorded");
   assert!(quota_failover_events(stack, worker)?.is_empty(), "no quota failover event");
-  assert!(backend_availability(&stack.features)?.out_until(model).is_some(), "the model is recorded out");
+  assert!(cooled_until(&*backend_pool::backend_pool(&stack.features)?, model)?.is_some(), "the model is recorded out");
   settle_until(|| Ok(stack.child_reports(manager)?.len() == 1)).await?;
   let reports = stack.child_reports(manager)?;
   assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
@@ -2223,7 +2239,11 @@ async fn a_single_model_run_refused_for_access_fails_and_reports_the_model() -> 
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = single_model_worker_with_failed_run(&stack, &manager.id).await?;
-  stack.adapter.record_failure_class_for_test(&worker, "run-work", backend_availability::REASON_ACCESS_REFUSED);
+  stack.adapter.record_failure_class_for_test(
+    &worker,
+    "run-work",
+    charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED,
+  );
   stack.adapter.after_worker_run_for_test(&worker, "run-work", "failed").await?;
   assert_single_model_failure(&stack, &manager.id, &worker, "fake3", "access_refused, recovers at").await?;
   settle_node(&stack, &manager.id).await
@@ -2239,13 +2259,12 @@ async fn a_single_model_child_out_at_turn_start_reports_its_model_to_the_parent(
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let worker = worker_on(&stack, &manager.id, "fake3", TaskType::QuickEdit).await?;
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &*stack.features.config.get()?,
-    &stack.features.registry,
     "fake3",
-    Some(resets_at),
-    backend_availability::REASON_QUOTA_ERROR,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    Some(resets_at),
   )?;
   stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
   stack.dispatch.dispatch_pending(&worker).await?;
@@ -2274,13 +2293,12 @@ async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::
   let worker = worker_on(&stack, &manager.id, ROTATION_POOL_ID, TaskType::QuickEdit).await?;
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   for member in ["fake2", "fake3"] {
-    backend_availability(&stack.features)?.record(
+    backend_pool::backend_pool(&stack.features)?.record_member_failure(
       &*stack.features.config.get()?,
-      &stack.features.registry,
       member,
-      Some(resets_at),
-      backend_availability::REASON_QUOTA_ERROR,
+      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
       "synthetic quota error",
+      Some(resets_at),
     )?;
   }
   stack.dispatch.admit_input(&worker, event_types::USER, "start the turn", "user", json!({})).await?;
@@ -2459,7 +2477,13 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
     )
     .await?;
   let backends = backend_pool::backend_pool(&stack.features)?;
-  let first = backends.selector(&stack.cfg).select(ROTATION_POOL_ID, &[])?.expect("the pool selects a first member").id;
+  let first = backends
+    .selector(&stack.cfg)
+    .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
+    .choice
+    .expect("the pool selects a first member")
+    .option
+    .id;
   stack
     .store()
     .update_slot_fields(
@@ -2618,7 +2642,10 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
     Some(&json!("fake")),
     "the child's switch leaves the parent's member alone"
   );
-  assert!(backend_availability(&stack.features)?.out_until("fake").is_some(), "the spent member is recorded out");
+  assert!(
+    cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake")?.is_some(),
+    "the spent member is recorded out"
+  );
 
   let switches: Vec<Value> = quota_failover_events(&stack, &worker)?.iter().map(|event| event.to_value()).collect();
   assert_eq!(switches.len(), 1, "one switch record in the worker's own chat: {switches:?}");
@@ -2701,7 +2728,7 @@ async fn an_explicitly_named_worker_records_it_out_and_is_not_failed_over() -> a
     "a named single-model run reports its model and recovery time: {reports:?}"
   );
   assert!(
-    backend_availability(&stack.features)?.out_until("fake2").is_some(),
+    cooled_until(&*backend_pool::backend_pool(&stack.features)?, "fake2")?.is_some(),
     "an explicitly named run records its member out"
   );
   settle_until(|| Ok(stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.len() == 1)).await?;
@@ -2719,13 +2746,12 @@ async fn failover_with_every_member_cooling_reports_each_recovery_time() -> anyh
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (worker, run) = interrupted_worker_run(&stack, &manager.id, TaskType::Implement, WorkerForm::Pool).await?;
   let fake3_reset = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
-  backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &*stack.features.config.get()?,
-    &stack.features.registry,
     "fake3",
-    Some(fake3_reset),
-    backend_availability::REASON_QUOTA_ERROR,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "synthetic quota error",
+    Some(fake3_reset),
   )?;
   let fake2_reset = UtcDateTime::parse("2030-01-02T02:00:00+00:00").expect("a fixed instant parses");
   stack.adapter.record_quota_failure_for_test(&worker, &run, Some(fake2_reset));
@@ -2839,7 +2865,13 @@ async fn launch_error_event_worker_on(first_events: &[Value], pool: ErrorEventPo
   let (session_backend, first_backend) = match pool_id {
     Some(pool_id) => {
       let backends = backend_pool::backend_pool(&stack.features)?;
-      let member = backends.selector(&stack.cfg).select(pool_id, &[])?.expect("the pool selects a first member").id;
+      let member = backends
+        .selector(&stack.cfg)
+        .select(pool_id, &SelectionContext::new(UtcDateTime::now()))?
+        .choice
+        .expect("the pool selects a first member")
+        .option
+        .id;
       (pool_id.to_string(), member)
     }
     None => ("fake".to_string(), "fake".to_string()),
@@ -2936,13 +2968,10 @@ async fn assert_failover_to_next_member(error: &ErrorEventRun) -> anyhow::Result
   settle_until(|| Ok(stack.child_reports(&error.manager_id)?.len() == 1)).await?;
 
   let first = error.first_backend.as_str();
-  assert!(pool.availability().out_until(first).is_some(), "the failed member cools");
-  assert!(pool.availability().out_until("fake2").is_none(), "the next member stays selectable");
-  let remaining = pool.availability().out_until(first).expect("checked above") - OffsetDateTime::now_utc();
-  assert!(
-    remaining > TimeDuration::minutes(29) && remaining <= backend_availability::DEFAULT_COOLDOWN,
-    "{remaining:?}"
-  );
+  assert!(cooled_until(&pool, first)?.is_some(), "the failed member cools");
+  assert!(cooled_until(&pool, "fake2")?.is_none(), "the next member stays selectable");
+  let remaining = cooled_until(&pool, first)?.expect("checked above") - OffsetDateTime::now_utc();
+  assert!(remaining > TimeDuration::minutes(29) && remaining <= DEFAULT_COOLDOWN, "{remaining:?}");
   assert_eq!(retry.backend.as_deref(), Some("fake2"));
   assert_eq!(retry.input_event_ids, error.failed.input_event_ids);
   assert_eq!(retry.worktree_path, error.failed.worktree_path);
@@ -2950,7 +2979,10 @@ async fn assert_failover_to_next_member(error: &ErrorEventRun) -> anyhow::Result
   assert_eq!(switches.len(), 1, "{switches:?}");
   assert_eq!(switches[0]["from"].as_str(), Some(first));
   assert_eq!(switches[0]["to"], "fake2");
-  assert_eq!(switches[0]["recovers_at"].as_str(), pool.availability().out_until_minutes(first).as_deref());
+  assert_eq!(
+    switches[0]["recovers_at"].as_str(),
+    bucket(&pool, first)?.map(|entry| format_minutes(entry.out_until)).as_deref()
+  );
   let reports = stack.child_reports(&error.manager_id)?;
   assert_eq!(reports.len(), 1, "{reports:?}");
   assert_eq!(reports[0]["outcome"], "failed");
@@ -2986,7 +3018,7 @@ fn assert_no_member_cooled(error: &ErrorEventRun) -> anyhow::Result<()> {
       .expect("the rotation pool")
       .members
       .iter()
-      .all(|member| pool.availability().out_until(&member.backend).is_none()),
+      .all(|member| cooled_until(&pool, &member.backend).unwrap().is_none()),
     "no member cools"
   );
   Ok(())
@@ -3006,7 +3038,7 @@ async fn assert_named_worker(error: &ErrorEventRun) -> anyhow::Result<()> {
 fn assert_named_member_recorded_out(error: &ErrorEventRun) -> anyhow::Result<()> {
   let pool = backend_pool::backend_pool(&error.stack.features)?;
   assert!(
-    pool.availability().out_until(&error.first_backend).is_some(),
+    cooled_until(&pool, &error.first_backend)?.is_some(),
     "the named backend '{}' is recorded out",
     error.first_backend
   );
@@ -3116,13 +3148,10 @@ async fn an_access_refused_run_fails_over_to_the_next_member() -> anyhow::Result
 
   let first = error.first_backend.as_str();
   let pool = backend_pool::backend_pool(&stack.features)?;
-  let row = pool.availability().row(first).context("the refused member is recorded out")?;
-  assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+  let row = bucket(&pool, first)?.context("the refused member is recorded out")?;
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
-  assert!(
-    remaining > TimeDuration::minutes(29) && remaining <= backend_availability::DEFAULT_COOLDOWN,
-    "{remaining:?}"
-  );
+  assert!(remaining > TimeDuration::minutes(29) && remaining <= DEFAULT_COOLDOWN, "{remaining:?}");
   assert_eq!(retry.backend.as_deref(), Some("fake2"), "the next member runs the retry");
   assert_eq!(retry.input_event_ids, error.failed.input_event_ids, "the retry reuses the failed run's input");
   let switches = quota_failover_events(stack, &error.worker_id)?;
@@ -3348,8 +3377,9 @@ fn assert_refused_report(stack: &Stack, manager: &str, model: &str) -> anyhow::R
 #[ignore = "integration"]
 async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
   let stack = refused_manager_turn("refused-launch").await?;
-  let row = backend_availability(&stack.features)?.row("refused-launch").expect("the refused member is recorded");
-  assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+  let row =
+    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-launch")?.expect("the refused member is recorded");
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
 }
@@ -3359,8 +3389,9 @@ async fn a_manager_turn_refused_by_its_logins_records_the_earliest_login_recover
 #[ignore = "integration"]
 async fn a_worker_refused_by_its_logins_records_the_earliest_login_recovery() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-launch", false).await?;
-  let row = backend_availability(&stack.features)?.row("refused-launch").expect("the refused member is recorded");
-  assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+  let row =
+    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-launch")?.expect("the refused member is recorded");
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
 }
@@ -3387,9 +3418,9 @@ async fn a_refused_single_model_queued_launch_reports_the_model_and_its_recovery
 #[ignore = "integration"]
 async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_once() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-missing-credentials", false).await?;
-  let row =
-    backend_availability(&stack.features)?.row("refused-missing-credentials").expect("the refused member is recorded");
-  assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+  let row = recorded(&*backend_pool::backend_pool(&stack.features)?, "refused-missing-credentials")?
+    .expect("the refused member is recorded");
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - OffsetDateTime::now_utc();
   assert!(remaining < TimeDuration::minutes(1), "the row expires at once instead of after a cooldown: {remaining:?}");
   Ok(())
@@ -3400,8 +3431,9 @@ async fn a_worker_refused_for_missing_credentials_records_a_row_that_expires_at_
 #[ignore = "integration"]
 async fn a_worker_refused_for_quota_records_the_quota_reason_and_reset() -> anyhow::Result<()> {
   let (stack, _) = refused_worker_run("refused-quota", false).await?;
-  let row = backend_availability(&stack.features)?.row("refused-quota").expect("the refused member is recorded");
-  assert_eq!(row.reason, backend_availability::REASON_QUOTA_ERROR);
+  let row =
+    bucket(&*backend_pool::backend_pool(&stack.features)?, "refused-quota")?.expect("the refused member is recorded");
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.out_until.to_str(), REFUSED_RECOVERY);
   Ok(())
 }
@@ -3486,8 +3518,9 @@ async fn claude_result_spent_quota_on_a_named_backend_ends_without_switching() -
   assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
   assert_named_worker(&error).await?;
   assert_named_member_recorded_out(&error)?;
-  let row = backend_availability(&error.stack.features)?.row("fake").expect("the named model is recorded out");
-  assert_eq!(row.reason, backend_availability::REASON_QUOTA_ERROR);
+  let row =
+    bucket(&*backend_pool::backend_pool(&error.stack.features)?, "fake")?.expect("the named model is recorded out");
+  assert_eq!(row.reason.event_reason(), charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR);
   assert_eq!(row.detail, AIGW_SPENT_QUOTA, "the record keeps the quota error");
   assert_no_failover(&error).await
 }
@@ -3900,7 +3933,13 @@ async fn launch_devin_error_worker(
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let (session_backend, first_backend) = if pool_chosen {
     let pool = backend_pool::backend_pool(&stack.features)?;
-    let member = pool.selector(&stack.cfg).select(ROTATION_POOL_ID, &[])?.expect("the pool selects a first member").id;
+    let member = pool
+      .selector(&stack.cfg)
+      .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
+      .choice
+      .expect("the pool selects a first member")
+      .option
+      .id;
     (ROTATION_POOL_ID.to_string(), member)
   } else {
     ("devin".to_string(), "devin".to_string())
@@ -3988,7 +4027,7 @@ async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<
     assert_eq!(run.first.backend.as_deref(), Some("devin"));
     assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
     let pool = backend_pool::backend_pool(&run.stack.features)?;
-    assert!(pool.availability().out_until("devin").is_none(), "a retried reset does not cool the member");
+    assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
     assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
     assert_eq!(run.stack.run_ids_of_kind(&run.worker_id, RunKind::Work)?.len(), 1, "no retry run starts");
     settle_until(|| Ok(!run.stack.run_ids_of_kind(&run.worker_id, RunKind::Review)?.is_empty())).await?;
@@ -4009,10 +4048,10 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   let pool = backend_pool::backend_pool(&run.stack.features)?;
-  let remaining = pool.availability().out_until("devin").expect("devin cools at the reset its error stated")
-    - OffsetDateTime::now_utc();
+  let remaining =
+    cooled_until(&pool, "devin")?.expect("devin cools at the reset its error stated") - OffsetDateTime::now_utc();
   assert!(remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5), "{remaining}");
-  assert!(pool.availability().out_until("fake2").is_none(), "the next member stays selectable");
+  assert!(cooled_until(&pool, "fake2")?.is_none(), "the next member stays selectable");
 
   let retry = wait_for_retry(&run.stack, &run.worker_id, &run.first.id).await?;
   let retry = retry.expect("the exhausted run fails over to the next member");
@@ -4023,7 +4062,10 @@ async fn a_pool_chosen_devin_worker_exhausts_retries_cools_at_the_reset_and_fail
   assert_eq!(switches.len(), 1, "{switches:?}");
   assert_eq!(switches[0]["from"].as_str(), Some("devin"));
   assert_eq!(switches[0]["to"], "fake2");
-  assert_eq!(switches[0]["recovers_at"].as_str(), pool.availability().out_until_minutes("devin").as_deref());
+  assert_eq!(
+    switches[0]["recovers_at"].as_str(),
+    bucket(&pool, "devin")?.map(|entry| format_minutes(entry.out_until)).as_deref()
+  );
   settle_node(&run.stack, &run.worker_id).await
 }
 
@@ -4041,9 +4083,7 @@ async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap()
 
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
   assert_eq!(devin_call_count(&run.fake_bin)?, "1");
-  let until = backend_pool::backend_pool(&run.stack.features)?
-    .availability()
-    .out_until("devin")
+  let until = recorded_until(&*backend_pool::backend_pool(&run.stack.features)?, "devin")?
     .expect("the daily quota rejection records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
   Ok(())
@@ -4092,7 +4132,8 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
 
   assert_eq!(stack.wait_terminal(&manager.id, &run).await?, RunOutcomeKind::Failed);
   assert_eq!(std::fs::read_to_string(fake_bin.join("call-count"))?.trim(), "1");
-  let until = backend_availability(&stack.features)?.out_until("devin").expect("the manager records Devin cooling");
+  let until = recorded_until(&*backend_pool::backend_pool(&stack.features)?, "devin")?
+    .expect("the manager records Devin cooling");
   assert_eq!(UtcDateTime::from(until), UtcDateTime::parse("2026-11-08T00:01:00Z")?);
   Ok(())
 }
@@ -4108,7 +4149,7 @@ async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_e
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   assert_eq!(devin_call_count(&run.fake_bin)?, "4");
   let pool = backend_pool::backend_pool(&run.stack.features)?;
-  assert!(pool.availability().out_until("devin").is_some(), "an explicitly pinned run records its backend out");
+  assert!(cooled_until(&pool, "devin")?.is_some(), "an explicitly pinned run records its backend out");
   assert!(quota_failover_events(&run.stack, &run.worker_id)?.is_empty(), "no failover event is written");
   assert_eq!(run.stack.run_records(&run.worker_id)?.len(), 1, "no retry run starts");
   settle_until(|| Ok(run.stack.child_reports(&run.manager_id)?.len() == 1)).await?;
@@ -4143,8 +4184,9 @@ fn register_routed_claude_package(registry: &mut Registry) -> Result<(), charlie
     compact_hint: None,
   };
   let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
-    Arc::new(ClaudeCodeLifecycle::with_state(state));
-  registry.backend_type(scripted_type("cc-claude", traits, Some(lifecycle)))
+    Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
+  registry.backend_type(scripted_type("cc-claude", traits, Some(lifecycle)))?;
+  registry.account_provider("cc-claude", Arc::new(ClaudeAccounts::new(state)))
 }
 
 /// Acceptance A4: a routed Claude worker relays through every login of its pool (the relay cap is the login count), then
@@ -4178,15 +4220,11 @@ async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyho
      {login_rejected}"
   );
   let scripts = Scripts::new(vec![main_rejected, login_rejected, result_script("manager noted failure")]);
-  let mut routed_option = BackendOption {
+  let routed_option = BackendOption {
     billing: Some(PoolBilling::Subscription),
     model: "claude-fable-5-2".to_string(),
     ..scripts.option(ROUTED_MODEL, "cc-claude")
   };
-  routed_option.type_fields.insert(
-    serde_yaml::Value::String("account_pool".to_string()),
-    serde_yaml::Value::String("routed-pool".to_string()),
-  );
   let options = vec![
     scripts.option(BACKEND_ID, BACKEND_TYPE),
     routed_option,
@@ -4213,10 +4251,7 @@ async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyho
       "claude": [
         {"label": "main", "config_dir": stack.home.path().join("claude-main").display().to_string()},
         {"label": "ext-1", "config_dir": stack.home.path().join("claude-ext-1").display().to_string()},
-      ],
-      "claude_pools": {
-        "routed-pool": ["main", "ext-1"],
-      }
+      ]
     },
     "backends": {
       "options": [{
@@ -4224,7 +4259,6 @@ async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyho
         "label": ROUTED_MODEL,
         "type": "cc-claude",
         "model": "claude-fable-5-2",
-        "account_pool": "routed-pool",
       }],
     }
   });
@@ -4294,6 +4328,8 @@ async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyho
     summary.contains("pool 'claude-fable-5-2' has no selectable member:") && summary.contains("recovers at"),
     "{reports:?}"
   );
+  let metadata = stack.store().read_metadata_fresh(&worker.id)?.context("the worker session has metadata")?;
+  assert_eq!(metadata.extra("claude_account").and_then(Value::as_str), Some("ext-1"));
 
   let claude_labels: Vec<String> = scripts
     .builds()

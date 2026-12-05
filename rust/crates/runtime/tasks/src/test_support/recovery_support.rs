@@ -25,9 +25,8 @@ use crate::recovery::{self, PassCounters};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_availability::BackendAvailability;
-use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::model_pool::RotationPositions;
+use charliebot_agents::backend_pool::insert_owners;
+use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig,
@@ -706,11 +705,12 @@ impl Stack {
   ) -> anyhow::Result<Stack> {
     let cfg = Arc::new(cfg);
     let hooks = Arc::new(TestHooks);
+    let account_labels = charliebot_registry::store_hooks::store_hooks(Arc::clone(&registry)).account_labels;
     let store = Store::new(
       (*cfg).clone(),
       registry.metadata_slots(),
       StoreHooks {
-        account_labels: Some(hooks.clone()),
+        account_labels,
         anchor_reconciler: Some(hooks.clone()),
         sequence_listing: Some(hooks.clone()),
         sequence_archive: Some(hooks.clone()),
@@ -727,13 +727,7 @@ impl Stack {
     startup.insert(AgentBaseEnvironment {
       values: Stack::agent_base_env(&cfg.charliebot_home, &served_repo, "/usr/bin")?,
     })?;
-    startup.insert(BackendAvailability::load(&cfg.charliebot_home)?)?;
-    startup.insert(RotationPositions::default())?;
-    startup.insert(BackendPool::new(
-      startup.require::<BackendAvailability>()?,
-      Arc::clone(&registry),
-      startup.require::<RotationPositions>()?,
-    ))?;
+    insert_owners(&startup, &cfg.charliebot_home, Arc::clone(&registry), herd_reservation_enabled()?)?;
     startup.insert(RepoRoot::new(Some(served_repo.into_os_string()))?)?;
     let served = Arc::new(Mutex::new((*cfg).clone()));
     let config_source = Arc::clone(&served);

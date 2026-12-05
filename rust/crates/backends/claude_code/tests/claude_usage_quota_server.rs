@@ -14,14 +14,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_claude_code::ClaudeHost;
 use charliebot_claude_code::claude_accounts::{self, ClaudeAccountState};
 use charliebot_claude_code::test_support::fake_program_bin;
 use charliebot_claude_code::usage_logs::ClaudeLogs;
 use charliebot_claude_code::usage_quota::{ClaudeQuotaAccount, QuotaAccounts, QuotaHttp};
 use charliebot_compat::http_client::{self, Settings};
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_registry::Registry;
 use charliebot_registry::usage::{QuotaAccount, UsageSourceImpl};
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -49,6 +52,7 @@ struct Fixture {
   base: String,
   recorded: Arc<Mutex<Vec<(String, Recorded)>>>,
   state: Arc<ClaudeAccountState>,
+  ledger: Arc<QuotaLedger>,
   login_dir: PathBuf,
   credentials: PathBuf,
   bin: PathBuf,
@@ -89,11 +93,13 @@ impl Fixture {
     ]});
     fs::write(bin.join(charliebot_core::paths::PROBE_FILE_NAME), probe.to_string()).unwrap();
 
+    let ledger = Arc::new(QuotaLedger::open(&root.path().join("home")));
     Self {
       root,
       base,
       recorded,
       state: Arc::new(ClaudeAccountState::default()),
+      ledger,
       login_dir,
       credentials: credentials_path,
       bin,
@@ -112,7 +118,7 @@ impl Fixture {
 
   /// A login on a shared client, as the pool's accounts share one, so one endpoint outage is seen by all of them.
   fn account_with(&self, label: &str, http: Arc<QuotaHttp>) -> ClaudeQuotaAccount {
-    ClaudeQuotaAccount::new(label, self.credentials.clone(), Arc::clone(&self.state), http)
+    ClaudeQuotaAccount::new(label, self.credentials.clone(), Arc::clone(&self.state), Arc::clone(&self.ledger), http)
   }
 
   /// Runs `body` with `PATH` naming only the fake `claude`, so the version probe never starts a real CLI.
@@ -312,11 +318,24 @@ fn a_pool_login_whose_renewal_was_refused_is_marked_only_after_an_auth_failure_i
 
   // The refused login keeps its access token on disk, so the pool still judges it healthy.
   let mut entry = Map::new();
-  invite.mark_login_required(&mut entry);
+  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
   assert!(!entry.contains_key("login_required"));
 
-  claude_accounts::record_auth_failure(&fixture.state, "invite-1", None);
-  invite.mark_login_required(&mut entry);
+  fixture
+    .ledger
+    .record(
+      QuotaBucketKey::Account {
+        provider: "claude".to_string(),
+        account: "invite-1".to_string(),
+        scope: claude_accounts::ALL_MODELS.to_string(),
+      },
+      CooldownReason::AuthRefused,
+      "authentication refused",
+      None,
+      UtcDateTime::now(),
+    )
+    .unwrap();
+  invite.mark_login_required(&mut entry, UtcDateTime::now()).unwrap();
   assert_eq!(entry["login_required"], json!(fixture.login_dir.display().to_string()));
 }
 

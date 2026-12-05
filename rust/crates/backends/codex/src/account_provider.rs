@@ -98,7 +98,7 @@ impl AccountProvider for CodexAccounts {
     }
     let Some((windows, sampled_at)) = usage_quota::plan_windows(&self.sessions_dir, now)? else { return Ok(None) };
     Ok(Some(AccountUsageReading {
-      sampled_at,
+      sampled_at: Some(sampled_at),
       windows: quota_windows(&windows, sampled_at, now, |_| PLAN_SCOPE.to_string())?,
       last_event_at: None,
       // The plan event is in the login's own rollouts, so the login ran on this host. The rollouts hold no credential
@@ -246,7 +246,7 @@ mod tests {
     let provider = CodexAccounts::new(sessions);
     let sub = option("sub", Some(PoolBilling::Subscription));
     let reading = provider.read_usage(&cfg(), &sub, "main", at("2026-10-18T12:00:00Z")).unwrap().unwrap();
-    assert_eq!(reading.sampled_at, at("2026-10-18T11:59:00Z"));
+    assert_eq!(reading.sampled_at, Some(at("2026-10-18T11:59:00Z")));
     let windows =
       reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
     assert_eq!(windows, [(Some(300), "*"), (Some(10080), "*")]);

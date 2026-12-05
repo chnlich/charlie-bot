@@ -8,12 +8,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_agents::call_resolve::{self, RESOLVE_PATH, ResolveError};
-use charliebot_agents::model_pool::{Selector, turn_member};
+use charliebot_agents::model_pool::turn_member;
+use charliebot_agents::slot_environment;
+use charliebot_agents::slot_selector::SlotSelector;
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, yaml_mapping_to_json};
 use charliebot_registry::FeatureContext;
-use charliebot_registry::backend::CLAUDE_CONFIG_DIR_FIELD;
+use charliebot_registry::backend::{CLAUDE_CONFIG_DIR_ENV, CLAUDE_CONFIG_DIR_FIELD};
 use charliebot_registry::caller::CallerIdentity;
 use serde_json::Value;
 
@@ -89,7 +91,7 @@ async fn resolve(
   } else {
     None
   };
-  let selector = match Selector::from_features(&features, &cfg) {
+  let selector = match SlotSelector::from_features(&features, &cfg) {
     Ok(selector) => selector,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
@@ -97,23 +99,20 @@ async fn resolve(
     Target::Call(class) => call_resolve::resolve_call(&cfg, &selector, class, author.as_deref()),
     Target::Backend(id) => call_resolve::resolve_backend(&cfg, &selector, id),
   };
-  let option = match resolved {
-    Ok(option) => option,
+  let choice = match resolved {
+    Ok(choice) => choice,
     Err(ResolveError::Refused(message)) => {
       return responses::http_exception_with_detail(StatusCode::CONFLICT, &message);
     }
     Err(ResolveError::Failed(error)) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
-  let lifecycle = match features.registry.lifecycle_for(&option.backend_type) {
-    Ok(lifecycle) => lifecycle,
+  // The login directory of the slot the answer names, for a backend that keeps one per login.
+  let account_env = match slot_environment::account_env(&features.registry, &cfg, &choice.slot) {
+    Ok(env) => env,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
-  let claude_config_dir = match lifecycle.resolve_account_dir(&option, &cfg) {
-    Ok(Ok(dir)) => dir,
-    Ok(Err(message)) => return responses::http_exception_with_detail(StatusCode::CONFLICT, &message),
-    Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
-  };
-  match yaml_mapping_to_json(&option.record()) {
+  let claude_config_dir = account_env.get(CLAUDE_CONFIG_DIR_ENV).cloned();
+  match yaml_mapping_to_json(&choice.option.record()) {
     Ok(record) => {
       let mut answer = serde_json::Map::new();
       answer.insert("option".to_string(), Value::Object(record));
@@ -128,8 +127,7 @@ async fn resolve(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_agents::backend_availability::BackendAvailability;
-  use charliebot_agents::model_pool::RotationPositions;
+  use charliebot_agents::backend_pool::insert_owners;
   use charliebot_core::run_token::RunTokenClaims;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::json;
@@ -152,10 +150,15 @@ credential: gw}
     review: session
 ";
 
+  const ACCOUNT_CONFIG: &str = "\
+backends:
+  options:
+    - {id: accounted, label: Accounted, type: synthetic, model: model-a}
+";
+
   fn context_with(config: &str) -> (GatedHome, Arc<FeatureContext>) {
     let (home, features) = feature_context_with_auto(config);
-    features.startup.insert(BackendAvailability::load(home.path()).unwrap()).unwrap();
-    features.startup.insert(RotationPositions::default()).unwrap();
+    insert_owners(&features.startup, home.path(), Arc::clone(&features.registry), true).unwrap();
     (home, features)
   }
 
@@ -199,6 +202,17 @@ credential: gw}
 
     let (status, body) = resolve_body(json!({"call": "judge", "backend": "pool"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+  }
+
+  #[tokio::test]
+  async fn the_resolve_route_gets_a_login_directory_from_the_account_environment() {
+    let (_home, features) = context_with(ACCOUNT_CONFIG);
+    let caller = CallerIdentity::Operator { session_id: None };
+    let (status, body) = answer(resolve(State(features), caller, Json(json!({"backend": "accounted"}))).await).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["option"]["id"], "accounted");
+    assert_eq!(body["claude_config_dir"], "/synthetic/account");
   }
 
   /// A run token excludes the session's current member when resolving `improve_review`.

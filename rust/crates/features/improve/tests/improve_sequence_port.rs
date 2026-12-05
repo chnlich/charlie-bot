@@ -5,15 +5,19 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use charliebot_agents::backend_availability::BackendAvailability;
 use charliebot_agents::backend_pool::{self, BackendPool};
+use charliebot_agents::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
 use charliebot_core::event_types;
 use charliebot_core::repo_root::RepoRoot;
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_improve::{command, landing, register, sequence};
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{
   BackendLifecycle, BackendTraits, Launch, LaunchContext, LaunchRefused, MemberFailure, ResumeStyle,
 };
+use charliebot_registry::context::FeatureContext;
 use charliebot_registry::sequence::SequenceTree;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, SequenceRef};
@@ -25,14 +29,29 @@ use charliebot_tasks::test_support::recovery_support::{self, Scripts, Stack, Syn
 use futures_util::future::BoxFuture;
 use tower::ServiceExt;
 
-/// A pool whose availability owner reads the empty state of a fresh home. These sites never record.
+/// A pool over the empty quota ledger of a fresh home. These sites never record.
 fn test_pool() -> BackendPool {
   let home = tempfile::tempdir().unwrap();
   BackendPool::new(
-    Arc::new(BackendAvailability::load(home.path()).unwrap()),
     Arc::new(Registry::new()),
-    Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+    Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+    Arc::new(RotationPositions::default()),
   )
+}
+
+/// Whether `backend_id` is cooling at now: the pool's option-level read of the quota ledger.
+fn cooling(features: &FeatureContext, backend_id: &str) -> anyhow::Result<bool> {
+  let cfg = features.config.get()?;
+  let pool = backend_pool::backend_pool(features)?;
+  Ok(pool.selector(&cfg).cooling_until(backend_id, &SelectionContext::new(UtcDateTime::now()))?.is_some())
+}
+
+/// The quota ledger's entry of the synthetic `fake` option, read from the harness's home.
+fn fake_ledger_entry(harness: &LoopHarness) -> anyhow::Result<LedgerEntry> {
+  QuotaLedger::open(&harness.stack.cfg.charliebot_home)
+    .active(&QuotaBucketKey::Option { option_id: "fake".to_string() }, UtcDateTime::now())?
+    .ok_or_else(|| anyhow::anyhow!("the fake option has no ledger entry"))
 }
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
@@ -548,13 +567,12 @@ async fn a_model_and_singleton_pool_select_the_same_improve_iteration_backend() 
 async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_message() -> anyhow::Result<()> {
   let harness = LoopHarness::new(&[], &[], Vec::new()).await?;
   let features = &harness.stack.features;
-  charliebot_agents::backend_availability::backend_availability(features)?.record(
+  backend_pool::backend_pool(features)?.record_member_failure(
     &*features.config.get()?,
-    &features.registry,
     "fake",
-    None,
-    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    CooldownReason::QuotaError.event_reason(),
     "synthetic quota error",
+    None,
   )?;
 
   harness.finish_loop(harness.start_loop(1)).await;
@@ -568,13 +586,12 @@ async fn a_cooling_model_refuses_an_improve_iteration_with_the_exhaustion_messag
 
   let pool_harness = LoopHarness::new(&["fake"], &[], Vec::new()).await?;
   let features = &pool_harness.stack.features;
-  charliebot_agents::backend_availability::backend_availability(features)?.record(
+  backend_pool::backend_pool(features)?.record_member_failure(
     &*features.config.get()?,
-    &features.registry,
     "fake",
-    None,
-    charliebot_agents::backend_availability::REASON_QUOTA_ERROR,
+    CooldownReason::QuotaError.event_reason(),
     "synthetic quota error",
+    None,
   )?;
   pool_harness.finish_loop(pool_harness.start_loop(1)).await;
   assert!(pool_harness.stack.run_records(&pool_harness.child.id)?.is_empty());
@@ -611,8 +628,7 @@ async fn a_launch_quota_failure_cools_the_only_member_with_its_reset() -> anyhow
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(harness.wake_count(), 1);
   assert!(harness.final_reports()[0]["summary"].as_str().unwrap().contains("launch refused with quota exhausted:"));
-  let availability = charliebot_agents::backend_availability::backend_availability(&harness.stack.features)?;
-  assert!(availability.out_until("quota").is_some(), "the spent member is recorded out");
+  assert!(cooling(&harness.stack.features, "quota")?, "the spent member is recorded out");
   Ok(())
 }
 
@@ -638,9 +654,8 @@ async fn a_cooling_pool_member_is_followed_by_the_next_member() -> anyhow::Resul
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("failed"), Some("success")]
   );
-  let availability = charliebot_agents::backend_availability::backend_availability(&harness.stack.features)?;
-  assert!(availability.out_until("quota").is_some(), "the spent member is recorded out");
-  assert!(availability.out_until("next").is_none(), "the member that answered is not recorded out");
+  assert!(cooling(&harness.stack.features, "quota")?, "the spent member is recorded out");
+  assert!(!cooling(&harness.stack.features, "next")?, "the member that answered is not recorded out");
   assert_eq!(
     command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?.status,
     command::LoopStatus::Blocked
@@ -686,11 +701,12 @@ async fn a_token_short_round_runs_again_on_the_next_member_without_recording_it_
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("success")]
   );
-  let availability = charliebot_agents::backend_availability::backend_availability(&harness.stack.features)?;
-  assert!(availability.out_until("short").is_none(), "a token shortage records no member out");
-  assert!(availability.out_until("short_again").is_none(), "a token shortage records no member out");
+  assert!(!cooling(&harness.stack.features, "short")?, "a token shortage records no member out");
+  assert!(!cooling(&harness.stack.features, "short_again")?, "a token shortage records no member out");
   let pool = backend_pool::backend_pool(&harness.stack.features)?;
-  let selected = pool.selector(&harness.stack.cfg).select("pool", &[])?.map(|member| member.id);
+  let selection = SelectionContext::new(UtcDateTime::now());
+  let selected =
+    pool.selector(&harness.stack.cfg).select("pool", &selection)?.choice.map(|choice| choice.slot.option_id);
   assert!(
     selected.as_deref().is_some_and(|member| member == "short" || member == "short_again"),
     "the exclusion ends with this retry chain: {selected:?}"
@@ -731,9 +747,8 @@ async fn a_keyed_round_that_loses_its_token_moves_to_the_next_member_without_rec
     harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
     [Some("success")]
   );
-  let availability = charliebot_agents::backend_availability::backend_availability(&harness.stack.features)?;
-  assert!(availability.out_until("lost").is_none(), "a lost forwarded token records no member out");
-  assert!(availability.out_until("next").is_none(), "the member that answered is not recorded out");
+  assert!(!cooling(&harness.stack.features, "lost")?, "a lost forwarded token records no member out");
+  assert!(!cooling(&harness.stack.features, "next")?, "the member that answered is not recorded out");
   Ok(())
 }
 
@@ -830,11 +845,9 @@ async fn a_textual_quota_error_without_an_adapter_failure_records_the_iteration_
 
   harness.finish_loop(harness.start_loop(3)).await;
 
-  let path = charliebot_core::home::backend_availability_path(&harness.stack.cfg.charliebot_home);
-  let state: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-  assert_eq!(state["fake"]["reason"], "iteration_failure", "{state}");
-  let detail = state["fake"]["detail"].as_str().expect("the record carries the blocker detail");
-  assert!(detail.contains("quota exceeded"), "{detail}");
+  let entry = fake_ledger_entry(&harness)?;
+  assert_eq!(entry.reason.event_reason(), "iteration_failure", "{entry:?}");
+  assert!(entry.detail.contains("quota exceeded"), "{}", entry.detail);
   Ok(())
 }
 
@@ -852,9 +865,8 @@ async fn a_refused_iteration_is_recorded_with_the_refusal_reason() -> anyhow::Re
 
   harness.finish_loop(harness.start_loop(3)).await;
 
-  let path = charliebot_core::home::backend_availability_path(&harness.stack.cfg.charliebot_home);
-  let state: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-  assert_eq!(state["fake"]["reason"], "access_refused", "{state}");
+  let entry = fake_ledger_entry(&harness)?;
+  assert_eq!(entry.reason.event_reason(), "access_refused", "{entry:?}");
   Ok(())
 }
 

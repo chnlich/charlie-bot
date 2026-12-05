@@ -21,17 +21,20 @@ use std::time::Duration;
 
 use anyhow::Context;
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
-use charliebot_agents::backend_availability::{self, BackendAvailability};
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::cli_base::CliHost;
-use charliebot_agents::model_pool::RotationPositions;
+use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
+use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_anthropic_compatible as anthropic_compatible;
 use charliebot_charlie_code as charlie_code;
 use charliebot_claude_code as claude_code;
+use charliebot_claude_code::ClaudeAccounts;
 use charliebot_claude_code::claude_accounts::{self, ClaudeAccountState};
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_claude_code::claude_metadata;
+use charliebot_claude_code::claude_pool;
 use charliebot_claude_code::claude_relay;
 use charliebot_claude_code::event_types as claude_events;
 use charliebot_claude_code::login_dirs;
@@ -42,6 +45,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types as ET;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_registry::Registry;
 use charliebot_registry::RegistryError;
 use charliebot_registry::backend::{
@@ -235,8 +239,9 @@ fn register_scripted_claude(registry: &mut Registry) -> Result<(), RegistryError
     .with(|cell| cell.borrow_mut().take())
     .expect("the test sets the Claude account state before registering");
   let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
-    Arc::new(ClaudeCodeLifecycle::with_state(state));
-  registry.backend_type(scripted_type("cc-claude", Some(lifecycle)))
+    Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
+  registry.backend_type(scripted_type("cc-claude", Some(lifecycle)))?;
+  registry.account_provider("cc-claude", Arc::new(ClaudeAccounts::new(state)))
 }
 
 /// A registry of the scripted types, with `cc-claude` driving the given account state.
@@ -424,32 +429,25 @@ fn make_transcript(config_dir: &Path, session_id: &str) -> anyhow::Result<PathBu
 }
 
 /// One `backends.options` entry of a test's configuration. A scripted option names its harness by `token`.
-fn option_yaml(id: &str, backend_type: &str, token: Option<&str>, account_pool: Option<&str>) -> String {
-  option_yaml_with_model(id, backend_type, "test-model", token, account_pool)
+fn option_yaml(id: &str, backend_type: &str, token: Option<&str>) -> String {
+  option_yaml_with_model(id, backend_type, "test-model", token)
 }
 
 /// One option's YAML with its model named, so a test can give two options two rejection families.
-fn option_yaml_with_model(
-  id: &str,
-  backend_type: &str,
-  model: &str,
-  token: Option<&str>,
-  account_pool: Option<&str>,
-) -> String {
+fn option_yaml_with_model(id: &str, backend_type: &str, model: &str, token: Option<&str>) -> String {
   let token = token.map(|token| format!("      {TOKEN_FIELD}: {token}\n")).unwrap_or_default();
-  let pool = account_pool.map(|pool| format!("      account_pool: {pool}\n")).unwrap_or_default();
   let endpoint = if backend_type == "cc-anthropic-compatible" {
     "      api_base: https://api.synthetic.example\n      context_window: 409600\n"
   } else {
     ""
   };
-  let fields = format!("{token}{pool}{endpoint}");
+  let fields = format!("{token}{endpoint}");
   format!("    - id: {id}\n      label: {id}\n      type: {backend_type}\n      model: {model}\n{fields}")
 }
 
-/// The `config.yaml` of a test: the Claude accounts under the root with their credentials, the pools, and the options.
+/// The `config.yaml` of a test: the Claude accounts under the root with their credentials, and the options.
 /// A test with no Claude account leaves the accounts section out, as its registry does not register it.
-fn config_text(root: &Root, labels: &[&str], pools: &[(&str, &[&str])], options: &[String]) -> anyhow::Result<String> {
+fn config_text(root: &Root, labels: &[&str], options: &[String]) -> anyhow::Result<String> {
   // The sessions here have no metadata; a zero cap starts no session cgroup, so no spawn walks the task-parent chain.
   let mut text = format!(
     "paths:\n  worktree_dir: {}\nserver:\n  session_memory_max_mb: 0\n",
@@ -460,12 +458,6 @@ fn config_text(root: &Root, labels: &[&str], pools: &[(&str, &[&str])], options:
     for label in labels {
       plant_credentials(&root.claude(label))?;
       text.push_str(&format!("    - label: {label}\n      config_dir: {}\n", root.claude(label).display()));
-    }
-    if !pools.is_empty() {
-      text.push_str("  claude_pools:\n");
-      for (name, members) in pools {
-        text.push_str(&format!("    {name}: [{}]\n", members.join(", ")));
-      }
     }
   }
   if options.is_empty() {
@@ -479,13 +471,12 @@ fn config_text(root: &Root, labels: &[&str], pools: &[(&str, &[&str])], options:
   Ok(text)
 }
 
-/// The option id of the pooled Fable backend, which draws from the first account pool when pools are given.
+/// The option id of the pooled Fable backend, which draws from every login of `accounts.claude`.
 const POOLED: &str = "claude-fable-5";
 
-/// The pooled relay option's configuration over `labels` and `pools`, with its scripted token.
-fn pooled_config(root: &Root, labels: &[&str], pools: &[(&str, &[&str])], token: &str) -> anyhow::Result<String> {
-  let pool = pools.first().map(|(name, _)| *name);
-  config_text(root, labels, pools, &[option_yaml(POOLED, "cc-claude", Some(token), pool)])
+/// The pooled relay option's configuration over `labels`, with its scripted token.
+fn pooled_config(root: &Root, labels: &[&str], token: &str) -> anyhow::Result<String> {
+  config_text(root, labels, &[option_yaml(POOLED, "cc-claude", Some(token))])
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +519,8 @@ impl Setup {
     let startup = Arc::new(StartupState::default());
     startup
       .insert(AgentBaseEnvironment { values: charliebot_agents::gh_wrapper::stub_environment(&home, "/usr/bin") })?;
+    // The owners the server attaches at startup: the pool the Claude lifecycle is bound to, over this test's home.
+    insert_owners(&startup, &home, Arc::clone(&registry), true)?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
       .ancestors()
       .nth(4)
@@ -642,7 +635,7 @@ async fn test_worker_relays_a_rejected_run_onto_another_account() -> anyhow::Res
     exits(&[assistant_text("working"), rate_limit("rejected", 1.0)], 1),
     exits(&[assistant_text("done"), result()], 0),
   ]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -675,7 +668,7 @@ async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_zero() -
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -696,7 +689,7 @@ async fn test_worker_clean_end_after_a_rejection_is_not_relayed_at_exit_one() ->
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(vec![exits(&[assistant_text("done"), rate_limit("rejected", 1.0), result()], 1)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -712,62 +705,36 @@ async fn test_worker_raises_pool_exhausted_when_no_account_is_left() -> anyhow::
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("rejected", 1.0), None, None);
+  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("rejected", 1.0), None);
   let scripts = Scripts::new(vec![exits(&[rate_limit("rejected", 1.0)], 1)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
+  reject_login(&setup, "ext-1", &rate_limit_info("rejected", 1.0), None)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let error = refusal(task_worker.run().await.expect_err("the run is refused"));
 
-  assert!(error.message.contains("earliest reset"), "{}", error.message);
+  assert!(error.message.contains(POOLED), "{}", error.message);
+  assert!(error.resets_at.is_some(), "the refusal names the earliest recovery");
   assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Quota);
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_relay_stays_inside_the_option_pool() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.50), None, None);
-  let scripts =
-    Scripts::new(vec![exits(&[rate_limit("rejected", 1.0)], 1), exits(&[assistant_text("done"), result()], 0)]);
-  let pools: &[(&str, &[&str])] = &[("alpha", &["main", "ext-1"]), ("beta", &["ext-2"])];
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], pools, &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let builds = scripts.builds();
-  assert_eq!(account_dir(&builds[1]), Some(root.claude("ext-1").display().to_string().as_str()));
-  assert!(root.claude("ext-1").join("projects").join("slug").join(format!("{CC_ID}.jsonl")).exists());
-  assert!(claude_accounts::transcript_path(&root.claude("ext-2"), CC_ID)?.is_none());
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_pool_exhaustion_names_the_option_pool() -> anyhow::Result<()> {
+async fn test_worker_exhaustion_names_the_option() -> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(vec![exits(&[rate_limit("rejected", 1.0)], 1)]);
-  let pools: &[(&str, &[&str])] = &[("alpha", &["main"]), ("beta", &["ext-1", "ext-2"])];
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], pools, &scripts.token)?;
+  let config = pooled_config(&root, &["main"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let error = refusal(task_worker.run().await.expect_err("the run is refused"));
 
-  assert!(error.message.contains(claude_relay::POOL_EXHAUSTED_PHRASE), "{}", error.message);
-  assert!(
-    error.message.contains("'alpha'") && error.message.contains("earliest reset") && error.message.contains("UTC")
-  );
-  assert!(claude_accounts::transcript_path(&root.claude("ext-1"), CC_ID)?.is_none());
-  assert!(claude_accounts::transcript_path(&root.claude("ext-2"), CC_ID)?.is_none());
+  assert!(error.message.contains(POOLED), "{}", error.message);
+  assert!(error.resets_at.is_some(), "the refusal names the earliest recovery");
   Ok(())
 }
 
@@ -781,13 +748,13 @@ async fn test_worker_stops_after_the_relay_limit() -> anyhow::Result<()> {
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new((0..4).map(|_| exits(&[rate_limit("rejected", 1.0)], 1)).collect());
-  let config = pooled_config(&root, &["main", "a", "b", "c"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "a", "b", "c"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let error = refusal(task_worker.run().await.expect_err("the run is refused"));
 
-  assert!(error.message.contains(claude_relay::POOL_EXHAUSTED_PHRASE), "{}", error.message);
+  assert!(error.message.contains(POOLED), "{}", error.message);
   assert_eq!(
     error.failure,
     charliebot_registry::backend::MemberFailure::Quota,
@@ -810,7 +777,7 @@ async fn test_worker_relays_past_three_rejections_to_the_fifth_login_that_serves
   let mut scripts: Vec<String> = (0..4).map(|_| exits(&[rate_limit("rejected", 1.0)], 1)).collect();
   scripts.push(exits(&[assistant_text("done"), result()], 0));
   let scripts = Scripts::new(scripts);
-  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -837,7 +804,7 @@ async fn test_worker_single_model_session_with_every_login_rejected_ends_at_the_
     exits(&[rate_limit("rejected", 1.0)], 1),
     exits(&[rate_limit_resetting("rejected", 1.0, ext_reset)], 1),
   ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -845,7 +812,7 @@ async fn test_worker_single_model_session_with_every_login_rejected_ends_at_the_
 
   assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Quota);
   assert_eq!(error.resets_at.map(|reset| reset.into_inner().unix_timestamp()), Some(ext_reset));
-  assert!(error.message.contains("earliest reset"), "{}", error.message);
+  assert!(error.message.contains(POOLED), "{}", error.message);
   let labels: Vec<_> = scripts.builds().iter().map(|build| account_label(build).map(str::to_string)).collect();
   assert_eq!(labels, [Some("main".to_string()), Some("ext-1".to_string())]);
   assert_eq!(task_worker.account_relays(), 1);
@@ -870,7 +837,7 @@ async fn test_worker_stays_armed_without_a_below_line_account_and_completes() ->
     ],
     0,
   )]);
-  let config = pooled_config(&root, &["main"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -890,11 +857,11 @@ async fn test_worker_warning_relay_lands_strictly_below_the_line_in_the_tie_band
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   // ext-1 sits below the line (headroom 0.11); ext-2 sits at the line (headroom 0.095) with the older reading.
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.89), Some(reading_at(5)), None);
-  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.905), Some(reading_at(30)), None);
+  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.89), Some(reading_at(5)));
+  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.905), Some(reading_at(30)));
   let scripts =
     Scripts::new(vec![holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()]), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -916,11 +883,11 @@ async fn test_worker_falls_back_to_the_regular_select_when_the_below_line_target
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   // ext-1 is the gate's below-line destination; ext-2 already sits at the line.
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.85), Some(reading_at(0)), None);
-  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.92), Some(reading_at(0)), None);
+  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.85), Some(reading_at(0)));
+  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.92), Some(reading_at(0)));
   let scripts =
     Scripts::new(vec![holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()]), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
   let raised_state = Arc::clone(&state);
@@ -928,13 +895,7 @@ async fn test_worker_falls_back_to_the_regular_select_when_the_below_line_target
     while let Some(frame) = frames.recv().await {
       let frame: Value = serde_json::from_str(&frame)?;
       if frame["type"] == ET::USER {
-        claude_accounts::observe_rate_limit(
-          &raised_state,
-          "ext-1",
-          &rate_limit_info("allowed_warning", 0.95),
-          None,
-          None,
-        );
+        claude_accounts::observe_rate_limit(&raised_state, "ext-1", &rate_limit_info("allowed_warning", 0.95), None);
         return anyhow::Ok(true);
       }
     }
@@ -961,7 +922,7 @@ async fn test_worker_warning_relays_past_the_cap_with_below_line_destinations() 
     (0..4).map(|_| holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()])).collect();
   scripts.push(exits(&[result()], 0));
   let scripts = Scripts::new(scripts);
-  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -976,13 +937,13 @@ async fn test_worker_warning_relays_past_the_cap_with_below_line_destinations() 
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_worker_relay_limit_names_each_unavailable_account() -> anyhow::Result<()> {
+async fn test_worker_relay_limit_names_the_model_and_its_recovery() -> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let failed = "Failed to authenticate. Please run /login";
   let scripts = Scripts::new((0..4).map(|_| exits(&[lost_login(failed)], 1)).collect());
-  let config = pooled_config(&root, &["main", "a", "b", "c"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "a", "b", "c"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -996,10 +957,7 @@ async fn test_worker_relay_limit_names_each_unavailable_account() -> anyhow::Res
     "{message}"
   );
   assert!(message.ends_with("this run did not complete."), "{message}");
-  for label in ["main", "a", "b", "c"] {
-    assert!(message.contains(&format!("{label}: auth-failure cooldown until")), "{message}");
-  }
-  assert!(message.contains("UTC"), "{message}");
+  assert!(message.contains(POOLED), "{message}");
   assert_eq!(scripts.builds().len(), 1 + claude_relay::MAX_RELAYS_PER_TURN);
   Ok(())
 }
@@ -1013,7 +971,7 @@ async fn test_worker_login_failure_with_no_other_login_refuses_naming_the_accoun
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1)]);
-  let config = pooled_config(&root, &["main"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -1031,7 +989,7 @@ async fn test_worker_login_failure_marks_the_account_and_notifies_the_session() 
   let state = Arc::new(ClaudeAccountState::new());
   let scripts =
     Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let notices: Arc<Mutex<Vec<Value>>> = Arc::default();
   let mut task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
@@ -1044,7 +1002,7 @@ async fn test_worker_login_failure_marks_the_account_and_notifies_the_session() 
   assert_eq!(task_worker.run().await?, 0);
 
   let main = setup.cfg.accounts.claude[0].clone();
-  assert!(!claude_accounts::healthy(&state, &main, None));
+  assert!(login_skipped(&setup, POOLED, &main.label)?);
   let notices = notices.lock().expect("notices mutex is not poisoned").clone();
   let notice = notices.first().context("the session hears of the login failure")?;
   assert_eq!(notice["type"], claude_events::CLAUDE_ACCOUNT_LOGIN_REQUIRED);
@@ -1065,7 +1023,7 @@ async fn test_worker_login_refusal_result_relays_to_the_next_login() -> anyhow::
   let failed = "Failed to authenticate. API Error: 401 Not allowed to access model due to tags configuration.";
   let refused = json!({"type": ET::RESULT, "subtype": "error", "is_error": true, "result": failed});
   let scripts = Scripts::new(vec![exits(&[lost_login(failed), refused], 1), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -1074,7 +1032,7 @@ async fn test_worker_login_refusal_result_relays_to_the_next_login() -> anyhow::
   assert_eq!(scripts.builds().len(), 2);
   assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"));
   let main = setup.cfg.accounts.claude[0].clone();
-  assert!(!claude_accounts::healthy(&state, &main, None));
+  assert!(login_skipped(&setup, POOLED, &main.label)?);
   Ok(())
 }
 
@@ -1091,7 +1049,7 @@ async fn test_worker_relay_does_not_compact_the_task_context() -> anyhow::Result
     let mut big = assistant_text("big");
     big["message"]["usage"] = json!({"input_tokens": 10, "cache_read_input_tokens": prompt_tokens - 10});
     let scripts = Scripts::new(vec![exits(&[big, rate_limit("rejected", 1.0)], 1), exits(&[result()], 0)]);
-    let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+    let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
     let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
     let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
@@ -1108,19 +1066,48 @@ async fn test_worker_relay_does_not_compact_the_task_context() -> anyhow::Result
 // A rejected login moves the run; a row waits until no login can serve the model
 // ---------------------------------------------------------------------------
 
-/// Attaches the availability owner over the test's home, as the server does, so the test can read and write rows.
-fn attach_availability(setup: &Setup, root: &Root) -> anyhow::Result<()> {
-  setup.features.startup.insert(BackendAvailability::load(&root.home())?)?;
-  Ok(())
+/// Records a failed run's quota failure the way the execution layer does, for the pooled option, and returns the
+/// option's recovery.
+fn record_failure(setup: &Setup, resets_at: Option<UtcDateTime>, message: &str) -> anyhow::Result<OffsetDateTime> {
+  let pool = setup.features.startup.require::<BackendPool>()?;
+  let entry = pool.record_member_failure(
+    &setup.cfg,
+    POOLED,
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+    message,
+    resets_at,
+  )?;
+  Ok(entry.out_until.into_inner())
 }
 
-/// Records a failed run's quota failure the way the execution layer does, for the pooled option, and returns the row's
-/// reset.
-fn record_failure(setup: &Setup, resets_at: Option<UtcDateTime>, message: &str) -> anyhow::Result<OffsetDateTime> {
-  let availability = backend_availability::backend_availability(&setup.features)?;
-  availability
-    .record(&setup.cfg, &setup.features.registry, POOLED, resets_at, backend_availability::REASON_QUOTA_ERROR, message)?
-    .context("the failed run writes its row")
+/// The ledger entry that holds `option`'s own quota bucket at this instant, if any.
+fn option_entry(setup: &Setup, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
+  let pool = setup.features.startup.require::<BackendPool>()?;
+  let key = QuotaBucketKey::Option { option_id: option.to_string() };
+  pool.ledger().active(&key, UtcDateTime::now())
+}
+
+/// The instant `option`'s own quota bucket is out until, or `None` when the option is selectable now.
+fn option_out_until(setup: &Setup, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
+  Ok(option_entry(setup, option)?.map(|entry| entry.out_until.into_inner()))
+}
+
+/// Whether the pool's selection leaves `label` out of `option` at this instant.
+fn login_skipped(setup: &Setup, option: &str, label: &str) -> anyhow::Result<bool> {
+  let pool = setup.features.startup.require::<BackendPool>()?;
+  let selection = pool.selector(&setup.cfg).peek(option, &SelectionContext::new(UtcDateTime::now()))?;
+  Ok(selection.skipped.iter().any(|skip| skip.slot.account_label.as_deref() == Some(label)))
+}
+
+/// Holds `label` in the pool's ledger when `info` rejects it on `model`, as the run's relay watch holds a login.
+fn reject_login(setup: &Setup, label: &str, info: &Value, model: Option<&str>) -> anyhow::Result<()> {
+  let Some(rejection) = claude_accounts::rejection_of(info, model) else {
+    return Ok(());
+  };
+  let pool = setup.features.startup.require::<BackendPool>()?;
+  let option =
+    setup.cfg.backends.options.iter().find(|option| option.id == POOLED).context("the pooled option is configured")?;
+  claude_pool::record_rejection(&pool, &setup.cfg, option, label, &rejection, "rejected", UtcDateTime::now())
 }
 
 #[tokio::test]
@@ -1133,9 +1120,8 @@ async fn test_a_new_worker_run_rejected_on_main_moves_to_ext1_and_writes_no_row(
     exits(&[assistant_text("working"), rate_limit("rejected", 1.0), rejected_result()], 1),
     exits(&[assistant_text("done"), result()], 0),
   ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  attach_availability(&setup, &root)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   assert_eq!(task_worker.run().await?, 0);
@@ -1143,8 +1129,7 @@ async fn test_a_new_worker_run_rejected_on_main_moves_to_ext1_and_writes_no_row(
   let builds = scripts.builds();
   assert_eq!((account_label(&builds[0]), account_label(&builds[1])), (Some("main"), Some("ext-1")));
   assert_eq!(task_worker.account_relays(), 1);
-  let availability = backend_availability::backend_availability(&setup.features)?;
-  assert!(availability.row(POOLED).is_none(), "a login with headroom is left, so the model writes no row");
+  assert!(option_out_until(&setup, POOLED)?.is_none(), "a login with headroom is left, so the model writes no row");
   Ok(())
 }
 
@@ -1157,7 +1142,7 @@ async fn test_a_resumed_worker_run_rejected_on_main_relays_to_ext1_and_completes
   // Resume builds the backend for the stream translator and for the exit scan, and neither builds launch. The relay's
   // process is the only launch, so it takes the only script.
   let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   // The held process wrote its rejection to the raw log and exited, so the follow reads the log to its end.
   let data = root.data_dir();
@@ -1235,7 +1220,7 @@ async fn test_a_keyed_run_reattached_on_pooled_claude_follows_without_placement(
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, POOLED)?;
 
@@ -1251,8 +1236,8 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
-  let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token), None);
-  let config = config_text(&root, &[], &[], &[option])?;
+  let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token));
+  let config = config_text(&root, &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "claude-plain")?;
 
@@ -1267,8 +1252,8 @@ async fn test_a_keyed_run_reattached_on_plain_claude_code_follows_without_placem
 async fn test_a_keyed_run_reattached_on_codex_follows_without_placement() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(Vec::new());
-  let option = option_yaml("codex-keyed", "codex", Some(&scripts.token), None);
-  let config = config_text(&root, &[], &[], &[option])?;
+  let option = option_yaml("codex-keyed", "codex", Some(&scripts.token));
+  let config = config_text(&root, &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let (task_worker, spawns) = keyed_reattach(&setup, &root, "codex-keyed")?;
 
@@ -1286,7 +1271,7 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, POOLED, &lost, true)?;
@@ -1307,8 +1292,8 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
   let root = Root::new()?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(Vec::new());
-  let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token), None);
-  let config = config_text(&root, &[], &[], &[option])?;
+  let option = option_yaml("claude-plain", "cc-claude", Some(&scripts.token));
+  let config = config_text(&root, &[], &[option])?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let lost = [lost_login("Failed to authenticate: OAuth token revoked."), auth_failed_result()];
   let (task_worker, spawns) = reattach_run(&setup, &root, "claude-plain", &lost, false)?;
@@ -1332,7 +1317,7 @@ async fn test_a_rejection_moves_the_run_to_the_login_with_headroom_and_the_next_
     exits(&[assistant_text("done"), result()], 0),
     exits(&[assistant_text("next"), result()], 0),
   ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let first = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
   assert_eq!(first.run().await?, 0);
@@ -1356,19 +1341,18 @@ async fn test_all_logins_rejected_writes_the_row_to_the_earliest_reset() -> anyh
   // ext-1 resets two hours out and main three hours out, so the model's row runs to ext-1's reset, the earliest.
   let ext_reset = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
   let ext_info = rate_limit_resetting("rejected", 1.0, ext_reset)["rate_limit_info"].clone();
-  claude_accounts::observe_rate_limit(&state, "ext-1", &ext_info, None, None);
+  claude_accounts::observe_rate_limit(&state, "ext-1", &ext_info, None);
   let scripts = Scripts::new(vec![exits(&[rate_limit("rejected", 1.0), rejected_result()], 1)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  attach_availability(&setup, &root)?;
+  reject_login(&setup, "ext-1", &ext_info, None)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let refused = refusal(task_worker.run().await.expect_err("no login is left for the model"));
   let until = record_failure(&setup, refused.resets_at, &refused.message)?;
 
   assert_eq!(until, OffsetDateTime::from_unix_timestamp(ext_reset)?);
-  let availability = backend_availability::backend_availability(&setup.features)?;
-  assert_eq!(availability.out_until(POOLED), Some(until));
+  assert_eq!(option_out_until(&setup, POOLED)?, Some(until));
   Ok(())
 }
 
@@ -1386,10 +1370,10 @@ async fn test_a_fable_week_rejection_holds_only_its_family() -> anyhow::Result<(
   ]);
   let token = scripts.token.as_str();
   let options = [
-    option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(token), None),
-    option_yaml_with_model("opus-option", "cc-claude", "claude-opus-5", Some(token), None),
+    option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(token)),
+    option_yaml_with_model("opus-option", "cc-claude", "claude-opus-5", Some(token)),
   ];
-  let config = config_text(&root, &["main", "ext-1"], &[], &options)?;
+  let config = config_text(&root, &["main", "ext-1"], &options)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
   let fable = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
   assert_eq!(fable.run().await?, 0);
@@ -1397,8 +1381,8 @@ async fn test_a_fable_week_rejection_holds_only_its_family() -> anyhow::Result<(
   assert_eq!(opus.run().await?, 0);
 
   assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"), "the fable run moved to the other login");
-  assert!(claude_accounts::rejected_until(&state, "main", Some("claude-fable-5"), None).is_some());
-  assert!(claude_accounts::rejected_until(&state, "main", Some("claude-opus-5"), None).is_none());
+  assert!(login_skipped(&setup, POOLED, "main")?);
+  assert!(!login_skipped(&setup, "opus-option", "main")?);
   Ok(())
 }
 
@@ -1409,9 +1393,8 @@ async fn test_a_temporary_529_result_keeps_the_thirty_minute_row() -> anyhow::Re
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
   let scripts = Scripts::new(vec![exits(&[assistant_text("working"), overloaded_result()], 1)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  attach_availability(&setup, &root)?;
   let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
 
   let error = task_worker.run().await.expect_err("an overloaded login fails the run");
@@ -1422,13 +1405,12 @@ async fn test_a_temporary_529_result_keeps_the_thirty_minute_row() -> anyhow::Re
 
   let remaining = until - OffsetDateTime::now_utc();
   assert!(
-    remaining > TimeDuration::minutes(29) && remaining <= backend_availability::DEFAULT_COOLDOWN,
+    remaining > TimeDuration::minutes(29) && remaining <= DEFAULT_COOLDOWN,
     "the row runs for the cooldown, not to a pool reset: {remaining:?}"
   );
-  let availability = backend_availability::backend_availability(&setup.features)?;
   assert_eq!(
-    availability.row(POOLED).map(|row| row.reason),
-    Some(backend_availability::REASON_QUOTA_ERROR.to_string())
+    option_entry(&setup, POOLED)?.map(|entry| entry.reason.event_reason().to_string()),
+    Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR.to_string())
   );
   Ok(())
 }
@@ -1449,7 +1431,7 @@ fn config_text_with_group(
   group: (&str, &[&str]),
   options: &[String],
 ) -> anyhow::Result<String> {
-  let mut text = config_text(root, labels, &[], options)?;
+  let mut text = config_text(root, labels, options)?;
   let (id, members) = group;
   text.push_str(&format!(
     "  pools:\n    - id: {id}\n      label: {id}\n      rule: priority\n      members: [{}]\n",
@@ -1469,11 +1451,11 @@ async fn group_fixture(
   let options = [
     format!(
       "{}      billing: subscription\n",
-      option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(&scripts.token), None)
+      option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(&scripts.token))
     ),
     format!(
       "{}      billing: payg\n",
-      option_yaml_with_model(METERED, "worker_script", "metered-model", Some(&scripts.token), None)
+      option_yaml_with_model(METERED, "worker_script", "metered-model", Some(&scripts.token))
     ),
   ];
   let config = config_text_with_group(root, &["main", "ext-1"], (GROUP, &[POOLED, METERED]), &options)?;
@@ -1481,8 +1463,6 @@ async fn group_fixture(
   // The pool_member session slot, which the server registers at startup: a pool switch writes it.
   registry.register_package("features.model_pool", charliebot_agents::model_pool::register)?;
   let setup = Setup::new(root, registry, &config)?;
-  attach_availability(&setup, root)?;
-  setup.features.startup.insert(RotationPositions::default())?;
   let session = setup
     .features
     .store
@@ -1527,11 +1507,12 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
   let failure = QuotaFailure {
     resets_at: None,
     message: "You've hit your 5-hour limit".to_string(),
-    reason: Some(backend_availability::REASON_QUOTA_ERROR.to_string()),
+    reason: Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
   };
 
   // One login is rejected and the other still has headroom: the group keeps its Claude member and writes no row.
-  claude_accounts::observe_rate_limit(&state, "main", &rate_limit_info("rejected", 1.0), None, Some("claude-fable-5"));
+  claude_accounts::observe_rate_limit(&state, "main", &rate_limit_info("rejected", 1.0), None);
+  reject_login(&setup, "main", &rate_limit_info("rejected", 1.0), Some("claude-fable-5"))?;
   let kept = auto_switch::switch_member(
     &setup.features,
     GROUP,
@@ -1543,18 +1524,13 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
   )
   .await?;
   assert_eq!(kept, MemberSwitch::Moved { member: POOLED.to_string() }, "a login with headroom keeps the Claude member");
-  let availability = backend_availability::backend_availability(&setup.features)?;
-  assert!(availability.row(POOLED).is_none(), "a login can still run the model, so it writes no row");
+  assert!(option_out_until(&setup, POOLED)?.is_none(), "a login can still run the model, so it writes no row");
 
   // Every login is out: the model's row runs to the earliest reset and the group takes its metered member.
   let earliest_epoch = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
-  claude_accounts::observe_rate_limit(
-    &state,
-    "ext-1",
-    &rate_limit_resetting("rejected", 1.0, earliest_epoch)["rate_limit_info"].clone(),
-    None,
-    Some("claude-fable-5"),
-  );
+  let earliest_info = rate_limit_resetting("rejected", 1.0, earliest_epoch)["rate_limit_info"].clone();
+  claude_accounts::observe_rate_limit(&state, "ext-1", &earliest_info, None);
+  reject_login(&setup, "ext-1", &earliest_info, Some("claude-fable-5"))?;
   let moved = auto_switch::switch_member(
     &setup.features,
     GROUP,
@@ -1571,7 +1547,7 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
     "a spent login pool moves to the metered member"
   );
   let earliest = OffsetDateTime::from_unix_timestamp(earliest_epoch)?;
-  assert_eq!(availability.out_until(POOLED), Some(earliest), "the row runs to the login pool's earliest reset");
+  assert_eq!(option_out_until(&setup, POOLED)?, Some(earliest), "the row runs to the login pool's earliest reset");
   let events = setup.features.store.load_chat_events_sync(&meta.id)?;
   let change = events
     .iter()
@@ -1582,7 +1558,9 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
   assert_eq!(change["set"], GROUP);
   assert_eq!(
     change[charliebot_core::event_types::QUOTA_FAILOVER_RECOVERS_AT],
-    availability.out_until_minutes(POOLED).context("the written row states its reset")?
+    option_out_until(&setup, POOLED)?
+      .map(|at| format_minutes(UtcDateTime::from(at)))
+      .context("the written row states its reset")?
   );
   Ok(())
 }
@@ -1639,22 +1617,15 @@ async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_comp
   // The resume builds a translator for the follow and one for the exit scan, and neither launches. The relayed turn
   // is the only launch, so it takes the only script.
   let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &[], &scripts.token)?;
+  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  attach_availability(&setup, &root)?;
   // A manager turn's launch reads the session usage the server inserts at startup.
   setup.features.startup.insert(charliebot_usage::SessionUsage::new(
     Arc::clone(&setup.features.config),
     Arc::clone(&setup.features.store),
     Arc::clone(&setup.features.registry),
   ))?;
-  setup.features.startup.insert(RotationPositions::default())?;
-  let pool = Arc::new(BackendPool::new(
-    backend_availability::backend_availability(&setup.features)?,
-    Arc::clone(&setup.features.registry),
-    setup.features.startup.require::<RotationPositions>()?,
-  ));
-  setup.features.startup.insert(Arc::clone(&pool))?;
+  let pool = setup.features.startup.require::<BackendPool>()?;
   let queue = Arc::new(MasterQueue::new(pool));
 
   let session = setup
@@ -1777,7 +1748,7 @@ async fn test_launcher_build_still_fails_without_binaries() -> anyhow::Result<()
       option
     })
     .collect();
-  let config = config_text(&root, &[], &[], &options)?;
+  let config = config_text(&root, &[], &options)?;
   let setup = Setup::new(&root, registry, &config)?;
 
   for backend_type in types {
@@ -1797,7 +1768,7 @@ async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> a
   let root = Root::new()?;
   let mut registry = Registry::new();
   registry.register_package("test.claude_code", claude_code::register)?;
-  let config = config_text(&root, &[], &[], &[option_yaml("fable", "cc-claude", None, None)])?;
+  let config = config_text(&root, &[], &[option_yaml("fable", "cc-claude", None)])?;
   let setup = Setup::new(&root, registry, &config)?;
   let mut spec = setup.spec(&root, Some("fable"), None)?;
   spec.instructions_content = Some("rules".to_string());
@@ -1833,7 +1804,7 @@ async fn test_claude_resume_launch_still_passes_the_run_instructions_file() -> a
 async fn test_worker_writes_hang_diagnostics_and_emits_event() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(vec![holds(&[result()])]);
-  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
   let task_worker = setup
@@ -1871,7 +1842,7 @@ async fn test_worker_writes_hang_diagnostics_and_emits_event() -> anyhow::Result
 async fn test_worker_no_hang_diagnostics_does_not_write_file() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(vec![exits(&[], 0)]);
-  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let task_worker = setup.worker(setup.spec(&root, Some("worker"), None)?)?;
 
@@ -1888,7 +1859,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
   // Resume builds its backend twice, for the stream translator and for the exit scan, and each build takes one script.
   // Resume runs neither script.
   let scripts = Scripts::new(Vec::new());
-  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let mut frames = setup.features.store.subscribe("t1");
   let data = root.data_dir();
@@ -1950,7 +1921,7 @@ async fn test_resumed_run_captures_diagnostics_and_kills_its_live_process() -> a
 async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyhow::Result<()> {
   let root = Root::new()?;
   let scripts = Scripts::new(Vec::new());
-  let config = config_text(&root, &[], &[], &[option_yaml("worker", "worker_script", Some(&scripts.token), None)])?;
+  let config = config_text(&root, &[], &[option_yaml("worker", "worker_script", Some(&scripts.token))])?;
   let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
   let data = root.data_dir();
   fs::create_dir_all(&data)?;
@@ -2002,7 +1973,7 @@ async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyho
 async fn test_error_event_with_quota_pattern_raises_and_persists() -> anyhow::Result<()> {
   let root = Root::new()?;
   let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[], &[])?)?;
+    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
   let event = json!({"type": ET::ERROR, "message": "API Error: quota exceeded for project", "content": ""});
 
@@ -2020,7 +1991,7 @@ async fn test_error_event_with_quota_pattern_raises_and_persists() -> anyhow::Re
 async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_reset() -> anyhow::Result<()> {
   let root = Root::new()?;
   let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[], &[])?)?;
+    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
   // 2030-01-01T05:00:00Z.
   let resets_at = 1_893_512_400_i64;
@@ -2041,7 +2012,7 @@ async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_
 async fn test_a_rejected_rate_limit_event_under_a_relay_watch_never_raises() -> anyhow::Result<()> {
   let root = Root::new()?;
   let setup =
-    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[], &[])?)?;
+    Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config_text(&root, &[], &[])?)?;
   let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
   let event = json!({
     "type": ET::RATE_LIMIT_EVENT,
@@ -2069,8 +2040,8 @@ async fn test_a_rejected_rate_limit_event_under_a_relay_watch_never_raises() -> 
 fn anthropic_compatible_option_requires_a_resolved_model_and_keeps_its_endpoint() -> anyhow::Result<()> {
   let root = Root::new()?;
   fs::create_dir_all(root.home())?;
-  let option = option_yaml("anthro", "cc-anthropic-compatible", None, None);
-  fs::write(root.home().join("config.yaml"), config_text(&root, &[], &[], &[option])?)?;
+  let option = option_yaml("anthro", "cc-anthropic-compatible", None);
+  fs::write(root.home().join("config.yaml"), config_text(&root, &[], &[option])?)?;
   let mut registry = Registry::new();
   registry.register_package("backends.anthropic_compatible", anthropic_compatible::register)?;
   let config = registry.load_config(&root.home())?;
@@ -2092,7 +2063,7 @@ async fn test_non_claude_task_build_receives_no_claude_account() -> anyhow::Resu
   for backend_type in ["codex", "cc-anthropic-compatible"] {
     let root = Root::new()?;
     let scripts = Scripts::new(vec![exits(&[assistant_text("done")], 0)]);
-    let config = config_text(&root, &[], &[], &[option_yaml("variant", backend_type, Some(&scripts.token), None)])?;
+    let config = config_text(&root, &[], &[option_yaml("variant", backend_type, Some(&scripts.token))])?;
     let setup = Setup::new(&root, scripted_registry(&Arc::new(ClaudeAccountState::new()))?, &config)?;
     let task_worker = setup.worker(setup.spec(&root, Some("variant"), None)?)?;
 
@@ -2172,7 +2143,7 @@ fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
     .with(|cell| *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() }));
   let mut registry = Registry::new();
   registry.register_package("test.devin", register_test_devin)?;
-  let config = config_text(root, &[], &[], &[option_yaml("devin", "devin", None, None)])?;
+  let config = config_text(root, &[], &[option_yaml("devin", "devin", None)])?;
   Setup::new(root, registry, &config)
 }
 

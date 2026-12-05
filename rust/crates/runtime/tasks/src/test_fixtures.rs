@@ -32,15 +32,12 @@ pub fn insert_checkout(startup: &StartupState, checkout: &Path) {
 }
 
 /// The config.yaml of one cc-claude option `fable` on model `claude-fable-5-1`. With `account_dir`, the option draws
-/// on the pool `alpha`, whose one login `acct-a` keeps its transcripts in `account_dir`; without it, the option
-/// runs on the process login directory.
+/// on the one login `acct-a`, which keeps its transcripts in `account_dir`; without it, the option runs on the
+/// process login directory.
 pub fn claude_config(account_dir: Option<&Path>) -> String {
   let option = "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
   match account_dir {
-    Some(dir) => format!(
-      "{option}      account_pool: alpha\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n  claude_pools:\n    alpha: [acct-a]\n",
-      dir.display()
-    ),
+    Some(dir) => format!("{option}accounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n", dir.display()),
     None => option.to_string(),
   }
 }

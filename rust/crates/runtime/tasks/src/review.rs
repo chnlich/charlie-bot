@@ -5,9 +5,10 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_agents::backend_pool::BackendRoute;
-use charliebot_agents::model_pool::Selector;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::{ASSISTANT, ERROR, MESSAGE_CONTENT_POINTER, RESULT};
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, visit_events_from_end};
 use serde_json::Value;
 
@@ -120,7 +121,7 @@ pub struct ReviewScope<'a> {
 /// that already failed this work run's review. Return a diagnostic when no candidate is selectable.
 pub fn select_reviewer_backend(
   cfg: &CharlieBotConfig,
-  selector: &Selector<'_>,
+  selector: &SlotSelector<'_>,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<ReviewerBackendDecision> {
   let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends } = scope;
@@ -147,7 +148,7 @@ pub fn select_reviewer_backend(
   }
 
   if !tried_backends.iter().any(|backend| backend == worker_backend)
-    && let Some(option) = selector.select(worker_backend, tried_backends)?
+    && let Some(option) = option_of(selector, worker_backend, tried_backends)?
   {
     return Ok(ReviewerBackendDecision::Selected(reviewer_selection(
       option,
@@ -172,6 +173,13 @@ pub fn select_reviewer_backend(
   Ok(ReviewerBackendDecision::Unavailable { reason })
 }
 
+/// The option a selection of `backend` takes with the option ids `excluded` left out, `None` when no slot of it is
+/// selectable.
+fn option_of(selector: &SlotSelector<'_>, backend: &str, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
+  let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
+  Ok(selector.select(backend, &ctx)?.choice.map(|choice| choice.option))
+}
+
 #[derive(Clone, Copy)]
 enum ReviewTarget<'a> {
   Backend(&'a str),
@@ -179,10 +187,13 @@ enum ReviewTarget<'a> {
 }
 
 impl ReviewTarget<'_> {
-  fn select(self, selector: &Selector<'_>, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
+  fn select(self, selector: &SlotSelector<'_>, excluded: &[String]) -> anyhow::Result<Option<BackendOption>> {
     match self {
-      Self::Backend(backend) => selector.select(backend, excluded),
-      Self::Route(backends) => selector.ordered(backends, excluded),
+      Self::Backend(backend) => option_of(selector, backend, excluded),
+      Self::Route(backends) => {
+        let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
+        Ok(selector.ordered(backends, &ctx)?.map(|choice| choice.option))
+      }
     }
   }
 
@@ -227,7 +238,7 @@ fn reviewer_selection(
 
 fn reviewer_unavailable_reason(
   cfg: &CharlieBotConfig,
-  selector: &Selector<'_>,
+  selector: &SlotSelector<'_>,
   target: Option<ReviewTarget<'_>>,
   worker_backend: &str,
   tried_backends: &[String],
@@ -238,8 +249,9 @@ fn reviewer_unavailable_reason(
     members.push(worker_backend.to_string());
   }
   let mut lines = Vec::with_capacity(members.len());
+  let now = UtcDateTime::now();
   for backend in members {
-    let availability = selector.member_state_reason(&backend)?;
+    let availability = selector.member_state_reason(&backend, now)?;
     let state = if tried_backends.iter().any(|tried| tried == &backend) {
       // A tried reviewer that is out names its recovery time, as the writer backend does below.
       let role = if backend == worker_backend { "failed reviewer (writer backend)" } else { "failed reviewer" };
@@ -259,7 +271,7 @@ fn reviewer_unavailable_reason(
 /// Select a verify checker or cold reader with the call class's configured exclusions.
 pub fn select_checker_backend(
   cfg: &CharlieBotConfig,
-  selector: &Selector<'_>,
+  selector: &SlotSelector<'_>,
   class: CallClass,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<Option<ReviewerBackendSelection>> {
@@ -286,7 +298,8 @@ pub fn select_checker_backend(
       let Some(route) = route.filter(|route| !route.backends.is_empty()) else {
         return Ok(worker_fallback());
       };
-      let picked = selector.ordered(&route.backends, &excluded)?;
+      let ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+      let picked = selector.ordered(&route.backends, &ctx)?.map(|choice| choice.option);
       let Some(option) = picked else {
         return Ok(worker_fallback());
       };
@@ -294,7 +307,7 @@ pub fn select_checker_backend(
       return Ok(Some((option.id, Some(model), tried_backends.to_vec())));
     }
     Some(CallTarget::Backend(target)) => {
-      if let Some(option) = selector.select(target, &excluded)? {
+      if let Some(option) = option_of(selector, target, &excluded)? {
         let model = option.required_model("calls target").map_err(anyhow::Error::msg)?;
         let mut tried = tried_backends.to_vec();
         tried.push(option.id.clone());

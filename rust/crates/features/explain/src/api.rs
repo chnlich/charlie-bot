@@ -13,11 +13,13 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::Request;
 use axum::response::Response;
+use charliebot_agents::slot_selector::{Choice, SelectionContext, SlotSelector};
 use charliebot_compat::request_body::{self, BodyModel, Field, FieldType, RequestBody};
 use charliebot_compat::responses;
 use charliebot_compat::validation::{self, FieldError, Kind, Loc, Source};
 use charliebot_core::event_types;
 use charliebot_registry::FeatureContext;
+use charliebot_store::metadata::UtcDateTime;
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -45,11 +47,11 @@ pub async fn post_explain(
     Ok(model) => model,
     Err(response) => return *response,
   };
-  let option = match explain_backend(&features, &config, &model.backend) {
-    Ok(option) => option,
+  let choice = match explain_backend(&features, &config, &model.backend) {
+    Ok(choice) => choice,
     Err(response) => return *response,
   };
-  match explain::request_explain(&features, &session_id, model.event_index, option, config).await {
+  match explain::request_explain(&features, &session_id, model.event_index, choice, config).await {
     Ok((entry, created)) => {
       let status = if created { StatusCode::ACCEPTED } else { StatusCode::OK };
       responses::fast_json(status, &Value::Object(entry))
@@ -58,22 +60,22 @@ pub async fn post_explain(
   }
 }
 
-/// The option one explain request runs on. A model id uses the same selection filters as a one-member pool.
+/// The slot one explain request runs on. A model id uses the same selection filters as a one-member pool.
 fn explain_backend(
   features: &FeatureContext,
   cfg: &charliebot_core::config::CharlieBotConfig,
   backend_id: &str,
-) -> Result<charliebot_core::config::BackendOption, Box<Response>> {
+) -> Result<Choice, Box<Response>> {
   cfg
     .backends
     .check_backend_id(backend_id)
     .map_err(|error| Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": error}))))?;
-  let selector =
-    charliebot_agents::model_pool::Selector::from_features(features, cfg).map_err(|error| Box::new(failure(error)))?;
-  match selector.select(backend_id, &[]).map_err(|error| Box::new(failure(error)))? {
-    Some(option) => Ok(option),
+  let selector = SlotSelector::from_features(features, cfg).map_err(|error| Box::new(failure(error)))?;
+  let ctx = SelectionContext::new(UtcDateTime::now());
+  match selector.select(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?.choice {
+    Some(choice) => Ok(choice),
     None => {
-      let detail = selector.exhausted_message(backend_id).map_err(|error| Box::new(failure(error)))?;
+      let detail = selector.exhausted_message(backend_id, &ctx).map_err(|error| Box::new(failure(error)))?;
       Err(Box::new(responses::json(StatusCode::BAD_REQUEST, &json!({"detail": detail}))))
     }
   }
@@ -180,7 +182,8 @@ mod tests {
   use std::fs;
   use std::time::{Duration, SystemTime};
 
-  use charliebot_agents::backend_availability;
+  use charliebot_agents::backend_pool;
+  use charliebot_agents::quota_ledger::CooldownReason;
   use charliebot_core::timefmt;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
   use tower::ServiceExt;
@@ -263,8 +266,8 @@ mod tests {
     let home = Home::with_pool(vec![Start::Script(answer_script("Explained."))]);
     let cfg = home.features.config.get().unwrap();
     assert_eq!(
-      explain_backend(&home.features, &cfg, OPTION_ID).unwrap().id,
-      explain_backend(&home.features, &cfg, "auto").unwrap().id,
+      explain_backend(&home.features, &cfg, OPTION_ID).unwrap().option.id,
+      explain_backend(&home.features, &cfg, "auto").unwrap().option.id,
       "a model and its one-member pool select the same explain backend"
     );
     home.create_session("s1");
@@ -308,15 +311,14 @@ mod tests {
     let home = Home::with_pool(vec![]);
     home.create_session("s1");
     home.append_round("s1", Some("The answer.")).await;
-    backend_availability::backend_availability(&home.features)
+    backend_pool::backend_pool(&home.features)
       .unwrap()
-      .record(
+      .record_member_failure(
         &home.features.config.get().unwrap(),
-        &home.features.registry,
         OPTION_ID,
-        None,
-        backend_availability::REASON_QUOTA_ERROR,
+        CooldownReason::QuotaError.event_reason(),
         "synthetic quota error",
+        None,
       )
       .unwrap();
     for backend_id in [OPTION_ID, "auto"] {

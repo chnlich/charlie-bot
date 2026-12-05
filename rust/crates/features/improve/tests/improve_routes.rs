@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::insert_owners;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -74,21 +74,7 @@ fn feature_context_with_config(config_yaml: Option<&str>) -> (tempfile::TempDir,
     Box::new(move || load_credentials(&credential_home)),
   ));
   let startup = StartupState::default();
-  startup
-    .insert(
-      charliebot_agents::backend_availability::BackendAvailability::load(home.path())
-        .expect("the availability owner loads"),
-    )
-    .expect("the owner inserts once");
-  startup
-    .insert(BackendPool::new(
-      startup
-        .require::<charliebot_agents::backend_availability::BackendAvailability>()
-        .expect("the owner is in the startup state"),
-      Arc::clone(&registry),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-    ))
-    .expect("the pool inserts once");
+  insert_owners(&startup, home.path(), Arc::clone(&registry), true).expect("the pool owners insert once");
   let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
   (home, features)
 }

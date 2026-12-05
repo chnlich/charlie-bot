@@ -44,8 +44,8 @@ pub struct QuotaWindowReading {
 /// One login's live usage at one instant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsageReading {
-  /// When the source sampled the windows.
-  pub sampled_at: UtcDateTime,
+  /// When the source sampled the windows: the newest of its samples. `None` before the login has any sample.
+  pub sampled_at: Option<UtcDateTime>,
   /// The windows that had not reset by the read.
   pub windows: Vec<QuotaWindowReading>,
   /// When the login last produced a live usage event, for a source that streams them.
@@ -77,7 +77,8 @@ pub trait AccountProvider: Send + Sync {
     label: Option<&str>,
   ) -> anyhow::Result<Vec<QuotaBucketKey>>;
 
-  /// The live reading of `label` for `option` at `now`. `None` when the source has no reading for that login yet.
+  /// The live reading of `label` for `option` at `now`. `None` when the source does not read that login at all. A source
+  /// that reads a login's credentials reports them before the login's first sample: no `sampled_at`, and no windows.
   fn read_usage(
     &self,
     cfg: &CharlieBotConfig,

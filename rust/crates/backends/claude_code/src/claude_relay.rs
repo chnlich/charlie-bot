@@ -1,11 +1,12 @@
-//! Event decisions and transcript movement for Claude account relays.
+//! Event decisions for Claude account relays: the per-process watch that reads each rate-limit and authentication
+//! event, and the refusals a relay or a keyed round ends with.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_selector::SelectionContext;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, IS_ERROR, MESSAGE_CONTENT_POINTER, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
   RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_ALLOWED_WARNING, RATE_LIMIT_STATUS_REJECTED, RESULT,
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use time::Duration;
 
 use super::claude_accounts::ShortTokenLogin;
+use super::claude_pool;
 use super::{claude_accounts, event_types};
 
 pub const MAX_RELAYS_PER_TURN: usize = 3;
@@ -29,7 +31,6 @@ pub const RELAY_WARNING: &str = "warning";
 pub const LOGIN_FAILED: &str = "login_failed";
 pub const LOGIN_REASON_AUTH_FAILED: &str = "auth_failed";
 pub const LOGIN_REASON_EMPTY_CREDENTIALS: &str = "empty_credentials";
-pub const POOL_EXHAUSTED_PHRASE: &str = "Claude account pool has no available account";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision {
@@ -48,17 +49,16 @@ impl Decision {
   }
 }
 
-/// Per-process quota and authentication watch. A keyed round's watch records the readings and the decision.
-/// It never arms the warning relay.
-/// The round's token lives on its improve host, so no second login can take the round over.
-/// A process whose last result reports no error and is followed by no assistant or user event ended cleanly: it is not
-/// relayed, whatever its exit code.
+/// Per-process quota and authentication watch. A keyed round's watch records the readings, the rejections and the
+/// decision. It never arms the warning relay: the round's token lives on its improve host, so no second login can take
+/// the round over. A process whose last result reports no error and is followed by no assistant or user event ended
+/// cleanly: it is not relayed, whatever its exit code.
 pub struct RelayWatch {
   label: String,
-  model: Option<String>,
+  option: BackendOption,
   cfg: Arc<CharlieBotConfig>,
+  pool: Arc<BackendPool>,
   state: Arc<claude_accounts::ClaudeAccountState>,
-  account_pool: Option<String>,
   now: Option<UtcDateTime>,
   reason: Option<Decision>,
   armed: bool,
@@ -72,19 +72,19 @@ pub struct RelayWatch {
 impl RelayWatch {
   pub fn new(
     label: String,
-    model: Option<String>,
+    option: BackendOption,
     cfg: Arc<CharlieBotConfig>,
+    pool: Arc<BackendPool>,
     state: Arc<claude_accounts::ClaudeAccountState>,
-    account_pool: Option<String>,
     decision: Arc<Mutex<Option<String>>>,
     keyed: bool,
   ) -> Self {
     Self {
       label,
-      model,
+      option,
       cfg,
+      pool,
       state,
-      account_pool,
       now: None,
       reason: None,
       armed: false,
@@ -125,8 +125,20 @@ impl LaunchWatchTrait for RelayWatch {
           return false;
         };
         let moment = claude_accounts::now_or(self.now);
-        let reading =
-          claude_accounts::observe_rate_limit(&self.state, &self.label, info, Some(moment), self.model.as_deref());
+        let model = Some(self.option.model.as_str());
+        let reading = claude_accounts::observe_rate_limit(&self.state, &self.label, info, Some(moment));
+        if let Some(rejection) = claude_accounts::rejection_of(info, model) {
+          claude_pool::record_rejection(
+            &self.pool,
+            &self.cfg,
+            &self.option,
+            &self.label,
+            &rejection,
+            "rate limit rejected",
+            moment,
+          )
+          .expect("the quota ledger records a login's rejection");
+        }
         match info.get(RATE_LIMIT_STATUS).and_then(Value::as_str) {
           Some(RATE_LIMIT_STATUS_REJECTED) => {
             self.reason = Some(Decision::Rejected);
@@ -149,15 +161,9 @@ impl LaunchWatchTrait for RelayWatch {
       }
       _ if self.armed && self.reason.is_none() && is_tool_result_event(event) => {
         let moment = claude_accounts::now_or(self.now);
-        let destination = claude_accounts::unreserved_cool_destination(
-          &self.state,
-          &self.cfg,
-          self.model.as_deref(),
-          self.account_pool.as_deref(),
-          Some(moment),
-        )
-        .expect("validated Claude account pools remain readable during a process");
-        if destination.as_ref().is_none_or(|account| account.label == self.label) {
+        let other = claude_pool::other_login_selectable(&self.pool, &self.cfg, &self.option, &self.label, moment)
+          .expect("validated Claude logins remain readable during a process");
+        if !other {
           // The reservations leave no login over the line: the run holds here instead of relaying.
           if !self.held_logged {
             self.held_logged = true;
@@ -227,35 +233,6 @@ fn timestamp(value: f64) -> UtcDateTime {
   UtcDateTime::parse(&text).expect("RFC3339 timestamp parses")
 }
 
-fn pool_detail(
-  state: &claude_accounts::ClaudeAccountState,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  now: Option<UtcDateTime>,
-  account_pool: Option<&str>,
-) -> anyhow::Result<String> {
-  let detail = if let Some(reset) = claude_accounts::earliest_reset(state, cfg, model, now, account_pool)? {
-    format!("earliest reset {}", claude_accounts::clock_text(reset))
-  } else {
-    claude_accounts::unavailable_detail(state, cfg, now, account_pool)?
-  };
-  let detail = if detail.is_empty() { "no unavailability recorded" } else { &detail };
-  Ok(account_pool.map_or_else(|| detail.to_string(), |pool| format!("pool '{pool}'; {detail}")))
-}
-
-pub fn pool_exhausted_message(
-  state: &claude_accounts::ClaudeAccountState,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  now: Option<UtcDateTime>,
-  account_pool: Option<&str>,
-) -> anyhow::Result<String> {
-  Ok(format!(
-    "{POOL_EXHAUSTED_PHRASE} ({}); this run did not complete.",
-    pool_detail(state, cfg, model, now, account_pool)?
-  ))
-}
-
 /// What a short login needs before a keyed round can start on it again. Only a renewal of its token restores its life,
 /// and the server knows no renewal time.
 fn token_renewal_clause() -> String {
@@ -276,96 +253,75 @@ pub fn token_short_message(short: &[ShortTokenLogin], now: UtcDateTime) -> Strin
 }
 
 /// The refusal of a keyed round that access-token life and a spent quota both hold out. It names each login that
-/// access-token life excludes, with its token's expiry, and the quota reset of each other login that a rejection holds
-/// out.
-pub fn keyed_pool_exhausted_message(
-  state: &claude_accounts::ClaudeAccountState,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  now: UtcDateTime,
-  account_pool: Option<&str>,
-  short: &[ShortTokenLogin],
-) -> anyhow::Result<String> {
-  let resets = claude_accounts::quota_reset_clause(state, cfg, model, now, account_pool, short)?;
-  let resets = if resets.is_empty() { String::new() } else { format!("; quota reset: {resets}") };
-  let pool = account_pool.map_or_else(String::new, |pool| format!("pool '{pool}'; "));
-  let short_clause = claude_accounts::short_token_clause(short, now);
-  Ok(format!(
-    "{POOL_EXHAUSTED_PHRASE} ({pool}access-token life short for this round: {short_clause}{resets}; {}); this run did \
-     not complete.",
+/// access-token life excludes, with its token's expiry, and the selection's own exhaustion.
+pub fn keyed_pool_exhausted_message(exhaustion: &str, short: &[ShortTokenLogin], now: UtcDateTime) -> String {
+  format!(
+    "{exhaustion}; access-token life short for this round: {}; {}.",
+    claude_accounts::short_token_clause(short, now),
     token_renewal_clause()
-  ))
+  )
 }
 
-pub fn relay_limit_message(
-  state: &claude_accounts::ClaudeAccountState,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  cap: usize,
-  account_pool: Option<&str>,
-) -> anyhow::Result<String> {
-  Ok(format!(
-    "Claude account relay limit reached ({cap} relays in one run; {}); this run did not complete.",
-    pool_detail(state, cfg, model, None, account_pool)?
-  ))
+/// The message a relay that the cap stops ends with.
+pub fn relay_limit_message(cap: usize, exhaustion: &str) -> String {
+  format!("Claude account relay limit reached ({cap} relays in one run; {exhaustion}); this run did not complete.")
 }
 
-/// The relay count at which the cap refuses the next relay for `decision`. A quota rejection walks the pool once, so
-/// its cap is the pool's login count. The warning and login-failure decisions keep [`MAX_RELAYS_PER_TURN`].
-fn relay_cap(cfg: &CharlieBotConfig, decision: &str, account_pool: Option<&str>) -> anyhow::Result<usize> {
-  if decision == RELAY_REJECTED {
-    Ok(claude_accounts::pool_accounts(cfg, account_pool)?.len())
-  } else {
-    Ok(MAX_RELAYS_PER_TURN)
-  }
+/// The relay count at which the cap refuses the next relay for `decision`. A quota rejection walks the logins once, so
+/// its cap is the login count. The warning and login-failure decisions keep [`MAX_RELAYS_PER_TURN`].
+fn relay_cap(cfg: &CharlieBotConfig, decision: &str) -> anyhow::Result<usize> {
+  if decision == RELAY_REJECTED { Ok(claude_accounts::pool(cfg)?.len()) } else { Ok(MAX_RELAYS_PER_TURN) }
 }
 
 /// The refusal the relay cap produces, or `None` when the cap does not stop this relay. A warning decision whose
-/// pool still holds a login below the 90% line relays past the cap. Every other decision at the cap refuses the
-/// launch. A quota decision with no login below the line marks the pool's quota exhausted, with the earliest reset
-/// its rejections stated, so the caller records the member out. With a login below the line the refusal is not a
-/// quota fact. An authentication failure is not a quota fact and refuses without the mark.
+/// option still holds a login the selection can take relays past the cap. Every other decision at the cap refuses the
+/// launch. A quota decision with no login to take marks the option's quota exhausted, with the earliest reset its
+/// logins state, so the caller records the member out. An authentication failure is not a quota fact and refuses
+/// without the mark.
 pub fn relay_cap_refusal(
-  state: &ClaudeAccountStateRef,
+  pool: &BackendPool,
   cfg: &CharlieBotConfig,
-  model: Option<&str>,
+  option: &BackendOption,
   relays: usize,
   decision: &str,
-  account_pool: Option<&str>,
+  now: UtcDateTime,
 ) -> anyhow::Result<Option<LaunchRefused>> {
-  let cap = relay_cap(cfg, decision, account_pool)?;
+  let cap = relay_cap(cfg, decision)?;
   if relays < cap {
     return Ok(None);
   }
-  let has_cool_destination = claude_accounts::cool_destination(state, cfg, model, account_pool, None)?.is_some();
-  if decision == RELAY_WARNING && has_cool_destination {
+  let has_destination = claude_pool::other_login_selectable(pool, cfg, option, "", now)?;
+  if decision == RELAY_WARNING && has_destination {
     return Ok(None);
   }
-  let exhausted = decision != LOGIN_FAILED && !has_cool_destination;
+  let exhausted = decision != LOGIN_FAILED && !has_destination;
+  let selector = pool.selector(cfg);
+  let detail = selector.exhausted_message(&option.id, &SelectionContext::new(now))?;
   Ok(Some(LaunchRefused {
-    message: relay_limit_message(state, cfg, model, cap, account_pool)?,
+    message: relay_limit_message(cap, &detail),
     failure: if exhausted { MemberFailure::Quota } else { MemberFailure::Other },
-    resets_at: if exhausted { claude_accounts::earliest_reset(state, cfg, model, None, account_pool)? } else { None },
+    resets_at: if exhausted { selector.cooling_until(&option.id, &SelectionContext::new(now))? } else { None },
   }))
 }
 
 /// The refusal that ends a keyed round on its relay decision. The round's token reached its improve host once, at launch,
-/// so the round cannot move to another login. A spent quota ends it as a quota failure with the pool's earliest reset, so
-/// the pool moves the round to its next member. A lost login ends it as a token shortage: the next member is tried
+/// so the round cannot move to another login. A spent quota ends it as a quota failure with the option's earliest reset,
+/// so the pool moves the round to its next member. A lost login ends it as a token shortage: the next member is tried
 /// without recording any member out.
 pub fn keyed_round_refusal(
-  state: &ClaudeAccountStateRef,
+  pool: &BackendPool,
   cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  account_pool: Option<&str>,
+  option: &BackendOption,
+  label: &str,
   decision: &str,
+  now: UtcDateTime,
 ) -> anyhow::Result<LaunchRefused> {
   match decision {
     RELAY_REJECTED => Ok(LaunchRefused {
       message: "a keyed round's login rejected a request on quota; its token is forwarded once, so the round ends here"
         .to_string(),
       failure: MemberFailure::Quota,
-      resets_at: claude_accounts::earliest_reset(state, cfg, model, None, account_pool)?,
+      resets_at: claude_pool::login_recovery(pool, cfg, option, label, now)?,
     }),
     LOGIN_FAILED => Ok(LaunchRefused {
       message: "a keyed round's login was refused; its token is forwarded once, so the round ends here".to_string(),
@@ -397,111 +353,49 @@ pub fn login_required_event(account: &charliebot_core::accounts::ClaudeAccount, 
   })
 }
 
-pub struct RelayMove {
-  pub account: Option<charliebot_core::accounts::ClaudeAccount>,
-  pub error: Option<String>,
-  pub refused_holder: Option<charliebot_core::accounts::ClaudeAccount>,
-  pub pool_exhausted: bool,
-  /// The reservation the pick registered on the login it chose, held by the launch that adopts the move.
-  pub handle: Option<Arc<claude_accounts::ReservationHandle>>,
-}
-
-/// The move of a run that has launched on no login but `current`.
-#[allow(clippy::too_many_arguments)]
-pub fn relay_move(
-  state: &ClaudeAccountStateRef,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  current: &charliebot_core::accounts::ClaudeAccount,
-  session_id: Option<&str>,
-  now: Option<UtcDateTime>,
-  account_pool: Option<&str>,
-  run_id: &str,
-) -> anyhow::Result<RelayMove> {
-  relay_move_excluding(state, cfg, model, current, &HashSet::new(), session_id, now, account_pool, run_id)
-}
-
-/// The move of a run off `current` to a login of its pool. `used` holds the logins the run has launched on.
-/// The move never picks one of them, `current` included, so each login serves a run at most once.
-#[allow(clippy::too_many_arguments)]
-pub fn relay_move_excluding(
-  state: &ClaudeAccountStateRef,
-  cfg: &CharlieBotConfig,
-  model: Option<&str>,
-  current: &charliebot_core::accounts::ClaudeAccount,
-  used: &HashSet<String>,
-  session_id: Option<&str>,
-  now: Option<UtcDateTime>,
-  account_pool: Option<&str>,
-  run_id: &str,
-) -> anyhow::Result<RelayMove> {
-  let Some(session_id) = session_id.filter(|id| !id.is_empty()) else {
-    return Ok(RelayMove {
-      account: None,
-      error: Some("Claude account relay impossible: the run produced no session id to resume.".to_string()),
-      refused_holder: None,
-      pool_exhausted: false,
-      handle: None,
-    });
-  };
-  let mut exclude = used.clone();
-  exclude.insert(current.label.clone());
-  let reservation = claude_accounts::reserve_pick(state, cfg, model, &exclude, None, now, account_pool, run_id)?;
-  let Some(pick) = reservation else {
-    return Ok(RelayMove {
-      account: None,
-      error: Some(pool_exhausted_message(state, cfg, model, now, account_pool)?),
-      refused_holder: None,
-      pool_exhausted: true,
-      handle: None,
-    });
-  };
-  let next = pick.account;
-  match claude_accounts::move_transcript(session_id, Path::new(&current.config_dir), Path::new(&next.config_dir)) {
-    Ok(_) => Ok(RelayMove {
-      account: Some(next),
-      error: None,
-      refused_holder: None,
-      pool_exhausted: false,
-      handle: Some(pick.handle),
-    }),
-    Err(error) => {
-      let refused = claude_accounts::is_newer_transcript_refusal(&error);
-      Ok(RelayMove {
-        account: None,
-        error: Some(format!("Claude account relay failed: {error}")),
-        refused_holder: refused.then_some(next),
-        pool_exhausted: false,
-        handle: refused.then_some(pick.handle),
-      })
-    }
-  }
-}
-
-pub type ClaudeAccountStateRef = Arc<claude_accounts::ClaudeAccountState>;
-
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_core::config::CharlieBotConfig;
-  use charliebot_registry::Registry;
+  use charliebot_core::config::BackendOption;
 
+  use crate::account_provider::account_bucket;
   use crate::login_dirs;
+  use crate::test_support::PoolFixture;
 
   use super::*;
 
-  fn config(home: &std::path::Path) -> Arc<CharlieBotConfig> {
-    std::fs::write(
-      home.join("config.yaml"),
-      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\naccounts:\n  claude: []\n",
-    )
-    .unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::register).unwrap();
-    Arc::new(registry.load_config(home).unwrap())
+  /// The owners of a Claude home whose logins are `accounts`, over the `fable` option.
+  fn owners(home: &std::path::Path, accounts: &[(&str, &std::path::Path)]) -> PoolFixture {
+    crate::test_support::pool_fixture(home, &crate::test_support::claude_config(accounts)).unwrap()
   }
 
+  /// The option of the fixture's first backend option.
+  fn option_of(fixture: &PoolFixture) -> BackendOption {
+    fixture.cfg.backends.options[0].clone()
+  }
+
+  /// Observes a rate-limit event for `label` at `now`, and holds the login as the event's rejection does, in the ledger.
+  fn observe(fixture: &PoolFixture, label: &str, info: &Value, now: UtcDateTime) {
+    claude_accounts::observe_rate_limit(&fixture.state, label, info, Some(now));
+    let option = option_of(fixture);
+    if let Some(rejection) = claude_accounts::rejection_of(info, Some(&option.model)) {
+      claude_pool::record_rejection(&fixture.pool, &fixture.cfg, &option, label, &rejection, "rejected", now).unwrap();
+    }
+  }
+
+  /// A relay watch of the `fable` login `synthetic`, over the fixture's pool and observation state.
+  fn watch(fixture: &PoolFixture, keyed: bool, decision: Arc<Mutex<Option<String>>>) -> RelayWatch {
+    RelayWatch::new(
+      "synthetic".to_string(),
+      option_of(fixture),
+      Arc::clone(&fixture.cfg),
+      Arc::clone(&fixture.pool),
+      Arc::clone(&fixture.state),
+      decision,
+      keyed,
+    )
+  }
   #[test]
   fn login_loss_requires_structured_api_error_fields_and_a_missing_or_401_status() {
     let cloudflare_403 = json!({
@@ -546,18 +440,9 @@ mod tests {
     std::fs::create_dir_all(&login).unwrap();
     std::fs::write(login.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
       .unwrap();
-    let cfg = pooled_config(home.path(), &[("synthetic", login.as_path())]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(home.path(), &[("synthetic", login.as_path())]);
     let decision = Arc::new(Mutex::new(None));
-    let mut watch = RelayWatch::new(
-      "synthetic".to_string(),
-      Some("claude-fable-5-1".to_string()),
-      Arc::new(cfg.clone()),
-      Arc::clone(&state),
-      Some("alpha".to_string()),
-      decision.clone(),
-      false,
-    );
+    let mut watch = watch(&fixture, false, decision.clone());
 
     assert!(!watch.observe(&json!({
       "type":"assistant",
@@ -569,50 +454,15 @@ mod tests {
     })));
     assert!(!watch.wants_next(1, ""));
     assert_eq!(decision.lock().unwrap().as_deref(), None);
-    let account = claude_accounts::account_by_label(&cfg, Some("synthetic")).unwrap().unwrap();
-    assert!(claude_accounts::healthy(&state, &account, None));
-  }
-
-  #[test]
-  fn watch_relays_a_rejection_after_process_exit() {
-    let home = tempfile::tempdir().unwrap();
-    let cfg = config(home.path());
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
-    let decision = Arc::new(Mutex::new(None));
-    let mut watch = RelayWatch::new(
-      "synthetic".to_string(),
-      Some("claude-fable-5-1".to_string()),
-      cfg,
-      state,
-      None,
-      decision.clone(),
-      false,
+    assert!(
+      fixture
+        .pool
+        .ledger()
+        .active(&account_bucket("synthetic", claude_accounts::ALL_MODELS), UtcDateTime::now())
+        .unwrap()
+        .is_none(),
+      "a refused request holds no login out"
     );
-    assert!(!watch.observe(&json!({
-      "type":"rate_limit_event", "rate_limit_info":{"status":"rejected"}
-    })));
-    assert!(watch.wants_next(1, ""));
-    assert_eq!(decision.lock().unwrap().as_deref(), Some(RELAY_REJECTED));
-  }
-
-  fn pooled_config(home: &std::path::Path, accounts: &[(&str, &std::path::Path)]) -> CharlieBotConfig {
-    let mut rows = String::new();
-    let mut labels = Vec::new();
-    for (label, directory) in accounts {
-      rows.push_str(&format!("    - label: {label}\n      config_dir: '{}'\n", directory.display()));
-      labels.push(*label);
-    }
-    std::fs::write(
-      home.join("config.yaml"),
-      format!(
-        "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n      account_pool: alpha\naccounts:\n  claude:\n{rows}  claude_pools:\n    alpha: [{}]\n",
-        labels.join(", ")
-      ),
-    )
-    .unwrap();
-    let mut registry = Registry::new();
-    registry.register_package("backends.claude_code", crate::register).unwrap();
-    registry.load_config(home).unwrap()
   }
 
   #[test]
@@ -630,8 +480,8 @@ mod tests {
     let spent = write_login("spent");
     let fresh = write_login("fresh");
     let accounts = [(spent.0.as_str(), spent.1.as_path()), (fresh.0.as_str(), fresh.1.as_path())];
-    let cfg = pooled_config(&home, &accounts);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &accounts);
+    let cfg = Arc::clone(&fixture.cfg);
     let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
     let reset = UtcDateTime::parse("2030-01-01T00:00:00Z").unwrap().into_inner().unix_timestamp() as f64;
     let rejected = json!({
@@ -640,181 +490,85 @@ mod tests {
       "resetsAt": reset,
     });
     let below_line = json!({"unifiedWindows":{"five_hour":{"utilization":0.20}}});
-    claude_accounts::observe_rate_limit(&state, "spent", &rejected, Some(now), None);
-    claude_accounts::observe_rate_limit(&state, "fresh", &below_line, Some(now), None);
+    observe(&fixture, "spent", &rejected, now);
+    observe(&fixture, "fresh", &below_line, now);
 
     // The cap does not stop a relay while a login below the line can take over. A rejection's cap is the pool's login
     // count, which this pool of two logins sets at two.
-    let pool_logins = claude_accounts::pool_accounts(&cfg, None).unwrap().len();
+    let pool_logins = claude_accounts::pool(&cfg).unwrap().len();
     assert_eq!(pool_logins, 2);
     assert!(
-      relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), MAX_RELAYS_PER_TURN, RELAY_WARNING, None)
-        .unwrap()
-        .is_none()
+      relay_cap_refusal(
+        &fixture.pool,
+        &fixture.cfg,
+        &option_of(&fixture),
+        MAX_RELAYS_PER_TURN,
+        RELAY_WARNING,
+        UtcDateTime::now()
+      )
+      .unwrap()
+      .is_none()
     );
     assert!(
-      relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), pool_logins - 1, RELAY_REJECTED, None)
-        .unwrap()
-        .is_none()
+      relay_cap_refusal(
+        &fixture.pool,
+        &fixture.cfg,
+        &option_of(&fixture),
+        pool_logins - 1,
+        RELAY_REJECTED,
+        UtcDateTime::now()
+      )
+      .unwrap()
+      .is_none()
     );
 
     // A rejected relay at the pool's login count still refuses, but a login below the line is in the pool, so it is no
     // quota fact.
-    let refused_below_line =
-      relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), pool_logins, RELAY_REJECTED, None)
-        .unwrap()
-        .expect("the cap refuses a rejected relay");
+    let refused_below_line = relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      pool_logins,
+      RELAY_REJECTED,
+      UtcDateTime::now(),
+    )
+    .unwrap()
+    .expect("the cap refuses a rejected relay");
     assert_eq!(refused_below_line.failure, MemberFailure::Other);
     assert_eq!(refused_below_line.resets_at, None);
 
     // With every login at or above the line, a quota decision refuses with the mark and the stated reset.
-    claude_accounts::observe_rate_limit(&state, "fresh", &rejected, Some(now), None);
-    let refusal = relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), MAX_RELAYS_PER_TURN, RELAY_WARNING, None)
-      .unwrap()
-      .expect("the cap refuses with no login below the line");
+    observe(&fixture, "fresh", &rejected, now);
+    let refusal = relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      MAX_RELAYS_PER_TURN,
+      RELAY_WARNING,
+      UtcDateTime::now(),
+    )
+    .unwrap()
+    .expect("the cap refuses with no login below the line");
     assert_eq!(refusal.failure, MemberFailure::Quota);
     assert_eq!(refusal.resets_at.map(|value| value.to_str()).as_deref(), Some("2030-01-01T00:00:00Z"));
 
-    let auth_failure =
-      relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), MAX_RELAYS_PER_TURN, LOGIN_FAILED, None)
-        .unwrap()
-        .expect("the cap refuses an auth failure too");
+    let auth_failure = relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      MAX_RELAYS_PER_TURN,
+      LOGIN_FAILED,
+      UtcDateTime::now(),
+    )
+    .unwrap()
+    .expect("the cap refuses an auth failure too");
     assert_eq!(auth_failure.failure, MemberFailure::Other);
     assert_eq!(auth_failure.resets_at, None);
   }
 
-  #[test]
-  fn relay_move_lands_under_the_line_before_the_tie_rule_applies() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let main = root.path().join("main");
-    let ext_1 = root.path().join("ext-1");
-    let ext_2 = root.path().join("ext-2");
-    for directory in [&main, &ext_1, &ext_2] {
-      std::fs::create_dir_all(directory).unwrap();
-      std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-        .unwrap();
-    }
-    std::fs::create_dir_all(main.join("projects/work")).unwrap();
-    std::fs::write(main.join("projects/work/uuid-1.jsonl"), "synthetic transcript\n").unwrap();
-    let cfg = pooled_config(&home, &[("main", &main), ("ext-1", &ext_1), ("ext-2", &ext_2)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
-    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
-    let older = UtcDateTime::parse("2025-01-01T11:00:00Z").unwrap();
-    let window = |utilization: f64| json!({"unifiedWindows":{"five_hour":{"utilization":utilization}}});
-    claude_accounts::observe_rate_limit(&state, "ext-1", &window(0.89), Some(now), None);
-    claude_accounts::observe_rate_limit(&state, "ext-2", &window(0.905), Some(older), None);
-    let current = claude_accounts::account_by_label(&cfg, Some("main")).unwrap().unwrap();
-
-    let movement =
-      relay_move(&state, &cfg, Some("claude-fable-5-1"), &current, Some("uuid-1"), Some(now), None, "run-1").unwrap();
-
-    assert_eq!(movement.account.map(|account| account.label), Some("ext-1".to_string()));
-  }
-
-  /// A login the run already launched on stays out of the move, though it still has headroom. `b` reads 93%, so its 7%
-  /// is the only headroom left, and the run warned on it earlier. Without that history the move takes `b`.
-  #[test]
-  fn relay_move_excluding_never_picks_a_login_the_run_used() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let a = root.path().join("a");
-    let b = root.path().join("b");
-    let c = root.path().join("c");
-    for directory in [&a, &b, &c] {
-      std::fs::create_dir_all(directory).unwrap();
-      std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-        .unwrap();
-    }
-    std::fs::create_dir_all(a.join("projects/work")).unwrap();
-    std::fs::write(a.join("projects/work/uuid-1.jsonl"), "synthetic transcript\n").unwrap();
-    let cfg = pooled_config(&home, &[("a", &a), ("b", &b), ("c", &c)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
-    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
-    let window = |utilization: f64| json!({"unifiedWindows":{"five_hour":{"utilization":utilization}}});
-    let rejected =
-      json!({"unifiedWindows":{"five_hour":{"utilization":1.0}},"status":"rejected","resetsAt":4102462800.0});
-    claude_accounts::observe_rate_limit(&state, "b", &window(0.93), Some(now), None);
-    claude_accounts::observe_rate_limit(&state, "c", &rejected, Some(now), None);
-    let current = claude_accounts::account_by_label(&cfg, Some("a")).unwrap().unwrap();
-    let used = HashSet::from(["a".to_string(), "b".to_string()]);
-
-    let free =
-      relay_move(&state, &cfg, Some("claude-fable-5-1"), &current, Some("uuid-1"), Some(now), None, "run-1").unwrap();
-    assert_eq!(free.account.map(|account| account.label), Some("b".to_string()));
-
-    let movement = relay_move_excluding(
-      &state,
-      &cfg,
-      Some("claude-fable-5-1"),
-      &current,
-      &used,
-      Some("uuid-1"),
-      Some(now),
-      None,
-      "run-1",
-    )
-    .unwrap();
-    assert!(movement.account.is_none(), "the run already used b, so no login is left");
-    assert!(movement.pool_exhausted);
-  }
-
-  /// The warning relay holds while the reservations leave no login over the line, and stops at the next tool result
-  /// once reservations free one.
-  #[test]
-  fn the_warning_relay_holds_while_no_login_has_unreserved_headroom_over_the_line() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let spent = root.path().join("spent");
-    let fresh = root.path().join("fresh");
-    for directory in [&spent, &fresh] {
-      std::fs::create_dir_all(directory).unwrap();
-      std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
-        .unwrap();
-    }
-    let cfg = pooled_config(&home, &[("spent", &spent), ("fresh", &fresh)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
-    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
-    // "fresh" just reset: five-hour 0%. Nineteen runs hold all but 0.05 of its five-hour headroom.
-    let mut handles = (0..19)
-      .map(|index| claude_accounts::reserve_on(&state, &format!("run-{index}"), "fresh", "reattach", Some(now)))
-      .collect::<Vec<_>>();
-    let decision = Arc::new(Mutex::new(None));
-    let mut watch = RelayWatch::new(
-      "spent".to_string(),
-      Some("claude-fable-5-1".to_string()),
-      Arc::new(cfg),
-      Arc::clone(&state),
-      Some("alpha".to_string()),
-      decision,
-      false,
-    );
-    watch.now = Some(now);
-    let warning = json!({
-      "type":"rate_limit_event",
-      "rate_limit_info":{"status":"allowed_warning","resetsAt":4102462800.0,
-        "unifiedWindows":{"five_hour":{"utilization":0.92}}}
-    });
-    assert!(!watch.observe(&warning));
-    assert!(!watch.observe(&tool_result_event()), "no login has unreserved headroom over the line");
-    assert!(!watch.wants_next(0, ""), "the run holds instead of relaying");
-
-    handles.pop();
-    handles.pop();
-    assert!(watch.observe(&tool_result_event()), "the relay stops at the next tool result once two holds end");
-    assert!(watch.wants_next(0, ""));
-  }
-
-  fn tool_result_event() -> Value {
-    json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}})
-  }
-
   /// A relay overflows onto a login whose raw headroom is entirely reserved rather than reporting the pool exhausted.
   #[test]
-  fn a_relay_overflows_onto_a_fully_reserved_login_rather_than_refusing() {
+  fn a_relay_overflows_onto_a_saturated_login_rather_than_refusing() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -827,8 +581,7 @@ mod tests {
     }
     std::fs::create_dir_all(spent.join("projects/work")).unwrap();
     std::fs::write(spent.join("projects/work/uuid-1.jsonl"), "synthetic transcript\n").unwrap();
-    let cfg = pooled_config(&home, &[("spent", &spent), ("fresh", &fresh)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &[("spent", &spent), ("fresh", &fresh)]);
     let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
     // "spent" is rejected. "fresh" has 0.40 raw headroom on its weekly reading, and nine runs reserve all of it.
     let rejected = json!({
@@ -836,26 +589,36 @@ mod tests {
       "rate_limit_info":{"status":"rejected","resetsAt":4102462800.0,
         "unifiedWindows":{"five_hour":{"utilization":1.0}}}
     });
-    claude_accounts::observe_rate_limit(&state, "spent", &rejected["rate_limit_info"], Some(now), None);
+    observe(&fixture, "spent", &rejected["rate_limit_info"], now);
     claude_accounts::observe_usage_panel(
-      &state,
+      &fixture.state,
       "fresh",
       &json!({
         "fetched_at":"2025-01-01T11:59:00Z",
         "windows":[{"utilization":60.0,"window_minutes":charliebot_registry::usage::WEEKLY_WINDOW_MINUTES,"resets_at":"2025-01-08T12:00:00Z"}]
       }),
     );
-    for index in 0..9 {
-      claude_accounts::reserve_on(&state, &format!("run-{index}"), "fresh", "reattach", Some(now));
-    }
-    let current = claude_accounts::account_by_label(&cfg, Some("spent")).unwrap().unwrap();
+    let option = option_of(&fixture);
+    let spent_slot = claude_pool::login_slot(&option, "spent");
+    let _holds = (0..9)
+      .map(|index| {
+        claude_pool::reserve(
+          &fixture.pool,
+          &fixture.cfg,
+          &claude_pool::login_slot(&option, "fresh"),
+          &format!("run-{index}"),
+          now,
+        )
+        .unwrap()
+      })
+      .collect::<Vec<_>>();
+    let request =
+      claude_pool::PlaceRequest { excluded: vec![spent_slot], ..claude_pool::PlaceRequest::new("relay", false, now) };
+    let placement = claude_pool::place(&fixture.pool, &fixture.cfg, &option, &request)
+      .unwrap()
+      .expect("the overflow login takes the relay");
 
-    let movement =
-      relay_move(&state, &cfg, Some("claude-fable-5-1"), &current, Some("uuid-1"), Some(now), None, "run-1").unwrap();
-
-    assert_eq!(movement.account.as_ref().map(|account| account.label.as_str()), Some("fresh"));
-    assert!(!movement.pool_exhausted, "the overflow is not a quota fact");
-    assert!(movement.handle.is_some(), "the relay's pick holds a reservation");
+    assert_eq!(placement.account.label, "fresh");
   }
 
   /// The relay cap judges raw headroom.
@@ -873,36 +636,59 @@ mod tests {
       std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
         .unwrap();
     }
-    let cfg = pooled_config(&home, &[("spent", &spent), ("fresh", &fresh)]);
-    let state = Arc::new(claude_accounts::ClaudeAccountState::new());
+    let fixture = owners(&home, &[("spent", &spent), ("fresh", &fresh)]);
     let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
     let rejected = json!({
       "unifiedWindows": {"five_hour": {"utilization": 1.0}},
       "status": "rejected",
       "resetsAt": 4102462800.0,
     });
-    claude_accounts::observe_rate_limit(&state, "spent", &rejected, Some(now), None);
+    observe(&fixture, "spent", &rejected, now);
     claude_accounts::observe_usage_panel(
-      &state,
+      &fixture.state,
       "fresh",
       &json!({
         "fetched_at":"2025-01-01T11:59:00Z",
         "windows":[{"utilization":50.0,"window_minutes":charliebot_registry::usage::WEEKLY_WINDOW_MINUTES,"resets_at":"2025-01-08T12:00:00Z"}]
       }),
     );
-    for index in 0..10 {
-      claude_accounts::reserve_on(&state, &format!("run-{index}"), "fresh", "reattach", Some(now));
-    }
+    let option = option_of(&fixture);
+    let _holds = (0..10)
+      .map(|index| {
+        claude_pool::reserve(
+          &fixture.pool,
+          &fixture.cfg,
+          &claude_pool::login_slot(&option, "fresh"),
+          &format!("run-{index}"),
+          now,
+        )
+        .unwrap()
+      })
+      .collect::<Vec<_>>();
 
     assert!(
-      relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), MAX_RELAYS_PER_TURN, RELAY_WARNING, None)
-        .unwrap()
-        .is_none(),
+      relay_cap_refusal(
+        &fixture.pool,
+        &fixture.cfg,
+        &option_of(&fixture),
+        MAX_RELAYS_PER_TURN,
+        RELAY_WARNING,
+        UtcDateTime::now()
+      )
+      .unwrap()
+      .is_none(),
       "raw headroom over the line relays past the cap"
     );
-    let refused = relay_cap_refusal(&state, &cfg, Some("claude-fable-5-1"), MAX_RELAYS_PER_TURN, RELAY_REJECTED, None)
-      .unwrap()
-      .expect("the cap refuses a rejected relay");
+    let refused = relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      MAX_RELAYS_PER_TURN,
+      RELAY_REJECTED,
+      UtcDateTime::now(),
+    )
+    .unwrap()
+    .expect("the cap refuses a rejected relay");
     assert_eq!(refused.failure, MemberFailure::Other, "the reserved login is still raw headroom, not a quota fact");
   }
 
@@ -925,17 +711,9 @@ mod tests {
   }
 
   fn watch_for(home: &std::path::Path, keyed: bool) -> (RelayWatch, Arc<Mutex<Option<String>>>) {
+    let fixture = owners(home, &[]);
     let decision = Arc::new(Mutex::new(None));
-    let watch = RelayWatch::new(
-      "synthetic".to_string(),
-      Some("claude-fable-5-1".to_string()),
-      config(home),
-      Arc::new(claude_accounts::ClaudeAccountState::new()),
-      None,
-      decision.clone(),
-      keyed,
-    );
-    (watch, decision)
+    (watch(&fixture, keyed, Arc::clone(&decision)), decision)
   }
 
   /// A rejected process that ends with a clean result is not relayed, at exit 0 or at exit 1: the exit code does not

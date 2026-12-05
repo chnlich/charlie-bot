@@ -16,8 +16,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::quota_ledger::CooldownReason;
+use charliebot_agents::slot_failure;
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
 use charliebot_core::parallel_walk;
@@ -26,7 +28,7 @@ use charliebot_core::str_methods::take_chars;
 use charliebot_registry::sequence::SequenceTree;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
-  BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType,
+  BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord, SequenceRef};
@@ -436,17 +438,16 @@ async fn run_loop(
 
     let backend_id = state.backend.as_deref().expect("an improve loop records its backend id");
     let selector = pool.selector(cfg);
+    let now = UtcDateTime::now();
     let member = match next_pool_member.take() {
       Some(member) => Some(member),
-      None => selector.select(backend_id, &[])?,
+      None => selector.select(backend_id, &SelectionContext::new(now))?.choice,
     };
     let (iteration_backend, iteration_model) = match member {
-      Some(member) => {
-        let model = member.required_model("backend").map_err(anyhow::Error::msg)?;
-        (member.id, Some(model))
-      }
+      Some(member) => (member.option.id, Some(member.option.model)),
       None => {
-        progress.blocked = Some((iteration, selector.exhausted_message(backend_id)?, String::new()));
+        progress.blocked =
+          Some((iteration, selector.exhausted_message(backend_id, &SelectionContext::new(now))?, String::new()));
         break;
       }
     };
@@ -494,10 +495,12 @@ async fn run_loop(
           token_short_left.push(iteration_backend.clone());
           progress.completed_iterations = iteration - 1;
           let selector = pool.selector(cfg);
-          match selector.select(pool_id, &token_short_left)? {
+          let now = UtcDateTime::now();
+          match selector.select(pool_id, &SelectionContext::new(now).excluding(&token_short_left))?.choice {
             Some(member) => next_pool_member = Some(member),
             None => {
-              progress.blocked = Some((iteration, selector.exhausted_message(pool_id)?, failed_summary));
+              progress.blocked =
+                Some((iteration, selector.exhausted_message(pool_id, &SelectionContext::new(now))?, failed_summary));
               break;
             }
           }
@@ -509,18 +512,28 @@ async fn run_loop(
         // refusal's transcript names none.
         let member_failure = quota_failure.as_ref().and_then(|failure| {
           let reason = failure.reason.as_deref()?;
-          backend_availability::is_recorded_reason(reason).then_some((failure, reason))
+          CooldownReason::from_event_reason(reason).is_some().then_some((failure, reason))
         });
         if let Some(reason) =
           blocker_reason.clone().or_else(|| member_failure.map(|(failure, _)| failure.message.clone()))
         {
           let (resets_at, cooling_reason, message) = match member_failure {
             Some((failure, cooling_reason)) => (failure.resets_at, cooling_reason, failure.message.clone()),
-            None => (None, backend_availability::REASON_ITERATION_FAILURE, reason.clone()),
+            None => (None, CooldownReason::IterationFailure.event_reason(), reason.clone()),
           };
-          pool.availability().record(cfg, &pool.registry(), &iteration_backend, resets_at, cooling_reason, &message)?;
+          let meta = tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
+          let selector = pool.selector(cfg);
+          slot_failure::record_session_failure(
+            &selector,
+            &meta,
+            &iteration_backend,
+            cooling_reason,
+            &message,
+            resets_at,
+            UtcDateTime::now(),
+          )?;
           if member_failure.is_some() && run.pid.is_none() && iteration < spec.iterations {
-            match pool.selector(cfg).select(pool_id, &[])? {
+            match pool.selector(cfg).select(pool_id, &SelectionContext::new(UtcDateTime::now()))?.choice {
               Some(member) => next_pool_member = Some(member),
               None => {
                 progress.blocked = Some((iteration, reason, failed_summary));

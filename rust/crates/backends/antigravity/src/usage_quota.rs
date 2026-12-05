@@ -8,11 +8,10 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION,
   PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
-  WEEKLY_WINDOW_MINUTES, mark_expired_windows, member_reading_from_windows,
+  WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -162,10 +161,6 @@ impl AntigravityQuotaState {
     current.readings = readings;
     current.last_error.clear();
   }
-
-  pub fn member_reading(state: Arc<Self>) -> MemberReadingFn {
-    Arc::new(move |_cfg, option, now| read_member(&state, option, now))
-  }
 }
 
 /// The source implementation registers the CLI quota account.
@@ -191,18 +186,6 @@ impl UsageSourceImpl for AntigravityUsageSource {
     }
     Ok(vec![Arc::clone(&self.account) as Arc<dyn QuotaAccount>])
   }
-}
-
-fn read_member(
-  state: &AntigravityQuotaState,
-  option: &BackendOption,
-  now: UtcDateTime,
-) -> anyhow::Result<Option<MemberReading>> {
-  if option.billing != Some(PoolBilling::Subscription) {
-    return Ok(None);
-  }
-  let Some(reading) = state.lock().readings.get(&option.model).cloned() else { return Ok(None) };
-  member_reading_from_windows(&reading.windows, reading.sampled, now)
 }
 
 /// The model's reading for the account provider: `None` for a non-subscription option, or a model whose group no

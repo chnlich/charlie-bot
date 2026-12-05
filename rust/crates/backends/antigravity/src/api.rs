@@ -44,7 +44,6 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
   })?;
   registry.option_schema(TYPE_NAME, options::SCHEMA)?;
   registry.account_provider(TYPE_NAME, Arc::new(AntigravityAccounts::new(Arc::clone(&state))))?;
-  registry.member_reading(TYPE_NAME, usage_quota::AntigravityQuotaState::member_reading(Arc::clone(&state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["antigravity-", "agy-"],

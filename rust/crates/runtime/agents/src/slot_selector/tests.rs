@@ -1,0 +1,700 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use charliebot_core::config::{BackendOption, CallTarget, CharlieBotConfig};
+use charliebot_core::slot::{QuotaBucketKey, Slot};
+use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_registry::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
+};
+use charliebot_registry::backend::{
+  AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
+};
+use charliebot_registry::{Registry, RegistryError};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::*;
+use crate::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, QuotaLedger};
+use crate::slot_reservation::ReservationTable;
+
+/// The option type whose logins the fake provider lists. Its options bill as subscriptions.
+const SUB_TYPE: &str = "fake-sub";
+
+/// The option type with no provider. Its options draw on no login.
+const PAYG_TYPE: &str = "fake-payg";
+
+const NOW: &str = "2026-12-04T03:00:00Z";
+
+fn at(text: &str) -> UtcDateTime {
+  UtcDateTime::parse(text).unwrap()
+}
+
+/// One login's reading from `(utilization, window_minutes, resets_at)` windows.
+fn reading(windows: &[(f64, Option<u32>, Option<&str>)], token_ttl: Option<i64>) -> AccountUsageReading {
+  AccountUsageReading {
+    sampled_at: Some(at(NOW)),
+    windows: windows
+      .iter()
+      .map(|(utilization, minutes, resets_at)| QuotaWindowReading {
+        utilization: *utilization,
+        resets_at: resets_at.map(at),
+        window_minutes: *minutes,
+        scope: "*".to_string(),
+      })
+      .collect(),
+    last_event_at: None,
+    credentials_present: true,
+    token_ttl_seconds: token_ttl,
+  }
+}
+
+/// The fake provider's state for the running test. A test runs on its own thread, so this is its own.
+#[derive(Default)]
+struct FakeState {
+  logins: HashMap<String, Vec<String>>,
+  readings: HashMap<(String, String), AccountUsageReading>,
+  reserves: bool,
+}
+
+thread_local! {
+  static STATE: RefCell<FakeState> = RefCell::new(FakeState::default());
+}
+
+fn with_state<T>(update: impl FnOnce(&mut FakeState) -> T) -> T {
+  STATE.with(|state| update(&mut state.borrow_mut()))
+}
+
+/// A subscription provider whose logins and readings the test sets.
+struct FakeLogins;
+
+impl AccountProvider for FakeLogins {
+  fn provider_id(&self) -> &'static str {
+    "claude"
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(with_state(|state| {
+      state
+        .logins
+        .get(&option.id)
+        .map(|labels| labels.iter().map(|label| ProviderAccount { label: label.clone(), config_dir: None }).collect())
+        .unwrap_or_default()
+    }))
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(match label {
+      Some(label) => vec![
+        QuotaBucketKey::Account { provider: "fake".to_string(), account: label.to_string(), scope: "*".to_string() },
+        QuotaBucketKey::Account {
+          provider: "fake".to_string(),
+          account: label.to_string(),
+          scope: "family".to_string(),
+        },
+      ],
+      None => option_bucket(option),
+    })
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: &str,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    Ok(with_state(|state| state.readings.get(&(option.id.clone(), label.to_string())).cloned()))
+  }
+
+  fn reserves_five_hour_headroom(&self) -> bool {
+    with_state(|state| state.reserves)
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
+    Ok(Env::from([("FAKE_ACCOUNT".to_string(), label.to_string())]))
+  }
+}
+
+struct NoLaunch;
+
+impl BackendFactory for NoLaunch {
+  fn build(
+    &self,
+    _option: Option<&BackendOption>,
+    _cfg: &CharlieBotConfig,
+    _launch: LaunchArgs,
+  ) -> anyhow::Result<Box<dyn AgentBackend>> {
+    anyhow::bail!("the slot selector test backend is not launched")
+  }
+}
+
+fn register_fake(registry: &mut Registry) -> Result<(), RegistryError> {
+  for type_name in [SUB_TYPE, PAYG_TYPE] {
+    registry.backend_type(BackendTypeRegistration {
+      type_name,
+      traits: BackendTraits {
+        resume: ResumeStyle::CliFlag,
+        restart_reattach: false,
+        preassigned_session_id: false,
+        family_prefix: None,
+        manual_compact: false,
+        compact_hint: None,
+      },
+      option_model: |_| Ok(()),
+      factory: Arc::new(NoLaunch),
+      lifecycle: None,
+      translate_fallback: false,
+    })?;
+  }
+  registry.account_provider(SUB_TYPE, Arc::new(FakeLogins))
+}
+
+/// A home with the config, an empty ledger and fresh owners, and the registry the fake provider is registered in.
+struct Fixture {
+  home: TempDir,
+  cfg: CharlieBotConfig,
+  registry: Arc<Registry>,
+  ledger: Arc<QuotaLedger>,
+  reservations: Arc<ReservationTable>,
+  positions: Arc<RotationPositions>,
+}
+
+impl Fixture {
+  fn new(config_body: &str) -> Self {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.yaml"), config_body).unwrap();
+    std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n").unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("test.slot_selector", register_fake).unwrap();
+    let cfg = registry.load_config(home.path()).unwrap();
+    let ledger = Arc::new(QuotaLedger::open(home.path()));
+    Self {
+      cfg,
+      registry: Arc::new(registry),
+      ledger,
+      reservations: Arc::new(ReservationTable::new(true)),
+      positions: Arc::new(RotationPositions::default()),
+      home,
+    }
+  }
+
+  fn selector(&self) -> SlotSelector<'_> {
+    SlotSelector::new(
+      &self.cfg,
+      Arc::clone(&self.registry),
+      Arc::clone(&self.ledger),
+      Arc::clone(&self.reservations),
+      Arc::clone(&self.positions),
+    )
+  }
+
+  fn record_out(&self, provider_account: &str, scope: &str, reason: CooldownReason, resets_at: Option<&str>) {
+    let key = QuotaBucketKey::Account {
+      provider: "fake".to_string(),
+      account: provider_account.to_string(),
+      scope: scope.to_string(),
+    };
+    self.ledger.record(key, reason, "rate limit rejected", resets_at.map(at), at(NOW)).unwrap();
+  }
+
+  fn ctx(&self) -> SelectionContext {
+    SelectionContext::new(at(NOW))
+  }
+}
+
+fn sub_slot(option: &str, label: &str) -> Slot {
+  Slot { option_id: option.to_string(), account_label: Some(label.to_string()) }
+}
+
+fn payg_slot(option: &str) -> Slot {
+  Slot { option_id: option.to_string(), account_label: None }
+}
+
+fn chosen(selection: &Selection) -> Option<Slot> {
+  selection.choice.as_ref().map(|choice| choice.slot.clone())
+}
+
+fn logins(option: &str, labels: &[&str]) {
+  with_state(|state| {
+    state.logins.insert(option.to_string(), labels.iter().map(|label| label.to_string()).collect());
+  });
+}
+
+fn set_reading(option: &str, label: &str, value: AccountUsageReading) {
+  with_state(|state| {
+    state.readings.insert((option.to_string(), label.to_string()), value);
+  });
+}
+
+fn set_reservations(enabled: bool) {
+  with_state(|state| state.reserves = enabled);
+}
+
+#[test]
+fn a_quota_failure_holds_its_claude_login_family_without_holding_the_option() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  session.set_extra("claude_account", json!("main"));
+  let selector = fixture.selector();
+  let resets_at = at("2026-12-04T04:00:00Z");
+
+  crate::slot_failure::record_session_failure(
+    &selector,
+    &session,
+    "haiku",
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+    "main rejected the request",
+    Some(resets_at),
+    at(NOW),
+  )
+  .unwrap();
+
+  assert_eq!(
+    fixture
+      .ledger
+      .active(
+        &QuotaBucketKey::Account {
+          provider: "fake".to_string(),
+          account: "main".to_string(),
+          scope: "family".to_string(),
+        },
+        at(NOW),
+      )
+      .unwrap()
+      .unwrap()
+      .out_until,
+    resets_at,
+  );
+  assert!(
+    fixture
+      .ledger
+      .active(
+        &QuotaBucketKey::Account { provider: "fake".to_string(), account: "main".to_string(), scope: "*".to_string() },
+        at(NOW),
+      )
+      .unwrap()
+      .is_none(),
+    "a quota rejection holds the model family's bucket, not the whole login"
+  );
+  assert!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
+  );
+  assert_eq!(chosen(&selector.peek("haiku", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn an_access_refusal_holds_the_entire_account() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  session.set_extra("claude_account", json!("main"));
+  let selector = fixture.selector();
+
+  crate::slot_failure::record_session_failure(
+    &selector,
+    &session,
+    "haiku",
+    charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED,
+    "Failed to authenticate. API Error: 401 Unauthorized",
+    None,
+    at(NOW),
+  )
+  .unwrap();
+
+  let entry = fixture
+    .ledger
+    .active(
+      &QuotaBucketKey::Account { provider: "fake".to_string(), account: "main".to_string(), scope: "*".to_string() },
+      at(NOW),
+    )
+    .unwrap()
+    .unwrap();
+  assert_eq!(entry.out_until, UtcDateTime::from(at(NOW).into_inner() + DEFAULT_COOLDOWN));
+  assert_eq!(chosen(&selector.peek("haiku", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn one_shot_selection_keeps_the_login_slot_and_applies_its_environment() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  let pool = Arc::new(crate::backend_pool::BackendPool::new(
+    Arc::clone(&fixture.registry),
+    Arc::clone(&fixture.ledger),
+    Arc::clone(&fixture.reservations),
+    Arc::clone(&fixture.positions),
+  ));
+  let target = CallTarget::Backend("haiku".to_string());
+  let choices = crate::backend_pool::one_shot_members(&fixture.cfg, pool, "probe", Some(&target))
+    .collect::<anyhow::Result<Vec<_>>>()
+    .unwrap();
+
+  assert_eq!(
+    choices.iter().map(|choice| choice.slot.clone()).collect::<Vec<_>>(),
+    [sub_slot("haiku", "main"), sub_slot("haiku", "ext-1")],
+  );
+  let env = crate::slot_environment::with_slot_env(
+    &Env::from([("PATH".to_string(), "/usr/bin".to_string())]),
+    &fixture.registry,
+    &fixture.cfg,
+    &choices[1].slot,
+  )
+  .unwrap();
+  assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
+  assert_eq!(env.get("FAKE_ACCOUNT").map(String::as_str), Some("ext-1"));
+}
+
+const HAIKU_AND_PAYG: &str = "\
+backends:
+  options:
+    - {id: haiku, label: Haiku, type: fake-sub, model: model-haiku, billing: subscription}
+    - {id: codex-a, label: Codex A, type: fake-sub, model: model-codex, billing: subscription}
+    - {id: payg-1, label: Payg 1, type: fake-payg, model: model-payg, billing: payg}
+    - {id: payg-2, label: Payg 2, type: fake-payg, model: model-payg, billing: payg}
+    - {id: payg-3, label: Payg 3, type: fake-payg, model: model-payg, billing: payg}
+  pools:
+    - id: cheap
+      label: Cheap
+      rule: priority
+      members: [haiku, payg-1, payg-2, payg-3]
+    - id: auto
+      label: Auto
+      rule: priority
+      members: [payg-1, haiku]
+    - id: duo
+      label: Duo
+      rule: priority
+      members: [haiku, codex-a]
+    - id: spin
+      label: Spin
+      rule: rotate
+      members: [haiku, payg-1, payg-2]
+    - id: haikus
+      label: Haikus
+      rule: priority
+      members: [haiku]
+";
+
+/// Seven `haiku` logins: `main` and `ext-1` through `ext-6`.
+const SEVEN_LOGINS: &[&str] = &["main", "ext-1", "ext-2", "ext-3", "ext-4", "ext-5", "ext-6"];
+
+#[test]
+fn the_ten_slot_worked_case_takes_the_first_payg_slot_and_records_no_exhaustion_on_the_subscription() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", SEVEN_LOGINS);
+  // Every login but `ext-2` is short of the keyed round's token life. `ext-2` is held out in the ledger.
+  for label in SEVEN_LOGINS.iter().filter(|label| **label != "ext-2") {
+    set_reading("haiku", label, reading(&[(0.10, Some(300), Some("2026-12-04T08:00:00Z"))], Some(3_600)));
+  }
+  fixture.record_out("ext-2", "*", CooldownReason::QuotaError, Some("2026-12-04T04:39:00Z"));
+
+  let selector = fixture.selector();
+  let selection = selector.select("cheap", &fixture.ctx().with_keyed(true)).unwrap();
+
+  assert_eq!(chosen(&selection), Some(payg_slot("payg-1")), "the first payg slot in declared order");
+  let haiku_skips = selection.skipped.iter().filter(|skip| skip.slot.option_id == "haiku").collect::<Vec<_>>();
+  assert_eq!(haiku_skips.len(), 7, "every haiku login is named with its reason");
+  let ext_2 = haiku_skips.iter().find(|skip| skip.slot == sub_slot("haiku", "ext-2")).unwrap();
+  assert!(ext_2.reason.starts_with("quota_error, recovers at 2026-12-04T04:39"), "{}", ext_2.reason);
+  assert_eq!(ext_2.recovers_at, Some(at("2026-12-04T04:39:00Z")));
+  assert!(
+    haiku_skips
+      .iter()
+      .filter(|skip| skip.slot != sub_slot("haiku", "ext-2"))
+      .all(|skip| { skip.reason == "token life 3600s is under 14400s" && skip.recovers_at.is_none() })
+  );
+  assert_eq!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap(),
+    None,
+    "the subscription option records no exhaustion of its own"
+  );
+  log_switch(
+    Some(&sub_slot("haiku", "ext-2")),
+    &payg_slot("payg-1"),
+    SwitchMode::Handoff,
+    "quota_error",
+    &selection.skipped,
+  );
+}
+
+#[test]
+fn an_unkeyed_run_takes_a_healthy_login_whatever_its_token_life() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.10, Some(300), Some("2026-12-04T08:00:00Z"))], Some(60)));
+  let selection = fixture.selector().select("cheap", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+}
+
+#[test]
+fn a_subscription_slot_comes_before_a_payg_slot_declared_first() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let selection = fixture.selector().select("auto", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+}
+
+#[test]
+fn a_payg_slot_is_taken_only_when_no_subscription_slot_is_selectable() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(1.0, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let selection = fixture.selector().select("auto", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(payg_slot("payg-1")));
+  assert_eq!(selection.skipped[0].reason, "quota exhausted, resets at 2026-12-04T05:00+00:00");
+  assert_eq!(selection.skipped[0].recovers_at, Some(at("2026-12-04T05:00:00Z")));
+}
+
+#[test]
+fn across_subscription_options_the_login_that_resets_soonest_comes_first() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.20, Some(300), Some("2026-12-04T08:00:00Z"))], None));
+  set_reading("codex-a", "main", reading(&[(0.20, Some(300), Some("2026-12-04T04:00:00Z"))], None));
+  let selection = fixture.selector().select("duo", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")), "the nearer reset wins across options");
+}
+
+#[test]
+fn a_healthy_login_of_any_option_comes_before_a_near_full_login_that_resets_sooner() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.95, Some(300), Some("2026-12-04T03:50:00Z"))], None));
+  set_reading("codex-a", "main", reading(&[(0.40, Some(300), Some("2026-12-04T09:00:00Z"))], None));
+  let selection = fixture.selector().select("duo", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")));
+}
+
+#[test]
+fn among_one_options_logins_the_weekly_score_ranks_and_an_idle_login_comes_first() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  // Both logins have 10% of their week used. `main` resets in 20 hours, `ext-1` has no weekly reset.
+  // main: 0.90 * 168 / 20 = 7.56; ext-1: 0.90 * 168 / 168 = 0.90. The gap is wider than the tie band (3.36), so main wins.
+  set_reading("haiku", "main", reading(&[(0.10, Some(10_080), Some("2026-12-04T23:00:00Z"))], None));
+  set_reading("haiku", "ext-1", reading(&[(0.10, Some(10_080), None)], None));
+  let selector = fixture.selector();
+  assert_eq!(chosen(&selector.select("auto", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "main")));
+
+  let mut busy = fixture.ctx();
+  busy.busy.insert(sub_slot("haiku", "main"));
+  assert_eq!(
+    chosen(&selector.peek("auto", &busy).unwrap()),
+    Some(sub_slot("haiku", "ext-1")),
+    "an idle login ranks before a busy one"
+  );
+}
+
+#[test]
+fn logins_inside_the_tie_band_go_to_the_heavier_weight() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  // main: 0.60 * 168 / 168 = 0.60 and ext-1: 0.90 * 168 / 168 = 0.90. Both are within 3.36 of the best score, so the
+  // heavier weight, ext-1, wins the tie.
+  set_reading("haiku", "main", reading(&[(0.40, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
+  set_reading("haiku", "ext-1", reading(&[(0.10, Some(10_080), Some("2026-12-11T03:00:00Z"))], None));
+  let selection = fixture.selector().select("auto", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn a_near_full_slot_resetting_within_forty_five_minutes_stays_healthy_and_a_missing_reset_is_never_near_full() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.95, Some(300), Some("2026-12-04T03:30:00Z"))], None));
+  set_reading("codex-a", "main", reading(&[(0.95, Some(300), None)], None));
+  let selection = fixture.selector().select("duo", &fixture.ctx()).unwrap();
+  let choice = selection.choice.expect("both slots are selectable");
+  assert_eq!(choice.tier, Tier::Healthy, "the reset is 30 minutes away, inside the horizon");
+  assert_eq!(choice.slot, sub_slot("haiku", "main"), "the earlier reset ranks first, both being healthy");
+}
+
+fn main_login_key() -> QuotaBucketKey {
+  QuotaBucketKey::Account { provider: "fake".into(), account: "main".into(), scope: "*".into() }
+}
+
+#[test]
+fn an_overflow_login_is_taken_only_when_no_healthy_or_near_full_login_is() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main", "ext-1"]);
+  // `main` has 4% left: its reservation of 5% overflows it. `ext-1` is healthy and takes the run.
+  set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  set_reading("haiku", "ext-1", reading(&[(0.10, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  let selection = fixture.selector().select("haikus", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn a_lone_overflow_login_is_the_last_resort_and_reports_its_overflow_tier() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  let choice = fixture.selector().select("haikus", &fixture.ctx()).unwrap().choice.expect("overflow stays selectable");
+  assert_eq!(choice.slot, sub_slot("haiku", "main"));
+  assert_eq!(choice.tier, Tier::Overflow);
+}
+
+#[test]
+fn switching_the_herd_reservation_off_zeroes_its_five_hour_headroom() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  set_reservations(true);
+  logins("haiku", &["main"]);
+  set_reading("haiku", "main", reading(&[(0.96, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  let _hold = fixture.reservations.reserve(&main_login_key(), "run-1", at(NOW));
+  // 0.04 left less the 0.05 reservation is overflow.
+  let on = fixture.selector().select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
+  assert_eq!(on.tier, Tier::Overflow);
+
+  // With the switch off, the same live run holds nothing: 0.04 left is near full, not overflow.
+  let off = ReservationTable::new(false);
+  let _off_hold = off.reserve(&main_login_key(), "run-1", at(NOW));
+  let selector = SlotSelector::new(
+    &fixture.cfg,
+    Arc::clone(&fixture.registry),
+    Arc::clone(&fixture.ledger),
+    Arc::new(off),
+    Arc::clone(&fixture.positions),
+  );
+  let choice = selector.select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
+  assert_eq!(choice.tier, Tier::NearFull);
+}
+
+#[test]
+fn a_login_without_credentials_is_left_out_with_no_recovery() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let mut value = reading(&[(0.10, Some(300), None)], None);
+  value.credentials_present = false;
+  set_reading("haiku", "main", value);
+  let selection = fixture.selector().select("auto", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(payg_slot("payg-1")));
+  assert_eq!(selection.skipped[0].reason, "credentials absent");
+  assert_eq!(selection.skipped[0].recovers_at, None);
+}
+
+#[test]
+fn a_rotate_pool_advances_on_select_and_holds_on_peek() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let selector = fixture.selector();
+  let ctx = fixture.ctx();
+  assert_eq!(chosen(&selector.peek("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")));
+  assert_eq!(chosen(&selector.peek("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")), "peek moves nothing");
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")));
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-1")));
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-2")));
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")), "the walk wraps");
+}
+
+#[test]
+fn a_rotate_pool_skips_a_member_with_no_selectable_slot() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  fixture.record_out("main", "*", CooldownReason::QuotaError, Some("2026-12-04T06:00:00Z"));
+  let selector = fixture.selector();
+  let ctx = fixture.ctx();
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-1")));
+  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-2")));
+}
+
+#[test]
+fn a_hot_relay_selects_only_the_same_option_and_leaves_the_current_login_out() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  logins("codex-a", &["main"]);
+  let mut ctx = fixture.ctx();
+  ctx.same_option = Some("haiku".to_string());
+  ctx.excluded_slots.push(sub_slot("haiku", "main"));
+  let selector = fixture.selector();
+  assert_eq!(chosen(&selector.peek("haiku", &ctx).unwrap()), Some(sub_slot("haiku", "ext-1")));
+
+  // With no other login of the option, the relay finds nothing: the caller hands off to the next member.
+  ctx.excluded_slots.push(sub_slot("haiku", "ext-1"));
+  let selection = selector.peek("auto", &ctx).unwrap();
+  assert_eq!(chosen(&selection), None, "the pay-as-you-go member is not the same option");
+  assert!(selection.skipped.iter().all(|skip| skip.reason == "excluded by caller"));
+
+  ctx.same_option = None;
+  assert_eq!(
+    chosen(&selector.peek("auto", &ctx).unwrap()),
+    Some(payg_slot("payg-1")),
+    "the cold handoff takes the first available member after the same-option relay finds no login"
+  );
+}
+
+#[test]
+fn an_excluded_option_is_left_out_with_its_reason() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let mut ctx = fixture.ctx();
+  ctx.excluded_options.push("payg-1".to_string());
+  let selection = fixture.selector().peek("auto", &ctx).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+  assert_eq!(selection.skipped[0].reason, "excluded by caller");
+}
+
+#[test]
+fn an_exhausted_pool_names_each_member_with_its_earliest_recovery() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["ext-1"]);
+  fixture.record_out("main", "*", CooldownReason::QuotaError, Some("2026-12-04T06:00:00Z"));
+  set_reading("codex-a", "ext-1", reading(&[(1.0, Some(300), Some("2026-12-04T07:00:00Z"))], None));
+  let message = fixture.selector().exhausted_message("duo", &SelectionContext::new(at(NOW))).unwrap();
+  assert_eq!(
+    message,
+    "pool 'duo' has no selectable member:\n- haiku (subscription): quota_error, recovers at 2026-12-04T06:00+00:00 \
+     (rate limit rejected)\n- codex-a (subscription): quota exhausted, resets at 2026-12-04T07:00+00:00"
+  );
+}
+
+#[test]
+fn an_unknown_backend_id_fails_the_selection() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  assert!(fixture.selector().select("missing", &fixture.ctx()).is_err());
+}
+
+#[test]
+fn a_corrupt_ledger_fails_the_selection_instead_of_reading_as_empty() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let state_dir = fixture.home.path().join("state");
+  std::fs::create_dir_all(&state_dir).unwrap();
+  std::fs::write(state_dir.join("quota_ledger.json"), "{ not json").unwrap();
+  let error = fixture.selector().select("auto", &fixture.ctx()).unwrap_err();
+  assert!(format!("{error:#}").contains("quota_ledger.json"), "{error:#}");
+}
+
+#[test]
+fn the_switch_log_fields_carry_the_slots_mode_and_skips() {
+  let skipped = vec![Skip {
+    slot: sub_slot("haiku", "ext-2"),
+    reason: "quota_error".to_string(),
+    code: "quota_error",
+    recovers_at: None,
+  }];
+  assert_eq!(slot_text(&sub_slot("haiku", "ext-2")), "haiku/ext-2");
+  assert_eq!(slot_text(&payg_slot("payg-1")), "payg-1/-");
+  log_switch(Some(&sub_slot("haiku", "main")), &sub_slot("haiku", "ext-2"), SwitchMode::Relay, "warning", &skipped);
+}

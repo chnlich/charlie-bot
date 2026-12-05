@@ -8,14 +8,16 @@ use anyhow::Context;
 use charliebot_agents::agent_environment;
 use charliebot_agents::backend_pool::{self, BackendPool};
 use charliebot_agents::backend_types;
-use charliebot_core::config::{BackendOption, CallClass, CharlieBotConfig};
+use charliebot_agents::slot_selector::Choice;
+use charliebot_agents::{slot_environment, slot_failure};
+use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::text_repr::type_name;
 use charliebot_registry::backend::LaunchArgs;
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde_json::Value;
 
 const LIGHT_ONESHOT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,8 +109,8 @@ pub async fn maybe_auto_name(
   let prompt = prompt.as_str();
   let system_prompt = system_prompt.as_str();
   let session_id = session_meta.id.as_str();
-  let generated = generate_from_light_backends(cfg, session_id, Arc::clone(&pool), |option| async move {
-    generate_name(features, cfg, &option, prompt, system_prompt, session_id).await
+  let generated = generate_from_light_backends(cfg, session_id, Arc::clone(&pool), |choice| async move {
+    generate_name(features, cfg, &choice, prompt, system_prompt, session_id).await
   })
   .await?;
   let Some((name, group)) = generated else {
@@ -126,18 +128,18 @@ async fn generate_from_light_backends<F, Fut>(
   mut generate: F,
 ) -> anyhow::Result<Option<(String, Option<String>)>>
 where
-  F: FnMut(BackendOption) -> Fut,
+  F: FnMut(Choice) -> Fut,
   Fut: Future<Output = anyhow::Result<String>>,
 {
-  for option in backend_pool::one_shot_members(
+  for choice in backend_pool::one_shot_members(
     cfg,
     Arc::clone(&pool),
     CallClass::Autoname.key(),
     cfg.backends.calls.get(CallClass::Autoname),
   ) {
-    let option = option?;
-    let backend_id = option.id.clone();
-    match generate(option).await {
+    let choice = choice?;
+    let slot = choice.slot.clone();
+    match generate(choice).await {
       Ok(raw) => {
         let (name, group) = parse_name_and_group(&raw);
         let Some(name) = name.filter(|name| name.chars().count() <= 60) else {
@@ -150,7 +152,8 @@ where
         let detail = error.to_string();
         tracing::warn!(target: "charliebot_tasks", session_id, error = %detail, "autonamer_failed");
         if let Some(reason) = backend_pool::classify_member_failure(&detail, None).availability_reason() {
-          pool.availability().record(cfg, &pool.registry(), &backend_id, None, reason, &detail)?;
+          let selector = pool.selector(cfg);
+          slot_failure::record_slot_failure(&selector, &slot, reason, &detail, None, UtcDateTime::now())?;
         }
       }
     }
@@ -161,15 +164,16 @@ where
 async fn generate_name(
   features: &FeatureContext,
   cfg: &CharlieBotConfig,
-  option: &BackendOption,
+  choice: &Choice,
   prompt: &str,
   system_prompt: &str,
   session_id: &str,
 ) -> anyhow::Result<String> {
   let launch = LaunchArgs { cgroup_session_id: Some(session_id.to_string()), ..LaunchArgs::default() };
-  let built = backend_types::build_backend(Arc::clone(&features.registry), option, cfg, launch)?;
+  let built = backend_types::build_backend(Arc::clone(&features.registry), &choice.option, cfg, launch)?;
   let base_env = agent_environment::spawn_base_environment(features)?;
-  charliebot_agents::one_shot_text(built, &base_env.values, prompt, system_prompt, Some(LIGHT_ONESHOT_TIMEOUT)).await
+  let env = slot_environment::with_slot_env(&base_env.values, &features.registry, cfg, &choice.slot)?;
+  charliebot_agents::one_shot_text(built, &env, prompt, system_prompt, Some(LIGHT_ONESHOT_TIMEOUT)).await
 }
 
 async fn apply_name_to_session(
@@ -296,11 +300,14 @@ fn nonempty_string(value: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use charliebot_agents::backend_availability::BackendAvailability;
+  use charliebot_agents::quota_ledger::QuotaLedger;
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
   use charliebot_core::config::{
-    BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
   };
   use charliebot_registry::Registry;
+  use charliebot_store::metadata::UtcDateTime;
   use serde_yaml::Mapping;
   use std::path::PathBuf;
   use std::sync::Mutex;
@@ -310,10 +317,17 @@ mod tests {
   /// A pool whose availability owner reads the empty state of `home` and persists to it.
   fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
-      Arc::new(BackendAvailability::load(home).unwrap()),
       Arc::new(Registry::new()),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+      Arc::new(QuotaLedger::open(home)),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
     ))
+  }
+
+  /// The option a selection of `backend_id` runs on now, read without moving the rotation.
+  fn select_id(pool: &BackendPool, cfg: &CharlieBotConfig, backend_id: &str) -> String {
+    let ctx = SelectionContext::new(UtcDateTime::now());
+    pool.selector(cfg).peek(backend_id, &ctx).unwrap().choice.expect("a member is selectable").option.id
   }
 
   /// A configuration whose two options `ids` are also the pool, with the routing section `routing`.
@@ -395,11 +409,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let pool = test_pool(home.path());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let generated = generate_from_light_backends(&cfg, "session-a", Arc::clone(&pool), |option| {
+    let generated = generate_from_light_backends(&cfg, "session-a", Arc::clone(&pool), |choice| {
       let calls = Arc::clone(&calls);
       async move {
-        calls.lock().expect("scripted call log lock is not poisoned").push(option.id.clone());
-        if option.id == "light-a" {
+        calls.lock().expect("scripted call log lock is not poisoned").push(choice.option.id.clone());
+        if choice.option.id == "light-a" {
           Err(anyhow::anyhow!(
             "Failed to authenticate. API Error: 401 Not allowed to access model due to tags configuration."
           ))
@@ -413,9 +427,9 @@ mod tests {
 
     assert_eq!(*calls.lock().unwrap(), ["light-a".to_string(), "light-b".to_string()]);
     assert_eq!(generated, Some(("Synthetic title".to_string(), Some("Research".to_string()))));
-    let row = pool.availability().row("light-a").expect("the refused backend is recorded out");
-    assert_eq!(row.reason, charliebot_agents::backend_availability::REASON_ACCESS_REFUSED);
-    assert_eq!(pool.selector(&cfg).select(ROTATION_POOL_ID, &[]).unwrap().unwrap().id, "light-b");
+    let state = pool.selector(&cfg).member_state_reason("light-a", UtcDateTime::now()).unwrap();
+    assert!(state.starts_with("access_refused"), "the refused backend is recorded out: {state}");
+    assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
   }
 
   #[tokio::test]
@@ -424,11 +438,11 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let pool = test_pool(home.path());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let generated = generate_from_light_backends(&cfg, "session-a", Arc::clone(&pool), |option| {
+    let generated = generate_from_light_backends(&cfg, "session-a", Arc::clone(&pool), |choice| {
       let calls = Arc::clone(&calls);
       async move {
-        calls.lock().expect("scripted call log lock is not poisoned").push(option.id.clone());
-        if option.id == "light-a" {
+        calls.lock().expect("scripted call log lock is not poisoned").push(choice.option.id.clone());
+        if choice.option.id == "light-a" {
           Err(anyhow::anyhow!("429 quota exceeded"))
         } else {
           Ok(r#"{"name":"Synthetic title","group":"Research"}"#.to_string())
@@ -440,7 +454,7 @@ mod tests {
 
     assert_eq!(*calls.lock().unwrap(), ["light-a".to_string(), "light-b".to_string()]);
     assert_eq!(generated, Some(("Synthetic title".to_string(), Some("Research".to_string()))));
-    assert_eq!(pool.selector(&cfg).select(ROTATION_POOL_ID, &[]).unwrap().unwrap().id, "light-b");
+    assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
   }
 
   #[test]
@@ -461,7 +475,7 @@ mod tests {
       "autoname",
       cfg.backends.calls.get(CallClass::Autoname),
     )
-    .map(|option| option.map(|option| option.id))
+    .map(|choice| choice.map(|choice| choice.option.id))
     .collect::<anyhow::Result<Vec<_>>>()
     .unwrap();
 

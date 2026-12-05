@@ -13,10 +13,14 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use charliebot_agents::backend_availability;
 use charliebot_agents::backend_pool::{self, BackendPool};
 use charliebot_agents::backend_types::{self, BuiltBackend};
-use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
+use charliebot_agents::slot_environment;
+use charliebot_agents::slot_failure;
+use charliebot_agents::slot_selector::{Choice, SelectionContext};
+use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
+use charliebot_core::event_types::QUOTA_REASON_TIMEOUT;
+use charliebot_core::slot::Slot;
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{Env, LaunchArgs};
 use charliebot_store::metadata::UtcDateTime;
@@ -27,8 +31,6 @@ use crate::lessons::LessonCandidate;
 
 /// The cap on one judge call. A hung call fails its signature instead of holding the batch.
 pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a backend that outlived [`JUDGE_TIMEOUT`] stays at the back of the judge's rotation.
-pub const JUDGE_COOLDOWN: time::Duration = time::Duration::minutes(5);
 
 /// One verdict class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -187,24 +189,25 @@ impl<'a> JudgeBackends<'a> {
 
 /// One signature judged on the `backends.calls.triage` target: a call failure moves to the next member the target
 /// selects, and a contract failure ends this signature at once. A timed-out member goes into the pool's shared cooldown
-/// for [`JUDGE_COOLDOWN`], so a hung member costs one signature instead of every signature.
+/// for the quota ledger's shared default cooldown, so a hung slot costs one signature instead of every signature.
 ///
-/// The members come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
+/// The slots come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
 /// the judge keeps neither.
 pub async fn judge_signature(backends: &JudgeBackends<'_>, input: &JudgeInput) -> Result<Judgement, JudgeError> {
   let system = backends.system_prompt;
   let prompt = user_prompt(input);
   let target = backends.cfg.backends.calls.get(CallClass::Triage);
   let mut last_error = None;
-  for option in
+  for choice in
     backend_pool::one_shot_members(backends.cfg, Arc::clone(&backends.pool), CallClass::Triage.key(), target)
   {
-    let option = option.map_err(|error| JudgeError::Call(format!("{error:#}")))?;
-    match attempt(backends, &option, &prompt, system, input).await {
+    let choice = choice.map_err(|error| JudgeError::Call(format!("{error:#}")))?;
+    let slot = choice.slot.clone();
+    match attempt(backends, &choice, &prompt, system, input).await {
       Ok(judgement) => return Ok(judgement),
       Err(JudgeError::Assertion(message)) => return Err(JudgeError::Assertion(message)),
       Err(error) => {
-        record_member_failure(backends, &option.id, &error)?;
+        record_member_failure(backends, &slot, &error)?;
         last_error = Some(error);
       }
     }
@@ -217,34 +220,29 @@ pub async fn judge_signature(backends: &JudgeBackends<'_>, input: &JudgeInput) -
     Some(CallTarget::Backend(backend_id)) => backends
       .pool
       .selector(backends.cfg)
-      .exhausted_message(backend_id)
+      .exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now()))
       .map_err(|error| JudgeError::Call(format!("{error:#}")))?,
     Some(_) => "backends.calls.triage names no selectable member".to_string(),
   };
   Err(JudgeError::Call(reason))
 }
 
-/// Record one failed judge attempt against the member that failed it. A timeout is the judge's own reason. A quota
-/// or an access refusal is the shared classification's reason. A response or contract failure records nothing: it is
-/// not a member failure.
-fn record_member_failure(backends: &JudgeBackends<'_>, backend_id: &str, error: &JudgeError) -> Result<(), JudgeError> {
-  let (resets_at, reason) = match error {
-    JudgeError::Timeout(_) => {
-      (Some(UtcDateTime::now().into_inner() + JUDGE_COOLDOWN), backend_availability::REASON_TIMEOUT)
-    }
+/// Record one failed judge attempt against the slot that failed. A timeout uses the shared default cooldown. A quota or
+/// access refusal uses the shared classification's reason. A response or contract failure records nothing.
+fn record_member_failure(backends: &JudgeBackends<'_>, slot: &Slot, error: &JudgeError) -> Result<(), JudgeError> {
+  let reason = match error {
+    JudgeError::Timeout(_) => QUOTA_REASON_TIMEOUT,
     JudgeError::Call(_) => {
       let Some(reason) = backend_pool::classify_member_failure(&error.to_string(), None).availability_reason() else {
         return Ok(());
       };
-      (None, reason)
+      reason
     }
     JudgeError::Response(_) | JudgeError::Assertion(_) => return Ok(()),
   };
   let detail = error.to_string();
-  backends
-    .pool
-    .availability()
-    .record(backends.cfg, &backends.registry, backend_id, resets_at.map(UtcDateTime::from), reason, &detail)
+  let selector = backends.pool.selector(backends.cfg);
+  slot_failure::record_slot_failure(&selector, slot, reason, &detail, None, UtcDateTime::now())
     .map_err(|error| JudgeError::Call(format!("{error:#}")))?;
   Ok(())
 }
@@ -252,19 +250,21 @@ fn record_member_failure(backends: &JudgeBackends<'_>, backend_id: &str, error: 
 /// One backend's attempt: build it, run its native one-shot, and read the answer.
 async fn attempt(
   backends: &JudgeBackends<'_>,
-  option: &BackendOption,
+  choice: &Choice,
   prompt: &str,
   system: &str,
   input: &JudgeInput,
 ) -> Result<Judgement, JudgeError> {
-  let backend_id = option.id.clone();
-  let built = backend_types::build_backend(Arc::clone(&backends.registry), option, backends.cfg, LaunchArgs::default())
-    .map_err(|error| JudgeError::Call(format!("backend {backend_id} could not be built: {error:#}")))?;
-  let answer =
-    native_one_shot_text(built, backends.base_env, prompt, system, backends.timeout).await.map_err(|error| {
-      let message = format!("backend {backend_id}: {error}");
-      if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
-    })?;
+  let backend_id = choice.option.id.clone();
+  let built =
+    backend_types::build_backend(Arc::clone(&backends.registry), &choice.option, backends.cfg, LaunchArgs::default())
+      .map_err(|error| JudgeError::Call(format!("backend {backend_id} could not be built: {error:#}")))?;
+  let env = slot_environment::with_slot_env(backends.base_env, &backends.registry, backends.cfg, &choice.slot)
+    .map_err(|error| JudgeError::Call(format!("backend {backend_id} account environment failed: {error:#}")))?;
+  let answer = native_one_shot_text(built, &env, prompt, system, backends.timeout).await.map_err(|error| {
+    let message = format!("backend {backend_id}: {error}");
+    if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
+  })?;
   evaluate_response(&input.candidates, &answer).map_err(|error| match error {
     JudgeError::Assertion(message) => JudgeError::Assertion(format!("backend {backend_id}: {message}")),
     other => other,
@@ -355,6 +355,11 @@ fn strip_fences(text: &str) -> &str {
 mod tests {
   use std::path::Path;
 
+  use charliebot_agents::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger};
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_agents::slot_selector::RotationPositions;
+  use charliebot_core::config::BackendOption;
+  use charliebot_core::slot::QuotaBucketKey;
   use charliebot_registry::RegistryError;
   use charliebot_registry::backend::{
     AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, ResumeStyle, Translate, TransportKind,
@@ -457,13 +462,26 @@ mod tests {
     assert_eq!(judgement.lessons_ref.as_deref(), Some("2026-11-01 — scope guard"));
   }
 
-  /// A pool whose availability owner reads the empty state of `home` and persists to it.
+  /// A pool over the quota ledger of `home`, which persists to it.
   fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
-      Arc::new(backend_availability::BackendAvailability::load(home).unwrap()),
       Arc::new(Registry::new()),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
+      Arc::new(QuotaLedger::open(home)),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
     ))
+  }
+
+  /// The option-level ledger entry of `backend_id` at now, while a member failure holds it out.
+  fn recorded(pool: &BackendPool, backend_id: &str) -> Option<LedgerEntry> {
+    let key = QuotaBucketKey::Option { option_id: backend_id.to_string() };
+    pool.ledger().active(&key, UtcDateTime::now()).unwrap()
+  }
+
+  /// The option that pool `pool_id` selects at now once the options in `excluded` are left out.
+  fn chosen(pool: &BackendPool, config: &CharlieBotConfig, pool_id: &str, excluded: &[String]) -> Option<String> {
+    let ctx = SelectionContext::new(UtcDateTime::now()).excluding(excluded);
+    pool.selector(config).select(pool_id, &ctx).unwrap().choice.map(|choice| choice.slot.option_id)
   }
 
   fn config_with_pool(ids: &[&str]) -> CharlieBotConfig {
@@ -554,7 +572,7 @@ mod tests {
     // Another shared caller takes the first slot, so the judge must try beta before alpha. No "synthetic" type is
     // registered, so each build fails and the last error names the last member tried. That member is alpha under the
     // shared rotation order, and beta under the pool's own declaration order.
-    assert_eq!(pool.selector(&config).select("light", &[]).unwrap().unwrap().id, "alpha");
+    assert_eq!(chosen(&pool, &config, "light", &[]).as_deref(), Some("alpha"));
     let error = judge_signature(&backends, &judge_input()).await.unwrap_err().to_string();
     assert!(error.contains("backend alpha"), "{error}");
   }
@@ -579,8 +597,8 @@ mod tests {
     let judgement = judge_signature(&backends, &judge_input()).await.unwrap();
 
     assert_eq!(judgement.verdict, Verdict::RealBug, "the next member answers after the refusal");
-    let row = pool.availability().row("alpha").expect("the refused member is recorded out");
-    assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+    let entry = recorded(&pool, "alpha").expect("the refused member is recorded out");
+    assert_eq!(entry.reason, CooldownReason::AccessRefused);
   }
 
   #[tokio::test]
@@ -600,18 +618,45 @@ mod tests {
 
     record_member_failure(
       &backends,
-      "alpha",
+      &Slot { option_id: "alpha".to_string(), account_label: None },
       &JudgeError::Call("backend alpha: API Error: 401 Not allowed to access model".to_string()),
     )
     .unwrap();
 
-    let row = pool.availability().row("alpha").expect("the refused member is recorded out");
-    assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+    let entry = recorded(&pool, "alpha").expect("the refused member is recorded out");
+    assert_eq!(entry.reason, CooldownReason::AccessRefused);
     assert_eq!(
-      pool.selector(&config).select("light", &[]).unwrap().unwrap().id,
-      "beta",
+      chosen(&pool, &config, "light", &[]).as_deref(),
+      Some("beta"),
       "the next judge attempt skips the refused member"
     );
+  }
+
+  #[test]
+  fn a_judge_timeout_uses_the_shared_default_cooldown() {
+    let config = config_with_pool(&["alpha"]);
+    let env = env();
+    let home = tempfile::tempdir().unwrap();
+    let pool = test_pool(home.path());
+    let backends = JudgeBackends {
+      cfg: &config,
+      registry: Arc::new(Registry::new()),
+      base_env: &env,
+      pool: Arc::clone(&pool),
+      timeout: JUDGE_TIMEOUT,
+      system_prompt: "judge contract",
+    };
+
+    record_member_failure(
+      &backends,
+      &Slot { option_id: "alpha".to_string(), account_label: None },
+      &JudgeError::Timeout("judge timed out".to_string()),
+    )
+    .unwrap();
+
+    let entry = recorded(&pool, "alpha").expect("the timed-out slot is recorded");
+    assert_eq!(entry.reason, CooldownReason::Timeout);
+    assert_eq!(entry.out_until, UtcDateTime::from(entry.recorded_at.into_inner() + DEFAULT_COOLDOWN));
   }
 
   #[test]
@@ -621,15 +666,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let pool = test_pool(home.path());
     pool
-      .availability()
-      .record(
-        &config,
-        &pool.registry(),
-        "alpha",
-        None,
-        backend_availability::REASON_QUOTA_ERROR,
-        "synthetic quota error",
-      )
+      .record_member_failure(&config, "alpha", CooldownReason::QuotaError.event_reason(), "synthetic quota error", None)
       .unwrap();
     let backends = JudgeBackends {
       cfg: &config,
@@ -639,11 +676,9 @@ mod tests {
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
     };
-    let mut tried = Vec::new();
-    let mut offered = Vec::new();
-    while let Some(option) = backends.pool.selector(backends.cfg).select("light", &tried).unwrap() {
-      offered.push(option.id.clone());
-      tried.push(option.id);
+    let mut offered: Vec<String> = Vec::new();
+    while let Some(option) = chosen(&backends.pool, backends.cfg, "light", &offered) {
+      offered.push(option);
     }
     assert_eq!(offered, vec!["beta"]);
   }

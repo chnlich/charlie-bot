@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use charliebot_agents::backend_availability::BackendAvailability;
+use charliebot_agents::backend_pool::insert_owners;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::BackendOption;
 use charliebot_core::credentials::load_credentials;
@@ -462,17 +462,7 @@ impl Home {
       Box::new(move || load_credentials(&credential_home)),
     ));
     let startup = StartupState::default();
-    startup
-      .insert(BackendAvailability::load(dir.path()).expect("the availability owner loads"))
-      .expect("the owner inserts once");
-    startup.insert(charliebot_agents::model_pool::RotationPositions::default()).expect("the positions insert once");
-    startup
-      .insert(backend_pool::BackendPool::new(
-        startup.require::<BackendAvailability>().expect("the owner is in the startup state"),
-        Arc::clone(&registry),
-        startup.require::<charliebot_agents::model_pool::RotationPositions>().expect("the positions are in startup"),
-      ))
-      .expect("the backend pool inserts once");
+    insert_owners(&startup, dir.path(), Arc::clone(&registry), true).expect("the pool owners insert once");
     let features = Arc::new(FeatureContext { config, credentials, store, registry, startup: Arc::new(startup) });
 
     features.startup.insert(TaskCompletion::new(Arc::clone(&features))).expect("the completion inserts once");

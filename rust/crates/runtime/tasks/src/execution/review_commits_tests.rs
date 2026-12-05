@@ -16,18 +16,7 @@ async fn review_continuation_records_the_first_attempts_count() {
   for (first_count, refused) in [(Some(1), false), (Some(0), true), (None, true)] {
     let home = tempfile::tempdir().unwrap();
     let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-    features
-      .startup
-      .insert(charliebot_agents::backend_availability::BackendAvailability::load(&home.path().join("home")).unwrap())
-      .unwrap();
-    features
-      .startup
-      .insert(charliebot_agents::backend_pool::BackendPool::new(
-        features.startup.require::<charliebot_agents::backend_availability::BackendAvailability>().unwrap(),
-        Arc::clone(&features.registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))
-      .unwrap();
+    charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
     super::pre_recovery_step(Arc::clone(&features)).await.unwrap();
     let meta = test_fixtures::manager_session(&features, "continued-review-count", "fable", None, "claude-cont").await;
     let repo_path = Some("/synthetic/repo".to_string());
@@ -73,10 +62,8 @@ async fn review_continuation_records_the_first_attempts_count() {
 /// on the failed record it retries.
 #[tokio::test]
 async fn review_retry_records_the_first_attempts_count() {
-  use std::sync::Arc;
-
-  use charliebot_agents::backend_pool::BackendPool;
   use charliebot_store::run_records::{RunKind, RunRecord};
+  use std::sync::Arc;
 
   use super::UtcDateTime;
   use crate::test_fixtures;
@@ -84,18 +71,7 @@ async fn review_retry_records_the_first_attempts_count() {
 
   let home = tempfile::tempdir().unwrap();
   let features = test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
-  features
-    .startup
-    .insert(charliebot_agents::backend_availability::BackendAvailability::load(&home.path().join("home")).unwrap())
-    .unwrap();
-  features
-    .startup
-    .insert(BackendPool::new(
-      features.startup.require::<charliebot_agents::backend_availability::BackendAvailability>().unwrap(),
-      Arc::clone(&features.registry),
-      Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-    ))
-    .unwrap();
+  charliebot_agents::backend_pool::pre_recovery_step(Arc::clone(&features)).await.expect("the pool step runs");
   super::pre_recovery_step(Arc::clone(&features)).await.unwrap();
   let meta = test_fixtures::manager_session(&features, "review-retry-count", "fable", None, "claude-retry").await;
   let repo_path = Some("/synthetic/repo".to_string());

@@ -4,18 +4,18 @@
 //! E: a manager turn that never launched its process (`started_at` is empty) and ended on a quota handoff. The handoff
 //! reports it here before its own early returns.
 //! G: a manager turn that launched and ended on a quota end with no member left, or on an exhausted pool. The finish
-//! recorder sends it after recording availability, so a single-model quota notice includes its recovery time.
+//! recorder sends it after recording the slot failure, so a single-model quota notice includes its recovery time.
 //! F: a resumed manager turn that ended on a non-quota upstream error, which the resume path sends.
 //! A failover to the next pool member sends nothing, because the same inputs run on that member.
 
 use anyhow::Context;
-use charliebot_agents::model_pool::Selector;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::event_types;
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_FIELD};
-use charliebot_store::metadata::TaskProfile;
+use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::run_records::RunRecord;
 
 use crate::completion::{RUN_NOT_RERUN_CLOSING, TRIGGER_RETRY_CLOSING};
@@ -103,7 +103,7 @@ pub(crate) async fn notify_launched_member_failure(
 }
 
 /// G: build the current exhausted line after the finish recorder records a quota end, then tell the parent of a
-/// launched single-model manager run. The availability row gives the line its recovery time.
+/// launched single-model manager run. The slot selector reads its recovery time from the quota ledger.
 pub(crate) async fn notify_launched_quota_end(
   features: &FeatureContext,
   session_id: &str,
@@ -111,8 +111,8 @@ pub(crate) async fn notify_launched_quota_end(
   backend_id: &str,
 ) -> anyhow::Result<()> {
   let cfg = features.config.get()?;
-  let selector = Selector::from_features(features, &cfg)?;
-  let error = selector.exhausted_message(backend_id)?;
+  let selector = SlotSelector::from_features(features, &cfg)?;
+  let error = selector.exhausted_message(backend_id, &SelectionContext::new(UtcDateTime::now()))?;
   notify_launched_member_failure(features, session_id, run_id, &error).await
 }
 

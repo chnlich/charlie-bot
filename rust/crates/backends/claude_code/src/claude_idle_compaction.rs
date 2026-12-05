@@ -705,11 +705,11 @@ mod tests {
     }
   }
 
-  fn config(root: &std::path::Path, pooled: bool) -> (Arc<Registry>, CharlieBotConfig) {
+  fn config(root: &std::path::Path, with_login: bool) -> (Arc<Registry>, CharlieBotConfig) {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let body = if pooled {
-      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n      account_pool: alpha\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: /synthetic/account-a\n  claude_pools:\n    alpha: [acct-a]\n"
+    let body = if with_login {
+      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: /synthetic/account-a\n"
     } else {
       "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n"
     };

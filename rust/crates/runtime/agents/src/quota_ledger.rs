@@ -16,6 +16,9 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
+use charliebot_core::event_types::{
+  QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_ITERATION_FAILURE, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_TIMEOUT,
+};
 use charliebot_core::fsutil;
 use charliebot_core::home;
 use charliebot_core::slot::QuotaBucketKey;
@@ -42,6 +45,72 @@ pub enum CooldownReason {
   AccessRefused,
   /// The login's authentication was refused (401 or 403).
   AuthRefused,
+  /// The call could not finish in time.
+  Timeout,
+  /// An iteration failed for a reason other than its quota.
+  IterationFailure,
+}
+
+impl CooldownReason {
+  /// The reason as the switch events and the pool errors name it. A login's refused authentication reads as a refused
+  /// access, the words a pool member's line carries.
+  pub fn event_reason(self) -> &'static str {
+    match self {
+      Self::QuotaError => QUOTA_REASON_QUOTA_ERROR,
+      Self::AccessRefused | Self::AuthRefused => QUOTA_REASON_ACCESS_REFUSED,
+      Self::Timeout => QUOTA_REASON_TIMEOUT,
+      Self::IterationFailure => QUOTA_REASON_ITERATION_FAILURE,
+    }
+  }
+
+  /// The cooldown reason an event's reason text names, for the reasons a bucket records. `None` for any other text.
+  pub fn from_event_reason(reason: &str) -> Option<Self> {
+    match reason {
+      QUOTA_REASON_QUOTA_ERROR => Some(Self::QuotaError),
+      QUOTA_REASON_ACCESS_REFUSED => Some(Self::AccessRefused),
+      QUOTA_REASON_TIMEOUT => Some(Self::Timeout),
+      QUOTA_REASON_ITERATION_FAILURE => Some(Self::IterationFailure),
+      _ => None,
+    }
+  }
+}
+
+/// The reason a switch names when its slot failed for a token shortage. No ledger entry carries it: the slot stays
+/// selectable for other rounds, and only the switch's own event names the reason.
+pub const REASON_TOKEN_SHORT: &str = "token_short";
+
+/// Whether `reason`, an event's reason text, is one the ledger records.
+pub fn is_recorded_reason(reason: &str) -> bool {
+  [QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_TIMEOUT, QUOTA_REASON_ITERATION_FAILURE]
+    .contains(&reason)
+}
+
+/// Why the slot a switch left is out, as the switch note states it.
+pub fn switch_cause(reason: &str) -> &'static str {
+  match reason {
+    QUOTA_REASON_QUOTA_ERROR => "the member's quota is spent",
+    QUOTA_REASON_ACCESS_REFUSED => "the member refused access",
+    QUOTA_REASON_TIMEOUT => "the member timed out",
+    QUOTA_REASON_ITERATION_FAILURE => "the member's iteration failed",
+    REASON_TOKEN_SHORT => "the member's login has too little token life for one round",
+    _ => "the member is unavailable",
+  }
+}
+
+/// When the slot a switch left recovers, as the switch note states it.
+pub fn switch_recovery_label(reason: &str) -> &'static str {
+  if reason == QUOTA_REASON_QUOTA_ERROR { "resets at" } else { "recovers at" }
+}
+
+/// Why a retry run's handoff note says its earlier backend left, in the form "after {from} …".
+pub fn switch_after_reason(reason: &str) -> &'static str {
+  match reason {
+    QUOTA_REASON_QUOTA_ERROR => "spent its quota",
+    QUOTA_REASON_ACCESS_REFUSED => "refused access",
+    QUOTA_REASON_TIMEOUT => "timed out",
+    QUOTA_REASON_ITERATION_FAILURE => "failed its iteration",
+    _ => "became unavailable",
+  }
 }
 
 /// One bucket's cooldown.
@@ -91,9 +160,14 @@ impl QuotaLedger {
   }
 
   /// The bucket's entry when it is still out at `now`, or `None` when the bucket is selectable.
+  /// The entry the bucket holds, whether or not its cooldown has passed. Selection reads [`Self::active`] instead.
+  pub fn stored(&self, key: &QuotaBucketKey) -> anyhow::Result<Option<LedgerEntry>> {
+    Ok(self.read()?.get(key).cloned())
+  }
+
+  /// The entry that holds the bucket out at `now`, if any.
   pub fn active(&self, key: &QuotaBucketKey, now: UtcDateTime) -> anyhow::Result<Option<LedgerEntry>> {
-    let buckets = self.read()?;
-    Ok(buckets.get(key).filter(|entry| entry.out_until > now).cloned())
+    Ok(self.stored(key)?.filter(|entry| entry.out_until > now))
   }
 
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.

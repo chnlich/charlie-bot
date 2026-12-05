@@ -15,11 +15,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use anyhow::{Context, bail};
 use charliebot_core::str_methods;
 use charliebot_core::timefmt::{self, utc_now_iso};
-use charliebot_registry::backend::MemberReading;
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
   PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, as_utilization, mark_expired_windows,
-  member_reading_from_windows, utc_isoformat,
+  utc_isoformat,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -284,14 +283,6 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
   }
   let (_, event) = chosen.expect("the event list is not empty");
   Ok(NewestPlanEvent::Event(event))
-}
-
-/// The Auto set's reading of a Codex member. It holds the newest plan-pool `token_count` event's primary and
-/// secondary windows, its weekly window's reset, and the near-exhaustion and exhaustion decisions those windows
-/// state.
-pub fn member_reading(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<Option<MemberReading>> {
-  let Some((windows, sampled)) = plan_windows(sessions_dir, now)? else { return Ok(None) };
-  member_reading_from_windows(&windows, sampled, now)
 }
 
 /// The newest plan-pool windows under `sessions_dir`, with the instant their event was sampled. `None` when no plan
@@ -719,108 +710,7 @@ impl SpendMemo {
 
 #[cfg(test)]
 mod tests {
-  use crate::rollout::CODEX_SESSIONS_DIR_NAME;
-  use charliebot_registry::usage::WEEKLY_WINDOW_MINUTES;
-
   use super::*;
-
-  fn plan_event(primary: (f64, i64, f64), secondary: (f64, i64, f64)) -> Value {
-    json!({
-      "timestamp": "2026-10-18T11:59:00Z",
-      "type": "event_msg",
-      "payload": {
-        "type": "token_count",
-        "rate_limits": {
-          "limit_id": "codex",
-          "primary": {"used_percent": primary.0, "window_minutes": primary.1, "resets_at": primary.2},
-          "secondary": {"used_percent": secondary.0, "window_minutes": secondary.1, "resets_at": secondary.2}
-        }
-      }
-    })
-  }
-
-  fn write_rollout(sessions: &Path, event: &Value) {
-    let directory = sessions.join("2026/10/18");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("rollout-2026-10-18T11-59-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
-    std::fs::write(path, format!("{event}\n")).unwrap();
-  }
-
-  fn epoch(iso: &str) -> f64 {
-    UtcDateTime::parse(iso).unwrap().into_inner().unix_timestamp() as f64
-  }
-
-  #[test]
-  fn the_member_reading_reports_the_newest_plan_windows() {
-    let root = tempfile::tempdir().unwrap();
-    let sessions = root.path().join(CODEX_SESSIONS_DIR_NAME);
-    let now = UtcDateTime::parse("2026-10-18T12:00:00Z").unwrap();
-    write_rollout(
-      &sessions,
-      &plan_event(
-        (20.0, 300, epoch("2026-10-18T17:00:00Z")),
-        (52.0, WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z")),
-      ),
-    );
-
-    let reading = member_reading(&sessions, now).unwrap().expect("the rollout carries a plan reading");
-
-    assert_eq!(reading.windows.len(), 2);
-    assert!((reading.windows[0].utilization - 0.20).abs() < 1e-12);
-    assert_eq!(reading.windows[0].window_minutes, Some(300));
-    assert!((reading.windows[1].utilization - 0.52).abs() < 1e-12);
-    assert_eq!(reading.weekly_resets_at, Some(UtcDateTime::parse("2026-10-25T12:00:00Z").unwrap()));
-    assert!(!reading.near_exhaustion, "windows below the line leave the member selectable");
-    assert!(!reading.exhausted);
-  }
-
-  #[test]
-  fn the_member_reading_marks_near_exhaustion_and_exhaustion() {
-    let root = tempfile::tempdir().unwrap();
-    let sessions = root.path().join(CODEX_SESSIONS_DIR_NAME);
-    let now = UtcDateTime::parse("2026-10-18T12:00:00Z").unwrap();
-    let weekly = (WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z"));
-    write_rollout(&sessions, &plan_event((96.0, 300, epoch("2026-10-18T17:00:00Z")), (95.0, weekly.0, weekly.1)));
-    let reading = member_reading(&sessions, now).unwrap().expect("the rollout carries a plan reading");
-    assert!(reading.near_exhaustion, "every window at the line with its reset ahead is near exhaustion");
-    assert!(!reading.exhausted);
-
-    write_rollout(&sessions, &plan_event((100.0, 300, epoch("2026-10-18T17:00:00Z")), (95.0, weekly.0, weekly.1)));
-    let reading = member_reading(&sessions, now).unwrap().expect("the rollout carries a plan reading");
-    assert!(reading.exhausted, "a window at 100% has no headroom left");
-  }
-
-  #[test]
-  fn member_reading_uses_each_windows_own_reset() {
-    let root = tempfile::tempdir().unwrap();
-    let sessions = root.path().join(CODEX_SESSIONS_DIR_NAME);
-    let now = UtcDateTime::parse("2026-10-18T12:00:00Z").unwrap();
-    write_rollout(
-      &sessions,
-      &plan_event(
-        (10.0, 300, epoch("2026-10-18T12:20:00Z")),
-        (97.0, WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z")),
-      ),
-    );
-    assert!(member_reading(&sessions, now).unwrap().unwrap().near_exhaustion);
-    write_rollout(
-      &sessions,
-      &plan_event(
-        (100.0, 300, epoch("2026-10-18T11:58:00Z")),
-        (10.0, WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z")),
-      ),
-    );
-    assert!(!member_reading(&sessions, now).unwrap().unwrap().exhausted);
-  }
-
-  #[test]
-  fn a_sessions_directory_without_rollouts_reads_none() {
-    let root = tempfile::tempdir().unwrap();
-    let sessions = root.path().join(CODEX_SESSIONS_DIR_NAME);
-    std::fs::create_dir_all(&sessions).unwrap();
-
-    assert_eq!(member_reading(&sessions, UtcDateTime::parse("2026-10-18T12:00:00Z").unwrap()).unwrap(), None);
-  }
 
   #[test]
   fn naive_iso_timestamps_are_read_as_utc() {

@@ -5,10 +5,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use charliebot_agents::backend_availability;
+use charliebot_agents::backend_pool::{self, BackendPool};
+use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
-use charliebot_registry::registry::{MemberReading, MemberWindow};
+use charliebot_core::slot::QuotaBucketKey;
+use charliebot_registry::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
+};
+use charliebot_registry::backend::Env;
 use charliebot_registry::{RegisterFn, Registry, RegistryError};
 use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -230,10 +236,10 @@ async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note(
   assert_eq!(switches[0]["set"], AUTO_POOL_ID);
   assert_eq!(switches[0]["summary"], handoff::SUMMARY_OK);
 
-  let availability = backend_availability::backend_availability(&stack.features)?;
+  let pool = backend_pool::backend_pool(&stack.features)?;
   let remaining =
-    availability.out_until(MEMBER_A).expect("the spent member is recorded out") - UtcDateTime::now().into_inner();
-  assert!(remaining > time::Duration::minutes(29) && remaining <= backend_availability::DEFAULT_COOLDOWN);
+    cooled_until(&pool, MEMBER_A)?.expect("the spent member is recorded out") - UtcDateTime::now().into_inner();
+  assert!(remaining > time::Duration::minutes(29) && remaining <= DEFAULT_COOLDOWN);
 
   let stored = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
   assert_eq!(stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(MEMBER_B)));
@@ -330,11 +336,11 @@ async fn an_access_refused_turn_continues_on_the_next_member_with_the_refusal_re
   assert_eq!(switches[0]["to"], MEMBER_B);
   assert_eq!(switches[0]["reason"], event_types::QUOTA_REASON_ACCESS_REFUSED);
 
-  let availability = backend_availability::backend_availability(&stack.features)?;
-  let row = availability.row(MEMBER_A).expect("the refused member is recorded out");
-  assert_eq!(row.reason, backend_availability::REASON_ACCESS_REFUSED);
+  let pool = backend_pool::backend_pool(&stack.features)?;
+  let row = bucket(&pool, MEMBER_A)?.expect("the refused member is recorded out");
+  assert_eq!(row.reason.event_reason(), event_types::QUOTA_REASON_ACCESS_REFUSED);
   let remaining = row.out_until.into_inner() - UtcDateTime::now().into_inner();
-  assert!(remaining > time::Duration::minutes(29) && remaining <= backend_availability::DEFAULT_COOLDOWN);
+  assert!(remaining > time::Duration::minutes(29) && remaining <= DEFAULT_COOLDOWN);
 
   let prompt = std::fs::read_to_string(stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME))?;
   assert!(prompt.contains("pool 'auto' switched from member-a to member-b"), "{prompt}");
@@ -458,8 +464,8 @@ async fn a_live_quota_end_that_exhausts_the_pool_notifies_its_parent_once() -> a
   let last = retry_of(&runs, original_run(&runs));
   let content = run_error_notice_text(&stack, &parent.id, &child.id, &last.id).await?;
   let cfg = stack.features.config.get()?;
-  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
-  let exhausted = selector.exhausted_message(AUTO_POOL_ID)?;
+  let selector = SlotSelector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(AUTO_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?;
   assert!(content.contains(&exhausted), "{content}");
   assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
   let parent_events = stack.run_event_values(&parent.id)?;
@@ -548,8 +554,8 @@ async fn a_transient_error_ends_the_turn_without_switching_members() -> anyhow::
   assert_eq!(errors.len(), 1, "the turn ends with one error: {errors:?}");
   let content = errors[0]["content"].as_str().expect("the error carries text");
   assert!(content.contains("500"), "the error is the run's own: {content}");
-  let availability = backend_availability::backend_availability(&stack.features)?;
-  assert!(availability.out_until(MEMBER_A).is_none(), "a transient error records no member out");
+  let pool = backend_pool::backend_pool(&stack.features)?;
+  assert!(cooled_until(&pool, MEMBER_A)?.is_none(), "a transient error records no member out");
   let stored = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
   assert_eq!(stored.extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD), Some(&json!(MEMBER_A)));
   Ok(())
@@ -685,7 +691,7 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
   let extras = Map::from_iter([
     (FINISH_QUOTA_EXHAUSTED.to_string(), json!(true)),
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),
-    (FINISH_FAILURE_REASON.to_string(), json!(backend_availability::REASON_QUOTA_ERROR)),
+    (FINISH_FAILURE_REASON.to_string(), json!(event_types::QUOTA_REASON_QUOTA_ERROR)),
   ]);
   recorder(
     Some("native".to_string()),
@@ -747,20 +753,19 @@ async fn subscription_reset_stack() -> anyhow::Result<Stack> {
 /// Record `member` out until `reset`, or for the default cooldown when `reset` is `None`.
 fn record_out(stack: &Stack, member: &str, reset: Option<UtcDateTime>) -> anyhow::Result<()> {
   let cfg = stack.features.config.get()?;
-  backend_availability::backend_availability(&stack.features)?.record(
+  backend_pool::backend_pool(&stack.features)?.record_member_failure(
     &cfg,
-    &stack.features.registry,
     member,
-    reset,
-    backend_availability::REASON_QUOTA_ERROR,
+    event_types::QUOTA_REASON_QUOTA_ERROR,
     QUOTA_ERROR,
+    reset,
   )?;
   Ok(())
 }
 
-/// Record `member` out until a reset that has passed, so the member is selectable again.
+/// Clear `member`'s quota bucket, so the member is selectable again at once, as a re-login's recovery does.
 fn clear_out(stack: &Stack, member: &str) -> anyhow::Result<()> {
-  record_out(stack, member, Some(UtcDateTime::parse("2020-01-02T03:04:00+00:00")?))
+  backend_pool::backend_pool(&stack.features)?.ledger().clear(&QuotaBucketKey::Option { option_id: member.to_string() })
 }
 
 /// Run the session's first turn on the pay-as-you-go member while the subscription member is out, then make the
@@ -861,6 +866,16 @@ async fn register_pending_switch(
   Ok(run.id)
 }
 
+/// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
+fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
+  pool.ledger().active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
+}
+
+/// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
+fn cooled_until(pool: &BackendPool, option: &str) -> anyhow::Result<Option<time::OffsetDateTime>> {
+  Ok(bucket(pool, option)?.map(|entry| entry.out_until.into_inner()))
+}
+
 /// The reset the spent-quota and near-exhaustion tests name. Its minute-resolution form is in the switch notes.
 const FUTURE_RESET: &str = "2999-01-02T03:04:05Z";
 
@@ -868,39 +883,82 @@ const FUTURE_RESET: &str = "2999-01-02T03:04:05Z";
 /// `a_near_exhaustion_turn_start_switches_to_an_under_line_member` sets it, after that test's first turn has run.
 static MEMBER_A_NEAR_EXHAUSTION: AtomicBool = AtomicBool::new(false);
 
-/// Whether the reading holds member-a fully reserved: every login with headroom has all of it reserved by the runs
-/// placed on it. Only `a_fully_reserved_subscription_keeps_its_session_and_yields_a_new_one` sets it, after that test's
-/// first turn has run.
-static MEMBER_A_RESERVED: AtomicBool = AtomicBool::new(false);
+/// Whether the reading holds member-a spent: its window is exhausted, so no run can take it.
+/// Only `a_saturated_subscription_yields_its_session_and_a_new_one` sets it, after that test's first turn has run.
+static MEMBER_A_SPENT: AtomicBool = AtomicBool::new(false);
 
-/// The member reading of the member tests: member-a is near its line while `MEMBER_A_NEAR_EXHAUSTION` is set, and fully
-/// reserved while `MEMBER_A_RESERVED` is set; its window resets at `FUTURE_RESET`. The other members read as open.
-fn register_member_reading(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.member_reading(
-    BACKEND_TYPE,
-    Arc::new(
-      |_cfg: &CharlieBotConfig, option: &BackendOption, _now: UtcDateTime| -> anyhow::Result<Option<MemberReading>> {
-        let near = option.id == MEMBER_A && MEMBER_A_NEAR_EXHAUSTION.load(Ordering::SeqCst);
-        let reserved = option.id == MEMBER_A && MEMBER_A_RESERVED.load(Ordering::SeqCst);
-        let windows = if near {
-          vec![MemberWindow {
-            utilization: 0.92,
-            window_minutes: Some(300),
-            resets_at: Some(UtcDateTime::parse(FUTURE_RESET)?),
-          }]
-        } else {
-          Vec::new()
-        };
-        Ok(Some(MemberReading {
-          windows,
-          weekly_resets_at: None,
-          near_exhaustion: near,
-          exhausted: false,
-          fully_reserved: reserved,
-        }))
-      },
-    ),
-  )
+/// The usage of a failover test: member-a's login reads `utilization` of its five-hour window while `flag` is set, and its
+/// window resets at `FUTURE_RESET`. The other members read as open. Each test registers its own provider over its own
+/// flag, so tests that run in parallel never read each other's reading.
+struct StaticReadings {
+  flag: &'static AtomicBool,
+  utilization: f64,
+}
+
+impl AccountProvider for StaticReadings {
+  fn provider_id(&self) -> &'static str {
+    "fake_member"
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(vec![ProviderAccount { label: "main".to_string(), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    _label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(option_bucket(option))
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    _label: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    let held = option.id == MEMBER_A && self.flag.load(Ordering::SeqCst);
+    let windows = if held {
+      vec![QuotaWindowReading {
+        utilization: self.utilization,
+        resets_at: Some(UtcDateTime::parse(FUTURE_RESET)?),
+        window_minutes: Some(300),
+        scope: "*".to_string(),
+      }]
+    } else {
+      Vec::new()
+    };
+    Ok(Some(AccountUsageReading {
+      sampled_at: Some(now),
+      windows,
+      last_event_at: None,
+      credentials_present: true,
+      token_ttl_seconds: None,
+    }))
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+    Ok(Env::default())
+  }
+}
+
+/// The usage provider of the near-exhaustion test, registered for the test backend type.
+fn register_near_reading(registry: &mut Registry) -> Result<(), RegistryError> {
+  let reading = StaticReadings { flag: &MEMBER_A_NEAR_EXHAUSTION, utilization: 0.92 };
+  registry.account_provider(BACKEND_TYPE, Arc::new(reading))
+}
+
+/// The usage provider of the saturated-subscription test, registered for the test backend type.
+fn register_spent_reading(registry: &mut Registry) -> Result<(), RegistryError> {
+  let reading = StaticReadings { flag: &MEMBER_A_SPENT, utilization: 1.0 };
+  registry.account_provider(BACKEND_TYPE, Arc::new(reading))
 }
 
 /// A subscription member that was reset returns the session from its pay-as-you-go member. The turn starts on the
@@ -980,7 +1038,7 @@ async fn a_spent_quota_at_a_turn_start_leaves_the_subscription_member_with_its_r
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_near_exhaustion_turn_start_switches_to_an_under_line_member() -> anyhow::Result<()> {
-  let reading: (&'static str, RegisterFn) = ("near-exhaustion-reading", register_member_reading);
+  let reading: (&'static str, RegisterFn) = ("near-exhaustion-reading", register_near_reading);
   let stack = Stack::start_with_package(
     vec![subscription(MEMBER_A, &finished_turn_script()), subscription(MEMBER_B, &success_script())],
     Vec::new(),
@@ -1181,12 +1239,12 @@ async fn a_turn_that_keeps_its_member_carries_no_switch_note() -> anyhow::Result
   Ok(())
 }
 
-/// A subscription member whose logins' headroom is all reserved keeps the session already on it: its next turn starts
-/// there with no switch. A new session in the same state starts on the pay-as-you-go member.
+/// A subscription member whose window is spent cannot take a turn, so its session moves to the pay-as-you-go member at
+/// the next turn, and a new session starts there. Warm stickiness holds only while the member is under the 90% line.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_fully_reserved_subscription_keeps_its_session_and_yields_a_new_one() -> anyhow::Result<()> {
-  let reading: (&'static str, RegisterFn) = ("near-exhaustion-reading", register_member_reading);
+async fn a_saturated_subscription_yields_its_session_and_a_new_one() -> anyhow::Result<()> {
+  let reading: (&'static str, RegisterFn) = ("spent-reading", register_spent_reading);
   let stack = Stack::start_with_package(
     vec![subscription(MEMBER_A, &finished_turn_script()), payg(MEMBER_B, &success_script())],
     Vec::new(),
@@ -1200,14 +1258,18 @@ async fn a_fully_reserved_subscription_keeps_its_session_and_yields_a_new_one() 
   let session = auto_session(&stack, "auto-reserved-kept").await?;
   let first = dispatch_turn(&stack, &session.id).await?;
   settle(&stack, &session.id).await?;
-  MEMBER_A_RESERVED.store(true, Ordering::SeqCst);
+  MEMBER_A_SPENT.store(true, Ordering::SeqCst);
   let second = dispatch_turn(&stack, &session.id).await?;
   wait_for_launch(&stack, &session.id, &second).await?;
   let runs = settle(&stack, &session.id).await?;
 
   assert_eq!(run_with_id(&runs, &first).backend.as_deref(), Some(MEMBER_A));
-  assert_eq!(run_with_id(&runs, &second).backend.as_deref(), Some(MEMBER_A), "the session keeps its member");
-  assert!(quota_failovers(&stack, &session.id)?.is_empty(), "a kept member records no switch");
+  assert_eq!(run_with_id(&runs, &second).backend.as_deref(), Some(MEMBER_B), "a spent member cannot take the session");
+  let switches = quota_failovers(&stack, &session.id)?;
+  assert_eq!(switches.len(), 1, "{switches:?}");
+  assert_eq!(switches[0]["from"], MEMBER_A);
+  assert_eq!(switches[0]["to"], MEMBER_B);
+  assert_eq!(switches[0]["reason"], event_types::QUOTA_REASON_QUOTA_ERROR);
 
   let fresh = auto_session(&stack, "auto-reserved-new").await?;
   let new_turn = dispatch_turn(&stack, &fresh.id).await?;
@@ -1216,7 +1278,7 @@ async fn a_fully_reserved_subscription_keeps_its_session_and_yields_a_new_one() 
   assert_eq!(
     run_with_id(&new_runs, &new_turn).backend.as_deref(),
     Some(MEMBER_B),
-    "a new session yields the fully reserved subscription to pay-as-you-go"
+    "a new session starts on pay-as-you-go while the subscription is spent"
   );
   Ok(())
 }

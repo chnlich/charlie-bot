@@ -1542,14 +1542,16 @@ mod tests {
       &root.path().join("home"),
       &test_fixtures::claude_config(Some(account_dir.as_path())),
     );
-    let availability =
-      Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(&root.path().join("home")).unwrap());
-    let queue =
-      Arc::new(crate::master_queue::MasterQueue::new(Arc::new(charliebot_agents::backend_pool::BackendPool::new(
-        availability,
-        Arc::clone(&features.registry),
-        Arc::new(charliebot_agents::model_pool::RotationPositions::default()),
-      ))));
+    charliebot_agents::backend_pool::insert_owners(
+      &features.startup,
+      &root.path().join("home"),
+      Arc::clone(&features.registry),
+      true,
+    )
+    .unwrap();
+    let queue = Arc::new(crate::master_queue::MasterQueue::new(
+      charliebot_agents::backend_pool::backend_pool(&features).unwrap(),
+    ));
     let meta = test_fixtures::manager_session(
       &features,
       "idle_argv_matches_the_master_turn_except_for_wait_guard_and_json_mode",
@@ -1571,7 +1573,9 @@ mod tests {
     .unwrap();
 
     // The master turn path, as TurnProcess::run builds one process of a turn.
-    let launch = ClaudeCodeLifecycle::new().place(&ctx).await.unwrap();
+    let lifecycle = ClaudeCodeLifecycle::new();
+    lifecycle.bind_startup(&features.startup).unwrap();
+    let launch = lifecycle.place(&ctx).await.unwrap();
     let (extra_flags, resume_session_id) = build_extra_flags(&features, &option, &launch, &item).unwrap();
     let launch_args = LaunchArgs {
       extra_flags,

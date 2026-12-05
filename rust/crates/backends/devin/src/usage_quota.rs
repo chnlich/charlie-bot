@@ -10,11 +10,10 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_registry::backend::{MemberReading, MemberReadingFn};
 use charliebot_registry::usage::{
   DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
   PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES,
-  mark_expired_windows, member_reading_from_windows,
+  mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -176,10 +175,6 @@ impl DevinUsageSource {
   pub fn new(account: Arc<DevinQuotaAccount>) -> Self {
     Self { account }
   }
-
-  pub fn member_reading(state: Arc<DevinQuotaState>) -> MemberReadingFn {
-    Arc::new(move |_cfg, option, now| read_member(&state, option, now))
-  }
 }
 
 impl UsageSourceImpl for DevinUsageSource {
@@ -190,15 +185,6 @@ impl UsageSourceImpl for DevinUsageSource {
   fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
     Ok(vec![Arc::clone(&self.account) as Arc<dyn QuotaAccount>])
   }
-}
-
-fn read_member(
-  state: &DevinQuotaState,
-  option: &BackendOption,
-  now: UtcDateTime,
-) -> anyhow::Result<Option<MemberReading>> {
-  let Some((windows, sampled)) = model_windows(state, option)? else { return Ok(None) };
-  member_reading_from_windows(&windows, sampled, now)
 }
 
 /// The windows that a successful reading holds for `option`, with the time it was sampled. `None` for a non-subscription
@@ -387,38 +373,5 @@ mod tests {
       let marked = account.mark_expired(entry, sampled).unwrap();
       assert!(!marked.contains_key(PANEL_STATUS_ROWS), "{marked:?}");
     }
-  }
-
-  #[test]
-  fn an_exhausted_member_reads_as_exhausted_until_its_window_resets() {
-    let state = DevinQuotaState::default();
-    let sampled = "2026-11-07T08:19:00Z";
-    state.current.lock().unwrap().reading = Some(Map::from_iter([
-      (PANEL_FETCHED_AT.to_string(), json!(sampled)),
-      (
-        PANEL_WINDOWS.to_string(),
-        json!([{
-          PANEL_WINDOW_MINUTES: 1440,
-          PANEL_UTILIZATION: 100.0,
-          PANEL_RESETS_AT: "2026-11-08T00:01:00Z",
-        }]),
-      ),
-    ]));
-    let option = BackendOption {
-      id: "dv".to_string(),
-      label: "Devin".to_string(),
-      model: "devin-model".to_string(),
-      prompt_overlay: None,
-      billing: Some(PoolBilling::Subscription),
-      backend_type: "devin".to_string(),
-      type_fields: serde_yaml::Mapping::new(),
-      visible: true,
-    };
-
-    let reading = read_member(&state, &option, UtcDateTime::parse(sampled).unwrap())
-      .unwrap()
-      .expect("a successful Devin reading is a member reading");
-
-    assert!(reading.exhausted);
   }
 }

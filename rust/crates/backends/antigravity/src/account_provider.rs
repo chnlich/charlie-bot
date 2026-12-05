@@ -90,7 +90,7 @@ impl AccountProvider for AntigravityAccounts {
     let Some(reading) = model_reading(&self.state, option) else { return Ok(None) };
     let group = reading.group.clone();
     Ok(Some(AccountUsageReading {
-      sampled_at: reading.sampled,
+      sampled_at: Some(reading.sampled),
       windows: quota_windows(&reading.windows, reading.sampled, now, |_| group.clone())?,
       last_event_at: None,
       // The CLI answered `/usage`, which it does only with its own login, so the login was present when it was read.
@@ -183,7 +183,7 @@ mod tests {
     let provider = provider_with_reading("gemini-pro", "Gemini Pro");
     let sub = option("gemini-pro", Some(PoolBilling::Subscription));
     let reading = provider.read_usage(&cfg, &sub, "main", at("2026-12-04T10:00:00Z")).unwrap().unwrap();
-    assert_eq!(reading.sampled_at, at("2026-12-04T09:00:00Z"));
+    assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
     let windows =
       reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
     assert_eq!(windows, [(Some(10080), "Gemini Pro")], "the five-hour window reset after its sample and is dropped");

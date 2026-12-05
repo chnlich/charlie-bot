@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::paths;
+pub use charliebot_registry::backend::CLAUDE_CONFIG_DIR_ENV;
 
-pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 pub const CREDENTIALS_FILE: &str = ".credentials.json";
 /// The subdirectory of a Claude login directory that holds the transcripts, as `projects/<project>/<session>.jsonl`.
 pub const PROJECTS_DIR_NAME: &str = "projects";

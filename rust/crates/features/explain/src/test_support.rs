@@ -205,15 +205,8 @@ impl Home {
         values: charliebot_agents::gh_wrapper::stub_environment(dir.path(), "/bin:/usr/bin"),
       })
       .expect("the agent base environment");
-    startup
-      .insert(
-        charliebot_agents::backend_availability::BackendAvailability::load(dir.path())
-          .expect("the availability owner loads"),
-      )
-      .expect("the availability owner inserts once");
-    startup
-      .insert(charliebot_agents::model_pool::RotationPositions::default())
-      .expect("the rotation positions insert once");
+    charliebot_agents::backend_pool::insert_owners(&startup, dir.path(), Arc::clone(&registry), true)
+      .expect("the pool owners insert once");
     let config_home = dir.path().to_path_buf();
     let config_registry = Arc::clone(&registry);
     let credential_home = dir.path().to_path_buf();

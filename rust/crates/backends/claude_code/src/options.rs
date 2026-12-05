@@ -14,14 +14,12 @@ pub const EFFORT_KEY: &str = "effort";
 pub const SCHEMA: &[OptionField] = &[
   OptionField::field(EFFORT_KEY, OptionFieldDefault::Null),
   OptionField::field("fast_mode", OptionFieldDefault::Bool(false)),
-  OptionField::field("account_pool", OptionFieldDefault::Null),
 ];
 
 /// Validate the cc-claude-only fields of one backend option.
 pub fn option_model(fields: &Mapping) -> Result<(), String> {
   option_model::validate_field_names(fields, SCHEMA, backend_types::CC_CLAUDE, UnknownOptionFieldStyle::Unknown)?;
   optional_text(fields, EFFORT_KEY)?;
-  optional_text(fields, "account_pool")?;
   fast_mode(fields)?;
   Ok(())
 }
@@ -57,10 +55,14 @@ mod tests {
 
   #[test]
   fn a_text_field_that_is_not_a_string_fails_the_option_model_by_name() {
-    for key in [EFFORT_KEY, "account_pool"] {
-      let error = option_model(&fields(&format!("{key}: 3\n"))).unwrap_err();
-      assert_eq!(error, format!("cc-claude option {key} must be a string or null"));
-    }
-    option_model(&fields("effort: high\naccount_pool:\n")).expect("a string or an unset field passes");
+    let error = option_model(&fields("effort: 3\n")).unwrap_err();
+    assert_eq!(error, "cc-claude option effort must be a string or null");
+    option_model(&fields("effort: high\n")).expect("a string or an unset field passes");
+  }
+
+  #[test]
+  fn unsupported_option_fields_fail_the_option_model() {
+    let error = option_model(&fields("effort: high\nunsupported: alpha\n")).unwrap_err();
+    assert!(error.contains("unsupported"), "{error}");
   }
 }

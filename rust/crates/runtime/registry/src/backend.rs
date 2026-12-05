@@ -11,10 +11,10 @@ pub use crate::registry::{
   BackendTypeRegistration, CLAUDE_INSTRUCTIONS_FILE_NAME, ChildEnvFn, CompactionOutcome, CompactionRun,
   CompactionRunFn, ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
   FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT, IdleArmContext, IdleStartGate, Launch,
-  LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberReading, MemberReadingFn, MemberWindow,
-  OptionModel, QuotaOutlook, ReadingLimitsFn, ReattachHold, RecordAccountFn, Registry, RemoteLaunch, ResumeStyle,
-  RetryAfter, RunningTurnsFn, ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult,
-  SessionContextStateFn, Translate, TransportKind, UsageResolver, UsageResolverConstructor, UsageResolverHost,
+  LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, OptionModel, ReadingLimitsFn, ReattachHold,
+  RecordAccountFn, Registry, RemoteLaunch, ResumeStyle, RetryAfter, RunningTurnsFn, ServeProcessSpec, ServeTransport,
+  ServeTurn, ServeTurnArgs, ServeTurnResult, SessionContextStateFn, Translate, TransportKind, UsageResolver,
+  UsageResolverConstructor, UsageResolverHost,
 };
 
 /// The translator of a run with live input: each raw event goes through the codec (`DeliveryState::observe`).
@@ -29,6 +29,9 @@ impl Translate for MidturnTranslate {
 /// The Claude account config directory: the `backend_kwargs` key the option launch writes and the Claude factory
 /// reads, and the field the resolve answer carries the same directory under.
 pub const CLAUDE_CONFIG_DIR_FIELD: &str = "claude_config_dir";
+
+/// The process environment variable that carries a Claude account's config directory.
+pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// The Claude native session id: the `backend_kwargs` key the option launch and the Claude lifecycle write and the
 /// Claude factory reads, and the thread-metadata field the backend keeps it in.
@@ -75,7 +78,6 @@ impl Registry {
       reading_limits: crate::registry::Ledger::new("reading limits"),
       backend_reading_limits: Vec::new(),
       usage_resolvers: crate::registry::Ledger::new("usage resolver"),
-      member_readings: crate::registry::Ledger::new("member reading"),
       account_providers: crate::registry::Ledger::new("account provider"),
       sequence_controllers: crate::registry::Ledger::new("sequence controller"),
       draft_platforms: crate::registry::Ledger::new("draft platform"),

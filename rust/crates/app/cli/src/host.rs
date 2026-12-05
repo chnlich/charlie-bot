@@ -8,13 +8,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_agents::agent_environment;
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::{BackendPool, insert_owners};
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::gh_wrapper;
-use charliebot_agents::model_pool::{LaneStart, RotationPositions};
+use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::ssh_guard;
 use charliebot_core::home;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
+use charliebot_registry::StartupState;
 
 /// The `CliHostFactory` of this binary: every package registered in server order, the config loaded against that
 /// registry, and the agent environment the server's own builders produce. An agent spawned from an operator shell
@@ -39,15 +40,11 @@ fn compose_with(home: &Path, repo_root: &Path, server_bin_dir: &Path) -> anyhow:
     &ssh_guard::dir_under(repo_root),
   )?;
   gh_wrapper::apply_token_command(&mut base_env.values, cfg.github.app_token_command.as_deref());
-  let availability = Arc::new(charliebot_agents::backend_availability::BackendAvailability::load(home)?);
+  // The pool and its owners come from the same startup step the server runs, so the registry's lifecycles bind to it.
   let registry = Arc::new(registry);
-  Ok(CliHost {
-    cfg,
-    registry: Arc::clone(&registry),
-    repo_root: repo_root.to_path_buf(),
-    base_env,
-    pool: Arc::new(BackendPool::new(availability, registry, Arc::new(RotationPositions::new(LaneStart::Random)))),
-  })
+  let startup = StartupState::default();
+  insert_owners(&startup, home, Arc::clone(&registry), herd_reservation_enabled()?)?;
+  Ok(CliHost { cfg, registry, repo_root: repo_root.to_path_buf(), base_env, pool: startup.require::<BackendPool>()? })
 }
 
 #[cfg(test)]

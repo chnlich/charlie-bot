@@ -47,7 +47,6 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
   })?;
   registry.option_schema("devin", options::SCHEMA)?;
   registry.account_provider("devin", Arc::new(DevinAccounts::new(Arc::clone(&state))))?;
-  registry.member_reading("devin", usage_quota::DevinUsageSource::member_reading(Arc::clone(&state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,
     id_prefixes: &["devin-"],

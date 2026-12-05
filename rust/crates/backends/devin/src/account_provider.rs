@@ -93,7 +93,7 @@ impl AccountProvider for DevinAccounts {
     check_main(label)?;
     let Some((windows, sampled_at)) = model_windows(&self.state, option)? else { return Ok(None) };
     Ok(Some(AccountUsageReading {
-      sampled_at,
+      sampled_at: Some(sampled_at),
       windows: quota_windows(&windows, sampled_at, now, |_| PLAN_SCOPE.to_string())?,
       last_event_at: None,
       // The status endpoint answered for the login's own API key, so the login was present when it was read.
@@ -201,7 +201,7 @@ mod tests {
     let provider = provider_with_reading();
     let paid = option("paid", PAID_MODEL, Some(PoolBilling::Subscription));
     let reading = provider.read_usage(&cfg, &paid, "main", at("2026-11-07T10:00:00Z")).unwrap().unwrap();
-    assert_eq!(reading.sampled_at, at("2026-11-07T08:19:00Z"));
+    assert_eq!(reading.sampled_at, Some(at("2026-11-07T08:19:00Z")));
     let windows =
       reading.windows.iter().map(|window| (window.window_minutes, window.scope.as_str())).collect::<Vec<_>>();
     assert_eq!(windows, [(Some(1440), "*")]);

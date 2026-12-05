@@ -314,7 +314,13 @@ if (document.readyState !== 'loading') {
   if (SESSION_ID) {
     document.querySelectorAll('.round-buttons[data-round-event-index]').forEach((group) => {
       if (group.querySelector('.explain-toggle')) return;
-      group.insertAdjacentHTML('afterbegin', renderExplainButton(SESSION_ID, Number(group.dataset.roundEventIndex)));
+      // The button goes where a fresh group puts it: after the separator buttons the page registered before this
+      // module, and before the round's rating buttons. A group built with a different order no longer matches its
+      // fresh build, so the For-you projection would replace it.
+      const html = renderExplainButton(SESSION_ID, Number(group.dataset.roundEventIndex));
+      const rating = group.querySelector('[data-round-rating]');
+      if (rating !== null) rating.insertAdjacentHTML('beforebegin', html);
+      else group.insertAdjacentHTML('beforeend', html);
     });
     Chat.repaintRoundButtons(document);
     if (!sessionDataLoaded) loadExplainStatuses({sessionId: SESSION_ID, isCurrent: () => true});

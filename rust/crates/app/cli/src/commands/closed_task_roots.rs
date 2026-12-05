@@ -41,7 +41,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let store = Store::new(config, registry.metadata_slots(), store_hooks(Arc::clone(&registry)))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let pairs = root_states(&store).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  for root in closed_roots(pairs.iter().map(|(root, state)| (root.as_str(), state.as_str())))? {
+  let pair_refs = pairs.iter().map(|(root, state)| (root.as_str(), state.as_str()));
+  for root in closed_roots(pair_refs)? {
     println!("{root}");
   }
   Ok(())

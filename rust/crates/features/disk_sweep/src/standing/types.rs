@@ -46,12 +46,14 @@ pub struct Candidate {
 }
 
 /// The selection of one class that ran: its candidates in path order, and the paths its guards kept in path order.
-/// `unchanged_hours` is `None` for a class with no age line.
+/// `in_use` holds the candidates that a live process holds, which only a list run moves out of `candidates`; the delete
+/// stage checks the same paths itself. `unchanged_hours` is `None` for a class with no age line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassSelection {
   pub class: ClassName,
   pub unchanged_hours: Option<u64>,
   pub candidates: Vec<Candidate>,
+  pub in_use: Vec<Candidate>,
   pub kept: Vec<Kept>,
 }
 

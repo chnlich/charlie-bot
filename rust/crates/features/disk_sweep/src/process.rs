@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -8,8 +8,25 @@ use charliebot_core::{paths, proc_identity};
 
 type ProcessPaths = Vec<(u32, Vec<PathBuf>)>;
 
-/// Paths held by processes the guard can inspect, plus other-user process ids and fatal read failures.
-pub(crate) fn in_use_paths(candidates: &[PathBuf], proc_root: &Path) -> Result<(HashSet<PathBuf>, HashSet<u32>)> {
+/// Why the guard cannot inspect a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+  /// Another user's process, whose links the guard never reads.
+  OtherUser,
+  /// A same-uid process whose link, fd table or map read the kernel's access check denied. `errno` names the first
+  /// denial, `EACCES` or `EPERM`, and `comm` is the process's command name.
+  Withheld { comm: String, errno: &'static str },
+}
+
+/// The processes the guard cannot inspect, by pid.
+pub type UnreadableProcesses = BTreeMap<u32, Unreadable>;
+
+/// Paths held by processes the guard can read, plus the processes it cannot inspect: other users' processes and
+/// same-uid processes whose links the kernel withholds. Any other read failure is fatal.
+pub(crate) fn in_use_paths(
+  candidates: &[PathBuf],
+  proc_root: &Path,
+) -> Result<(HashSet<PathBuf>, UnreadableProcesses)> {
   let (processes, unreadable, failed) = process_paths(proc_root)?;
   if !failed.is_empty() {
     let mut pids: Vec<u32> = failed.into_iter().collect();
@@ -31,7 +48,7 @@ pub(crate) fn in_use_paths(candidates: &[PathBuf], proc_root: &Path) -> Result<(
   Ok((used, unreadable))
 }
 
-fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSet<u32>)> {
+fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, UnreadableProcesses, HashSet<u32>)> {
   let process_dirs = proc_identity::list_process_dirs(proc_root)
     .with_context(|| format!("reading process root {}", proc_root.display()))?
     .collect::<std::io::Result<Vec<_>>>()
@@ -39,7 +56,7 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSe
   // SAFETY: `getuid` takes no arguments, reads no memory and cannot fail, so no precondition can be violated.
   let own_uid = unsafe { libc::getuid() };
   let mut processes = Vec::new();
-  let mut unreadable = HashSet::new();
+  let mut unreadable = UnreadableProcesses::new();
   let mut failed = HashSet::new();
   for (pid, process_dir) in process_dirs {
     let process_uid = match proc_identity::process_dir_uid(&process_dir) {
@@ -52,10 +69,10 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSe
     };
     if process_uid != own_uid {
       // The plan accepts that this guard cannot inspect other users' processes.
-      unreadable.insert(pid);
+      unreadable.insert(pid, Unreadable::OtherUser);
       continue;
     }
-    let mut process_unreadable = false;
+    let mut failures = ReadFailures::default();
     let mut resolved = Vec::new();
     let mut cwd = None;
     for link in [proc_identity::CWD_LINK, proc_identity::ROOT_LINK, proc_identity::EXE_LINK] {
@@ -67,14 +84,14 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSe
           resolved.push(target);
         }
         Ok(None) => {}
-        Err(_) => process_unreadable = true,
+        Err(error) => failures.record(&error),
       }
     }
     let fd_targets = match proc_identity::read_fd_targets(&process_dir) {
       Ok(targets) => targets,
       Err(error) if process_gone(&error) => Vec::new(),
-      Err(_) => {
-        process_unreadable = true;
+      Err(error) => {
+        failures.record(&error);
         Vec::new()
       }
     };
@@ -82,24 +99,39 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSe
       match link_path(target) {
         Ok(Some(path)) => resolved.push(path),
         Ok(None) => {}
-        Err(_) => process_unreadable = true,
+        Err(error) => failures.record(&error),
       }
     }
     match maps_paths(proc_identity::read_maps(&process_dir)) {
       Ok(paths) => resolved.extend(paths),
-      Err(_) => process_unreadable = true,
+      Err(error) => failures.record(&error),
     }
     let cmdline = match proc_identity::read_cmdline(&process_dir) {
       Ok(cmdline) => cmdline,
       Err(error) if process_gone(&error) => Vec::new(),
       Err(_) => {
-        process_unreadable = true;
+        // The command line is not one of the withheld reads, so any failure to read it stops the run.
+        failures.failed = true;
         Vec::new()
       }
     };
     resolved.extend(cmdline_paths(&cmdline, cwd.as_deref()));
-    if process_unreadable {
+    if failures.failed {
       failed.insert(pid);
+    }
+    if let Some(errno) = failures.withheld {
+      // The kernel withholds this process's links, as it does another user's: it is unreadable, and the paths it still
+      // names stay in use. A process that ended after the denial holds nothing and is not named.
+      match proc_identity::read_comm(&process_dir) {
+        Ok(comm) => {
+          let comm = String::from_utf8_lossy(&comm).trim_end().to_string();
+          unreadable.insert(pid, Unreadable::Withheld { comm, errno });
+        }
+        Err(error) if process_gone(&error) => {}
+        Err(_) => {
+          failed.insert(pid);
+        }
+      }
     }
     processes.push((pid, resolved));
   }
@@ -119,8 +151,42 @@ fn strip_deleted(target: &[u8]) -> &[u8] {
   target.strip_suffix(b" (deleted)").unwrap_or(target)
 }
 
+/// What the failed reads of one same-uid process say about it. Ended-process errors are not recorded.
+#[derive(Default)]
+struct ReadFailures {
+  /// The errno of the first link, fd table or map read that the kernel's access check denied: the process is withheld,
+  /// as another user's is.
+  withheld: Option<&'static str>,
+  /// A read that failed for any other reason: the run stops.
+  failed: bool,
+}
+
+impl ReadFailures {
+  /// Records one failed read that is not a process that has ended.
+  fn record(&mut self, error: &io::Error) {
+    match access_denial(error) {
+      Some(errno) => {
+        if self.withheld.is_none() {
+          self.withheld = Some(errno);
+        }
+      }
+      None => self.failed = true,
+    }
+  }
+}
+
+/// The name of the errno that the kernel's access check returns for a denied read of a process's links, fd table or
+/// maps, or `None` for any other error.
+fn access_denial(error: &io::Error) -> Option<&'static str> {
+  match error.raw_os_error() {
+    Some(libc::EACCES) => Some("EACCES"),
+    Some(libc::EPERM) => Some("EPERM"),
+    _ => None,
+  }
+}
+
 /// The path that a link's kernel-reported target names, or `None` once the process has ended or the target names no
-/// path. Any other read failure is returned, and the caller counts it as an unreadable process.
+/// path. Any other read failure is returned for the caller to record.
 fn link_path(target: io::Result<PathBuf>) -> io::Result<Option<PathBuf>> {
   match target {
     Ok(target) => Ok(reported_path(target.as_os_str().as_bytes())),

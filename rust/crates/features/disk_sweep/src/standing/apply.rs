@@ -4,7 +4,6 @@
 //! one that changed after the scan are kept. A failed delete is recorded and the run goes on. A failed guard read stops
 //! the run at that path, and the paths after it are not run.
 
-use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +16,7 @@ use super::deadline::Deadline;
 use super::records::{PathOutcome, PathResult};
 use super::{Candidate, ClassSelection, age, guards};
 use crate::config::ClassName;
-use crate::process;
+use crate::process::{self, UnreadableProcesses};
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
 /// process table, and the run deadline.
@@ -32,7 +31,7 @@ pub struct ApplyContext<'a> {
 /// reason the run stopped before its last path, if it did.
 pub struct ApplyOutcome {
   pub outcomes: Vec<PathOutcome>,
-  pub unreadable: HashSet<u32>,
+  pub unreadable: UnreadableProcesses,
   pub stopped: Option<String>,
 }
 
@@ -59,10 +58,10 @@ pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutc
     .iter()
     .find_map(|item| guards::check_entry(&item.candidate.root, &item.candidate.path, ctx.protected).err());
   if let Some(error) = bad_root {
-    return stopped_at(&planned, Vec::new(), HashSet::new(), format!("{error:#}"));
+    return stopped_at(&planned, Vec::new(), UnreadableProcesses::new(), format!("{error:#}"));
   }
   let mut outcomes = Vec::new();
-  let mut unreadable = HashSet::new();
+  let mut unreadable = UnreadableProcesses::new();
   let planned_by_position = planned.iter().enumerate();
   for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
@@ -78,7 +77,7 @@ pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutc
 
 /// Rechecks one path and removes it. An error is a failed guard read, which stops the run; a failed delete is a
 /// `Failed` result instead.
-fn remove(item: &Planned<'_>, ctx: &ApplyContext<'_>, unreadable: &mut HashSet<u32>) -> Result<PathResult> {
+fn remove(item: &Planned<'_>, ctx: &ApplyContext<'_>, unreadable: &mut UnreadableProcesses) -> Result<PathResult> {
   let path = &item.candidate.path;
   guards::check_entry(&item.candidate.root, path, ctx.protected)?;
   let metadata = match fs::symlink_metadata(path) {
@@ -162,7 +161,7 @@ fn outcome(item: &Planned<'_>, result: PathResult) -> PathOutcome {
 fn stopped_at(
   rest: &[Planned<'_>],
   mut outcomes: Vec<PathOutcome>,
-  unreadable: HashSet<u32>,
+  unreadable: UnreadableProcesses,
   reason: String,
 ) -> ApplyOutcome {
   outcomes.extend(rest.iter().map(|item| outcome(item, PathResult::NotRun)));

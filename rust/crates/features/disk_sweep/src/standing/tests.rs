@@ -18,6 +18,7 @@ use super::{
   select as select_with_deadline,
 };
 use crate::config::{ClassName, DiskSweepConfig};
+use crate::process::{Unreadable, UnreadableProcesses};
 
 fn fixed_now() -> DateTime<Utc> {
   DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)
@@ -759,6 +760,7 @@ fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
     class: ClassName::Tmp,
     unchanged_hours: Some(24),
     candidates: vec![Candidate { path: stray.clone(), bytes: 0, root: real_root }],
+    in_use: Vec::new(),
     kept: Vec::new(),
   });
 
@@ -855,6 +857,7 @@ fn test_removing_a_tree_prunes_the_parents_it_empties_and_never_the_root() {
     class: ClassName::Tmp,
     unchanged_hours: Some(24),
     candidates: vec![Candidate { path: entry.clone(), bytes: 0, root: fs::canonicalize(&root).unwrap() }],
+    in_use: Vec::new(),
     kept: Vec::new(),
   }];
 
@@ -900,6 +903,88 @@ fn test_an_unreadable_process_guard_entry_stops_the_run_and_removes_nothing() {
   assert!(outcome.stopped.as_deref().is_some_and(|reason| reason.contains("4242")));
   assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::NotRun)]);
   assert!(old.is_dir());
+}
+
+/// A same-uid process in a fake process table whose fd table and maps the kernel withholds. Its fd 3 holds `held` open,
+/// but the fd entries cannot be read and the maps cannot be opened. Its command line names `held` too.
+fn withheld_process(proc_root: &Path, pid: &str, held: &Path) -> RestorePermissions {
+  let process = proc_root.join(pid);
+  fs::create_dir_all(process.join("fd")).unwrap();
+  // The fd directory lists, but each entry needs the search permission that the kernel's access check denies.
+  symlink(held, process.join("fd").join("3")).unwrap();
+  fs::set_permissions(process.join("fd"), Permissions::from_mode(0o400)).unwrap();
+  fs::write(process.join("maps"), b"").unwrap();
+  fs::set_permissions(process.join("maps"), Permissions::from_mode(0o000)).unwrap();
+  fs::write(process.join("cmdline"), format!("sleep\0{}\0", held.display())).unwrap();
+  fs::write(process.join("comm"), "sleep\n").unwrap();
+  RestorePermissions(process.join("fd"))
+}
+
+#[test]
+fn test_a_same_uid_process_whose_links_the_kernel_withholds_is_unreadable_and_keeps_its_cmdline_paths() {
+  assert_ne!(current_uid(), 0, "a denied fd table needs a non-root test user");
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  let _restore = withheld_process(&proc_root, "4242", &old);
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert!(outcome.stopped.is_none(), "a withheld process does not stop the run: {:?}", outcome.stopped);
+  // The first denied read is the fd table's, so the errno it names is EACCES.
+  let withheld = Unreadable::Withheld { comm: "sleep".to_string(), errno: "EACCES" };
+  assert_eq!(outcome.unreadable, UnreadableProcesses::from([(4242, withheld)]));
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Kept("in-use".to_string()))]);
+  assert!(old.is_dir());
+}
+
+#[test]
+fn test_an_eio_read_of_a_same_uid_process_stops_the_run_and_removes_nothing() {
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  let process = proc_root.join("4242");
+  fs::create_dir_all(&process).unwrap();
+  fs::write(process.join("comm"), "sleep\n").unwrap();
+  // A read of /proc/self/mem at offset 0 fails with EIO, since address 0 of this process is not mapped.
+  symlink("/proc/self/mem", process.join("maps")).unwrap();
+  let eio = fs::read(process.join("maps")).unwrap_err();
+  assert_eq!(eio.raw_os_error(), Some(libc::EIO), "the fixture's read fails with EIO: {eio}");
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert!(outcome.stopped.as_deref().is_some_and(|reason| reason.contains("4242")), "{:?}", outcome.stopped);
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::NotRun)]);
+  assert!(outcome.unreadable.is_empty(), "an EIO read is not a withheld process");
+  assert!(old.is_dir());
+}
+
+/// A process that ends while the guard reads it: its command name is still there, and its links, fd table, maps and
+/// command line are gone. The guard skips each missing read as a process that has ended, so the run goes on.
+#[test]
+fn test_a_process_that_ends_during_its_reads_is_skipped_and_the_run_goes_on() {
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  let process = proc_root.join("4242");
+  fs::create_dir_all(&process).unwrap();
+  fs::write(process.join("comm"), "sleep\n").unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert!(outcome.stopped.is_none(), "a process that ended does not stop the run: {:?}", outcome.stopped);
+  assert!(outcome.unreadable.is_empty(), "a process that ended is not named as withheld");
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Deleted)]);
+  assert!(!old.exists());
 }
 
 /// A UUID that a codex rollout file name ends in, which no record names.

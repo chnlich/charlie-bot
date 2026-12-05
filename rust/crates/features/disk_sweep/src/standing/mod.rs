@@ -2,9 +2,10 @@
 //!
 //! `select` runs each enabled standing class over its roots. It admits the entries the class names, runs the guards on
 //! each admitted entry, and keeps the entries the class can prove it may select. It removes nothing; `apply` removes
-//! what a selection names, after it rechecks each path. A guard that cannot run, an entry that resolves outside its
-//! root or overlaps a protected path, or a configured class that lacks a key it reads or sets a key it does not read
-//! fails the whole selection, so the caller uses no part of it.
+//! what a selection names, after it rechecks each path. A list run calls `split_in_use` on the selection, which moves
+//! each candidate a live process holds to its `in_use` list; the delete stage makes the same check per path. A guard
+//! that cannot run, an entry that resolves outside its root or overlaps a protected path, or a configured class that
+//! lacks a key it reads or sets a key it does not read fails the whole selection, so the caller uses no part of it.
 
 mod age;
 mod apply;
@@ -13,6 +14,7 @@ pub mod deadline;
 mod evidence;
 mod guard_records;
 mod guards;
+mod in_use;
 mod kept;
 mod keys;
 mod pkg_caches;
@@ -37,6 +39,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::paths;
 
 pub use apply::{ApplyContext, ApplyOutcome, apply};
+pub use in_use::split_in_use;
 
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use deadline::Deadline;
@@ -119,7 +122,13 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
     }
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
     kept.sort_by(|left, right| left.path.cmp(&right.path));
-    classes.push(ClassSelection { class, unchanged_hours: settings.unchanged_hours, candidates, kept });
+    classes.push(ClassSelection {
+      class,
+      unchanged_hours: settings.unchanged_hours,
+      candidates,
+      in_use: Vec::new(),
+      kept,
+    });
     if scan.expired {
       expired = true;
       break;
@@ -135,8 +144,9 @@ pub fn current_uid() -> u32 {
   unsafe { libc::geteuid() }
 }
 
-/// The lines `disk-sweep list` prints for the standing classes. Each class that ran has a `class` line with its count
-/// and bytes, then one row per candidate, then one `kept` row per path a guard keeps. Nothing here is removed.
+/// The lines `disk-sweep list` prints for the standing classes. Each class that ran has a `class` line with its
+/// candidate count and their bytes, then one `candidate` row per candidate, then one `in-use` row per candidate a live
+/// process holds, then one `kept` row per path a guard keeps. Nothing here is removed.
 pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   let mut lines = Vec::new();
   for selection in selections {
@@ -146,6 +156,9 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
     lines.push(format!("class\t{name}\t{}\t{bytes}\t{age}", selection.candidates.len()));
     for candidate in &selection.candidates {
       lines.push(format!("{name}\t{}\t{}\tcandidate\t{age}", paths::display(&candidate.path), candidate.bytes));
+    }
+    for candidate in &selection.in_use {
+      lines.push(format!("{name}\t{}\t{}\tin-use\t{age}", paths::display(&candidate.path), candidate.bytes));
     }
     lines.extend(selection.kept.iter().map(kept::row));
   }

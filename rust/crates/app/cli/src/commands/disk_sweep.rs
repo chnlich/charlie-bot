@@ -23,8 +23,10 @@ struct DiskSweepCli {
 enum DiskSweepVerb {
   /// Print every worktree candidate as a TSV row (class, path, freed_bytes, action, reason), then a total line, then
   /// the standing classes: one `class` line per class that ran (name, candidate count, bytes, age line), then one row
-  /// per candidate (class, path, bytes, candidate, age line), then one `kept` row per path a guard keeps (class, path,
-  /// guard `resume` or `reference`, kept, the record file that names the path)
+  /// per candidate (class, path, bytes, candidate, age line), then one row per candidate a live process holds (class,
+  /// path, bytes, in-use, age line), then one `kept` row per path a guard keeps (class, path, guard `resume` or
+  /// `reference`, kept, the record file that names the path). On stderr: the ids of the processes the guard cannot read,
+  /// then one `withheld` row per same-uid process the kernel withholds, with its pid, command name and errno.
   List,
 }
 
@@ -55,5 +57,12 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));
   }
   print!("{}", report.list_lines());
+  if !report.unreadable.is_empty() {
+    let ids: Vec<String> = report.unreadable.keys().map(u32::to_string).collect();
+    eprintln!("disk-sweep list: unreadable process ids: {}", ids.join(", "));
+  }
+  for line in report.withheld_lines() {
+    eprintln!("disk-sweep list: {line}");
+  }
   Ok(())
 }

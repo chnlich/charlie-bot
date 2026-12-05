@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -145,8 +145,8 @@ impl SweepRow {
 
   /// The row prepared for the apply pass: its verdict, the archive of a dirty worktree's changes, and the processes
   /// that hold its path. `Skip` leaves the row unchanged. `RemoveWorktree` names a row to remove.
-  fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, HashSet<u32>) {
-    let mut unreadable = HashSet::new();
+  fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, process::UnreadableProcesses) {
+    let mut unreadable = process::UnreadableProcesses::new();
     let result = (|| -> Result<PreparedApply> {
       let inspection = git::inspect_worktree(&self.path)?;
       self.record_worktree_inspection(&inspection);
@@ -178,7 +178,9 @@ pub struct SweepReport {
   pub standing: Vec<standing::ClassSelection>,
   /// One outcome per path an apply run considered; empty for a list run.
   pub outcomes: Vec<PathOutcome>,
-  pub unreadable_proc_count: usize,
+  /// The processes the guard could not read, by pid: other users' processes, and same-uid processes whose links the
+  /// kernel withholds, which name their command and errno.
+  pub unreadable: process::UnreadableProcesses,
   /// Why the run stopped before its last path, or `None` when it finished.
   pub stopped: Option<String>,
   /// The record file an apply run wrote, when it considered any path.
@@ -210,7 +212,23 @@ impl SweepReport {
     let deleted: Vec<&SweepRow> = self.rows.iter().filter(|row| row.action != SweepAction::Skip).collect();
     let freed: u64 = deleted.iter().map(|row| row.freed_bytes).sum();
     let skipped = self.rows.len() - deleted.len();
-    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable_proc_count)
+    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable.len())
+  }
+
+  /// One `withheld` row per same-uid process the kernel's access check withheld: its pid, its command name and the errno
+  /// of its first denial. Other users' processes are counted in the total line, not named.
+  pub fn withheld_lines(&self) -> Vec<String> {
+    self
+      .unreadable
+      .iter()
+      .filter_map(|(pid, reason)| match reason {
+        process::Unreadable::Withheld { comm, errno } => {
+          let comm = comm.replace(['\t', '\r', '\n'], " ");
+          Some(format!("withheld\t{pid}\t{comm}\t{errno}"))
+        }
+        process::Unreadable::OtherUser => None,
+      })
+      .collect()
   }
 
   /// The paths whose delete failed, each as `path: reason`.
@@ -226,7 +244,7 @@ impl SweepReport {
   }
 
   /// The scheduled run's result: one class line per class that ran, the free space before and after, the record file,
-  /// the kept paths counted per reason code, then the total line. The reason code is the reason up to its first `:`.
+  /// the kept paths counted per reason code, one `withheld` row per withheld process, then the total line. The reason code is the reason up to its first `:`.
   pub fn apply_summary(&self) -> String {
     let mut classes: Vec<(ClassName, String)> =
       self.standing.iter().map(|selection| (selection.class, standing::age_label(selection.unchanged_hours))).collect();
@@ -247,6 +265,7 @@ impl SweepReport {
       }
     }
     lines.extend(kept.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
+    lines.extend(self.withheld_lines());
     lines.push(self.apply_total_line());
     lines.join("\n")
   }
@@ -256,7 +275,7 @@ impl SweepReport {
       self.outcomes.iter().filter(|outcome| outcome.result == PathResult::Deleted).collect();
     let freed: u64 = deleted.iter().map(|outcome| outcome.bytes).sum();
     let skipped = self.outcomes.iter().filter(|outcome| matches!(outcome.result, PathResult::Kept(_))).count();
-    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable_proc_count)
+    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable.len())
   }
 }
 
@@ -277,6 +296,22 @@ pub async fn run_sweep(
   let scanned = on_blocking(move || scan(scan_roots, now, &scan_deadline)).await?;
   let mut report = scanned.report;
   let mut unreadable = scanned.unreadable;
+  if mode == SweepMode::List && report.stopped.is_none() {
+    // A list run reads the process table through the delete stage's own function, so it stops on the same read errors
+    // and names the same in-use candidates.
+    let proc_root = roots.proc_root.clone();
+    let mut selections = std::mem::take(&mut report.standing);
+    let (selections, checked) = on_blocking(move || {
+      let checked = standing::split_in_use(&mut selections, &proc_root);
+      Ok((selections, checked))
+    })
+    .await?;
+    report.standing = selections;
+    match checked {
+      Ok(pids) => unreadable.extend(pids),
+      Err(error) => report.stopped = Some(format!("{error:#}")),
+    }
+  }
   if mode == SweepMode::Apply {
     let records_dir = roots.records_dir.clone();
     let before = on_blocking(move || {
@@ -321,7 +356,7 @@ pub async fn run_sweep(
     let after = on_blocking(move || records::free_bytes(&records_dir)).await?;
     report.free = Some(FreeSpace { dir: roots.records_dir.clone(), before, after });
   }
-  report.unreadable_proc_count = unreadable.len();
+  report.unreadable = unreadable;
   Ok(report)
 }
 
@@ -329,13 +364,13 @@ pub async fn run_sweep(
 /// scan first.
 struct WorktreeScan {
   rows: Vec<SweepRow>,
-  unreadable: HashSet<u32>,
+  unreadable: process::UnreadableProcesses,
   expired: bool,
 }
 
 struct ScanResult {
   report: SweepReport,
-  unreadable: HashSet<u32>,
+  unreadable: process::UnreadableProcesses,
 }
 
 fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<ScanResult> {
@@ -348,7 +383,7 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<Sc
   };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
   let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
-  let mut unreadable = HashSet::new();
+  let mut unreadable = process::UnreadableProcesses::new();
   if selection.expired {
     report.stopped = Some(deadline.stop_reason());
     return Ok(ScanResult { report, unreadable });
@@ -370,7 +405,7 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
   let groups = load_run_groups(&roots.sessions_root)?;
   let (mut rows, expired) = worktree_rows(&roots.sessions_root, &groups, &worktree_root, now, deadline)?;
   if expired {
-    return Ok(WorktreeScan { rows, unreadable: HashSet::new(), expired: true });
+    return Ok(WorktreeScan { rows, unreadable: process::UnreadableProcesses::new(), expired: true });
   }
   for row in &mut rows {
     if row.action != SweepAction::Skip && row.path == worktree_root {
@@ -637,9 +672,9 @@ async fn apply_rows(
   deadline: &Deadline,
   remove_worktree: WorktreeRemovalFn,
   mut stopped: Option<String>,
-) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, HashSet<u32>, Option<String>)> {
+) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, process::UnreadableProcesses, Option<String>)> {
   let mut outcomes = Vec::new();
-  let mut unreadable = HashSet::new();
+  let mut unreadable = process::UnreadableProcesses::new();
   for index in 0..rows.len() {
     if rows[index].action == SweepAction::Skip {
       let reason = rows[index].reason.clone();

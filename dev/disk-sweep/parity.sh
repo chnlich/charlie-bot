@@ -10,9 +10,10 @@
 # `charliebot disk-sweep list` runs once from PATH. The tool deletes nothing: it never passes --apply, and it writes
 # only its own scratch directory. Nothing on the daily handler's path calls it.
 #
-# After its candidate rows, the new side prints one `kept` row per path a guard keeps: the guard (`resume` or
-# `reference`) and the record file that names the path. The tool takes those rows as the proof of a keep and reads no
-# trigger, session or config record itself.
+# After its candidate rows, the new side prints one `in-use` row per selected path that a live process holds, and one
+# `kept` row per path a guard keeps: the guard (`resume` or `reference`) and the record file that names the path. The
+# tool counts an in-use row as a selected path. It takes the kept rows as the proof of a keep and reads no trigger,
+# session or config record itself.
 #
 # A path that one side lists and the other does not is sorted as one of:
 #   drift      one of its entries has a ctime later than the comparison start (D4). Not compared.
@@ -26,10 +27,12 @@
 #     D9       a transcript whose own mtime and its unit's newest mtime fall on different sides of the age line.
 #     mismatch anything else, a keep with no kept row included. Exits 1.
 #   new-only (the new side selects, the reference does not):
-#     D11      a live process holds the path as its cwd, its exe or an fd; the tool names the pid and the kind.
-#     mismatch anything else, a path no live process holds included. Exits 1.
-# Not compared: class improve_evidence while the new side does not run it (D7). Not counted: D2 (the list runs no
-# process guard; the delete stage runs it), D3 (bytes are not compared) and D8 (the delete stage only).
+#     D11      a live process holds the path as its cwd, its exe or an fd; the tool names the pid and the kind. Or the
+#              new side reports the path in use, and no link that this check reads names its holder.
+#     mismatch anything else, a path with no live holder and no in-use row included. Exits 1.
+# Not compared: class improve_evidence while the new side does not run it (D7). Not counted: D3 (bytes are not
+# compared) and D8 (the delete stage only). D2 is retired: a path the list reports in use is a selected path, and D11
+# explains it.
 # The delete-stage holder check is covered by rust/crates/features/disk_sweep/src/standing/tests.rs::
 # test_a_path_a_process_opens_after_the_scan_is_kept.
 #
@@ -120,15 +123,16 @@ parse_reference() {
     }' "$1"
 }
 
-# parse_new <new output>: writes the candidate rows to new.paths, the class lines to new.classes (class, count, age
-# line) and the kept rows to new.kept (class, path, guard, record). Any other line, an unknown class or guard, or a class
-# whose rows differ from its count is an error.
+# parse_new <new output>: writes the candidate and in-use rows to new.paths, the in-use rows also to new.inuse, the
+# class lines to new.classes (class, count, age line) and the kept rows to new.kept (class, path, guard, record). Any
+# other line, an unknown class or guard, or a class whose candidate rows differ from its count is an error.
 parse_new() {
   : > "$WORK/new.paths"
+  : > "$WORK/new.inuse"
   : > "$WORK/new.classes"
   : > "$WORK/new.kept"
-  awk -F'\t' -v known=" $KNOWN_CLASSES " -v paths="$WORK/new.paths" -v classes="$WORK/new.classes" \
-    -v kept="$WORK/new.kept" '
+  awk -F'\t' -v known=" $KNOWN_CLASSES " -v paths="$WORK/new.paths" -v inuse="$WORK/new.inuse" \
+    -v classes="$WORK/new.classes" -v kept="$WORK/new.kept" '
     function fail(msg) { print "parity: disk-sweep list output: " msg > "/dev/stderr"; failed = 1; exit 3 }
     NF == 5 && $1 == "class" {
       if (index(known, " " $2 " ") == 0) fail("unknown class " $2)
@@ -147,6 +151,12 @@ parse_new() {
       if (index(known, " " $1 " ") == 0) fail("unknown class " $1)
       if ($3 != "resume" && $3 != "reference") fail("unknown guard " $3 " for " $2)
       print $1 "\t" $2 "\t" $3 "\t" $5 > kept
+      next
+    }
+    NF == 5 && $4 == "in-use" {
+      if (index(known, " " $1 " ") == 0) fail("unknown class " $1)
+      print $1 "\t" $2 > paths
+      print $1 "\t" $2 > inuse
       next
     }
     { fail("unexpected line: " $0) }
@@ -265,6 +275,20 @@ kept_lookup() {
   esac
 }
 
+# in_use_lookup <class> <path>: returns 0 when the new side reports the path in use, and 1 when it does not. A read
+# failure stops the run.
+in_use_lookup() {
+  local rc=0
+  C="$1" P="$2" awk -F'\t' '
+    $1 == ENVIRON["C"] && $2 == ENVIRON["P"] { found = 1; exit }
+    END { exit !found }' "$WORK/new.inuse" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "cannot read the in-use rows in $WORK/new.inuse" ;;
+  esac
+}
+
 # holder_of <path>: sets HOLDER to the pid and the way the first live process holds the path, or an entry under it:
 # `pid N as its cwd`, `pid N as its exe` or `pid N as its fd K`. Returns 1 when no process holds it. Other users'
 # processes are unreadable, the same limit as the reference's own list; any other read failure stops the run.
@@ -321,6 +345,8 @@ classify_new_only() {
     record drift "$cls" "$path" 'changed after the comparison started (D4)'
   elif holder_of "$path"; then
     record D11 "$cls" "$path" "a live process holds it: $HOLDER"
+  elif in_use_lookup "$cls" "$path"; then
+    record D11 "$cls" "$path" 'the new side reports it in use, and no link that this check reads names its holder'
   else
     record mismatch "$cls" "$path" 'the new side selects it, the reference does not, and no live process holds it'
   fi
@@ -393,8 +419,7 @@ report() {
   printf '\ndifferences:\n'
   awk -F'\t' '$1 == "mismatch" { printf "  %-9s %-20s %s  -- %s\n", $1, $2, $3, $4 }' "$WORK/diffs.tsv"
   awk -F'\t' '$1 != "mismatch" { printf "  %-9s %-20s %s  -- %s\n", $1, $2, $3, $4 }' "$WORK/diffs.tsv"
-  printf 'not counted: D2 (the list runs no process guard; the delete stage does), D3 (bytes are not compared),'
-  printf ' D8 (the delete stage only). drift is D4.\n'
+  printf 'not counted: D3 (bytes are not compared), D8 (the delete stage only). drift is D4. D2 is retired.\n'
 }
 
 # scale_gate_passes <seconds>: whether the new side's list-only wall time is within SCALE_GATE_SECONDS.
@@ -744,6 +769,31 @@ self_test() {
   if expect_run 'a select-side transcript outside D11 fails the run' 1 'result: FAIL' "$WORK/refdir/match.ref"; then
     expect_line mismatch "$t/projects/-proj/s5.jsonl" \
       || { printf 'self-test FAILED: mismatch line for the select-side transcript\n' >&2; status=1; }
+  else
+    status=1
+  fi
+
+  # Case: an in-use row is a selected path. The reference lists the same path too, so the two sides match.
+  printf 'tmp\t%s\t1024\tin-use\tunchanged-24h\n' "$t/tmp/plain_old" > "$WORK/inuse.row"
+  cat "$common" "$plain" > "$WORK/inuse-match.ref.pairs"
+  gen_ref "$WORK/inuse-match.ref.pairs" "$WORK/inuse-match.ref.out"
+  gen_new "$common" "$ran" "$WORK/no-kept.rows" "$WORK/inuse-match.new.out"
+  cat "$WORK/inuse.row" >> "$WORK/inuse-match.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/inuse-match.new.out'"
+  write_stub "$WORK/refdir/inuse-match.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/inuse-match.ref.out'"
+  expect_run 'in-use: a path both sides select, and the new side reports in use, matches' 0 'result: PASS' \
+    "$WORK/refdir/inuse-match.ref" || status=1
+
+  # Case: an in-use row the reference does not list. No live process holds it through a link this check reads, so D11
+  # explains it by the new side's in-use row.
+  gen_ref "$common" "$WORK/inuse-only.ref.out"
+  gen_new "$common" "$ran" "$WORK/no-kept.rows" "$WORK/inuse-only.new.out"
+  cat "$WORK/inuse.row" >> "$WORK/inuse-only.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/inuse-only.new.out'"
+  write_stub "$WORK/refdir/inuse-only.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/inuse-only.ref.out'"
+  if expect_run 'in-use: a path only the new side selects, reported in use, is D11' 0 'result: PASS' \
+    "$WORK/refdir/inuse-only.ref"; then
+    expect_line D11 "$t/tmp/plain_old" || { printf 'self-test FAILED: D11 line for the in-use path\n' >&2; status=1; }
   else
     status=1
   fi

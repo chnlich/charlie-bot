@@ -166,7 +166,7 @@ release. By workflow:
 
 - `charliebot triage` — scan a window of failed runs and error logs for grouped failure signatures
 - `charliebot gc-trash` — inspect and purge quarantined worktree trash
-- `charliebot disk-sweep list` — print each task-worktree candidate as a TSV row with its action and reason, the total line, then one `class` line per standing class that ran, one row per candidate it would select, and one `kept` row per path a guard keeps, naming the record file that keeps it (a session or run record for a resume id, a pending trigger, the host config, a cron file, a systemd unit or a crontab for a reference); removes nothing
+- `charliebot disk-sweep list` — print each task-worktree candidate as a TSV row with its action and reason, the total line, then one `class` line per standing class that ran, one row per candidate it would select, one `in-use` row per candidate a live process holds (the delete stage keeps it in use too), and one `kept` row per path a guard keeps, naming the record file that keeps it (a session or run record for a resume id, a pending trigger, the host config, a cron file, a systemd unit or a crontab for a reference); the processes its guard cannot read go to stderr, and each withheld same-uid process there names its pid, command name and errno; removes nothing
 - `charliebot closed-task-roots` — print each local root whose task sessions are all closed, for the remote runner's sweep; removes nothing
 - `charliebot backup restore` — restore one snapshot of the profile home into an empty directory
 

@@ -1041,6 +1041,100 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
   assert!(crate::entry::handler_result(&report).is_ok(), "a clean run succeeds");
 }
 
+/// Sets the sweep's config to the `tmp` class over `tmp_root`, and makes one tree there old enough for the class to
+/// select. Returns that tree's path.
+fn old_tmp_candidate(roots: &mut SweepRoots, tmp_root: &Path, now: DateTime<Utc>) -> PathBuf {
+  let old = make_tree(&tmp_root.join("old-dir"));
+  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  set_tree_mtime(&old, old_time);
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
+    "protected": [],
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap();
+  old
+}
+
+/// A list run reads the process table through the delete stage's function, so a read error that stops the delete stage
+/// stops the list too. An fd entry that is a file lists with `ENOTDIR`, which no permission denial explains.
+#[tokio::test]
+async fn test_a_list_run_stops_on_a_process_read_error_that_stops_the_delete_stage() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let now = utc("2026-05-20T00:00:00Z");
+  let old = old_tmp_candidate(&mut roots, &root.path().join("tmp-root"), now);
+  let process = roots.proc_root.join("4242");
+  fs::create_dir_all(&process).unwrap();
+  fs::write(process.join("fd"), b"not a directory").unwrap();
+
+  let report = run(&roots, SweepMode::List, now).await;
+
+  assert!(report.stopped.as_deref().is_some_and(|reason| reason.contains("4242")), "{:?}", report.stopped);
+  assert!(old.is_dir());
+}
+
+/// Makes `proc_root/4242` a same-uid process, named `ssh-agent`, whose fd table and maps the kernel withholds. Its fd 3
+/// and its command line name `held`. The returned guard restores the fd directory's mode when the test ends.
+fn withheld_holder(proc_root: &Path, held: &Path) -> RestorePermissions {
+  let process = proc_root.join("4242");
+  fs::create_dir_all(process.join("fd")).unwrap();
+  std::os::unix::fs::symlink(held, process.join("fd/3")).unwrap();
+  // The fd directory lists, but its entries need the search permission that the kernel's access check denies.
+  fs::set_permissions(process.join("fd"), Permissions::from_mode(0o400)).unwrap();
+  fs::write(process.join("maps"), b"").unwrap();
+  fs::set_permissions(process.join("maps"), Permissions::from_mode(0o000)).unwrap();
+  fs::write(process.join("cmdline"), format!("ssh-agent\0{}\0", held.display())).unwrap();
+  fs::write(process.join("comm"), "ssh-agent\n").unwrap();
+  RestorePermissions(process.join("fd"))
+}
+
+/// A list run shows a candidate that a same-uid process holds as an `in-use` row, not as a candidate. The kernel's
+/// access check denies the process's fd table and maps, so the process is named as unreadable, and the run completes.
+#[tokio::test]
+async fn test_a_list_run_shows_a_held_candidate_as_in_use_and_names_a_withheld_process() {
+  assert_ne!(crate::standing::current_uid(), 0, "a denied fd table needs a non-root test user");
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let now = utc("2026-05-20T00:00:00Z");
+  let old = old_tmp_candidate(&mut roots, &root.path().join("tmp-root"), now);
+  let _restore = withheld_holder(&roots.proc_root, &old);
+
+  let report = run(&roots, SweepMode::List, now).await;
+
+  assert_eq!(report.stopped, None);
+  assert_eq!(report.unreadable.keys().copied().collect::<Vec<u32>>(), vec![4242]);
+  assert_eq!(report.withheld_lines(), vec!["withheld\t4242\tssh-agent\tEACCES".to_string()]);
+  let selection = &report.standing[0];
+  assert!(selection.candidates.is_empty());
+  assert_eq!(selection.in_use.iter().map(|candidate| &candidate.path).collect::<Vec<_>>(), vec![&old]);
+  let bytes = selection.in_use[0].bytes;
+  let lines = report.list_lines();
+  assert!(lines.contains(&format!("tmp\t{}\t{bytes}\tin-use\tunchanged-24h\n", old.display())), "{lines}");
+  assert!(lines.contains("class\ttmp\t0\t0\tunchanged-24h\n"), "{lines}");
+  assert!(old.is_dir());
+}
+
+/// The scheduled run's result names each withheld process by its pid, command name and errno, and counts it in the total
+/// line. The candidate the withheld process holds stays, as in use.
+#[tokio::test]
+async fn test_a_run_report_names_each_withheld_process_by_pid_command_and_errno() {
+  assert_ne!(crate::standing::current_uid(), 0, "a denied fd table needs a non-root test user");
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let now = utc("2026-05-20T00:00:00Z");
+  let old = old_tmp_candidate(&mut roots, &root.path().join("tmp-root"), now);
+  let _restore = withheld_holder(&roots.proc_root, &old);
+
+  let report = run(&roots, SweepMode::Apply, now).await;
+
+  assert_eq!(report.stopped, None);
+  let result = crate::entry::handler_result(&report).expect("a withheld process does not fail the run");
+  assert!(result.contains("\nwithheld\t4242\tssh-agent\tEACCES\n"), "{result}");
+  assert_eq!(result.lines().last(), Some("total\t0\t0\t1\t1"), "{result}");
+  assert!(old.is_dir());
+}
+
 /// The run deadline counts from the handler's start, scan included: when it passes during the scan, the run removes
 /// nothing, records no file, and fails with the stop line.
 #[tokio::test]

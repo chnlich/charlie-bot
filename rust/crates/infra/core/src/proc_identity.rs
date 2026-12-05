@@ -133,6 +133,16 @@ pub fn read_maps(process_dir: &Path) -> io::Result<Vec<u8>> {
   fs::read(process_dir.join(MAPS_FILE))
 }
 
+/// The file of a process directory that holds its short command name.
+pub const COMM_FILE: &str = "comm";
+
+/// The short command name of a process directory: the raw bytes of its [`COMM_FILE`], with the trailing newline. A
+/// process that has ended has no file, so the read fails with `NotFound`, or with `ESRCH` when the file goes away during
+/// the read; each caller decides what that absence means.
+pub fn read_comm(process_dir: &Path) -> io::Result<Vec<u8>> {
+  fs::read(process_dir.join(COMM_FILE))
+}
+
 /// The uid that owns a process directory. The kernel gives the directory the uid of the process.
 pub fn process_dir_uid(process_dir: &Path) -> io::Result<u32> {
   Ok(fs::metadata(process_dir)?.uid())

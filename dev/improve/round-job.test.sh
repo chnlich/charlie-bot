@@ -125,7 +125,8 @@ fi
 [[ -x $CHARLIEBOT_BIN ]] || die "CHARLIEBOT_BIN is not executable: $CHARLIEBOT_BIN"
 
 # The runner's fail and STDERR_PREFIX that round-cgroup.sh reads, so the test removes the round cgroup the same way the
-# runner does, are defined above.
+# runner does, are defined above. The serve unit stop that the removal calls comes from its own module, sourced first.
+source "$SCRIPT_DIR/trial-serve-units.sh"
 source "$SCRIPT_DIR/round-cgroup.sh"
 
 case_name='a job started through the entry runs in the round cgroup'
@@ -184,10 +185,10 @@ alive "$moved_pid" || die "the moved job $moved_pid ended before the round end"
 removed=$ROUND_CGROUP
 round_cgroup_remove 2>"$TMP/removed.err"
 ROUND_CGROUP=
-# The removal names each process it ends with its command line, which the runner keeps in the round's evidence.
-grep -q "ended the process $moved_pid " "$TMP/removed.err" \
+# The removal names each process it signals with its command line, which the runner keeps in the round's evidence.
+grep -q "sent SIGTERM to the process $moved_pid " "$TMP/removed.err" \
   || die "the removal names no process $moved_pid: $(cat -- "$TMP/removed.err")"
-grep -q "ended the process $moved_pid .*: sleep 120" "$TMP/removed.err" \
+grep -q "sent SIGTERM to the process $moved_pid .*: sleep 120" "$TMP/removed.err" \
   || die "the removal does not name the moved job's command line: $(cat -- "$TMP/removed.err")"
 sleep 1
 if alive "$moved_pid"; then

@@ -118,7 +118,9 @@ printf 'github.com/example/charlie-bot\n' >"$IMPROVE_LAUNCH_DIR/repository"
 # A case whose review does not end fails within this many seconds, not the default 600.
 export REVIEW_RUN_WAIT_SECONDS=60
 
-# The round cgroup and its removal are the runner's functions, read from the module the round sources.
+# The round cgroup and its removal are the runner's functions, read from the module the round sources. The removal's
+# serve unit stop comes from its own module, sourced first.
+source "$SCRIPT_DIR/trial-serve-units.sh"
 source "$SCRIPT_DIR/round-cgroup.sh"
 case_name='the round cgroup'
 round_cgroup_create "review-run-test-$$"

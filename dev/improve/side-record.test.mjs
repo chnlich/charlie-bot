@@ -1,7 +1,9 @@
 // Tests of the improve trial side record and its check. Each case runs dev/improve/trial-side.sh, the record check
 // and dev/improve/github-post.sh for real, with a stub trial, a stub measurement, a stub gh and a stub charliebot, all
-// under one scratch directory. The bench lock is a scratch file, so no case takes the host's lock. A test file's name
-// ends in .test.mjs, so the bench-lock naming check in dev/poor-network/lock.integration.test.mjs reads it as a test.
+// under one scratch directory. The bench lock is a scratch file, so no case takes the host's lock. A lockless serve
+// side takes the round's lock in the round's marker root, so its case names a scratch root of its own and no case
+// reaches the host's live marker root. A test file's name ends in .test.mjs, so the bench-lock naming check in
+// dev/poor-network/lock.integration.test.mjs reads it as a test.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -321,7 +323,10 @@ test('lock-free serve sides stop one trial before the next one starts', async ()
   );
   const flockBin = path.join(ROOT, 'serialized-flock-bin');
   const realFlock = spawnSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).stdout.trim();
-  const serveLock = path.join(run, '.serve-side.lock');
+  // The round's lockless sides take serve-side.lock in the round's marker root, so the case names a scratch root of its
+  // own and the lock the stub flock matches is the one the side takes.
+  const scratch = path.join(ROOT, 'serialized-scratch');
+  const serveLock = path.join(scratch, 'improve-ux', 'serve-side.lock');
   fs.mkdirSync(flockBin);
   fs.writeFileSync(
     path.join(flockBin, 'flock'),
@@ -339,6 +344,7 @@ test('lock-free serve sides stop one trial before the next one starts', async ()
     CHARLIEBOT_RELEASE_RUN_DIR: run,
     IMPROVE_DIRECTION: 'ux',
     IMPROVE_TRIAL_USE_LOCK: '0',
+    IMPROVE_SCRATCH_ROOT: scratch,
     PATH: `${flockBin}:${process.env.PATH}`,
     REAL_FLOCK: realFlock,
     SERVE_SIDE_LOCK: serveLock,
@@ -445,7 +451,12 @@ test('a lock-off ux side writes its side record beside its bench-lock record', (
     'bash',
     [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'lockless', '0'],
     {
-      env: sideEnv({ IMPROVE_DIRECTION: 'ux', IMPROVE_TRIAL_USE_LOCK: '0', CHARLIEBOT_RELEASE_RUN_DIR: run }),
+      env: sideEnv({
+        IMPROVE_DIRECTION: 'ux',
+        IMPROVE_TRIAL_USE_LOCK: '0',
+        IMPROVE_SCRATCH_ROOT: path.join(run, 'scratch'),
+        CHARLIEBOT_RELEASE_RUN_DIR: run,
+      }),
       encoding: 'utf8',
     },
   );
@@ -467,7 +478,12 @@ test('a lock-off side records a failed binary hash as its exit status', () => {
     'bash',
     [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', MEASURE, 'missing', '0'],
     {
-      env: sideEnv({ IMPROVE_DIRECTION: 'ux', IMPROVE_TRIAL_USE_LOCK: '0', CHARLIEBOT_RELEASE_RUN_DIR: run }),
+      env: sideEnv({
+        IMPROVE_DIRECTION: 'ux',
+        IMPROVE_TRIAL_USE_LOCK: '0',
+        IMPROVE_SCRATCH_ROOT: path.join(run, 'scratch'),
+        CHARLIEBOT_RELEASE_RUN_DIR: run,
+      }),
       encoding: 'utf8',
     },
   );

@@ -701,6 +701,10 @@ cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 cp -- "$SCRIPT_DIR/target-cache.sh" "$payload/target-cache.sh"
 # The runner sources the round's cgroup functions from this copy: the round's guarded commands run in that cgroup.
 cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
+# The runner sources the serve unit stop and the session TMPDIR removal from these copies: the round's cgroup removal
+# stops the serve units of its trials, and the round's start and end empty the session TMPDIR.
+cp -- "$SCRIPT_DIR/trial-serve-units.sh" "$payload/trial-serve-units.sh"
+cp -- "$SCRIPT_DIR/round-tmpdir.sh" "$payload/round-tmpdir.sh"
 # The runner sources the round-merge switch from this copy, and exports it before the round starts.
 cp -- "$SCRIPT_DIR/round-merge.sh" "$payload/round-merge.sh"
 # The runner clones its own checkout from this origin, so the round tools are built from the

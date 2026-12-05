@@ -638,11 +638,9 @@ fn the_round_environment_hands_its_browser_to_each_tool_input() {
     "the browser check did not use the claimed round TMPDIR: {}",
     browser_tmpdir.display()
   );
-  assert_eq!(
-    fs::read_dir(&browser_tmpdir).expect("the round TMPDIR").count(),
-    0,
-    "the browser check left scratch in the round TMPDIR"
-  );
+  // The round's end empties the session TMPDIR, so the browser check's scope directory and its scratch are both gone.
+  let entries = directory_entries(&session_tmpdir);
+  assert!(entries.is_empty(), "the round's end left entries in the round TMPDIR: {entries:?}\n{}", run.describe());
   for input in [
     "IMPROVE_BROWSER",
     "LIVE_SHOT_CHROME",
@@ -789,18 +787,26 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   assert!(world.review_ran(), "the round's review did not run backend run:\n{}", run.describe());
   let scratch = PathBuf::from(world.review_directory_received());
 
-  // The review's TMPDIR is the scope directory that the round made, and the review's scratch sits under it. No target
+  // The review's TMPDIR is the scope directory that the round made, and the review's scratch sits under it. The round's
+  // end removes that directory, so the test names it from the scratch path that the review received. No target
   // directory is exported to the review.
   let review_env = world.review_environment();
   let review_tmpdir = review_env.get("TMPDIR").expect("the review's environment holds TMPDIR");
-  let scope_tmpdir = fs::read_dir(&round_tmpdir)
-    .expect("the round's scratch directory")
-    .map(|entry| entry.expect("an entry of the round's scratch directory").path())
-    .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("scope.")))
-    .find(|path| &digest(&path.display().to_string()) == review_tmpdir)
-    .unwrap_or_else(|| {
-      panic!("the review's TMPDIR is not a scope directory under the round's scratch: {}", run.describe())
-    });
+  let relative = scratch
+    .strip_prefix(&round_tmpdir)
+    .unwrap_or_else(|_| panic!("the review's scratch is not under the round's scratch: {}", run.describe()));
+  let scope_name = relative.components().next().expect("the review's scratch names a scope directory").as_os_str();
+  assert!(
+    scope_name.to_string_lossy().starts_with("scope."),
+    "the review's scratch is not under a scope directory: {}",
+    scratch.display()
+  );
+  let scope_tmpdir = round_tmpdir.join(scope_name);
+  assert_eq!(
+    &digest(&scope_tmpdir.display().to_string()),
+    review_tmpdir,
+    "the review's TMPDIR is not its scope directory"
+  );
   assert!(scratch.starts_with(&scope_tmpdir), "the review's scratch is not under its TMPDIR: {}", scratch.display());
   assert!(
     !review_env.contains_key("CARGO_TARGET_DIR"),
@@ -812,6 +818,9 @@ fn a_review_builds_under_the_round_tmpdir_and_round_cargo_refuses_a_build_outsid
   let round_clone = world.remote_home.join("improve").join(DIRECTION).join("charlie-bot");
   assert!(round_clone.is_dir(), "the round left no clone at {}: {}", round_clone.display(), run.describe());
   let source = round_clone.display().to_string();
+  // The round's end removed the scope directory that holds the review's scratch, so the scratch path is made again here,
+  // under the same name, for the clone and the helper checks below, which read only that path.
+  fs::create_dir_all(&scratch).expect("the review's scratch directory");
   world.git(&scratch, &["clone", "-q", &source, "charlie-bot"]);
   let review_clone = scratch.join("charlie-bot");
 
@@ -1918,6 +1927,88 @@ fn a_session_tmpdir_that_is_a_symlink_stops_the_round_and_keeps_what_it_points_t
   assert!(stderr(&run).contains("is not a plain directory"), "{}", run.describe());
   assert_eq!(precious.expect("the file the link names was removed"), "precious");
   assert!(!agent_ran, "the round's agent started over a symbolic link:\n{}", run.describe());
+}
+
+/// The names in a directory, sorted.
+fn directory_entries(path: &Path) -> Vec<String> {
+  let mut names: Vec<String> = fs::read_dir(path)
+    .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    .map(|entry| entry.expect("a directory entry").file_name().to_string_lossy().into_owned())
+    .collect();
+  names.sort();
+  names
+}
+
+/// The state that the user manager reports for `unit`, such as `active` or `inactive`, read with the bus of the world's
+/// scoped commands. A query that fails names its reason instead, so a bus error never reads as an inactive unit.
+fn user_unit_state(unit: &str) -> String {
+  let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", world::own_uid()));
+  let output = Command::new("systemctl")
+    .args(["--user", "is-active", unit])
+    .env("XDG_RUNTIME_DIR", &runtime)
+    .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={runtime}/bus"))
+    .output()
+    .expect("systemctl --user");
+  let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+  assert!(!state.is_empty(), "the user manager gave no state for {unit}: {}", String::from_utf8_lossy(&output.stderr));
+  state
+}
+
+/// A serve trial that a round ends mid-trial. It leaves a tree under its TMPDIR and a serve scope named by its pid, and
+/// it runs no cleanup, so the round's end is what removes both, as it does for a trial that a SIGKILL ended.
+const KILLED_TRIAL_STUB: &str = r#"#!/usr/bin/env bash
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+tree="$TMPDIR/charliebot-release-trial-stub-$$"
+unit="charliebot-release-trial-serve-stub-$$"
+mkdir -p -- "$tree"
+systemd-run --user --scope --quiet --unit="$unit" sleep 600 >/dev/null 2>&1 </dev/null &
+for _ in $(seq 1 100); do
+  systemctl --user is-active --quiet "$unit.scope" && break
+  sleep 0.1
+done
+printf '%s\n' "$$" >"$FAKE_TRIAL_PID"
+: >"$FAKE_TRIAL_STARTED"
+sleep 600
+"#;
+
+#[test]
+#[ignore = "integration"]
+fn a_round_end_empties_the_round_tmpdir_of_what_the_round_left() {
+  let world = World::new();
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_TMPDIR_LEFTOVER".to_string(), "left-by-round.txt".to_string());
+  let run = world.run(&env);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
+  let entries = directory_entries(&world.round_tmpdir(DIRECTION));
+  assert!(entries.is_empty(), "the round's end left entries in the round TMPDIR: {entries:?}\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_round_that_ends_mid_trial_leaves_no_trial_tree_and_no_serve_unit() {
+  let world = World::new();
+  let trial = world.sandbox.root().join("killed-trial.sh");
+  fs::write(&trial, KILLED_TRIAL_STUB).expect("the stub trial");
+  let pid_file = world.sandbox.root().join("killed-trial-pid");
+  let started = world.sandbox.root().join("killed-trial-started");
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_LEFT_TRIAL".to_string(), trial.display().to_string());
+  let round_job = harness::repo_root().join("dev/improve/round-job.sh");
+  env.insert("FAKE_ROUND_JOB".to_string(), round_job.display().to_string());
+  env.insert("FAKE_TRIAL_PID".to_string(), pid_file.display().to_string());
+  env.insert("FAKE_TRIAL_STARTED".to_string(), started.display().to_string());
+  let run = world.run(&env);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let trial_pid = fs::read_to_string(&pid_file)
+    .unwrap_or_else(|error| panic!("the stub trial wrote no pid ({error}):\n{}", run.describe()));
+  let unit = format!("charliebot-release-trial-serve-stub-{}.scope", trial_pid.trim());
+  let cgroup = assert_round_cgroup_removed(&world);
+  let state = user_unit_state(&unit);
+  assert_ne!(state, "active", "the round's end left the serve unit {unit} active:\n{}", run.describe());
+  let entries = directory_entries(&world.round_tmpdir(DIRECTION));
+  assert!(entries.is_empty(), "the round's end left the trial's tree in the round TMPDIR: {entries:?} ({cgroup})");
 }
 
 /// Whether process `pid` has ended: its entry is gone, or it is a zombie that its parent has not reaped.

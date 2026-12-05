@@ -180,9 +180,10 @@ record, and its stderr is in `$side_out`.
 To stop a side, send SIGTERM to its pid. A side started in the background by a non-interactive shell ignores SIGINT,
 so send TERM. The side forwards the signal to its trial, waits up to `IMPROVE_TRIAL_STOP_WAIT_SECONDS` (120 by default)
 for the trial's processes to end, releases the lock, records `exit_status=143` and exits 143. The trial's cleanup runs
-to its end and removes the trial tree, so the next side for the same commit starts. When the stop line names trial
-paths that remain, a SIGKILL at the bound ended that cleanup. `scripts/release/trial.sh` then refuses every later side
-for that commit until those paths are gone, so the round reports the refusal and the paths.
+to its end and removes the trial tree, so the next side for the same commit starts. When the trial needed a SIGKILL at the
+bound, the side stops the trial's serve unit and removes the trial's tree and temp root, and the stop line says `removed`.
+A path that stays is named on the stop line with its reason. `scripts/release/trial.sh` then refuses every later side
+for that commit until that path is gone, so the round reports the refusal and the path.
 
 A `timeout` around the side stops its trial the same way: the signal that timeout sends reaches the side, and the side
 stops the trial and exits after the trial has ended. A foreground `timeout N trial-side.sh ...` therefore ends after N
@@ -350,7 +351,9 @@ The runner makes the round's `TMPDIR` as a new directory under the session TMPDI
 No round removes either scratch directory by name.
 The runner owns `codex-home/` under `/tmp/improve-<direction>/`, and a round leaves it in place.
 The session TMPDIR is empty when a round's agent starts: before the agent starts, the runner removes every entry that earlier rounds left in it, files included, and then makes the round's `TMPDIR` there.
-A file that a later round needs belongs in the evidence directory, since the next round's start removes the session TMPDIR's entries.
+The runner empties the session TMPDIR again when the round ends, once the round's processes and trial serve units are gone, so a round that ends leaves no trial tree behind. It keeps the entries when a process or serve unit of the round stays.
+An entry that the round's end cannot remove is named in the round's `round-cleanup.txt`, which the evidence directory keeps.
+A file that a later round needs belongs in the evidence directory, since the round's end and the next round's start remove the session TMPDIR's entries.
 Each review's scratch directory sits under one of those `TMPDIR` directories.
 The kept review record (Step 6) lives in the evidence directory, which this removal never touches.
 

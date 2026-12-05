@@ -237,6 +237,20 @@ if [[ -n ${FAKE_CLAUDE_GUARDED_COMMAND:-} ]]; then
   charliebot foreground-call --cmd-hex "$hex" >"$FAKE_CLAUDE_GUARDED_OUTPUT" 2>&1
   printf 'status=%s\n' "$?" >>"$FAKE_CLAUDE_GUARDED_OUTPUT"
 fi
+# A file that the round's agent leaves in its TMPDIR: FAKE_CLAUDE_TMPDIR_LEFTOVER names it.
+if [[ -n ${FAKE_CLAUDE_TMPDIR_LEFTOVER:-} ]]; then
+  printf 'left by the round\n' >"$TMPDIR/$FAKE_CLAUDE_TMPDIR_LEFTOVER"
+fi
+# A trial that the agent leaves running in the round cgroup, as a trial of a round that ends mid-trial does:
+# FAKE_CLAUDE_LEFT_TRIAL names its script, which round-job.sh (FAKE_ROUND_JOB) moves into the round cgroup. The agent
+# waits until the script reports that it started.
+if [[ -n ${FAKE_CLAUDE_LEFT_TRIAL:-} ]]; then
+  "$FAKE_ROUND_JOB" bash "$FAKE_CLAUDE_LEFT_TRIAL" >/dev/null 2>&1 </dev/null &
+  for _ in $(seq 1 600); do
+    [[ -e $FAKE_TRIAL_STARTED ]] && break
+    sleep 0.1
+  done
+fi
 printf '%s\n' "$@" >"$FAKE_CLAUDE_ARGV"
 # The record keeps every key out of the evidence: a real claude holds its environment in memory only, so the record
 # carries each key's digest in its place, and `unset` for a key that the environment does not hold.
@@ -928,6 +942,8 @@ impl World {
       "codex-skill-roots.sh",
       "target-cache.sh",
       "round-cgroup.sh",
+      "trial-serve-units.sh",
+      "round-tmpdir.sh",
       "round-merge.sh",
       "round-merge-off.txt",
       "member_kinds.txt",
@@ -1606,6 +1622,8 @@ impl World {
     fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n")).expect("the launch's repository");
     harness::copy_file(&self.repo.join("dev/improve/codex-skill-roots.sh"), &launch.join("codex-skill-roots.sh"));
     harness::copy_file(&self.repo.join("dev/improve/target-cache.sh"), &launch.join("target-cache.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/trial-serve-units.sh"), &launch.join("trial-serve-units.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/round-tmpdir.sh"), &launch.join("round-tmpdir.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-merge.sh"), &launch.join("round-merge.sh"));
     fs::write(launch.join("enable-round-merge"), "1\n").expect("the launch's round-merge switch");

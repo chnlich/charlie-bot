@@ -2,11 +2,13 @@
 // refuses to run because of its holder. A holder read that fails is recorded as unreadable, with the reader's reason,
 // and the side's exit code stays its command's. The stop tests send SIGTERM to a side and check that its trial ends,
 // that the lock is free and that the side record shows the stop. The tree tests check that the trial's own cleanup
-// removes the trial tree after a stop, so the next side for the commit starts, and that the stop line names a tree that
-// a SIGKILL left; one of them signals the whole side tree at once, as a call guard does, and checks that the cleanup
-// still ends and that the stop line still names the trial pid. The bench lock is a scratch file, so no case takes the
-// host's lock. Each case runs its sides under its own directory and TMPDIR, and cleanupTest removes only that directory
-// and the case's own stop<pid>x<n> marker roots; no case names the ux root.
+// removes the trial tree after a stop, so the next side for the commit starts; a side whose trial a SIGKILL ended stops
+// the trial's serve unit and removes the trial's paths; one of them signals the whole side tree at once, as a call
+// guard does, and checks that the cleanup still ends and that the stop line still names the trial pid. Two lockless
+// sides of one round share the round's lock in its marker root. The bench lock is a scratch file, so no case takes the
+// host's lock. Each case runs its sides under its own directory and TMPDIR, and its lockless sides under a scratch root
+// of its own, so cleanupTest removes only the case's directories and its own stop<pid>x<n> marker roots; no case names
+// the ux root.
 // A test file's name ends in .test.mjs, so the bench-lock naming check in
 // dev/poor-network/lock.integration.test.mjs reads it as a test.
 
@@ -82,8 +84,8 @@ function blindGrep(binDir) {
 }
 
 // One lockless side: dev/improve/trial-side.sh runs `bash -c <body>` under a scratch home, the case's evidence
-// directory and the case's TMPDIR. The side names direction ux, as a lockless side must, and never reaches the marker
-// root.
+// directory and the case's TMPDIR. The side names direction ux, as a lockless side must. Its marker root is a scratch
+// root of the case, so its lock never reaches the host's live ux round.
 function locklessSide(home, dir, body, args, extraEnv = {}) {
   return spawnSync('bash', [TRIAL_SIDE, 'bash', '-c', body, 'bash', ...args], {
     env: {
@@ -91,6 +93,7 @@ function locklessSide(home, dir, body, args, extraEnv = {}) {
       IMPROVE_DIRECTION: 'ux',
       IMPROVE_TRIAL_USE_LOCK: '0',
       IMPROVE_TRIAL_LOCK_WAIT_SECONDS: '5',
+      IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
       CHARLIEBOT_RELEASE_RUN_DIR: path.join(dir, 'evidence'),
       TMPDIR: perTestTmp(dir),
       ...extraEnv,
@@ -525,6 +528,7 @@ function treeSideArgs(home, dir, useLock, evidence, extraEnv) {
     TMPDIR: tmpdir,
     IMPROVE_DIRECTION: direction,
     IMPROVE_TRIAL_USE_LOCK: useLock,
+    IMPROVE_SCRATCH_ROOT: path.join(dir, 'scratch'),
     CHARLIEBOT_RELEASE_RUN_DIR: path.join(dir, evidence),
     STUB_DIR: dir,
     STUB_TREE: tree,
@@ -589,7 +593,26 @@ for (const useLock of ['1', '0']) {
   });
 }
 
-test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line names the trial paths that remain', {
+// A systemctl stand-in for the serve unit of a trial that a SIGKILL left. list-units names the unit of the stub trial's
+// pid, and stop records the unit's name in stopped-units under STUB_DIR. Any other call fails, so a case shows it.
+const SERVE_UNIT_PREFIX = 'charliebot-release-trial-serve-20261204T000000Z-';
+function systemctlStub(dir) {
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'systemctl'), [
+    '#!/usr/bin/env bash',
+    'case "$2" in',
+    '  list-units)',
+    `    printf '%s.scope loaded active running stub\\n' "${SERVE_UNIT_PREFIX}$(cat "$STUB_DIR/trial.pid")" ;;`,
+    '  stop) printf "%s\\n" "$3" >>"$STUB_DIR/stopped-units" ;;',
+    '  *) printf "unexpected systemctl call: %s\\n" "$*" >&2; exit 1 ;;',
+    'esac',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return bin;
+}
+
+test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the side removes its paths and serve unit', {
   timeout: 60000,
 }, async () => {
   const home = scratch('trial-side-home-');
@@ -597,6 +620,7 @@ test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line 
   const side = startTreeSide(home, dir, '0', 'evidence', {
     STUB_IGNORE_TERM: '1',
     IMPROVE_TRIAL_STOP_WAIT_SECONDS: '2',
+    PATH: `${systemctlStub(dir)}:${process.env.PATH}`,
   });
   try {
     await waitFor(() => fs.existsSync(path.join(dir, 'child.pid')));
@@ -608,15 +632,55 @@ test('a trial that ignores SIGTERM is SIGKILLed at the bound, and the stop line 
     assert.equal(code, 143, side.stderr());
     const stopLine = side.stderr().split('\n').find((line) => line.startsWith('improve trial side stopped by TERM:'));
     assert.match(stopLine, new RegExp(`trial pid ${trialPid};.*did not end within 2 s, so SIGKILL`));
-    for (const left of [side.tree, side.tempRoot]) {
-      assert.equal(fs.existsSync(left), true, `the SIGKILL left no ${left}, so the case shows nothing`);
-      assert.ok(stopLine.includes(left), `the stop line does not name ${left}: ${stopLine}`);
+    assert.match(stopLine, /the trial serve unit, if it had one, is stopped; these trial paths were removed: /);
+    for (const gone of [side.tree, side.tempRoot]) {
+      assert.equal(fs.existsSync(gone), false, `the side left ${gone} after the SIGKILL`);
+      assert.ok(stopLine.includes(gone), `the stop line does not name ${gone}: ${stopLine}`);
     }
+    const stopped = fs.readFileSync(path.join(dir, 'stopped-units'), 'utf8').trim().split('\n');
+    assert.deepEqual(stopped, [`${SERVE_UNIT_PREFIX}${trialPid}.scope`], 'the side did not stop its trial serve unit');
     assert.equal(processAlive(trialPid) || processAlive(childPid), false, 'a trial process outlived the side');
     const record = sideRecordLines(path.join(dir, 'evidence'));
     assert.ok(record.includes('exit_status=143'), `the side record does not show the stop: ${record.join(' | ')}`);
   } finally {
     cleanupTest({ roots: [home, dir] });
+  }
+});
+
+// Two lockless sides of one round, each with its own evidence directory and the round's shared TMPDIR and marker root.
+// The second side starts its trial only after the first side's trial has stopped, so the round holds one trial tree.
+test('two lockless sides of one round never run their trials at once', {
+  timeout: 60000,
+}, async () => {
+  const home = scratch('trial-side-home-');
+  const dirA = scratch('trial-side-run-');
+  const dirB = scratch('trial-side-run-');
+  const scratchRoot = scratch('trial-side-scratch-');
+  const tmpdir = perTestTmp(dirA);
+  const { tree, tempRoot } = trialPaths(tmpdir, STOP_COMMIT);
+  const shared = { IMPROVE_SCRATCH_ROOT: scratchRoot, TMPDIR: tmpdir, STUB_TREE: tree, STUB_TEMP_ROOT: tempRoot };
+  const sideA = startTreeSide(home, dirA, '0', 'evidence', shared);
+  let sideB = null;
+  try {
+    await waitFor(() => fs.existsSync(path.join(dirA, 'child.pid')));
+    assert.equal(fs.existsSync(path.join(scratchRoot, 'improve-ux', 'serve-side.lock')), true,
+      'the lockless side made no lock in the round\'s marker root');
+    sideB = startTreeSide(home, dirB, '0', 'evidence', shared);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(fs.existsSync(path.join(dirB, 'trial.pid')), false,
+      'the second lockless side started its trial while the first side held the lock');
+
+    sideA.child.kill('SIGTERM');
+    const [codeA] = await once(sideA.child, 'close');
+    assert.equal(codeA, 143, sideA.stderr());
+    await waitFor(() => fs.existsSync(path.join(dirB, 'child.pid')));
+    sideB.child.kill('SIGTERM');
+    const [codeB] = await once(sideB.child, 'close');
+    assert.equal(codeB, 143, sideB.stderr());
+  } finally {
+    sideA.child.kill('SIGKILL');
+    sideB?.child.kill('SIGKILL');
+    cleanupTest({ roots: [home, dirA, dirB, scratchRoot] });
   }
 });
 

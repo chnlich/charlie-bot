@@ -150,6 +150,9 @@ impl Checkout {
     env.insert("HOME".to_string(), self.home.display().to_string());
     env.insert("IMPROVE_DIRECTION".to_string(), DIRECTION.to_string());
     env.insert("IMPROVE_TRIAL_USE_LOCK".to_string(), "0".to_string());
+    // The lockless serve side takes the round's lock in the round's marker root, so the root sits in this sandbox and
+    // never reaches the host's live marker root.
+    env.insert("IMPROVE_SCRATCH_ROOT".to_string(), self.sandbox.root().join("scratch").display().to_string());
     env.insert("CHARLIEBOT_RELEASE_RUN_DIR".to_string(), self.evidence.display().to_string());
     env.insert("BENCH_LOCK_FILE".to_string(), self.sandbox.root().join("bench.lock").display().to_string());
     env.insert("CARGO_LOG".to_string(), self.cargo_log.display().to_string());

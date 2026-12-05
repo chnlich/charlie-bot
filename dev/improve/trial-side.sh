@@ -39,8 +39,9 @@
 # dev/poor-network/lock.sh; the poor-network bench's own sides take the same lock with their own wait.
 # A command that runs first-screen-side.sh refuses 0: that side's timeline reports milliseconds, so it holds the lock.
 #
-# Lock-free serve sides in one round share a lock in the round's record directory. A side holds it through the trial
-# command, so the next side starts after the previous trial has stopped its server and scope.
+# Lock-free serve sides in one round share serve-side.lock in the round's marker root, /tmp/improve-<direction>, which
+# is outside the round's TMPDIR. A side holds it through the trial command, so the next side starts after the previous
+# trial has stopped its server and scope.
 #
 # A signal stops the side. The trial runs as a process group of its own, and SIGTERM, SIGINT or SIGHUP goes to that
 # group in one kill: each process of the trial at that moment gets the signal once, and a process that the trial starts
@@ -48,26 +49,29 @@
 # starts, trial.sh ignores a further INT, TERM or HUP, and the cleanup's children inherit the ignore, so the side's own
 # TERM does not stop the cleanup. The lock helper, which holds the lock until the trial has ended, gets the signal only
 # while no trial runs.
-# The side waits IMPROVE_TRIAL_STOP_WAIT_SECONDS (default 120) for the trial's processes to end, then SIGKILLs them; the
-# helper ends after its trial and releases the lock. The side records exit_status as 128 plus the signal number, prints
-# one line that names the signal, the trial pid (none when no pid was recorded) and each path of a serve trial's tree
-# and temp root that remains, and exits with that status: 143 for SIGTERM. A signal that lands between the launcher's
-# fork of the trial and its write of the trial pid still prints "none", since no pid was recorded. A SIGKILL can end
-# the cleanup before it removes the trial paths, and trial.sh then refuses the next side for the same commit until the
-# named paths are gone. SIGKILL cannot be caught, so a SIGKILL to this script leaves its trial running. landing.md's
+# The side waits IMPROVE_TRIAL_STOP_WAIT_SECONDS (default 120) for the trial's processes to end, then SIGKILLs them.
+# Once the job has ended, the side stops the trial's serve unit and removes the trial's tree and temp root, which the
+# SIGKILL left. The helper ends after its trial and releases the lock. The side records exit_status as 128 plus the
+# signal number, prints one line that names the signal, the trial pid (none when no pid was recorded) and what became of
+# each path of a serve trial's tree and temp root (removed, or named with its reason when it stays), and exits with that
+# status: 143 for SIGTERM. A signal that lands between the launcher's fork of the trial and its write of the trial pid
+# still prints "none", since no pid was recorded. SIGKILL cannot be caught, so a SIGKILL to this script leaves its trial
+# running, and trial.sh then refuses the next side for the same commit until the trial's paths are gone. landing.md's
 # "A side past one tool call" section names the form that runs a side past one tool call.
 #
 # The side's marker lives in /tmp/improve-<IMPROVE_DIRECTION>, the round's own scratch directory, which the round runner
-# exports as IMPROVE_DIRECTION. The marker is not under TMPDIR: the round's TMPDIR lost a side's marker while the side
-# waited for the lock (improve-ux 20261120T1726Z), and a side outside a round has no direction to name. A lockless side
-# never reaches the marker root: its trial-pid file is a mktemp file under TMPDIR, where its trial tree also goes, and a
-# locked side keeps its trial-pid file in its marker directory.
+# exports as IMPROVE_DIRECTION. IMPROVE_SCRATCH_ROOT names the directory that holds it in place of /tmp, as it does for
+# the runner. The marker is not under TMPDIR: the round's TMPDIR lost a side's marker while the side waited for the
+# lock (improve-ux 20261120T1726Z), and a side outside a round has no direction to name. A lockless side's trial-pid
+# file is a mktemp file under TMPDIR, where its trial tree also goes, so the marker root holds for a lockless side only
+# the lock that the round's lockless sides share. A locked side keeps its trial-pid file in its marker directory.
 set -uo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../poor-network/lock.sh"
 source "$SCRIPT_DIR/side-record.sh"
 source "$SCRIPT_DIR/side-binary.sh"
+source "$SCRIPT_DIR/trial-serve-units.sh"
 # The variables let the lock test shorten the wait and switch the lock; a round leaves them unset.
 readonly IMPROVE_TRIAL_LOCK_WAIT_SECONDS=${IMPROVE_TRIAL_LOCK_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_USE_LOCK=${IMPROVE_TRIAL_USE_LOCK-1}
@@ -122,6 +126,21 @@ if (( $# == 0 )); then
   printf 'improve trial side: name the trial command to run under the bench lock\n' >&2
   exit 2
 fi
+# side_marker_root: name the round's marker root and make it: /tmp/improve-<IMPROVE_DIRECTION>, under IMPROVE_SCRATCH_ROOT
+# when a test names one in place of /tmp. The marker root holds the side's marker, or for a lockless side the lock that
+# the round's lockless sides share. Both lock modes call it after their own checks, so the direction check keeps its place.
+side_marker_root() {
+  if [[ ! ${IMPROVE_DIRECTION:-} =~ ^[a-z][a-z0-9_]*$ ]]; then
+    printf 'improve trial side: IMPROVE_DIRECTION names the round direction, got %s\n' "${IMPROVE_DIRECTION:-}" >&2
+    return 1
+  fi
+  if [[ ${IMPROVE_SCRATCH_ROOT-/tmp} != /?* ]]; then
+    printf 'improve trial side: IMPROVE_SCRATCH_ROOT is not an absolute path: %s\n' "$IMPROVE_SCRATCH_ROOT" >&2
+    return 1
+  fi
+  MARKER_ROOT="${IMPROVE_SCRATCH_ROOT-/tmp}/improve-$IMPROVE_DIRECTION"
+  mkdir -p -- "$MARKER_ROOT" || return 1
+}
 
 # side_parse_serve <command args...>: for a serve trial, set SIDE_COMMIT and SIDE_BINARY from the arguments that
 # scripts/release/trial.sh reads after --serve: [--tree-root <dir>] [--seed-home <dir>] [--in-caller-scope] <commit>
@@ -317,14 +336,58 @@ side_finish() {
   exit "$status"
 }
 
+# side_clear_killed_trial <trial pid>: clear what a SIGKILL left of a serve trial, once the job has ended. The trial's
+# serve unit is stopped by the trial's pid, and then each path of the trial's tree and temp root that exists is removed.
+# Prints one phrase on stdout that says what became of the unit and of each path. Returns 1 when the unit or a path
+# stays, and prints that failure on stderr with its reason.
+side_clear_killed_trial() {
+  local trial=$1 unit_failure='' path removal failed=0 joined
+  local remaining
+  local -a removed=() kept=()
+  if [[ -n $trial ]] && ! unit_failure=$(stop_trial_serve_units "$trial" 2>&1); then
+    unit_failure=${unit_failure//$'\n'/ }
+    failed=1
+  fi
+  if ! remaining=$(side_remaining_paths); then
+    printf 'improve trial side: the temp root of the trial cannot be named: sha256sum failed\n' >&2
+    return 1
+  fi
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    if removal=$(rm -rf -- "$path" 2>&1); then
+      removed+=("$path")
+    else
+      printf 'improve trial side: cannot remove the trial path %s: %s\n' "$path" "${removal//$'\n'/ }" >&2
+      kept+=("$path ($removal)")
+      failed=1
+    fi
+  done <<<"$remaining"
+  if [[ -n $unit_failure ]]; then
+    printf 'the trial serve unit did not stop (%s); ' "$unit_failure"
+  else
+    printf 'the trial serve unit, if it had one, is stopped; '
+  fi
+  if (( ${#kept[@]} > 0 )); then
+    joined=$(IFS=', '; printf '%s' "${kept[*]}")
+    printf 'these trial paths remain: %s' "$joined"
+  elif (( ${#removed[@]} > 0 )); then
+    joined=$(IFS=', '; printf '%s' "${removed[*]}")
+    printf 'these trial paths were removed: %s' "$joined"
+  else
+    printf 'no trial path remained'
+  fi
+  return $(( failed ))
+}
+
 # side_stop <signal name> <signal number>: stop the side for a signal. The signal goes to each of the trial's groups in
 # one kill, and to the job's group once while no trial group runs. A group that appears after the trial's groups got it
 # comes from a process of the trial, and it gets none. The side watches the session until it is empty; at the bound, it
-# SIGKILLs every process of the session but the job, which ends after its trial and frees the lock. The stop line names
-# the trial pid and each trial path that remains, and the side records the stop with its exit status.
+# SIGKILLs every process of the session but the job, which ends after its trial and frees the lock. Once the job has
+# ended after a SIGKILL, the side clears the trial's serve unit and paths. The stop line names the trial pid and what
+# became of each trial path, and the side records the stop with its exit status.
 side_stop() {
   local name=$1 status=$(( 128 + $2 )) trial detail group pid adopted deadline remaining escalated=0
-  local trial_signalled=0 job_signalled=0
+  local trial_signalled=0 job_signalled=0 cleared=0 killed_detail refreshed
   local -a groups=() members=()
   # A stop runs to its end: a second signal during it does not restart the sequence or interrupt its teardown.
   trap '' INT TERM HUP
@@ -371,6 +434,11 @@ side_stop() {
   done
   if (( escalated == 1 )); then
     detail="the trial did not end within $IMPROVE_TRIAL_STOP_WAIT_SECONDS s, so SIGKILL ended its processes"
+    # The trial's pid file is written as the trial starts, so a trial that started after the first look is named now.
+    refreshed=$(side_trial_pid)
+    if [[ -n $refreshed ]]; then
+      trial=$refreshed
+    fi
     mapfile -t groups < <(side_trial_groups)
     for group in "${groups[@]}"; do
       # A group or a process that ended since the scan needs no KILL, as in the signal loop above.
@@ -386,13 +454,22 @@ side_stop() {
   if ! side_wait_session 10; then
     printf 'improve trial side: processes of the job %s remain after the stop\n' "$SIDE_JOB" >&2
     status=1
+  elif (( escalated == 1 )); then
+    # The job has ended, so the trial's processes are gone and the lock is free: the side clears what the SIGKILL left.
+    if ! killed_detail=$(side_clear_killed_trial "$trial"); then
+      status=1
+    fi
+    detail+="; $killed_detail"
+    cleared=1
   fi
-  if ! remaining=$(side_remaining_paths); then
-    printf 'improve trial side: the temp root of the trial cannot be named: sha256sum failed\n' >&2
-    status=1
-  fi
-  if [[ -n $remaining ]]; then
-    detail+="; these trial paths remain: ${remaining//$'\n'/, }"
+  if (( cleared == 0 )); then
+    if ! remaining=$(side_remaining_paths); then
+      printf 'improve trial side: the temp root of the trial cannot be named: sha256sum failed\n' >&2
+      status=1
+    fi
+    if [[ -n $remaining ]]; then
+      detail+="; these trial paths remain: ${remaining//$'\n'/, }"
+    fi
   fi
   printf 'improve trial side stopped by %s: trial pid %s; %s\n' "$name" "${trial:-none}" "$detail" >&2
   side_finish "$status"
@@ -440,6 +517,10 @@ if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   # The side's command under its launcher, which every job runs in place of the bare command. The launcher takes the pid
   # file as its first argument, so the trial and its server keep the side's environment.
   readonly -a TRIAL_LAUNCH=(bash -c "$TRIAL_GROUP_LAUNCH" improve-trial-side "$SIDE_TRIAL_PID_FILE" "$@")
+  # Only a serve side takes the round's lock, in the marker root, so a side that runs no serve trial touches no marker.
+  if [[ -n $SIDE_COMMIT ]]; then
+    side_marker_root || exit 2
+  fi
   open_side_record
   status=0
   if [[ -n $SIDE_RECORD ]]; then
@@ -447,7 +528,7 @@ if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
     if (( status == 0 )); then
       # Keep the lock in flock so a server left by failed cleanup cannot hold it from an inherited descriptor; the next
       # side must reach trial.sh's port-holder check and name the teardown defect.
-      serve_lock="$CHARLIEBOT_RELEASE_RUN_DIR/.serve-side.lock"
+      serve_lock="$MARKER_ROOT/serve-side.lock"
       (
         trap - INT
         CHARLIEBOT_RELEASE_RUN_DIR=$SIDE_OUTPUT exec setsid flock -o -x "$serve_lock" "${TRIAL_LAUNCH[@]}"
@@ -466,16 +547,10 @@ if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   side_finish "$status"
 fi
 
-if [[ ! ${IMPROVE_DIRECTION:-} =~ ^[a-z][a-z0-9_]*$ ]]; then
-  printf 'improve trial side: IMPROVE_DIRECTION names the round direction, got %s\n' "${IMPROVE_DIRECTION:-}" >&2
-  exit 2
-fi
-readonly MARKER_ROOT="/tmp/improve-$IMPROVE_DIRECTION"
-
+side_marker_root || exit 2
 # A side that ends without its EXIT trap (a SIGKILL, a stopped scope) leaves its marker behind. The marker's name
 # carries the side's pid, so a marker whose pid has no process is a dead side's: the side names it and removes it. Each
 # side reads only its own marker, so a dead side's marker never counts as this side's start.
-mkdir -p -- "$MARKER_ROOT" || exit 1
 for stale_marker in "$MARKER_ROOT"/trial-side.*; do
   [[ -d $stale_marker ]] || continue
   stale_pid=${stale_marker##*/trial-side.}

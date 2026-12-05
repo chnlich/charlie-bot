@@ -86,9 +86,12 @@
 # round's scope, improve-<direction>.scope, sits under user@<uid>.service/app.slice, so that ancestor is
 # user@<uid>.service, whose cgroup.procs systemd delegates to the user. A process of an ssh session sits outside that
 # subtree and cannot make the move. The wrapper removes the directory on every exit it traps, after its scope ends: it
-# ends the processes under it, names each one in the round's evidence (round-cleanup.txt), stops the guard units of its
-# calls and removes the call cgroups. SIGKILL runs no trap,
-# so it leaves the directory; the guard units still end each call at its deadline.
+# sends SIGTERM to the processes under it and waits for them to end, so a trial runs its cleanup; it ends what stays
+# with cgroup.kill, stops the serve units of the trials it held and removes the call cgroups. A launch that started its
+# scope then empties the session TMPDIR, unless a process or serve unit of the round stays (round-tmpdir.sh). Each
+# process, serve unit and entry that the cleanup ends or fails to remove is named in round-cleanup.txt, which the
+# round's evidence keeps. SIGKILL runs no trap, so it leaves the directory and the TMPDIR; the guard units still end
+# each call at its deadline.
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve runner:'
@@ -869,21 +872,13 @@ ensure_mock_home() {
 }
 
 # Make this scope's TMPDIR in an empty session TMPDIR. The session TMPDIR outlives the rounds of its direction, and an
-# earlier round can leave a file in it by its path, so every entry there goes: the directories of earlier scopes, the
-# files, and a browser check that a killed launch did not finish. Only the scope that holds the round's unit runs this,
-# and the unit admits one round of the direction, so no live round has an entry in the session TMPDIR. A failed removal
-# stops the round and names the entry. A symbolic link in place of the session TMPDIR stops it too, since the removal
-# would otherwise reach the directory the link names.
+# earlier round can leave a file in it by its path, so the round's start empties it, as the round's end does too
+# (empty_round_tmpdir in round-tmpdir.sh owns the removal). Only the scope that holds the round's unit runs this, and
+# the unit admits one round of the direction, so no live round has an entry in the session TMPDIR. A failed removal
+# stops the round and names the entry.
 prepare_scope_tmpdir() {
-  local entry tmpdir
-  local -a entries=()
-  [[ -d $ROUND_TMPDIR && ! -L $ROUND_TMPDIR ]] || fail 1 "the round's TMPDIR is not a plain directory: $ROUND_TMPDIR"
-  shopt -s dotglob nullglob
-  entries=("$ROUND_TMPDIR"/*)
-  shopt -u dotglob nullglob
-  for entry in "${entries[@]}"; do
-    rm -rf -- "$entry" || fail 1 "cannot remove an earlier round's entry from the round's TMPDIR: $entry"
-  done
+  local tmpdir
+  empty_round_tmpdir || fail 1 "the round's session TMPDIR cannot be emptied before the round starts: $ROUND_TMPDIR"
   tmpdir=$(mktemp -d "$ROUND_TMPDIR/scope.XXXXXXXX") || fail 1 "cannot make this scope's TMPDIR under $ROUND_TMPDIR"
   side_env_tmpdir "$tmpdir"
 }
@@ -1211,6 +1206,10 @@ check_browser_starts() {  # <browser>
 if [[ $mode == in_scope ]]; then
   rewrite_command
   source "$LAUNCH_DIR/codex-skill-roots.sh"
+  # round-cgroup.sh's contract names trial-serve-units.sh as the module the runner sources before it, at each place
+  # that sources the cgroup module.
+  source "$LAUNCH_DIR/trial-serve-units.sh"
+  source "$LAUNCH_DIR/round-tmpdir.sh"
   source "$LAUNCH_DIR/round-cgroup.sh"
   run_in_scope
 fi
@@ -1262,8 +1261,20 @@ SCOPE_PID=
 cleanup_launch_dir() {
   local exit_status=$?
   end_round_scope
-  # round_cgroup_remove names each process it ends. The names go to the round's evidence through keep_round_facts.
-  round_cgroup_remove 2>"$LAUNCH_DIR/round-cleanup.txt"
+  # The round's cgroup and its serve units end first, and then the session TMPDIR is emptied, but only for a launch that
+  # started its scope: a refused launch never empties a live round's TMPDIR. Each name of a process, serve unit or entry
+  # that stays goes to the round's cleanup record, which keep_round_facts copies into the round's evidence.
+  {
+    if round_cgroup_remove; then
+      if [[ -e $LAUNCH_DIR/started ]]; then
+        empty_round_tmpdir \
+          || printf '%s the round TMPDIR %s keeps the entries named above\n' "$STDERR_PREFIX" "$ROUND_TMPDIR" >&2
+      fi
+    elif [[ -e $LAUNCH_DIR/started ]]; then
+      printf '%s the round TMPDIR %s stays: a process or serve unit of the round is still running\n' \
+        "$STDERR_PREFIX" "$ROUND_TMPDIR" >&2
+    fi
+  } 2>"$LAUNCH_DIR/round-cleanup.txt"
   cat -- "$LAUNCH_DIR/round-cleanup.txt" >&2
   if [[ -n $SCOPE_PID ]]; then
     kill "$SCOPE_PID" 2>/dev/null || true
@@ -1281,6 +1292,11 @@ cleanup_launch_dir() {
   finish_round_record "$exit_status"
   return 0
 }
+[[ -r $LAUNCH_DIR/trial-serve-units.sh ]] \
+  || fail 1 "the trial serve unit module is missing: $LAUNCH_DIR/trial-serve-units.sh"
+source "$LAUNCH_DIR/trial-serve-units.sh"
+[[ -r $LAUNCH_DIR/round-tmpdir.sh ]] || fail 1 "the round TMPDIR module is missing: $LAUNCH_DIR/round-tmpdir.sh"
+source "$LAUNCH_DIR/round-tmpdir.sh"
 [[ -r $LAUNCH_DIR/round-cgroup.sh ]] || fail 1 "the round cgroup module is missing: $LAUNCH_DIR/round-cgroup.sh"
 source "$LAUNCH_DIR/round-cgroup.sh"
 [[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"

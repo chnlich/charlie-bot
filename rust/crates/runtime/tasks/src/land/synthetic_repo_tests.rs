@@ -1201,36 +1201,50 @@ where
 }
 
 /// Makes origin decline each push that moves the ref that `flag` names, for as long as `flag` exists. A deletion of
-/// the ref passes, and each declined push is logged in the returned file. The wrapper runs in front of the leak
-/// scanner that `install_pre_receive_leak_scan` installed, which still checks every other push.
+/// the ref passes, and each declined push is logged in the returned file. A budget written by `arm_decline_budget`
+/// limits the declines to its count. The wrapper runs in front of the leak scanner that
+/// `install_pre_receive_leak_scan` installed, which still checks every other push.
 fn decline_moves_of_the_flagged_ref(origin: &Path, flag: &Path) -> PathBuf {
   let scanner = origin.join("hooks/pre-receive.scan");
   fs::rename(origin.join("hooks/pre-receive"), &scanner).expect("the leak scanner hook is moved aside");
   let log = flag.with_file_name("declined.log");
+  let budget = flag.with_file_name("decline-budget");
   let script = format!(
     r#"#!/bin/sh
 input=$(cat)
 flag='{flag}'
 log='{log}'
+budget='{budget}'
+decline=0
 if [ -f "$flag" ]; then
   target=$(cat "$flag")
   case "$input" in
     *" $target"*)
       case "$input" in
         *" 0000000000000000000000000000000000000000 $target"*) ;;
-        *)
-          echo "declined by the test: $target" >> "$log"
-          echo "declined by the test: $target" >&2
-          exit 1
-          ;;
+        *) decline=1 ;;
       esac
       ;;
   esac
+fi
+if [ "$decline" = 1 ] && [ -f "$budget" ]; then
+  left=$(cat "$budget")
+  if [ "$left" -gt 0 ]; then
+    echo $((left - 1)) > "$budget"
+  else
+    decline=0
+  fi
+fi
+if [ "$decline" = 1 ]; then
+  echo "declined by the test: $target" >> "$log"
+  echo "declined by the test: $target" >&2
+  exit 1
 fi
 printf '%s\n' "$input" | '{scanner}'
 "#,
     flag = flag.display(),
     log = log.display(),
+    budget = budget.display(),
     scanner = scanner.display()
   );
   let hook = origin.join("hooks/pre-receive");
@@ -1866,7 +1880,7 @@ async fn a_waiter_whose_heartbeat_push_is_declined_keeps_its_entry_and_takes_the
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_waiter_whose_entry_is_gone_when_its_heartbeat_is_declined_reports_the_removal_with_git_stderr() {
+async fn a_waiter_whose_entry_another_client_removes_re_enters_at_its_key_and_lands() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   gated_repo(root.path(), "main");
   let holder_work = task_clone(root.path(), "holder");
@@ -1886,17 +1900,140 @@ async fn a_waiter_whose_entry_is_gone_when_its_heartbeat_is_declined_reports_the
   let mut b_run = Box::pin(queued_landing(&b, &registry, &home, &sha_b, &remote, CADENCE, Duration::from_secs(60)));
   let b_owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
   let entry = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
-  // Another client removes B's entry, so B's next heartbeat finds it gone.
+  // Another client removes B's entry while B lives. B's next heartbeat finds it gone and re-enters at its own key.
   let removed = site
     .push(&[land_queue::Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() }])
     .await
     .expect("the entry is removed");
   assert_eq!(removed, land_queue::Pushed::Done);
-  let error = b_run.await.err().expect("the waiter reports the removal");
-  let text = format!("{error:#}");
-  assert!(text.contains("was removed while it waited"), "{text}");
-  assert!(text.contains("failed to push"), "the error names git's reason: {text}");
+  let reentered = wait_for_entry(&site, &b_owner, 503, &mut b_run).await;
+  assert_eq!(reentered.refname, entry.refname, "the waiter re-enters at its original key, so its place holds");
+  let (released, end) = tokio::join!(holder.release(), b_run);
+  released.expect("the holder releases the turn");
+  assert_eq!(landed_record(end, "B").state, STATE_LANDED);
+  assert_eq!(main_subjects(&b_work).await.last().map(String::as_str), Some("task-b.txt"));
+}
+
+/// The sha that origin holds for `refname`, or an empty string when origin holds no such ref.
+async fn origin_sha(repo: &Path, refname: &str) -> String {
+  let listed = git_async(repo, &["ls-remote", "origin", refname]).await.expect("ls-remote runs");
+  listed.split_whitespace().next().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_refused_heartbeat_is_tried_again_at_once_and_the_entry_takes_the_new_beat() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let b_work = task_clone(root.path(), "task-b");
+  let sha_b = head(&b_work);
+  let name = land_queue::EntryName::new(
+    1_795_000_000_000,
+    702,
+    &land_queue::owner_token(SESSION_B).expect("the session id names a token"),
+  );
+  let mut claim = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
+    .await
+    .expect("the waiter enters");
+  let before = origin_sha(&b_work, &name.refname()).await;
+  let flag = root.path().join("decline-flag");
+  let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
+  fs::write(&flag, name.refname()).expect("the decline flag is written");
+  arm_decline_budget(&flag, 1);
+  // The renewal names the moved main tip as its parent, so its heartbeat differs from the one that entered.
+  let main_tip = git_async(&b_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let renewal = claim.renew_on(&main_tip).await.expect("the renewal runs");
+  assert_eq!(renewal, land_queue::Renewal::Held, "the refused heartbeat is retried, not removed");
+  assert!(declined.exists(), "the first try was declined");
+  assert_ne!(origin_sha(&b_work, &name.refname()).await, before, "the retry moved the entry to a new heartbeat");
+  assert_eq!(claim.refusals().len(), 1, "one refused try is recorded: {:?}", claim.refusals());
+  assert!(claim.refusals()[0].contains("declined by the test"), "git's text is recorded: {:?}", claim.refusals());
+  fs::remove_file(&flag).expect("the decline flag is removed");
+  claim.release().await.expect("the waiter releases its entry");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_owners_read_back_keeps_its_own_entry_when_its_heartbeat_is_old_and_refused() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let b_work = task_clone(root.path(), "task-b");
+  let sha_b = head(&b_work);
+  let name = land_queue::EntryName::new(
+    1_795_000_000_000,
+    703,
+    &land_queue::owner_token(SESSION_E).expect("the session id names a token"),
+  );
+  let mut claim = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
+    .await
+    .expect("the owner enters");
+  let flag = root.path().join("decline-flag");
+  decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
+  fs::write(&flag, name.refname()).expect("the decline flag is written");
+  // The owner's heartbeat is ten minutes old when its refused push reads the queue back. The owner is alive, so its
+  // own read must keep the entry it renews rather than delete it.
+  land_queue::CLOCK_OFFSET_SECS.with(|offset| offset.set(600));
+  let renewal = claim.renew_on(&sha_b).await;
+  land_queue::CLOCK_OFFSET_SECS.with(|offset| offset.set(0));
+  fs::remove_file(&flag).expect("the decline flag is removed");
+  assert_eq!(renewal.expect("the renewal runs"), land_queue::Renewal::Held, "the owner keeps its refs");
+  assert!(!origin_sha(&b_work, &name.refname()).await.is_empty(), "origin still holds the owner's entry");
+  claim.release().await.expect("the owner releases its entry");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_waiter_whose_one_heartbeat_push_is_refused_keeps_its_entry_and_its_watch_continues() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let holder_work = task_clone(root.path(), "holder");
+  let b_work = task_clone(root.path(), "task-b");
+  let other_work = task_clone(root.path(), "other-client");
+  let sha_b = head(&b_work);
+  let main_tip = git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder = land_queue::Claim::direct(&land_queue::Site { worktree: holder_work.clone() }, 704, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
+  let name = land_queue::EntryName::new(1_795_000_000_000, 705, &owner);
+  let mut waiter = land_queue::Claim::enter(&land_queue::Site { worktree: b_work.clone() }, &name, &sha_b)
+    .await
+    .expect("the waiter enters behind the holder");
+  let flag = root.path().join("decline-flag");
+  let declined = decline_moves_of_the_flagged_ref(&root.path().join("origin.git"), &flag);
+  fs::write(&flag, name.refname()).expect("the decline flag is written");
+  arm_decline_budget(&flag, 1);
+  // The watch polls until one of its heartbeats has been refused; each poll must return without an error.
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while waiter.refusals().is_empty() {
+      let step = land_queue::turn_step(&mut waiter, CADENCE).await.expect("the waiter's watch continues");
+      assert_eq!(step, land_queue::Step::Waiting, "the holder still has the turn");
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .expect("a heartbeat was refused within 30 s");
+  assert!(declined.exists(), "the refused push was declined by origin");
+  fs::remove_file(&flag).expect("the decline flag is removed");
+  // A second queue client reads the waiter's entry: the refused heartbeat did not let it be pruned.
+  let seen = land_queue::Site { worktree: other_work.clone() }.read().await.expect("the second client reads");
+  assert!(seen.entry_of(705, &owner).is_some(), "the second client still sees the waiter's entry");
   holder.release().await.expect("the holder releases the turn");
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while land_queue::turn_step(&mut waiter, CADENCE).await.expect("the waiter's watch continues")
+      != land_queue::Step::Held
+    {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .expect("the waiter takes the turn within 30 s");
+  assert!(waiter.refusals()[0].contains("declined by the test"), "git's text is recorded: {:?}", waiter.refusals());
+  waiter.release().await.expect("the waiter releases the turn");
+}
+
+/// Lets the next `pushes` declined pushes of the flagged ref through: each push after that count is passed.
+fn arm_decline_budget(flag: &Path, pushes: usize) {
+  fs::write(flag.with_file_name("decline-budget"), pushes.to_string()).expect("the decline budget is written");
 }
 
 #[tokio::test]
@@ -2127,6 +2264,47 @@ async fn a_stale_heartbeat_is_pruned_from_the_entry_and_the_turn() {
     .await
     .expect("ls-remote runs");
   assert!(left.is_empty(), "origin holds no stale queue refs: {left}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_takes_over_a_stale_turn_an_earlier_run_of_its_owner_left() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = gated_repo(root.path(), "main");
+  let parent = head(&repo);
+  let b_work = task_clone(root.path(), "task-b");
+  let sha_b = head(&b_work);
+  let stale = |subject: &str, refname: &str| {
+    let stamp = format!("@{} +0000", OffsetDateTime::now_utc().unix_timestamp() - 600);
+    let output = Command::new("git")
+      .arg("-C")
+      .arg(&repo)
+      .args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"])
+      .args(["-p", &parent, "-m", subject])
+      .env("GIT_AUTHOR_NAME", "charliebot land queue")
+      .env("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid")
+      .env("GIT_COMMITTER_NAME", "charliebot land queue")
+      .env("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid")
+      .env("GIT_AUTHOR_DATE", &stamp)
+      .env("GIT_COMMITTER_DATE", &stamp)
+      .output()
+      .expect("git commit-tree runs");
+    assert!(output.status.success(), "commit-tree failed: {}", String::from_utf8_lossy(&output.stderr));
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    git_ok(&repo, &["push", "-q", "--force", "origin", &format!("{sha}:{refname}")]);
+  };
+  // The owner's earlier run crashed while it held the turn: both beats name the holder, and their heartbeats are
+  // stale. No other queue client runs, so only this owner's own reads can prune them.
+  let owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
+  let entry = land_queue::EntryName::new(1_795_000_000_000, 706, &owner);
+  stale(&entry.refname(), &entry.refname());
+  stale(&entry.refname(), land_queue::TURN_REF);
+  let site = land_queue::Site { worktree: b_work.clone() };
+  let acquired = land_queue::acquire(&site, &owner, 706, &sha_b, 1_795_000_000_000, Duration::from_secs(5), CADENCE)
+    .await
+    .expect("the wait ends");
+  assert_eq!(acquired, land_queue::Acquired::Held, "the claim takes over the turn its earlier run left stale");
+  land_queue::release(&site, &owner, 706).await.expect("the takeover releases its refs");
 }
 
 #[tokio::test]

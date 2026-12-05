@@ -256,6 +256,7 @@ fn a_quota_failure_holds_its_claude_login_family_without_holding_the_option() {
     &selector,
     &session,
     "haiku",
+    Some("main"),
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     "main rejected the request",
     Some(resets_at),
@@ -309,6 +310,7 @@ fn an_access_refusal_holds_the_entire_account() {
     &selector,
     &session,
     "haiku",
+    Some("main"),
     charliebot_core::event_types::QUOTA_REASON_ACCESS_REFUSED,
     "Failed to authenticate. API Error: 401 Unauthorized",
     None,
@@ -326,6 +328,177 @@ fn an_access_refusal_holds_the_entire_account() {
     .unwrap();
   assert_eq!(entry.out_until, UtcDateTime::from(at(NOW).into_inner() + DEFAULT_COOLDOWN));
   assert_eq!(chosen(&selector.peek("haiku", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn a_multi_account_subscription_failure_without_a_failing_login_writes_no_option_bucket() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  let selector = fixture.selector();
+
+  assert!(
+    crate::slot_failure::record_session_failure(
+      &selector,
+      &session,
+      "haiku",
+      None,
+      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+      "relay did not identify a failing login",
+      None,
+      at(NOW),
+    )
+    .unwrap()
+    .is_none()
+  );
+  assert!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
+  );
+  assert_eq!(chosen(&selector.peek("haiku", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "main")));
+
+  logins("haiku", &[]);
+  assert!(
+    crate::slot_failure::record_session_failure(
+      &selector,
+      &session,
+      "haiku",
+      None,
+      charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+      "subscription account was not identified",
+      None,
+      at(NOW),
+    )
+    .unwrap()
+    .is_none()
+  );
+  assert!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
+  );
+}
+
+#[test]
+fn a_real_failure_uses_its_attempt_login_instead_of_stale_session_metadata() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main", "ext-1"]);
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  session.set_extra("claude_account", json!("main"));
+  let selector = fixture.selector();
+
+  crate::slot_failure::record_session_failure(
+    &selector,
+    &session,
+    "haiku",
+    Some("ext-1"),
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+    "ext-1 rate limit rejected",
+    None,
+    at(NOW),
+  )
+  .unwrap();
+
+  assert!(
+    fixture
+      .ledger
+      .active(
+        &QuotaBucketKey::Account {
+          provider: "fake".to_string(),
+          account: "ext-1".to_string(),
+          scope: "family".to_string(),
+        },
+        at(NOW),
+      )
+      .unwrap()
+      .is_some()
+  );
+  assert!(
+    fixture
+      .ledger
+      .active(
+        &QuotaBucketKey::Account {
+          provider: "fake".to_string(),
+          account: "main".to_string(),
+          scope: "family".to_string(),
+        },
+        at(NOW),
+      )
+      .unwrap()
+      .is_none()
+  );
+  assert!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
+  );
+  let entry = fixture
+    .ledger
+    .active(
+      &QuotaBucketKey::Account {
+        provider: "fake".to_string(),
+        account: "ext-1".to_string(),
+        scope: "family".to_string(),
+      },
+      at(NOW),
+    )
+    .unwrap()
+    .unwrap();
+  assert_eq!(entry.detail, "ext-1 rate limit rejected");
+  assert_eq!(chosen(&selector.peek("haiku", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "main")));
+}
+
+#[test]
+fn a_single_login_failure_records_only_the_attempt_login_not_stale_metadata() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["only"]);
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  session.set_extra("claude_account", json!("stale"));
+  let selector = fixture.selector();
+
+  crate::slot_failure::record_session_failure(
+    &selector,
+    &session,
+    "haiku",
+    Some("only"),
+    charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
+    "single login rejected the request",
+    None,
+    at(NOW),
+  )
+  .unwrap();
+
+  assert!(
+    fixture
+      .ledger
+      .active(
+        &QuotaBucketKey::Account {
+          provider: "fake".to_string(),
+          account: "only".to_string(),
+          scope: "family".to_string(),
+        },
+        at(NOW),
+      )
+      .unwrap()
+      .is_some()
+  );
+  for account in ["main", "stale"] {
+    assert!(
+      fixture
+        .ledger
+        .active(
+          &QuotaBucketKey::Account {
+            provider: "fake".to_string(),
+            account: account.to_string(),
+            scope: "family".to_string(),
+          },
+          at(NOW),
+        )
+        .unwrap()
+        .is_none()
+    );
+  }
+  assert!(
+    fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
+  );
 }
 
 #[test]

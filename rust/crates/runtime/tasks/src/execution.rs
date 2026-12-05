@@ -1089,6 +1089,7 @@ impl TaskExecutionAdapter {
           resets_at: refusal.resets_at,
           message: refusal.message.clone(),
           reason: refusal.failure.availability_reason().map(str::to_string),
+          account_label: None,
         };
         self
           .quota_failures
@@ -1110,6 +1111,7 @@ impl TaskExecutionAdapter {
         resets_at,
         message: quota.to_string(),
         reason: quota.failure().availability_reason().map(str::to_string),
+        account_label: quota.account_label().map(str::to_string),
       };
       self
         .quota_failures
@@ -1675,6 +1677,7 @@ impl TaskExecutionAdapter {
       resets_at,
       message: "synthetic quota error".to_string(),
       reason: Some(event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
+      account_label: None,
     };
     self
       .quota_failures
@@ -1687,8 +1690,12 @@ impl TaskExecutionAdapter {
   /// stated reset.
   #[cfg(feature = "test-hooks")]
   pub fn record_failure_class_for_test(&self, session_id: &str, run_id: &str, reason: &str) {
-    let failure =
-      QuotaFailure { resets_at: None, message: format!("synthetic {reason} error"), reason: Some(reason.to_string()) };
+    let failure = QuotaFailure {
+      resets_at: None,
+      message: format!("synthetic {reason} error"),
+      reason: Some(reason.to_string()),
+      account_label: None,
+    };
     self
       .quota_failures
       .lock()
@@ -1738,6 +1745,7 @@ impl TaskExecutionAdapter {
         &selector,
         meta,
         backend,
+        failure.account_label.as_deref(),
         reason,
         &failure.message,
         failure.resets_at,
@@ -2713,6 +2721,7 @@ impl TaskExecutionAdapter {
         &selector,
         meta,
         backend,
+        failure.account_label.as_deref(),
         reason,
         &failure.message,
         failure.resets_at,
@@ -3118,7 +3127,8 @@ fn auto_quota_failure(extras: &Map<String, Value>) -> Option<QuotaFailure> {
     .get(master_run::FINISH_QUOTA_RESETS_AT)
     .and_then(Value::as_str)
     .and_then(|text| UtcDateTime::parse(text).ok());
-  Some(QuotaFailure { resets_at, message, reason: Some(reason) })
+  let account_label = extras.get(master_run::FINISH_FAILURE_ACCOUNT_LABEL).and_then(Value::as_str).map(str::to_string);
+  Some(QuotaFailure { resets_at, message, reason: Some(reason), account_label })
 }
 
 /// The last manager turn that launched on the session before `current_run_id`. A turn that never launched has no start

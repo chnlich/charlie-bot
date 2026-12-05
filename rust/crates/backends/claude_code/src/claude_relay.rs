@@ -2,9 +2,11 @@
 //! event, and the refusals a relay or a keyed round ends with.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
@@ -59,6 +61,7 @@ pub struct RelayWatch {
   cfg: Arc<CharlieBotConfig>,
   pool: Arc<BackendPool>,
   state: Arc<claude_accounts::ClaudeAccountState>,
+  used: HashSet<String>,
   now: Option<UtcDateTime>,
   reason: Option<Decision>,
   armed: bool,
@@ -70,6 +73,7 @@ pub struct RelayWatch {
 }
 
 impl RelayWatch {
+  #[allow(clippy::too_many_arguments)]
   pub fn new(
     label: String,
     option: BackendOption,
@@ -77,6 +81,7 @@ impl RelayWatch {
     pool: Arc<BackendPool>,
     state: Arc<claude_accounts::ClaudeAccountState>,
     decision: Arc<Mutex<Option<String>>>,
+    used: HashSet<String>,
     keyed: bool,
   ) -> Self {
     Self {
@@ -85,6 +90,7 @@ impl RelayWatch {
       cfg,
       pool,
       state,
+      used,
       now: None,
       reason: None,
       armed: false,
@@ -161,9 +167,9 @@ impl LaunchWatchTrait for RelayWatch {
       }
       _ if self.armed && self.reason.is_none() && is_tool_result_event(event) => {
         let moment = claude_accounts::now_or(self.now);
-        let other = claude_pool::other_login_selectable(&self.pool, &self.cfg, &self.option, &self.label, moment)
+        let destination = claude_pool::relay_destination_tier(&self.pool, &self.cfg, &self.option, &self.used, moment)
           .expect("validated Claude logins remain readable during a process");
-        if !other {
+        if destination != Some(Tier::Healthy) {
           // The reservations leave no login over the line: the run holds here instead of relaying.
           if !self.held_logged {
             self.held_logged = true;
@@ -273,28 +279,28 @@ fn relay_cap(cfg: &CharlieBotConfig, decision: &str) -> anyhow::Result<usize> {
   if decision == RELAY_REJECTED { Ok(claude_accounts::pool(cfg)?.len()) } else { Ok(MAX_RELAYS_PER_TURN) }
 }
 
-/// The refusal the relay cap produces, or `None` when the cap does not stop this relay. A warning decision whose
-/// option still holds a login the selection can take relays past the cap. Every other decision at the cap refuses the
-/// launch. A quota decision with no login to take marks the option's quota exhausted, with the earliest reset its
-/// logins state, so the caller records the member out. An authentication failure is not a quota fact and refuses
-/// without the mark.
+/// The refusal the relay cap produces, or `None` when the cap does not stop this relay. A warning whose turn still has
+/// an unused login strictly below the warning line relays past the cap: each such relay takes a login the turn has not
+/// used, so the relays stay bounded by the pool. Every other decision at the cap refuses the launch. A rejection with no
+/// unused login of any tier marks the option's quota exhausted. A warning or an authentication failure does not.
 pub fn relay_cap_refusal(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
   relays: usize,
   decision: &str,
+  used: &HashSet<String>,
   now: UtcDateTime,
 ) -> anyhow::Result<Option<LaunchRefused>> {
   let cap = relay_cap(cfg, decision)?;
   if relays < cap {
     return Ok(None);
   }
-  let has_destination = claude_pool::other_login_selectable(pool, cfg, option, "", now)?;
-  if decision == RELAY_WARNING && has_destination {
+  let destination = claude_pool::raw_relay_destination_tier(pool, cfg, option, used, now)?;
+  if decision == RELAY_WARNING && destination == Some(Tier::Healthy) {
     return Ok(None);
   }
-  let exhausted = decision != LOGIN_FAILED && !has_destination;
+  let exhausted = decision == RELAY_REJECTED && destination.is_none();
   let selector = pool.selector(cfg);
   let detail = selector.exhausted_message(&option.id, &SelectionContext::new(now))?;
   Ok(Some(LaunchRefused {
@@ -393,6 +399,7 @@ mod tests {
       Arc::clone(&fixture.pool),
       Arc::clone(&fixture.state),
       decision,
+      HashSet::new(),
       keyed,
     )
   }
@@ -466,7 +473,7 @@ mod tests {
   }
 
   #[test]
-  fn the_relay_cap_refusal_marks_a_quota_decision_exhausted_but_not_an_auth_failure() {
+  fn the_relay_cap_stops_warnings_without_a_below_line_login_and_marks_only_rejected_pool_exhaustion() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -492,8 +499,9 @@ mod tests {
     let below_line = json!({"unifiedWindows":{"five_hour":{"utilization":0.20}}});
     observe(&fixture, "spent", &rejected, now);
     observe(&fixture, "fresh", &below_line, now);
+    let none = HashSet::new();
 
-    // The cap does not stop a relay while a login below the line can take over. A rejection's cap is the pool's login
+    // The cap does not stop a warning while a login below the line can take over. A rejection's cap is the pool's login
     // count, which this pool of two logins sets at two.
     let pool_logins = claude_accounts::pool(&cfg).unwrap().len();
     assert_eq!(pool_logins, 2);
@@ -504,6 +512,7 @@ mod tests {
         &option_of(&fixture),
         MAX_RELAYS_PER_TURN,
         RELAY_WARNING,
+        &none,
         UtcDateTime::now()
       )
       .unwrap()
@@ -516,6 +525,7 @@ mod tests {
         &option_of(&fixture),
         pool_logins - 1,
         RELAY_REJECTED,
+        &none,
         UtcDateTime::now()
       )
       .unwrap()
@@ -530,6 +540,7 @@ mod tests {
       &option_of(&fixture),
       pool_logins,
       RELAY_REJECTED,
+      &none,
       UtcDateTime::now(),
     )
     .unwrap()
@@ -537,20 +548,35 @@ mod tests {
     assert_eq!(refused_below_line.failure, MemberFailure::Other);
     assert_eq!(refused_below_line.resets_at, None);
 
-    // With every login at or above the line, a quota decision refuses with the mark and the stated reset.
+    // With every login at or above the line, a rejection refuses with the mark and the stated reset. A warning with no
+    // below-line login refuses too, but it holds no quota fact: the turn keeps its login.
     observe(&fixture, "fresh", &rejected, now);
     let refusal = relay_cap_refusal(
       &fixture.pool,
       &fixture.cfg,
       &option_of(&fixture),
       MAX_RELAYS_PER_TURN,
-      RELAY_WARNING,
+      RELAY_REJECTED,
+      &none,
       UtcDateTime::now(),
     )
     .unwrap()
     .expect("the cap refuses with no login below the line");
     assert_eq!(refusal.failure, MemberFailure::Quota);
     assert_eq!(refusal.resets_at.map(|value| value.to_str()).as_deref(), Some("2030-01-01T00:00:00Z"));
+    let warning_refusal = relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      MAX_RELAYS_PER_TURN,
+      RELAY_WARNING,
+      &none,
+      UtcDateTime::now(),
+    )
+    .unwrap()
+    .expect("a warning with no below-line login refuses at the cap");
+    assert_eq!(warning_refusal.failure, MemberFailure::Other);
+    assert_eq!(warning_refusal.resets_at, None);
 
     let auth_failure = relay_cap_refusal(
       &fixture.pool,
@@ -558,6 +584,7 @@ mod tests {
       &option_of(&fixture),
       MAX_RELAYS_PER_TURN,
       LOGIN_FAILED,
+      &none,
       UtcDateTime::now(),
     )
     .unwrap()
@@ -673,6 +700,7 @@ mod tests {
         &option_of(&fixture),
         MAX_RELAYS_PER_TURN,
         RELAY_WARNING,
+        &HashSet::new(),
         UtcDateTime::now()
       )
       .unwrap()
@@ -685,6 +713,7 @@ mod tests {
       &option_of(&fixture),
       MAX_RELAYS_PER_TURN,
       RELAY_REJECTED,
+      &HashSet::new(),
       UtcDateTime::now(),
     )
     .unwrap()

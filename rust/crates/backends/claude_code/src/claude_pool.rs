@@ -9,6 +9,7 @@ use anyhow::anyhow;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{CooldownReason, REASON_TOKEN_SHORT};
 use charliebot_agents::slot_reservation::ReservationHandle;
+use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SelectionContext, Skip};
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -64,13 +65,15 @@ pub struct PlaceRequest<'a> {
   pub busy: BTreeSet<Slot>,
   /// Whether the placement keeps to the option's own logins, as a hot relay does.
   pub same_option: bool,
+  /// The tier a warning relay prefers: a login of this tier when one is selectable, else the regular selection.
+  pub preferred_tier: Option<Tier>,
   pub now: UtcDateTime,
 }
 
 impl<'a> PlaceRequest<'a> {
   /// A placement of a run that leaves nothing out.
   pub fn new(run_id: &'a str, keyed: bool, now: UtcDateTime) -> Self {
-    Self { run_id, keyed, excluded: Vec::new(), busy: BTreeSet::new(), same_option: false, now }
+    Self { run_id, keyed, excluded: Vec::new(), busy: BTreeSet::new(), same_option: false, preferred_tier: None, now }
   }
 }
 
@@ -88,7 +91,19 @@ pub fn place(
   if request.same_option {
     ctx.same_option = Some(option.id.clone());
   }
-  let selection = selector.select(&option.id, &ctx)?;
+  // A preferred tier takes the login that holds it when one is selectable. Otherwise the regular selection takes over,
+  // as a relay did before the tier preference.
+  let selection = match request.preferred_tier {
+    Some(tier) => {
+      let preferred = selector.peek(&option.id, &ctx)?;
+      if preferred.choice.as_ref().is_some_and(|choice| choice.tier == tier) {
+        preferred
+      } else {
+        selector.select(&option.id, &ctx)?
+      }
+    }
+    None => selector.select(&option.id, &ctx)?,
+  };
   let skipped = selection.skipped;
   match selection.choice {
     Some(choice) => {
@@ -97,10 +112,17 @@ pub fn place(
       Ok(Ok(Placement { account, handle, skipped }))
     }
     None => {
-      // The option's own state judges the exhaustion, so a login the request left out still counts: a relay that has
-      // used every login reports the quota its logins hold, not an empty skip list. A keyed round judges token life
-      // too.
-      let judged = SelectionContext::new(request.now).with_keyed(request.keyed);
+      // A used set can leave the placement empty while selectable logins remain. That ends no member availability.
+      let mut judged = SelectionContext::new(request.now).with_keyed(request.keyed);
+      judged.busy = request.busy.clone();
+      judged.same_option = request.same_option.then(|| option.id.clone());
+      if selector.peek(&option.id, &judged)?.choice.is_some() {
+        return Ok(Err(Exhaustion {
+          message: format!("all selectable logins of option '{}' were already used by this turn", option.id),
+          failure: MemberFailure::Other,
+          recovers_at: None,
+        }));
+      }
       let failure = match selector.member_reason_code(&option.id, &judged)? {
         Some(QUOTA_REASON_QUOTA_ERROR) => MemberFailure::Quota,
         Some(QUOTA_REASON_ACCESS_REFUSED) => MemberFailure::AccessRefused,
@@ -186,19 +208,44 @@ pub fn record_auth_failure(
   Ok(())
 }
 
-/// Whether the selection can take a login of `option` other than `current` at `now`. An empty `current` leaves none
-/// out.
-pub fn other_login_selectable(
+/// The best tier among the unused logins of `option` at `now`, with the reservations the runs hold on them. A warning
+/// relay's destination must be strictly below the line after those reservations.
+pub fn relay_destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  current: &str,
+  used: &std::collections::HashSet<String>,
   now: UtcDateTime,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<Tier>> {
+  destination_tier(pool, cfg, option, used, now, false)
+}
+
+/// The best tier among the unused logins of `option` at `now`, judged on raw headroom: the reservations the runs hold
+/// do not count. The relay cap judges a destination this way, so a login that other runs reserve still counts as a
+/// destination rather than as a quota fact.
+pub fn raw_relay_destination_tier(
+  pool: &BackendPool,
+  cfg: &CharlieBotConfig,
+  option: &BackendOption,
+  used: &std::collections::HashSet<String>,
+  now: UtcDateTime,
+) -> anyhow::Result<Option<Tier>> {
+  destination_tier(pool, cfg, option, used, now, true)
+}
+
+fn destination_tier(
+  pool: &BackendPool,
+  cfg: &CharlieBotConfig,
+  option: &BackendOption,
+  used: &std::collections::HashSet<String>,
+  now: UtcDateTime,
+  ignore_reservations: bool,
+) -> anyhow::Result<Option<Tier>> {
   let mut ctx = SelectionContext::new(now);
   ctx.same_option = Some(option.id.clone());
-  ctx.excluded_slots = if current.is_empty() { Vec::new() } else { vec![login_slot(option, current)] };
-  Ok(pool.selector(cfg).peek(&option.id, &ctx)?.choice.is_some())
+  ctx.excluded_slots = used.iter().map(|label| login_slot(option, label)).collect();
+  ctx.ignore_reservations = ignore_reservations;
+  Ok(pool.selector(cfg).peek(&option.id, &ctx)?.choice.map(|choice| choice.tier))
 }
 
 /// The slots of the other logins of `option` than `label`: what a selection leaves out to judge `label` alone.
@@ -295,4 +342,60 @@ pub fn choose_turn(
 fn warm_under_line(state: &ClaudeAccountState, option: &BackendOption, current: &str, now: UtcDateTime) -> bool {
   claude_accounts::latest_reading(state, current, Some(&option.model), Some(now))
     .is_none_or(|reading| reading.utilization < claude_accounts::WARNING_UTILIZATION)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::HashSet;
+
+  use charliebot_store::metadata::UtcDateTime;
+
+  use super::*;
+
+  #[test]
+  fn exhausting_used_logins_is_not_a_quota_failure_when_selectable_logins_remain() {
+    let root = tempfile::tempdir().unwrap();
+    let labels = ["used-1", "used-2", "used-3", "used-4", "rejected-1", "rejected-2"];
+    let directories = labels.iter().map(|label| root.path().join(label)).collect::<Vec<_>>();
+    for directory in &directories {
+      std::fs::create_dir_all(directory).unwrap();
+      std::fs::write(
+        directory.join(crate::login_dirs::CREDENTIALS_FILE),
+        r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#,
+      )
+      .unwrap();
+    }
+    let accounts =
+      labels.iter().zip(&directories).map(|(label, directory)| (*label, directory.as_path())).collect::<Vec<_>>();
+    let fixture =
+      crate::test_support::pool_fixture(&root.path().join("home"), &crate::test_support::claude_config(&accounts))
+        .unwrap();
+    let option = &fixture.cfg.backends.options[0];
+    let now = UtcDateTime::now();
+    let reset = UtcDateTime::from(now.into_inner() + time::Duration::hours(2));
+    for label in ["rejected-1", "rejected-2"] {
+      record_rejection(
+        &fixture.pool,
+        &fixture.cfg,
+        option,
+        label,
+        &Rejection { scope: ALL_MODELS.to_string(), resets_at: Some(reset) },
+        "rate limit rejected",
+        now,
+      )
+      .unwrap();
+    }
+    let used = HashSet::from(["used-1", "used-2", "used-3", "used-4"]);
+    let request = PlaceRequest {
+      excluded: used.iter().map(|label| login_slot(option, label)).collect(),
+      same_option: true,
+      ..PlaceRequest::new("run", false, now)
+    };
+
+    let exhaustion = place(&fixture.pool, &fixture.cfg, option, &request).unwrap().unwrap_err();
+    assert_eq!(exhaustion.failure, MemberFailure::Other);
+    assert!(!exhaustion.failure.fails_over(), "used-set exhaustion does not trigger PAYG failover");
+    assert_eq!(exhaustion.recovers_at, None);
+    assert!(exhaustion.message.contains("already used by this turn"));
+  }
 }

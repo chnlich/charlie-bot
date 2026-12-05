@@ -88,6 +88,7 @@ pub struct QuotaExhaustedError {
   pub resets_at: Option<OffsetDateTime>,
   retry_after: Option<RetryAfter>,
   failure: backend_pool::MemberFailure,
+  account_label: Option<String>,
 }
 
 impl QuotaExhaustedError {
@@ -105,12 +106,21 @@ impl QuotaExhaustedError {
     resets_at: Option<OffsetDateTime>,
     failure: backend_pool::MemberFailure,
   ) -> Self {
-    Self { message: message.into(), resets_at, retry_after: None, failure }
+    Self { message: message.into(), resets_at, retry_after: None, failure, account_label: None }
   }
 
   /// How the shared classification sorts this failure.
   pub fn failure(&self) -> backend_pool::MemberFailure {
     self.failure
+  }
+
+  pub fn account_label(&self) -> Option<&str> {
+    self.account_label.as_deref()
+  }
+
+  fn with_account_label(mut self, account_label: Option<String>) -> Self {
+    self.account_label = account_label;
+    self
   }
 }
 
@@ -935,7 +945,8 @@ impl RunProcess for WorkerProcess<'_> {
         } else {
           quota.message.clone()
         };
-        let mut quota = QuotaExhaustedError::new(message, quota.resets_at);
+        let mut quota = QuotaExhaustedError::new(message, quota.resets_at)
+          .with_account_label(quota.account_label().map(str::to_string));
         quota.retry_after = Some(retry);
         return Err(quota.into());
       }
@@ -1175,7 +1186,9 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
       if !watched {
         sink.append(&event)?;
         let message = format!("Rate limited ({rate_type}), resets at {epoch_text}");
-        return Err(QuotaExhaustedError::new(message, resets_at).into());
+        return Err(
+          QuotaExhaustedError::new(message, resets_at).with_account_label(account.map(str::to_string)).into(),
+        );
       }
     }
   }
@@ -1194,7 +1207,7 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
   {
     sink.append(&event)?;
     let text = event.get("message").and_then(Value::as_str).unwrap_or(QUOTA_MESSAGE_FALLBACK);
-    return Err(QuotaExhaustedError::new(text, None).into());
+    return Err(QuotaExhaustedError::new(text, None).with_account_label(account.map(str::to_string)).into());
   }
 
   if event_type == ET::ERROR && is_temporary_unavailable_error(&message) {
@@ -1213,7 +1226,7 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     sink.append(&event)?;
     let text = text_repr::value_str(event.get("message").or_else(|| event.get("content")).unwrap_or(&Value::Null));
     let text = if text.is_empty() { REFUSED_MESSAGE_FALLBACK.to_string() } else { text };
-    return Err(QuotaExhaustedError::refused(text).into());
+    return Err(QuotaExhaustedError::refused(text).with_account_label(account.map(str::to_string)).into());
   }
 
   // Only an errored Claude Code result is classified here, by the shared member-failure sort. A temporary failure
@@ -1231,7 +1244,9 @@ async fn handle_event<W: LaunchWatch + ?Sized>(
     let owned_by_watch = watched && (failure.is_refusal() || relay_decided);
     if failure != backend_pool::MemberFailure::Other && !owned_by_watch {
       sink.append(&event)?;
-      return Err(QuotaExhaustedError::with_failure(text, None, failure).into());
+      let account_label =
+        (!backend_pool::is_temporary_unavailable_result(&event)).then(|| account.map(str::to_string)).flatten();
+      return Err(QuotaExhaustedError::with_failure(text, None, failure).with_account_label(account_label).into());
     }
   }
 

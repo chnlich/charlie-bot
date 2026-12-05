@@ -439,6 +439,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       pool,
       Arc::clone(&self.state),
       Arc::clone(&pooled.decision),
+      pooled.used.clone(),
       keyed_round(ctx),
     )))
   }
@@ -477,7 +478,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
           .map_err(|error| refused(error, MemberFailure::Other, None))?;
       }
       if let Some(cap_refusal) =
-        claude_relay::relay_cap_refusal(&pool, &ctx.cfg, &ctx.option, pooled.relays, &decision, now)
+        claude_relay::relay_cap_refusal(&pool, &ctx.cfg, &ctx.option, pooled.relays, &decision, &pooled.used, now)
           .map_err(|error| refused(error, MemberFailure::Other, None))?
       {
         return Err(claude_relay::lost_login_refusal(&decision, &pooled.account.label, cap_refusal));
@@ -615,6 +616,10 @@ fn exhausted_refusal(
 mod tests {
   mod account_session_tests {
     include!("claude_lifecycle/account_session_tests.rs");
+  }
+
+  mod relay_regressions {
+    include!("claude_lifecycle/relay_regressions.rs");
   }
 
   use std::fs;

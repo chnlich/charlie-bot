@@ -21,15 +21,16 @@ use charliebot_core::model_id;
 use charliebot_core::paths;
 use charliebot_core::proc_identity;
 use charliebot_core::text_repr::is_truthy;
+use charliebot_registry::account_usage::QuotaWindowReading;
 use charliebot_registry::backend::{IMPROVE_TOKEN_MIN_SECONDS, LaunchContext};
 use charliebot_registry::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
-use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use walkdir::WalkDir;
 
 use super::login_dirs;
+use super::time_stamps::{to_utc_datetime, unix_seconds};
 
 pub const POOL_DOMAIN: &str = "pool";
 pub const WARNING_UTILIZATION: f64 = usage::WARNING_UTILIZATION;
@@ -46,6 +47,8 @@ pub struct RateLimitReading {
   pub utilization: f64,
   /// The same observation's five-hour utilization, when the observation read that window.
   pub five_hour: Option<f64>,
+  /// Every window the event reported, with its utilization and reset.
+  pub windows: Vec<QuotaWindowReading>,
 }
 
 /// The rejection key that holds every model of a login out: a rejection whose reading is the login's whole window,
@@ -239,26 +242,22 @@ pub fn observe_rate_limit(
   now: Option<UtcDateTime>,
 ) -> Option<RateLimitReading> {
   let moment = now_or(now);
-  let windows = info.get("unifiedWindows").and_then(Value::as_object);
-  let mut values = Vec::new();
-  if let Some(windows) = windows {
-    for name in ["five_hour", "seven_day"] {
-      if let Some(value) = windows.get(name).and_then(|window| window.get("utilization")).and_then(Value::as_f64) {
-        values.push(value);
-      }
-    }
-  }
+  let windows = super::claude_streamed_usage::event_windows(info);
+  let values = windows.iter().map(|window| window.utilization).collect::<Vec<_>>();
   let five_hour = windows
-    .and_then(|windows| windows.get("five_hour"))
-    .and_then(|window| window.get("utilization"))
-    .and_then(Value::as_f64);
+    .iter()
+    .filter(|window| {
+      window.window_minutes == Some(u32::try_from(FIVE_HOUR_WINDOW_MINUTES).expect("five-hour window fits"))
+    })
+    .map(|window| window.utilization)
+    .reduce(f64::max);
   let rejected = info.get(RATE_LIMIT_STATUS).and_then(Value::as_str) == Some(RATE_LIMIT_STATUS_REJECTED);
   if values.is_empty() && !rejected {
     return None;
   }
   let utilization = values.into_iter().reduce(f64::max).unwrap_or(1.0);
   let mut readings = state.readings.lock().expect("Claude account state is not poisoned");
-  let reading = RateLimitReading { at: moment, utilization, five_hour };
+  let reading = RateLimitReading { at: moment, utilization, five_hour, windows };
   readings.event.insert(label.to_string(), reading.clone());
   Some(reading)
 }
@@ -358,7 +357,7 @@ fn panel_reading(reading: &PanelReading, model: Option<&str>, now: UtcDateTime) 
     .filter_map(|window| window.get(usage::PANEL_UTILIZATION).and_then(Value::as_f64))
     .map(|value| value / 100.0)
     .reduce(f64::max);
-  Some(RateLimitReading { at: reading.at, utilization, five_hour })
+  Some(RateLimitReading { at: reading.at, utilization, five_hour, windows: Vec::new() })
 }
 
 fn newest_reading(left: Option<RateLimitReading>, right: Option<RateLimitReading>) -> Option<RateLimitReading> {
@@ -397,10 +396,11 @@ pub fn latest_reading(
   Some(RateLimitReading {
     at: general.as_ref().map_or(scoped.at, |reading| reading.at.max(scoped.at)),
     utilization: general.as_ref().map_or(scoped.utilization, |reading| reading.utilization.max(scoped.utilization)),
-    five_hour: match (general.and_then(|reading| reading.five_hour), scoped.five_hour) {
+    five_hour: match (general.as_ref().and_then(|reading| reading.five_hour), scoped.five_hour) {
       (Some(left), Some(right)) => Some(left.max(right)),
       (left, right) => left.or(right),
     },
+    windows: general.as_ref().map_or_else(Vec::new, |reading| reading.windows.clone()),
   })
 }
 
@@ -433,19 +433,6 @@ pub fn run_key(ctx: &LaunchContext) -> String {
     .clone()
     .filter(|run_id| !run_id.is_empty())
     .unwrap_or_else(|| ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id.clone())
-}
-
-fn unix_seconds(value: f64) -> UtcDateTime {
-  let seconds = value.floor() as i64;
-  let nanos = ((value - seconds as f64) * 1_000_000_000.0) as i64;
-  let datetime = OffsetDateTime::from_unix_timestamp(seconds).expect("rate-limit reset timestamp is in range")
-    + Duration::nanoseconds(nanos);
-  to_utc_datetime(datetime)
-}
-
-fn to_utc_datetime(value: OffsetDateTime) -> UtcDateTime {
-  let text = value.format(&Rfc3339).expect("UTC timestamps format as RFC3339");
-  UtcDateTime::parse(&text).expect("RFC3339 timestamps parse")
 }
 
 /// The transcripts a config directory holds for `session_id`: `projects/<slug>/<session_id>.jsonl`. The config root is

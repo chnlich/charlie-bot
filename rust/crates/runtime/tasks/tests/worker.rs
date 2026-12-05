@@ -1508,6 +1508,7 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
     resets_at: None,
     message: "You've hit your 5-hour limit".to_string(),
     reason: Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
+    account_label: None,
   };
 
   // One login is rejected and the other still has headroom: the group keeps its Claude member and writes no row.
@@ -1585,6 +1586,7 @@ async fn test_every_login_rejected_in_a_model_group_moves_to_the_metered_member(
     resets_at: refused.resets_at,
     message: refused.message.clone(),
     reason: refused.failure.availability_reason().map(str::to_string),
+    account_label: None,
   };
   let moved = auto_switch::switch_member(
     &setup.features,

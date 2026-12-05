@@ -46,6 +46,8 @@ pub struct SelectionContext {
   pub min_token_ttl: Option<i64>,
   /// The slots that a running manager turn holds. Among one option's logins, an idle slot ranks first.
   pub busy: BTreeSet<Slot>,
+  /// When set, a login's headroom ignores the reservations that runs hold on it. A relay's cap judges raw headroom.
+  pub ignore_reservations: bool,
 }
 
 impl SelectionContext {
@@ -58,6 +60,7 @@ impl SelectionContext {
       same_option: None,
       min_token_ttl: None,
       busy: BTreeSet::new(),
+      ignore_reservations: false,
     }
   }
 
@@ -447,7 +450,7 @@ impl<'a> SlotSelector<'a> {
       }
     }
     let reserved = match (&provider, buckets.first()) {
-      (Some(provider), Some(bucket)) if provider.reserves_five_hour_headroom() => {
+      (Some(provider), Some(bucket)) if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() => {
         self.reservations.reserved_headroom(bucket, now)
       }
       _ => 0.0,

@@ -14,6 +14,7 @@ pub mod claude_lifecycle;
 pub mod claude_metadata;
 pub mod claude_pool;
 pub mod claude_relay;
+mod claude_streamed_usage;
 mod entry;
 pub mod event_types;
 pub mod factory;
@@ -24,6 +25,7 @@ pub mod options;
 pub mod setup_check;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+mod time_stamps;
 pub mod turn_contribution;
 pub mod usage_logs;
 mod usage_outage;

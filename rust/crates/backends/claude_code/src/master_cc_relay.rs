@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::claude_pool::{self, PlaceRequest, Placement};
 use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SwitchMode, log_switch};
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -286,7 +287,8 @@ pub async fn prepare_relay(
   let run_key = claude_accounts::run_key(ctx);
   let mut excluded = used.iter().map(|label| claude_pool::login_slot(&ctx.option, label)).collect::<Vec<_>>();
   excluded.push(claude_pool::login_slot(&ctx.option, &current.label));
-  let request = PlaceRequest { excluded, same_option: true, ..PlaceRequest::new(&run_key, false, now) };
+  let preferred_tier = (reason == claude_relay::RELAY_WARNING).then_some(Tier::Healthy);
+  let request = PlaceRequest { excluded, same_option: true, preferred_tier, ..PlaceRequest::new(&run_key, false, now) };
   let next = match claude_pool::place(pool, &ctx.cfg, &ctx.option, &request)
     .map_err(|error| refusal(error, MemberFailure::Other, None))?
   {

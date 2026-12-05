@@ -47,6 +47,8 @@ pub const FINISH_ERROR_MESSAGE: &str = "error_message";
 pub const FINISH_QUOTA_RESETS_AT: &str = "quota_resets_at";
 /// The finish-extras key carrying the availability reason the shared classification recorded, for an Auto session.
 pub const FINISH_FAILURE_REASON: &str = "failure_reason";
+/// The finish-extras key carrying the account that refused the manager turn.
+pub const FINISH_FAILURE_ACCOUNT_LABEL: &str = "failure_account_label";
 
 /// The log event a recovered manager turn logs when it resumes a session's recorded Claude Code run. The
 /// release-switch script tests' fake server emits the same line, so both read the name here.
@@ -507,6 +509,7 @@ struct TurnProcess<'a> {
   automatic_retries: usize,
   /// The reset a retryable backend error stated, read off the turn's last retry candidate.
   quota_resets_at: Option<time::OffsetDateTime>,
+  failure_account_label: Option<String>,
 }
 
 impl RunProcess for TurnProcess<'_> {
@@ -756,6 +759,8 @@ impl RunProcess for TurnProcess<'_> {
           *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
         }
         self.last_exit_code = Some(exit_code);
+        let relayed = watch.as_deref().is_some_and(LaunchWatch::decided_relay);
+        self.failure_account_label = (exit_code != 0 && !relayed).then(|| launch.account_label.clone()).flatten();
         if !outcome.stderr_text.is_empty() {
           tracing::warn!(target: "charliebot_tasks", session = %session_id, stderr = %outcome.stderr_text, "master_cc_stderr");
         }
@@ -937,6 +942,7 @@ pub(crate) async fn run_cc(
     was_built: false,
     automatic_retries: 0,
     quota_resets_at: None,
+    failure_account_label: None,
   };
   let _on_relay = {
     let relay_count = Arc::clone(&relay_count);
@@ -998,6 +1004,11 @@ pub(crate) async fn run_cc(
     refusal_resets_at.or(process.quota_resets_at),
     &mut finish_extras,
   );
+  if let Some(label) = process.failure_account_label.as_deref()
+    && finish_extras.contains_key(FINISH_FAILURE_REASON)
+  {
+    finish_extras.insert(FINISH_FAILURE_ACCOUNT_LABEL.to_string(), json!(label));
+  }
   let quota_exhausted = failure.map(|failure| failure == MemberFailure::Quota);
   // An Auto session's quota end is continued on its next member, so this turn posts no "Agent error" of its own.
   let pool_member_end = is_pool_member_failure_end(&process.item.cfg, &metadata, &finish_extras);
@@ -1290,6 +1301,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   let mut failure = None;
   let mut refusal_resets_at = None;
   let mut quota_resets_at = None;
+  let mut failure_account_label: Option<String> = None;
   // The follow's acknowledgements join the item before any relayed turn records its own.
   item.user_event_ids = std::mem::take(&mut *ack_ids.lock().expect("resume acknowledgement mutex is not poisoned"));
   if cancelled {
@@ -1394,6 +1406,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
           was_built: false,
           automatic_retries: 0,
           quota_resets_at: None,
+          failure_account_label: None,
         },
       };
       let launches = launch_loop::run_launches(
@@ -1448,6 +1461,7 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
       }
       was_built = survivor.turn.was_built;
       quota_resets_at = survivor.turn.quota_resets_at;
+      failure_account_label = survivor.turn.failure_account_label.take();
     }
   }
   let mut finish_extras = tracker.lock().expect("run timing mutex is not poisoned").finish_extras();
@@ -1458,6 +1472,11 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
     finish_extras.insert("account_relays".to_string(), json!(relays));
   }
   add_auto_failure_extras(error_msg.as_deref(), failure, refusal_resets_at.or(quota_resets_at), &mut finish_extras);
+  if let Some(label) = failure_account_label.as_deref()
+    && finish_extras.contains_key(FINISH_FAILURE_REASON)
+  {
+    finish_extras.insert(FINISH_FAILURE_ACCOUNT_LABEL.to_string(), json!(label));
+  }
   // The drain takes the same path as a live turn: an Auto quota end continues on the next member silently.
   if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras) {
     let quota_exhausted = failure.map(|failure| failure == MemberFailure::Quota);

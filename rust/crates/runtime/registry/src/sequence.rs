@@ -28,6 +28,7 @@ pub struct QuotaFailure {
   pub resets_at: Option<UtcDateTime>,
   pub message: String,
   pub reason: Option<String>,
+  pub account_label: Option<String>,
 }
 
 /// A node's binding to a sequence (`sequence_controllers.SequenceBinding`). A scheduled task's binding is the loaded

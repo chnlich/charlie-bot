@@ -527,6 +527,7 @@ async fn run_loop(
             &selector,
             &meta,
             &iteration_backend,
+            member_failure.and_then(|(failure, _)| failure.account_label.as_deref()),
             cooling_reason,
             &message,
             resets_at,

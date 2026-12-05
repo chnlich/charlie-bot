@@ -1415,6 +1415,7 @@ mod tests {
       resets_at: None,
       message: "API Error: 402 Insufficient Balance".to_string(),
       reason: Some(event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
+      account_label: None,
     };
 
     let state = switch_failed_step(&features, &leaf.id, &failed, &quota, &tree, &task).await.unwrap();

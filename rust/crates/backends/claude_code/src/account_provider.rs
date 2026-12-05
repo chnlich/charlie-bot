@@ -7,13 +7,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::anyhow;
-use charliebot_agents::slot_scoring::FIVE_HOUR_WINDOW_MINUTES;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::model_id;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::account_usage::{
-  AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket, quota_windows,
+  AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
 };
 use charliebot_registry::backend::Env;
 use charliebot_registry::usage::PANEL_SCOPE_LABEL;
@@ -88,7 +87,7 @@ impl AccountProvider for ClaudeAccounts {
     Ok(buckets)
   }
 
-  /// The login's windows as its panel last sampled them, with every family's windows. `None` before the login is read.
+  /// The login's newest panel and streamed windows, with family scopes and resets. `None` before the login is read.
   fn read_usage(
     &self,
     cfg: &CharlieBotConfig,
@@ -102,22 +101,21 @@ impl AccountProvider for ClaudeAccounts {
       Some((sampled_at, panel_windows)) => quota_windows(panel_windows, *sampled_at, now, window_scope)?,
       None => Vec::new(),
     };
-    // A streamed observation newer than the panel's sample states the five-hour window before the panel samples it.
+    // A streamed observation newer than the panel's sample states its windows before the panel samples them.
     if let Some(event) = &event
-      && let Some(five_hour) = event.five_hour
       && panel.as_ref().is_none_or(|(sampled_at, _)| event.at > *sampled_at)
     {
-      let streamed = windows
-        .iter_mut()
-        .find(|window| window.window_minutes == Some(FIVE_HOUR_WINDOW_MINUTES) && window.scope == ALL_MODELS);
-      match streamed {
-        Some(window) => window.utilization = five_hour,
-        None => windows.push(QuotaWindowReading {
-          utilization: five_hour,
-          resets_at: None,
-          window_minutes: Some(FIVE_HOUR_WINDOW_MINUTES),
-          scope: ALL_MODELS.to_string(),
-        }),
+      for streamed in &event.windows {
+        match windows
+          .iter_mut()
+          .find(|window| window.window_minutes == streamed.window_minutes && window.scope == streamed.scope)
+        {
+          Some(window) => {
+            window.utilization = streamed.utilization;
+            window.resets_at = streamed.resets_at;
+          }
+          None => windows.push(streamed.clone()),
+        }
       }
     }
     let sampled_at =
@@ -158,6 +156,9 @@ impl AccountProvider for ClaudeAccounts {
 mod tests {
   use std::path::Path;
 
+  use charliebot_agents::slot_scoring::Tier;
+  use charliebot_agents::slot_selector::SelectionContext;
+  use charliebot_core::slot::Slot;
   use charliebot_registry::Registry;
   use serde_json::json;
 
@@ -278,6 +279,64 @@ mod tests {
     );
     let error = provider.read_usage(&cfg, fable, "ghost", now).unwrap_err();
     assert!(error.to_string().contains("not in accounts.claude"), "{error}");
+  }
+
+  #[test]
+  fn a_cold_streamed_event_keeps_all_windows_and_classifies_its_weekly_tier() {
+    let root = tempfile::tempdir().unwrap();
+    let main = root.path().join("main");
+    let ext = root.path().join("ext-1");
+    for directory in [&main, &ext] {
+      std::fs::create_dir_all(directory).unwrap();
+      std::fs::write(directory.join(login_dirs::CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
+        .unwrap();
+    }
+    let accounts = [("main", main.as_path()), ("ext-1", ext.as_path())];
+    let fixture =
+      crate::test_support::pool_fixture(&root.path().join("home"), &crate::test_support::claude_config(&accounts))
+        .unwrap();
+    let option = &fixture.cfg.backends.options[0];
+    let now = at("2026-12-04T10:05:00Z");
+    let weekly_reset = at("2026-12-04T12:00:00Z");
+    let extra_reset = at("2026-12-04T13:00:00Z");
+    claude_accounts::observe_rate_limit(
+      &fixture.state,
+      "main",
+      &json!({
+        "rateLimitType": "seven_day",
+        "resetsAt": weekly_reset.into_inner().unix_timestamp() as f64,
+        "unifiedWindows": {
+          "five_hour": {"utilization": 0.20},
+          "seven_day": {"utilization": 0.98},
+          "opus_daily": {
+            "utilization": 0.40,
+            "window_minutes": 1440,
+            "scope_label": "Opus",
+            "resetsAt": extra_reset.into_inner().unix_timestamp() as f64
+          }
+        }
+      }),
+      Some(now),
+    );
+
+    let provider = ClaudeAccounts::new(Arc::clone(&fixture.state));
+    let usage = provider.read_usage(&fixture.cfg, option, "main", now).unwrap().unwrap();
+    assert_eq!(usage.windows.len(), 3);
+    let five_hour = usage.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
+    assert_eq!(five_hour.utilization, 0.20);
+    let seven_day = usage.windows.iter().find(|window| window.window_minutes == Some(10_080)).unwrap();
+    assert_eq!(seven_day.utilization, 0.98);
+    assert_eq!(seven_day.resets_at, Some(weekly_reset));
+    let opus_daily = usage.windows.iter().find(|window| window.scope == "opus").unwrap();
+    assert_eq!(opus_daily.window_minutes, Some(1440));
+    assert_eq!(opus_daily.resets_at, Some(extra_reset));
+
+    let selector = fixture.pool.selector(&fixture.cfg);
+    let mut context = SelectionContext::new(now);
+    context.excluded_slots.push(Slot { option_id: option.id.clone(), account_label: Some("ext-1".to_string()) });
+    let choice = selector.peek(&option.id, &context).unwrap().choice.unwrap();
+    assert_eq!(choice.slot.account_label.as_deref(), Some("main"));
+    assert_eq!(choice.tier, Tier::NearFull);
   }
 
   #[test]

@@ -42,7 +42,19 @@ function buildStreamHarness(markedSource, options = {}) {
   const timers = new Map(), elements = new Map(), frames = [];
   const idleQueue = [];
   let nextIdleId = 1;
-  const mkEl = () => ({ classList: { add() {}, remove() {} }, scrollTop: 0, scrollHeight: 0 });
+  // An element keeps its classes, as a DOM does: usage.js reads `contains` before it writes a class.
+  const mkEl = () => {
+    const classes = new Set();
+    return {
+      classList: {
+        add(name) { classes.add(name); },
+        remove(name) { classes.delete(name); },
+        contains(name) { return classes.has(name); },
+      },
+      scrollTop: 0,
+      scrollHeight: 0,
+    };
+  };
   const context = {
     console: { error() {}, warn() {}, log() {} },
     document: {
@@ -106,6 +118,10 @@ function buildStreamHarness(markedSource, options = {}) {
   Object.defineProperty(context.document.getElementById('streaming-content'), 'innerHTML', {
     get() { return htmlStore; },
     set(v) { htmlStore = v; if (v) frames.push(v); },
+  });
+  // The element has a first child while its html is set, which hideStreaming reads before it clears the element.
+  Object.defineProperty(context.document.getElementById('streaming-content'), 'firstChild', {
+    get() { return htmlStore === '' ? null : {}; },
   });
 
   const origShow = context.showStreaming;

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 
 import { LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
+import { NOTICE_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
 
@@ -107,9 +108,10 @@ export const METRICS = Object.freeze([
   {
     id: 'long-stream',
     scenario: 6,
-    title: 'long stream, socket bytes per reply text byte',
+    title: 'long stream, socket bytes per reply text byte (the reply and the notices the reader sees)',
     unit: 'ratio',
     target: TARGETS.longStreamRatio,
+    definition: NOTICE_COUNTS_AS_CONTENT,
     value: (rep) => rep.socketBytes / rep.replyTextBytes,
   },
   {
@@ -306,6 +308,9 @@ export function summarize(allReps, metric) {
     target: metric.target,
     // A metric without a target is reported for reading, not scored.
     pass: metric.target === null ? null : median <= metric.target,
+    // A metric whose values depend on a counting definition names it. The verdict compares two rows only when they name
+    // the same definition, so a row without a name is compared with no named row.
+    ...(metric.definition === undefined ? {} : { definition: metric.definition }),
   };
 }
 
@@ -339,13 +344,23 @@ export function deriveSide(side) {
 }
 
 // The cross-side verdict: a metric the bench passed on the before side and fails on the after side is a regression. A
-// metric absent from either side, or one without a target, is not compared.
+// metric absent from either side, or one without a target, is not compared. Two rows that name different definitions
+// are refused with an error: their values count different things, so no verdict is given.
 export function regressions(before, after) {
   const found = [];
   for (const metric of METRICS) {
     const beforeRow = before.metrics?.[metric.id];
     const afterRow = after.metrics?.[metric.id];
-    if (!beforeRow || !afterRow || beforeRow.pass === null || afterRow.pass === null) {
+    if (!beforeRow || !afterRow) {
+      continue;
+    }
+    if (beforeRow.definition !== afterRow.definition) {
+      throw new Error(
+        `${metric.id}: the before row names ${namedDefinition(beforeRow)} and the after row names ` +
+          `${namedDefinition(afterRow)}; the report refuses to compare rows of different definitions`,
+      );
+    }
+    if (beforeRow.pass === null || afterRow.pass === null) {
       continue;
     }
     if (beforeRow.pass && !afterRow.pass) {
@@ -353,6 +368,11 @@ export function regressions(before, after) {
     }
   }
   return found;
+}
+
+// The definition a row names, as a refusal's message states it. A row without a name says so.
+function namedDefinition(row) {
+  return row.definition === undefined ? 'no definition' : `definition "${row.definition}"`;
 }
 
 // A flag is a segment whose probe median moved by more than this share of its before median. A flag reports how far the

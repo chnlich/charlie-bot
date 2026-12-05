@@ -26,7 +26,8 @@ export const TARGETS = Object.freeze({
   heldBlackoutExtraMs: 2000,
   // Scenario 5: restore to catchup_complete is at most this plus the catch-up bytes / 12.5 KB/s.
   resetBlackoutBaseMs: 2000,
-  // Scenario 6: the socket bytes of one reply are at most this multiple of the reply's text bytes.
+  // Scenario 6: the socket bytes of one reply are at most this multiple of the reply's text bytes. The reply's text
+  // bytes are the reply's text and the notices the reader sees (reply-text.mjs).
   longStreamRatio: 1.2,
   // Scenario 7: the tool-row bytes the stream frames move are at most this multiple of the final rows' bytes.
   toolStreamRatio: 2.0,

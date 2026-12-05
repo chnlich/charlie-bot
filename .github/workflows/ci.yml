@@ -85,7 +85,8 @@ jobs:
             ../dev/remote-wake/plan.test.mjs \
             ../dev/poor-network/aa.test.mjs ../dev/poor-network/before-store.test.mjs \
             ../dev/poor-network/chrome.test.mjs ../dev/poor-network/foryou-shots.test.mjs \
-            ../dev/poor-network/proxy.test.mjs ../dev/poor-network/report.test.mjs \
+            ../dev/poor-network/proxy.test.mjs \
+            ../dev/poor-network/reply-text.test.mjs ../dev/poor-network/report.test.mjs \
             ../dev/poor-network/scenario-map.test.mjs ../dev/poor-network/search.test.mjs \
             ../dev/poor-network/segments.test.mjs \
             ../dev/improve/ux-first-screen.test.mjs ../dev/improve/ux-frame-guard.test.mjs \

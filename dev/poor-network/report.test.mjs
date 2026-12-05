@@ -8,6 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { METRICS, deriveSide, formatProbeFlag, formatSide, probeFlags, regressions, summarize } from './report.mjs';
+import { NOTICE_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
 function side(name) {
   return { side: name, commit: 'test', chrome: { version: 'test' }, metrics: {} };
@@ -289,4 +290,63 @@ test("a normal run's side lines are byte-identical with origin/main's, the calib
     'background repetition 2 (2026-12-02T01:01:15.000Z to 2026-12-02T01:02:30.000Z), other trials: none',
     'live readback: received 206 KB/min; background received median 209.0 KB/min (gap 3.0 KB/min)',
   ].join('\n'));
+});
+
+// One side with one long-stream row, summarized from one repetition: `socketBytes` over the reply's 8,192 text bytes.
+// The row names `definition`; an undefined name is a row written before the name existed.
+function longStreamSide(name, definition, socketBytes) {
+  const metric = METRICS.find((candidate) => candidate.id === 'long-stream');
+  const row = summarize([{ socketBytes, replyTextBytes: 8192 }], metric);
+  return {
+    side: name,
+    commit: 'test',
+    chrome: { version: 'test' },
+    metrics: { 'long-stream': { ...row, definition } },
+    units: [],
+  };
+}
+
+test('the long-stream row names the definition its text count is made under, and no other row names one', () => {
+  const longStream = METRICS.find((metric) => metric.id === 'long-stream');
+  const switchMetric = METRICS.find((metric) => metric.id === 'switch');
+  const row = summarize([{ socketBytes: 9000, replyTextBytes: 8192 }], longStream);
+  assert.equal(row.definition, NOTICE_COUNTS_AS_CONTENT);
+  assert.equal('definition' in summarize([{ switchMs: 500, switchFloorMs: 400 }], switchMetric), false);
+});
+
+test('unnamed long-stream rows compare with each other, and not with a named row', () => {
+  const found = regressions(longStreamSide('before', undefined, 9000), longStreamSide('after', undefined, 12000));
+  assert.deepEqual(found.map((metric) => metric.id), ['long-stream']);
+  const named = longStreamSide('after', NOTICE_COUNTS_AS_CONTENT, 9000);
+  assert.throws(
+    () => regressions(longStreamSide('before', undefined, 9000), named),
+    /long-stream: the before row names no definition and the after row names definition "notice-counts-as-content"; /,
+  );
+});
+
+test('two long-stream rows that name different definitions are refused with an error, not compared', () => {
+  assert.throws(
+    () => regressions(
+      longStreamSide('before', 'thought-only', 9000),
+      longStreamSide('after', NOTICE_COUNTS_AS_CONTENT, 12000),
+    ),
+    /the before row names definition "thought-only" and the after row names definition "notice-counts-as-content"/,
+  );
+});
+
+test('the cross-side CLI refuses a long-stream comparison between different definitions with a non-zero exit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-report-'));
+  const report = new URL('./report.mjs', import.meta.url).pathname;
+  try {
+    const beforePath = path.join(dir, 'before.json');
+    const afterPath = path.join(dir, 'after.json');
+    fs.writeFileSync(beforePath, JSON.stringify(longStreamSide('before', undefined, 9000)));
+    fs.writeFileSync(afterPath, JSON.stringify(longStreamSide('after', NOTICE_COUNTS_AS_CONTENT, 9000)));
+    const run = spawnSync(process.execPath, [report, beforePath, afterPath], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /the report refuses to compare rows of different definitions/);
+    assert.doesNotMatch(run.stdout, /regressions:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

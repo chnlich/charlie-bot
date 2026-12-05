@@ -703,7 +703,10 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     fs.mkdirSync(path.join(repo, 'rust'), { recursive: true });
     fs.copyFileSync(RUN, path.join(pnDir, 'run.sh'));
     fs.chmodSync(path.join(pnDir, 'run.sh'), 0o755);
-    for (const file of ['lock.sh', 'build-side.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs', 'profile.mjs']) {
+    for (const file of [
+      'lock.sh', 'build-side.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs', 'profile.mjs',
+      'reply-text.mjs',
+    ]) {
       fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
     }
     // build-side.sh sources the round's target-cache.sh, which run.sh reaches through the same relative path.
@@ -930,7 +933,7 @@ function seedRunFixture(dir) {
   fs.copyFileSync(RUN, path.join(pnDir, 'run.sh'));
   for (const file of [
     'lock.sh', 'build-side.sh', 'side-commit.sh', 'side-root.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs',
-    'profile.mjs', 'reply.mjs', 'reply-fixture.txt',
+    'profile.mjs', 'reply.mjs', 'reply-fixture.txt', 'reply-text.mjs',
   ]) {
     fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
   }

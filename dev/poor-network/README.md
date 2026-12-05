@@ -150,7 +150,7 @@ The link is in `LINK` and the targets are in `TARGETS` of `profile.mjs`. No othe
 | 3 send during background | click to echo, over the floor (300 ms + server processing) | <= 500 ms over floor |
 | 4 held blackout | restore to the last switch rendered, over that switch's floor | <= 2000 ms over floor |
 | 5 reset blackout | restore to `catchup_complete`, over the catch-up bytes / 12.5 KB/s | <= 2000 ms over the byte time |
-| 6 long stream | socket bytes of one reply, per reply text byte | <= 1.20 |
+| 6 long stream | socket bytes of one reply, per reply text byte (the reply and the notices the reader sees) | <= 1.20 |
 | 7 tool stream | stream frames' tool-row bytes, per final row byte; the turn's socket bytes per minute | <= 2.0; <= 75 KB/min |
 | 8 For-you switch, large target | click to the first For-you row | <= 2000 ms |
 | 8 For-you switch, typical target | click to the first For-you row | <= 1200 ms |

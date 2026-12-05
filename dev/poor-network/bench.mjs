@@ -31,6 +31,7 @@ import {
   TASK_TREE_LOAD,
   VIEW,
 } from './profile.mjs';
+import { NOTICE_COUNTS_AS_CONTENT, replyTextBytes } from './reply-text.mjs';
 import { REPLY_PIECES, REPLY_SOURCES, TOOL_CALL_SPAN_SECONDS, TOOL_PAIRS, toolRowBytes } from './reply.mjs';
 import {
   backgroundRep,
@@ -282,21 +283,6 @@ async function measureView(api) {
   return { rows: rows.length, rawRowMedianBytes: percentile(sizes, 0.5) };
 }
 
-// The scripted reply's text bytes: the NDJSON of the first reply piece, summed. Every piece has the same count.
-function replyTextBytes(dir) {
-  let bytes = 0;
-  for (const line of fs.readFileSync(path.join(dir, 'reply-0.ndjson'), 'utf8').split('\n')) {
-    if (line.length === 0) {
-      continue;
-    }
-    const event = JSON.parse(line);
-    if (event.type === 'thought') {
-      bytes += Buffer.byteLength(event.text);
-    }
-  }
-  return bytes;
-}
-
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name
 // (launchBrowser in chrome.mjs).
 function makeCertificate(dir) {
@@ -401,7 +387,7 @@ function checkMockHome(args, api) {
 // scenario needs them. Runs as one step, which is not retried, since a retry would create a second set of sessions.
 async function prepareSessions(ctx, args) {
   ctx.assets = await loadAssets(args.assets);
-  ctx.replyBytes = replyTextBytes(args.replyDir);
+  ctx.replyBytes = replyTextBytes(args.replyDir, NOTICE_COUNTS_AS_CONTENT);
   ctx.sessions = await createSessions(ctx.api);
   if (args.mode === 'seed' || args.scenarios.includes(FOR_YOU_SCENARIO)) {
     ctx.sessions.foryou = await seedForYouTargets(ctx.api, ctx.sessions);

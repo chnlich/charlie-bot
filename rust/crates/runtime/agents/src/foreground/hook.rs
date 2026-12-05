@@ -4,7 +4,9 @@
 
 use serde_json::{Value, json};
 
-use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::hooks::{
+  HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD, PRE_TOOL_USE_HOOK_EVENT,
+};
 
 use super::call_command;
 
@@ -24,9 +26,9 @@ pub fn answer(event: &Value, session_cgroup_set: bool) -> Result<Option<Value>, 
   }
   let tool_input = rewrite_tool_input(event)?;
   Ok(Some(json!({
-    "hookSpecificOutput": {
-      "hookEventName": PRE_TOOL_USE_HOOK_EVENT,
-      "permissionDecision": "allow",
+    (HOOK_SPECIFIC_OUTPUT_FIELD): {
+      (HOOK_EVENT_NAME_FIELD): PRE_TOOL_USE_HOOK_EVENT,
+      (PERMISSION_DECISION_FIELD): "allow",
       "updatedInput": tool_input
     }
   })))

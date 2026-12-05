@@ -8,6 +8,7 @@ use std::path::Path;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::event_types::SHELL_TOOL;
+use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_store::chat_events::{find_in_log, session_log_paths};
 use charliebot_store::layout;
 use charliebot_web_reply::remaining_reminder::{REMAINING_READ_FIELD, REMINDER_FIELD};
@@ -78,16 +79,17 @@ pub fn with_reminder(decision: Option<Value>, reminder: Option<String>, hook_eve
   let Some(reminder) = reminder else {
     return decision;
   };
-  let mut decision = decision.unwrap_or_else(|| json!({"hookSpecificOutput": {"hookEventName": hook_event}}));
+  let mut decision =
+    decision.unwrap_or_else(|| json!({(HOOK_SPECIFIC_OUTPUT_FIELD): {(HOOK_EVENT_NAME_FIELD): hook_event}}));
   let output = decision
-    .get_mut("hookSpecificOutput")
+    .get_mut(HOOK_SPECIFIC_OUTPUT_FIELD)
     .and_then(Value::as_object_mut)
     .expect("a read-budget decision carries a hookSpecificOutput object");
-  let context = match output.get("additionalContext").and_then(Value::as_str) {
+  let context = match output.get(ADDITIONAL_CONTEXT_FIELD).and_then(Value::as_str) {
     Some(notice) => format!("{notice}\n\n{reminder}"),
     None => reminder,
   };
-  output.insert("additionalContext".to_string(), json!(context));
+  output.insert(ADDITIONAL_CONTEXT_FIELD.to_string(), json!(context));
   Some(decision)
 }
 

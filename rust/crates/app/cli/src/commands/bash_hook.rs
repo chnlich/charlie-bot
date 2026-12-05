@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use charliebot_claude_code::claude_launch;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::event_types;
+use charliebot_core::hooks::{HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD};
 use serde_json::{Value, json};
 
 /// Reads one hook event from `input`. An event for another tool passes without a call. For a Bash event, `refuse` gets
@@ -40,9 +41,9 @@ pub fn run_bash_guard<R: Read, W: Write>(
 
 fn deny_decision(reason: &str) -> Value {
   json!({
-    "hookSpecificOutput": {
-      "hookEventName": claude_launch::PRE_TOOL_USE_HOOK_EVENT,
-      "permissionDecision": "deny",
+    (HOOK_SPECIFIC_OUTPUT_FIELD): {
+      (HOOK_EVENT_NAME_FIELD): claude_launch::PRE_TOOL_USE_HOOK_EVENT,
+      (PERMISSION_DECISION_FIELD): "deny",
       "permissionDecisionReason": reason
     }
   })

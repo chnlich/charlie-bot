@@ -131,7 +131,8 @@ pub async fn end_check(login: &str) -> io::Result<()> {
   let waits: Vec<watch::Receiver<bool>> = {
     let mut running = RUNNING.lock().expect("the running-check map is never poisoned");
     let mut waits = Vec::new();
-    for entry in running.values_mut().filter(|entry| entry.login == login) {
+    let login_checks = running.values_mut().filter(|entry| entry.login == login);
+    for entry in login_checks {
       entry.ended_by_start = true;
       if let Some(pid) = entry.pid {
         process_tree::kill_tree(pid)?;

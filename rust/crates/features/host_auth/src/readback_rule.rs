@@ -114,7 +114,8 @@ enum Scope {
 /// `check_load`: the load check of every login's `readback_command`. The first refusal fails the load, and names the
 /// row's index and name, the command, and the rule.
 pub fn check_load(facts: &RuleFacts, logins: &[BrowserLoginConfig]) -> Result<(), String> {
-  for (index, login) in logins.iter().enumerate() {
+  let indexed_logins = logins.iter().enumerate();
+  for (index, login) in indexed_logins {
     let scope = Scope::Local(SshView::CommandLine);
     if let Err(refusal) = walk(facts, &login.readback_command, Vec::new(), scope) {
       return Err(format!(
@@ -467,7 +468,8 @@ fn env_wrapped(argv: &[String], base: Env) -> Result<(Vec<String>, Env), Refusal
       arg.strip_prefix('-').filter(|cluster| !cluster.starts_with('-') && !cluster.is_empty())
     {
       let flags: Vec<char> = cluster.chars().collect();
-      for (position, flag) in flags.iter().enumerate() {
+      let indexed_flags = flags.iter().enumerate();
+      for (position, flag) in indexed_flags {
         match flag {
           'S' => {
             return Err(refusal("R0", "env -S, which splits a string the load check cannot read".to_string(), "env"));

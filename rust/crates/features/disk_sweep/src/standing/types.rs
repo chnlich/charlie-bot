@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 
+use super::kept::Kept;
 use crate::config::ClassName;
 
 /// What a selection reads besides the config: the time the age lines are measured at, the uid whose `tmp` entries it
@@ -29,17 +30,20 @@ pub struct Candidate {
   pub root: PathBuf,
 }
 
-/// The selection of one class that ran: its candidates in path order. `unchanged_hours` is `None` for a class with no
-/// age line.
+/// The selection of one class that ran: its candidates in path order, and the paths its guards kept in path order.
+/// `unchanged_hours` is `None` for a class with no age line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassSelection {
   pub class: ClassName,
   pub unchanged_hours: Option<u64>,
   pub candidates: Vec<Candidate>,
+  pub kept: Vec<Kept>,
 }
 
-/// What one class's scan produced: its candidates, and whether the run deadline stopped it before its last entry.
+/// What one class's scan produced: its candidates, the paths its guards kept, and whether the run deadline stopped it
+/// before its last entry.
 pub(super) struct ClassScan {
   pub(super) candidates: Vec<Candidate>,
+  pub(super) kept: Vec<Kept>,
   pub(super) expired: bool,
 }

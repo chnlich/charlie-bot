@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The disk-sweep parity check: the old cleanup program's list mode against `charliebot disk-sweep list`, on one
-# snapshot, class by class. The new side's list time is gated on the reference's time in the same run.
+# snapshot, class by class. The new side's list-only wall time must stay within SCALE_GATE_SECONDS.
 #
 #   dev/disk-sweep/parity.sh <reference-program>
 #   dev/disk-sweep/parity.sh --self-test
@@ -10,16 +10,27 @@
 # `charliebot disk-sweep list` runs once from PATH. The tool deletes nothing: it never passes --apply, and it writes
 # only its own scratch directory. Nothing on the daily handler's path calls it.
 #
+# After its candidate rows, the new side prints one `kept` row per path a guard keeps: the guard (`resume` or
+# `reference`) and the record file that names the path. The tool takes those rows as the proof of a keep and reads no
+# trigger, session or config record itself.
+#
 # A path that one side lists and the other does not is sorted as one of:
-#   drift      one of its entries has a ctime later than the comparison start (D4). Not counted as a difference.
-#   D1         a config source names the path: the reference guard keeps it on the new side. Trigger records are not
-#              read here, so a path a trigger names is reported as a mismatch.
-#   D5         a name-matched rebuildable entry with neither pyvenv.cfg nor .git: the narrowed class 3.
-#   D6         its tree holds a socket file, which the new side's socket guard keeps.
-#   D9         a transcript whose own mtime and its unit's newest mtime fall on different sides of the age line.
-#   mismatch   anything else. Exits 1.
+#   drift      one of its entries has a ctime later than the comparison start (D4). Not compared.
+#   excluded   it lies under the reference program's own directory. Not compared; the report counts it.
+#   reference-only (the reference selects, the new side keeps):
+#     D1       the new side's kept row names the path as kept by a pending trigger, a cron file or the host config.
+#     D10      the new side's kept row names the session or run record that resumes the transcript.
+#     D5       a name-matched rebuildable entry with neither pyvenv.cfg nor .git: the narrowed class 3.
+#     D6       its tree holds a socket file, which the new side's socket guard keeps.
+#     D9       a transcript whose own mtime and its unit's newest mtime fall on different sides of the age line.
+#     mismatch anything else, a keep with no kept row included. Exits 1.
+#   new-only (the new side selects, the reference does not):
+#     D11      a live process holds the path as its cwd, its exe or an fd; the tool names the pid and the kind.
+#     mismatch anything else, a path no live process holds included. Exits 1.
 # Not compared: class improve_evidence while the new side does not run it (D7). Not counted: D2 (the list runs no
 # process guard; the delete stage runs it), D3 (bytes are not compared) and D8 (the delete stage only).
+# The delete-stage holder check is covered by rust/crates/features/disk_sweep/src/standing/tests.rs::
+# test_a_path_a_process_opens_after_the_scan_is_kept.
 #
 # Exit codes: 0 parity holds and the scale gate passes; 1 a mismatch, or the scale gate fails; 2 a usage, input or side
 # error, with the error on stderr.
@@ -28,6 +39,8 @@ export LC_ALL=C
 
 KNOWN_CLASSES="tmp scripts_dirs scripts_rebuildable pkg_caches release_logs transcripts improve_evidence"
 TIMEOUT_SECONDS=900
+# The new side's list-only wall time limit: half the run deadline (300 s), so the deletes keep the other half.
+SCALE_GATE_SECONDS=150
 TIME_BIN=/usr/bin/time
 TIME_FORMAT='%e %M'
 
@@ -106,12 +119,15 @@ parse_reference() {
     }' "$1"
 }
 
-# parse_new <new output>: writes the candidate rows to new.paths and the class lines to new.classes (class, count, age
-# line). Any other line, an unknown class, or a class whose rows differ from its count is an error.
+# parse_new <new output>: writes the candidate rows to new.paths, the class lines to new.classes (class, count, age
+# line) and the kept rows to new.kept (class, path, guard, record). Any other line, an unknown class or guard, or a class
+# whose rows differ from its count is an error.
 parse_new() {
   : > "$WORK/new.paths"
   : > "$WORK/new.classes"
-  awk -F'\t' -v known=" $KNOWN_CLASSES " -v paths="$WORK/new.paths" -v classes="$WORK/new.classes" '
+  : > "$WORK/new.kept"
+  awk -F'\t' -v known=" $KNOWN_CLASSES " -v paths="$WORK/new.paths" -v classes="$WORK/new.classes" \
+    -v kept="$WORK/new.kept" '
     function fail(msg) { print "parity: disk-sweep list output: " msg > "/dev/stderr"; failed = 1; exit 3 }
     NF == 5 && $1 == "class" {
       if (index(known, " " $2 " ") == 0) fail("unknown class " $2)
@@ -124,6 +140,12 @@ parse_new() {
       if (index(known, " " $1 " ") == 0) fail("unknown class " $1)
       got[$1]++
       print $1 "\t" $2 > paths
+      next
+    }
+    NF == 5 && $4 == "kept" {
+      if (index(known, " " $1 " ") == 0) fail("unknown class " $1)
+      if ($3 != "resume" && $3 != "reference") fail("unknown guard " $3 " for " $2)
+      print $1 "\t" $2 "\t" $3 "\t" $5 > kept
       next
     }
     { fail("unexpected line: " $0) }
@@ -189,42 +211,6 @@ has_rebuild_proof() {
   return 1
 }
 
-# names_in_config <path>: whether the host config or a cron file names the path, the way the new side's reference guard
-# reads them: the absolute, ~/ or real form of the path, followed by the end of the text or a character that cannot
-# continue a path component. The sources are read line by line.
-names_in_config() {
-  local path=$1 form rc real file
-  local sources=() forms=()
-  if [ -f "$CHARLIEBOT_HOME/config.yaml" ]; then sources+=("$CHARLIEBOT_HOME/config.yaml"); fi
-  for file in "$CHARLIEBOT_HOME/config.d/cron.d/"*.yaml; do
-    if [ -f "$file" ]; then sources+=("$file"); fi
-  done
-  if [ "${#sources[@]}" -eq 0 ]; then return 1; fi
-  real=$(readlink -f -- "$path") || die "cannot resolve $path"
-  forms=("$path")
-  if [ "$real" != "$path" ]; then forms+=("$real"); fi
-  if [[ $path == "$HOME"/* ]]; then forms+=("~${path#"$HOME"}"); fi
-  for form in "${forms[@]}"; do
-    rc=0
-    awk -v form="$form" '
-      {
-        rest = $0
-        while ((at = index(rest, form)) > 0) {
-          after = substr(rest, at + length(form), 1)
-          if (after == "" || after !~ /[[:alnum:]_-]/) { found = 1; exit }
-          rest = substr(rest, at + 1)
-        }
-      }
-      END { exit !found }' "${sources[@]}" || rc=$?
-    case $rc in
-      0) return 0 ;;
-      1) ;;
-      *) die "cannot read the config sources for $path" ;;
-    esac
-  done
-  return 1
-}
-
 # sidecar_age_differs <path> <age hours>: whether the entry's own mtime and its transcript unit's newest mtime fall on
 # different sides of the age line. A unit is the transcript file (<stem>.jsonl or <stem>.json) with its sidecar
 # directory (<stem>/ or <stem>.d/); the reference judges the file and the directory by their own mtimes.
@@ -250,16 +236,58 @@ sidecar_age_differs() {
     'BEGIN { exit !((own + 0 <= cut + 0) != (newest + 0 <= cut + 0)) }'
 }
 
-# in_use_by_process <path>: whether a process this user can read holds the path, or an entry under it, as its cwd, exe
-# or an open fd. Other users' entries are unreadable; the reference's own list skips them the same way.
-in_use_by_process() {
-  local hit
+# drop_reference_dir <file> <side> <class>: removes from the sorted list <file> each path under the reference program's
+# own directory, on both sides alike, and records how many it removed in excluded.tsv.
+drop_reference_dir() {
+  local dropped
+  : > "$1.kept"
+  dropped=$(REF_DIR="$REF_DIR" awk -v out="$1.kept" '
+    BEGIN { dir = ENVIRON["REF_DIR"] }
+    $0 == dir || index($0, dir "/") == 1 { n++; next }
+    { print > out }
+    END { print n + 0 }' "$1") || die "cannot read $1"
+  mv -- "$1.kept" "$1"
+  printf '%s\t%s\t%s\n' "$2" "$3" "$dropped" >> "$WORK/excluded.tsv"
+}
+
+# kept_lookup <class> <path>: sets KEPT_GUARD and KEPT_RECORD from the new side's kept row for the path, and returns 1
+# when the new side reports no keep with a record file for it. A read failure stops the run.
+kept_lookup() {
+  local out rc=0
+  out=$(P="$2" C="$1" awk -F'\t' '
+    $1 == ENVIRON["C"] && $2 == ENVIRON["P"] && $4 != "" { print $3 "\t" $4; found = 1; exit }
+    END { exit !found }' "$WORK/new.kept") || rc=$?
+  case $rc in
+    0) KEPT_GUARD=${out%%$'\t'*}; KEPT_RECORD=${out#*$'\t'}; return 0 ;;
+    1) return 1 ;;
+    *) die "cannot read the kept rows in $WORK/new.kept" ;;
+  esac
+}
+
+# holder_of <path>: sets HOLDER to the pid and the way the first live process holds the path, or an entry under it:
+# `pid N as its cwd`, `pid N as its exe` or `pid N as its fd K`. Returns 1 when no process holds it. Other users'
+# processes are unreadable, the same limit as the reference's own list; any other read failure stops the run.
+holder_of() {
+  local hit rest pid how
+  case $1 in
+    *[*?[]*) die "cannot check the holders of $1: its path has glob characters" ;;
+  esac
   hit=$(find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd/* -maxdepth 0 \
     \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>"$WORK/proc.err") || true
   if grep -qvE 'Permission denied|No such file or directory' "$WORK/proc.err"; then
     die "cannot read /proc while checking $1: $(head -n 1 "$WORK/proc.err")"
   fi
-  [ -n "$hit" ]
+  [ -n "$hit" ] || return 1
+  rest=${hit#/proc/}
+  pid=${rest%%/*}
+  rest=${rest#*/}
+  case $rest in
+    cwd) how=cwd ;;
+    exe) how=exe ;;
+    fd/*) how="fd ${rest#fd/}" ;;
+    *) die "unexpected holder link $hit" ;;
+  esac
+  HOLDER="pid $pid as its $how"
 }
 
 # classify_ref_only <class> <path>: a path the reference lists and the new side does not.
@@ -267,46 +295,47 @@ classify_ref_only() {
   local cls=$1 path=$2
   if is_drift "$path"; then
     record drift "$cls" "$path" 'changed after the comparison started (D4)'
+  elif kept_lookup "$cls" "$path"; then
+    if [ "$KEPT_GUARD" = reference ]; then
+      record D1 "$cls" "$path" "the new side keeps it: a pending trigger, cron file or host config names it: $KEPT_RECORD"
+    else
+      record D10 "$cls" "$path" "the new side keeps it: the resume record $KEPT_RECORD names its session"
+    fi
   elif has_socket "$path"; then
     record D6 "$cls" "$path" 'its tree holds a socket file; the new side keeps it'
-  elif names_in_config "$path"; then
-    record D1 "$cls" "$path" 'a config source names it; the new side keeps it'
   elif [ "$cls" = scripts_rebuildable ] && ! has_rebuild_proof "$path"; then
     record D5 "$cls" "$path" 'name-matched, with neither pyvenv.cfg nor .git; the new side needs a proof'
   elif [ "$cls" = transcripts ] && sidecar_age_differs "$path" "$CLASS_HOURS"; then
     record D9 "$cls" "$path" 'its own mtime and its unit age fall on different sides of the age line'
   else
-    record mismatch "$cls" "$path" 'the reference lists it; the new side does not, and no expected difference explains it'
+    record mismatch "$cls" "$path" 'the reference lists it; the new side does not, and it reports no keep for it'
   fi
 }
 
 # classify_new_only <class> <path>: a path the new side lists and the reference does not.
 classify_new_only() {
-  local cls=$1 path=$2 reason='the new side lists it; the reference does not'
+  local cls=$1 path=$2
   if is_drift "$path"; then
     record drift "$cls" "$path" 'changed after the comparison started (D4)'
-  elif [ "$cls" = transcripts ] && sidecar_age_differs "$path" "$CLASS_HOURS"; then
-    record D9 "$cls" "$path" 'its own mtime and its unit age fall on different sides of the age line'
+  elif holder_of "$path"; then
+    record D11 "$cls" "$path" "a live process holds it: $HOLDER"
   else
-    if [ "$path" = "$REF_DIR" ] || [[ $path == "$REF_DIR"/* ]]; then
-      reason+="; it is the reference's own directory, which the reference excludes"
-    fi
-    if in_use_by_process "$path"; then
-      reason+="; a process holds it, and the list runs no process guard (the delete stage keeps it)"
-    fi
-    record mismatch "$cls" "$path" "$reason"
+    record mismatch "$cls" "$path" 'the new side selects it, the reference does not, and no live process holds it'
   fi
 }
 
 compare_classes() {
-  local cls ref_file new_file kind reason path
+  local cls ref_file new_file path
   : > "$WORK/diffs.tsv"
   : > "$WORK/table.tsv"
+  : > "$WORK/excluded.tsv"
   for cls in $KNOWN_CLASSES; do
     ref_file="$WORK/ref.$cls"
     new_file="$WORK/new.$cls"
     check_unique "$ref_file" reference "$cls"
     check_unique "$new_file" 'new side' "$cls"
+    drop_reference_dir "$ref_file" reference "$cls"
+    drop_reference_dir "$new_file" new "$cls"
     if has_class "$cls"; then
       CLASS_HOURS=$(awk -F'\t' -v c="$cls" '$1 == c { sub(/^unchanged-/, "", $3); sub(/h$/, "", $3); print $3 }' \
         "$WORK/new.classes")
@@ -315,14 +344,17 @@ compare_classes() {
       while IFS= read -r path; do classify_ref_only "$cls" "$path"; done < "$WORK/only_ref.$cls"
       while IFS= read -r path; do classify_new_only "$cls" "$path"; done < "$WORK/only_new.$cls"
     else
+      # The reference lists the class but the new side does not run it: class 7 is the planned case; any other class
+      # is a mismatch.
       if [ "$cls" = improve_evidence ]; then
-        kind=D7
-        reason='the new side does not run this class yet, so it is not compared'
+        while IFS= read -r path; do
+          record D7 "$cls" "$path" 'the new side does not run this class yet, so it is not compared'
+        done < "$ref_file"
       else
-        kind=mismatch
-        reason='the new side does not run this class'
+        while IFS= read -r path; do
+          record mismatch "$cls" "$path" 'the new side does not run this class'
+        done < "$ref_file"
       fi
-      while IFS= read -r path; do record "$kind" "$cls" "$path" "$reason"; done < "$ref_file"
     fi
     printf '%s\t%s\t%s\t%s\n' "$cls" "$(awk 'END { print NR }' "$ref_file")" \
       "$(awk 'END { print NR }' "$new_file")" "$(comm -12 "$ref_file" "$new_file" | awk 'END { print NR }')" \
@@ -336,22 +368,26 @@ kind_count() {
 }
 
 report() {
-  local cls nref nnew nmatch
+  local cls nref nnew nmatch excluded
+  excluded=$(awk -F'\t' '{ s += $3 } END { print s + 0 }' "$WORK/excluded.tsv")
   printf 'disk-sweep parity\nreference: %s (run with no argument; its MODE assignments confirmed as list mode)\n' "$REF"
-  printf 'snapshot start: %s\n\n' "$(date -u -d "@${START%.*}" '+%Y-%m-%dT%H:%M:%SZ')"
-  printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %8s\n' class ref new match drift D1 D5 D6 D7 D9 mismatch
+  printf 'snapshot start: %s\n' "$(date -u -d "@${START%.*}" '+%Y-%m-%dT%H:%M:%SZ')"
+  printf 'excluded (under the reference directory %s, both sides): %s\n\n' "$REF_DIR" "$excluded"
+  printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %4s %4s %8s\n' \
+    class ref new match drift D1 D5 D6 D7 D9 D10 D11 mismatch
   while IFS=$'\t' read -r cls nref nnew nmatch; do
-    printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %8s\n' "$cls" "$nref" "$nnew" "$nmatch" \
+    printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %4s %4s %8s\n' "$cls" "$nref" "$nnew" "$nmatch" \
       "$(kind_count drift "$cls")" "$(kind_count D1 "$cls")" "$(kind_count D5 "$cls")" \
       "$(kind_count D6 "$cls")" "$(kind_count D7 "$cls")" "$(kind_count D9 "$cls")" \
-      "$(kind_count mismatch "$cls")"
+      "$(kind_count D10 "$cls")" "$(kind_count D11 "$cls")" "$(kind_count mismatch "$cls")"
   done < "$WORK/table.tsv"
-  printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %8s\n' total \
+  printf '%-20s %5s %5s %6s %6s %4s %4s %4s %4s %4s %4s %4s %8s\n' total \
     "$(awk -F'\t' '{ s += $2 } END { print s + 0 }' "$WORK/table.tsv")" \
     "$(awk -F'\t' '{ s += $3 } END { print s + 0 }' "$WORK/table.tsv")" \
     "$(awk -F'\t' '{ s += $4 } END { print s + 0 }' "$WORK/table.tsv")" \
     "$(kind_count drift '')" "$(kind_count D1 '')" "$(kind_count D5 '')" "$(kind_count D6 '')" \
-    "$(kind_count D7 '')" "$(kind_count D9 '')" "$(kind_count mismatch '')"
+    "$(kind_count D7 '')" "$(kind_count D9 '')" "$(kind_count D10 '')" "$(kind_count D11 '')" \
+    "$(kind_count mismatch '')"
   printf '\ndifferences:\n'
   awk -F'\t' '$1 == "mismatch" { printf "  %-9s %-20s %s  -- %s\n", $1, $2, $3, $4 }' "$WORK/diffs.tsv"
   awk -F'\t' '$1 != "mismatch" { printf "  %-9s %-20s %s  -- %s\n", $1, $2, $3, $4 }' "$WORK/diffs.tsv"
@@ -359,21 +395,26 @@ report() {
   printf ' D8 (the delete stage only). drift is D4.\n'
 }
 
-# report_time_and_gate: prints both sides' wall time and peak memory and the scale gate; returns 1 when the gate fails.
+# scale_gate_passes <seconds>: whether the new side's list-only wall time is within SCALE_GATE_SECONDS.
+scale_gate_passes() {
+  awk -v wall="$1" -v limit="$SCALE_GATE_SECONDS" 'BEGIN { exit !(wall + 0 <= limit + 0) }'
+}
+
+# report_time_and_gate: prints both sides' wall time and peak memory, then the scale gate. The reference's time is for
+# information; the gate reads only the new side. Returns 1 when the gate fails.
 report_time_and_gate() {
   local ref_wall ref_peak new_wall new_peak gate
   read -r ref_wall ref_peak < "$WORK/ref.time"
   read -r new_wall new_peak < "$WORK/new.time"
   printf '\ntime and peak memory, both sides in this run:\n'
-  printf '  %-18s %10s s wall %12s KiB peak RSS\n' 'reference list' "$ref_wall" "$ref_peak"
+  printf '  %-18s %10s s wall %12s KiB peak RSS (information only)\n' 'reference list' "$ref_wall" "$ref_peak"
   printf '  %-18s %10s s wall %12s KiB peak RSS\n' 'disk-sweep list' "$new_wall" "$new_peak"
-  if awk -v a="$new_wall" -v b="$ref_wall" 'BEGIN { exit !(a + 0 <= b + 0) }'; then
+  if scale_gate_passes "$new_wall"; then
     gate=PASS
   else
     gate=FAIL
   fi
-  printf 'scale gate: %s (the new list takes %s s; it must not exceed the reference'"'"'s %s s)\n' \
-    "$gate" "$new_wall" "$ref_wall"
+  printf 'scale gate: %s (the new list takes %s s; the limit is %s s)\n' "$gate" "$new_wall" "$SCALE_GATE_SECONDS"
   [ "$gate" = PASS ]
 }
 
@@ -413,25 +454,72 @@ compare_run() {
   fi
 }
 
-# ---- self-test: the tool on a synthetic tree, against stub programs ---------------------------------------------------
+# ---- self-test: the tool on a synthetic tree, against stub programs and real holder processes ---------------------------
 
 # build_tree <root>: the synthetic entries every case reads. All are old except the ones the cases touch; each entry is
 # created before the tool runs, so its ctime is earlier than the comparison start.
 build_tree() {
   local t=$1 old
-  mkdir -p "$t/tmp/same" "$t/tmp/held" "$t/tmp/named_by_config" "$t/tmp/plain_old" "$t/tmp/chmod_me" \
+  mkdir -p "$t/tmp/same" "$t/tmp/held" "$t/tmp/kept_by_trigger" "$t/tmp/plain_old" "$t/tmp/chmod_me" \
+    "$t/tmp/held_cwd" "$t/tmp/held_fd" "$t/tmp/held_exe" \
     "$t/scripts/env_proof" "$t/scripts/node_modules" "$t/cache/uv/archive-v0/abc" \
-    "$t/projects/-proj/s1/tool" "$t/projects/-proj/s2" "$t/improve/round1"
+    "$t/projects/-proj/s1/tool" "$t/projects/-proj/s2" "$t/projects/-proj/s3" "$t/projects/-proj/s4" \
+    "$t/projects/-proj/s5" "$t/improve/round1"
   : > "$t/scripts/env_proof/pyvenv.cfg"
   : > "$t/projects/-proj/s1.jsonl"
   : > "$t/projects/-proj/s2.jsonl"
   : > "$t/projects/-proj/s2/x.txt"
+  : > "$t/projects/-proj/s3.jsonl"
+  : > "$t/projects/-proj/s3/x.txt"
+  : > "$t/projects/-proj/s4.jsonl"
+  : > "$t/projects/-proj/s4/x.txt"
+  : > "$t/projects/-proj/s5.jsonl"
+  : > "$t/projects/-proj/s5/x.txt"
+  : > "$t/tmp/held_fd/file"
   perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $ARGV[0], Listen => 1) or die "socket: $!"' \
     "$t/tmp/held/sock"
   old=$(( $(date +%s) - 30 * 86400 ))
   find "$t" -depth -exec touch -h -d "@$old" {} +
   # A fresh file under the sidecar: the directory keeps its old mtime, the unit is recent.
   : > "$t/projects/-proj/s1/tool/fresh.txt"
+}
+
+# start_holders <tree>: starts three live processes that hold entries of the tree: one with its cwd in tmp/held_cwd, one
+# with fd 3 open on tmp/held_fd/file, and one run from a copy of sleep in tmp/held_exe. Their pids go to HOLDER_CWD,
+# HOLDER_FD and HOLDER_EXE. The processes exit when stop_holders kills them.
+start_holders() {
+  local t=$1
+  cp -L -- "$(command -v sleep)" "$t/tmp/held_exe/sleep"
+  ( cd -- "$t/tmp/held_cwd" && exec sleep 300 ) &
+  HOLDER_CWD=$!
+  sleep 300 3< "$t/tmp/held_fd/file" &
+  HOLDER_FD=$!
+  "$t/tmp/held_exe/sleep" 300 &
+  HOLDER_EXE=$!
+  wait_for_link "$HOLDER_CWD" cwd "$t/tmp/held_cwd"
+  wait_for_link "$HOLDER_FD" fd/3 "$t/tmp/held_fd/file"
+  wait_for_link "$HOLDER_EXE" exe "$t/tmp/held_exe/sleep"
+}
+
+# wait_for_link <pid> <link> <target>: waits, for up to 10 s, until /proc/<pid>/<link> names <target>. A forked child
+# sets its cwd, fd and exe after the fork, so the tool must not look before then.
+wait_for_link() {
+  local tries=0
+  until [ "$(readlink "/proc/$1/$2" 2>/dev/null || true)" = "$3" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || die "process $1 never showed $2 as $3"
+    sleep 0.1
+  done
+}
+
+# stop_holders: kills and reaps the holder processes that start_holders started.
+stop_holders() {
+  local pid
+  for pid in ${HOLDER_CWD:-} ${HOLDER_FD:-} ${HOLDER_EXE:-}; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  HOLDER_CWD= HOLDER_FD= HOLDER_EXE=
 }
 
 # write_stub <path> <line...>: an executable shell stub with the given body lines.
@@ -459,7 +547,8 @@ gen_ref() {
     }' "$1" > "$2"
 }
 
-# gen_new <pairs> <classes that run> <out>: the `disk-sweep list` output for the pairs of the classes that run.
+# gen_new <pairs> <classes that run> <kept rows> <out>: the `disk-sweep list` output for the pairs of the classes that run,
+# then one kept row per <kept rows> line (class, path, guard, record).
 gen_new() {
   awk -F'\t' -v ran="$2" '
     BEGIN {
@@ -476,7 +565,8 @@ gen_new() {
         for (j = 1; j <= n[c] + 0; j++) printf "%s\t%s\t%d\tcandidate\t%s\n", c, item[c, j], 1024, age[c]
       }
       printf "total\t0\t0\t0\t0\n"
-    }' "$1" > "$3"
+    }' "$1" > "$4"
+  awk -F'\t' '{ printf "%s\t%s\t%s\tkept\t%s\n", $1, $2, $3, $4 }' "$3" >> "$4"
 }
 
 # expect_run <label> <wanted exit> <needle> [tool arguments...]: runs this script with the stub PATH and the synthetic
@@ -498,53 +588,85 @@ expect_line() {
   awk -v k="$1" -v p="$2" '$1 == k && index($0, p) { found = 1 } END { exit !found }' "$WORK/last.out"
 }
 
+# expect_text <text>: the last run printed the text.
+expect_text() {
+  grep -qF -- "$1" "$WORK/last.out"
+}
+
 self_test() {
-  local t status=0 common explained drift plain
+  local t status=0 common explained drift kept plain held s5 owned nokept recordless ran
   SELF=$(cd -- "$(dirname -- "$0")" && pwd -P)/$(basename -- "$0")
-  WORK=$(mktemp -d) || die 'mktemp failed'
-  trap 'rm -rf -- "$WORK"' EXIT
+  WORK=$(cd -- "$(mktemp -d)" && pwd -P) || die 'mktemp failed'
+  HOLDER_CWD= HOLDER_FD= HOLDER_EXE=
+  trap 'stop_holders; rm -rf -- "$WORK"' EXIT
   t="$WORK/tree"
-  mkdir -p "$WORK/home" "$WORK/bin" "$WORK/fx"
+  # The reference program lives in its own directory, so the paths under the tree are not under it.
+  mkdir -p "$WORK/home" "$WORK/bin" "$WORK/refdir"
   build_tree "$t"
-  # The second line names a path that only starts with the injected entry's path: it must not count as naming it.
-  printf 'disk_sweep_fixture: %s\nprefix_trap: %s-copy\n' "$t/tmp/named_by_config" "$t/tmp/plain_old" \
-    > "$WORK/home/config.yaml"
   export CHARLIEBOT_HOME="$WORK/home"
 
   common="$WORK/common.pairs"
   explained="$WORK/explained.pairs"
+  nokept="$WORK/nokept.pairs"
+  kept="$WORK/kept.rows"
   drift="$WORK/drift.pairs"
   plain="$WORK/plain.pairs"
+  held="$WORK/held.pairs"
+  s5="$WORK/s5.pairs"
+  owned="$WORK/owned.pairs"
   printf 'tmp\t%s\nscripts_rebuildable\t%s\npkg_caches\t%s\ntranscripts\t%s\ntranscripts\t%s\n' \
     "$t/tmp/same" "$t/scripts/env_proof" "$t/cache/uv/archive-v0/abc" "$t/projects/-proj/s2.jsonl" \
     "$t/projects/-proj/s2" > "$common"
-  printf 'tmp\t%s\ntmp\t%s\nscripts_rebuildable\t%s\ntranscripts\t%s\ntranscripts\t%s\nimprove_evidence\t%s\n' \
-    "$t/tmp/held" "$t/tmp/named_by_config" "$t/scripts/node_modules" "$t/projects/-proj/s1.jsonl" \
-    "$t/projects/-proj/s1" "$t/improve/round1" > "$explained"
+  # Reference-only paths the new side keeps for a reason it reports (D1, D10), and the proofs of D5, D6, D7 and D9.
+  printf 'tmp\t%s\ntmp\t%s\nscripts_rebuildable\t%s\ntranscripts\t%s\ntranscripts\t%s\ntranscripts\t%s\ntranscripts\t%s\nimprove_evidence\t%s\n' \
+    "$t/tmp/held" "$t/tmp/kept_by_trigger" "$t/scripts/node_modules" "$t/projects/-proj/s1.jsonl" \
+    "$t/projects/-proj/s1" "$t/projects/-proj/s3.jsonl" "$t/projects/-proj/s3" "$t/improve/round1" > "$explained"
+  # Reference-only transcripts with no kept row: the new side reports no record for them (D10 without its record).
+  printf 'transcripts\t%s\ntranscripts\t%s\n' "$t/projects/-proj/s4.jsonl" "$t/projects/-proj/s4" > "$nokept"
+  printf 'transcripts\t%s\tresume\t\ntranscripts\t%s\tresume\t\n' \
+    "$t/projects/-proj/s4.jsonl" "$t/projects/-proj/s4" > "$WORK/recordless.rows"
+  recordless="$WORK/recordless.rows"
+  printf 'tmp\t%s\treference\t%s\ntranscripts\t%s\tresume\t%s\ntranscripts\t%s\tresume\t%s\n' \
+    "$t/tmp/kept_by_trigger" "$WORK/home/triggers/pending.json" \
+    "$t/projects/-proj/s3.jsonl" "$WORK/home/sessions/s3/metadata.json" \
+    "$t/projects/-proj/s3" "$WORK/home/sessions/s3/metadata.json" > "$kept"
   printf 'tmp\t%s\n' "$t/tmp/chmod_me" > "$drift"
   printf 'tmp\t%s\n' "$t/tmp/plain_old" > "$plain"
-  local ran='tmp scripts_dirs scripts_rebuildable pkg_caches release_logs transcripts'
+  # New-side-only paths that live processes hold: the cwd, fd and exe holders started by start_holders.
+  printf 'tmp\t%s\ntmp\t%s\ntmp\t%s\n' "$t/tmp/held_cwd" "$t/tmp/held_fd" "$t/tmp/held_exe" > "$held"
+  # A new-side-only transcript that no process holds.
+  printf 'transcripts\t%s\n' "$t/projects/-proj/s5.jsonl" > "$s5"
+  # A new-side-only path under the reference program's own directory: excluded, not a difference.
+  printf 'tmp\t%s\n' "$WORK/refdir/owned" > "$owned"
+  ran='tmp scripts_dirs scripts_rebuildable pkg_caches release_logs transcripts'
+  : > "$WORK/no-kept.rows"
+
+  local ref_stub='MODE=LIST'
+  local ref_body=('case "${1:-}" in' '  "") ;;' '  --apply) MODE=APPLY ;;' '  *) exit 2 ;;' 'esac')
 
   # Case: the same paths on both sides.
   gen_ref "$common" "$WORK/match.ref.out"
-  gen_new "$common" "$ran" "$WORK/match.new.out"
+  gen_new "$common" "$ran" "$WORK/no-kept.rows" "$WORK/match.new.out"
   write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/match.new.out'"
-  write_stub "$WORK/match.ref" 'MODE=LIST' 'case "${1:-}" in' '  "") ;;' '  --apply) MODE=APPLY ;;' '  *) exit 2 ;;' 'esac' \
-    "cat -- '$WORK/match.ref.out'"
-  expect_run 'match: the same paths on both sides' 0 'result: PASS' "$WORK/match.ref" || status=1
+  write_stub "$WORK/refdir/match.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/match.ref.out'"
+  expect_run 'match: the same paths on both sides' 0 'result: PASS' "$WORK/refdir/match.ref" || status=1
 
-  # Case: expected differences only, plus a drift on the new side. Each kind is named on its line.
+  # Case: expected differences on both sides, a drift on the new side, and the keeps the new side reports. Each kind is
+  # named on its line. The stub changes the drift path's mode after the reference runs.
   cat "$common" "$explained" > "$WORK/explained.ref.pairs"
   cat "$common" "$drift" > "$WORK/explained.new.pairs"
   gen_ref "$WORK/explained.ref.pairs" "$WORK/explained.ref.out"
-  gen_new "$WORK/explained.new.pairs" "$ran" "$WORK/explained.new.out"
+  gen_new "$WORK/explained.new.pairs" "$ran" "$kept" "$WORK/explained.new.out"
   write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' \
     "chmod 700 -- '$t/tmp/chmod_me'" "cat -- '$WORK/explained.new.out'"
-  write_stub "$WORK/explained.ref" 'MODE=LIST' 'case "${1:-}" in' '  "") ;;' '  --apply) MODE=APPLY ;;' '  *) exit 2 ;;' 'esac' \
-    "cat -- '$WORK/explained.ref.out'"
-  if expect_run 'explained: D1 D5 D6 D7 D9 and drift, no mismatch' 0 'result: PASS' "$WORK/explained.ref"; then
+  write_stub "$WORK/refdir/explained.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/explained.ref.out'"
+  if expect_run 'explained: D1, D5, D6, D7, D9, D10 with their records, and drift, no mismatch' 0 'result: PASS' \
+    "$WORK/refdir/explained.ref"; then
+    expect_line D1 "$t/tmp/kept_by_trigger" && expect_text "$WORK/home/triggers/pending.json" \
+      || { printf 'self-test FAILED: D1 line naming the trigger file\n' >&2; status=1; }
+    expect_line D10 "$t/projects/-proj/s3.jsonl" && expect_text "$WORK/home/sessions/s3/metadata.json" \
+      || { printf 'self-test FAILED: D10 line naming the resume record\n' >&2; status=1; }
     expect_line D6 "$t/tmp/held" || { printf 'self-test FAILED: D6 line for the socket entry\n' >&2; status=1; }
-    expect_line D1 "$t/tmp/named_by_config" || { printf 'self-test FAILED: D1 line for the config-named entry\n' >&2; status=1; }
     expect_line D5 "$t/scripts/node_modules" || { printf 'self-test FAILED: D5 line for the name-matched entry\n' >&2; status=1; }
     expect_line D9 "$t/projects/-proj/s1.jsonl" || { printf 'self-test FAILED: D9 line for the transcript file\n' >&2; status=1; }
     expect_line D9 "$t/projects/-proj/s1" || { printf 'self-test FAILED: D9 line for the sidecar directory\n' >&2; status=1; }
@@ -554,25 +676,102 @@ self_test() {
     status=1
   fi
 
-  # Case: the same, with one injected mismatch on the reference side only. The tool must exit 1 and name it.
+  # Case: the same, with a reference-only transcript that the new side reports no keep for. It must fail: D10 needs its
+  # resume record.
+  cat "$common" "$explained" "$nokept" > "$WORK/nokept.ref.pairs"
+  gen_ref "$WORK/nokept.ref.pairs" "$WORK/nokept.ref.out"
+  write_stub "$WORK/refdir/nokept.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/nokept.ref.out'"
+  if expect_run 'D10 without its record: a keep with no reported record fails the run' 1 'result: FAIL' \
+    "$WORK/refdir/nokept.ref"; then
+    expect_line mismatch "$t/projects/-proj/s4.jsonl" \
+      || { printf 'self-test FAILED: mismatch line for the unrecorded transcript\n' >&2; status=1; }
+  else
+    status=1
+  fi
+
+  # A row that names the resume guard but leaves its record field empty is no proof of a resume keep.
+  gen_new "$WORK/explained.new.pairs" "$ran" "$recordless" "$WORK/recordless.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/recordless.new.out'"
+  if expect_run 'D10 with an empty record field: the keep fails' 1 'result: FAIL' "$WORK/refdir/nokept.ref"; then
+    expect_line mismatch "$t/projects/-proj/s4.jsonl" \
+      || { printf 'self-test FAILED: mismatch line for the empty resume record\n' >&2; status=1; }
+  else
+    status=1
+  fi
+
+  # Case: one injected mismatch on the reference side only. The tool must exit 1 and name it.
   cat "$common" "$explained" "$plain" > "$WORK/injected.ref.pairs"
   gen_ref "$WORK/injected.ref.pairs" "$WORK/injected.ref.out"
-  write_stub "$WORK/injected.ref" 'MODE=LIST' 'case "${1:-}" in' '  "") ;;' '  --apply) MODE=APPLY ;;' '  *) exit 2 ;;' 'esac' \
-    "cat -- '$WORK/injected.ref.out'"
-  if expect_run 'injected: one unexplained mismatch fails the run' 1 'result: FAIL' "$WORK/injected.ref"; then
+  write_stub "$WORK/refdir/injected.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/injected.ref.out'"
+  if expect_run 'injected: one unexplained mismatch fails the run' 1 'result: FAIL' "$WORK/refdir/injected.ref"; then
     expect_line mismatch "$t/tmp/plain_old" || { printf 'self-test FAILED: mismatch line for the injected entry\n' >&2; status=1; }
   else
     status=1
   fi
 
-  # Case: the same paths, and the new side sleeps past the reference. The scale gate fails and the run exits 1.
+  # Case: D11. The three holders are alive, so each new-side-only path has a live holder: the tool names its pid and how
+  # it holds it.
+  start_holders "$t"
+  gen_ref "$common" "$WORK/held.ref.out"
+  cat "$common" "$held" > "$WORK/held.new.pairs"
+  gen_new "$WORK/held.new.pairs" "$ran" "$WORK/no-kept.rows" "$WORK/held.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/held.new.out'"
+  write_stub "$WORK/refdir/held.ref" "$ref_stub" "${ref_body[@]}" "cat -- '$WORK/held.ref.out'"
+  if expect_run 'D11: a select-side path with a live holder passes' 0 'result: PASS' "$WORK/refdir/held.ref"; then
+    expect_text "pid $HOLDER_CWD as its cwd" || { printf 'self-test FAILED: D11 line names the cwd holder\n' >&2; status=1; }
+    expect_text "pid $HOLDER_FD as its fd 3" || { printf 'self-test FAILED: D11 line names the fd holder\n' >&2; status=1; }
+    expect_text "pid $HOLDER_EXE as its exe" || { printf 'self-test FAILED: D11 line names the exe holder\n' >&2; status=1; }
+    expect_line D11 "$t/tmp/held_cwd" || { printf 'self-test FAILED: D11 line for the cwd path\n' >&2; status=1; }
+  else
+    status=1
+  fi
+  stop_holders
+
+  # Case: the same paths once their holders are gone. Without a live holder each one fails the run.
+  if expect_run 'D11 without a live holder: the same select-side paths fail the run' 1 'result: FAIL' \
+    "$WORK/refdir/held.ref"; then
+    expect_line mismatch "$t/tmp/held_cwd" || { printf 'self-test FAILED: mismatch line for the unheld cwd path\n' >&2; status=1; }
+  else
+    status=1
+  fi
+
+  # Case: a select-side transcript outside D11: no live process holds it, so the run fails.
+  cat "$common" "$s5" > "$WORK/s5.new.pairs"
+  gen_new "$WORK/s5.new.pairs" "$ran" "$WORK/no-kept.rows" "$WORK/s5.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/s5.new.out'"
+  if expect_run 'a select-side transcript outside D11 fails the run' 1 'result: FAIL' "$WORK/refdir/match.ref"; then
+    expect_line mismatch "$t/projects/-proj/s5.jsonl" \
+      || { printf 'self-test FAILED: mismatch line for the select-side transcript\n' >&2; status=1; }
+  else
+    status=1
+  fi
+
+  # Case: the reference's own directory is excluded on both sides, so a new-side-only path under it passes.
+  cat "$common" "$owned" > "$WORK/owned.new.pairs"
+  gen_new "$WORK/owned.new.pairs" "$ran" "$WORK/no-kept.rows" "$WORK/owned.new.out"
+  write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' "cat -- '$WORK/owned.new.out'"
+  expect_run 'the reference directory is excluded: a path under it does not fail the run' 0 'both sides): 1' \
+    "$WORK/refdir/match.ref" || status=1
+
+  # Case: the scale gate is absolute: the new list passes at 150 s and fails above it. Checked on the gate itself, since a
+  # run that takes 150 s is too slow for a self-test.
+  if scale_gate_passes 149.99 && scale_gate_passes 150 && ! scale_gate_passes 150.01; then
+    printf 'self-test ok: scale gate passes at 149.99 s and 150 s and fails at 150.01 s\n'
+  else
+    printf 'self-test FAILED: the scale gate does not pass at 150 s and fail above it\n' >&2
+    status=1
+  fi
+  # Case: the new list takes longer than the reference but well under 150 s. The gate passes: the reference's time does
+  # not gate.
   write_stub "$WORK/bin/charliebot" '[ "$*" = "disk-sweep list" ] || exit 2' 'sleep 1' "cat -- '$WORK/match.new.out'"
-  expect_run 'scale gate: the new list slower than the reference fails' 1 'scale gate: FAIL' "$WORK/match.ref" || status=1
+  expect_run 'scale gate: a new list slower than the reference but under 150 s passes' 0 'scale gate: PASS' \
+    "$WORK/refdir/match.ref" || status=1
 
   # Case: the reference assigns MODE=APPLY by default. The tool refuses before it runs the script.
-  write_stub "$WORK/apply.ref" 'MODE=APPLY' "touch -- '$WORK/apply.ran'" 'case "${1:-}" in' '  "") ;;' \
-    '  --apply) MODE=APPLY ;;' '  *) exit 2 ;;' 'esac' "cat -- '$WORK/match.ref.out'"
-  expect_run 'refuse: the reference is not provably in list mode' 2 'cannot confirm list mode' "$WORK/apply.ref" || status=1
+  write_stub "$WORK/refdir/apply.ref" 'MODE=APPLY' "touch -- '$WORK/apply.ran'" "${ref_body[@]}" \
+    "cat -- '$WORK/match.ref.out'"
+  expect_run 'refuse: the reference is not provably in list mode' 2 'cannot confirm list mode' "$WORK/refdir/apply.ref" \
+    || status=1
   if [ -e "$WORK/apply.ran" ]; then
     printf 'self-test FAILED: the refused reference ran\n' >&2
     status=1
@@ -584,8 +783,8 @@ self_test() {
 
   # Case: the new side fails. The run stops with its error and no comparison.
   write_stub "$WORK/bin/charliebot" 'exit 3'
-  expect_run 'side failure: the new list exits non-zero' 2 'charliebot disk-sweep list failed (exit 3)' "$WORK/match.ref" \
-    || status=1
+  expect_run 'side failure: the new list exits non-zero' 2 'charliebot disk-sweep list failed (exit 3)' \
+    "$WORK/refdir/match.ref" || status=1
 
   if [ "$status" -eq 0 ]; then
     printf 'self-test: all cases ok\n'

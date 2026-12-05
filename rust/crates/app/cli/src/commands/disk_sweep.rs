@@ -23,7 +23,8 @@ struct DiskSweepCli {
 enum DiskSweepVerb {
   /// Print every worktree candidate as a TSV row (class, path, freed_bytes, action, reason), then a total line, then
   /// the standing classes: one `class` line per class that ran (name, candidate count, bytes, age line), then one row
-  /// per candidate (class, path, bytes, candidate, age line)
+  /// per candidate (class, path, bytes, candidate, age line), then one `kept` row per path a guard keeps (class, path,
+  /// guard `resume` or `reference`, kept, the record file that names the path)
   List,
 }
 

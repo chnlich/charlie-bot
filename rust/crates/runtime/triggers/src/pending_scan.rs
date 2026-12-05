@@ -3,17 +3,17 @@
 //! partial list.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use charliebot_store::layout;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 
-/// Every pending trigger under `sessions_root`, one session directory at a time in name order. A session without a
-/// trigger directory has none. A sessions directory that cannot be listed, or a trigger file that does not read as a
-/// trigger record, is an error. This scan reads each listed file directly: the shared trigger-directory memo skips a
-/// file that vanishes between listing and stat, but a guard must fail on that partial read.
-pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<PendingTrigger>> {
+/// Every pending trigger under `sessions_root` with the path of its file, one session directory at a time in name order.
+/// A session without a trigger directory has none. A sessions directory that cannot be listed, or a trigger file that
+/// does not read as a trigger record, is an error. This scan reads each listed file directly: the shared trigger-directory
+/// memo skips a file that vanishes between listing and stat, but a guard must fail on that partial read.
+pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<(PathBuf, PendingTrigger)>> {
   let listing = || format!("reading sessions directory {}", sessions_root.display());
   let mut session_dirs = Vec::new();
   for entry in fs::read_dir(sessions_root).with_context(listing)? {
@@ -43,7 +43,7 @@ pub fn pending_in_sessions(sessions_root: &Path) -> Result<Vec<PendingTrigger>> 
     for path in paths {
       let trigger = trigger_files::read_trigger(&path)?;
       if trigger.status == TriggerStatus::Pending {
-        pending.push(trigger);
+        pending.push((path, trigger));
       }
     }
   }

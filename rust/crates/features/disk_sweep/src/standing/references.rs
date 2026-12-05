@@ -13,25 +13,41 @@ use serde_json::Value;
 
 use super::types::Candidate;
 
+/// A record that names paths, with the file it was read from: the file is what a keep report names.
+pub(super) struct NamingRecord {
+  pub(super) source: PathBuf,
+  pub(super) value: Value,
+}
+
 /// The records the guard matches: each pending trigger, the host config file if present, and every YAML file directly
 /// under `config.d/cron.d/`. A missing host config or cron directory names nothing.
-pub(super) fn load(home: &Path, sessions: &Path) -> Result<Vec<Value>> {
+pub(super) fn load(home: &Path, sessions: &Path) -> Result<Vec<NamingRecord>> {
   let mut records = Vec::new();
-  for trigger in pending_in_sessions(sessions)? {
-    records.push(serde_json::to_value(&trigger).context("encoding a pending trigger")?);
+  for (source, trigger) in pending_in_sessions(sessions)? {
+    let value = serde_json::to_value(&trigger).context("encoding a pending trigger")?;
+    records.push(NamingRecord { source, value });
   }
-  if let Some(host_config) = read_optional_yaml(&home.join(CONFIG_FILENAME))? {
-    records.push(host_config);
+  let host_config = home.join(CONFIG_FILENAME);
+  if let Some(value) = read_optional_yaml(&host_config)? {
+    records.push(NamingRecord { source: host_config, value });
   }
   for file in cron_files(&home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME))? {
-    records.push(read_yaml(&file)?);
+    let value = read_yaml(&file)?;
+    records.push(NamingRecord { source: file, value });
   }
   Ok(records)
 }
 
-/// Whether a unit is named by a record: any of its paths is written in one.
-pub(super) fn names(records: &[Value], unit: &[Candidate]) -> bool {
-  unit.iter().any(|candidate| crate::references::names(records, &candidate.path))
+/// The file of the first record that names a member of `unit`, or `None` when no record names one. A member is named
+/// when a record writes its path, as `~/…`, absolutely or by its real path.
+pub(super) fn naming(records: &[NamingRecord], unit: &[Candidate]) -> Option<PathBuf> {
+  unit.iter().find_map(|candidate| {
+    let forms = crate::references::path_forms(&candidate.path);
+    records
+      .iter()
+      .find(|record| crate::references::value_names(&record.value, &forms))
+      .map(|record| record.source.clone())
+  })
 }
 
 /// The YAML file at `path` as a JSON value. A file that cannot be read or parsed is an error.

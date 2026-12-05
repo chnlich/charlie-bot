@@ -13,6 +13,7 @@ pub mod deadline;
 mod evidence;
 mod guard_records;
 mod guards;
+mod kept;
 mod keys;
 mod pkg_caches;
 mod rebuildable;
@@ -40,6 +41,7 @@ pub use apply::{ApplyContext, ApplyOutcome, apply};
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use deadline::Deadline;
 use guard_records::GuardRecords;
+pub use kept::{Guard, Kept};
 use roots::{children_of, expanded};
 use types::ClassScan;
 pub use types::{Candidate, ClassSelection, Inputs};
@@ -96,11 +98,19 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
       break;
     }
     let scan = select_class(class, settings, &protected, &inputs, deadline, &records)?;
-    // A candidate that a record names is kept. A transcript unit is judged whole by its class before this point.
-    let mut candidates = scan.candidates;
-    candidates.retain(|candidate| !references::names(&records.references, std::slice::from_ref(candidate)));
+    // A candidate that a record names is kept, and the record is reported. A transcript unit is judged whole by its
+    // class before this point, so its members are never split here.
+    let mut candidates = Vec::new();
+    let mut kept = scan.kept;
+    for candidate in scan.candidates {
+      match references::naming(&records.references, std::slice::from_ref(&candidate)) {
+        Some(record) => kept.push(Kept::of(class, &candidate.path, Guard::Reference, &record)),
+        None => candidates.push(candidate),
+      }
+    }
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
-    classes.push(ClassSelection { class, unchanged_hours: settings.unchanged_hours, candidates });
+    kept.sort_by(|left, right| left.path.cmp(&right.path));
+    classes.push(ClassSelection { class, unchanged_hours: settings.unchanged_hours, candidates, kept });
     if scan.expired {
       expired = true;
       break;
@@ -117,7 +127,7 @@ pub fn current_uid() -> u32 {
 }
 
 /// The lines `disk-sweep list` prints for the standing classes. Each class that ran has a `class` line with its count
-/// and bytes, then one row per candidate. Nothing here is removed.
+/// and bytes, then one row per candidate, then one `kept` row per path a guard keeps. Nothing here is removed.
 pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   let mut lines = Vec::new();
   for selection in selections {
@@ -128,6 +138,7 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
     for candidate in &selection.candidates {
       lines.push(format!("{name}\t{}\t{}\tcandidate\t{age}", paths::display(&candidate.path), candidate.bytes));
     }
+    lines.extend(selection.kept.iter().map(kept::row));
   }
   lines
 }
@@ -183,7 +194,7 @@ fn children_candidates(
     let real_root = paths::realpath(&root);
     for child in children {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, expired: true });
+        return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
       }
       if !admits(&child.metadata) {
         continue;
@@ -198,5 +209,5 @@ fn children_candidates(
       candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(ClassScan { candidates, expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
 }

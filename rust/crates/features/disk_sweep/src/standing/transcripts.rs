@@ -16,6 +16,7 @@ use walkdir::WalkDir;
 use super::age::{self, TreeScan};
 use super::deadline::Deadline;
 use super::guard_records::GuardRecords;
+use super::kept::{Guard, Kept};
 use super::roots::expanded;
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys, references, resume_guard};
@@ -63,7 +64,8 @@ impl Layout {
 }
 
 /// The candidates of the transcript roots in `settings`: each unit that the age line, the socket guard, the resume guard
-/// and the reference guard keep. The deadline is checked before each unit, so a run that stops returns the units it has,
+/// and the reference guard keep. A unit a resume id or a reference record keeps is reported in `kept`, each member with
+/// the record that names it. The deadline is checked before each unit, so a run that stops returns the units it has,
 /// with `expired` set.
 pub(super) fn select(
   settings: &ClassConfig,
@@ -74,21 +76,22 @@ pub(super) fn select(
 ) -> Result<ClassScan> {
   let hours = keys::unchanged_hours(ClassName::Transcripts, settings)?;
   let mut candidates = Vec::new();
+  let mut kept = Vec::new();
   for configured in keys::roots(ClassName::Transcripts, settings)? {
     for root in matching_roots(&expanded(configured))? {
       let layout = Layout::of(&root)?;
       let real_root = paths::realpath(&root);
       for members in unit_members(layout, &root, &real_root, protected)?.into_values() {
         if deadline.expired() {
-          return Ok(ClassScan { candidates, expired: true });
+          return Ok(ClassScan { candidates, kept, expired: true });
         }
-        if let Some(unit) = admit(&real_root, &members, protected, hours, inputs, records)? {
+        if let Some(unit) = admit(&real_root, &members, protected, hours, inputs, records, &mut kept)? {
           candidates.extend(unit);
         }
       }
     }
   }
-  Ok(ClassScan { candidates, expired: false })
+  Ok(ClassScan { candidates, kept, expired: false })
 }
 
 /// The directories a configured root names. A `*` in a component matches the names in its directory, as the shell's glob
@@ -192,8 +195,9 @@ fn unit_members(
 }
 
 /// The candidates of one unit, or `None` when the unit is kept: a member is a symbolic link or holds a socket, a member
-/// names a resume id, a record names a member, or the unit changed within the age line. Every member must resolve inside
-/// the root, or the run fails.
+/// names a resume id, a record names a member, or the unit changed within the age line. A unit that a resume id or a
+/// record keeps adds each member to `kept`, with the record that names it. Every member must resolve inside the root,
+/// or the run fails.
 fn admit(
   real_root: &Path,
   members: &[PathBuf],
@@ -201,12 +205,14 @@ fn admit(
   hours: u64,
   inputs: &Inputs,
   records: &GuardRecords,
+  kept: &mut Vec<Kept>,
 ) -> Result<Option<Vec<Candidate>>> {
   let mut owns = Vec::new();
   for member in members {
     owns.push(guards::check_entry(real_root, member, protected)?);
   }
-  if owns.iter().any(|own| resume_guard::names(&records.resume_ids, own)) {
+  if let Some(record) = owns.iter().find_map(|own| resume_guard::names(&records.resume_ids, own)) {
+    keep_members(kept, &owns, Guard::Resume, &record);
     return Ok(None);
   }
   let mut candidates = Vec::new();
@@ -231,14 +237,21 @@ fn admit(
     candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.to_path_buf() });
   }
   match newest {
-    Some(newest)
-      if age::unchanged_longer_than(inputs.now, hours, newest)
-        && !references::names(&records.references, &candidates) =>
-    {
+    Some(newest) if age::unchanged_longer_than(inputs.now, hours, newest) => {
+      if let Some(record) = references::naming(&records.references, &candidates) {
+        let members: Vec<PathBuf> = candidates.iter().map(|candidate| candidate.path.clone()).collect();
+        keep_members(kept, &members, Guard::Reference, &record);
+        return Ok(None);
+      }
       Ok(Some(candidates))
     }
     _ => Ok(None),
   }
+}
+
+/// Adds each path of `members` to `kept` as kept by `guard` through `record`.
+fn keep_members(kept: &mut Vec<Kept>, members: &[PathBuf], guard: Guard, record: &Path) {
+  kept.extend(members.iter().map(|member| Kept::of(ClassName::Transcripts, member, guard, record)));
 }
 
 /// A direct child of a transcript directory: its UTF-8 name, its path, and whether it is a directory itself. A symbolic

@@ -73,7 +73,7 @@ pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], deadline: &D
     units.sort();
     for unit in units {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, expired: true });
+        return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
       }
       if kept.contains(unit) {
         continue;
@@ -88,7 +88,7 @@ pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], deadline: &D
       candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(ClassScan { candidates, expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
 }
 
 /// Whether a directory name is a store group. A name that is not UTF-8 is none of the known groups.

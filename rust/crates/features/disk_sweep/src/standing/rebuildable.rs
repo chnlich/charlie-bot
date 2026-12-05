@@ -43,7 +43,7 @@ pub(super) fn select(
     let real_root = paths::realpath(&root);
     for marked in marked_dirs(&root, markers)? {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, expired: true });
+        return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
       }
       let own = guards::check_entry(&real_root, &marked.path, protected)?;
       let Some(scan) = age::TreeScan::of(&own)? else {
@@ -58,7 +58,7 @@ pub(super) fn select(
       candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(ClassScan { candidates, expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
 }
 
 /// A directory that holds a marker. `git` says it holds a `.git` directory, which `clean_clone` must still prove.

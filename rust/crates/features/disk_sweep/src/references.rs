@@ -36,7 +36,8 @@ pub(crate) fn names(records: &[Value], path: &Path) -> bool {
   records.iter().any(|record| value_names(record, &forms))
 }
 
-fn value_names(value: &Value, forms: &[String]) -> bool {
+/// Whether a string value in `value`, or in any value under it, names a path written in one of `forms`.
+pub(crate) fn value_names(value: &Value, forms: &[String]) -> bool {
   match value {
     Value::String(text) => forms.iter().any(|form| mentions(text, form)),
     Value::Array(items) => items.iter().any(|item| value_names(item, forms)),
@@ -53,7 +54,8 @@ fn mentions(text: &str, form: &str) -> bool {
   })
 }
 
-fn path_forms(path: &Path) -> Vec<String> {
+/// The forms a record may write `path` in: `~/…` when it lies under the home, then the absolute and the real path.
+pub(crate) fn path_forms(path: &Path) -> Vec<String> {
   let absolute = path.to_string_lossy().into_owned();
   let real = paths::realpath(path).to_string_lossy().into_owned();
   let home = paths::expanduser("~");

@@ -2,7 +2,7 @@
 //! `native_session_id` name a transcript that the session continues, so a transcript path that names one is kept. A
 //! record that cannot be read fails the whole run, so no transcript is selected from a partial list.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,24 +18,25 @@ const UUID_LEN: usize = 36;
 /// The suffixes a transcript file or sidecar name carries.
 const TRANSCRIPT_SUFFIXES: [&str; 3] = [".jsonl", ".json", ".d"];
 
-/// The ids the sessions under `sessions` resume: each session's `cc_session_id` and each run record's
-/// `native_session_id`. A session or run without a record names nothing; a missing sessions directory, a record that
-/// is not a JSON object or a run record that does not decode is an error.
-pub(super) fn load(sessions: &Path) -> Result<HashSet<String>> {
-  let mut ids = HashSet::new();
+/// The ids the sessions under `sessions` resume, each with the record file that names it: a session's `cc_session_id`
+/// names its metadata file, and a run record's `native_session_id` names the run's record file. The first record that
+/// names an id is the one kept. A session or run without a record names nothing; a missing sessions directory, a record
+/// that is not a JSON object or a run record that does not decode is an error.
+pub(super) fn load(sessions: &Path) -> Result<HashMap<String, PathBuf>> {
+  let mut ids = HashMap::new();
   for session in directories(sessions).with_context(|| format!("reading sessions directory {}", sessions.display()))? {
     let metadata = layout::metadata_path(&session);
     if let Some(object) = session_object(&metadata)?
       && let Some(id) = cc_session_id(&object, &metadata)?
     {
-      ids.insert(id);
+      ids.entry(id).or_insert_with(|| metadata.clone());
     }
     for run in run_directories(&layout::runs_dir(&session))? {
       let record_path = run.join(RUN_METADATA_NAME);
       match read_run_record_file(&record_path) {
         Ok(record) => {
           if let Some(id) = record.native_session_id.filter(|id| !id.is_empty()) {
-            ids.insert(id);
+            ids.entry(id).or_insert_with(|| record_path.clone());
           }
         }
         Err(MetadataReadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
@@ -48,12 +49,12 @@ pub(super) fn load(sessions: &Path) -> Result<HashSet<String>> {
   Ok(ids)
 }
 
-/// Whether a transcript path names a resume id: one of its path components, without its transcript suffix, is an id,
-/// or a codex rollout's name ends in one.
-pub(super) fn names(ids: &HashSet<String>, path: &Path) -> bool {
-  path.components().filter_map(|component| component.as_os_str().to_str()).any(|component| {
+/// The record file that names a resume id in a transcript path: one of its path components, without its transcript
+/// suffix, is an id, or a codex rollout's name ends in one. `None` when no id matches.
+pub(super) fn names(ids: &HashMap<String, PathBuf>, path: &Path) -> Option<PathBuf> {
+  path.components().filter_map(|component| component.as_os_str().to_str()).find_map(|component| {
     let stem = transcript_stem(component);
-    ids.contains(stem) || trailing_id(stem).is_some_and(|id| ids.contains(id))
+    ids.get(stem).or_else(|| trailing_id(stem).and_then(|id| ids.get(id))).cloned()
   })
 }
 

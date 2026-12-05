@@ -13,7 +13,9 @@ use tempfile::{TempDir, tempdir};
 
 use super::deadline::{Deadline, StepClock};
 use super::records::{PathOutcome, PathResult};
-use super::{ApplyContext, Candidate, ClassSelection, Inputs, apply, current_uid, select as select_with_deadline};
+use super::{
+  ApplyContext, Candidate, ClassSelection, Guard, Inputs, apply, current_uid, select as select_with_deadline,
+};
 use crate::config::{ClassName, DiskSweepConfig};
 
 fn fixed_now() -> DateTime<Utc> {
@@ -93,6 +95,15 @@ fn candidate_paths(selections: &[ClassSelection], class: ClassName) -> Vec<PathB
     .iter()
     .filter(|selection| selection.class == class)
     .flat_map(|selection| selection.candidates.iter().map(|candidate| candidate.path.clone()))
+    .collect()
+}
+
+/// The kept rows of one class: each kept path with its guard and record, sorted by path.
+fn kept_rows(selections: &[ClassSelection], class: ClassName) -> Vec<(PathBuf, Guard, PathBuf)> {
+  selections
+    .iter()
+    .filter(|selection| selection.class == class)
+    .flat_map(|selection| selection.kept.iter().map(|kept| (kept.path.clone(), kept.guard, kept.record.clone())))
     .collect()
 }
 
@@ -741,6 +752,7 @@ fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
     class: ClassName::Tmp,
     unchanged_hours: Some(24),
     candidates: vec![Candidate { path: stray.clone(), bytes: 0, root: real_root }],
+    kept: Vec::new(),
   });
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
@@ -836,6 +848,7 @@ fn test_removing_a_tree_prunes_the_parents_it_empties_and_never_the_root() {
     class: ClassName::Tmp,
     unchanged_hours: Some(24),
     candidates: vec![Candidate { path: entry.clone(), bytes: 0, root: fs::canonicalize(&root).unwrap() }],
+    kept: Vec::new(),
   }];
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
@@ -999,9 +1012,9 @@ fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_i
   fs::write(run.join("metadata.json"), run_record.to_string()).unwrap();
 
   let cwd = root.join(".claude-work").join("projects").join("-work");
-  let _named_claude = claude_transcript(&cwd, NAMED_CLAUDE_ID, 10);
+  let named_claude = claude_transcript(&cwd, NAMED_CLAUDE_ID, 10);
   let unnamed_claude = claude_transcript(&cwd, UNNAMED_CLAUDE_ID, 10);
-  let _named_codex = codex_rollout(&root.join(".codex").join("sessions"), NAMED_CODEX_ID, 10);
+  let named_codex = codex_rollout(&root.join(".codex").join("sessions"), NAMED_CODEX_ID, 10);
   let unnamed_codex = codex_rollout(&root.join(".codex").join("sessions"), UNNAMED_ID, 10);
 
   // The glob `.claude*` matches the `.claude-work` account directory, as the shell does.
@@ -1010,6 +1023,16 @@ fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_i
   let mut expected = vec![unnamed_claude.0, unnamed_claude.1, unnamed_codex];
   expected.sort();
   assert_eq!(candidate_paths(&selections, ClassName::Transcripts), expected);
+  // Each member of a kept unit names the record that keeps it: the session record for a Claude session, and the run
+  // record for a codex run.
+  let session_record = session.join("metadata.json");
+  let mut kept_expected = vec![
+    (named_claude.0, Guard::Resume, session_record.clone()),
+    (named_claude.1, Guard::Resume, session_record),
+    (named_codex, Guard::Resume, run.join("metadata.json")),
+  ];
+  kept_expected.sort();
+  assert_eq!(kept_rows(&selections, ClassName::Transcripts), kept_expected);
 }
 
 #[test]
@@ -1133,4 +1156,12 @@ fn test_paths_named_by_a_pending_trigger_a_cron_prompt_or_a_login_command_are_ke
   let mut expected = vec![scripts.join("by-fired-trigger"), scripts.join("by-other-config"), scripts.join("plain")];
   expected.sort();
   assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), expected);
+  // Each kept path names the record that keeps it: the pending trigger's file, the cron file or the host config.
+  let mut kept_expected = vec![
+    (scripts.join("by-trigger"), Guard::Reference, triggers.join("pending.json")),
+    (scripts.join("by-cron"), Guard::Reference, cron.join("job.yaml")),
+    (scripts.join("by-login"), Guard::Reference, home.join("config.yaml")),
+  ];
+  kept_expected.sort();
+  assert_eq!(kept_rows(&selections, ClassName::ScriptsDirs), kept_expected);
 }

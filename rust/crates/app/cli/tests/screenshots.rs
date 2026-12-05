@@ -25,7 +25,8 @@ fn write_png(dir: &Path, name: &str, width: u32, height: u32) {
 /// One directory holding `count` PNGs at each window size.
 fn evidence_dir(count: usize) -> TempDir {
   let dir = tempfile::tempdir().expect("a temporary directory");
-  for (index, size) in window_sizes().iter().enumerate() {
+  let indexed_sizes = window_sizes().iter().enumerate();
+  for (index, size) in indexed_sizes {
     for copy in 0..count {
       write_png(dir.path(), &format!("shot-{index}-{copy}.png"), size.width, size.height);
     }

@@ -1,7 +1,8 @@
-//! The verify report a taste-match child writes: one verdict line per checked open decision, then the `RESULT:` trailer.
+//! The verify report of a taste-match child: one verdict line per checked open decision, then the `RESULT:` trailer.
 //! Each verdict line has four `|`-separated fields: the verdict, the claim (which starts with the decision's fork tag),
-//! the anchor (its category and matching `T<id>`s), and the evidence (prose). Only the anchor carries a category, so
-//! prose in the evidence never changes it. The parser checks that the trailer's counts agree with the verdict lines,
+//! the anchor (its category and matching `T<id>`s), and the evidence (prose). The parser splits a line at its first
+//! three pipes only, so any later `|` stays inside the evidence. Only the anchor carries a category, so prose in the
+//! evidence never changes it. The parser checks that the trailer's counts agree with the verdict lines,
 //! and that no taste finding hides under a clean trailer. A report that fails a check is unusable, and the gate
 //! refuses the page it judges.
 
@@ -90,10 +91,10 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
     let Some(verdict) = verdict_of(line) else {
       continue;
     };
-    if line.split('|').count() != 4 {
+    let fields: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
+    if fields.len() != 4 {
       return Err(format!("a verdict line does not have four fields: {line}"));
     }
-    let fields: Vec<&str> = line.split('|').map(str::trim).collect();
     if fields.iter().any(|field| field.is_empty()) {
       return Err(format!("a verdict line has an empty field: {line}"));
     }
@@ -248,6 +249,28 @@ mod tests {
   fn a_verdict_line_with_missing_fields_is_refused() {
     let report = "mismatch | Q | a\nRESULT: 1 mismatch (0 approval)";
     assert!(parse(report).unwrap_err().contains("four fields"));
+  }
+
+  #[test]
+  fn pipes_after_the_third_field_stay_in_the_evidence() {
+    let report = "confirmed | [F1] Q | uncovered; none | checked A | B\nRESULT: clean";
+    let lines = parse(report).expect("a pipe in the evidence leaves four fields");
+
+    assert_eq!(lines[0].claim, "[F1] Q");
+    assert_eq!(lines[0].anchor, "uncovered; none");
+    assert_eq!(lines[0].category, Category::Uncovered);
+  }
+
+  #[test]
+  fn an_empty_evidence_field_is_refused() {
+    let report = "confirmed | [F1] Q | uncovered; none |   \nRESULT: clean";
+    assert!(parse(report).unwrap_err().contains("has an empty field"));
+  }
+
+  #[test]
+  fn a_category_missing_from_the_anchor_is_refused_even_when_a_later_pipe_holds_one() {
+    let report = "confirmed | Q | fork B | high-consequence; T1691 | rationale\nRESULT: clean";
+    assert!(parse(report).unwrap_err().contains("names no decision category"));
   }
 
   #[test]

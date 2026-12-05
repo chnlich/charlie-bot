@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args as cli_args;
@@ -37,6 +37,7 @@ use crate::route_paths::{
   STATUS_UNREAD_PATH,
 };
 use crate::status_record::{GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD};
+use crate::taste_delivery;
 
 #[derive(Parser)]
 #[command(name = "web", about = "CharlieBot web session verbs")]
@@ -239,15 +240,16 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let previous_remaining = unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
   let turn_text = unread_result.get("turn_text").and_then(Value::as_str).unwrap_or_default().to_string();
   let requested_now = requested_now(&text)?;
+  let submitted_pages = waiting_page_links(&text)?;
+  // One read serves the Now check and the taste gate; `null` when the set needs neither.
+  let current =
+    if requested_now.is_some() || !submitted_pages.is_empty() { status_read(&session_id)? } else { Value::Null };
 
   let now_to_check = match requested_now {
-    Some(now) => {
-      let current = status_read(&session_id)?;
-      should_cold_read_now(&now, &current)?.then_some(now)
-    }
+    Some(now) => should_cold_read_now(&now, &current)?.then_some(now),
     None => None,
   };
-  gate_taste_delivery(lazy_host, &session_id, &text)?;
+  gate_taste_delivery(lazy_host, &session_id, &submitted_pages, &current)?;
   if unread.is_empty() && now_to_check.is_none() && settle.is_empty() && remaining.is_none() {
     let result = client::post(STATUS_PATH, request, None, &[])?;
     print!("{}", json_out::render(&result, None));
@@ -443,16 +445,22 @@ fn post_remaining_check(
   Ok(())
 }
 
-/// The taste gate of a status: every local page among the submitted `waiting` links runs the pre-delivery gate before
-/// the status is stored or any cold read starts. It runs whether or not an item is unread. A refused page stops the
-/// command with exit 3, as the fork gate does.
-fn gate_taste_delivery(lazy_host: &LazyHost, session_id: &str, text: &str) -> Result<(), CliExit> {
-  let pages = waiting_page_links(text)?;
-  if pages.is_empty() {
+/// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate
+/// before the status is stored or any cold read starts. It runs whether or not an item is unread. A refused page stops
+/// the command with exit 3, as the fork gate does.
+fn gate_taste_delivery(
+  lazy_host: &LazyHost,
+  session_id: &str,
+  submitted: &[PathBuf],
+  current: &Value,
+) -> Result<(), CliExit> {
+  if submitted.is_empty() {
     return Ok(());
   }
   let host = lazy_host.get().map_err(anyhow_exit)?;
-  if let Some(reason) = check_taste_pages(&host.registry, &host.cfg.charliebot_home, session_id, &pages)? {
+  if let Some(reason) =
+    taste_delivery::waiting_refusal(&host.registry, &host.cfg.charliebot_home, session_id, submitted, current)?
+  {
     println!("{reason}");
     println!("Nothing was stored.");
     std::process::exit(3);
@@ -462,28 +470,7 @@ fn gate_taste_delivery(lazy_host: &LazyHost, session_id: &str, text: &str) -> Re
 
 fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
   let status: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
-  let mut pages = Vec::new();
-  for item in status.get("waiting").and_then(Value::as_array).into_iter().flatten() {
-    if let Some(page) = file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)? {
-      pages.push(page);
-    }
-  }
-  Ok(pages)
-}
-
-fn check_taste_pages(
-  registry: &charliebot_registry::Registry,
-  home: &Path,
-  session_id: &str,
-  pages: &[PathBuf],
-) -> Result<Option<String>, CliExit> {
-  let taste = registry.taste_hooks().map_err(anyhow_exit)?;
-  for page in pages {
-    if let Some(reason) = taste.check_delivery_page(registry, None, home, session_id, page).map_err(anyhow_exit)? {
-      return Ok(Some(reason));
-    }
-  }
-  Ok(None)
+  taste_delivery::waiting_pages(status.get(WAITING_FIELD))
 }
 
 /// The gate before the cold reads: every unread item's host-served page runs the fork assertions of its genre, taken
@@ -750,16 +737,17 @@ fn anyhow_exit(error: anyhow::Error) -> CliExit {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::{self, OpenOptions};
   use std::path::Path;
   use std::sync::Arc;
+  use std::time::{Duration, SystemTime};
 
   use charliebot_registry::Registry;
   use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
   use serde_json::{Value, json};
 
-  use super::{
-    check_taste_pages, render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links,
-  };
+  use super::{render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links};
+  use crate::taste_delivery::{check_taste_pages, taste_gate_live_at, waiting_refusal};
 
   struct RefusingTasteHooks;
 
@@ -904,5 +892,39 @@ mod tests {
       .expect("a waiting page is refused before status storage");
 
     assert!(reason.contains("waiting-first.html"));
+  }
+
+  #[test]
+  fn a_status_set_refuses_only_the_waiting_pages_it_adds_changes_or_writes_after_the_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let gate = taste_gate_live_at();
+    let page = |name: &str, modified: SystemTime| {
+      let path = temp.path().join(name);
+      fs::write(&path, "<html></html>").unwrap();
+      OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+      format!("/absolute_filepath{}", path.display())
+    };
+    let old = page("old.html", gate - Duration::from_secs(60));
+    let added = page("added.html", gate - Duration::from_secs(60));
+    let after = page("after.html", gate + Duration::from_secs(60));
+    let stored = status_result(json!({
+      "now": "Unchanged",
+      "waiting": [
+        {"text": "old decision", "context": "Stored wording.", "link": old},
+        {"text": "new decision", "link": after}
+      ],
+      "remaining": []
+    }));
+    let refused = |current: &Value, waiting: Value| {
+      let submitted = json!({"now": "Unchanged", "waiting": waiting}).to_string();
+      let pages = waiting_page_links(&submitted).unwrap();
+      waiting_refusal(&refusing_registry(), temp.path(), "session", &pages, current).unwrap().is_some()
+    };
+
+    assert!(!refused(&stored, json!([{"text": "old, reworded", "context": "New wording.", "link": old}])));
+    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "added", "link": added}])));
+    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "new", "link": after}])));
+    assert!(refused(&stored, json!([{"text": "old decision", "link": old}, {"text": "again", "link": old}])));
+    assert!(refused(&status_result(Value::Null), json!([{"text": "first set", "link": old}])));
   }
 }

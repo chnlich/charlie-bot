@@ -218,7 +218,9 @@
   // Session open (first page load and SPA switch ride renderSessionView). A
   // fresh session resets the tray to its collapsed default unless the bell's
   // open-and-expand intent is pending.
-  function renderPendingTriggersTray(sessionId) {
+  // `records` is the session's pending-triggers list when the caller holds it: a first screen carries it, so the tray
+  // paints that list and seeds the status handoff with no fetch. Without it, the tray fetches the list.
+  function renderPendingTriggersTray(sessionId, records) {
     const tray = trayElement();
     if (!tray) return;
     if (!sessionId) {
@@ -238,6 +240,15 @@
       trayExpandOnNextOpen = false;
       trayKnownStatus = null;
       disarmAllCancels();
+    }
+    if (Array.isArray(records)) {
+      // A fetch the open started before this list belongs to an older answer, so it lands on nothing.
+      trayFetchGen++;
+      trayTriggers = records;
+      disarmAllCancels();
+      trayKnownStatus = statusFromTriggers(records);
+      renderTray();
+      return;
     }
     fetchAndRenderTray(sessionId);
   }

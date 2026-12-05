@@ -117,6 +117,22 @@ function dispatchPage(h, type, detail) {
   h.context.document.dispatchEvent(new h.context.CustomEvent(type, {detail}));
 }
 
+test('a network open paints the header usage row from its first screen, with no usage request', async () => {
+  const {h, page} = buildOpenHarness();
+  for (const [id, el] of buildUsageElements()) h.elements.set(id, el);
+  const usage = {context_tokens: 1000, context_full: 10000, context_compact_at: 8000, total_cost_usd: null,
+    total_cost_error: null};
+
+  const opened = h.context.openSession('session-b', null);
+  page.requests[0].respond({...bootstrapPayload('session-b', 0, false), usage});
+  await opened;
+
+  assert.equal(h.elements.get('usage-indicator').classList.contains('hidden'), false, 'the row shows on the first paint');
+  assert.notEqual(h.elements.get('usage-text').textContent, '', 'the row names the session context');
+  assert.deepEqual(page.log.filter((entry) => /\/usage$/.test(entry.replace(/^fetch /, ''))), [],
+      'the first screen carries the usage, so the open requests none');
+});
+
 test('a stored first screen paints its messages before the sidebar list refresh starts', async () => {
   const {h, page} = buildOpenHarness();
 

@@ -567,6 +567,10 @@ function renderExtUsage(data) {
 
 registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sidebar: true});
 
+// A session render paints the snapshot its first screen carries (sidebar/session-view.js), so the strip is on the first
+// paint. The fetch below still answers the page's own request.
+document.addEventListener('charliebot:session-rendered', (event) => renderExtUsage(event.detail.extUsage));
+
 // The 60s repaint recomputes each countdown and reading age from the clock. An
 // expiry change arrives with the server's next emit.
 function _refreshResetTimers() {

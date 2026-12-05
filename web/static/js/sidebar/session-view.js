@@ -979,9 +979,10 @@ function renderSessionView(data, {stored = false} = {}) {
   setInputAreaVisible(!isWorker);
 
   // The loaded history now exists beside the composer: the moment the page's per-session state
-  // reconciles (chat/input.js puts a session's pending sends back into the composer here).
+  // reconciles (chat/input.js puts a session's pending sends back into the composer here). The usage strip paints
+  // the snapshot the first screen carries at the same moment (features/usage/static/ext_usage.js).
   document.dispatchEvent(new CustomEvent('charliebot:session-rendered',
-      {detail: {sessionId: session.id, messages}}));
+      {detail: {sessionId: session.id, messages, extUsage: data.ext_usage}}));
 
   // Initialize streaming preview from pending draft (in-progress assistant
   // response carried over from a tail-loaded session). The draft's tool rows
@@ -1006,7 +1007,7 @@ function renderSessionView(data, {stored = false} = {}) {
   // The pending-triggers tray opens for this session (a worker session's
   // hidden input area does not hide it). The tray owns its endpoint fetch;
   // the status poll drives refetches.
-  globalThis.renderPendingTriggersTray(session.id);
+  globalThis.renderPendingTriggersTray(session.id, data.pending_triggers);
 
   // The status panel opens for this session: a manager session's status, its history's
   // web_status messages, and the descendant rows from one GET.

@@ -195,6 +195,10 @@ function loadExtUsageScript(options = {}) {
       assert.ok(documentHandlers.DOMContentLoaded, 'ext_usage.js registered a DOMContentLoaded handler');
       documentHandlers.DOMContentLoaded();
     },
+    dispatch(type, event) {
+      assert.ok(documentHandlers[type], 'ext_usage.js listens for ' + type);
+      documentHandlers[type](event);
+    },
   };
 }
 
@@ -255,6 +259,18 @@ function _codexPayload(overrides = {}) {
 // Neither fetched_at age alone nor the browser's own clock math expires it.
 // A rule that keys off an attribute the renderer no longer sets is dead CSS that
 // no rendering test can see. Cross-check the two against each other.
+test('a session render paints the snapshot its first screen carries, before any fetch answers', () => {
+  const ext = loadExtUsageScript({readyState: 'complete'});
+  assert.equal(ext.strip.classList.contains('hidden'), true, 'the strip starts hidden');
+
+  ext.dispatch('charliebot:session-rendered', {
+    detail: {sessionId: 'session-a', messages: [], extUsage: {providers: {claude: scopedClaudeFixture()}}},
+  });
+
+  assert.equal(ext.strip.classList.contains('hidden'), false, 'the carried snapshot shows the strip');
+  assert.ok(ext.strip.children.length > 0, 'the strip holds the rows the snapshot describes');
+});
+
 test('mobile CSS selectors for the strip match the attributes the renderer emits', () => {
   const { context, strip } = loadExtUsageScript();
 

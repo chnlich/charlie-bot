@@ -208,8 +208,6 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/features/voice/voice-input.js': 'voice input: records and sends audio to the server',
   '/static/features/voice/voice-overlay.css': 'voice input: the stylesheet of the voice control',
   '/static/features/cron/cron.js': 'cron tasks: lists and edits the server tasks',
-  '/static/features/usage/ext_usage.js': 'usage: fetches the usage figures from the server',
-  '/static/features/usage/usage.css': 'usage: the stylesheet of the usage panel',
   '/static/js/sidebar/archived.js': 'archived list: fetches the archived sessions from the server',
   '/static/js/sidebar/session-actions.js': 'session actions: rename, archive, delete and unarchive on the server',
   '/static/js/sidebar/session-menus.js': 'session menus: the menus of the session actions',

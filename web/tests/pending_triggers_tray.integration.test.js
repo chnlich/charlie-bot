@@ -321,6 +321,19 @@ test('a changed (count, next) pair refetches; an unchanged pair does not', async
   assert.equal(calls.length, 3);
 });
 
+test('an open whose first screen carries the list paints the tray with no request, and seeds the status handoff', async () => {
+  const {context, tray, calls} = buildTrayContext();
+  const records = [trigger('t1', '2026-04-01T12:00:00Z', 'wake one'), trigger('t2', '2026-04-01T13:00:00Z', 'wake two')];
+  context.renderPendingTriggersTray('session-a', records);
+
+  assert.equal(tray.classList.contains('hidden'), false, 'the tray shows on the first render');
+  assert.deepEqual(calls, [], 'the first screen carries the list, so no request leaves');
+
+  context.setSessionPendingTriggerTrayStatus('session-a', {pending_trigger_count: 2, next_trigger_at: records[0].fire_at});
+  await tick();
+  assert.deepEqual(calls, [], 'the status poll matches the carried pair and refetches nothing');
+});
+
 test('a zero-pending poll hides the tray and an empty session stays hidden', async () => {
   const {context, tray, calls} = buildTrayContext();
   context.setTriggers([]);

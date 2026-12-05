@@ -22,8 +22,6 @@ use serde_json::{Map, Value, json};
 
 use crate::turn_merge;
 
-const INPUT_EVENT_TYPES: [&str; 4] =
-  [event_types::USER, event_types::AGENT_MESSAGE, event_types::SCHEDULED_TRIGGER, event_types::CHILD_REPORT];
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
   event_types::REQUEST_ID,
@@ -84,7 +82,7 @@ impl Dispatcher {
     actor: &str,
     fields: Value,
   ) -> StoreResult<ChatEvent> {
-    if !INPUT_EVENT_TYPES.contains(&event_type) {
+    if !event_types::INPUT_EVENT_TYPES.contains(&event_type) {
       return Err(StoreError::invalid(format!("{event_type} is not a task input type")));
     }
     let fields_object = fields.as_object().ok_or_else(|| StoreError::invalid("task input fields must be an object"))?;

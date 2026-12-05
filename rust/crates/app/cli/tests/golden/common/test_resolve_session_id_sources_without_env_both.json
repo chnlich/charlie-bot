@@ -35,9 +35,9 @@
           "Content-Type": "application/json"
         },
         "body": {
-          "session_id": "same-session",
           "target_session_id": "target-id",
-          "content": "x"
+          "content": "x",
+          "idle": false
         }
       }
     ]

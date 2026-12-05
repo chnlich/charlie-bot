@@ -158,11 +158,7 @@ async fn one_test_refuses_every_agent_work_entry_with_403() {
   let cases = [
     (Method::POST, "/api/chat/slack-thread/message", r#"{"content":"synthetic"}"#),
     (Method::POST, "/api/sessions/slack-thread/retry", r#"{"request_id":"retry","run_id":"synthetic-run"}"#),
-    (
-      Method::POST,
-      "/api/internal/session-message",
-      r#"{"session_id":"slack-thread","target_session_id":"target","content":"synthetic"}"#,
-    ),
+    (Method::POST, "/api/internal/session-message", r#"{"target_session_id":"target","content":"synthetic"}"#),
     (
       Method::POST,
       "/api/internal/delegate",

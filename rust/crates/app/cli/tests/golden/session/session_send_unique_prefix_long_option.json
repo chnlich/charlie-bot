@@ -35,9 +35,9 @@
           "Content-Type": "application/json"
         },
         "body": {
-          "session_id": "caller-id",
           "target_session_id": "target-id",
-          "content": "relay this"
+          "content": "relay this",
+          "idle": false
         }
       }
     ]

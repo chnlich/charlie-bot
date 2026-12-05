@@ -3,7 +3,8 @@
 //! A wake is a Waiting on you item, a bound scheduled task with a next fire, a pending trigger, or an open child that
 //! runs a run now or holds a wake itself. The reads run cheapest first and stop at the first wake: the turn input, then
 //! the session metadata, then the bound scheduled tasks (one read per check, owned by `features/cron`), then the
-//! triggers and the session tree. A turn's first miss blocks with the check's text; a miss after a block in the same
+//! triggers and the session tree. A turn whose inputs all come from its task parent, the newest marked idle, passes
+//! without a wake (`parent_idle`). A turn's first miss blocks with the check's text; a miss after a block in the same
 //! turn passes with a notice. The check reads only the turn's own events, so it keeps no state.
 
 use std::collections::HashSet;
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::audit::web_turn_checks_apply;
+use crate::parent_idle;
 use crate::status_record::WAITING_FIELD;
 
 /// The check's name in the turn-end check list.
@@ -79,6 +81,9 @@ pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInpu
     wake_found(features, input).await?
   };
   if wake {
+    return Ok(CheckResult::Pass);
+  }
+  if parent_idle::turn_waits_for_parent(features, &input.session_id)? {
     return Ok(CheckResult::Pass);
   }
   if blocked_before(&input.turn) {

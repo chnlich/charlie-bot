@@ -1,6 +1,6 @@
 //! The delegation route's gate, backend choice, and child record, plus the
 //! session-message relay that the same router serves. Each case drives `routes::routes` through `post_delegate` (or
-//! `post_delegate_as` for a run token, `post_internal` for the relay) on a synthetic task tree.
+//! `post_delegate_as` for a run token, `post_internal_as_operator` for the relay) on a synthetic task tree.
 //!
 //! The adapter starts a delegated run's process at once, so the cases that must hold it open use `HANG` and let
 //! the guard kill it, or run it to a terminal fact.
@@ -26,7 +26,7 @@ use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body, init_repo_with_origin, post_delegate,
-  post_delegate_as, post_internal, result_script, settle_until, task_spec_markdown, write_sitrep,
+  post_delegate_as, post_internal_as_operator, result_script, settle_until, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 
@@ -915,11 +915,14 @@ async fn other_task_types_reject_cold_read() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// One relay from `from` to `to` carrying `content`, as `charliebot session send` posts it.
+/// One relay from `from` to `to` carrying `content`, as `charliebot session send` posts it from `from`.
 async fn relay(stack: &Stack, from: &str, to: &str, content: &str) -> anyhow::Result<(StatusCode, Value)> {
-  let body = json!({"session_id": from, "target_session_id": to, "content": content});
-  post_internal(&routes::routes(&stack.features), "/api/internal/session-message", body, "Bearer synthetic-access-key")
-    .await
+  relay_as(stack, Some(from), json!({"target_session_id": to, "content": content})).await
+}
+
+/// One session-message body posted as the operator, naming `caller` as the caller session when it is given.
+async fn relay_as(stack: &Stack, caller: Option<&str>, body: Value) -> anyhow::Result<(StatusCode, Value)> {
+  post_internal_as_operator(&routes::routes(&stack.features), "/api/internal/session-message", body, caller).await
 }
 
 /// The `agent_message` events admitted into `session_id`, in order.
@@ -987,6 +990,82 @@ async fn session_message_relay_admits_and_dispatches_a_task_input() -> anyhow::R
   Ok(())
 }
 
+/// An idle message from the target's task parent is admitted with the `idle` key set.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_message_idle_from_the_parent_is_admitted_with_the_key() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("status received")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
+
+  let body = json!({"target_session_id": child.id, "content": "keep waiting", "idle": true});
+  let (status, response) = relay_as(&stack, Some(&parent.id), body).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  let admitted = admitted_messages(&stack, &child.id)?;
+  assert_eq!(admitted.len(), 1);
+  assert_eq!(admitted[0][event_types::IDLE], json!(true));
+  assert_eq!(admitted[0][event_types::FROM_SESSION], parent.id);
+  settle_runs(&stack, &child.id).await?;
+  Ok(())
+}
+
+/// A message from the parent without the flag is admitted with no `idle` key, so the pending-wake check does not pass
+/// the turn it starts.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_message_without_the_flag_carries_no_idle_key() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![result_script("take the change")]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
+
+  let (status, response) = relay(&stack, &parent.id, &child.id, "take the change").await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  let admitted = admitted_messages(&stack, &child.id)?;
+  assert_eq!(admitted.len(), 1);
+  assert!(admitted[0].get(event_types::IDLE).is_none(), "an unmarked message carries no idle key");
+  settle_runs(&stack, &child.id).await?;
+  Ok(())
+}
+
+/// An idle message from a sender that is not the target's task parent is refused with 422 and admits nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_message_idle_from_a_sibling_is_refused_with_422() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
+  let sibling = node(&stack, "sibling", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
+
+  let body = json!({"target_session_id": child.id, "content": "keep waiting", "idle": true});
+  let (status, response) = relay_as(&stack, Some(&sibling.id), body).await?;
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+  assert!(admitted_messages(&stack, &child.id)?.is_empty());
+  Ok(())
+}
+
+/// A session message that names no caller is refused with 422, whether or not it marks the message idle.
+#[tokio::test]
+#[ignore = "integration"]
+async fn session_message_without_a_caller_is_refused_with_422() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
+
+  for body in [
+    json!({"target_session_id": child.id, "content": "status please"}),
+    json!({"target_session_id": child.id, "content": "keep waiting", "idle": true}),
+  ] {
+    let (status, response) = relay_as(&stack, None, body).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+  }
+  assert!(admitted_messages(&stack, &child.id)?.is_empty());
+  Ok(())
+}
+
 /// A field the request model does not name is refused with 422.
 #[tokio::test]
 #[ignore = "integration"]
@@ -996,19 +1075,12 @@ async fn session_message_request_rejects_extra_fields() -> anyhow::Result<()> {
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
   let body = json!({
-    "session_id": caller.id,
     "target_session_id": target.id,
     "content": "status please",
     "surprise": "field",
   });
 
-  let (status, response) = post_internal(
-    &routes::routes(&stack.features),
-    "/api/internal/session-message",
-    body,
-    "Bearer synthetic-access-key",
-  )
-  .await?;
+  let (status, response) = relay_as(&stack, Some(&caller.id), body).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
   assert!(admitted_messages(&stack, &target.id)?.is_empty());
   Ok(())

@@ -40,6 +40,7 @@ use crate::completion::{self, CompletionEvidence};
 use crate::dispatch;
 use crate::execution::TaskExecutionAdapter;
 use crate::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
+use crate::session_relay;
 use crate::spawner_backends::SubagentBackend;
 use crate::task_sessions;
 use crate::text_length;
@@ -67,9 +68,9 @@ pub const TASK_INPUTS_ACKNOWLEDGE_PATH: &str = "/api/sessions/{session_id}/task-
 pub const DELEGATE_PATH: &str = "/api/internal/delegate";
 pub const SESSION_MESSAGE_PATH: &str = "/api/internal/session-message";
 
-/// The session-message request's field naming the task that receives the message. The route validates it and the CLI
-/// builds the request from it, so the name is spelled once, here.
-pub const SESSION_MESSAGE_TARGET_SESSION_ID_FIELD: &str = "target_session_id";
+/// The session-message request's field names. The route validates them in `session_relay` and the CLI builds the request
+/// from them, so each name is spelled once.
+pub use crate::session_relay::{SESSION_MESSAGE_IDLE_FIELD, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD};
 
 /// The delegate request's field names. The route validates against them and the CLI builds the body from them, so each
 /// name is spelled once. The caller's `session_id` is the internal-request field `charliebot_cli_common::fields` owns.
@@ -961,31 +962,9 @@ async fn send_message(
   responses::json(StatusCode::ACCEPTED, &response)
 }
 
-const SESSION_MESSAGE_BODY_FIELDS: &[Field] = &[
-  Field::required(SESSION_ID, FieldType::String),
-  Field::required(SESSION_MESSAGE_TARGET_SESSION_ID_FIELD, FieldType::String),
-  Field::required("content", FieldType::String),
-];
-const SESSION_MESSAGE_BODY: BodyModel = BodyModel::required(SESSION_MESSAGE_BODY_FIELDS).forbid_extra();
-
-struct SessionMessageRequest {
-  session_id: String,
-  target_session_id: String,
-  content: String,
-}
-
-fn parse_session_message_request(body: &RequestBody) -> Result<SessionMessageRequest, Box<Response>> {
-  let values = body.validate(&SESSION_MESSAGE_BODY)?;
-  let values = values.expect("a required request body validates to an object");
-  Ok(SessionMessageRequest {
-    session_id: validated_string(&values, SESSION_ID),
-    target_session_id: validated_string(&values, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD),
-    content: validated_string(&values, "content"),
-  })
-}
-
 /// The agent relay behind `charliebot session send`: one `agent_message` admitted into the target session, then
-/// dispatched. An over-limit message is refused before any lookup.
+/// dispatched. The sender is the verified caller: the run token's session, or the operator's caller-session header.
+/// An over-limit message is refused before any lookup.
 async fn session_message(State(features): State<Arc<FeatureContext>>, request: axum::http::Request<Body>) -> Response {
   let (parts, stream) = request.into_parts();
   let body = match request_body::read(&parts.headers, stream).await {
@@ -995,7 +974,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
   if let Some(refusal) = guard_agent_work(&features, &parts.headers).await {
     return refusal;
   }
-  let request = match parse_session_message_request(&body) {
+  let request = match session_relay::parse_session_message_request(&body) {
     Ok(request) => request,
     Err(response) => return *response,
   };
@@ -1003,7 +982,6 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
   if weighted_chars > MAX_AGENT_MESSAGE_WEIGHTED_CHARS {
     tracing::info!(
       target: "charliebot_tasks",
-      session = %request.session_id,
       target_session = %request.target_session_id,
       weighted_chars,
       limit = MAX_AGENT_MESSAGE_WEIGHTED_CHARS,
@@ -1021,15 +999,27 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let caller = match features.store.get_session(&request.session_id).await {
+  let Some(sender_id) = identity.session_id() else {
+    return responses::json(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      &json!({ "detail": session_relay::NO_CALLER_SESSION_DETAIL }),
+    );
+  };
+  let caller = match features.store.get_session(sender_id).await {
     Ok(Some(caller)) => caller,
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(error) => return task_http_error(error),
   };
-  match features.store.get_session(&request.target_session_id).await {
-    Ok(Some(_)) => {}
+  let target = match features.store.get_session(&request.target_session_id).await {
+    Ok(Some(target)) => target,
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Target session not found" })),
     Err(error) => return task_http_error(error),
+  };
+  if request.idle && !session_relay::may_send_idle(&target, sender_id) {
+    return responses::json(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      &json!({ "detail": session_relay::IDLE_FROM_NON_PARENT_DETAIL }),
+    );
   }
   let dispatch = match dispatch::dispatcher(&features) {
     Ok(dispatch) => dispatch,
@@ -1047,6 +1037,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     (event_types::REQUEST_ID): request_id,
     (event_types::FROM_SESSION): caller.id,
     (event_types::FROM_SESSION_NAME): caller.name,
+    "fields": session_relay::idle_fields(request.idle),
   });
   if let Err(error) = dispatch
     .admit_input(
@@ -1065,7 +1056,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
   }
   tracing::info!(
     target: "charliebot_tasks",
-    session = %request.session_id,
+    session = %sender_id,
     target_session = %request.target_session_id,
     content_chars = request.content.chars().count(),
     "session_message_dispatched"
@@ -1544,6 +1535,19 @@ mod tests {
     send_body(router, Method::POST, path, body, content_type, Some("Bearer synthetic-access-key")).await
   }
 
+  /// A session message from the operator, naming `caller_session` in the caller-session header.
+  async fn send_operator_from(router: &Router, caller_session: &str, body: Vec<u8>) -> Response {
+    let request = Request::builder()
+      .method(Method::POST)
+      .uri("/api/internal/session-message")
+      .header(header::AUTHORIZATION, "Bearer synthetic-access-key")
+      .header(header::CONTENT_TYPE, "application/json")
+      .header(run_token::CALLER_SESSION_HEADER, caller_session)
+      .body(Body::from(body))
+      .unwrap();
+    router.clone().oneshot(request).await.unwrap()
+  }
+
   async fn send_body(
     router: &Router,
     method: Method,
@@ -1728,10 +1732,7 @@ mod tests {
     let cases = [
       ("/api/chat/synthetic-sender/message", r#"{"content":"synthetic"}"#),
       ("/api/sessions/synthetic-sender/retry", r#"{"request_id":"synthetic-retry","run_id":"synthetic-run"}"#),
-      (
-        "/api/internal/session-message",
-        r#"{"session_id":"synthetic-sender","target_session_id":"synthetic-target","content":"synthetic"}"#,
-      ),
+      ("/api/internal/session-message", r#"{"target_session_id":"synthetic-target","content":"synthetic"}"#),
       (
         "/api/internal/delegate",
         r#"{"session_id":"synthetic-sender","description":"synthetic task","task_type":"script-run"}"#,
@@ -1756,7 +1757,7 @@ mod tests {
     install_dispatcher(&features);
     let token = register_agent_run(&features, "synthetic-sender", "synthetic-run").await;
     let router = routes(&features);
-    let body = br#"{"session_id":"synthetic-sender","target_session_id":"synthetic-target","content":"same send"}"#;
+    let body = br#"{"target_session_id":"synthetic-target","content":"same send"}"#;
     for _ in 0..2 {
       let response = send_body(
         &router,
@@ -1770,10 +1771,12 @@ mod tests {
       assert_eq!(response.status(), StatusCode::OK);
     }
     for _ in 0..2 {
-      let response =
-        send_operator(&router, "/api/internal/session-message", body.to_vec(), Some("application/json")).await;
+      let response = send_operator_from(&router, "synthetic-sender", body.to_vec()).await;
       assert_eq!(response.status(), StatusCode::OK);
     }
+    let response =
+      send_operator(&router, "/api/internal/session-message", body.to_vec(), Some("application/json")).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "an operator send names no caller session");
 
     let events = features.store.load_chat_events_sync("synthetic-target").unwrap();
     let agent_sends: Vec<_> =

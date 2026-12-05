@@ -89,6 +89,9 @@ pub const INPUT_ID: &str = "input_id";
 pub const FROM_SESSION: &str = "from_session";
 /// The display name of the session an `agent_message` came from.
 pub const FROM_SESSION_NAME: &str = "from_session_name";
+/// The key of an `agent_message` that its parent sent with `--idle`: the message keeps the target waiting for its next
+/// message. The pending-wake check reads it, and the route writes it only for the target's task parent.
+pub const IDLE: &str = "idle";
 /// The key of an `agent_message` block that marks the message as a nudge and names the event it nudges.
 pub const NUDGE_OF: &str = "nudge_of";
 /// The key of a thread platform block that holds the id of the message that mentioned the bot. The platform package
@@ -188,6 +191,9 @@ pub const STOP_REQUESTED: &str = "stop_requested";
 pub const RUN_FINISHED: &str = "run_finished";
 pub const RUN_LAUNCH_WITHHELD: &str = "run_launch_withheld";
 pub const CHILD_REPORT: &str = "child_report";
+/// The event types that a task's turn takes as input: a user message, an agent message, a scheduled trigger and a child
+/// report. The admission of an input accepts only these types, and the turn-end check reads the turn's inputs as these.
+pub const INPUT_EVENT_TYPES: [&str; 4] = [USER, AGENT_MESSAGE, SCHEDULED_TRIGGER, CHILD_REPORT];
 /// The `task_delegated` and `child_report` facts' field holding the id of the child session they name. The delegate
 /// route and the report builder write it, and the tree, the report composer and the session routes read it here.
 pub const CHILD_SESSION_ID: &str = "child_session_id";

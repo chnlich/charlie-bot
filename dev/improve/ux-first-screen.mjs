@@ -259,9 +259,12 @@ async function relayNewerEvent(ctx) {
   const knownRuns = new Set((await runsOf(ctx)).map((run) => run.id));
   const response = await fetch(new URL(SESSION_MESSAGE_PATH, ctx.baseUrl), {
     method: 'POST',
-    headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${ctx.key}`,
+      'content-type': 'application/json',
+      'x-charliebot-caller-session': ctx.senderSession,
+    },
     body: JSON.stringify({
-      session_id: ctx.senderSession,
       target_session_id: ctx.sessionId,
       content: RELAY_TEXT,
     }),

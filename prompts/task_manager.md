@@ -86,6 +86,8 @@ CJK characters, CJK punctuation, and fullwidth characters count 2; other charact
 
 - Send messages with `charliebot session send <session id> --file <path>`.
   Your final reply stays in your own session.
+- When a child waits for your next message, send each message that keeps it waiting with `--idle`.
+- When a message gives a child work, send it without `--idle`.
 - A message carries the conclusion, the request, and the paths to long content.
 - Write long content to a file, and put the file path in the message.
 - To relay a report from another session, send its conclusion and its source:

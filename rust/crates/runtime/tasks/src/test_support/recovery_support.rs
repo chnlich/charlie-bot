@@ -40,7 +40,7 @@ use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::proc_identity;
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_core::run_token::SESSION_ID_ENV;
+use charliebot_core::run_token::{CALLER_SESSION_HEADER, SESSION_ID_ENV};
 use charliebot_registry::RegisterFn;
 use charliebot_registry::Registry;
 use charliebot_registry::RegistryError;
@@ -1563,17 +1563,36 @@ pub async fn post_internal(
   body: Value,
   authorization: &str,
 ) -> anyhow::Result<(StatusCode, Value)> {
-  let response = router
-    .clone()
-    .oneshot(
-      Request::builder()
-        .method("POST")
-        .uri(path)
-        .header(header::AUTHORIZATION, authorization)
-        .header(header::CONTENT_TYPE, APPLICATION_JSON)
-        .body(Body::from(serde_json::to_vec(&body)?))?,
-    )
-    .await?;
+  post_json(router, path, body, authorization, None).await
+}
+
+/// One JSON POST to the internal route `path` as the synthetic operator. The request names `caller_session` in the
+/// caller-session header when one is given; without it, the request names no caller.
+pub async fn post_internal_as_operator(
+  router: &axum::Router,
+  path: &str,
+  body: Value,
+  caller_session: Option<&str>,
+) -> anyhow::Result<(StatusCode, Value)> {
+  post_json(router, path, body, "Bearer synthetic-access-key", caller_session).await
+}
+
+async fn post_json(
+  router: &axum::Router,
+  path: &str,
+  body: Value,
+  authorization: &str,
+  caller_session: Option<&str>,
+) -> anyhow::Result<(StatusCode, Value)> {
+  let mut request = Request::builder()
+    .method("POST")
+    .uri(path)
+    .header(header::AUTHORIZATION, authorization)
+    .header(header::CONTENT_TYPE, APPLICATION_JSON);
+  if let Some(caller_session) = caller_session {
+    request = request.header(CALLER_SESSION_HEADER, caller_session);
+  }
+  let response = router.clone().oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?).await?;
   let status = response.status();
   // A plain-text failure carries its kind and detail as an extension (`responses::internal_error`).
   let failure = response

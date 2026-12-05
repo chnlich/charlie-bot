@@ -18,7 +18,7 @@ use crate::commands::session_trigger;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
-use charliebot_cli_common::fields::{LIMIT, SESSION_ID};
+use charliebot_cli_common::fields::LIMIT;
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
@@ -218,6 +218,12 @@ struct SendArgs {
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)
   #[arg(long)]
   session: Option<String>,
+  /// Keep the target waiting for your next message. A turn whose inputs all come from you, and whose newest input
+  /// carries this flag, passes the pending-wake check, the check that blocks a turn with no wake. A message from you
+  /// that arrives while the turn runs counts as an input of that turn. The other turn-end checks still apply. Only the
+  /// target's task parent may set it; the server refuses any other sender with 422.
+  #[arg(long)]
+  idle: bool,
 }
 
 #[derive(Args)]
@@ -504,7 +510,9 @@ fn reparent(args: &ReparentArgs) -> Result<(), CliExit> {
 }
 
 fn send(args: &SendArgs) -> Result<(), CliExit> {
-  let session_id = resolve::resolve_from_env(args.session.as_deref())?;
+  // The server takes the sender from the verified caller, so the resolved session is not sent. The resolution still
+  // runs, so a mismatched or ambiguous `--session` is refused here as before.
+  resolve::resolve_from_env(args.session.as_deref())?;
   let content = match (&args.message, &args.file) {
     (Some(message), _) => message.clone(),
     (None, Some(file)) => files::read_required_text_file("--file", file)?,
@@ -516,9 +524,9 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
   let result = client::post(
     task_routes::SESSION_MESSAGE_PATH,
     json!({
-      (SESSION_ID): session_id,
       (task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD): args.target,
       "content": content,
+      (task_routes::SESSION_MESSAGE_IDLE_FIELD): args.idle,
     }),
     None,
     &[(422, EXIT_SEND_REFUSED)],

@@ -35,6 +35,7 @@ use crate::route_claims::RouteClaims;
 use crate::sequence::{SequenceBinding, SequenceController};
 use crate::sidebar::SidebarContribution;
 use crate::startup_stop::StartupStop;
+use crate::taste_hooks::{PageForksReader, TasteHooks};
 use crate::turn::{CheckResult, TurnInput};
 use crate::usage::{QuotaAccount, SourceSweep, SweepScope, UsageSource};
 /// A package's `register` function: the package's contributions, made through the registry's typed methods.
@@ -188,6 +189,10 @@ pub struct Registry {
   pub(crate) bound_next_fire: Ledger<BoundNextFireFn>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
   pub(crate) fork_assertions: Ledger<ForkAssertionsFn>,
+  /// The one set of taste hooks, which `features/taste` registers.
+  pub(crate) taste_hooks: Ledger<Arc<dyn TasteHooks>>,
+  /// The one page-forks reader, which `features/artifacts` registers.
+  pub(crate) page_forks: Ledger<Arc<dyn PageForksReader>>,
   /// The one runner that DMs a user, which `features/slack` registers.
   pub(crate) user_dm: Ledger<UserDmFn>,
   /// The one runner that DMs the host owner, which `features/slack` registers.
@@ -247,6 +252,8 @@ impl Registry {
       lost_triggers,
       bound_next_fire,
       fork_assertions,
+      taste_hooks,
+      page_forks,
       user_dm,
       owner_dm,
       worktree_removals,
@@ -311,6 +318,8 @@ impl Registry {
     append_ledger_inventory(&mut inventory, lost_triggers);
     append_ledger_inventory(&mut inventory, bound_next_fire);
     append_ledger_inventory(&mut inventory, fork_assertions);
+    append_ledger_inventory(&mut inventory, taste_hooks);
+    append_ledger_inventory(&mut inventory, page_forks);
     append_ledger_inventory(&mut inventory, user_dm);
     append_ledger_inventory(&mut inventory, owner_dm);
     append_ledger_inventory(&mut inventory, worktree_removals);

@@ -15,6 +15,7 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_registry::registry::OpenWaitingRow;
 use charliebot_registry::store_hooks::store_hooks;
+use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -24,6 +25,56 @@ use http::{Method, Request};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
+
+/// The text marker that the harness's taste gate refuses. The real gate is tested in `features/taste`; these tests reach
+/// only the refusal path the web reply call site takes.
+pub const TASTE_REFUSAL: &str = "TASTE-REFUSAL-MARKER";
+
+/// The taste hooks of this harness: a page gate that refuses a text carrying `TASTE_REFUSAL`, and passes every page.
+struct StubTasteHooks;
+
+impl TasteHooks for StubTasteHooks {
+  fn check_citations(&self, _html: &str, _home: &Path) -> anyhow::Result<(bool, String)> {
+    Ok((true, "no citations".to_owned()))
+  }
+
+  fn spawn_taste_check(
+    &self,
+    _source: &dyn PageForksSource,
+    _repo_root: &Path,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<String> {
+    anyhow::bail!("the web reply harness starts no taste check")
+  }
+
+  fn check_delivery_page(
+    &self,
+    _source: &dyn PageForksSource,
+    _store: Option<&charliebot_store::Store>,
+    _home: &Path,
+    _session_id: &str,
+    _page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn check_delivery_text(
+    &self,
+    _source: &dyn PageForksSource,
+    _store: Option<&charliebot_store::Store>,
+    _home: &Path,
+    _session_id: &str,
+    text: &str,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(text.contains(TASTE_REFUSAL).then(|| "the text carries the taste refusal marker".to_owned()))
+  }
+}
+
+fn register_taste_hooks(registry: &mut Registry) -> Result<(), RegistryError> {
+  registry.register_taste_hooks(Arc::new(StubTasteHooks))
+}
 
 /// The plan-registry reader the server's artifacts package registers; these tests read the same file the same way.
 pub fn read_plans_fixture(session_dir: &Path) -> anyhow::Result<Option<Vec<Value>>> {
@@ -149,6 +200,7 @@ impl Home {
         .expect("the user text checks package registers");
     }
     registry.register_package("features.web_reply", crate::register).expect("the web reply package registers");
+    registry.register_package("tests.taste", register_taste_hooks).expect("the taste hooks register");
     if matches!(packages, PackageSet::Full) {
       registry.register_package("tests.origins", register_origins).expect("the origin slots register");
       registry.register_package("tests.plans", register_plans).expect("the plan registry reader registers");

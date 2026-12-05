@@ -5,11 +5,13 @@
 mod api;
 pub mod artifact_check;
 mod artifact_view;
+mod assertion_run;
 pub mod cli;
 mod entry;
 mod fork_resolved;
 mod headless_render;
 mod height_report;
+mod package;
 mod page_dom;
 pub mod plan_diff;
 mod plan_paths;
@@ -17,7 +19,9 @@ mod plan_verbs;
 pub mod plans;
 mod sequence_diff;
 mod sidebar;
+mod taste_gate;
 #[cfg(test)]
 mod test_support;
 
-pub use entry::{PACKAGE, close_renderer, register};
+pub use entry::{close_renderer, register};
+pub use package::PACKAGE;

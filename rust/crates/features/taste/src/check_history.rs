@@ -1,0 +1,270 @@
+//! The taste-match checks in one session's history. A check is a `verify` child that the session delegated with the
+//! `Scope: taste-match.` spec. Its page and its checked open forks come from that spec. Every read stays inside the
+//! one session: the live store's cached view on a server caller, or the session's own files on a CLI caller.
+
+use std::path::{Path, PathBuf};
+
+use charliebot_core::config::sessions_dir_in;
+use charliebot_core::event_types;
+use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
+use charliebot_store::{ChatEvent, Store, layout};
+use serde_json::Value;
+
+/// The scope line that marks a delegation as a taste-match check.
+const SCOPE_LINE: &str = "Scope: taste-match.";
+
+/// The run field a delegation event records for its first run.
+const THREAD_FIELD: &str = "thread_id";
+
+/// The report outcome of a child that finished its work.
+pub const COMPLETED: &str = "completed";
+
+/// A child's report of its delegation: how it ended, and its summary.
+#[derive(Debug, Clone)]
+pub struct ChildReport {
+  pub outcome: String,
+  pub summary: String,
+}
+
+/// One taste-match check that the session delegated: the child, its first run, the open forks its spec checked, and
+/// its report once the child has reported.
+#[derive(Debug, Clone)]
+pub struct TasteCheck {
+  pub child: String,
+  pub run: Option<String>,
+  pub checked: Vec<String>,
+  pub report: Option<ChildReport>,
+}
+
+impl TasteCheck {
+  /// Whether the check's spec lists every one of `questions`.
+  pub fn covers(&self, questions: &[String]) -> bool {
+    questions.iter().all(|question| self.checked.contains(question))
+  }
+
+  /// Whether the check is still running or has completed. A failed check is not reusable.
+  pub fn reusable(&self) -> bool {
+    self.report.as_ref().is_none_or(|report| report.outcome == COMPLETED)
+  }
+
+  /// The check's report when the child completed it.
+  pub fn completed_report(&self) -> Option<&ChildReport> {
+    self.report.as_ref().filter(|report| report.outcome == COMPLETED)
+  }
+}
+
+/// The session's events that the checks read: its delegations and its child reports, as JSON. A server caller passes
+/// its store, whose cached view of the session serves the read; a CLI caller reads the session's files.
+pub fn session_events(store: Option<&Store>, home: &Path, session_id: &str) -> anyhow::Result<Vec<Value>> {
+  let relevant = |event: &ChatEvent| {
+    matches!(
+      event.get("type").and_then(ChatEvent::as_str),
+      Some(event_types::TASK_DELEGATED | event_types::CHILD_REPORT)
+    )
+  };
+  let events: Vec<Value> = match store {
+    Some(store) => store
+      .load_all_facts_view_sync(session_id)?
+      .iter()
+      .filter(|event| relevant(event))
+      .map(ChatEvent::to_value)
+      .collect(),
+    None => charliebot_store::session_history::read_session_history(&sessions_dir_in(home).join(session_id))?
+      .iter()
+      .filter(|event| relevant(event))
+      .map(ChatEvent::to_value)
+      .collect(),
+  };
+  Ok(events)
+}
+
+/// The taste-match checks of the page's lineage in `events`, oldest first, each with its child's report when one
+/// exists.
+pub fn lineage_checks(events: &[Value], page: &Path) -> Vec<TasteCheck> {
+  let lineage = lineage_of(page);
+  let mut checks: Vec<TasteCheck> = events
+    .iter()
+    .filter(|event| event_type(event) == Some(event_types::TASK_DELEGATED))
+    .filter(|event| is_taste_match(event))
+    .filter(|event| {
+      event
+        .get("description")
+        .and_then(Value::as_str)
+        .and_then(source_file)
+        .is_some_and(|path| lineage_of(Path::new(&path)) == lineage)
+    })
+    .filter_map(|event| {
+      let child = event.get(event_types::CHILD_SESSION_ID)?.as_str()?.to_owned();
+      let description = event.get("description")?.as_str()?;
+      Some(TasteCheck {
+        child,
+        run: event.get(THREAD_FIELD).and_then(Value::as_str).map(str::to_owned),
+        checked: section(description, "### Open Forks Checked")
+          .into_iter()
+          .filter_map(|line| line.strip_prefix("- "))
+          .map(normalize)
+          .collect(),
+        report: None,
+      })
+    })
+    .collect();
+  for check in &mut checks {
+    check.report = child_report(events, &check.child);
+  }
+  checks
+}
+
+/// The text with its whitespace runs collapsed to single spaces and its ends trimmed.
+pub fn normalize(text: &str) -> String {
+  text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn event_type(event: &Value) -> Option<&str> {
+  event.get("type").and_then(Value::as_str)
+}
+
+fn is_taste_match(event: &Value) -> bool {
+  let verify = event
+    .get(event_types::DELEGATE_INVOCATION)
+    .and_then(|invocation| invocation.get(TASK_TYPE_FIELD))
+    .and_then(Value::as_str)
+    == Some(TaskType::Verify.as_str());
+  let scoped = event.get("description").and_then(Value::as_str).is_some_and(|text| text.contains(SCOPE_LINE));
+  verify && scoped
+}
+
+/// The child's latest report in `events`.
+fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
+  events
+    .iter()
+    .rev()
+    .find(|event| {
+      event_type(event) == Some(event_types::CHILD_REPORT)
+        && event.get(event_types::CHILD_SESSION_ID).and_then(Value::as_str) == Some(child)
+    })
+    .map(|report| ChildReport {
+      outcome: report.get("outcome").and_then(Value::as_str).unwrap_or_default().to_owned(),
+      summary: report.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    })
+}
+
+/// The first path under a spec's `## Source Files` heading.
+fn source_file(description: &str) -> Option<String> {
+  section(description, "## Source Files").into_iter().find_map(|line| line.strip_prefix("- ")).map(str::to_owned)
+}
+
+/// The lines under `heading`, up to the next heading, trimmed.
+fn section<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
+  let mut lines = Vec::new();
+  let mut inside = false;
+  for line in text.lines() {
+    let line = line.trim();
+    if inside && line.starts_with('#') {
+      break;
+    }
+    if inside {
+      lines.push(line);
+    }
+    if line == heading {
+      inside = true;
+    }
+  }
+  lines
+}
+
+/// The file stem of a page's lineage: its file stem without a trailing `_v<n>` version.
+pub fn lineage_stem(page: &Path) -> Option<String> {
+  lineage_of(page).map(|(_, stem)| stem)
+}
+
+/// A page's lineage: its directory and its file stem without a trailing `_v<n>` version.
+fn lineage_of(page: &Path) -> Option<(PathBuf, String)> {
+  let parent = page.parent()?.to_path_buf();
+  let stem = page.file_stem()?.to_str()?;
+  let base = match stem.rfind("_v") {
+    Some(at) if !stem[at + 2..].is_empty() && stem[at + 2..].bytes().all(|byte| byte.is_ascii_digit()) => &stem[..at],
+    _ => stem,
+  };
+  Some((parent, base.to_owned()))
+}
+
+/// The run directory of a child's run, which holds the run's conclusion.
+pub fn child_run_dir(home: &Path, child: &str, run: &str) -> PathBuf {
+  layout::runs_dir(&sessions_dir_in(home).join(child)).join(run)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  const PAGE: &str = "/synthetic/home/sessions/s1/plan_export_v1.html";
+
+  fn delegation(child: &str, source: &str, checked: &[&str]) -> Value {
+    let forks: String = checked.iter().map(|question| format!("- {question}\n")).collect();
+    let description = format!(
+      "# Taste check\n\nJudge the open decisions. Scope: taste-match.\n\n## Source Files\n- {source}\n\n## Required \
+       Behavior\nNone.\n\n### Open Forks Checked\n{forks}\n## Expected Outputs\n- (none)\n"
+    );
+    json!({
+      "type": event_types::TASK_DELEGATED,
+      "description": description,
+      "child_session_id": child,
+      "thread_id": format!("run-{child}"),
+      "delegate_invocation": { "task_type": "verify" },
+    })
+  }
+
+  fn report(child: &str, outcome: &str, summary: &str) -> Value {
+    json!({
+      "type": event_types::CHILD_REPORT,
+      "child_session_id": child,
+      "outcome": outcome,
+      "summary": summary,
+    })
+  }
+
+  #[test]
+  fn a_completed_check_of_the_lineage_is_found_with_its_checked_forks() {
+    let events =
+      vec![delegation("c1", PAGE, &["Which store?", "Which label?"]), report("c1", COMPLETED, "RESULT: clean")];
+    let checks = lineage_checks(&events, Path::new("/synthetic/home/sessions/s1/plan_export_v2.html"));
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].checked, vec!["Which store?", "Which label?"]);
+    assert_eq!(checks[0].completed_report().map(|r| r.summary.as_str()), Some("RESULT: clean"));
+    assert_eq!(checks[0].run.as_deref(), Some("run-c1"));
+  }
+
+  #[test]
+  fn a_check_of_another_page_is_not_in_the_lineage() {
+    let events = vec![delegation("c1", "/synthetic/home/sessions/s1/debug_other_v1.html", &["Q"])];
+    assert!(lineage_checks(&events, Path::new(PAGE)).is_empty());
+  }
+
+  #[test]
+  fn a_delegation_without_the_scope_line_is_not_a_taste_check() {
+    let mut event = delegation("c1", PAGE, &["Q"]);
+    event["description"] = json!("## Source Files\n- /synthetic/home/sessions/s1/plan_export_v1.html\n");
+    assert!(lineage_checks(&[event], Path::new(PAGE)).is_empty());
+  }
+
+  #[test]
+  fn a_failed_check_is_not_reusable_and_a_running_one_is() {
+    let failed = vec![delegation("c1", PAGE, &["Q"]), report("c1", "failed", "")];
+    let check = &lineage_checks(&failed, Path::new(PAGE))[0];
+    assert!(!check.reusable());
+    let running = vec![delegation("c2", PAGE, &["Q"])];
+    assert!(lineage_checks(&running, Path::new(PAGE))[0].reusable());
+  }
+
+  #[test]
+  fn the_lineage_drops_only_a_trailing_version() {
+    assert_eq!(lineage_of(Path::new("/a/plan_x_v12.html")), lineage_of(Path::new("/a/plan_x.html")));
+    assert_ne!(lineage_of(Path::new("/a/plan_x_vx.html")), lineage_of(Path::new("/a/plan_x.html")));
+  }
+
+  #[test]
+  fn normalize_collapses_whitespace() {
+    assert_eq!(normalize("  a \n  b\tc "), "a b c");
+  }
+}

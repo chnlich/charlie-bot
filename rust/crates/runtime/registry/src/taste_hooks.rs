@@ -1,0 +1,65 @@
+//! The two read-only callbacks that let one feature reach another without a crate dependency. `features/taste`
+//! registers [`TasteHooks`] and `features/artifacts` registers [`PageForksReader`], each once at startup. A caller in
+//! another feature reads them through the `Registry` accessors in `taste_slots`. A registry that holds no registration
+//! fails at that read.
+//!
+//! The signatures name only paths, strings, the store and [`PageForksSource`], so this module depends on no feature
+//! type and no registry type. `registry.rs` stores these traits, and a `&Registry` coerces to [`PageForksSource`] at
+//! each call, so the module graph has no cycle through the registry.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use charliebot_store::Store;
+
+/// The taste package's checks of a page's choice precedents, and the gate that a delivery passes through. The checks
+/// that read a page's open decisions take the page-forks source and look the reader up only when they need it.
+pub trait TasteHooks: Send + Sync {
+  /// The `taste-cited` verdict of an HTML page: whether every choice precedent it cites is active, and its detail.
+  fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)>;
+
+  /// Starts the taste-match check of `page` in the calling session, or reuses a live or completed one that already
+  /// covers the page's open forks. Returns the line that reports which.
+  fn spawn_taste_check(
+    &self,
+    source: &dyn PageForksSource,
+    repo_root: &Path,
+    home: &Path,
+    session_id: &str,
+    page: &Path,
+  ) -> anyhow::Result<String>;
+
+  /// The reason a page of the calling session may not be delivered yet, or `None` when it may go out.
+  /// `store` is the live store of a server caller; a caller without one reads the session's files.
+  fn check_delivery_page(
+    &self,
+    source: &dyn PageForksSource,
+    store: Option<&Store>,
+    home: &Path,
+    session_id: &str,
+    page: &Path,
+  ) -> anyhow::Result<Option<String>>;
+
+  /// The reason a reply text may not be delivered yet: every local file its links name runs the page gate.
+  fn check_delivery_text(
+    &self,
+    source: &dyn PageForksSource,
+    store: Option<&Store>,
+    home: &Path,
+    session_id: &str,
+    text: &str,
+  ) -> anyhow::Result<Option<String>>;
+}
+
+/// The artifacts package's reader of a page's open forks.
+pub trait PageForksReader: Send + Sync {
+  /// The normalized question of each open fork of `page`, in page order.
+  fn open_fork_questions(&self, page: &Path) -> anyhow::Result<Vec<String>>;
+}
+
+/// The registry's page-forks reader, looked up by a check only when the check reads a page's open forks. `Registry`
+/// implements it in `taste_slots`.
+pub trait PageForksSource {
+  /// The registered page-forks reader; fails when no package registers one.
+  fn page_forks_reader(&self) -> anyhow::Result<Arc<dyn PageForksReader>>;
+}

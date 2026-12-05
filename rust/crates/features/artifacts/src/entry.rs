@@ -1,15 +1,12 @@
-//! The crate's public entry: the package label, `register` (which the package list calls) and `close_renderer`
-//! (which the CLI calls). `lib.rs` re-exports the three.
+//! The crate's public entry: `register` (which the package list calls) and `close_renderer` (which the CLI calls).
+//! `lib.rs` re-exports both.
 
 use std::sync::Arc;
 
 use charliebot_core::config::ConfigSection;
 use charliebot_registry::{Registry, RegistryError};
 
-use crate::{api, artifact_check, artifact_view, cli, headless_render, plans, sidebar};
-
-/// The package label the composition list registers this crate's package under.
-pub const PACKAGE: &str = "features.artifacts";
+use crate::{api, artifact_check, artifact_view, cli, headless_render, plans, sidebar, taste_gate};
 
 /// `register`: the file view, the sessions router, the `publish:` section, then
 /// the sidebar contribution.
@@ -26,6 +23,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.plan_registry(plans::read_session_plans)?;
   registry.recovery_step("headless_renderer_orphans", headless_render::sweep_headless_renderer_orphans_at_startup)?;
   registry.fork_assertions(artifact_check::registered_fork_assertions)?;
+  registry.register_page_forks(Arc::new(taste_gate::PageForks))?;
   registry.service(Arc::new(headless_render::RendererLifecycle))
 }
 

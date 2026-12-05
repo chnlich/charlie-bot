@@ -378,9 +378,17 @@ mod tests {
   use charliebot_artifacts::artifact_check::{Genre, run_assertions_with_chrome};
   use charliebot_artifacts::cli::plan as plan_cli;
   use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_registry::Registry;
   use charliebot_user_text_checks::UserTextChecksConfig;
 
   use super::*;
+
+  /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
+  fn checks_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+  }
 
   /// A stamp in the form `stamp` writes, `second` seconds into one minute.
   fn at(second: u32) -> String {
@@ -508,6 +516,7 @@ mod tests {
     assert!(!read.plans.is_empty(), "the server's reader lists the plans of session 0");
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let registry = checks_registry();
     let repo_root =
       Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().expect("the repository root");
     let page_of = |version: &Value| session_dir.join(version["file"].as_str().expect("a version's file"));
@@ -523,6 +532,7 @@ mod tests {
           UserTextChecksConfig::default(),
           dir.path().to_path_buf(),
           None,
+          &registry,
         ))
         .expect("the plan assertions run");
       let failures: Vec<String> = outcomes

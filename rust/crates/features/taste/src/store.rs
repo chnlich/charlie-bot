@@ -139,6 +139,16 @@ pub enum Record {
   Mark(Mark),
 }
 
+/// A row's effective status in the store. The payload names the covering entry, the replacing row, or the retraction
+/// reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowStatus {
+  Active,
+  Covered(String),
+  Superseded(String),
+  Retracted(String),
+}
+
 /// The loaded store: every record, in file order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Store {
@@ -157,6 +167,38 @@ impl Store {
   /// The row with `id`, or `None` for an id no row carries.
   pub fn row(&self, id: &str) -> Option<&Row> {
     self.rows().find(|row| row.id == id)
+  }
+
+  /// The effective status of the row `id`, or `None` when no row carries it. A retraction outranks a cover, and a
+  /// cover outranks a supersession, so the status names the strongest reason the row left the active view.
+  pub fn status(&self, id: &str) -> Option<RowStatus> {
+    let row = self.row(id)?;
+    let marks: Vec<&MarkStatus> = self
+      .records
+      .iter()
+      .filter_map(|record| match record {
+        Record::Mark(mark) if mark.row == row.id => Some(&mark.status),
+        Record::Mark(_) | Record::Row(_) => None,
+      })
+      .collect();
+    let retraction = marks.iter().find_map(|status| match status {
+      MarkStatus::Retracted(reason) => Some(reason.clone()),
+      MarkStatus::Covered(_) => None,
+    });
+    if let Some(reason) = retraction {
+      return Some(RowStatus::Retracted(reason));
+    }
+    let cover = marks.iter().find_map(|status| match status {
+      MarkStatus::Covered(entry) => Some(entry.clone()),
+      MarkStatus::Retracted(_) => None,
+    });
+    if let Some(entry) = cover {
+      return Some(RowStatus::Covered(entry));
+    }
+    if let Some(newer) = self.rows().find(|newer| newer.supersedes.as_deref() == Some(row.id.as_str())) {
+      return Some(RowStatus::Superseded(newer.id.clone()));
+    }
+    Some(RowStatus::Active)
   }
 
   /// The rows a later row supersedes and the rows a mark covers or retracts.

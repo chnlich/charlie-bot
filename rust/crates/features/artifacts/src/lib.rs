@@ -17,6 +17,7 @@ pub mod plan_diff;
 mod plan_paths;
 mod plan_verbs;
 pub mod plans;
+mod renderer_owner;
 mod sequence_diff;
 mod sidebar;
 mod taste_gate;

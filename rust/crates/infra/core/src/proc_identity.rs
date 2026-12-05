@@ -39,6 +39,12 @@ pub fn read_stat_text(pid: u32) -> io::Result<String> {
   fs::read_to_string(format!("/proc/{pid}/stat"))
 }
 
+/// The text of `/proc/<pid>/status`, which names the process and reports its memory and parent. A caller that reads its
+/// own status passes `std::process::id()`, which names the same file as `/proc/self/status`.
+pub fn read_status_text(pid: u32) -> io::Result<String> {
+  fs::read_to_string(format!("/proc/{pid}/status"))
+}
+
 /// The file in a process's `/proc/<pid>` directory that holds its argument bytes.
 pub const CMDLINE_FIELD: &str = "cmdline";
 
@@ -281,6 +287,14 @@ mod tests {
     let mut pids: Vec<u32> = list_process_dirs(root.path()).unwrap().map(|entry| entry.unwrap().0).collect();
     pids.sort_unstable();
     assert_eq!(pids, [1, 42]);
+  }
+
+  #[test]
+  fn status_text_names_the_process_it_was_asked_for() {
+    let pid = std::process::id();
+    let status = read_status_text(pid).expect("the test process has a proc status");
+    let named = status.lines().find_map(|line| line.strip_prefix("Pid:")).expect("a status file has a Pid line");
+    assert_eq!(named.trim(), pid.to_string());
   }
 
   #[ignore = "integration"]

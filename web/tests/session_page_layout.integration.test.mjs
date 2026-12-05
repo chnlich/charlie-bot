@@ -619,8 +619,10 @@ function assertSplitHeader(m, width, reading) {
   const rowRemainder = contentWidth - 8 - badge.w;
   assert.ok(Math.abs(title.w + backend.w - rowRemainder) <= 1,
     `title ${title.w} + switch ${backend.w} is ${title.w + backend.w}, not the ${rowRemainder} px the first row leaves`);
-  // The switch keeps the width it has with the badge absent: the title's natural width, capped at 3.5 rem short of the row.
-  const keep = contentWidth - Math.min(m.titleNatural, contentWidth - 56);
+  // The switch keeps the width it has with the badge absent: the title's natural width, capped so the switch keeps its
+  // reserve, 182 px or the row less 15 rem when the row is narrower (styles.css, the split row's title max-width).
+  const reserve = Math.min(182, contentWidth - 240);
+  const keep = contentWidth - Math.min(m.titleNatural, contentWidth - reserve);
   assert.ok(Math.abs(backend.w - keep) <= 1,
     `the switch is ${backend.w} px, not the ${keep} px it keeps without the badge at ${label}`);
   // Two rows are 81 px and three are 107 px at these windows.

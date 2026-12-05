@@ -413,10 +413,13 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
   :root { --split-header-row: 1; }
   main > header.header-row-split { justify-content: flex-start; }
   main > header.header-row-split:has(#usage-indicator:not(.hidden)) > .flex-1.min-w-0 { max-width: calc(100% - 3.5rem); }
-  /* A shown switch keeps at least 182 px, the width the approved demo keeps at 859 px, whatever the title's
-     length: a longer title ellipsizes instead of leaving the switch one letter wide. A session with no backend
-     keeps the title's room. */
-  main > header.header-row-split:has(#backend-badge:not(:empty)) > .flex-1.min-w-0 { max-width: calc(100% - 11.375rem); }
+  /* A shown switch keeps 182 px, the width the approved demo keeps at 859 px, whenever the row allows it, whatever the
+     title's length: a longer title ellipsizes instead of leaving the switch one letter wide. A narrower row gives the
+     switch what the title's 8 rem and the running badge's 7 rem leave, so the badge stays on the title line. A session
+     with no backend keeps the title's room. */
+  main > header.header-row-split:has(#backend-badge:not(:empty)) > .flex-1.min-w-0 {
+    max-width: calc(100% - min(11.375rem, 100% - 15rem));
+  }
   main > header.header-row-split > .flex-1.min-w-0 { flex: 1 1 0; }
   main > header.header-row-split > #backend-badge { flex: 0 0 var(--backend-keep); }
   main > header.header-row-split > .cb-slot { margin-left: 0.5rem; }

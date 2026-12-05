@@ -712,8 +712,8 @@ address.
 
 In the perf loop, `perf-side.sh` starts `relay.mjs` only as a startup check (`dev/improve/page-load/perf-side.sh:80`),
 and its page loads cross the bench's link through the in-process link (`startLink` in
-`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:369`). Both facts were read
-at origin/main 024acae526.
+`dev/improve/page-load/browser-load.mjs:57`, called at `dev/improve/page-load/pageloads.mjs:385`). Both facts were read
+at origin/main 026031bdfe.
 
 ## Perf loop
 

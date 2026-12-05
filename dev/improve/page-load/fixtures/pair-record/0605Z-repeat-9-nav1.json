@@ -1,0 +1,1432 @@
+{
+  "provenance": "capture 20261205T0605Z (base chat repeat, sample 9), navigation 1, kit revision 643f6f04992a6edcafd67df4fb29faa36c1cfbbb. devtools_events are the gate dump's kept DevTools Network events of the navigation, and each requestWillBeSent carries the NetLog method of its URL as request_method (the dump keeps no DevTools method); netlog.requests are the NetLog URL requests of the document and of the navigation's window, from the NetLog extraction of the same load. Each URL query value and each UUID in a path is replaced by the first 16 hex characters of its sha256, and each origin by the fixture origin or a placeholder. No header is kept. timeTickOffset is the value the local dig records for this capture; the extraction keeps no constants scalar.",
+  "origin": "https://localhost:8443",
+  "documentPath": "/?session=70c3293d3a3bcc9a",
+  "navigation": 1,
+  "netlog": {
+    "constants": {
+      "timeTickOffset": 1791085280266
+    },
+    "requests": [
+      {
+        "sourceId": 51,
+        "href": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+        "begin": 5366448022,
+        "requestType": "main frame",
+        "method": "GET"
+      },
+      {
+        "sourceId": 86,
+        "href": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+        "begin": 5366450407,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 106,
+        "href": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+        "begin": 5366460242,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 109,
+        "href": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+        "begin": 5366460245,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 110,
+        "href": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+        "begin": 5366460245,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 115,
+        "href": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+        "begin": 5366460246,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 124,
+        "href": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.css",
+        "begin": 5366460332,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 129,
+        "href": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.js",
+        "begin": 5366460358,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 134,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+        "begin": 5366460379,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 137,
+        "href": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+        "begin": 5366461103,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 138,
+        "href": "https://localhost:8443/api/cron/tasks",
+        "begin": 5366461169,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 141,
+        "href": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+        "begin": 5366461435,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 142,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+        "begin": 5366461440,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 145,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+        "begin": 5366461628,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 148,
+        "href": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+        "begin": 5366461630,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 151,
+        "href": "https://localhost:8443/api/diag/client-events",
+        "begin": 5366461631,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 157,
+        "href": "https://localhost:8443/api/concurrency/now",
+        "begin": 5366461995,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 160,
+        "href": "https://localhost:8443/api/diag/client-events",
+        "begin": 5366461996,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 166,
+        "href": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+        "begin": 5366462002,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 167,
+        "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+        "begin": 5366462002,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 172,
+        "href": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+        "begin": 5366463018,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 173,
+        "href": "https://localhost:8443/api/ext-usage",
+        "begin": 5366463022,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 176,
+        "href": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+        "begin": 5366463332,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 182,
+        "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+        "begin": 5366463626,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 183,
+        "href": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+        "begin": 5366463692,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 192,
+        "href": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+        "begin": 5366465698,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 195,
+        "href": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+        "begin": 5366465734,
+        "requestType": "main frame",
+        "method": "GET"
+      },
+      {
+        "sourceId": 200,
+        "href": "https://localhost:8443/static/js/chat/worker-summary.js?v=7763d7c1f1716d76",
+        "begin": 5366465883,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 203,
+        "href": "https://localhost:8443/?session=e3b0c44298fc1c14",
+        "begin": 5366466231,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 206,
+        "href": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+        "begin": 5366466538,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 209,
+        "href": "https://localhost:8443/static/css/worker-summary.css?v=7763d7c1f1716d76",
+        "begin": 5366466627,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 212,
+        "href": "https://localhost:8443/api/concurrency/now",
+        "begin": 5366466995,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 215,
+        "href": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+        "begin": 5366473208,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 216,
+        "href": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&since=348c46d81fa088f2&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+        "begin": 5366473876,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 219,
+        "href": "https://localhost:8443/api/concurrency/now",
+        "begin": 5366474615,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 228,
+        "href": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+        "begin": 5366480816,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 229,
+        "href": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+        "begin": 5366481141,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 230,
+        "href": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+        "begin": 5366481141,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 231,
+        "href": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+        "begin": 5366481144,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 233,
+        "href": "https://localhost:8443/ws/sessions/70c3293d3a3bcc9a?cursor=8340d2b7ff6dc9ad&protocol=6b86b273ff34fce1&token=06619154c55a642b",
+        "begin": 5366481185,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 240,
+        "href": "https://localhost:8443/api/cron/tasks",
+        "begin": 5366481198,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 241,
+        "href": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.css",
+        "begin": 5366481198,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 246,
+        "href": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.js",
+        "begin": 5366481198,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 253,
+        "href": "https://localhost:8443/api/concurrency/now",
+        "begin": 5366481199,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 256,
+        "href": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+        "begin": 5366481200,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 257,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+        "begin": 5366481204,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 260,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+        "begin": 5366481210,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 261,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+        "begin": 5366481213,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 264,
+        "href": "https://localhost:8443/api/ext-usage",
+        "begin": 5366481214,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 267,
+        "href": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+        "begin": 5366481223,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 268,
+        "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+        "begin": 5366481223,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 269,
+        "href": "https://localhost:8443/static/js/chat/file-links.js?v=7763d7c1f1716d76",
+        "begin": 5366481227,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 272,
+        "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+        "begin": 5366481229,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 273,
+        "href": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+        "begin": 5366481233,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 276,
+        "href": "https://localhost:8443/static/features/drafts/draft-cards.js?v=7763d7c1f1716d76",
+        "begin": 5366481984,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 279,
+        "href": "https://localhost:8443/api/diag/client-events",
+        "begin": 5366482392,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 282,
+        "href": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+        "begin": 5366482393,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 285,
+        "href": "https://localhost:8443/api/diag/client-events",
+        "begin": 5366482406,
+        "requestType": "other",
+        "method": "POST"
+      },
+      {
+        "sourceId": 288,
+        "href": "https://localhost:8443/static/features/drafts/draft-cards.js?v=7763d7c1f1716d76",
+        "begin": 5366482504,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 291,
+        "href": "https://localhost:8443/static/features/artifacts/artifact-cards.js?v=7763d7c1f1716d76",
+        "begin": 5366482721,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 294,
+        "href": "https://localhost:8443/offline-shell-worker.js",
+        "begin": 5366483086,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 297,
+        "href": "https://localhost:8443/static/features/artifacts/artifact-cards.js?v=7763d7c1f1716d76",
+        "begin": 5366483172,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 300,
+        "href": "https://localhost:8443/static/features/artifacts/artifacts.css?v=7763d7c1f1716d76",
+        "begin": 5366483928,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 303,
+        "href": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+        "begin": 5366484185,
+        "requestType": "other",
+        "method": "GET"
+      },
+      {
+        "sourceId": 306,
+        "href": "https://localhost:8443/static/features/artifacts/artifacts.css?v=7763d7c1f1716d76",
+        "begin": 5366485032,
+        "requestType": "other",
+        "method": "GET"
+      }
+    ]
+  },
+  "devtools_events": [
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366465.732705,
+      "wall_time": 1796451745.998789,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.44",
+      "loader_id": "1947B3E4795793FE105B176E102E00F5",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366465.699169,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.51",
+      "loader_id": "1947B3E4795793FE105B176E102E00F5",
+      "url": "https://localhost:8443/api/concurrency/now",
+      "timestamp": 5366466.995361,
+      "wall_time": 1796451747.26147,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.53",
+      "loader_id": "1947B3E4795793FE105B176E102E00F5",
+      "url": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&since=348c46d81fa088f2&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+      "timestamp": 5366473.876154,
+      "wall_time": 1796451754.142263,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366474.612282,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366474.619766,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.56",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "timestamp": 5366474.620428,
+      "wall_time": 1796451754.886525,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.56",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "timestamp": 5366474.62621,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.56",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "timestamp": 5366474.626234,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.56",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+      "timestamp": 5366474.622505,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366475.8601,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366477.262501,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366479.486106,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366480.810477,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.72",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.812916,
+      "wall_time": 1796451761.07903,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.72",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.817483,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.74",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.817869,
+      "wall_time": 1796451761.083969,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.72",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.818123,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.74",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.82071,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.74",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.820737,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.74",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.820095,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.72",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/cron/cron.js?v=7763d7c1f1716d76",
+      "timestamp": 5366480.817634,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366481.137154,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.75",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.138027,
+      "wall_time": 1796451761.404131,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.76",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.138269,
+      "wall_time": 1796451761.404354,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "809CD7267BA002C8152AB8A841C787A2",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/?session=70c3293d3a3bcc9a",
+      "timestamp": 5366481.140624,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.79",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.141989,
+      "wall_time": 1796451761.408103,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.81",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/cron/tasks",
+      "timestamp": 5366481.182575,
+      "wall_time": 1796451761.448718,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.83",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.css",
+      "timestamp": 5366481.184125,
+      "wall_time": 1796451761.450226,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.84",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://third-party.invalid/npm/katex@0.16.21/dist/katex.min.js",
+      "timestamp": 5366481.184528,
+      "wall_time": 1796451761.450619,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.76",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.190663,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.76",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.190684,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.76",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/usage.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.143754,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.75",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.191154,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.85",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.191381,
+      "wall_time": 1796451761.45747,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.79",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.191901,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.79",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.191915,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.79",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/js/concurrency-badge.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.146858,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.86",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.198101,
+      "wall_time": 1796451761.464206,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.75",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.198345,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.87",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/concurrency/now",
+      "timestamp": 5366481.198545,
+      "wall_time": 1796451761.464635,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.85",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.198696,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.85",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.198713,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.85",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.193805,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.89",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.203342,
+      "wall_time": 1796451761.469446,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.86",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.20404,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.90",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.204211,
+      "wall_time": 1796451761.470297,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.86",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.208128,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.91",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+      "timestamp": 5366481.208825,
+      "wall_time": 1796451761.474974,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.92",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.209278,
+      "wall_time": 1796451761.475385,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.90",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.211228,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.90",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.211252,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.90",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.208993,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.93",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/ext-usage",
+      "timestamp": 5366481.211689,
+      "wall_time": 1796451761.477783,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.94",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.217709,
+      "wall_time": 1796451761.483807,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.95",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.217909,
+      "wall_time": 1796451761.484016,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.94",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.225278,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.94",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.225473,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.95",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.226587,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.99",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.226827,
+      "wall_time": 1796451761.49292,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.94",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=7763d7c1f1716d76",
+      "timestamp": 5366481.227428,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.95",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.228629,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.99",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.230578,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.99",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.2306,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.99",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.230239,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.101",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.231049,
+      "wall_time": 1796451761.497148,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.101",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.23574,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.103",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.235982,
+      "wall_time": 1796451761.502082,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.101",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.236527,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.103",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.240708,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.103",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.240739,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.103",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.23918,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.75",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/explain/explain.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.142942,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.86",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.201646,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.95",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.227525,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.101",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/static/features/voice/voice-input.js?v=7763d7c1f1716d76",
+      "timestamp": 5366481.235671,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.81",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/cron/tasks",
+      "timestamp": 5366481.517996,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.81",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/cron/tasks",
+      "timestamp": 5366481.518224,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.81",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/cron/tasks",
+      "timestamp": 5366481.518015,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.87",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/concurrency/now",
+      "timestamp": 5366481.53691,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.87",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/concurrency/now",
+      "timestamp": 5366481.537115,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.87",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/concurrency/now",
+      "timestamp": 5366481.535631,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.89",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.543524,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.89",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.543761,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.89",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.543491,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.93",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/ext-usage",
+      "timestamp": 5366481.551514,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.93",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/ext-usage",
+      "timestamp": 5366481.551664,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.93",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/ext-usage",
+      "timestamp": 5366481.549142,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.91",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+      "timestamp": 5366481.989387,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.91",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+      "timestamp": 5366481.989634,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.91",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/usage",
+      "timestamp": 5366481.98828,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.92",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.996274,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.92",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.996574,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.92",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/explain/status",
+      "timestamp": 5366481.995735,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.105",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.390044,
+      "wall_time": 1796451762.656166,
+      "request_method": "POST"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.106",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+      "timestamp": 5366482.390359,
+      "wall_time": 1796451762.656457,
+      "request_method": "POST"
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.107",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.390532,
+      "wall_time": 1796451762.656632,
+      "request_method": "POST"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.106",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+      "timestamp": 5366482.735121,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.106",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+      "timestamp": 5366482.739101,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.106",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/70c3293d3a3bcc9a/read?page_dot=fcbcf165908dd18a",
+      "timestamp": 5366482.73813,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.105",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.811332,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.105",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.814468,
+      "wall_time": null
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.107",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.841154,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.107",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.843473,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.105",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.814027,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.107",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/diag/client-events",
+      "timestamp": 5366482.842953,
+      "wall_time": null
+    },
+    {
+      "method": "Network.requestWillBeSent",
+      "request_id": "161889.112",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+      "timestamp": 5366484.18473,
+      "wall_time": 1796451764.450853,
+      "request_method": "GET"
+    },
+    {
+      "method": "Network.responseReceived",
+      "request_id": "161889.112",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+      "timestamp": 5366485.174099,
+      "wall_time": null
+    },
+    {
+      "method": "Network.dataReceived",
+      "request_id": "161889.112",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+      "timestamp": 5366485.17445,
+      "wall_time": null
+    },
+    {
+      "method": "Network.loadingFinished",
+      "request_id": "161889.112",
+      "loader_id": "809CD7267BA002C8152AB8A841C787A2",
+      "url": "https://localhost:8443/api/sessions/status?filter=5ef5ef0364b6939c&ids=c7cccbd49dd56249&answer=23466067f626bf8a",
+      "timestamp": 5366485.173122,
+      "wall_time": null
+    }
+  ],
+  "gate_dump": {
+    "schema": "clock_loads",
+    "median_offset_ms": 2.4759998321533203,
+    "pair_count": 18,
+    "document_excess_ms": -1.180999755859375,
+    "excluded_request_count": 9,
+    "pairs_over_3ms": [
+      {
+        "url_path": "/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+        "method": "GET",
+        "raw_delta_ms": -1412.42799949646
+      },
+      {
+        "url_path": "/api/cron/tasks",
+        "method": "GET",
+        "raw_delta_ms": 15.424999237060547
+      },
+      {
+        "url_path": "/npm/katex@0.16.21/dist/katex.min.css",
+        "method": "GET",
+        "raw_delta_ms": 13.875
+      },
+      {
+        "url_path": "/npm/katex@0.16.21/dist/katex.min.js",
+        "method": "GET",
+        "raw_delta_ms": 13.472000122070312
+      },
+      {
+        "url_path": "/api/diag/client-events",
+        "method": "POST",
+        "raw_delta_ms": 15.468000411987305
+      }
+    ],
+    "request_pairs": [
+      {
+        "netlog_source_id": 51,
+        "delta_ms": -17710.704999923706
+      },
+      {
+        "netlog_source_id": 195,
+        "delta_ms": 1.2950000762939453
+      },
+      {
+        "netlog_source_id": 206,
+        "delta_ms": 805.295000076294
+      }
+    ]
+  },
+  "expected": {
+    "median_offset_ms": 2.4759998321533203,
+    "pair_count": 18,
+    "document_excess_ms": -1.180999755859375
+  }
+}

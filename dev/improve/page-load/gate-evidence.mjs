@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { clockOffsetsOf, clockPairsBeyond, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
 import { requestsOf } from './netlog-page-load-interval.mjs';
+import { navigationRecordOf } from './pair-record.mjs';
 
 // The dump's file name. The netlog's name carries the label, the page, the class and the session, so the dump's name
 // repeats them, then names the failing navigation and the gate.
@@ -58,9 +59,9 @@ export function clockFieldsOf(clock) {
   };
 }
 
-// The row of one navigation's clock in the matching-delta file: the clock fields, the page, the class, the netlog and
-// the host state the navigation's load carried when it settled.
-export function clockRowOf({ page, kind, file, clock, host }) {
+// The row of one navigation's clock in the matching-delta file: the clock fields, the page, the class, the netlog, the
+// host state the navigation's load carried when it settled, and the navigation's DevTools requests and pairs.
+export function clockRowOf({ page, kind, file, clock, host, netlog, requests, trace }) {
   return {
     record: 'load',
     page,
@@ -69,6 +70,7 @@ export function clockRowOf({ page, kind, file, clock, host }) {
     ...clockFieldsOf(clock),
     host_loadavg_1m: host.loadavg_1m,
     other_trial_serve_running: host.other_trial_serve_running,
+    ...navigationRecordOf({ netlog, requests, clock, trace }),
   };
 }
 
@@ -134,11 +136,11 @@ function roundDeep(value) {
 
 // Writes the matching-delta file of one side. Its rows come in two records, told apart by `record`. A `load` row is a
 // navigation's clock: its median offset, pair count, document excess, the count of requests the equal-count rule
-// excluded, and the pairs beyond CLOCK_PAIR_REPORT_MS. A `request` row is one counted request of one load: its page,
-// class, netlog, load index, URL, match result, the NetLog begin, the DevTools start, their raw difference, their
-// corrected difference and the navigation offset in ms, the candidate count of the DevTools request's pairing, and the
-// host's 1-minute load average and whether another serve trial runs, as they stood when the load settled. A refused run
-// still writes its `load` rows.
+// excluded, the pairs beyond CLOCK_PAIR_REPORT_MS, and the navigation's DevTools requests and pairs (pair-record.mjs).
+// A `request` row is one counted request of one load: its page, class, netlog, load index, URL, match result, the
+// NetLog begin, the DevTools start, their raw difference, their corrected difference and the navigation offset in ms,
+// the candidate count of the DevTools request's pairing, and the host's 1-minute load average and whether another serve
+// trial runs, as they stood when the load settled. A refused run still writes its `load` rows.
 export function writeMatchingDeltas(outDir, label, rows) {
   const text = `${JSON.stringify({ label, rows: roundDeep(rows) }, null, 2)}\n`;
   fs.writeFileSync(path.join(outDir, matchingDeltasNameOf(label)), text);

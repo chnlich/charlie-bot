@@ -21,9 +21,10 @@
 // writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
 // matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A clock or
 // request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The matching-deltas file holds
-// each navigation's clock (its median offset and pair count) and each counted request's match. Each row carries
-// `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase
-// hex commit id refuses before it reads a capture or starts a browser.
+// each navigation's clock (its median offset and pair count), its DevTools requests and DevTools-NetLog pairs
+// (pair-record.mjs), and each counted request's match. Each row carries `kit_revision`, the caller's
+// IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id refuses before it
+// reads a capture or starts a browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -217,10 +218,12 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
   for (const { kind, file, traces } of runs) {
     const base = path.basename(file);
     let netlog;
+    let requests;
     let clocks;
     try {
       netlog = readNetlog(file);
-      clocks = clockOffsetsOf(requestsOf(netlog), {
+      requests = requestsOf(netlog);
+      clocks = clockOffsetsOf(requests, {
         origin: counting.origin,
         documentPath: counting.documentPath,
         devtoolsNavigations: traces,
@@ -234,7 +237,8 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
     console.log(`CLOCK ${base} median_ms=${medians} pair_counts=${pairCounts} `
       + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
     for (const clock of clocks) {
-      deltaRows.push(clockRowOf({ page, kind, file, clock, host: traces[clock.navigation].host }));
+      const trace = traces[clock.navigation];
+      deltaRows.push(clockRowOf({ page, kind, file, clock, host: trace.host, netlog, requests, trace }));
       const where = `${kind} navigation ${clock.navigation} in ${base}`;
       observed.push(`${where}: median ${clock.offsetMs.toFixed(3)} ms over ${clock.pairCount} pairs`);
       const failure = clockRefusalOf(clock, where);

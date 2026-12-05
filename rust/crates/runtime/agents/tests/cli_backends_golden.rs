@@ -418,15 +418,28 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
     let mut backend = build_backend(fx, &option_of(case), launch_of(case));
     backend.prepare_transport(&fx.transport).unwrap();
     let prompt = text(&case["prompt"]);
+    let mut argv = backend.build_command(prompt).unwrap();
+    take_debug_record(&mut argv, &fx.transport);
     let rust = json!({
       "id": case["id"],
-      "argv": backend.build_command(prompt).unwrap(),
+      "argv": argv,
       "env": backend.prepare_env(env_map(&fx.env_base())).unwrap(),
       "stdin": backend.stdin_prompt(prompt),
       "instructions_target": backend.instructions_target().map(|(file, event)| json!([file, event])),
     });
     expect_eq(failures, &format!("argv {}", text(&case["id"])), &rust, python_case);
   }
+}
+
+/// Remove the debug record's flags from a launch's argv. The Python package writes no debug record, so the recorded
+/// reference has none, and the record is a Rust-side addition on top of the reference. A record that is present must
+/// name the run directory's `claude_debug.log` with the `!hooks` filter; any other record fails the test.
+fn take_debug_record(argv: &mut Vec<String>, run_dir: &Path) {
+  let Some(index) = argv.iter().position(|value| value == "--debug-file") else { return };
+  let record = run_dir.join("claude_debug.log");
+  assert_eq!(argv.get(index + 1).map(String::as_str), record.to_str(), "the debug record names the run directory");
+  assert_eq!(argv.get(index + 2).map(String::as_str), Some("--debug=!hooks"), "the debug record filter");
+  argv.drain(index..index + 3);
 }
 
 fn check_translate(fx: &Fixture, streams: &[Value], python: &Value, failures: &mut Vec<String>) {

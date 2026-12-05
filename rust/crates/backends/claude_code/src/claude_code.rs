@@ -34,6 +34,7 @@ use charliebot_core::tempdir::{TempDir, mkdtemp};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::web_search::{MCP_PATH, MCP_SERVER_NAME, TOOL_NAME};
 
+use super::claude_debug_log;
 use super::claude_launch;
 use super::login_dirs;
 use super::midturn_delivery::ClaudeMidturnCodec;
@@ -214,6 +215,9 @@ pub struct ClaudeCodeBackend {
   /// The CharlieBot run id of this manager turn. The read-budget hook entries name it.
   run_id: Option<String>,
   can_delegate: bool,
+  /// The run directory that holds the debug record. `prepare_transport` sets it; a launch without a run directory
+  /// has no debug flags.
+  debug_run_dir: Option<PathBuf>,
 }
 
 impl ClaudeCodeBackend {
@@ -289,12 +293,16 @@ impl ClaudeCodeBackend {
       midturn_state,
       run_id,
       can_delegate,
+      debug_run_dir: None,
     })
   }
 
   /// Build the Claude command used by the raw-log runner.
   pub fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
     let mut command = headless_command(self.run_kind, self.enable_subagents);
+    if let Some(run_dir) = &self.debug_run_dir {
+      command.extend(claude_debug_log::debug_file_flags(run_dir));
+    }
     if let Some(session_id) = &self.claude_session_id {
       command.extend(["--session-id".to_string(), session_id.clone()]);
     }
@@ -489,7 +497,8 @@ impl AgentBackend for ClaudeCodeBackend {
     Some((CLAUDE_INSTRUCTIONS_FILE_NAME, INSTRUCTIONS_WRITTEN_EVENT))
   }
 
-  fn prepare_transport(&mut self, _log_dir: &std::path::Path) -> anyhow::Result<()> {
+  fn prepare_transport(&mut self, log_dir: &std::path::Path) -> anyhow::Result<()> {
+    self.debug_run_dir = Some(log_dir.to_path_buf());
     Ok(())
   }
 

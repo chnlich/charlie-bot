@@ -93,7 +93,8 @@ fn the_keep_with_the_user_list_holds_its_four_kinds() {
     .position(|line| line.starts_with("When any of these holds, keep the question with the user:"))
     .expect("the keep-with-the-user list has its introducing line");
   let mut items: Vec<String> = Vec::new();
-  for line in lines[intro + 1..].iter().take_while(|line| !line.trim().is_empty()) {
+  let body_lines = lines[intro + 1..].iter().take_while(|line| !line.trim().is_empty());
+  for line in body_lines {
     if let Some(text) = line.strip_prefix("- ") {
       items.push(text.to_string());
     } else if let Some(item) = items.last_mut() {
@@ -112,7 +113,8 @@ fn the_keep_with_the_user_list_holds_its_four_kinds() {
       "a matching row outside such an entry chose to wait for the user",
     ],
   ];
-  for (item, phrases) in items.iter().zip(kinds) {
+  let items_with_kinds = items.iter().zip(kinds);
+  for (item, phrases) in items_with_kinds {
     assert_carries(item, phrases, "the keep-with-the-user list");
   }
 }

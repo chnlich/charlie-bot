@@ -149,7 +149,7 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
   let home = tmp.path().join("home");
   fs::create_dir(&home).unwrap();
-  let responses: [Value; 2] =
+  let responses: [Value; 3] =
     std::array::from_fn(|_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}));
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
@@ -185,11 +185,15 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   assert!(stub.requests.lock().unwrap().is_empty());
 
   let report = tmp.path().join("report.md");
-  for with_repo in [false, true] {
-    let output = run_delegate(report.to_str().unwrap(), with_repo);
+  fs::write(&report, "X\n").unwrap();
+  let annotated = format!("{} (first line: X). Extra sentence.", report.display());
+  for (output_path, with_repo) in
+    [(report.display().to_string(), false), (report.display().to_string(), true), (annotated, false)]
+  {
+    let output = run_delegate(&output_path, with_repo);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
-  assert_eq!(stub.requests.lock().unwrap().len(), 2);
+  assert_eq!(stub.requests.lock().unwrap().len(), 3);
   stub.stop();
 }
 

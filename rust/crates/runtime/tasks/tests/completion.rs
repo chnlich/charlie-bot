@@ -514,6 +514,45 @@ async fn automatic_close_reports_legacy_task_without_expected_outputs_section() 
 }
 
 #[tokio::test]
+async fn automatic_close_finds_an_output_followed_by_an_annotation() {
+  let h = CompletionHarness::new();
+  let parent = h.base.create_task("annotated-output-parent", None, TaskProfile::Manager, "Parent").await;
+  let path = h.base._home.path().join("expected-report.md");
+  fs::write(&path, "X\n").unwrap();
+  let target = glob::Pattern::escape(path.to_str().unwrap());
+  let goal = format!("Task\n\n## Expected Outputs\n- {target} (first line: X). Extra sentence.\n");
+  charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
+  let task = h
+    .create_with_task(
+      "annotated-output-child",
+      Some(&parent.id),
+      TaskProfile::Worker,
+      "Annotated output child",
+      TaskSpec { goal, ..TaskSpec::default() },
+    )
+    .await;
+  let run_id = "annotated-output-run";
+  let run_dir = h.base.store.run_dir(&task.id, run_id);
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("report.md"), "Worker completed.").unwrap();
+  h.register_record(new_run(&task.id, run_id)).await;
+  h.finish(&task.id, run_id, RunOutcomeKind::Success).await;
+
+  let report = h
+    .base
+    .store
+    .load_all_facts(&parent.id)
+    .unwrap()
+    .into_iter()
+    .find(|event| {
+      event["type"] == event_types::CHILD_REPORT && event["child_session_id"].as_str() == Some(task.id.as_str())
+    })
+    .unwrap();
+  assert_eq!(report["outcome"], "completed");
+  assert!(!report["summary"].as_str().unwrap().contains("missing expected output"));
+}
+
+#[tokio::test]
 async fn operator_archive_of_child_delivers_one_report_and_wakes_parent() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;

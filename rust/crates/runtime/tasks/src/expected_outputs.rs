@@ -13,7 +13,10 @@ use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceClo
 
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
-pub const ACCEPTED_FORMS: &str = "an absolute local path or glob, ref:refs/<full ref>, or only - (none)";
+pub const ACCEPTED_FORMS: &str = concat!(
+  "an absolute local path or glob, optionally followed by an annotation (a parenthetical then a period, or a sentence ",
+  "ending in a period); ref:refs/<full ref>, optionally annotated the same way; or only - (none)"
+);
 
 fn section_format() -> String {
   format!("task spec requires ## Expected Outputs with one '- ' line per output, each one of: {ACCEPTED_FORMS}")
@@ -24,7 +27,7 @@ fn refused_line(text: &str) -> anyhow::Error {
 }
 
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight. Dispatch and the
-/// close both read the declaration through this function, so each line is admitted or refused in one place.
+/// close both read each item through the same parser.
 pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
   if spec.lines().filter(|line| line.trim_end() == "## Expected Outputs").count() > 1 {
     bail!(section_format());
@@ -43,25 +46,7 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     let Some(entry) = line.strip_prefix("- ").map(str::trim).filter(|entry| !entry.is_empty()) else {
       bail!(refused_line(line));
     };
-    if let Some(reference) = entry.strip_prefix("ref:") {
-      if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
-        bail!(refused_line(entry));
-      }
-    } else if entry != "(none)" {
-      if let Some(host) = remote_host_prefix(entry) {
-        bail!(
-          "expected output '{entry}' is a remote path ({host}:...); for a remote artifact, write its local \
-           result-report path; each line must be one of: {ACCEPTED_FORMS}"
-        );
-      }
-      // The close matches a file exactly as written, and a relative path names no one file: it could mean the run
-      // directory or the worktree.
-      if !Path::new(entry).is_absolute() {
-        bail!(refused_line(entry));
-      }
-      glob::Pattern::new(entry).with_context(|| format!("invalid expected output glob {entry}"))?;
-    }
-    entries.push(entry.to_string());
+    entries.push(parse_item(entry)?);
   }
   if entries.is_empty() || (entries.len() > 1 && entries.iter().any(|entry| entry == "(none)")) {
     bail!(section_format());
@@ -70,6 +55,74 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     entries.clear();
   }
   Ok(Some(entries))
+}
+
+/// Parse one item into an absolute path/glob, a full git ref, or `(none)`. Trailing annotations are not part of the
+/// target the close matches.
+fn parse_item(item: &str) -> anyhow::Result<String> {
+  let item = item.trim();
+  let mut target = item;
+  if let Some(start) = parenthetical_start(item) {
+    target = item[..start].trim_end();
+  }
+  if target == item {
+    for index in item.char_indices().filter_map(|(index, character)| character.is_whitespace().then_some(index)) {
+      let annotation = item[index..].trim_start();
+      let mut words = annotation.split_whitespace();
+      let first_word = words.next().expect("trimmed item has text after each whitespace boundary");
+      let sentence = first_word.chars().next().is_some_and(char::is_alphabetic)
+        && first_word.chars().all(|character| character.is_alphabetic() || matches!(character, '\'' | '-'))
+        && words.next().is_some()
+        && annotation.ends_with('.');
+      let candidate = item[..index].trim_end();
+      let candidate = candidate.strip_suffix('.').unwrap_or(candidate);
+      if sentence && (candidate.starts_with("ref:") || Path::new(candidate).is_absolute()) {
+        target = candidate;
+        break;
+      }
+    }
+  }
+  if target == "(none)" {
+    return Ok(target.to_string());
+  }
+  if let Some(reference) = target.strip_prefix("ref:") {
+    if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
+      bail!(refused_line(item));
+    }
+  } else {
+    if let Some(host) = remote_host_prefix(target) {
+      bail!(
+        "expected output '{target}' is a remote path ({host}:...); for a remote artifact, write its local \
+         result-report path; each line must be one of: {ACCEPTED_FORMS}"
+      );
+    }
+    if !Path::new(target).is_absolute() {
+      bail!(refused_line(item));
+    }
+    glob::Pattern::new(target).with_context(|| format!("invalid expected output glob {target}"))?;
+  }
+  Ok(target.to_string())
+}
+
+/// The byte index of a trailing parenthetical annotation: a balanced `(...)` after a space, followed by a period. A
+/// parenthetical with no period after it is part of the path, so a bare path may end in `(v2)`.
+fn parenthetical_start(item: &str) -> Option<usize> {
+  item.match_indices(" (").find_map(|(start, _)| {
+    let open = start + 1;
+    let mut depth = 0usize;
+    for (offset, character) in item[open..].char_indices() {
+      match character {
+        '(' => depth += 1,
+        ')' => depth -= 1,
+        _ => {}
+      }
+      if depth == 0 {
+        let rest = &item[open + offset + 1..];
+        return (rest == "." || rest.starts_with(". ")).then_some(start);
+      }
+    }
+    None
+  })
 }
 
 /// Require a valid declaration when admitting a new task. `parse` refuses each line that is not an accepted form and
@@ -395,9 +448,52 @@ mod tests {
   #[test]
   fn absolute_paths_globs_refs_and_none_are_accepted() {
     validate("## Expected Outputs\n- /tmp/report.md", None).unwrap();
+    validate("## Expected Outputs\n- /tmp/report with spaces.md", None).unwrap();
+    validate("## Expected Outputs\n- /tmp/report (draft).md", None).unwrap();
     validate("## Expected Outputs\n- /tmp/loops/*/iter_*.md", None).unwrap();
     validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
+    validate("## Expected Outputs\n- ref:refs/heads/main (commit). Extra sentence.", Some("/synthetic/repo")).unwrap();
     validate("## Expected Outputs\n- (none)", None).unwrap();
+    assert_eq!(
+      parse("## Expected Outputs\n- /tmp/loops/*/iter_*.md (iteration reports). Read by the review.\n").unwrap(),
+      Some(vec!["/tmp/loops/*/iter_*.md".to_string()])
+    );
+  }
+
+  #[tokio::test]
+  async fn dispatch_and_close_use_the_target_before_its_annotation() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("report.md");
+    std::fs::write(&path, "X\n").unwrap();
+    let target = glob::Pattern::escape(path.to_str().unwrap());
+    let spec = format!("## Expected Outputs\n- {target} (first line: X). Extra sentence.\n");
+
+    validate(&spec, None).unwrap();
+    let parsed = parse(&spec).unwrap().unwrap();
+    assert_eq!(parsed.as_slice(), std::slice::from_ref(&target));
+    assert!(missing(&parsed, None).await.unwrap().is_empty());
+
+    for annotation in [" Extra sentence.", ". Extra sentence."] {
+      let sentence = format!("## Expected Outputs\n- {target}{annotation}\n");
+      assert_eq!(parse(&sentence).unwrap(), Some(vec![target.clone()]));
+    }
+  }
+
+  #[test]
+  fn annotation_parsing_keeps_bare_paths_whole_and_skips_nested_parentheses() {
+    // A parenthetical with no period after it is part of the path: a bare path may end in `(v2)`.
+    for bare in ["/tmp/notes (v2)", "/tmp/report.md (first line: X)"] {
+      assert_eq!(parse(&format!("## Expected Outputs\n- {bare}")).unwrap(), Some(vec![bare.to_string()]));
+    }
+    assert_eq!(
+      parse("## Expected Outputs\n- /tmp/report (draft).md (first line: X). Extra sentence.").unwrap(),
+      Some(vec!["/tmp/report (draft).md".to_string()])
+    );
+    // The annotation's own parentheses do not end it early.
+    assert_eq!(
+      parse("## Expected Outputs\n- /tmp/r.md (first line: `# R (v2)`). Tables need no declaration.").unwrap(),
+      Some(vec!["/tmp/r.md".to_string()])
+    );
   }
 
   #[test]

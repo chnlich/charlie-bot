@@ -19,7 +19,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- ' line per output, each one of: an absolute local path or glob, ref:refs/<full ref>, or only - (none)\"}\n",
+    "stderr": "{\"error\": \"task spec requires ## Expected Outputs with one '- ' line per output, each one of: an absolute local path or glob, optionally followed by an annotation (a parenthetical then a period, or a sentence ending in a period); ref:refs/<full ref>, optionally annotated the same way; or only - (none)\"}\n",
     "exit": 2,
     "requests": []
   }

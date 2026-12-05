@@ -746,14 +746,16 @@ mod tests {
     assert!(!home.refused(&caller).await, "the operator's web message is the whole run's input");
   }
 
-  /// Events that name no platform and no run input: the bulk of a session's history that a gate call must not read.
+  /// Events that name no platform and no run input: a stand-in history that a gate call must skip.
   fn filler(count: usize) -> Vec<Value> {
     (0..count)
       .map(|index| json!({"id": format!("evt-filler-{index}"), "type": "agent_message", "content": "filler"}))
       .collect()
   }
 
-  const FILLER_EVENTS: usize = 200;
+  /// The filler events each test stores. Each append fsyncs the log, so the count sets the test's time.
+  /// The assertions count parsed events: a walk that parsed any filler would move that count off its expected value.
+  const FILLER_EVENTS: usize = 5;
 
   #[tokio::test]
   async fn a_non_thread_session_reads_no_full_history_on_either_gate_path() {

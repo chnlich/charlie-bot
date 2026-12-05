@@ -196,6 +196,116 @@ test('a new loader ignores an unfinished status request from the previous page',
   ]);
 });
 
+// The navigation watch keys each pending request by its DevTools requestId, so a request that finishes clears only its
+// own entry. The fixture is one recorded cold chat load (fixtures/browser-load/): the Document and two requests for the
+// same voice-input.js path, the second served from disk cache, and no end event for the first.
+const BROWSER_LOAD_FIXTURES = fileURLToPath(new URL('./fixtures/browser-load/', import.meta.url));
+const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+// Starts a navigation's wait as openTab does. Returns the tab's send function and the wait's outcome: its state becomes
+// 'settled', with the trace it resolved to, once the wait resolves.
+function watchNavigation(documentHref, expectedHrefs) {
+  const watch = new NavigationWatch('tab');
+  watch.begin(documentHref, expectedHrefs);
+  const outcome = { state: 'waiting', trace: null };
+  watch.settled().then((trace) => {
+    outcome.state = 'settled';
+    outcome.trace = trace;
+  });
+  const send = (method, params) => watch.onMessage({ sessionId: 'tab', method, params });
+  return { send, outcome };
+}
+
+// The DevTools params of one fixture event, as the tab sends them. The fixture holds no headers, so none is sent.
+function paramsOf(event, origin) {
+  if (event.method === 'Network.requestWillBeSent') {
+    return {
+      requestId: event.request_id,
+      loaderId: event.loader_id,
+      type: event.request_id === event.loader_id ? 'Document' : undefined,
+      timestamp: event.timestamp,
+      request: { url: new URL(event.url, origin).href, method: event.request_method },
+    };
+  }
+  if (event.method === 'Network.responseReceived') {
+    return {
+      requestId: event.request_id,
+      loaderId: event.loader_id,
+      timestamp: event.timestamp,
+      response: { fromDiskCache: event.from_disk_cache, fromServiceWorker: event.from_service_worker },
+    };
+  }
+  return { requestId: event.request_id, timestamp: event.timestamp };
+}
+
+// A navigation that loads one URL twice: its Document, two requests for the same voice-input.js path, then its load.
+function sameUrlNavigation(session) {
+  const documentHref = `${ORIGIN}/chat?session=${session}`;
+  const voice = `${ORIGIN}/static/features/voice/voice-input.js?v=1`;
+  const { send, outcome } = watchNavigation(documentHref, [voice]);
+  send('Network.requestWillBeSent', {
+    requestId: 'doc', loaderId: 'doc', type: 'Document', timestamp: 1, request: { url: documentHref, method: 'GET' },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'first', loaderId: 'doc', timestamp: 1.1, request: { url: voice, method: 'GET' },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'second', loaderId: 'doc', timestamp: 1.2, request: { url: voice, method: 'GET' },
+  });
+  send('Page.loadEventFired', {});
+  return { send, outcome };
+}
+
+test('a same-URL request from disk cache does not clear the open request it shares a URL with', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = JSON.parse(fs.readFileSync(`${BROWSER_LOAD_FIXTURES}1205Z-cold-1-nav0.json`, 'utf8'));
+  const { origin } = fixture;
+  const events = fixture.devtools_events;
+  const { send, outcome } = watchNavigation(
+    new URL(fixture.documentPath, origin).href,
+    fixture.expected_paths.map((expected) => new URL(expected, origin).href),
+  );
+  // The record ends with the cached request finishing, so the load event fires after both requests start, before it.
+  const last = events.at(-1);
+  assert.equal(last.method, 'Network.loadingFinished', 'the record ends with the cached request finishing');
+  for (const event of events.slice(0, -1)) send(event.method, paramsOf(event, origin));
+  send('Page.loadEventFired', {});
+  send(last.method, paramsOf(last, origin));
+  await flushMicrotasks();
+  assert.equal(outcome.state, 'waiting', 'the navigation settled while 99909.44 had no end event');
+
+  // The record holds no end event for 99909.44, so the test adds the one that follows the record's last event.
+  send('Network.loadingFinished', { requestId: '99909.44', timestamp: last.timestamp + 0.001 });
+  await flushMicrotasks();
+  assert.equal(outcome.state, 'settled', 'the navigation settles once 99909.44 finishes');
+  const byId = new Map(outcome.trace.requests.map((request) => [request.requestId, request]));
+  assert.equal(byId.get('99909.44').finished, true);
+  assert.equal(byId.get('99909.46').finished, true);
+  assert.equal(byId.get('99909.44').fromDiskCache, false, 'the first request went to the network');
+  assert.equal(byId.get('99909.46').fromDiskCache, true, 'the second request was served from disk cache');
+});
+
+test('a navigation settles once both requests for the same URL have finished', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { send, outcome } = sameUrlNavigation('s2');
+  send('Network.loadingFinished', { requestId: 'second', timestamp: 1.3 });
+  send('Network.loadingFinished', { requestId: 'first', timestamp: 1.4 });
+  await flushMicrotasks();
+  assert.equal(outcome.state, 'settled', 'the navigation settles once both same-URL requests have finished');
+});
+
+test('a failed request clears only its own pending entry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { send, outcome } = sameUrlNavigation('s3');
+  send('Network.loadingFailed', { requestId: 'second', timestamp: 1.3 });
+  await flushMicrotasks();
+  assert.equal(outcome.state, 'waiting', 'the navigation settled while the first same-URL request was still open');
+  send('Network.loadingFinished', { requestId: 'first', timestamp: 1.4 });
+  await flushMicrotasks();
+  assert.equal(outcome.state, 'settled', 'the navigation settles once the first request finishes');
+  assert.equal(outcome.trace.requests.find((request) => request.requestId === 'second').failed, true);
+});
+
 test('the row header carries the kit revision from IMPROVE_KIT_REVISION and no other provenance field', () => {
   const header = resultsHeader('synthetic', { IMPROVE_KIT_REVISION: KIT_REVISION });
   assert.equal(header.label, 'synthetic');

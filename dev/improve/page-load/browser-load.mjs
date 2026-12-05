@@ -156,8 +156,6 @@ export class NavigationWatch {
       servedFromCache: false,
       finished: false,
       failed: false,
-      navigation: this.#navigation,
-      pendingKey: null,
     };
     this.#navigation.requests.push(request);
     this.#requests.set(params.requestId, request);
@@ -173,11 +171,21 @@ export class NavigationWatch {
     }
 
     if (request.loaderId !== '' && request.loaderId === this.#navigation.loaderId) {
-      request.pendingKey = this.#pendingKeyOf(href);
+      this.#waitFor(params.requestId, href);
     }
   }
 
-  #pendingKeyOf(href) {
+  // A request of the navigation's loader that matches an expected path answers that path: the path's entry gives way
+  // to the request's own entry, keyed by its DevTools requestId. A second request for the same path adds its own entry.
+  #waitFor(requestId, href) {
+    const navigation = this.#navigation;
+    const expectedKey = this.#expectedKeyOf(href);
+    if (expectedKey === null) return;
+    navigation.pending.delete(expectedKey);
+    navigation.pending.set(requestId, expectedKey);
+  }
+
+  #expectedKeyOf(href) {
     const navigation = this.#navigation;
     if (isStatusHref(href)) {
       if (![...navigation.expected].some(isStatusHref)) return null;
@@ -188,26 +196,30 @@ export class NavigationWatch {
     return navigation.expected.has(href) ? href : null;
   }
 
+  // A request clears only its own entry, so another request for the same URL never clears it.
   #requestFinished(method, params) {
     const request = this.#requests.get(params.requestId);
     if (request === undefined) return;
     request.finished = method === 'Network.loadingFinished';
     request.failed = method === 'Network.loadingFailed';
     request.endMs = params.timestamp === undefined ? null : params.timestamp * 1000;
-    if (request.navigation === this.#navigation && request.pendingKey !== null) {
-      this.#navigation.pending.delete(request.pendingKey);
-    }
+    this.#navigation.pending.delete(params.requestId);
   }
 
-  // Starts a navigation's wait: the load event and each expected request are pending until the navigation settles. The
-  // status request is the first request from the navigation's main-frame loader, matched by path.
+  // Starts a navigation's wait: the load event and each expected path are pending until the navigation settles. Each
+  // entry of `pending` is keyed by its expected path until a request answers it, then by that request's DevTools
+  // requestId; its value names the expected path. The status request is the first request from the navigation's
+  // main-frame loader, matched by path.
   begin(documentHref, expectedHrefs) {
     this.#navigation = {
       documentHref,
       loaderId: null,
       requests: [],
       expected: new Set(expectedHrefs),
-      pending: new Set(expectedHrefs.map((href) => (isStatusHref(href) ? STATUS_PATH : href))),
+      pending: new Map(expectedHrefs.map((href) => {
+        const key = isStatusHref(href) ? STATUS_PATH : href;
+        return [key, key];
+      })),
       statusRequestSeen: false,
       loaded: false,
       error: null,
@@ -221,7 +233,7 @@ export class NavigationWatch {
         this.#wake = null;
         const state = this.#navigation.loaded ? 'fired' : 'not fired';
         reject(new Error(`the load did not settle within ${NAVIGATION_TIMEOUT_MS} ms: the load event has ${state}, `
-          + `still waiting for ${[...this.#navigation.pending].join(', ') || 'nothing'}`));
+          + `still waiting for ${[...this.#navigation.pending.values()].join(', ') || 'nothing'}`));
       }, NAVIGATION_TIMEOUT_MS);
       this.#wake = () => {
         if (this.#navigation.error !== null) {

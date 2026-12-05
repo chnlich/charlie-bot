@@ -44,13 +44,14 @@ const LOG_TARGET: &str = "charliebot_session_api";
 const TASK_TYPE_CHOICES: &[&str] = TaskType::NAMES;
 const PROFILE_REQUIRED: &str = "profile must be 'manager' or 'worker'";
 const RENAME_REQUIRES_NAME: &str = "rename requires a non-empty name";
-const APPROVER_NEEDS_TASK: &str = "approver is a field of the task record: send it with a task object";
+const PATCH_TASK_NAMES_NO_APPROVER: &str = "a PATCH sets the approver at its top level, not inside the task object";
 
 /// `models.ColdReadSpec`, which the store's `ColdReadSpec` deserializes. The create route accepts it as optional.
 const COLD_READ_SPEC: BodyModel = BodyModel::optional(COLD_READ_FIELDS).forbid_extra();
 
 /// `models.TaskSpec`. Its model check is `_cold_read_matches_task_type`. The retired acceptance and context-refs lists
-/// stay accepted: the record read drops them, so a request that still names them does not fail.
+/// stay accepted: the record read drops them, so a request that still names them does not fail. A create's task object
+/// names the approver of the child it creates; `PATCH_TASK_SPEC` refuses an approver in a PATCH's task object.
 const TASK_SPEC_FIELDS: &[Field] = &[
   Field::optional("goal", FieldType::String),
   Field::optional(ACCEPTANCE_FIELD, FieldType::StringList),
@@ -63,8 +64,11 @@ const TASK_SPEC_FIELDS: &[Field] = &[
     COLD_READ_FIELD,
     FieldType::NullableModel { class_name: COLD_READ_SPEC_CLASS_NAME, model: &COLD_READ_SPEC },
   ),
+  Field::optional(APPROVER_FIELD, FieldType::Literal(TaskApprover::NAMES)),
 ];
 const TASK_SPEC: BodyModel = BodyModel::optional(TASK_SPEC_FIELDS).forbid_extra().checked(cold_read_matches_task_type);
+/// The task object of a PATCH. A PATCH sets the approver at its top level, so its task object does not name one.
+const PATCH_TASK_SPEC: BodyModel = BodyModel::optional(TASK_SPEC_FIELDS).forbid_extra().checked(patch_task_matches);
 
 /// `models.CreateSessionRequest`. Its extra keys are the registered session slot values.
 const CREATE_FIELDS: &[Field] = &[
@@ -76,7 +80,6 @@ const CREATE_FIELDS: &[Field] = &[
   Field::optional("profile", FieldType::NullableLiteral(TaskProfile::NAMES)),
   Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &TASK_SPEC }),
   Field::optional("group", FieldType::NullableString),
-  Field::optional(APPROVER_FIELD, FieldType::Literal(TaskApprover::NAMES)),
 ];
 const CREATE_SESSION: BodyModel = BodyModel::required(CREATE_FIELDS);
 
@@ -85,7 +88,7 @@ const PATCH_FIELDS: &[Field] = &[
   Field::optional("name", FieldType::NullableString),
   Field::optional(TASK_PARENT_ID_FIELD, FieldType::NullableString),
   Field::optional("profile", FieldType::NullableLiteral(TaskProfile::NAMES)),
-  Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &TASK_SPEC }),
+  Field::optional("task", FieldType::NullableModel { class_name: "TaskSpec", model: &PATCH_TASK_SPEC }),
   Field::optional("subtree_prompt", FieldType::NullableString),
   Field::optional("node_prompt", FieldType::NullableString),
   Field::optional(APPROVER_FIELD, FieldType::Literal(TaskApprover::NAMES)),
@@ -114,8 +117,6 @@ struct CreateFields {
   task: Option<TaskSpec>,
   #[serde(default)]
   group: Option<String>,
-  #[serde(default)]
-  approver: Option<TaskApprover>,
 }
 
 /// The validated PATCH body. An absent key is `None`, an explicit null is `Some(None)`, and a value is `Some(Some(_))`.
@@ -158,6 +159,14 @@ fn cold_read_matches_task_type(task: &Map<String, Value>) -> Option<String> {
     return (!has_cold_read).then(|| "a cold-read task requires cold_read".to_string());
   }
   has_cold_read.then(|| format!("a {} task rejects cold_read", task_type.unwrap_or("None")))
+}
+
+/// The PATCH task object's check: it refuses an approver, then checks the cold-read rule as a create's task does.
+fn patch_task_matches(task: &Map<String, Value>) -> Option<String> {
+  if task.contains_key(APPROVER_FIELD) {
+    return Some(PATCH_TASK_NAMES_NO_APPROVER.to_string());
+  }
+  cold_read_matches_task_type(task)
 }
 
 /// `POST /api/sessions/`: a v2 task create when a task field is set, else the operator's legacy manager-root create.
@@ -235,11 +244,8 @@ async fn create(
     return Err(refusal);
   }
   let cfg = config(features)?;
-  let v2 = fields.request_id.is_some()
-    || fields.task_parent_id.is_some()
-    || fields.profile.is_some()
-    || fields.task.is_some()
-    || fields.approver.is_some();
+  let v2 =
+    fields.request_id.is_some() || fields.task_parent_id.is_some() || fields.profile.is_some() || fields.task.is_some();
   if v2 {
     // The task-tree owner binds (parent, request_id) to one node. request_id is required there.
     let Some(request_id) = fields.request_id else {
@@ -253,17 +259,12 @@ async fn create(
       None if request_id.is_empty() => return Err(store_error(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED))),
       None => return Err(store_error(StoreError::invalid(PROFILE_REQUIRED))),
     };
-    let task = match (fields.task, fields.approver) {
-      (task, None) => task,
-      (Some(task), Some(approver)) => Some(TaskSpec { approver, ..task }),
-      (None, Some(_)) => return Err(store_error(StoreError::invalid(APPROVER_NEEDS_TASK))),
-    };
     let task_parent_id = fields.task_parent_id.clone();
     let request = CreateTask {
       request_id,
       task_parent_id: task_parent_id.clone(),
       profile,
-      task,
+      task: fields.task,
       name: fields.name,
       backend: fields.backend,
       group: fields.group,
@@ -1091,7 +1092,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn create_writes_the_approver_into_the_task_record() {
+  async fn create_writes_the_approver_from_the_task_object_into_the_task_record() {
     let (_home, features) = feature_context();
     install_dispatcher(&features);
     let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
@@ -1099,8 +1100,7 @@ mod tests {
       "request_id": "parent-approved-child",
       "task_parent_id": manager.id,
       "profile": "manager",
-      "task": {"goal": "deliver the page"},
-      "approver": "parent",
+      "task": {"goal": "deliver the page", "approver": "parent"},
     }));
     let response = create_session(State(features.clone()), headers, body).await;
     let (status, created) = answer(response).await;
@@ -1116,13 +1116,25 @@ mod tests {
     assert_eq!(approver, TaskApprover::Parent);
 
     let (headers, body) = json_request(json!({
-      "request_id": "approver-without-task",
+      "request_id": "approver-outside-task",
       "task_parent_id": manager.id,
       "profile": "manager",
+      "task": {"goal": "deliver the page"},
       "approver": "parent",
     }));
     let (status, _) = answer(create_session(State(features.clone()), headers, body).await).await;
-    assert!(status.is_client_error(), "an approver needs a task record: {status}");
+    assert!(status.is_client_error(), "the approver travels only inside the task object: {status}");
+  }
+
+  #[tokio::test]
+  async fn patch_refuses_an_approver_inside_the_task_object() {
+    let (_home, features) = feature_context();
+    install_dispatcher(&features);
+    let manager = create_node(&features.store, "manager", None, TaskProfile::Manager).await;
+    let (headers, body) = json_request(json!({"task": {"goal": "deliver the page", "approver": "parent"}}));
+    let response = patch_session(State(features.clone()), AxumPath(manager.id.clone()), headers, body).await;
+    let (status, _) = answer(response).await;
+    assert!(status.is_client_error(), "a PATCH sets the approver at its top level: {status}");
   }
 
   /// A create request that still names the retired acceptance and context-refs lists is accepted. The record keeps the

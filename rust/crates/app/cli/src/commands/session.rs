@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
+use crate::commands::session_task_object::create_task_object;
 use crate::commands::session_trigger;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
@@ -303,7 +304,11 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
   if let Some(backend) = &args.backend {
     payload.insert("backend".to_string(), json!(backend));
   }
-  if args.parent.is_some() || args.profile.is_some() || args.task_file.is_some() {
+  let v2 = args.parent.is_some() || args.profile.is_some() || args.task_file.is_some();
+  if args.approver.is_some() && !v2 {
+    return Err(CliExit::usage("--approver needs a v2 task create: pass --parent and --profile"));
+  }
+  if v2 {
     let parent =
       args.parent.as_deref().ok_or_else(|| CliExit::usage("v2 task create requires both --parent and --profile"))?;
     let profile = args
@@ -311,9 +316,15 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
       .as_deref()
       .filter(|profile| !profile.is_empty())
       .ok_or_else(|| CliExit::usage("v2 task create requires both --parent and --profile"))?;
-    if let Some(task_file) = &args.task_file {
-      let text = files::read_required_text_file("--task-file", task_file)?;
-      payload.insert("task".to_string(), parse_json("--task-file", &text)?);
+    let task_file = match &args.task_file {
+      Some(task_file) => {
+        let text = files::read_required_text_file("--task-file", task_file)?;
+        Some(parse_json("--task-file", &text)?)
+      }
+      None => None,
+    };
+    if let Some(task) = create_task_object(task_file, args.approver.as_deref())? {
+      payload.insert("task".to_string(), task);
     }
     payload.insert(TASK_PARENT_ID_FIELD.to_string(), json!(parent));
     payload.insert("profile".to_string(), json!(profile));
@@ -321,9 +332,6 @@ fn create(args: &CreateArgs) -> Result<(), CliExit> {
       event_types::REQUEST_ID.to_string(),
       json!(args.request_id.clone().unwrap_or_else(control_events::new_request_id)),
     );
-    if let Some(approver) = &args.approver {
-      payload.insert(APPROVER_FIELD.to_string(), json!(approver));
-    }
   }
   let mut result = client::post(session_routes::SESSIONS_PATH, Value::Object(payload), None, &[])?;
   if let Some(group) = &args.group {

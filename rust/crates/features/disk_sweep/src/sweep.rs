@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::{event_types, paths, proc_identity};
 use charliebot_registry::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
@@ -15,22 +14,26 @@ use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_obje
 use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord, read_run_record_file};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use walkdir::{DirEntry, WalkDir};
+use walkdir::WalkDir;
 
-use crate::config::{self, DiskSweepConfig};
-use crate::{archive, git, linked, process, references, standing};
+use crate::config::{self, ClassName, DiskSweepConfig};
+use crate::standing::deadline::Deadline;
+use crate::standing::records::{self, PathOutcome, PathResult};
+use crate::standing::summary;
+use crate::{archive, git, process, references, standing};
 
 const CLOSED_WORKTREE_DAYS: i64 = 3;
 const KEPT_WORKTREE_DAYS: i64 = 14;
-const SCRATCH_DAYS: i64 = 14;
 
 #[derive(Clone, Debug)]
 pub struct SweepRoots {
   pub worktree_root: PathBuf,
-  pub scratch_root: PathBuf,
   pub sessions_root: PathBuf,
   pub proc_root: PathBuf,
-  /// The `disk_sweep:` section: its standing classes, and its `reference_command`, which runs once per scan.
+  /// The directory an apply run writes its per-path record file into.
+  pub records_dir: PathBuf,
+  /// The `disk_sweep:` section: its standing classes, `task_worktrees`, and its `reference_command`, which runs once
+  /// per scan.
   pub disk_sweep: DiskSweepConfig,
 }
 
@@ -38,25 +41,10 @@ impl SweepRoots {
   pub fn from_config(cfg: &CharlieBotConfig) -> Self {
     Self {
       worktree_root: PathBuf::from(&cfg.paths.worktree_dir),
-      scratch_root: PathBuf::from(&cfg.paths.scratch_dir),
       sessions_root: cfg.sessions_dir(),
       proc_root: PathBuf::from(proc_identity::PROC_ROOT),
+      records_dir: records::dir_in(&cfg.charliebot_home),
       disk_sweep: cfg.section::<DiskSweepConfig>(config::NAME).clone(),
-    }
-  }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SweepKind {
-  Worktree,
-  Scratch,
-}
-
-impl SweepKind {
-  fn as_str(self) -> &'static str {
-    match self {
-      Self::Worktree => "worktree",
-      Self::Scratch => "scratch",
     }
   }
 }
@@ -78,16 +66,16 @@ impl SweepAction {
   }
 }
 
-/// What a sweep does with the rows it selects: `List` reports them, `Apply` removes or archives them.
+/// What a sweep does with the paths it selects: `List` reports them, `Apply` removes them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SweepMode {
   List,
   Apply,
 }
 
+/// A linked worktree of a finished task, the candidate of the `task_worktrees` class.
 #[derive(Clone, Debug)]
 pub struct SweepRow {
-  pub kind: SweepKind,
   pub path: PathBuf,
   pub freed_bytes: u64,
   pub action: SweepAction,
@@ -96,9 +84,10 @@ pub struct SweepRow {
 }
 
 impl SweepRow {
+  /// The row as a `list` TSV line: its class, path, freed bytes, action and reason.
   pub fn to_tsv(&self) -> String {
     [
-      self.kind.as_str().to_string(),
+      ClassName::TaskWorktrees.as_str().to_string(),
       paths::display(&self.path),
       self.freed_bytes.to_string(),
       self.action.as_str().to_string(),
@@ -148,106 +137,60 @@ impl SweepRow {
     Ok(())
   }
 
-  /// The scratch preflight: skips a directory that is too young or that the scratch keep rules hold.
-  fn scratch_preflight(&mut self, now: DateTime<Utc>) -> Result<()> {
-    if tree_latest_mtime(&self.path)? >= scratch_cutoff(now) {
-      self.mark_skipped("too-young");
-      return Ok(());
-    }
-    if let Some(reason) = scratch_keep_reason(&self.path)? {
-      self.mark_skipped(reason);
-    }
-    Ok(())
-  }
-
   /// The row prepared for the apply pass: its verdict, the archive of a dirty worktree's changes, and the processes
-  /// that hold its path. `Skip` leaves the row unchanged. The other variants report what to remove.
-  fn prepare_apply(mut self, roots: SweepRoots, now: DateTime<Utc>) -> (Result<PreparedApply>, HashSet<u32>) {
+  /// that hold its path. `Skip` leaves the row unchanged. `RemoveWorktree` names a row to remove.
+  fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, HashSet<u32>) {
     let mut unreadable = HashSet::new();
     let result = (|| -> Result<PreparedApply> {
-      match self.kind {
-        SweepKind::Worktree => {
-          let inspection = git::inspect_worktree(&self.path)?;
-          self.record_worktree_inspection(&inspection);
-          if self.action == SweepAction::Skip {
-            return Ok(PreparedApply::Skip(self));
-          }
-          if self.action == SweepAction::ArchiveDelete {
-            let archive_path = self.archive_path(&roots.sessions_root)?;
-            archive::archive_worktree(&self.path, &archive_path, &inspection.untracked)?;
-            let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(&self.path), &roots.proc_root)?;
-            unreadable.extend(unreadable_now);
-            if used.contains(&self.path) {
-              self.mark_skipped("in-use");
-              return Ok(PreparedApply::Skip(self));
-            }
-          }
-          Ok(PreparedApply::RemoveWorktree(self))
-        }
-        SweepKind::Scratch => {
-          self.scratch_preflight(now)?;
-          if self.action == SweepAction::Skip {
-            return Ok(PreparedApply::Skip(self));
-          }
-          let (used, unreadable_now) = process::in_use_paths(&[self.path.clone()], &roots.proc_root)?;
-          unreadable.extend(unreadable_now);
-          if used.contains(&self.path) {
-            self.mark_skipped("in-use");
-            return Ok(PreparedApply::Skip(self));
-          }
-          let linked = linked::linked_worktrees(&nested_repositories(&self.path)?)?
-            .context("scratch candidate holds a .git file that points outside its main repository")?;
-          if let Some(refusal) = linked::remove_linked_worktrees(&linked)? {
-            self.mark_skipped(&format!("worktree-remove-refused: {refusal}"));
-            return Ok(PreparedApply::Skip(self));
-          }
-          // A candidate that is itself a linked worktree is gone once git removed it.
-          if self.path.try_exists().with_context(|| format!("inspecting {}", self.path.display()))? {
-            make_dirs_owner_writable(&self.path)?;
-            fs::remove_dir_all(&self.path)
-              .with_context(|| format!("removing scratch directory {}", self.path.display()))?;
-          }
-          Ok(PreparedApply::ScratchRemoved(self))
+      let inspection = git::inspect_worktree(&self.path)?;
+      self.record_worktree_inspection(&inspection);
+      if self.action == SweepAction::Skip {
+        return Ok(PreparedApply::Skip(self));
+      }
+      if self.action == SweepAction::ArchiveDelete {
+        let archive_path = self.archive_path(&roots.sessions_root)?;
+        archive::archive_worktree(&self.path, &archive_path, &inspection.untracked)?;
+        let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(&self.path), &roots.proc_root)?;
+        unreadable.extend(unreadable_now);
+        if used.contains(&self.path) {
+          self.mark_skipped("in-use");
+          return Ok(PreparedApply::Skip(self));
         }
       }
+      Ok(PreparedApply::RemoveWorktree(self))
     })();
     (result, unreadable)
   }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SweepFailure {
-  pub path: PathBuf,
-  pub reason: String,
-}
-
+/// What a sweep reports: the `task_worktrees` rows, the standing classes' selection, and, after an apply run, one outcome
+/// per path the run considered.
 #[derive(Clone, Debug, Default)]
 pub struct SweepReport {
   pub rows: Vec<SweepRow>,
-  pub unreadable_proc_count: usize,
-  pub failures: Vec<SweepFailure>,
-  /// The standing classes' selection. Selection only: no apply step removes these candidates yet.
+  /// The standing classes' selection, in class order.
   pub standing: Vec<standing::ClassSelection>,
+  /// One outcome per path an apply run considered; empty for a list run.
+  pub outcomes: Vec<PathOutcome>,
+  pub unreadable_proc_count: usize,
+  /// Why the run stopped before its last path, or `None` when it finished.
+  pub stopped: Option<String>,
+  /// The record file an apply run wrote, when it considered any path.
+  pub records_file: Option<PathBuf>,
+  /// The free space of the record directory before and after an apply run.
+  pub free: Option<FreeSpace>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FreeSpace {
+  pub dir: PathBuf,
+  pub before: u64,
+  pub after: u64,
 }
 
 impl SweepReport {
-  /// The number of rows a sweep removes or archives: the rows whose action is not [`SweepAction::Skip`].
-  pub fn deleted_count(&self) -> usize {
-    self.rows.iter().filter(|row| row.action != SweepAction::Skip).count()
-  }
-
-  /// The bytes a sweep frees: the `freed_bytes` of every row it removes or archives, summed.
-  pub fn freed_bytes(&self) -> u64 {
-    self.rows.iter().filter(|row| row.action != SweepAction::Skip).map(|row| row.freed_bytes).sum()
-  }
-
-  /// The number of rows a sweep leaves in place: the rows whose action is [`SweepAction::Skip`].
-  pub fn skipped_count(&self) -> usize {
-    self.rows.iter().filter(|row| row.action == SweepAction::Skip).count()
-  }
-
-  /// The `charliebot disk-sweep list` output: every candidate as a TSV row, then the total line, then the standing
-  /// classes' lines. The total counts the rows only.
+  /// The `charliebot disk-sweep list` output: each worktree row as a TSV line, then the total line, then the standing
+  /// classes' lines. The total counts the worktree rows only.
   pub fn list_lines(&self) -> String {
     let mut lines: Vec<String> = self.rows.iter().map(SweepRow::to_tsv).collect();
     lines.push(self.total_line());
@@ -255,83 +198,136 @@ impl SweepReport {
     lines.join("\n") + "\n"
   }
 
-  /// The scheduled run's result: the rows it removes or archives, the skipped rows counted per reason code, then the
-  /// total line. The reason code is the reason up to its first `:`.
+  /// The total line of a list run: the worktree rows it would remove, their freed bytes, the rows kept, and the
+  /// processes that could not be read.
+  pub fn total_line(&self) -> String {
+    let deleted: Vec<&SweepRow> = self.rows.iter().filter(|row| row.action != SweepAction::Skip).collect();
+    let freed: u64 = deleted.iter().map(|row| row.freed_bytes).sum();
+    let skipped = self.rows.len() - deleted.len();
+    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable_proc_count)
+  }
+
+  /// The paths whose delete failed, each as `path: reason`.
+  pub fn failures(&self) -> Vec<String> {
+    self
+      .outcomes
+      .iter()
+      .filter_map(|outcome| match &outcome.result {
+        PathResult::Failed(reason) => Some(format!("{}: {reason}", paths::display(&outcome.path))),
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// The scheduled run's result: one class line per class that ran, the free space before and after, the record file,
+  /// the kept paths counted per reason code, then the total line. The reason code is the reason up to its first `:`.
   pub fn apply_summary(&self) -> String {
-    let mut lines: Vec<String> =
-      self.rows.iter().filter(|row| row.action != SweepAction::Skip).map(SweepRow::to_tsv).collect();
-    let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
-    let skipped_rows = self.rows.iter().filter(|row| row.action == SweepAction::Skip);
-    for row in skipped_rows {
-      let code = row.reason.split(':').next().unwrap_or("");
-      *skipped.entry(code).or_default() += 1;
+    let mut classes: Vec<(ClassName, String)> = self
+      .standing
+      .iter()
+      .map(|selection| (selection.class, format!("unchanged-{}h", selection.unchanged_hours)))
+      .collect();
+    if self.outcomes.iter().any(|outcome| outcome.class == ClassName::TaskWorktrees) {
+      classes.push((ClassName::TaskWorktrees, "closed-task".to_string()));
     }
-    lines.extend(skipped.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
-    lines.push(self.total_line());
+    let mut lines = summary::class_lines(&classes, &self.outcomes);
+    if let Some(free) = &self.free {
+      lines.push(format!("free\t{}\tbefore={}\tafter={}", paths::display(&free.dir), free.before, free.after));
+    }
+    if let Some(file) = &self.records_file {
+      lines.push(format!("records\t{}", paths::display(file)));
+    }
+    let mut kept: BTreeMap<&str, usize> = BTreeMap::new();
+    for outcome in &self.outcomes {
+      if let PathResult::Kept(reason) = &outcome.result {
+        *kept.entry(reason.split(':').next().unwrap_or("")).or_default() += 1;
+      }
+    }
+    lines.extend(kept.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
+    lines.push(self.apply_total_line());
     lines.join("\n")
   }
 
-  pub fn total_line(&self) -> String {
-    format!(
-      "total\t{}\t{}\t{}\t{}",
-      self.deleted_count(),
-      self.freed_bytes(),
-      self.skipped_count(),
-      self.unreadable_proc_count
-    )
+  fn apply_total_line(&self) -> String {
+    let deleted: Vec<&PathOutcome> =
+      self.outcomes.iter().filter(|outcome| outcome.result == PathResult::Deleted).collect();
+    let freed: u64 = deleted.iter().map(|outcome| outcome.bytes).sum();
+    let skipped = self.outcomes.iter().filter(|outcome| matches!(outcome.result, PathResult::Kept(_))).count();
+    format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable_proc_count)
   }
 }
 
 /// One sweep of the supplied roots at the supplied time, in the supplied [`SweepMode`].
 ///
-/// `remove_worktree` performs each removal the sweep decides, and the task runtime registers it in the registry.
+/// `deadline` is the run's budget, started by the caller before the scan. `remove_worktree` performs each worktree
+/// removal the sweep decides, and the task runtime registers it in the registry. A run stopped by its deadline or by a
+/// failed guard read returns a report with `stopped` set; a configuration or read error before the scan returns `Err`.
 pub async fn run_sweep(
   roots: SweepRoots,
   mode: SweepMode,
   now: DateTime<Utc>,
+  deadline: Deadline,
   remove_worktree: WorktreeRemovalFn,
 ) -> Result<SweepReport> {
   let scan_roots = roots.clone();
-  let scanned = on_blocking(move || scan(scan_roots, now)).await?;
+  let scan_deadline = deadline.clone();
+  let scanned = on_blocking(move || scan(scan_roots, now, &scan_deadline)).await?;
   let mut report = scanned.report;
   let mut unreadable = scanned.unreadable;
   if mode == SweepMode::Apply {
-    for index in 0..report.rows.len() {
-      if report.rows[index].action == SweepAction::Skip {
-        continue;
-      }
-      let path = report.rows[index].path.clone();
+    let records_dir = roots.records_dir.clone();
+    let before = on_blocking(move || {
+      fs::create_dir_all(&records_dir)
+        .with_context(|| format!("creating disk sweep records directory {}", records_dir.display()))?;
+      records::free_bytes(&records_dir)
+    })
+    .await?;
+    let mut outcomes = Vec::new();
+    let mut stopped = report.stopped.take();
+    if stopped.is_none() {
+      let selections = report.standing.clone();
+      // A run with no selected class has nothing to guard, so a config with no class needs no `protected` list.
+      let protected = if selections.is_empty() { Vec::new() } else { standing::protected_paths(&roots.disk_sweep)? };
       let proc_root = roots.proc_root.clone();
-      let (used, unreadable_now) = on_blocking(move || {
-        let (used_paths, unreadable) = process::in_use_paths(std::slice::from_ref(&path), &proc_root)?;
-        Ok((used_paths.contains(&path), unreadable))
+      let apply_deadline = deadline.clone();
+      let applied = on_blocking(move || {
+        Ok(standing::apply(
+          &selections,
+          &standing::ApplyContext { now, protected: &protected, proc_root: &proc_root, deadline: &apply_deadline },
+        ))
       })
       .await?;
-      unreadable.extend(unreadable_now);
-      if used {
-        report.rows[index].mark_skipped("in-use");
-        continue;
-      }
-      let row = report.rows[index].clone();
-      let apply_roots = roots.clone();
-      let (prepared, unreadable_now) = on_blocking(move || Ok(row.prepare_apply(apply_roots, now))).await?;
-      unreadable.extend(unreadable_now);
-      match prepared {
-        Ok(PreparedApply::Skip(row)) => report.rows[index] = row,
-        Ok(PreparedApply::ScratchRemoved(row)) => report.rows[index] = row,
-        Ok(PreparedApply::RemoveWorktree(row)) => match apply_worktree_removal(&row, &roots, remove_worktree).await {
-          Ok(()) => report.rows[index] = row,
-          Err(error) => record_apply_failure(&mut report, index, row, error.to_string()),
-        },
-        Err(error) => {
-          let row = report.rows[index].clone();
-          record_apply_failure(&mut report, index, row, error.to_string());
-        }
-      }
+      unreadable.extend(applied.unreadable);
+      outcomes.extend(applied.outcomes);
+      stopped = applied.stopped;
+    } else {
+      outcomes.extend(not_run_standing(&report.standing));
     }
+    let rows = std::mem::take(&mut report.rows);
+    let (rows, row_outcomes, row_unreadable, stopped) =
+      apply_rows(rows, &roots, &deadline, remove_worktree, stopped).await?;
+    report.rows = rows;
+    unreadable.extend(row_unreadable);
+    outcomes.extend(row_outcomes);
+    report.stopped = stopped;
+    if !outcomes.is_empty() {
+      report.records_file = Some(records::write(&roots.records_dir, now, &outcomes)?);
+    }
+    report.outcomes = outcomes;
+    let records_dir = roots.records_dir.clone();
+    let after = on_blocking(move || records::free_bytes(&records_dir)).await?;
+    report.free = Some(FreeSpace { dir: roots.records_dir.clone(), before, after });
   }
   report.unreadable_proc_count = unreadable.len();
   Ok(report)
+}
+
+/// The worktree rows of a scan, the processes they could not be checked against, and whether the deadline stopped the
+/// scan first.
+struct WorktreeScan {
+  rows: Vec<SweepRow>,
+  unreadable: HashSet<u32>,
+  expired: bool,
 }
 
 struct ScanResult {
@@ -339,21 +335,37 @@ struct ScanResult {
   unreadable: HashSet<u32>,
 }
 
-fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
-  // First, so a standing class that fails its guards stops the whole run before any path is looked at.
-  let standing = standing::select(&roots.disk_sweep, standing::Inputs { now, uid: standing::current_uid() })?;
+fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<ScanResult> {
+  // First, so a standing class that fails its guards stops the whole run before any worktree is looked at.
+  let selection =
+    standing::select(&roots.disk_sweep, standing::Inputs { now, uid: standing::current_uid() }, deadline)?;
+  let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
+  let mut unreadable = HashSet::new();
+  if selection.expired {
+    report.stopped = Some(deadline.stop_reason());
+    return Ok(ScanResult { report, unreadable });
+  }
+  // The run records are read only when host config names the class, so a host without it reads none.
+  if roots.disk_sweep.task_worktrees_enabled() {
+    let worktrees = scan_worktrees(&roots, now, deadline)?;
+    unreadable = worktrees.unreadable;
+    report.rows = worktrees.rows;
+    if worktrees.expired {
+      report.stopped = Some(deadline.stop_reason());
+    }
+  }
+  Ok(ScanResult { report, unreadable })
+}
+
+fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<WorktreeScan> {
   let worktree_root = absolute(&roots.worktree_root)?;
-  let scratch_root = absolute(&roots.scratch_root)?;
   let groups = load_run_groups(&roots.sessions_root)?;
-  let mut rows = worktree_rows(&roots.sessions_root, &groups, &worktree_root, now)?;
-  let open = open_worktrees(&roots.sessions_root, &groups)?;
-  rows.extend(scratch_rows(&open, &scratch_root, now)?);
-  let resolved_scratch_root = paths::realpath(&scratch_root);
+  let (mut rows, expired) = worktree_rows(&roots.sessions_root, &groups, &worktree_root, now, deadline)?;
+  if expired {
+    return Ok(WorktreeScan { rows, unreadable: HashSet::new(), expired: true });
+  }
   for row in &mut rows {
-    if row.action != SweepAction::Skip
-      && ((row.kind == SweepKind::Worktree && row.path == worktree_root)
-        || (row.kind == SweepKind::Scratch && row.path == resolved_scratch_root))
-    {
+    if row.action != SweepAction::Skip && row.path == worktree_root {
       row.mark_skipped("unsafe-root");
     }
   }
@@ -374,10 +386,15 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
       row.mark_skipped("in-use");
     }
   }
-  for row in &mut rows {
-    if row.kind == SweepKind::Worktree && row.action != SweepAction::Skip {
-      row.worktree_preflight()?;
+  for index in 0..rows.len() {
+    if rows[index].action == SweepAction::Skip {
+      continue;
     }
+    // A stopped scan returns without removing anything: the rows it did not inspect are never applied.
+    if deadline.expired() {
+      return Ok(WorktreeScan { rows, unreadable, expired: true });
+    }
+    rows[index].worktree_preflight()?;
   }
   let eligible =
     rows.iter().filter(|row| row.action != SweepAction::Skip).map(|row| row.path.clone()).collect::<Vec<_>>();
@@ -387,10 +404,7 @@ fn scan(roots: SweepRoots, now: DateTime<Utc>) -> Result<ScanResult> {
       row.freed_bytes = freed.get(&row.path).copied().unwrap_or_default();
     }
   }
-  Ok(ScanResult {
-    report: SweepReport { rows, unreadable_proc_count: unreadable.len(), failures: Vec::new(), standing },
-    unreadable,
-  })
+  Ok(WorktreeScan { rows, unreadable, expired: false })
 }
 
 type RunGroups = BTreeMap<PathBuf, BTreeMap<String, Vec<RunRecord>>>;
@@ -449,19 +463,23 @@ fn load_run_groups(sessions_root: &Path) -> Result<RunGroups> {
   Ok(groups)
 }
 
+/// The worktree rows of the run groups, and whether the deadline stopped the walk before its last group.
 fn worktree_rows(
   sessions_root: &Path,
   groups: &RunGroups,
   worktree_root: &Path,
   now: DateTime<Utc>,
-) -> Result<Vec<SweepRow>> {
+  deadline: &Deadline,
+) -> Result<(Vec<SweepRow>, bool)> {
   let mut rows = Vec::new();
   for (path, owners) in groups {
+    if deadline.expired() {
+      return Ok((rows, true));
+    }
     if !path.is_dir() {
       continue;
     }
     let mut row = SweepRow {
-      kind: SweepKind::Worktree,
       path: path.clone(),
       freed_bytes: 0,
       action: SweepAction::Skip,
@@ -524,7 +542,7 @@ fn worktree_rows(
     row.reason = "closed-task".to_string();
     rows.push(row);
   }
-  Ok(rows)
+  Ok((rows, false))
 }
 
 fn task_keep_worktree(sessions_root: &Path, session_id: &str) -> Result<Option<bool>> {
@@ -602,240 +620,114 @@ fn choose_owner_run(owners: &BTreeMap<String, Vec<RunRecord>>) -> Option<RunReco
     .cloned()
 }
 
-fn scratch_rows(open: &[OpenWorktree], scratch_root: &Path, now: DateTime<Utc>) -> Result<Vec<SweepRow>> {
-  if !scratch_root.is_dir() {
-    return Ok(Vec::new());
-  }
-  let cutoff = scratch_cutoff(now);
-  let mut rows = Vec::new();
-  for entry in git::sorted_entries(scratch_root)? {
-    let path = absolute(&entry.path())?;
-    if !path.is_dir() {
+/// Applies the worktree rows in order. A row the scan kept is recorded as kept. A row the run reaches is rechecked for
+/// processes, then archived and removed. Once the run is stopped, each row to remove is recorded as not run.
+/// Returns the rows, one outcome per row, the processes that could not be read, and the stop reason.
+async fn apply_rows(
+  mut rows: Vec<SweepRow>,
+  roots: &SweepRoots,
+  deadline: &Deadline,
+  remove_worktree: WorktreeRemovalFn,
+  mut stopped: Option<String>,
+) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, HashSet<u32>, Option<String>)> {
+  let mut outcomes = Vec::new();
+  let mut unreadable = HashSet::new();
+  for index in 0..rows.len() {
+    if rows[index].action == SweepAction::Skip {
+      let reason = rows[index].reason.clone();
+      outcomes.push(row_outcome(&rows[index], PathResult::Kept(reason)));
       continue;
     }
-    let mut row = SweepRow {
-      kind: SweepKind::Scratch,
-      path: path.clone(),
-      freed_bytes: 0,
-      action: SweepAction::Skip,
-      reason: String::new(),
-      owner_run: None,
-    };
-    if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-      row.reason = "scratch-symlink".to_string();
-      rows.push(row);
+    if stopped.is_none() && deadline.expired() {
+      stopped = Some(deadline.stop_reason());
+    }
+    if stopped.is_some() {
+      outcomes.push(row_outcome(&rows[index], PathResult::NotRun));
       continue;
     }
-    let newest = match tree_latest_mtime(&path) {
-      Ok(newest) => newest,
-      Err(error) if error.downcast_ref::<io::Error>().is_some() => {
-        row.reason = format!("unreadable-path: {error}");
-        rows.push(row);
+    let path = rows[index].path.clone();
+    let proc_root = roots.proc_root.clone();
+    let checked = on_blocking(move || {
+      let (used_paths, unreadable) = process::in_use_paths(std::slice::from_ref(&path), &proc_root)?;
+      Ok((used_paths.contains(&path), unreadable))
+    })
+    .await;
+    let (used, unreadable_now) = match checked {
+      Ok(checked) => checked,
+      Err(error) => {
+        stopped = Some(format!("{error:#}"));
+        outcomes.push(row_outcome(&rows[index], PathResult::NotRun));
         continue;
       }
-      Err(error) => return Err(error),
     };
-    if newest >= cutoff {
+    unreadable.extend(unreadable_now);
+    if used {
+      rows[index].mark_skipped("in-use");
+      outcomes.push(row_outcome(&rows[index], PathResult::Kept("in-use".to_string())));
       continue;
     }
-    if holds_open_worktree(open, &path) {
-      row.reason = "task-open".to_string();
-      rows.push(row);
-      continue;
-    }
-    if let Some(reason) = scratch_keep_reason(&path)? {
-      row.reason = reason.to_string();
-      rows.push(row);
-      continue;
-    }
-    row.action = SweepAction::Delete;
-    row.reason = "old-scratch".to_string();
-    rows.push(row);
-  }
-  Ok(rows)
-}
-
-/// A run record's worktree whose owning session is still open, with its real path. Open work is active, so a
-/// scratch candidate that holds it is kept.
-struct OpenWorktree {
-  path: PathBuf,
-  real_path: PathBuf,
-}
-
-fn open_worktrees(sessions_root: &Path, groups: &RunGroups) -> Result<Vec<OpenWorktree>> {
-  let mut open_sessions: HashMap<&str, bool> = HashMap::new();
-  let mut open = Vec::new();
-  for (worktree, owners) in groups {
-    let mut holds_open_session = false;
-    for session_id in owners.keys() {
-      let is_open = match open_sessions.get(session_id.as_str()) {
-        Some(is_open) => *is_open,
-        None => {
-          let is_open = latest_closed_at(&sessions_root.join(session_id))?.is_none();
-          open_sessions.insert(session_id, is_open);
-          is_open
-        }
-      };
-      holds_open_session |= is_open;
-    }
-    if holds_open_session {
-      open.push(OpenWorktree { path: worktree.clone(), real_path: paths::realpath(worktree) });
-    }
-  }
-  Ok(open)
-}
-
-/// Whether an open worktree lies under `candidate`, compared both as written and as its real path.
-fn holds_open_worktree(open: &[OpenWorktree], candidate: &Path) -> bool {
-  let real_candidate = paths::realpath(candidate);
-  open.iter().any(|worktree| worktree.path.starts_with(candidate) || worktree.real_path.starts_with(&real_candidate))
-}
-
-/// Why a scratch candidate stays, or `None`. A `.git` file that points outside its main repository's worktree list
-/// keeps it as `foreign-gitdir`. Otherwise every nested repository must pass the same checks as a worktree.
-fn scratch_keep_reason(path: &Path) -> Result<Option<&'static str>> {
-  let repositories = nested_repositories(path)?;
-  if linked::linked_worktrees(&repositories)?.is_none() {
-    return Ok(Some("foreign-gitdir"));
-  }
-  for repository in &repositories {
-    if let Some(reason) = git::repo_unsaved_reason(repository)? {
-      return Ok(Some(reason));
-    }
-  }
-  Ok(None)
-}
-
-/// Gives `u+rwx` to every real directory under `path`, `path` included, so a read-only tree still removes. The walk
-/// follows no symlink: a link's target keeps its mode, and file permissions never change.
-fn make_dirs_owner_writable(path: &Path) -> Result<()> {
-  for entry in WalkDir::new(path).sort_by_file_name() {
-    let entry = entry.map_err(walk_io_error)?;
-    if !entry.file_type().is_dir() {
-      continue;
-    }
-    let mut permissions = entry
-      .metadata()
-      .map_err(walk_error)
-      .with_context(|| format!("inspecting scratch path {}", entry.path().display()))?
-      .permissions();
-    permissions.set_mode(permissions.mode() | 0o700);
-    fs::set_permissions(entry.path(), permissions)
-      .with_context(|| format!("making {} owner-writable for removal", entry.path().display()))?;
-  }
-  Ok(())
-}
-
-fn tree_latest_mtime(path: &Path) -> Result<f64> {
-  let metadata = fs::symlink_metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
-  let mut latest = mtime(&metadata);
-  for entry in scratch_walk(path)? {
-    let entry = entry?;
-    let metadata = entry
-      .metadata()
-      .map_err(walk_error)
-      .with_context(|| format!("inspecting scratch path {}", entry.path().display()))?;
-    latest = latest.max(mtime(&metadata));
-  }
-  Ok(latest)
-}
-
-fn nested_repositories(path: &Path) -> Result<Vec<PathBuf>> {
-  let mut repositories = Vec::new();
-  // The scan reports the candidate itself when it holds `.git`, and never walks into one.
-  let walk = WalkDir::new(path)
-    .sort_by_file_name()
-    .into_iter()
-    .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != GIT_DIR_NAME);
-  for entry in walk {
-    let entry = entry.map_err(walk_io_error)?;
-    if !entry.file_type().is_dir() {
-      continue;
-    }
-    let git_dir = entry.path().join(GIT_DIR_NAME);
-    match git_dir.symlink_metadata() {
-      Ok(_) => repositories.push(entry.into_path()),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-      Err(error) => return Err(error).with_context(|| format!("inspecting scratch path {}", git_dir.display())),
-    }
-  }
-  Ok(repositories)
-}
-
-/// A walk over the scratch trees. It yields every entry below `path` in sorted order, and raises inspection
-/// errors. The root is never walked, because the caller lstats it itself. Symlinked directories are listed but
-/// not descended.
-fn scratch_walk(path: &Path) -> Result<impl Iterator<Item = Result<DirEntry>>> {
-  let walk = WalkDir::new(path).min_depth(1).sort_by_file_name().into_iter();
-  Ok(walk.map(|entry| entry.map_err(walk_io_error)))
-}
-
-/// The filesystem error behind a walk error: the walk does not follow links, so only the filesystem fails it. The
-/// callers classify it by its `io::Error` kind.
-fn walk_error(error: walkdir::Error) -> io::Error {
-  error.into_io_error().expect("a walk that does not follow links only fails on the filesystem")
-}
-
-/// An entry that cannot be listed stops the walk with its filesystem error.
-fn walk_io_error(error: walkdir::Error) -> anyhow::Error {
-  let path = error.path().map(|path| format!("reading directory {}", path.display()));
-  let error = walk_error(error);
-  match path {
-    Some(path) => anyhow::Error::new(error).context(path),
-    None => anyhow::Error::new(error),
-  }
-}
-
-fn mtime(metadata: &fs::Metadata) -> f64 {
-  metadata.mtime() as f64 + metadata.mtime_nsec() as f64 / 1_000_000_000.0
-}
-
-fn inode_blocks(paths: &[PathBuf]) -> Result<HashMap<PathBuf, u64>> {
-  let mut inodes: HashMap<(u64, u64), (u64, u64, u64, PathBuf)> = HashMap::new();
-  for path in paths {
-    collect_inodes(path, path, &mut inodes)?;
-  }
-  let mut freed = HashMap::new();
-  for (links, blocks, seen, first_path) in inodes.values() {
-    if seen >= links || *links == 0 {
-      *freed.entry(first_path.clone()).or_insert(0) += *blocks;
-    }
-  }
-  Ok(freed)
-}
-
-fn collect_inodes(
-  path: &Path,
-  candidate: &Path,
-  inodes: &mut HashMap<(u64, u64), (u64, u64, u64, PathBuf)>,
-) -> Result<()> {
-  for entry in scratch_walk(path)? {
-    let entry = entry?;
-    let metadata = entry
-      .metadata()
-      .map_err(walk_error)
-      .with_context(|| format!("inspecting removal candidate {}", entry.path().display()))?;
-    let key = (metadata.dev(), metadata.ino());
-    match inodes.get_mut(&key) {
-      Some(record) => record.2 += 1,
-      None => {
-        inodes.insert(key, (metadata.nlink(), metadata.blocks() * 512, 1, candidate.to_path_buf()));
+    let row = rows[index].clone();
+    let prepare_roots = roots.clone();
+    let (prepared, unreadable_now) = on_blocking(move || Ok(row.prepare_apply(&prepare_roots))).await?;
+    unreadable.extend(unreadable_now);
+    match prepared {
+      Ok(PreparedApply::Skip(row)) => {
+        let reason = row.reason.clone();
+        finish_row(&mut rows, index, &mut outcomes, row, PathResult::Kept(reason));
+      }
+      Ok(PreparedApply::RemoveWorktree(row)) => match apply_worktree_removal(&row, roots, remove_worktree).await {
+        Ok(()) => finish_row(&mut rows, index, &mut outcomes, row, PathResult::Deleted),
+        Err(error) => finish_failed_row(&mut rows, index, &mut outcomes, row, error.to_string()),
+      },
+      Err(error) => {
+        let row = rows[index].clone();
+        finish_failed_row(&mut rows, index, &mut outcomes, row, error.to_string());
       }
     }
   }
-  Ok(())
+  Ok((rows, outcomes, unreadable, stopped))
 }
 
-/// The instant a scratch directory must predate to be swept: [`SCRATCH_DAYS`] before `now`, in seconds since the Unix
-/// epoch.
-fn scratch_cutoff(now: DateTime<Utc>) -> f64 {
-  now.timestamp() as f64 + now.timestamp_subsec_nanos() as f64 / 1_000_000_000.0 - (SCRATCH_DAYS * 24 * 60 * 60) as f64
+/// Stores the row after its apply step and records its outcome.
+fn finish_row(rows: &mut [SweepRow], index: usize, outcomes: &mut Vec<PathOutcome>, row: SweepRow, result: PathResult) {
+  outcomes.push(row_outcome(&row, result));
+  rows[index] = row;
+}
+
+/// Stores a row whose apply step failed: the row is marked skipped with `apply-failed`, and its outcome is the failure.
+fn finish_failed_row(
+  rows: &mut [SweepRow],
+  index: usize,
+  outcomes: &mut Vec<PathOutcome>,
+  mut row: SweepRow,
+  reason: String,
+) {
+  row.mark_skipped("apply-failed");
+  finish_row(rows, index, outcomes, row, PathResult::Failed(reason));
+}
+
+fn row_outcome(row: &SweepRow, result: PathResult) -> PathOutcome {
+  PathOutcome { class: ClassName::TaskWorktrees, bytes: row.freed_bytes, path: row.path.clone(), result }
+}
+
+/// The outcomes of standing candidates a stopped run never removed.
+fn not_run_standing(selections: &[standing::ClassSelection]) -> Vec<PathOutcome> {
+  selections
+    .iter()
+    .flat_map(|selection| {
+      selection.candidates.iter().map(move |candidate| PathOutcome {
+        class: selection.class,
+        bytes: candidate.bytes,
+        path: candidate.path.clone(),
+        result: PathResult::NotRun,
+      })
+    })
+    .collect()
 }
 
 enum PreparedApply {
   Skip(SweepRow),
   RemoveWorktree(SweepRow),
-  ScratchRemoved(SweepRow),
 }
 
 async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_worktree: WorktreeRemovalFn) -> Result<()> {
@@ -878,12 +770,6 @@ async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_workt
   Ok(())
 }
 
-fn record_apply_failure(report: &mut SweepReport, index: usize, mut row: SweepRow, reason: String) {
-  row.mark_skipped("apply-failed");
-  report.failures.push(SweepFailure { path: row.path.clone(), reason });
-  report.rows[index] = row;
-}
-
 async fn on_blocking<T, F>(operation: F) -> Result<T>
 where
   T: Send + 'static,
@@ -907,6 +793,64 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     }
   }
   Ok(normalized)
+}
+
+fn inode_blocks(paths: &[PathBuf]) -> Result<HashMap<PathBuf, u64>> {
+  let mut inodes: HashMap<(u64, u64), (u64, u64, u64, PathBuf)> = HashMap::new();
+  for path in paths {
+    collect_inodes(path, path, &mut inodes)?;
+  }
+  let mut freed = HashMap::new();
+  for (links, blocks, seen, first_path) in inodes.values() {
+    if seen >= links || *links == 0 {
+      *freed.entry(first_path.clone()).or_insert(0) += *blocks;
+    }
+  }
+  Ok(freed)
+}
+
+fn collect_inodes(
+  path: &Path,
+  candidate: &Path,
+  inodes: &mut HashMap<(u64, u64), (u64, u64, u64, PathBuf)>,
+) -> Result<()> {
+  for entry in tree_walk(path)? {
+    let entry = entry?;
+    let metadata = entry
+      .metadata()
+      .map_err(walk_error)
+      .with_context(|| format!("inspecting removal candidate {}", entry.path().display()))?;
+    let key = (metadata.dev(), metadata.ino());
+    match inodes.get_mut(&key) {
+      Some(record) => record.2 += 1,
+      None => {
+        inodes.insert(key, (metadata.nlink(), metadata.blocks() * 512, 1, candidate.to_path_buf()));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// A walk over the worktree trees. It yields every entry below `path` in sorted order, and raises inspection errors.
+/// The root is not yielded. Symlinked directories are listed but not descended.
+fn tree_walk(path: &Path) -> Result<impl Iterator<Item = Result<walkdir::DirEntry>>> {
+  let walk = WalkDir::new(path).min_depth(1).sort_by_file_name().into_iter();
+  Ok(walk.map(|entry| entry.map_err(walk_io_error)))
+}
+
+/// The filesystem error behind a walk error: the walk does not follow links, so only the filesystem fails it.
+fn walk_error(error: walkdir::Error) -> io::Error {
+  error.into_io_error().expect("a walk that does not follow links only fails on the filesystem")
+}
+
+/// An entry that cannot be listed stops the walk with its filesystem error.
+fn walk_io_error(error: walkdir::Error) -> anyhow::Error {
+  let path = error.path().map(|path| format!("reading directory {}", path.display()));
+  let error = walk_error(error);
+  match path {
+    Some(path) => anyhow::Error::new(error).context(path),
+    None => anyhow::Error::new(error),
+  }
 }
 
 #[cfg(test)]

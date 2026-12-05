@@ -80,7 +80,7 @@ flowchart TB
 ### Operations
 
 - Scheduled home backup to the configured restic repository, with tiered retention
-- Disk sweep: finished task worktrees and old scratch directories are removed only after checks for unsaved commits, non-rebuildable ignored files, process use, open sessions, and the optional `disk_sweep.reference_command`
+- Disk sweep: the daily `disk_sweep` handler removes only the standing classes that `disk_sweep.classes` names, each path rechecked for process use, sockets and age before its delete, and writes one record per path to `$CHARLIEBOT_HOME/disk-sweep/`. Finished task worktrees (the `task_worktrees` class) are removed only when that class is configured, after checks for unsaved commits, non-rebuildable ignored files, process use, open sessions, and the optional `disk_sweep.reference_command`
 - Run-log compaction: run logs past an age are stored compressed in place
 
 ## Screenshots
@@ -166,7 +166,7 @@ release. By workflow:
 
 - `charliebot triage` — scan a window of failed runs and error logs for grouped failure signatures
 - `charliebot gc-trash` — inspect and purge quarantined worktree trash
-- `charliebot disk-sweep list` — print every disk-sweep candidate with its action and reason, then the standing classes (`disk_sweep.classes`) with the children they would select; removes nothing
+- `charliebot disk-sweep list` — print each task-worktree candidate as a TSV row with its action and reason, the total line, then one `class` line per standing class that ran and one row per candidate it would select; removes nothing
 - `charliebot backup restore` — restore one snapshot of the profile home into an empty directory
 
 `charliebot --help` lists every subcommand the binary carries, including the internal hooks and

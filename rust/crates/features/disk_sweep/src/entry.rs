@@ -2,12 +2,14 @@
 //! sweep.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use charliebot_registry::FeatureContext;
 use charliebot_registry::{Registry, RegistryError};
 use chrono::Utc;
 use futures_util::FutureExt;
 
+use crate::standing::deadline::{Deadline, SystemClock};
 use crate::{config, sweep};
 
 /// `register`: the `disk_sweep:` config section and the scheduled handler `disk_sweep`, which the cron scheduler fires
@@ -19,26 +21,32 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
 
 fn run_handler(context: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<String>> {
   async move {
+    let started = Instant::now();
     let cfg = context.config.get()?;
     let roots = sweep::SweepRoots::from_config(&cfg);
+    let deadline = Deadline::start_at(Arc::new(SystemClock), started, roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = context.registry.worktree_remover()?;
-    let report = sweep::run_sweep(roots, sweep::SweepMode::Apply, Utc::now(), remove_worktree).await?;
+    let report = sweep::run_sweep(roots, sweep::SweepMode::Apply, Utc::now(), deadline, remove_worktree).await?;
     handler_result(&report)
   }
   .boxed()
 }
 
-/// The handler's result: a run with failed rows stays an error, but the summary a clean run reports follows the
-/// failure list so the scheduler's error event still carries it.
+/// The handler's result: a run with a failed path or a stop stays an error, and the summary a clean run reports follows
+/// the failure and stop lines, so the scheduler's error event still carries it.
 pub(crate) fn handler_result(report: &sweep::SweepReport) -> anyhow::Result<String> {
-  if !report.failures.is_empty() {
-    let failures = report
-      .failures
-      .iter()
-      .map(|failure| format!("{}: {}", failure.path.display(), failure.reason))
-      .collect::<Vec<_>>()
-      .join("; ");
-    anyhow::bail!("disk_sweep failed: {failures}\n{}", report.apply_summary());
+  let mut problems = Vec::new();
+  let failures = report.failures();
+  if !failures.is_empty() {
+    problems.push(format!("disk_sweep failed: {}", failures.join("; ")));
   }
-  Ok(report.apply_summary())
+  if let Some(reason) = &report.stopped {
+    problems.push(format!("disk_sweep stopped: {reason}"));
+  }
+  let summary = report.apply_summary();
+  if problems.is_empty() {
+    return Ok(summary);
+  }
+  problems.push(summary);
+  anyhow::bail!("{}", problems.join("\n"))
 }

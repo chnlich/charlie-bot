@@ -1,26 +1,26 @@
-//! The checks every admitted child passes before the class may select it. A failure here is an error for the whole run:
-//! the selection then returns nothing, so no caller acts on a partial result.
+//! The checks every admitted entry passes before a class may select it or remove it. A failure here is an error for the
+//! whole run: the caller then uses no part of the selection, and removes nothing.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use charliebot_core::paths;
 
-/// Fails when `child` resolves outside `real_root`, or when it overlaps one of the `protected` paths: it lies under
-/// one, or one lies under it. `real_root` is the class root's resolved path; `child` is named by its unresolved path,
-/// so a symbolic link that leaves the root is found here.
-pub(super) fn check_child(real_root: &Path, child: &Path, protected: &[PathBuf]) -> Result<()> {
-  let resolved = paths::realpath(child);
-  if !resolved.starts_with(real_root) {
-    bail!(
-      "standing class candidate {} resolves to {}, outside its class root {}",
-      child.display(),
-      resolved.display(),
-      real_root.display()
-    );
+/// Judges the entry at `entry` by its own path and returns that path, resolved through its parent directory only.
+///
+/// The parent is resolved, so a class root reached through a link is the same root; the entry itself is not, so a
+/// symbolic link directly under a root is judged as a link inside that root, never by its target. Fails when the entry
+/// is the root itself or lies outside `real_root`, or when it overlaps one of the `protected` paths: it lies under one,
+/// or one lies under it.
+pub(super) fn check_entry(real_root: &Path, entry: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
+  let name = entry.file_name().with_context(|| format!("standing class entry {} has no name", entry.display()))?;
+  let parent = entry.parent().with_context(|| format!("standing class entry {} has no parent", entry.display()))?;
+  let own = paths::realpath(parent).join(name);
+  if own == real_root || !own.starts_with(real_root) {
+    bail!("standing class entry {} is outside its class root {}", entry.display(), real_root.display());
   }
-  if let Some(path) = protected.iter().find(|path| resolved.starts_with(path) || path.starts_with(&resolved)) {
-    bail!("standing class candidate {} overlaps the protected path {}", child.display(), path.display());
+  if let Some(path) = protected.iter().find(|path| own.starts_with(path) || path.starts_with(&own)) {
+    bail!("standing class entry {} overlaps the protected path {}", entry.display(), path.display());
   }
-  Ok(())
+  Ok(own)
 }

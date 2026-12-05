@@ -1,11 +1,13 @@
 //! The `disk-sweep` verb: `list` prints every candidate the scheduled `disk_sweep` handler would consider, with its
-//! verdict. It runs the same scan and checks as the handler and removes nothing.
+//! verdict. It runs the same scan and checks as the handler, under the same run deadline, and removes nothing.
 
 use std::ffi::OsString;
+use std::sync::Arc;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
 use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
 use chrono::Utc;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -19,7 +21,9 @@ struct DiskSweepCli {
 
 #[derive(Subcommand)]
 enum DiskSweepVerb {
-  /// Print every candidate as a TSV row (kind, path, freed_bytes, action, reason), then a total line
+  /// Print every worktree candidate as a TSV row (class, path, freed_bytes, action, reason), then a total line, then
+  /// the standing classes: one `class` line per class that ran (name, candidate count, bytes, age line), then one row
+  /// per candidate (class, path, bytes, candidate, age line)
   List,
 }
 
@@ -36,6 +40,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let DiskSweepVerb::List = cli.verb;
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let roots = SweepRoots::from_config(&host.cfg);
+  let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
   // `List` never calls the remover; the registry supplies it because the sweep's signature takes one.
   let remove_worktree = host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let runtime = tokio::runtime::Builder::new_current_thread()
@@ -43,8 +48,11 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     .build()
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   let report = runtime
-    .block_on(run_sweep(roots, SweepMode::List, Utc::now(), remove_worktree))
+    .block_on(run_sweep(roots, SweepMode::List, Utc::now(), deadline, remove_worktree))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if let Some(reason) = &report.stopped {
+    return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));
+  }
   print!("{}", report.list_lines());
   Ok(())
 }

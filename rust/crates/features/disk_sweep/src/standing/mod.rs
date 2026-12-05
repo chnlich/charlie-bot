@@ -1,14 +1,19 @@
 //! Standing classes: the kinds of path the daily sweep selects, named in the `disk_sweep.classes` config section.
 //!
-//! `select` runs each enabled class over its roots. It admits the children the class names, runs the guards on each
-//! admitted child, and keeps the children whose trees have been unchanged past the class's age line. It removes
-//! nothing. A guard that cannot run, a child that resolves outside its root or overlaps a protected path, or a
-//! configured class that lacks a required key fails the whole selection, so the caller uses no part of it.
+//! `select` runs each enabled standing class over its roots. It admits the children the class names, runs the guards on
+//! each admitted entry, and keeps the entries whose trees have been unchanged past the class's age line. It removes
+//! nothing; `apply` removes what a selection names, after it rechecks each path. A guard that cannot run, an entry that
+//! resolves outside its root or overlaps a protected path, or a configured class that lacks a required key fails the
+//! whole selection, so the caller uses no part of it.
 
 mod age;
+mod apply;
+pub mod deadline;
 mod evidence;
 mod guards;
+pub mod records;
 mod scripts_dirs;
+pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
 mod tmp;
@@ -21,7 +26,10 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::paths;
 use chrono::{DateTime, Utc};
 
+pub use apply::{ApplyContext, ApplyOutcome, apply};
+
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
+use deadline::Deadline;
 
 /// What a selection reads besides the config: the time the age lines are measured at, and the uid whose `tmp` entries
 /// it admits. The caller passes the real values; a test passes its own.
@@ -31,12 +39,15 @@ pub struct Inputs {
   pub uid: u32,
 }
 
-/// A child of a class root that the class admits and the guards and the age line keep.
+/// An entry of a class root that the class admits and the guards and the age line keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
+  /// The entry's own path: its root's resolved path, then its name. A symbolic link is named by its link.
   pub path: PathBuf,
-  /// The allocated bytes of the candidate's tree.
+  /// The allocated bytes of the entry's tree.
   pub bytes: u64,
+  /// The class root the entry was admitted under, resolved.
+  pub root: PathBuf,
 }
 
 /// The selection of one class that ran: its candidates in path order.
@@ -47,26 +58,52 @@ pub struct ClassSelection {
   pub candidates: Vec<Candidate>,
 }
 
-/// The selection of every enabled class in `config`. A class that is not listed, or is listed with `enabled: false`,
-/// does not run and has no entry in the result.
-pub fn select(config: &DiskSweepConfig, inputs: Inputs) -> Result<Vec<ClassSelection>> {
-  if config.classes.is_empty() {
-    return Ok(Vec::new());
-  }
+/// The selection of every enabled standing class. `expired` is set when the run deadline passed during the scan: the
+/// classes then hold what was scanned before the stop, and the caller removes nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+  pub classes: Vec<ClassSelection>,
+  pub expired: bool,
+}
+
+/// The protected paths of `config`, resolved. A configured class with no `protected` list fails the selection.
+pub fn protected_paths(config: &DiskSweepConfig) -> Result<Vec<PathBuf>> {
   let protected = config.protected.as_ref().context("disk_sweep.protected is missing: a configured class needs it")?;
+  Ok(protected.iter().map(|path| paths::realpath(&expanded(path))).collect())
+}
+
+/// The selection of every enabled standing class in `config`. A class that is not listed, or is listed with
+/// `enabled: false`, does not run. The `task_worktrees` class is not selected here: its run records are read by the
+/// sweep that owns them.
+pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> Result<Selection> {
+  if config.classes.is_empty() {
+    return Ok(Selection::default());
+  }
+  let protected = protected_paths(config)?;
   if config.run_deadline_seconds.is_none() {
     bail!("disk_sweep.run_deadline_seconds is missing: a configured class needs it");
   }
-  let protected: Vec<PathBuf> = protected.iter().map(|path| paths::realpath(&expanded(path))).collect();
-  let mut selections = Vec::new();
+  // Every configured key is checked before any path is looked at, so a bad key stops the run before the scan.
+  let mut plan = Vec::new();
   for (&class, settings) in &config.classes {
-    if !settings.enabled {
-      continue;
+    if class == ClassName::TaskWorktrees {
+      check_worktree_keys(settings)?;
+    } else if settings.enabled {
+      plan.push((class, standing_keys(class, settings)?));
     }
-    let candidates = select_class(class, settings, &protected, inputs)?;
-    selections.push(ClassSelection { class, unchanged_hours: settings.unchanged_hours, candidates });
   }
-  Ok(selections)
+  let mut classes = Vec::new();
+  for (class, (roots, unchanged_hours)) in plan {
+    if deadline.expired() {
+      return Ok(Selection { classes, expired: true });
+    }
+    let scan = select_class(class, &roots, unchanged_hours, &protected, inputs, deadline)?;
+    classes.push(ClassSelection { class, unchanged_hours, candidates: scan.candidates });
+    if scan.expired {
+      return Ok(Selection { classes, expired: true });
+    }
+  }
+  Ok(Selection { classes, expired: false })
 }
 
 /// The effective uid of this process: the owner a `tmp` entry must have.
@@ -91,39 +128,65 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   lines
 }
 
+/// The roots and age line of an enabled standing class. Both keys are required: no default stands in for either.
+fn standing_keys(class: ClassName, settings: &ClassConfig) -> Result<(Vec<PathBuf>, u64)> {
+  let name = class.as_str();
+  let roots = settings.roots.clone().with_context(|| format!("disk_sweep.classes.{name}.roots is missing"))?;
+  let unchanged_hours =
+    settings.unchanged_hours.with_context(|| format!("disk_sweep.classes.{name}.unchanged_hours is missing"))?;
+  Ok((roots, unchanged_hours))
+}
+
+/// The `task_worktrees` entry takes only its switch: its roots and age come from the worktree and run records.
+fn check_worktree_keys(settings: &ClassConfig) -> Result<()> {
+  if settings.roots.is_some() || settings.unchanged_hours.is_some() {
+    bail!("disk_sweep.classes.task_worktrees takes no roots or unchanged_hours");
+  }
+  Ok(())
+}
+
+/// What one class's scan produced: its candidates, and whether the deadline stopped it before its last entry.
+struct ClassScan {
+  candidates: Vec<Candidate>,
+  expired: bool,
+}
+
 fn select_class(
   class: ClassName,
-  settings: &ClassConfig,
+  roots: &[PathBuf],
+  unchanged_hours: u64,
   protected: &[PathBuf],
   inputs: Inputs,
-) -> Result<Vec<Candidate>> {
+  deadline: &Deadline,
+) -> Result<ClassScan> {
   let mut candidates = Vec::new();
-  for root in &settings.roots {
+  let mut expired = false;
+  'roots: for root in roots {
     let root = expanded(root);
     let Some(children) = children_of(&root)? else {
       continue;
     };
     let real_root = paths::realpath(&root);
     for child in children {
+      if deadline.expired() {
+        expired = true;
+        break 'roots;
+      }
       if !admits(class, &child.metadata, inputs.uid) {
         continue;
       }
-      guards::check_child(&real_root, &child.path, protected)?;
-      // A symbolic link inside its root is not a tree the class owns, so the class leaves it alone.
-      if child.metadata.file_type().is_symlink() {
-        continue;
-      }
-      let Some(scan) = age::TreeScan::of(&child.path)? else {
+      let own = guards::check_entry(&real_root, &child.path, protected)?;
+      let Some(scan) = age::TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_socket || !age::unchanged_longer_than(inputs.now, settings.unchanged_hours, scan.newest_nanos) {
+      if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
         continue;
       }
-      candidates.push(Candidate { path: child.path, bytes: scan.bytes });
+      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
   candidates.sort_by(|left, right| left.path.cmp(&right.path));
-  Ok(candidates)
+  Ok(ClassScan { candidates, expired })
 }
 
 fn admits(class: ClassName, metadata: &fs::Metadata, uid: u32) -> bool {
@@ -131,6 +194,7 @@ fn admits(class: ClassName, metadata: &fs::Metadata, uid: u32) -> bool {
     ClassName::Tmp => tmp::admits(metadata, uid),
     ClassName::ScriptsDirs => scripts_dirs::admits(metadata),
     ClassName::ImproveEvidence => evidence::admits(metadata),
+    ClassName::TaskWorktrees => unreachable!("task_worktrees is selected by the sweep, not a root's children"),
   }
 }
 

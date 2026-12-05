@@ -2,8 +2,9 @@
 //! Each verdict line has four `|`-separated fields: the verdict, the claim (which starts with the decision's fork tag),
 //! the anchor (its category and matching `T<id>`s), and the evidence (prose). The parser splits a line at its first
 //! three pipes only, so any later `|` stays inside the evidence. Only the anchor carries a category, so prose in the
-//! evidence never changes it. The parser checks that the trailer's counts agree with the verdict lines,
-//! and that no taste finding hides under a clean trailer. A report that fails a check is unusable, and the gate
+//! evidence never changes it. The trailer is the report's last `RESULT:` line; prose after it is a trailing note and is
+//! ignored, but a verdict line after it is refused. The parser checks that the trailer's counts agree with the verdict
+//! lines, and that no taste finding hides under a clean trailer. A report that fails a check is unusable, and the gate
 //! refuses the page it judges.
 
 use std::sync::LazyLock;
@@ -72,25 +73,21 @@ impl Line {
   }
 }
 
-/// Whether `text` holds at least one verdict line and ends with the `RESULT:` trailer. A summary without both is
-/// truncated, and its run's conclusion holds the full report.
+/// Whether `text` holds at least one verdict line and a `RESULT:` trailer that no verdict line follows. A summary without
+/// both is truncated, and its run's conclusion holds the full report.
 pub fn is_complete(text: &str) -> bool {
   let lines = trimmed_lines(text);
-  lines.last().is_some_and(|last| counts(last).is_some()) && lines.iter().any(|line| verdict_of(line).is_some())
+  split_trailer(&lines).is_ok_and(|(body, _)| body.iter().any(|line| verdict_of(line).is_some()))
 }
 
 /// The verdict lines of a complete report, in report order. Each error names the check the report fails.
 pub fn parse(text: &str) -> Result<Vec<Line>, String> {
   let lines = trimmed_lines(text);
-  let Some((trailer, body)) = lines.split_last() else {
-    return Err("the report is empty".to_owned());
-  };
-  let trailer_counts = counts(trailer).ok_or_else(|| format!("the last line is not a RESULT: trailer: {trailer}"))?;
+  let (body, trailer_counts) = split_trailer(&lines)?;
   let mut verdicts = Vec::new();
   for line in body {
-    let Some(verdict) = verdict_of(line) else {
-      continue;
-    };
+    let verdict =
+      verdict_of(line).ok_or_else(|| format!("a non-verdict line appears before the RESULT: trailer: {line}"))?;
     let fields: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
     if fields.len() != 4 {
       return Err(format!("a verdict line does not have four fields: {line}"));
@@ -139,6 +136,21 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
     Counts::Counted { .. } => {}
   }
   Ok(verdicts)
+}
+
+/// The report's lines before its trailer, and the trailer's counts. The trailer is the last line that is a `RESULT:`
+/// trailer; a verdict line after it is refused, and any other line after it is a trailing note.
+fn split_trailer<'a>(lines: &'a [&'a str]) -> Result<(&'a [&'a str], Counts), String> {
+  let (at, trailer_counts) = lines
+    .iter()
+    .enumerate()
+    .rev()
+    .find_map(|(index, line)| counts(line).map(|found| (index, found)))
+    .ok_or_else(|| "the report holds no RESULT: trailer line".to_owned())?;
+  if let Some(after) = lines[at + 1..].iter().find(|line| verdict_of(line).is_some()) {
+    return Err(format!("a verdict line follows the RESULT: trailer: {after}"));
+  }
+  Ok((&lines[..at], trailer_counts))
 }
 
 /// The one category the anchor names. `line` is the whole verdict line, which the error names.
@@ -240,9 +252,32 @@ mod tests {
 
   #[test]
   fn a_missing_or_malformed_trailer_is_refused() {
-    assert!(parse(CONFIRMED).unwrap_err().contains("not a RESULT: trailer"));
+    assert!(parse(CONFIRMED).unwrap_err().contains("no RESULT: trailer line"));
     assert!(parse(&format!("{CONFIRMED}\nRESULT: 0 mismatches (0 approval)")).is_err());
     assert!(!is_complete(CONFIRMED));
+  }
+
+  #[test]
+  fn trailing_notes_after_the_trailer_leave_a_clean_report_clean() {
+    let report = format!("{CONFIRMED}\nRESULT: clean\nScratch dumps of the query output are in /tmp.");
+
+    assert_eq!(parse(&report).expect("the trailing note is ignored").len(), 1);
+    assert!(is_complete(&report));
+  }
+
+  #[test]
+  fn a_verdict_line_after_the_trailer_is_refused() {
+    let report = format!("{CONFIRMED}\nRESULT: clean\nmismatch | Q | omitted-taste; T1 | a precedent applies");
+
+    assert!(parse(&report).unwrap_err().contains("follows the RESULT: trailer"));
+    assert!(!is_complete(&report));
+  }
+
+  #[test]
+  fn a_malformed_line_before_a_trailer_with_trailing_notes_is_still_refused() {
+    let report = "mismatch | Q | a\nRESULT: 1 mismatch (0 approval)\nNotes follow.";
+
+    assert!(parse(report).unwrap_err().contains("four fields"));
   }
 
   #[test]
@@ -275,7 +310,8 @@ mod tests {
 
   #[test]
   fn a_report_with_no_verdict_line_is_refused() {
-    assert!(parse("prose only\nRESULT: clean").unwrap_err().contains("no verdict line"));
+    assert!(parse("prose only\nRESULT: clean").unwrap_err().contains("non-verdict line"));
+    assert!(parse("RESULT: clean").unwrap_err().contains("no verdict line"));
     assert!(!is_complete("prose only\nRESULT: clean"));
   }
 
@@ -290,9 +326,9 @@ mod tests {
   }
 
   #[test]
-  fn prose_lines_without_a_verdict_word_are_ignored() {
+  fn prose_lines_before_the_trailer_are_refused() {
     let report = format!("Summary of the check.\n{CONFIRMED}\nRESULT: clean");
-    assert_eq!(parse(&report).expect("prose is ignored").len(), 1);
+    assert!(parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
   }
 
   #[test]

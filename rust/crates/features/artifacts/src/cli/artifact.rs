@@ -2,10 +2,11 @@
 //!
 //! `check` runs a genre's mechanical assertions, prints one line per outcome, and — once every assertion passed and
 //! `--assertions-only` was not given — runs the cold read. The cold read follows the session's profile. A manager
-//! session delegates a cold-read child over `/api/internal/delegate` and prints the started line. A worker session or
-//! one with no session identity runs the probe in the foreground and prints the report body. A `waiting` page has no
-//! cold read here: `web status set` runs it with the item, so `check` refuses that genre without `--assertions-only`.
-//! `wrap` assembles a genre page and can pre-render its math.
+//! session starts the taste-match check of the page's open decisions and delegates a cold-read child over
+//! `/api/internal/delegate`, then prints the started lines. A worker session or one with no session identity runs the
+//! probe in the foreground and prints the report body. A `waiting` page has no cold read here: `web status set` runs it
+//! with the item, so `check` skips that step and prints a note. `wrap` assembles a genre page and can pre-render its
+//! math.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ struct ArtifactCli {
 
 #[derive(Subcommand)]
 enum ArtifactCommand {
-  /// Run a genre's assertions (and cold read) on a local file
+  /// Run a genre's assertions and applicable read on a local file
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
   Wrap(super::wrap::WrapArgs),
@@ -51,7 +52,8 @@ struct CheckArgs {
   /// Genre the page claims to follow
   #[arg(long, value_enum)]
   genre: artifact_check::Genre,
-  /// Chat message that triggered the page (question 6 verbatim). Required for every genre unless --assertions-only
+  /// Chat message that triggered the page (question 6 verbatim). Required unless --assertions-only, except for a
+  /// waiting page, whose cold read runs at `web status set`
   #[arg(long)]
   trigger: Option<String>,
   /// Run the assertions alone, skipping the cold read
@@ -129,15 +131,17 @@ impl CheckInputs {
   }
 }
 
+/// The printed note in place of a waiting page's cold read, which `web status set` runs with the item.
+const WAITING_COLD_READ_NOTE: &str = "cold read not run: a waiting page's cold read runs at `charliebot web status set`, which reads the item with its page\n";
+
+/// Whether a check of these arguments runs the cold read here. A waiting page's cold read runs at `web status set`.
+fn runs_cold_read(args: &CheckArgs) -> bool {
+  !args.assertions_only && args.genre != artifact_check::Genre::Waiting
+}
+
 /// The assertion lines, then the cold read the session's shape selects.
 fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit> {
-  if args.genre == artifact_check::Genre::Waiting && !args.assertions_only {
-    return Err(CliExit::usage(
-      "--genre waiting has no cold read here: `charliebot web status set` runs the cold read of a waiting page, \
-       reading the item with its page. Pass --assertions-only to run the assertions alone",
-    ));
-  }
-  if args.trigger.is_none() && !args.assertions_only {
+  if args.trigger.is_none() && runs_cold_read(args) {
     return Err(CliExit::usage(format!("--genre {} requires --trigger unless --assertions-only is given", args.genre)));
   }
   let artifact = resolve_path(Path::new(&args.file))?;
@@ -216,7 +220,11 @@ fn check_with_host(
       };
     }
   }
-  let trigger = args.trigger.as_deref().expect("a non-assertions check requires --trigger");
+  if !runs_cold_read(args) {
+    stdout.push_str(WAITING_COLD_READ_NOTE);
+    return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 0 }));
+  }
+  let trigger = args.trigger.as_deref().expect("a check that runs the cold read requires --trigger");
   let result = match run_probe(&runtime, host, artifact, trigger) {
     Ok(result) => result,
     Err(exit) => return Ok(CheckOutcome::Failed { stdout, exit }),
@@ -273,7 +281,8 @@ pub(super) fn session_profile(config: &CharlieBotConfig, session_id: &str) -> Re
 }
 
 /// The manager's background checks of a page, started in one turn: the taste-match check when the page has an open
-/// fork, then the cold read. The returned lines name the taste check that started or was reused, then the cold read.
+/// fork, then the cold read. The returned lines name the taste check that started or was reused, then the cold read, or
+/// the note that a waiting page's cold read runs elsewhere.
 fn delegate_manager_checks(
   host: &CliHost,
   args: &CheckArgs,
@@ -290,7 +299,11 @@ fn delegate_manager_checks(
       .map_err(|error| CliExit::error(format!("{error:#}")))?;
     started.push_str(&line);
   }
-  started.push_str(&delegate_cold_read(args, artifact, session_id, inputs)?);
+  if runs_cold_read(args) {
+    started.push_str(&delegate_cold_read(args, artifact, session_id, inputs)?);
+  } else {
+    started.push_str(WAITING_COLD_READ_NOTE);
+  }
   Ok(started)
 }
 
@@ -380,13 +393,15 @@ fn run_probe(
 mod tests {
   use std::fs;
   use std::os::unix::fs::PermissionsExt;
-  use std::sync::Arc;
+  use std::sync::{Arc, Mutex};
 
   use super::*;
-  use crate::test_support::{plan_page, repo_root};
+  use crate::test_support::{StubTasteHooks, plan_page, repo_root};
   use charliebot_agents::agent_environment::AgentBaseEnvironment;
   use charliebot_agents::backend_pool::BackendPool;
   use charliebot_registry::Registry;
+  use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
+  use charliebot_store::Store;
 
   /// The agent base environment the CLI's composition root builds, so a spawn from this host resolves `gh` to the
   /// wrapper.
@@ -406,10 +421,65 @@ mod tests {
     .unwrap()
   }
 
+  /// The pages whose taste-match check the test hooks were asked to start. Each test reads only its own page, so the
+  /// tests share the list safely.
+  static TASTE_STARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+  /// Taste hooks that record each page a taste-match check starts for. Every other hook is the artifacts stub's.
+  struct RecordingTasteHooks;
+
+  impl TasteHooks for RecordingTasteHooks {
+    fn check_citations(&self, html: &str, home: &Path) -> anyhow::Result<(bool, String)> {
+      StubTasteHooks.check_citations(html, home)
+    }
+
+    fn spawn_taste_check(
+      &self,
+      source: &dyn PageForksSource,
+      repo_root: &Path,
+      home: &Path,
+      session_id: &str,
+      page: &Path,
+    ) -> anyhow::Result<String> {
+      TASTE_STARTS.lock().unwrap().push(page.to_path_buf());
+      StubTasteHooks.spawn_taste_check(source, repo_root, home, session_id, page)
+    }
+
+    fn check_delivery_page(
+      &self,
+      source: &dyn PageForksSource,
+      store: Option<&Store>,
+      home: &Path,
+      session_id: &str,
+      page: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      StubTasteHooks.check_delivery_page(source, store, home, session_id, page)
+    }
+
+    fn check_delivery_text(
+      &self,
+      source: &dyn PageForksSource,
+      store: Option<&Store>,
+      home: &Path,
+      session_id: &str,
+      text: &str,
+    ) -> anyhow::Result<Option<String>> {
+      StubTasteHooks.check_delivery_text(source, store, home, session_id, text)
+    }
+  }
+
+  fn register_recording_taste(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
+    registry.register_taste_hooks(Arc::new(RecordingTasteHooks))
+  }
+
+  fn taste_check_started_for(page: &Path) -> bool {
+    TASTE_STARTS.lock().unwrap().iter().any(|started| started == page)
+  }
+
   fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = Registry::new();
     registry.register_package("features.user_text_checks", charliebot_user_text_checks::register).unwrap();
-    registry.register_package("tests.taste", crate::test_support::register_taste_stub).unwrap();
+    registry.register_package("tests.taste", register_recording_taste).unwrap();
     registry.register_package(crate::PACKAGE, crate::register).unwrap();
     let cfg = registry.load_config(home).unwrap();
     let registry = Arc::new(registry);
@@ -537,18 +607,87 @@ mod tests {
   }
 
   #[test]
-  fn a_waiting_check_without_assertions_only_is_refused_before_any_host_or_cold_read() {
+  fn a_waiting_check_needs_no_trigger_because_its_cold_read_runs_at_status_set() {
+    let home = tempfile::tempdir().unwrap();
+    let artifact = home.path().join("waiting_page.html");
+    fs::write(&artifact, "<p>Pick.</p>").unwrap();
     let args = CheckArgs {
-      file: "page.html".to_string(),
+      file: artifact.display().to_string(),
       genre: artifact_check::Genre::Waiting,
-      trigger: Some("the trigger".to_string()),
+      trigger: None,
       assertions_only: false,
     };
-    // A cold read composes the host first, so a host factory that fails proves the refusal comes before it.
-    let lazy_host = LazyHost::new(|| anyhow::bail!("the host must not be composed for a refused check"));
-    let exit = check(&args, &lazy_host).err().expect("a waiting check without --assertions-only is refused");
-    assert_eq!(exit.code, 2);
-    assert!(exit.body["error"].as_str().unwrap().contains("charliebot web status set"), "{}", exit.body);
+    // The host is composed only past the trigger check, so a host factory that fails proves no usage refusal came first.
+    let lazy_host = LazyHost::new(|| anyhow::bail!("the host was composed"));
+    let exit = check(&args, &lazy_host).err().expect("the check reaches the host");
+    assert_eq!(exit.code, 1);
+    assert!(exit.body["error"].as_str().unwrap().contains("the host was composed"), "{}", exit.body);
+  }
+
+  /// A manager session's profile, so the check reads the session as a manager's and starts its checks.
+  fn write_manager_session(home: &Path, session: &str) {
+    let dir = home.join("sessions").join(session);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(layout::metadata_path(&dir), json!({ "id": session, "profile": "manager" }).to_string()).unwrap();
+  }
+
+  /// A waiting page of the fixture, in a fresh home with a fake Chrome that measures it, and the manager session's
+  /// check inputs.
+  fn waiting_check_setup(home: &Path, assertions_only: bool) -> (CheckArgs, PathBuf, CliHost, CheckInputs) {
+    let chrome = crate::test_support::chrome_program(home, json!([{"exit": 0}]));
+    let marker = r#"{"height":2600,"top":[{"label":"5 · div.fork","px":812}]}"#;
+    crate::headless_render::set_test_height(&chrome, marker);
+    std::fs::write(home.join("config.yaml"), format!("headless_chrome_bin: {}\n", chrome.display())).unwrap();
+    let artifact = home.join("waiting_page.html");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/waiting_page.html");
+    std::fs::copy(fixture, &artifact).unwrap();
+    write_manager_session(home, "sess-w");
+    let args = CheckArgs {
+      file: artifact.display().to_string(),
+      genre: artifact_check::Genre::Waiting,
+      trigger: None,
+      assertions_only,
+    };
+    let host = test_host(home, &repo_root());
+    let inputs = CheckInputs {
+      home: home.to_path_buf(),
+      cwd: home.to_path_buf(),
+      session_env: Some("sess-w".to_owned()),
+      repo_root: repo_root(),
+    };
+    (args, artifact, host, inputs)
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_manager_waiting_check_starts_the_taste_check_and_skips_the_cold_read() {
+    let home = tempfile::tempdir().unwrap();
+    let (args, artifact, host, inputs) = waiting_check_setup(home.path(), false);
+
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+      panic!("the check finished");
+    };
+
+    assert_eq!(output.exit, 0, "{}", output.stdout);
+    assert!(output.stdout.contains("taste check started"), "{}", output.stdout);
+    assert!(output.stdout.contains(WAITING_COLD_READ_NOTE), "{}", output.stdout);
+    assert!(!output.stdout.contains("cold read started"), "{}", output.stdout);
+    assert!(taste_check_started_for(&artifact));
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_waiting_assertions_only_check_starts_no_taste_check() {
+    let home = tempfile::tempdir().unwrap();
+    let (args, artifact, host, inputs) = waiting_check_setup(home.path(), true);
+
+    let CheckOutcome::Done(output) = check_with_host(&args, &artifact, &host, &inputs).unwrap() else {
+      panic!("the assertions finish without a cold read");
+    };
+
+    assert_eq!(output.exit, 0, "{}", output.stdout);
+    assert!(!output.stdout.contains("taste check"), "{}", output.stdout);
+    assert!(!taste_check_started_for(&artifact));
   }
 
   #[test]

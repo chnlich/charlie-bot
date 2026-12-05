@@ -1342,7 +1342,7 @@ async fn open_manager_chain_creates_workers_without_user_input_at_any_depth() {
 }
 
 #[tokio::test]
-async fn queued_retry_launch_skips_parent_reauthorization_when_root_closes() {
+async fn queued_retry_under_a_closed_root_is_refused_and_names_the_root() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let worker = h
@@ -1411,22 +1411,13 @@ async fn queued_retry_launch_skips_parent_reauthorization_when_root_closes() {
   drop(guard);
   assert!(h.base.store.check_task_authorization(&root.id).is_err());
 
-  h.dispatcher.set_executor(Some(Arc::new(ScriptedExecutor::new(
-    Arc::clone(&h.features.store),
-    &h.dispatcher,
-    vec![RunOutcomeKind::Success, RunOutcomeKind::Success],
-  ))));
+  let handoffs = Arc::new(AtomicUsize::new(0));
+  h.dispatcher.set_executor(Some(Arc::new(WakeCountingExecutor(Arc::clone(&handoffs)))));
   let decision = h.dispatcher.dispatch_pending(&worker.id).await.unwrap();
-  assert_eq!(decision["run_id"], retry.id);
-  let worker_finish = h
-    .base
-    .store
-    .load_all_facts(&worker.id)
-    .unwrap()
-    .into_iter()
-    .find(|event| event["type"] == event_types::RUN_FINISHED && event["run_id"] == retry.id)
-    .unwrap();
-  assert_eq!(worker_finish["outcome"], "success");
+  assert_eq!(decision["launch"], false);
+  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
+  assert_eq!(handoffs.load(Ordering::SeqCst), 1, "the queued retry goes to its launch path, which withholds it");
+  assert!(h.base.store.node_state(&worker.id).unwrap().runs.terminal_outcome(&retry.id).unwrap().is_none());
 
   let verify_root = h.base.create_task("verify-root", None, TaskProfile::Manager, "Verify root").await;
   assert!(h.base.store.check_task_authorization(&verify_root.id).is_ok());
@@ -1464,6 +1455,11 @@ async fn queued_retry_launch_skips_parent_reauthorization_when_root_closes() {
     )
     .await
     .unwrap();
+  h.dispatcher.set_executor(Some(Arc::new(ScriptedExecutor::new(
+    Arc::clone(&h.features.store),
+    &h.dispatcher,
+    vec![RunOutcomeKind::Success],
+  ))));
   let verify_decision = h.dispatcher.dispatch_pending(&verify.id).await.unwrap();
   assert_eq!(verify_decision["launch"], true);
   let verify_finish = h

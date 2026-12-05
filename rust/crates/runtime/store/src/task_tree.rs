@@ -1359,18 +1359,23 @@ impl Store {
 
   /// Require every ancestor of a node to remain open.
   pub fn require_open_ancestry(&self, session_id: &str) -> StoreResult<Vec<String>> {
+    if let Some(blocker) = self.closed_ancestor_blocker(session_id)? {
+      return Err(StoreError::conflict(vec![blocker]));
+    }
     let index = self.tree_index()?;
-    let ancestors = ancestor_ids(&index, session_id)?;
+    ancestor_ids(&index, session_id)
+  }
+
+  /// The blocker sentence naming the closed ancestors of a node, or `None` when every ancestor stays open.
+  pub fn closed_ancestor_blocker(&self, session_id: &str) -> StoreResult<Option<String>> {
+    let index = self.tree_index()?;
     let mut closed = Vec::new();
-    for ancestor_id in &ancestors {
-      if self.task_state(ancestor_id)? != "open" {
-        closed.push(ancestor_id.clone());
+    for ancestor_id in ancestor_ids(&index, session_id)? {
+      if self.task_state(&ancestor_id)? != "open" {
+        closed.push(ancestor_id);
       }
     }
-    if !closed.is_empty() {
-      return Err(StoreError::conflict(vec![closed_ancestors_blocker(&closed)]));
-    }
-    Ok(ancestors)
+    Ok((!closed.is_empty()).then(|| closed_ancestors_blocker(&closed)))
   }
 
   /// Verify that `session_id` is an open manager task and every ancestor on its chain is open. A refusal is

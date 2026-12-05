@@ -4697,6 +4697,52 @@ async fn a_closed_queued_run_removes_the_target_without_removing_its_worktree() 
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_queued_run_under_a_closed_ancestor_is_withheld_and_stopped() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = stack.node("ancestor-closed-root", None, TaskProfile::Manager, None).await?;
+  let session = stack.node("ancestor-closed-child", Some(&root.id), TaskProfile::Worker, None).await?;
+  stack.queue_run(&session.id, "queued", RunKind::Work).await?;
+  stack.close(&root.id, "close-ancestor").await?;
+
+  let settlement = stack.adapter.execute_run(&session.id, "queued").await?;
+
+  let withheld = settlement.withheld.context("the closed ancestor withholds the queued run")?;
+  assert!(withheld.contains(&root.id), "the withheld reason names the closed ancestor: {withheld}");
+  let facts = stack.store().node_state(&session.id)?;
+  assert!(facts.runs.stop_requested("queued", None), "the settled run carries a stop request");
+  assert_eq!(facts.runs.terminal_outcome("queued")?, None, "the run is withheld, not launched");
+  let withheld_records = stack
+    .store()
+    .load_all_facts(&session.id)?
+    .iter()
+    .filter(|fact| fact.get("type").and_then(|value| value.as_str()) == Some(event_types::RUN_LAUNCH_WITHHELD))
+    .count();
+  assert_eq!(withheld_records, 1, "the settle records one launch-withheld fact");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_dispatch() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let root = stack.node("void-closed-root", None, TaskProfile::Manager, None).await?;
+  let child = stack.node("void-closed-child", Some(&root.id), TaskProfile::Manager, None).await?;
+  stack.queue_run(&child.id, "queued", RunKind::ManagerTurn).await?;
+  stack.close(&root.id, "close-ancestor").await?;
+
+  let decision = stack.dispatch.dispatch_pending(&child.id).await?;
+
+  assert_eq!(decision["launch"], false);
+  let deadline = std::time::Instant::now() + Duration::from_secs(10);
+  while !stack.store().node_state(&child.id)?.runs.stop_requested("queued", None) {
+    anyhow::ensure!(std::time::Instant::now() < deadline, "the queued manager turn settles under the closed ancestor");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn a_refused_target_removal_is_written_to_the_run_and_keeps_the_outcome() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let session = stack.node("target-refused", None, TaskProfile::Worker, None).await?;

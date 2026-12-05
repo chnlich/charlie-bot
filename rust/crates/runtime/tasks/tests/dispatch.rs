@@ -602,6 +602,87 @@ async fn machine_input_to_a_closed_node_is_archived_and_does_not_dispatch() {
   assert!(harness.dispatcher.pending_inputs(&worker.id).unwrap().is_empty());
 }
 
+/// Records the run id each launch names; it reserves nothing.
+#[derive(Default)]
+struct RecordingLaunches(std::sync::Mutex<Vec<Option<String>>>);
+
+impl DispatchExecutor for RecordingLaunches {
+  fn launch<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _pending_inputs: &'a [ChatEvent],
+    launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+    Box::pin(async move {
+      self.0.lock().expect("recorded launches lock is not poisoned").push(launch_run_id.map(str::to_string));
+      Ok(None)
+    })
+  }
+}
+
+#[tokio::test]
+async fn relay_under_a_closed_ancestor_queues_no_turn() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  harness.close_task(&root.id, "close-root", None).await;
+  let recorder = Arc::new(RecordingLaunches::default());
+  harness.dispatcher.set_executor(Some(recorder.clone()));
+  harness
+    .dispatcher
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "relay under the closed ancestor",
+      "user",
+      json!({"input_id":"relay-1"}),
+    )
+    .await
+    .unwrap();
+
+  let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
+
+  assert_eq!(decision["launch"], false);
+  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
+  assert!(recorder.0.lock().expect("recorded launches lock is not poisoned").is_empty());
+  assert!(harness.store.list_run_records_sync(&worker.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn relay_under_a_closed_ancestor_hands_off_a_queued_run_to_settle() {
+  let harness = Harness::new();
+  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let worker = harness.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
+  register_run(&harness, &worker.id, "queued-before-close").await;
+  harness.close_task(&root.id, "close-root", None).await;
+  let recorder = Arc::new(RecordingLaunches::default());
+  harness.dispatcher.set_executor(Some(recorder.clone()));
+  harness
+    .dispatcher
+    .admit_input(
+      &worker.id,
+      event_types::USER,
+      "relay under the closed ancestor",
+      "user",
+      json!({"input_id":"relay-1"}),
+    )
+    .await
+    .unwrap();
+
+  let decision = harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
+
+  assert_eq!(decision["launch"], false);
+  assert_eq!(decision["reason"], format!("closed ancestor task(s): {}; input retained as history", root.id).as_str());
+  let launches = recorder.0.lock().expect("recorded launches lock is not poisoned").clone();
+  assert_eq!(
+    launches,
+    [Some("queued-before-close".to_string())],
+    "the queued run goes to its launch path, and no new turn is launched"
+  );
+  let runs = harness.store.list_run_records_sync(&worker.id).unwrap();
+  assert_eq!(runs.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["queued-before-close"]);
+}
+
 /// Parse one synthetic timestamp.
 fn ts(value: &str) -> UtcDateTime {
   UtcDateTime::parse(value).expect("synthetic timestamp parses")

@@ -262,12 +262,16 @@ impl TaskExecutionAdapter {
         {
           return Ok(None);
         }
-        if run.kind == RunKind::ManagerTurn && run.input_event_ids.is_empty() {
-          if pending_inputs.is_empty() {
-            tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "queued_run_void_reservation");
-            return Ok(None);
-          }
+        if run.kind == RunKind::ManagerTurn && run.input_event_ids.is_empty() && !pending_inputs.is_empty() {
           self.dispatch.claim_input_batch_locked(&guard, session_id, &run.id, None)?;
+        } else if run.kind == RunKind::ManagerTurn
+          && run.input_event_ids.is_empty()
+          && self.features.store.closed_ancestor_blocker(session_id)?.is_none()
+        {
+          // A queued manager turn with no input is void. Under a closed ancestor it reserves instead, so its launch
+          // path withholds and stops it.
+          tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "queued_run_void_reservation");
+          return Ok(None);
         }
         run_id = run.id;
       } else {
@@ -469,8 +473,17 @@ impl TaskExecutionAdapter {
           event_types::RUN_LAUNCH_WITHHELD
         );
         withheld = Some((reason, true));
+      } else if let Some(reason) = self.features.store.closed_ancestor_blocker(session_id)? {
+        tracing::info!(
+          target: "charliebot_tasks",
+          session_id,
+          run_id,
+          reason,
+          "{}",
+          event_types::RUN_LAUNCH_WITHHELD
+        );
+        withheld = Some((reason, true));
       } else {
-        self.features.store.require_open_ancestry(session_id)?;
         if facts.runs.terminal_outcome(run_id)?.is_some() {
           tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_refused_by_facts");
           return Ok(LaunchSettlement {

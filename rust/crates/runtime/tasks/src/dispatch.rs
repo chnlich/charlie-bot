@@ -22,6 +22,8 @@ use serde_json::{Map, Value, json};
 
 use crate::turn_merge;
 
+mod closed_ancestor;
+
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
   event_types::REQUEST_ID,
@@ -383,6 +385,9 @@ impl Dispatcher {
       decision.insert("launch".to_string(), Value::Bool(false));
       decision.insert("reason".to_string(), json!("task is closed; input retained as history"));
       return Ok(Value::Object(decision));
+    }
+    if let Some(blocker) = self.store.closed_ancestor_blocker(session_id)? {
+      return self.refuse_under_closed_ancestor(decision, session_id, &pending, &blocker).await;
     }
     let queued = {
       let facts = self.store.node_state(session_id)?;

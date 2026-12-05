@@ -255,7 +255,8 @@ function stopChrome({child, cdp}) {
 }
 
 // A page at one viewport, loaded at `url`. The metrics are set before the navigation, so the page lays out at them.
-async function openPage(cdp, url, {width, height}) {
+// A touch page takes touch input and the phone viewport, as the screenshot check's touch sizes do.
+async function openPage(cdp, url, {width, height, touch = false}) {
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
@@ -263,7 +264,8 @@ async function openPage(cdp, url, {width, height}) {
   await page.send('Page.enable');
   await page.send('Runtime.enable');
   await page.send('Emulation.setDeviceMetricsOverride',
-    {width, height, deviceScaleFactor: 1, mobile: width < 500});
+    {width, height, deviceScaleFactor: 1, mobile: touch || width < 500});
+  if (touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
   await page.send('Page.navigate', {url});
   return page;
 }

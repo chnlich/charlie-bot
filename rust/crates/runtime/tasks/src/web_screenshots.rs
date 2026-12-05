@@ -37,6 +37,10 @@
 //! directory is refused, and a name the directory lacks is refused by name. A landing carries each View line into the
 //! landed commit as a trailer, which `scripts/live-capture.sh` reads back to capture the live page after the switch.
 //!
+//! The approved demo is a reference image that its user saw, often rendered at a higher device pixel ratio, so the
+//! directory check exempts each file that a `Demo:` line names from the window-size rule (`demo_names`). Such a file
+//! must still be a PNG at the top level, and it counts toward no window size.
+//!
 //! A view resolves on the live server when `check_view_resolves` passes it: a `/?session=<id>` view when the server
 //! knows the session, any other view on a 2xx answer. The landing refuses a session view the server does not know.
 //! The switch refuses each view that does not resolve, before it captures that view.
@@ -126,11 +130,11 @@ pub fn window_sizes_text() -> String {
   window_sizes().iter().map(WindowSize::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// What a web page change's PR body promises: the approved demo's file, and the view paths to capture after
-/// the release switch (`check_pr_body`). The demo's path is in the evidence directory.
+/// What a web page change's PR body promises: the approved demos' files, and the view paths to capture after
+/// the release switch (`check_pr_body`). Each demo's path is in the evidence directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyContract {
-  pub demo: PathBuf,
+  pub demos: Vec<PathBuf>,
   pub views: Vec<String>,
 }
 
@@ -164,13 +168,17 @@ fn check_pr_body_with(
 ) -> anyhow::Result<BodyContract> {
   let body = pr_body.unwrap_or_default();
   let required = format!("the diff changes a web page, so the PR body must {}", body_requirement());
-  let demo = line_value(body, DEMO_PREFIX)
-    .filter(|value| !value.is_empty())
-    .ok_or_else(|| anyhow::anyhow!("{required}; the body has no Demo line"))?;
+  let names = demo_names(body);
+  if names.is_empty() {
+    bail!("{required}; the body has no Demo line");
+  }
   let dir = evidence_dir.ok_or_else(|| {
     anyhow::anyhow!("{required}; `charliebot land` needs --evidence-dir naming the directory that holds those files")
   })?;
-  let demo = evidence_file(dir, demo).with_context(|| format!("{required}; the body's Demo line"))?;
+  let demos = names
+    .into_iter()
+    .map(|name| evidence_file(dir, name).with_context(|| format!("{required}; the body's Demo line")))
+    .collect::<anyhow::Result<Vec<PathBuf>>>()?;
   let views = line_values(body, VIEW_PREFIX);
   if views.is_empty() {
     bail!("{required}; the body has no View line");
@@ -186,7 +194,7 @@ fn check_pr_body_with(
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
   check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
   check_session_views(&views, status_of)?;
-  Ok(BodyContract { demo, views })
+  Ok(BodyContract { demos, views })
 }
 
 /// The path in the evidence directory `dir` of a file that a PR body names by its file name (`evidence_file`). A name
@@ -286,14 +294,24 @@ pub fn check_screenshot_files(paths: &[PathBuf], count_per_size: usize) -> anyho
 }
 
 /// Refuses a directory that does not hold `count_per_size` PNG files of each window size or contains a PNG at another
-/// size (`check_screenshot_dir`).
-pub fn check_screenshot_dir(dir: &Path, count_per_size: usize) -> anyhow::Result<()> {
+/// size (`check_screenshot_dir`). The files that the PR body's `Demo:` lines name are exempt from that size rule: each
+/// must exist at the top level and be a PNG, and it counts toward no window size. Without a PR body no file is exempt.
+pub fn check_screenshot_dir(dir: &Path, count_per_size: usize, pr_body: Option<&str>) -> anyhow::Result<()> {
+  let demos = pr_body
+    .map(demo_names)
+    .unwrap_or_default()
+    .into_iter()
+    .map(|name| evidence_file(dir, name))
+    .collect::<anyhow::Result<Vec<PathBuf>>>()?;
+  for demo in &demos {
+    png_size(demo)?;
+  }
   let mut sizes = Vec::new();
   let entries =
     std::fs::read_dir(dir).with_context(|| format!("cannot read screenshot directory {}", dir.display()))?;
   for entry in entries {
     let path = entry.with_context(|| format!("cannot read screenshot directory {}", dir.display()))?.path();
-    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) && !demos.contains(&path) {
       sizes.push((path.clone(), png_size(&path)?));
     }
   }
@@ -403,10 +421,15 @@ fn check_size_coverage(
   bail!("{refusal}")
 }
 
-/// The value of the first `Demo:`-style line in a PR body, with the punctuation that wraps it shed
-/// (`line_value`).
-fn line_value<'a>(body: &'a str, prefix: &str) -> Option<&'a str> {
-  body.lines().find_map(|line| line.trim().strip_prefix(prefix).map(|rest| rest.trim().trim_matches(PATH_WRAPPERS)))
+/// The demo file names that a PR body's `Demo:` lines name, in the order the body names them. A line names one or more
+/// files, separated by spaces or commas, and each name is shed of the punctuation that wraps it (`demo_names`).
+fn demo_names(body: &str) -> Vec<&str> {
+  body
+    .lines()
+    .filter_map(|line| line.trim().strip_prefix(DEMO_PREFIX))
+    .flat_map(|rest| rest.split(|c: char| c.is_whitespace() || c == ',').map(|name| name.trim_matches(PATH_WRAPPERS)))
+    .filter(|name| !name.is_empty())
+    .collect()
 }
 
 /// Every `View:`-style line's value in a PR body, in the order the body names them (`line_values`).
@@ -557,9 +580,18 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /?session=abc");
     let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).expect("each window size is named");
-    assert_eq!(contract.demo, dir.path().join("demo.png"));
+    assert_eq!(contract.demos, vec![dir.path().join("demo.png")]);
     assert_eq!(contract.views, vec!["/?session=abc".to_string()]);
     assert!(check_pr_body(None, None).is_err());
+  }
+
+  #[test]
+  fn a_body_may_name_several_demos_on_one_line() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    let body = body_with_views(dir.path(), "View: /plans").replacen("Demo: demo.png", "Demo: demo.png demo-b.png", 1);
+    write_png(dir.path(), "demo-b.png", 2255, 2168);
+    let contract = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).expect("both demos are named");
+    assert_eq!(contract.demos, vec![dir.path().join("demo.png"), dir.path().join("demo-b.png")]);
   }
 
   #[test]
@@ -700,13 +732,81 @@ mod tests {
   fn a_directory_needs_two_screenshots_of_each_size_for_a_round() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     write_window_shots(dir.path(), 0, 1);
-    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).unwrap_err().to_string();
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
     assert!(refusal.contains(&format!("needs 2 at {}", window_sizes()[0])), "{refusal}");
     write_window_shots(dir.path(), 10, 1);
-    check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).expect("two of each size pass");
+    check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).expect("two of each size pass");
     write_png(dir.path(), "extra.png", 5120, 1440);
-    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).unwrap_err().to_string();
+    let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, None).unwrap_err().to_string();
     assert!(refusal.contains("sizes outside the set"), "{refusal}");
+  }
+
+  #[test]
+  fn a_demo_named_on_the_body_passes_at_any_size() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
+    write_png(dir.path(), "demo.png", 2504, 1916);
+    check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n"))
+      .expect("the named demo is exempt from the size rule");
+  }
+
+  #[test]
+  fn an_oversized_png_that_no_demo_line_names_is_refused_with_its_size() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
+    write_png(dir.path(), "demo.png", 2504, 1916);
+    write_png(dir.path(), "extra.png", 2504, 1916);
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    assert!(refusal.contains("extra.png (2504x1916)"), "{refusal}");
+    assert!(!refusal.contains("demo.png (2504x1916)"), "{refusal}");
+  }
+
+  #[test]
+  fn each_demo_on_one_demo_line_takes_the_exemption() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
+    write_png(dir.path(), "demo-a.png", 2504, 1916);
+    write_png(dir.path(), "demo-b.png", 2255, 2168);
+    check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo-a.png, `demo-b.png`\n"))
+      .expect("both named demos are exempt");
+  }
+
+  #[test]
+  fn a_check_without_a_demo_exemption_refuses_the_oversized_demo_by_size() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
+    write_png(dir.path(), "demo.png", 2504, 1916);
+    for body in [None, Some("View: /plans\n")] {
+      let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, body).unwrap_err().to_string();
+      assert!(refusal.contains("demo.png (2504x1916)"), "{refusal}");
+    }
+  }
+
+  #[test]
+  fn a_demo_that_is_not_a_png_or_is_missing_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, ROUND_SHOTS_PER_SIZE);
+    std::fs::write(dir.path().join("demo.png"), b"this text file is longer than the PNG header")
+      .expect("file is written");
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    assert!(refusal.contains("demo.png"), "{refusal}");
+    assert!(refusal.contains("not a PNG"), "{refusal}");
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: absent.png\n")).unwrap_err().to_string();
+    assert!(refusal.contains("absent.png"), "{refusal}");
+  }
+
+  #[test]
+  fn a_demo_at_a_window_size_counts_toward_no_size() {
+    let dir = tempfile::tempdir().expect("temporary directory is available");
+    write_window_shots(dir.path(), 0, 1);
+    let first = window_sizes()[0];
+    write_png(dir.path(), "demo.png", first.width, first.height);
+    let refusal =
+      check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE, Some("Demo: demo.png\n")).unwrap_err().to_string();
+    assert!(refusal.contains(&format!("needs 2 at {first}")), "{refusal}");
   }
 
   #[test]

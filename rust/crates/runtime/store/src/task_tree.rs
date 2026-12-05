@@ -933,6 +933,12 @@ impl Store {
   /// Read the task lifecycle state from the history's newest lifecycle fact, without loading the history.
   ///
   /// The verdict is memoized by the history identity `(inode, size, mtime)`.
+  ///
+  /// It equals [`Store::task_state`] when three things hold for the history: no lifecycle fact repeats the id of an
+  /// earlier event; every `task_imported` lists well-formed pending inputs; and the archive files hold exactly the
+  /// events that the metadata's archive offset counts. The full fold skips a repeated id, fails on a malformed import,
+  /// and reads only the events the archive offset counts. This read does none of these: it does not skip repeats, it
+  /// does not read imports, and it walks every archive file. Where one of the three fails, the two can disagree.
   pub fn task_state_fast(&self, session_id: &str) -> StoreResult<TaskState> {
     let identity = self.history_identity(session_id)?;
     self.task_state_at(session_id, identity, false)
@@ -1072,25 +1078,10 @@ impl Store {
   }
 
   /// Return the open descendants of a session in depth-first order: each one reads its metadata, has an open task
-  /// state, and is neither archived nor under an archived ancestor. The status panel and the approval scope count
-  /// these sessions' Waiting on you items.
+  /// state, and is neither archived nor under an archived ancestor. The status panel counts these sessions' Waiting on
+  /// you items.
   pub fn open_descendants(&self, session_id: &str) -> StoreResult<Vec<SessionMetadata>> {
-    let archived = self.derived_archived_ids()?;
-    let archived: HashSet<&str> = archived.iter().map(String::as_str).collect();
-    let mut open = Vec::new();
-    for descendant_id in self.descendant_ids(session_id)? {
-      let Some(meta) = self.get_session_cached_or_read_sync(&descendant_id)? else {
-        continue;
-      };
-      if meta.status == SessionStatus::Archived || archived.contains(descendant_id.as_str()) {
-        continue;
-      }
-      if self.task_state(&descendant_id)? != "open" {
-        continue;
-      }
-      open.push(meta.as_ref().clone());
-    }
-    Ok(open)
+    Ok(self.status_subtree(session_id)?.1)
   }
 
   /// Return every task node whose effective archive state is inherited or fact-derived.
@@ -2211,6 +2202,11 @@ impl Store {
     self.history_fact_walks.load(Ordering::Relaxed)
   }
 
+  /// Count the archive files those walks opened since the store opened.
+  pub fn history_fact_walk_archive_count(&self) -> u64 {
+    self.history_fact_walk_archives.load(Ordering::Relaxed)
+  }
+
   /// Count task-tree activity derivations that read passes started since the store opened.
   pub fn task_tree_activity_call_count(&self) -> u64 {
     self.task_tree_activity_calls.load(Ordering::Relaxed)
@@ -2774,7 +2770,7 @@ fn descendant_ids(store: &Store, index: &TreeIndex, session_id: &str) -> StoreRe
 }
 
 /// The descendant walk over `index`, asking `is_archived` for each node's archive decision.
-fn descendant_ids_until(
+pub(crate) fn descendant_ids_until(
   index: &TreeIndex,
   session_id: &str,
   is_archived: &mut impl FnMut(&str) -> StoreResult<bool>,
@@ -2836,7 +2832,7 @@ fn archived_of(
 
 /// Whether a node is archived, counting an archived ancestor: a node is archived when its own task state or any
 /// ancestor's is not open. The memo keeps each resolved node, so one pass over many nodes stays linear.
-fn archived_with(
+pub(crate) fn archived_with(
   index: &TreeIndex,
   session_id: &str,
   memo: &mut HashMap<String, bool>,

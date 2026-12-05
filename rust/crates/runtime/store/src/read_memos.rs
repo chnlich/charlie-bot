@@ -1,10 +1,15 @@
 //! Bounded stat-signature memos for the store's disk read paths.
 
+use std::fs::{self, File};
 use std::hash::Hash;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
+
+use crate::{StoreError, StoreResult};
 
 /// The memo signature shared by the NDJSON, archive, and trigger readers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,6 +22,26 @@ impl FileSignature {
   pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
     Self { mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), size: metadata.size() }
   }
+}
+
+pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, FileSignature)>> {
+  match fs::metadata(path) {
+    Ok(metadata) => Ok(Some((metadata.clone(), FileSignature::from_metadata(&metadata)))),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+  }
+}
+
+/// Whether the byte before `size` in `path` ends a line, or the file holds nothing yet.
+pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
+  if size == 0 {
+    return Ok(true);
+  }
+  let mut file = File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  file.seek(SeekFrom::Start(size - 1)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  let mut last = [0u8; 1];
+  file.read_exact(&mut last).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  Ok(last[0] == b'\n')
 }
 
 /// A bounded LRU whose entries are served only while `(mtime_ns, size)` still matches.

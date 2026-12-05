@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::sync::OnceLock;
 
 use crate::event_types::FileIdentity;
-use crate::events::ends_with_newline;
+use crate::read_memos::ends_with_newline;
 use crate::task_tree_state::{CachedTaskStateTail, TaskState};
 use crate::{Store, StoreResult};
 
@@ -265,6 +265,79 @@ mod tests {
     append(&store, &id, json!({"type": "user"})).await;
     assert_eq!(store.task_state_fast(&id).unwrap(), "completed");
     assert_eq!(store.task_state_tail_read_count(), reads + 1, "the fallback caches the new archive digest");
+  }
+
+  /// The full fold and the fast read give one verdict after each lifecycle transition the status path reads.
+  #[tokio::test]
+  async fn fast_and_full_task_state_agree_across_lifecycle_transitions() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let id = create_node(&store, "tail-transitions", None, TaskProfile::Manager).await.id;
+    assert_eq!(store.task_state(&id).unwrap(), "open");
+    assert_eq!(store.task_state_fast(&id).unwrap(), "open");
+    let steps = [
+      (json!({"id": "close-1", "type": "task_closed", "outcome": "completed"}), "completed"),
+      (json!({"id": "reopen-1", "type": "task_reopened"}), "open"),
+      (json!({"id": "close-2", "type": "task_closed"}), "completed"),
+      (json!({"id": "close-3", "type": "task_closed", "outcome": "failed"}), "failed"),
+      (json!({"type": "user", "content": "after the close"}), "failed"),
+      (json!({"id": "clone-1", "type": "clone_start"}), "open"),
+      (json!({"id": "close-4", "type": "task_closed", "outcome": ""}), "completed"),
+    ];
+    for (event, expected) in steps {
+      append(&store, &id, event).await;
+      assert_eq!(store.task_state(&id).unwrap(), expected);
+      assert_eq!(store.task_state_fast(&id).unwrap(), expected);
+    }
+  }
+
+  /// The fast read walks into the archives for a lifecycle fact that the live log no longer holds, and the fold
+  /// agrees with it both for an archived close and for a history with no lifecycle fact at all.
+  #[tokio::test]
+  async fn fast_and_full_task_state_agree_when_the_newest_fact_is_archived() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let closed = create_node(&store, "tail-archived-close", None, TaskProfile::Manager).await.id;
+    append(&store, &closed, json!({"type": "task_closed", "outcome": "failed"})).await;
+    append(&store, &closed, json!({"type": "user", "content": "kept"})).await;
+    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    store.archive_events_before(&closed, far_future).await.unwrap().unwrap();
+    append(&store, &closed, json!({"type": "user", "content": "live"})).await;
+    assert_eq!(store.task_state(&closed).unwrap(), "failed");
+    assert_eq!(store.task_state_fast(&closed).unwrap(), "failed");
+
+    let bare = create_node(&store, "tail-archived-none", None, TaskProfile::Manager).await.id;
+    append(&store, &bare, json!({"type": "user", "content": "old"})).await;
+    store.archive_events_before(&bare, far_future).await.unwrap().unwrap();
+    append(&store, &bare, json!({"type": "user", "content": "live"})).await;
+    assert_eq!(store.task_state(&bare).unwrap(), "open");
+    assert_eq!(store.task_state_fast(&bare).unwrap(), "open");
+  }
+
+  /// Recovery seals the descendant's exact state before the parent status read, so its archived history stays closed.
+  #[tokio::test]
+  async fn a_cold_status_read_with_archived_history_opens_no_archive() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let root = create_node(&store, "tail-status-root", None, TaskProfile::Manager).await;
+    let child = create_node(&store, "tail-status-child", Some(&root.id), TaskProfile::Manager).await;
+    append(&store, &child.id, json!({"type": "user", "content": "old"})).await;
+    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    store.archive_events_before(&child.id, far_future).await.unwrap().unwrap();
+    append(&store, &child.id, json!({"type": "task_reopened"})).await;
+    drop(store);
+
+    let store = make_store(home.path());
+    let scanned = store.scan_live_facts(&child.id).unwrap().expect("recovery scans the archived task");
+    assert!(store.seal_scanned_facts(&child.id, &scanned).unwrap(), "recovery seals the exact task facts");
+    store.load_chat_events_shared_sync(&child.id).unwrap();
+    let parses = store.event_read_caches.lock().unwrap().archive_file_reads;
+    let walked = store.history_fact_walk_archive_count();
+    let open = store.open_descendants(&root.id).unwrap();
+    assert_eq!(open.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), vec![child.id.as_str()]);
+    assert_eq!(store.event_read_caches.lock().unwrap().archive_file_reads, parses, "no archive is parsed");
+    assert_eq!(store.history_fact_walk_archive_count(), walked, "no archive is opened by a walk");
+    assert_eq!(store.task_state_for_tree_index(&child.id).unwrap(), store.task_state(&child.id).unwrap());
   }
 
   #[test]

@@ -131,6 +131,57 @@ async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_chang
   assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
 }
 
+/// A parent status read uses exact archived lifecycle and click facts for an open descendant without reopening its
+/// archive. The descendant's newest lifecycle event is itself archived.
+#[tokio::test]
+async fn parent_status_reads_archived_descendant_state_and_clicks_without_archive_walks() {
+  let home = Home::status_only();
+  let root = home.manager("root", None).await;
+  let child = home.child(&root, "child").await;
+  home.append(&child, json!({"type": "task_reopened"})).await;
+  write_stored_status(
+    &home,
+    &child,
+    json!({
+      "goal": null,
+      "now": null,
+      "waiting": [{
+        "text": "Pick a layout",
+        "context": "The choice is active now.",
+        "link": null,
+        "since": "2026-11-06T16:50:57.752710Z",
+        "since_exact": true,
+      }],
+      "updated_at": "2026-11-06T17:00:00Z",
+    }),
+  )
+  .await;
+
+  let before_click = read_status(&home.features, &root).await.expect("the first parent status reads");
+  let item = &before_click["descendants"][0]["waiting"][0];
+  let item_id = item["item_id"].as_str().unwrap();
+  let since = item["since"].as_str().unwrap();
+  home.append(&child, waiting_click(&child, item_id, since)).await;
+  let before_archive = read_status(&home.features, &root).await.expect("the clicked status reads");
+  assert_eq!(before_archive["descendants"][0]["waiting"][0]["answered"], json!(true));
+
+  let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+  let archive =
+    home.features.store.archive_events_before(&child, far_future).await.unwrap().expect("the child's events archive");
+  let archived_events = std::fs::read_to_string(archive).expect("the archive reads");
+  assert!(archived_events.contains("task_reopened"), "the newest lifecycle event is archived");
+
+  let store = &home.features.store;
+  let folds = store.history_work().full_folds;
+  let archive_walks = store.history_fact_walk_archive_count();
+  let after_archive = read_status(&home.features, &root).await.expect("the parent status reads archived facts");
+
+  assert_eq!(after_archive["descendants"][0]["session_id"], json!(child));
+  assert_eq!(after_archive["descendants"][0]["waiting"][0]["answered"], json!(true));
+  assert_eq!(store.history_work().full_folds, folds, "the status reuses the exact facts");
+  assert_eq!(store.history_fact_walk_archive_count(), archive_walks, "the status opens no archive walk");
+}
+
 #[tokio::test]
 async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
   let home = Home::new();

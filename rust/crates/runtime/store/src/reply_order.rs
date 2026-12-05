@@ -31,6 +31,13 @@ pub struct Receipt {
   pub at: UtcDateTime,
 }
 
+/// The running manager turn's receipts and only the input events they name.
+pub struct RunningReceiptHistory {
+  pub run: Option<RunRecord>,
+  pub receipts: Vec<Receipt>,
+  pub input_events: HashMap<String, ChatEvent>,
+}
+
 /// The inputs `run` received, in the order its record claims them. Each of its `input_event_ids` is timed by its
 /// `input_delivered` row under this run, or else by the undelivered receipt time.
 ///
@@ -142,14 +149,57 @@ pub fn running_receipts<E: Borrow<ChatEvent>>(
   session_id: &str,
   events: &[E],
 ) -> StoreResult<Vec<Receipt>> {
-  let running = store
-    .list_run_records_sync(session_id)?
-    .into_iter()
-    .rfind(|run| run.kind == RunKind::ManagerTurn && run.ended_at.is_none());
+  let running = running_manager_run(store, session_id)?;
   match running {
     Some(run) => receipts(&run, events),
     None => Ok(Vec::new()),
   }
+}
+
+/// The newest manager turn whose run record has no end time.
+pub fn running_manager_run(store: &Store, session_id: &str) -> StoreResult<Option<RunRecord>> {
+  Ok(
+    store
+      .list_run_records_sync(session_id)?
+      .into_iter()
+      .rfind(|run| run.kind == RunKind::ManagerTurn && run.ended_at.is_none()),
+  )
+}
+
+/// The newest running manager turn's receipt range, with only its named input events and delivery facts.
+pub fn running_receipt_history(store: &Store, session_id: &str) -> StoreResult<RunningReceiptHistory> {
+  let run = running_manager_run(store, session_id)?;
+  let Some(run) = run else {
+    return Ok(RunningReceiptHistory { run: None, receipts: Vec::new(), input_events: HashMap::new() });
+  };
+  let deliveries = store.input_deliveries_for_run_sync(session_id, &run.id, &run.input_event_ids)?;
+  let input_events = store.chat_events_by_ids_sync(session_id, &run.input_event_ids)?;
+  let mut receipts = Vec::with_capacity(run.input_event_ids.len());
+  for input_event_id in &run.input_event_ids {
+    let at = match deliveries.get(input_event_id) {
+      Some(event) => event_time(event, INPUT_DELIVERED)?,
+      None => match (run.started_at, run.claimed_at) {
+        (Some(at), _) | (None, Some(at)) => at,
+        (None, None) => {
+          let input = input_events.get(input_event_id).ok_or_else(|| {
+            StoreError::new(format!(
+              "run {} received input {input_event_id}, which has no receipt time and whose event the loaded log lacks",
+              run.id
+            ))
+          })?;
+          tracing::info!(
+            target: "charliebot_store",
+            run_id = %run.id,
+            input_event_id,
+            "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"
+          );
+          event_time(input, "input")?
+        }
+      },
+    };
+    receipts.push(Receipt { input_event_id: input_event_id.clone(), run_id: run.id.clone(), at });
+  }
+  Ok(RunningReceiptHistory { run: Some(run), receipts, input_events })
 }
 
 /// The input ids that the session's finished manager turns received. Each `master_done` contributes its input ids,

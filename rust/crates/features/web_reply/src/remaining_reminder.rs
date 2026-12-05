@@ -4,7 +4,7 @@
 //! the stored history, never a tool's output, and it neither blocks a turn nor refuses a set.
 
 use anyhow::anyhow;
-use charliebot_core::event_types::{MASTER_DONE, WEB_STATUS};
+use charliebot_core::event_types::{COLD_READ_CHECK, MASTER_DONE, WEB_STATUS};
 use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_registry::FeatureContext;
 use charliebot_store::CompactValue;
@@ -12,6 +12,7 @@ use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
 
 use crate::cold_read_record::{cold_read_record_name, remaining_read_text};
+use crate::reply_history;
 use crate::status_record::{REMAINING_SHA256, WebStatus};
 
 /// The switch that turns the reminder on or off: unset means on, and `0` or `false` (any case) off.
@@ -32,18 +33,22 @@ const REMINDER_OPENING: &str = concat!(
 );
 
 /// The reminder for a session whose stored Remaining list is `stored`, or `None` when no reminder applies.
-pub fn reminder(features: &FeatureContext, session_id: &str, stored: &[String]) -> anyhow::Result<Option<String>> {
+/// Its answer needs only turn boundaries, Remaining cold reads and status writes, so it reads those event types only.
+pub async fn reminder(
+  features: &FeatureContext,
+  session_id: &str,
+  stored: &[String],
+) -> anyhow::Result<Option<String>> {
   if !enabled_from_env() {
     return Ok(None);
   }
-  let loaded = features.store.load_chat_events_shared_sync(session_id)?;
+  let loaded = reply_history::facts_of_types(features, session_id, &[MASTER_DONE, COLD_READ_CHECK, WEB_STATUS]).await?;
   let turn_start = loaded
     .iter()
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
     .map_or(0, |index| index + 1);
-  let Some(read_index) = (turn_start..loaded.len())
-    .rev()
-    .find(|&index| cold_read_record_name(&*loaded[index]) == Some(cold_read::REMAINING))
+  let Some(read_index) =
+    (turn_start..loaded.len()).rev().find(|&index| cold_read_record_name(&loaded[index]) == Some(cold_read::REMAINING))
   else {
     return Ok(None);
   };
@@ -55,7 +60,7 @@ pub fn reminder(features: &FeatureContext, session_id: &str, stored: &[String]) 
   if !answer_says_no(answer) {
     return Ok(None);
   }
-  let stored_since_read = loaded[read_index + 1..].iter().any(|event| is_web_status(event));
+  let stored_since_read = loaded[read_index + 1..].iter().any(is_web_status);
   if stored_since_read && !judged_list_is_stored(&record, stored, &loaded[..read_index])? {
     return Ok(None);
   }
@@ -210,6 +215,20 @@ mod tests {
     read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Milestone #5588 is missing.").await;
     let reminder = reminder_of(&home, &session).await.expect("a no answer reminds");
     assert_eq!(reminder, format!("{REMINDER_OPENING}\nThe answer:\nNo. Milestone #5588 is missing."));
+  }
+
+  #[tokio::test]
+  async fn a_no_answer_reminder_is_unchanged_when_its_history_is_archived() {
+    let home = Home::new();
+    let session = home.manager("archived-reminder", None).await;
+    store_list(&home, &session, &[], &["Build"]).await;
+    read_remaining(&home, &session, &["Build", "Test"], Some(&["Build"]), "No. Test is missing.").await;
+    let before = reminder_of(&home, &session).await;
+
+    let far_future = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    home.features.store.archive_events_before(&session, far_future).await.unwrap().expect("the history archives");
+
+    assert_eq!(reminder_of(&home, &session).await, before);
   }
 
   #[tokio::test]

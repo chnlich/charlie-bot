@@ -1,35 +1,36 @@
 //! The web reply record and the manager-session gate: the refusals, the language check, the For-you layer and the
 //! readback. The `web-reply` turn-end check and its notice delivery are in `audit.rs`.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
-use charliebot_core::event_types::{self, EventFields};
-use charliebot_core::event_types::{
-  AGENT_MESSAGE, INPUT_EVENT_ID, NUDGE_OF, RUN_ID, USER, WEB_REPLY, WEB_REPLY_NOTICE,
-};
+use charliebot_core::event_types::{self, RUN_ID, WEB_REPLY};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_automata_regex;
 use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::str_methods;
-use charliebot_registry::{FeatureContext, StateError};
+use charliebot_registry::FeatureContext;
 #[cfg(test)]
 use charliebot_store::ChatEvent;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::reply_order::{self, Receipt};
-use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store, StoreError};
+use charliebot_store::reply_order;
+use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
 use charliebot_tasks::cold_read;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
+use crate::reply_history;
+use crate::reply_shared::REPLY_SHA256;
+// Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
+#[cfg(test)]
+use crate::reply_shared::nudge_of;
+pub use crate::reply_shared::{WebReplyError, answered_user_id};
 use crate::taste_delivery::unchecked_taste_reason;
 
 /// The web reply rules file under `prompts/`.
@@ -87,40 +88,6 @@ static MARKDOWN_LINK_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_reg
 static HAN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[㐀-䶿一-鿿]"));
 static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[A-Za-z]"));
 
-/// A refused web reply or status write, or a failure the route answers as an unhandled exception.
-#[derive(Debug)]
-pub enum WebReplyError {
-  /// `WebReplyError`: the HTTP status and the detail the route answers with. Nothing is recorded or stored.
-  Refused { status: StatusCode, detail: String },
-  /// An unexpected failure of a store read or write.
-  Failed(anyhow::Error),
-}
-
-impl WebReplyError {
-  /// A refusal that answers `status` with `detail`.
-  pub fn refused(status: StatusCode, detail: impl Into<String>) -> Self {
-    Self::Refused { status, detail: detail.into() }
-  }
-}
-
-impl From<StoreError> for WebReplyError {
-  fn from(error: StoreError) -> Self {
-    Self::Failed(error.into())
-  }
-}
-
-impl From<StateError> for WebReplyError {
-  fn from(error: StateError) -> Self {
-    Self::Failed(error.into())
-  }
-}
-
-impl From<anyhow::Error> for WebReplyError {
-  fn from(error: anyhow::Error) -> Self {
-    Self::Failed(error)
-  }
-}
-
 /// True for a manager session, whether or not a chat thread is bound to it.
 pub use charliebot_registry::midturn_delivery::is_manager_session;
 
@@ -148,72 +115,6 @@ pub async fn load_events(features: &FeatureContext, session_id: &str) -> anyhow:
     .await
     .context("the chat-event read stopped")?;
   Ok(loaded?)
-}
-
-/// The nudge's `nudge_of`: the user message an audit nudge was posted for, or `None` for any other event.
-pub fn nudge_of(event: &impl EventFields) -> Option<String> {
-  if event.field("type").and_then(EventFields::as_str_field) != Some(AGENT_MESSAGE) {
-    return None;
-  }
-  event
-    .field(WEB_REPLY)
-    .and_then(|record| record.field(NUDGE_OF))
-    .and_then(EventFields::as_str_field)
-    .map(str::to_string)
-}
-
-/// The user message that an input answers: the message itself, or the message its nudge was posted for; `None` for any
-/// other event.
-pub fn answered_user_id(event: &impl EventFields) -> Option<String> {
-  if event.field("type").and_then(EventFields::as_str_field) == Some(USER) {
-    return event.field("id").and_then(EventFields::as_str_field).map(str::to_string);
-  }
-  nudge_of(event)
-}
-
-/// The event with `id` in the log.
-fn event_by_id<'a>(events: &'a [SharedChatEvent], id: &str) -> Option<&'a CompactValue> {
-  events.iter().map(SharedChatEvent::as_ref).find(|event| event.get("id").and_then(CompactValue::as_str) == Some(id))
-}
-
-/// The text of every user message the turn whose `receipts` these are received, in receipt order, joined by line breaks.
-/// A receipt of a nudge contributes the user message the nudge was posted for. `None` when the turn received no user
-/// message; a receipt that names no event of the log is an error.
-fn received_user_texts(events: &[SharedChatEvent], receipts: &[Receipt]) -> Result<Option<String>, WebReplyError> {
-  let mut seen = HashSet::new();
-  let mut texts = Vec::new();
-  for receipt in receipts {
-    let input = event_by_id(events, &receipt.input_event_id).ok_or_else(|| {
-      WebReplyError::Failed(anyhow::anyhow!(
-        "run {} claims the input {} that the session log does not hold",
-        receipt.run_id,
-        receipt.input_event_id
-      ))
-    })?;
-    let Some(user_event_id) = answered_user_id(input) else {
-      continue;
-    };
-    if !seen.insert(user_event_id.clone()) {
-      continue;
-    }
-    let user_event = event_by_id(events, &user_event_id).ok_or_else(|| {
-      WebReplyError::Failed(anyhow::anyhow!("the turn's input names the missing user message {user_event_id}"))
-    })?;
-    if let Some(text) = user_event.get("content").and_then(CompactValue::as_str) {
-      texts.push(text.to_string());
-    }
-  }
-  Ok((!texts.is_empty()).then(|| texts.join("\n")))
-}
-
-/// Whether the log holds the notice `message` for `user_event_id`.
-pub fn noticed(events: &[SharedChatEvent], user_event_id: &str, message: &str) -> bool {
-  events.iter().any(|event| {
-    event.get("type").and_then(CompactValue::as_str) == Some(WEB_REPLY_NOTICE)
-      && event.get("content").and_then(CompactValue::as_str) == Some(message)
-      && event.get(WEB_REPLY_NOTICE).and_then(|record| record.get(INPUT_EVENT_ID)).and_then(CompactValue::as_str)
-        == Some(user_event_id)
-  })
 }
 
 /// The Han and Latin-letter counts of `text`, with fenced code, inline code, URLs and paths left out.
@@ -287,14 +188,6 @@ pub fn visible_reply_chars(text: &str) -> anyhow::Result<usize> {
   Ok(visible.chars().count())
 }
 
-/// Record `text` as the session's web reply and return the readback the CLI prints.
-///
-/// Accepted text is recorded exactly as written. The language check compares it with the text of every user message the
-/// running turn received, replies posted earlier in the turn included. The check holds the text unless `keep_language`,
-/// the agent's reason for posting it as written, is given; the reason is then recorded on the reply. User-text refusals
-/// give a correction and its purpose so the writer can fix the text. A refusal records nothing and marks nothing.
-pub const REPLY_SHA256: &str = "reply_sha256";
-
 /// The SHA-256 that names a web reply text as it stands.
 pub fn reply_sha256(text: &str) -> String {
   charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
@@ -307,29 +200,7 @@ pub async fn checked_reply_findings(
   digest: &str,
   run_id: Option<&str>,
 ) -> Result<Option<Vec<String>>, WebReplyError> {
-  let events = load_events(features, session_id).await?;
-  let reply_index = run_id.map(|run_id| run_reply_index(events.iter().map(SharedChatEvent::as_ref), run_id));
-  let newest_first = events.iter().rev();
-  for event in newest_first {
-    let matches = match (run_id, reply_index) {
-      (Some(run_id), Some(reply_index)) => {
-        event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-          && event.get("reply_index").and_then(CompactValue::as_u64) == Some(reply_index as u64)
-      }
-      (None, None) => event.get(REPLY_SHA256).and_then(CompactValue::as_str) == Some(digest),
-      _ => unreachable!("a reply index is present exactly when a run id is present"),
-    };
-    let record: &charliebot_store::ChatEvent = event;
-    if cold_read_record::cold_read_record_name(record) == Some(cold_read::REPLY) && matches {
-      let findings = event
-        .get("findings")
-        .and_then(CompactValue::as_array)
-        .map(|arr| arr.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-      return Ok(Some(findings));
-    }
-  }
-  Ok(None)
+  reply_history::checked_reply_findings(features, session_id, digest, run_id).await
 }
 
 /// Return whether `text` has no matching cold-read check in the session yet, running code assertions if unread.
@@ -344,20 +215,10 @@ pub async fn unread_reply(
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
-  if let Some(request_id) = request_id {
-    let event_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-    let events = load_events(features, session_id).await?;
-    let existing = charliebot_store::control_events::replay_request_event(
-      events.iter().map(SharedChatEvent::as_ref),
-      &event_id,
-      request_id,
-      WEB_REPLY,
-      text,
-      None,
-    )?;
-    if existing.is_some() {
-      return Ok(json!({ "unread": false, "remaining_findings": [] }));
-    }
+  if let Some(request_id) = request_id
+    && reply_history::replay(features, session_id, text, request_id).await?.is_some()
+  {
+    return Ok(json!({ "unread": false, "remaining_findings": [] }));
   }
   let digest = reply_sha256(text);
   if let Some(findings) = checked_reply_findings(features, session_id, &digest, run_id).await? {
@@ -395,8 +256,7 @@ pub async fn record_reply_check(
   require_manager_session(features, session_id).await?;
   let digest = reply_sha256(text);
   let run = if let Some(run_id) = run_id {
-    let events = load_events(features, session_id).await?;
-    Some((run_id, run_reply_index(events.iter().map(SharedChatEvent::as_ref), run_id)))
+    Some((run_id, reply_history::run_reply_index(features, session_id, run_id).await?))
   } else {
     None
   };
@@ -415,16 +275,6 @@ pub async fn record_reply_check(
   )
   .await?;
   Ok(json!({ REPLY_SHA256: digest }))
-}
-
-/// The number of replies already posted by `run_id`, which identifies the next reply within the run.
-fn run_reply_index<'a, E: EventFields + 'a>(events: impl Iterator<Item = &'a E>, run_id: &str) -> usize {
-  events
-    .filter(|event| {
-      event.field("type").and_then(EventFields::as_str_field) == Some(WEB_REPLY)
-        && event.field(RUN_ID).and_then(EventFields::as_str_field) == Some(run_id)
-    })
-    .count()
 }
 
 #[cfg(test)]
@@ -490,26 +340,35 @@ pub async fn post_web_reply_with_identity(
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Keep-language reason is empty"));
   }
   let chars = visible_reply_chars(text)?;
+  // A cold message-aggregator build replays the full history, so prime it before taking the control lock.
   let epoch = features.store.prime_aggregator(session_id).await?;
+  let snapshot = reply_history::post_snapshot(features, session_id, text, request_id).await?;
+  if let Some(existing) = snapshot.replay.as_ref() {
+    return Ok(web_reply_receipt(existing));
+  }
   let event = {
     let _guard = features.store.control_lock().await;
-    let events = features.store.load_all_facts_shared_sync(session_id)?;
-    if let Some(request_id) = request_id {
-      let event_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-      if let Some(existing) = charliebot_store::control_events::replay_request_event(
-        events.iter().map(SharedChatEvent::as_ref),
-        &event_id,
-        request_id,
-        WEB_REPLY,
-        text,
-        None,
-      )? {
+    let current_version = features.store.chat_history_version_sync(session_id)?;
+    if current_version != snapshot.version {
+      if let Some(request_id) = request_id
+        && let Some(existing) =
+          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &snapshot.version)?
+      {
         return Ok(web_reply_receipt(&existing));
       }
+      return Err(WebReplyError::refused(
+        StatusCode::CONFLICT,
+        "Session history changed while checking the reply; retry the reply",
+      ));
     }
-    let receipts = reply_order::running_receipts(&features.store, session_id, &events)?;
-    let received = received_user_texts(&events, &receipts)?;
-    if keep_language.is_none() && language_check_holds(received.as_deref(), text)? {
+    let current_run = reply_order::running_manager_run(&features.store, session_id)?;
+    if current_run != snapshot.running_run {
+      return Err(WebReplyError::refused(
+        StatusCode::CONFLICT,
+        "The running turn changed while checking the reply; retry the reply",
+      ));
+    }
+    if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)? {
       tracing::info!(session = %session_id, chars, "web_reply_held");
       return Err(WebReplyError::refused(StatusCode::CONFLICT, LANGUAGE_HOLD_DETAIL));
     }
@@ -528,10 +387,22 @@ pub async fn post_web_reply_with_identity(
     if let Some(run_id) = run_id {
       event[RUN_ID] = json!(run_id);
     }
-    // Release the shared snapshot before append; the store appends into the cached list.
-    // Keeping this Arc alive would make Store::append_chat_event deep-clone the entire event vector through Arc::make_mut.
-    drop(events);
-    features.store.append_chat_event(session_id, event).await?
+    if let Some(event) =
+      features.store.append_chat_event_if_history_version(session_id, event, &snapshot.version).await?
+    {
+      event
+    } else {
+      if let Some(request_id) = request_id
+        && let Some(existing) =
+          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &snapshot.version)?
+      {
+        return Ok(web_reply_receipt(&existing));
+      }
+      return Err(WebReplyError::refused(
+        StatusCode::CONFLICT,
+        "Session history changed while checking the reply; retry the reply",
+      ));
+    }
   };
   features.store.announce_appended_event(session_id, &event, epoch).await?;
   features.store.mark_unread(session_id).await?;
@@ -582,6 +453,7 @@ mod tests {
   use std::time::Duration;
 
   use axum::http::Method;
+  use charliebot_core::event_types::{AGENT_MESSAGE, USER};
   use charliebot_core::test_support::{RecordedEvents, install_events};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{SIDEBAR_CHANNEL, Subscription};
@@ -728,6 +600,21 @@ mod tests {
     assert_eq!(replies[0].1["chars"], 208);
     let event = home.events(&sid).into_iter().find(|event| event["type"] == WEB_REPLY).unwrap();
     assert_eq!(event["request_id"], "same-reply");
+  }
+
+  #[tokio::test]
+  async fn concurrent_web_reply_retries_append_once() {
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+
+    let (first, second) = tokio::join!(
+      post_web_reply_with_identity(&home.features, &sid, "same answer", None, Some("same-request"), None),
+      post_web_reply_with_identity(&home.features, &sid, "same answer", None, Some("same-request"), None),
+    );
+
+    assert_eq!(first.unwrap(), json!({"posted": true, "chars": 11, "over_budget": false}));
+    assert_eq!(second.unwrap(), json!({"posted": true, "chars": 11, "over_budget": false}));
+    assert_eq!(replies(&home, &sid).len(), 1);
   }
 
   #[tokio::test]
@@ -985,7 +872,7 @@ mod tests {
     home.append(&sid, json!({"type": AGENT_MESSAGE, "content": nudge_text("u2"), WEB_REPLY: {"nudge_of": "u2"}})).await;
     home.append(&sid, user_event("second")).await;
     home
-      .append(&sid, json!({"type": WEB_REPLY_NOTICE, "content": "notice", WEB_REPLY_NOTICE: {"input_event_id": "u2"}}))
+      .append(&sid, json!({"type": event_types::WEB_REPLY_NOTICE, "content": "notice", (event_types::WEB_REPLY_NOTICE): {"input_event_id": "u2"}}))
       .await;
 
     let entries = for_you_entries(&home.features.store, &home.events(&sid)).expect("the layer reads");
@@ -996,7 +883,7 @@ mod tests {
         json!({"role": "user", "content": "first"}),
         json!({"role": WEB_REPLY, "content": "answer"}),
         json!({"role": "user", "content": "second"}),
-        json!({"role": WEB_REPLY_NOTICE, "content": "notice"}),
+        json!({"role": event_types::WEB_REPLY_NOTICE, "content": "notice"}),
       ]
     );
   }

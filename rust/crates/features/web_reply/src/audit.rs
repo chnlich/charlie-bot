@@ -28,6 +28,7 @@ use charliebot_tasks::turn_hooks::{last_received_index, received_receipts};
 use serde_json::{Value, json};
 
 use crate::reply;
+use crate::reply_history;
 use crate::status_record::{REMAINING_FIELD, WAITING_FIELD};
 
 /// The entry that checks each user message of the turn has a web reply.
@@ -270,9 +271,14 @@ pub async fn show_notice(
   if unanswered.is_empty() {
     return Ok(false);
   }
-  let loaded = reply::load_events(features, session_id).await?;
+  // Only earlier no-reply notices can suppress this notice; the rest of the session history is irrelevant here.
+  let notices = reply_history::facts_of_types(features, session_id, &[WEB_REPLY_NOTICE]).await?;
   for (user_id, _) in unanswered {
-    if reply::noticed(loaded.as_slice(), &user_id, message) {
+    if notices.iter().any(|event| {
+      event.get("content").and_then(CompactValue::as_str) == Some(message)
+        && event.get(WEB_REPLY_NOTICE).and_then(|record| record.get(INPUT_EVENT_ID)).and_then(CompactValue::as_str)
+          == Some(user_id.as_str())
+    }) {
       continue;
     }
     features

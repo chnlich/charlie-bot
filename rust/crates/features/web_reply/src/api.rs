@@ -205,6 +205,7 @@ pub async fn get_status(
 /// The For-you layer's answer: `{session_id, entries}`, after the session check every web route makes.
 async fn dialog(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
   reply::require_manager_session(features, session_id).await?;
+  // Turn boundaries from the full history keep queued user messages in their rendered reply order.
   let events = reply::load_events(features, session_id).await?;
   let entries = reply::for_you_entries_shared(&features.store, &events)?;
   Ok(json!({"session_id": session_id, "entries": entries}))

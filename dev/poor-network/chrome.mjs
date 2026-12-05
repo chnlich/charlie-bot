@@ -48,6 +48,15 @@ const CHROME_FLAGS = [
   '--window-size=1440,900',
 ];
 
+// The error a DevTools call fails with when the bench closes its browser on purpose. A caller that starts such a call
+// logs it by name; any other failure of the call means the browser died.
+export class BrowserTeardownError extends Error {
+  constructor(method) {
+    super(`${method}: the browser was closed by the bench teardown`);
+    this.name = 'BrowserTeardownError';
+  }
+}
+
 // The DevTools protocol over the pipe: one JSON message per NUL-terminated frame in each direction.
 export class CdpConnection {
   #writable;
@@ -56,6 +65,7 @@ export class CdpConnection {
   #pending = new Map();
   #listeners = new Set();
   #buffer = '';
+  #closing = false;
 
   constructor(writable, readable) {
     this.#writable = writable;
@@ -63,14 +73,24 @@ export class CdpConnection {
     readable.setEncoding('utf8');
     readable.on('data', (chunk) => this.#onData(chunk));
     // A browser that dies closes its pipe with calls still waiting; failing them here keeps the caller from hanging.
-    readable.on('close', () => this.#failPending("the browser's DevTools pipe closed before it answered"));
+    readable.on('close', () => this.#failPending());
   }
 
-  #failPending(reason) {
+  // Fails every call still waiting. After beginTeardown() they fail as BrowserTeardownError; otherwise the pipe closed
+  // under the bench, which is a browser that died.
+  #failPending() {
     for (const waiter of this.#pending.values()) {
-      waiter.reject(new Error(`${waiter.method}: ${reason}`));
+      waiter.reject(this.#closing
+        ? new BrowserTeardownError(waiter.method)
+        : new Error(`${waiter.method}: the browser's DevTools pipe closed before it answered`));
     }
     this.#pending.clear();
+  }
+
+  // Marks the close as the bench's own. The pipe can close while Chrome exits, before Browser.close() reaches close(),
+  // so the browser calls this before it sends the signal.
+  beginTeardown() {
+    this.#closing = true;
   }
 
   #onData(chunk) {
@@ -115,7 +135,8 @@ export class CdpConnection {
   // (a crashpad handler) can hold the pipe's far end, so the streams never see EOF and the bench's process would never
   // drain; destroying them drops the handles.
   close() {
-    this.#failPending("the browser's DevTools pipe was closed");
+    this.beginTeardown();
+    this.#failPending();
     this.#writable.destroy();
     this.#readable.destroy();
   }
@@ -194,7 +215,12 @@ export class Browser {
   // Asks Chrome to shut down, so it writes its profile (localStorage and the HTTP cache) to disk, and waits for the exit.
   // A Chrome that does not answer in time is stopped by close().
   async shutdown() {
-    const answer = this.#cdp.send('Browser.close').catch(() => {});
+    // Chrome closes its pipe when it exits after Browser.close, so the teardown is marked before the call is sent.
+    this.#cdp.beginTeardown();
+    const answer = this.#cdp.send('Browser.close').catch((error) => {
+      // Log the failed close call, whether Chrome closed its pipe as expected or failed another way.
+      console.warn(`${error.message}; close() stops the browser`);
+    });
     await Promise.race([answer, new Promise((resolve) => setTimeout(resolve, 5000))]);
     await Promise.race([this.#exited, new Promise((resolve) => setTimeout(resolve, 10000))]);
     await this.close();
@@ -208,6 +234,8 @@ export class Browser {
     }
     this.#closed = true;
     this.#untrack();
+    // Marked before the signal: the pipe can close while Chrome exits, and its pending calls then fail as a teardown.
+    this.#cdp.beginTeardown();
     if (this.#child.exitCode === null && this.#child.signalCode === null) {
       try {
         process.kill(-this.#child.pid, 'SIGTERM');

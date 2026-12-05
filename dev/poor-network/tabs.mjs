@@ -4,6 +4,7 @@
 // shares with the server and the proxy.
 
 import { INTERCEPT_PATTERNS } from './assets.mjs';
+import { BrowserTeardownError } from './chrome.mjs';
 
 const POLL_MS = 25;
 // The wait for a background tab to report hidden after the visible tab is activated: Chrome's visibility change
@@ -648,7 +649,15 @@ export class Tabs {
     this.#accessKey = accessKey;
     this.#origin = origin;
     this.#cdn = cdn;
-    browser.send('Target.setDiscoverTargets', { discover: true });
+    // A bench close ends the browser before this call answers, and the discovery has no later use then. Any other
+    // failure is re-raised, so it stays unhandled and fails the run.
+    browser.send('Target.setDiscoverTargets', { discover: true }).catch((error) => {
+      if (error instanceof BrowserTeardownError) {
+        console.warn('Target.setDiscoverTargets closed during the bench teardown');
+        return;
+      }
+      throw error;
+    });
     browser.onMessage((message) => {
       if (message.method === 'Target.targetCreated' && message.params.targetInfo.type === 'service_worker' &&
           message.params.targetInfo.url.startsWith(this.#origin)) {
@@ -659,10 +668,11 @@ export class Tabs {
             return browser.sendTo(sessionId, 'Network.enable');
           })
           .catch((error) => {
-            // The target ended before the call answered: Chrome answers a dead target's session with this message,
-            // and a browser close fails every call it still holds. Only the worker's own trace is lost.
+            // The target ended before the call answered: Chrome answers a dead target's session with this message. A
+            // bench close fails the call the closed browser never answered, as BrowserTeardownError. Only the worker's
+            // own trace is lost in either case.
             if (error.message.endsWith(': Inspected target navigated or closed') ||
-                error.message.endsWith(': the browser\'s DevTools pipe was closed')) {
+                error instanceof BrowserTeardownError) {
               console.warn('service worker target ' + targetId + ' closed during ' + error.message.split(':')[0]);
               return;
             }

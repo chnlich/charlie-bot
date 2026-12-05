@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+import { BrowserTeardownError } from './chrome.mjs';
 import { Tab, Tabs, sleep } from './tabs.mjs';
 
 // The toggle's listing fetch: the rows paint this long after its click.
@@ -400,8 +401,7 @@ test('a worker whose Network.enable is still pending at the browser close ends i
     const browser = {
       send: async (method) => (method === 'Target.attachToTarget' ? {sessionId: 'worker-session'} : {}),
       onMessage: (listener) => { onMessage = listener; },
-      sendTo: (sessionId, method) => Promise.reject(
-        new Error(method + ': the browser\'s DevTools pipe was closed')),
+      sendTo: (sessionId, method) => Promise.reject(new BrowserTeardownError(method)),
     };
     new Tabs({browser, assets: new Map(), accessKey: '', origin: 'https://front.test', cdn: 'link'});
     onMessage({

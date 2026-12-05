@@ -682,3 +682,7 @@ body { overscroll-behavior: none; }
    floor for a control boundary. blue-200 draws 3.64:1 against the bubble and 5.27:1 against the fill,
    and 7.10:1 on the hover fill. The label keeps blue-50 at 6.88:1 on the fill. */
 .user-msg-more { border-color: #bfdbfe; }
+
+/* The Status view's text column stops at 1562 px and centers in a wide window. 1562 px is the column at 1920 px, which is
+   1920 less the 326 px sidebar and the panel's 32 px padding, so a window of 1920 px or narrower keeps its width. */
+#status-panel > * { max-width: 1562px; margin-left: auto; margin-right: auto; }

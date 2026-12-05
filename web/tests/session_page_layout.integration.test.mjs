@@ -671,3 +671,41 @@ test('the session header returns to main\'s arrangement when the window leaves t
     }
   });
 
+// The Status view's text column: 1562 px at most, centered in the space the sidebar and the panel's padding leave.
+// The desktop sizes of dev/window-sizes.json from 1920 px up: 1920 keeps its column, the wider ones reach the cap.
+const STATUS_WINDOWS = JSON.parse(fs.readFileSync(new URL('../../dev/window-sizes.json', import.meta.url), 'utf8'))
+  .filter((size) => !size.touch && size.width >= 1920);
+const STATUS_COLUMN_MAX_PX = 1562;
+const STATUS_ROW = `(() => {
+  const panel = document.getElementById('status-panel');
+  panel.classList.remove('hidden');
+  const row = document.createElement('div');
+  row.textContent = 'Each waiting item in the Status view carries its own line of text. '.repeat(30);
+  panel.append(row);
+  const panelBox = panel.getBoundingClientRect();
+  const style = getComputedStyle(panel);
+  const rowBox = row.getBoundingClientRect();
+  return {
+    contentLeft: panelBox.left + parseFloat(style.paddingLeft),
+    contentRight: panelBox.right - parseFloat(style.paddingRight),
+    rowLeft: rowBox.left,
+    rowRight: rowBox.right,
+    rowWidth: rowBox.width,
+  };
+})()`;
+
+for (const size of STATUS_WINDOWS) {
+  test(`the Status text column is at most ${STATUS_COLUMN_MAX_PX} px and centered at ${size.width} px`,
+    {timeout: 120000}, async () => {
+      const m = await withSessionPage({width: size.width, height: size.height, usage: {providers: {}}, bound: false,
+        mainWidth: size.width - SIDEBAR_PX}, (page) => page.evaluate(STATUS_ROW));
+      const contentWidth = m.contentRight - m.contentLeft;
+      const column = Math.min(contentWidth, STATUS_COLUMN_MAX_PX);
+      assert.ok(Math.abs(m.rowWidth - column) <= 1,
+        `the column is ${m.rowWidth} px, not ${column} px, at ${size.width} px`);
+      const leftGap = m.rowLeft - m.contentLeft;
+      const rightGap = m.contentRight - m.rowRight;
+      assert.ok(Math.abs(leftGap - rightGap) <= 1,
+        `the column leaves ${leftGap} px left and ${rightGap} px right at ${size.width} px`);
+    });
+}

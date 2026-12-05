@@ -132,7 +132,8 @@ fn assert_checkout_contributions_match_recorded_cases(checkout_name: &str, group
       .count();
     assert_eq!(expected_failures, 5);
   }
-  for case in cases_for_checkout[group_start..group_end].iter().copied() {
+  let group_cases = cases_for_checkout[group_start..group_end].iter().copied();
+  for case in group_cases {
     let repo_path = root.path().join(checkout_name);
     let actual = rust_answer(case, &repo_path, &registry);
     let expected = &case["expected"][key];
@@ -275,7 +276,8 @@ fn regenerate_fixtures() {
     let mut cases = Vec::new();
     for case in previous["cases"].as_array().unwrap() {
       let mut expected = serde_json::Map::new();
-      for ((key, _, _), registry) in PACKAGES.iter().zip(&registries) {
+      let packages = PACKAGES.iter().zip(&registries);
+      for ((key, _, _), registry) in packages {
         let answer = rust_answer(case, &repo_path, registry);
         expected.insert(key.to_string(), with_placeholder_root(answer, &root_text));
       }

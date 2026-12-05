@@ -15,6 +15,7 @@ use charliebot_chat_threads::thread_entry::ThreadMessage;
 use charliebot_registry::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
+use http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::colleague::{colleague_admitted, notify_handler_failure, sent_by};
@@ -54,20 +55,22 @@ fn message_origin(event: &Value, team_id: &str) -> Result<Value, ThreadReplyErro
   Ok(json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": thread}))
 }
 
-/// The workspace id of a message event: its inner event's `team` or `team_id`.
-pub(crate) fn event_team(event: &Value) -> Result<&str, ThreadReplyError> {
-  truthy_text(event.get("team"))
-    .or_else(|| truthy_text(event.get("team_id")))
-    .ok_or_else(|| ThreadReplyError::failure("Slack message has no team id"))
+/// The workspace id of an event: the envelope's top-level `team_id`, which Slack documents as the workspace each event
+/// occurred in. A message or mention inner event may carry no team field, so the inner event is never read for it.
+pub(crate) fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
+  team_id
+    .ok_or_else(|| ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, "Slack event envelope has no team_id"))
 }
 
-/// The acceptance of one message event that reached a listened place, and the owner's DM when it fails.
+/// The acceptance of one message event that reached a listened place, and the owner's DM when it fails. `team_id` is
+/// the envelope's top-level `team_id`.
 pub(crate) async fn handle_message(
   event: &Value,
+  team_id: Option<&str>,
   features: &Arc<FeatureContext>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let result = accept_message(event, features, client).await;
+  let result = accept_message(event, team_id, features, client).await;
   if let Err(error) = &result {
     let sender = event.get("user").and_then(Value::as_str).unwrap_or("unavailable");
     notify_handler_failure(features, THREAD_MESSAGE_CHECK, event, sender, error).await;
@@ -77,16 +80,24 @@ pub(crate) async fn handle_message(
 
 /// The place a message event lands in. The place resolves from the message's thread, then its channel; a roster-gated
 /// thread admits the roster's messages only, and an admitted colleague's message passes the colleague admission check.
-/// Returns the session the message landed in, or None when no listened place takes it.
+/// Returns the session the message landed in, or None when no listened place takes it. When the envelope has no team id,
+/// the listener files are checked by channel and thread first: an unlistened message ends here, while a listened message
+/// fails on its missing workspace id and follows the owner's DM path.
 async fn accept_message(
   event: &Value,
+  team_id: Option<&str>,
   features: &Arc<FeatureContext>,
   client: Arc<SlackClient>,
 ) -> Result<Option<String>, ThreadReplyError> {
   if !is_new_message(event) {
     return Ok(None);
   }
-  let origin = message_origin(event, event_team(event)?)?;
+  let team_id = match team_id {
+    Some(team_id) => team_id,
+    None if !place_is_listened_without_team(features, event)? => return Ok(None),
+    None => required_team_id(team_id)?,
+  };
+  let origin = message_origin(event, team_id)?;
   let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
     return Ok(None);
   };
@@ -116,6 +127,26 @@ async fn accept_message(
   let log_fields = adapter.log_fields(&adapter.address_of(&origin));
   arm_follow_trigger(&SLACK, features, &target.session_id, &log_fields).await?;
   Ok(Some(target.session_id))
+}
+
+/// Whether a Slack message's channel or exact thread has a listener, without needing the workspace id.
+fn place_is_listened_without_team(features: &FeatureContext, event: &Value) -> Result<bool, ThreadReplyError> {
+  let channel_id = required_text(event, "channel")?;
+  let ts = required_text(event, "ts")?;
+  let thread_ts = truthy_text(event.get("thread_ts")).unwrap_or(ts);
+  let home = arrival::home_of(features)?;
+  for (key, _) in listener_files::list_listeners(&home, PLATFORM)? {
+    if let Some(origin) = (SLACK.listener.origin_of_key)(&key) {
+      if truthy_text(origin.get("channel_id")) == Some(channel_id)
+        && truthy_text(origin.get("thread_ts")) == Some(thread_ts)
+      {
+        return Ok(true);
+      }
+    } else if split_key(&key, 2).is_some_and(|parts| parts[1] == channel_id) {
+      return Ok(true);
+    }
+  }
+  Ok(false)
 }
 
 /// The acceptance of one `@` in a listened place: the mention lands in the listening session, and a roster member's

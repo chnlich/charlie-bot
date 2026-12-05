@@ -14,7 +14,6 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_registry::FeatureContext;
 use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
-use http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::colleague::{colleague_admitted, notify_handler_failure};
@@ -57,7 +56,7 @@ pub async fn handle_app_mention(
   let is_colleague = slack_config.colleague_user_ids.iter().any(|id| id == user);
   // The envelope's team id is read inside the result, so a failure of it reaches the owner's DM like any other.
   let result = async {
-    let team = required_team_id(team_id)?;
+    let team = listener_intake::required_team_id(team_id)?;
     match listener_intake::handle_mention(event, team, features, Arc::clone(&client), slack_config, user).await? {
       Some(session) => Ok(Some(session)),
       None if is_operator || is_colleague => {
@@ -90,7 +89,7 @@ async fn accept_app_mention(
     .or_else(|| truthy_text(event.get("ts")))
     .ok_or_else(|| ThreadReplyError::failure("Slack app_mention has no ts"))?;
   let mention_ts = required_text(event, "ts")?;
-  let team_id = required_team_id(team_id)?;
+  let team_id = listener_intake::required_team_id(team_id)?;
   let session_id = summon_session_id(team_id, channel_id, thread_ts);
   if is_colleague
     && !colleague_admitted(features, client, slack_config, channel_id, thread_ts, user, Some(&session_id)).await
@@ -122,13 +121,6 @@ async fn accept_app_mention(
   )
   .await?;
   Ok(Some(result))
-}
-
-/// The workspace id of an app_mention: the envelope's top-level `team_id`, since an app_mention inner event carries no
-/// team field.
-fn required_team_id(team_id: Option<&str>) -> Result<&str, ThreadReplyError> {
-  team_id
-    .ok_or_else(|| ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, "Slack event envelope has no team_id"))
 }
 
 /// Backfill every listened Slack place on a socket connection (`listener_intake::backfill_on_connect`).
@@ -245,11 +237,11 @@ async fn serve_socket_mode(
     let Some(inner) = inner.filter(|event| is_truthy(event)) else {
       continue;
     };
+    // The workspace id of every event is the payload's top-level `team_id`: Slack documents it as the workspace the
+    // event occurred in. An inner event may carry no team field, so the inner event is never read for it.
+    let team_id = envelope.get("payload").and_then(|payload| truthy_text(payload.get("team_id")));
     match inner.get("type").and_then(Value::as_str) {
       Some("app_mention") => {
-        // The workspace id is the payload's top-level `team_id`. Slack documents it as the workspace the event
-        // occurred in, and an app_mention inner event carries no team field.
-        let team_id = envelope.get("payload").and_then(|payload| truthy_text(payload.get("team_id")));
         let channel = inner.get("channel");
         let thread_ts = truthy_text(inner.get("thread_ts")).or_else(|| truthy_text(inner.get("ts")));
         let slack_user = inner.get("user");
@@ -271,7 +263,7 @@ async fn serve_socket_mode(
         }
       }
       Some("message") => {
-        if let Err(error) = listener_intake::handle_message(inner, features, Arc::clone(&client)).await {
+        if let Err(error) = listener_intake::handle_message(inner, team_id, features, Arc::clone(&client)).await {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get("channel"),
@@ -331,9 +323,11 @@ mod tests {
   use charliebot_chat_threads::thread_entry::ThreadMessage;
   use charliebot_registry::colleague_gate::WakeGate;
 
+  mod team_source_tests;
+
   const TS: &str = "1700000000.000100";
-  /// The workspace id in these tests: the envelope's top-level `team_id` for an app_mention, which Slack sends with no
-  /// team field inside, and the `team` field of a thread message.
+  /// The workspace id in these tests, which the envelope's top-level `team_id` carries for an app_mention and a thread
+  /// message alike. The inner events carry no team field, as Slack sends them.
   const TEAM: &str = "T_TEST";
 
   fn mention() -> Value {
@@ -643,14 +637,14 @@ mod tests {
     home.thread_session(&session_id, TS).await;
     let event = json!({
       "type": "message",
-      "team": TEAM,
       "channel": "C_TEST",
       "user": COLLEAGUE,
       "thread_ts": TS,
       "ts": LATER_TS,
     });
 
-    let armed = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
+    let armed =
+      listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 
     assert_eq!(armed, None);
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -752,14 +746,14 @@ mod tests {
       }
       let event = json!({
         "type": "message",
-        "team": TEAM,
         "channel": "C_TEST",
         "user": "U_ALLOWED",
         "thread_ts": thread_ts,
         "ts": message_ts,
       });
 
-      let armed = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap();
+      let armed =
+        listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 
       assert_eq!(armed.as_deref(), Some(session_id.as_str()));
       let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
@@ -818,22 +812,24 @@ mod tests {
     home.listen_thread(&session_id, TS, Some(TS)).await;
     for event in [
       json!({
-        "type": "message", "subtype": "message_changed", "user": "U_ALLOWED", "team": TEAM,
+        "type": "message", "subtype": "message_changed", "user": "U_ALLOWED",
         "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200",
       }),
       json!({
-        "type": "message", "subtype": "message_deleted", "user": "U_ALLOWED", "team": TEAM,
+        "type": "message", "subtype": "message_deleted", "user": "U_ALLOWED",
         "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200",
       }),
-      json!({"type": "message", "bot_id": "B_TEST", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+      json!({"type": "message", "bot_id": "B_TEST", "channel": "C_TEST", "thread_ts": TS,
         "ts": "1700000000.000200"}),
-      json!({"type": "message", "user": "U_OTHER", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+      json!({"type": "message", "user": "U_OTHER", "channel": "C_TEST", "thread_ts": TS,
         "ts": "1700000000.000200"}),
-      json!({"type": "message", "user": "U_ALLOWED", "team": TEAM, "channel": "C_TEST", "thread_ts": TS, "ts": TS}),
-      json!({"type": "message", "user": "U_ALLOWED", "team": TEAM, "channel": "C_TEST", "thread_ts": TS,
+      json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": TS}),
+      json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS,
         "ts": "1700000000.000040"}),
     ] {
-      assert_eq!(listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+      let landed =
+        listener_intake::handle_message(&event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
+      assert_eq!(landed, None);
     }
     let triggers = home.features.startup.require::<Arc<TriggerManager>>().unwrap();
     assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
@@ -922,23 +918,6 @@ mod tests {
     let dms = home.owner_dms();
     assert_eq!(dms.len(), 1, "{dms:?}");
     assert!(dms[0].contains("app_mention handler") && dms[0].contains(COLLEAGUE), "{}", dms[0]);
-  }
-
-  #[tokio::test]
-  async fn a_listed_thread_message_without_an_inner_team_is_rejected_and_sends_one_owner_dm() {
-    let home = Home::new();
-    let api = FakeApi::start(&[]).await;
-    let event =
-      json!({"type": "message", "user": "U_ALLOWED", "channel": "C_TEST", "thread_ts": TS, "ts": "1700000000.000200"});
-
-    let result = listener_intake::handle_message(&event, &home.features, Arc::clone(&api.client)).await;
-    assert!(result.is_err());
-    let dms = home.owner_dms();
-    assert_eq!(dms.len(), 1, "{dms:?}");
-    for expected in ["thread message handler", "C_TEST", TS, "U_ALLOWED"] {
-      assert!(dms[0].contains(expected), "{}", dms[0]);
-    }
-    assert!(home.launches().is_empty());
   }
 
   #[tokio::test]

@@ -188,9 +188,8 @@ mod tests {
     for message in &thread {
       let mut event = message.clone();
       event["channel"] = json!("C_TEST");
-      event["team"] = json!("T_TEST");
       event["thread_ts"] = json!("1700000000.000100");
-      crate::listener_intake::handle_message(&event, features, Arc::clone(&api.client)).await.unwrap();
+      crate::listener_intake::handle_message(&event, Some("T_TEST"), features, Arc::clone(&api.client)).await.unwrap();
     }
     let waiting = execute_reply(features, &adapter, &session.id, "the answer").await.unwrap_err();
     assert_eq!(waiting.status, StatusCode::PRECONDITION_FAILED);

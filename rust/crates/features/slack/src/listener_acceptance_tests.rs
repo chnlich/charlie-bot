@@ -119,7 +119,7 @@ fn stored(home: &Home, session_id: &str) -> String {
 
 /// A channel-level message event in `C_TEST` from `user`, carrying `extra` fields.
 fn channel_message(user: &str, ts: &str, text: &str, extra: Value) -> Value {
-  let mut event = json!({"type": "message", "team": TEAM, "channel": CHANNEL, "user": user, "ts": ts, "text": text});
+  let mut event = json!({"type": "message", "channel": CHANNEL, "user": user, "ts": ts, "text": text});
   for (key, value) in extra.as_object().expect("the extra fields are an object") {
     event[key] = value.clone();
   }
@@ -140,7 +140,7 @@ async fn a_channel_listener_takes_top_level_posts_old_thread_replies_and_bot_pos
   ];
 
   for event in &events {
-    let landed = handle_message(event, &home.features, Arc::clone(&api.client)).await.unwrap();
+    let landed = handle_message(event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
     assert_eq!(landed.as_deref(), Some("s-channel"), "{event}");
   }
   let stored = stored(&home, "s-channel");
@@ -174,9 +174,9 @@ async fn a_listened_place_skips_its_sessions_own_posts_and_takes_another_session
     }}),
   );
 
-  assert_eq!(handle_message(&own, &home.features, Arc::clone(&api.client)).await.unwrap(), None);
+  assert_eq!(handle_message(&own, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap(), None);
   assert_eq!(
-    handle_message(&other, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    handle_message(&other, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
     Some("s-channel")
   );
 
@@ -429,11 +429,11 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
   turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   // A bot's post names no user, and the thread holds no person's message.
   let post = json!({
-    "type": "message", "subtype": "bot_message", "team": TEAM, "channel": CHANNEL, "thread_ts": OLD_ROOT,
+    "type": "message", "subtype": "bot_message", "channel": CHANNEL, "thread_ts": OLD_ROOT,
     "bot_id": "B_ALERT", "ts": recent_ts(1), "text": "alert fired",
   });
 
-  let landed = handle_message(&post, &home.features, Arc::clone(&api.client)).await.unwrap();
+  let landed = handle_message(&post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(landed.as_deref(), Some("s-alert"));
   let stored_post = home
@@ -463,7 +463,7 @@ async fn a_bot_post_in_a_thread_no_person_wrote_in_stores_its_marker_and_is_a_fu
 /// A bot's top-level post in `C_TEST`, as Socket Mode delivers it: it names the bot, not a person.
 fn bot_post(ts: &str, text: &str) -> Value {
   json!({
-    "type": "message", "subtype": "bot_message", "team": TEAM, "channel": CHANNEL, "ts": ts, "text": text,
+    "type": "message", "subtype": "bot_message", "channel": CHANNEL, "ts": ts, "text": text,
     "bot_id": "B_OTHER",
   })
 }
@@ -498,7 +498,7 @@ async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_hav
   // Arrival: the channel listener takes the top-level post, and the round it wakes claims it.
   let root_post = bot_post(&root, root_text);
   assert_eq!(
-    handle_message(&root_post, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    handle_message(&root_post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
     Some("s-channel")
   );
   receive_input(&home, "s-channel", "run-root", &arrival_id(&home, "s-channel", &root));
@@ -511,7 +511,7 @@ async fn a_channel_reply_to_a_received_top_level_post_passes_once_the_rounds_hav
   // A new reply arrives in that thread, and no round has taken it: the reply is refused and lists only that reply.
   let untaken = channel_message("U_ALLOWED", &reply, "untaken follow-up", json!({"thread_ts": root}));
   assert_eq!(
-    handle_message(&untaken, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    handle_message(&untaken, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
     Some("s-channel")
   );
   api.set_thread_messages(vec![
@@ -554,7 +554,10 @@ async fn a_thread_stored_before_its_read_point_was_keyed_reads_through_its_newes
   let root = recent_ts(1);
   let root_text = "bot post stored before its thread was keyed";
   assert_eq!(
-    handle_message(&bot_post(&root, root_text), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+    handle_message(&bot_post(&root, root_text), Some(TEAM), &home.features, Arc::clone(&api.client))
+      .await
+      .unwrap()
+      .as_deref(),
     Some("s-channel")
   );
   forget_thread_read_point(&home, &root).await;
@@ -591,7 +594,7 @@ async fn a_listener_arrival_is_labeled_by_its_sender_and_a_session_post_by_its_s
   ];
   for event in &events {
     assert_eq!(
-      handle_message(event, &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
+      handle_message(event, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap().as_deref(),
       Some("s-channel"),
       "{event}"
     );
@@ -638,13 +641,13 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
   let root_post = in_moved(bot_post(&root, "bot post that starts the thread"));
-  handle_message(&root_post, &home.features, Arc::clone(&api.client)).await.unwrap();
+  handle_message(&root_post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
   receive_input(&home, "s-old", "run-root", &arrival_id(&home, "s-old", &root));
   let taken_reply = in_moved(channel_message("U_ALLOWED", &taken, "taken reply", json!({"thread_ts": root})));
-  handle_message(&taken_reply, &home.features, Arc::clone(&api.client)).await.unwrap();
+  handle_message(&taken_reply, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
   receive_input(&home, "s-old", "run-taken", &arrival_id(&home, "s-old", &taken));
   let waiting_reply = in_moved(channel_message("U_ALLOWED", &waiting, "waiting reply", json!({"thread_ts": root})));
-  handle_message(&waiting_reply, &home.features, Arc::clone(&api.client)).await.unwrap();
+  handle_message(&waiting_reply, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
 
   api.set_channel_history(Vec::new());
   attach::attach(&home.features, "s-new", &format!("https://ws.slack.com/archives/{MOVED}"), Some("slack"), true)
@@ -686,10 +689,10 @@ async fn a_stored_thread_reply_is_found_under_the_slack_thread_key() {
   turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
   let ts = recent_ts(1);
   let post = json!({
-    "type": "message", "subtype": "bot_message", "team": TEAM, "channel": CHANNEL, "thread_ts": OLD_ROOT,
+    "type": "message", "subtype": "bot_message", "channel": CHANNEL, "thread_ts": OLD_ROOT,
     "bot_id": "B_KEY", "ts": ts, "text": "a stored thread reply",
   });
-  let landed = handle_message(&post, &home.features, Arc::clone(&api.client)).await.unwrap();
+  let landed = handle_message(&post, Some(TEAM), &home.features, Arc::clone(&api.client)).await.unwrap();
   assert_eq!(landed.as_deref(), Some("s-key"));
 
   // The stored block names the thread by `thread_ts`, the key the Slack listener reads the thread by.

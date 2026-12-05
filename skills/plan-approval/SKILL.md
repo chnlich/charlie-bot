@@ -64,8 +64,9 @@ follow their direction file).
   For a sub session, follow the master prompt's External System Writes rule.
   After the ticket exists, carry its identifier as a header meta chip on the understanding page and the plan that
   follows.
-- Don't guess: any point the request leaves unstated where different readings lead to
-  different designs must appear as a numbered divergence; never silently pick a reading.
+- Don't guess: list every unstated point where different readings lead to different designs as a numbered
+  divergence, except points settled by an active row under Action Boundaries in `prompts/master.md`, and never
+  silently pick a reading.
 - When a pick entry's answer starts with `This should not be a question`, settle its question on the
   recommendation that the entry carries. Judge whether that action takes a high-consequence step
   (Action Boundaries in `prompts/master.md`) from the question and the Waiting on you item you wrote;
@@ -239,6 +240,8 @@ Its definitions live in `rust/crates/runtime/store/src/task_tree.rs` (`check_tas
 - Classify each step by Action Boundaries in `prompts/master.md` and the host's resident memory entries before it runs.
 - When established practice answers a choice, follow that practice and carry the choice out as a step of the work.
   Established practice is the current production state or an earlier change of the same kind.
+  When an active row in the taste store settles the choice under Action Boundaries in `prompts/master.md` and disagrees
+  with established practice, follow that row and name the departed practice in the reply.
 - When a step departs from established practice, name that practice in the step's Waiting on you item or in the
   session reply or report.
 - When another node's message asks you to put a choice to the user, check the choice against established practice first.

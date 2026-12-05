@@ -11,27 +11,33 @@
 //   2. relay one message from the sender session into the viewed session through the server's own relay route, and wait
 //      for the runs it starts to finish, so the server holds events newer than the copy;
 //   3. open the view again on the same profile at the same size, and record the first screen until the bound.
-// judge() applies the rule in ux.md's First screen section to each record.
+// judge() (ux-first-screen-judge.mjs) applies the first-screen rule to each record.
 //
-// The recorder runs in the page before its first script. It records each change of the chat list (`#messages`), of its
-// scroll position and of what it shows, and each change of the completion mark (`#freshness-mark`). It keeps recording
-// to the bound, so a change after a quiet window still lands in the timeline.
+// The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
+// records the change it makes to the message nodes of the chat list (`#messages`) and to the list's other elements,
+// the first paint of message content (the stored copy, or the first rendered messages on a network open), each scroll
+// position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of `#freshness-mark`, and, for
+// a run that inserts message nodes, the rendering update that paints it. It keeps recording to the bound, so a change
+// after a quiet window still lands in the timeline.
 //
-// The output is one JSON file with a record per size. Exit 0: every size settles with no change after its first paint.
-// Exit 1: a size is a finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not
-// stored, a warm open that did not answer from the copy, or a relay that added no event).
+// The output is one JSON file with a record per size. Exit 0: every size settles with no finding. Exit 1: a size is a
+// finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open
+// that did not paint from the copy, or a relay that added no event).
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { judge } from './ux-first-screen-judge.mjs';
 import { applyInputProfile, checkInputProfile, WINDOW_SIZES } from './ux-input-profile.mjs';
 import { checkAppPage, evaluate, launchChromeOnProfile, pinnedBrowser } from './ux-shot.mjs';
 
-// The settle rule and the bound of ux.md's First screen section. judge() reads them; the recorder runs to BOUND_MS.
+// The quiet window and the bound of the First screen section. judge() reads them; the recorder runs to BOUND_MS.
 const QUIET_MS = 3000;
 const BOUND_MS = 30000;
+
+export { judge };
 
 // Waits beyond the bound for the recorder to finish, for a page that paints late.
 const RECORD_GRACE_MS = 60000;
@@ -63,102 +69,153 @@ async function pollUntil(check, timeoutMs, message) {
 }
 
 // The recorder as the page runs it. It names no module binding, since the page evaluates its source alone.
-// globalThis.__firstScreen holds the record: `paintMs` (the first contentful paint's time), `events` and `done`, which
-// turns true once BOUND_MS has passed since the paint. Times are the page's performance.now() in milliseconds.
+// globalThis.__firstScreen holds the record: `events`, in the order the page made them, and `done`, which turns true
+// once BOUND_MS has passed since the first paint of message content. Times are the page's performance.now() in ms.
+//
+// Event kinds (see ux-first-screen-judge.mjs for their meaning): paint, list, frame, scroll, line, mark. A run is one
+// MutationObserver callback, so the events one synchronous script run makes share a `run` id.
 function recorder(boundMs) {
-  const record = { events: [], paintMs: null, done: false };
+  const record = { events: [], done: false };
   globalThis.__firstScreen = record;
+  // A message node is an element that carries a message id or an event index, at any depth of the chat list. An
+  // element that holds message nodes is a turn row or a segment of the list, so its messages count as the inserts.
+  const NODES = '[data-message-id], [data-event-index]';
+  const carriesMessage = (el) => el.matches(NODES) || el.querySelector(NODES) !== null;
+  // The keys of the rewritten nodes a run event names, for a reader who checks that they are the same nodes.
+  const REWRITE_KEYS_KEPT = 5;
   const at = () => Math.round(performance.now() * 10) / 10;
   const list = () => document.getElementById('messages');
+  const line = () => document.getElementById('catch-up-line');
   const mark = () => document.getElementById('freshness-mark');
-  let markShown = null;
-  let screen = null;
-
-  const noteMark = () => {
-    const el = mark();
-    const shown = el !== null && !el.classList.contains('hidden')
-      && el.getAttribute('data-freshness') === 'not-current';
-    if (shown === markShown) return;
-    // The page starts with the mark hidden, so a hidden mark that has not shown yet is no change.
-    if (markShown === null && !shown) {
-      markShown = false;
-      return;
-    }
-    markShown = shown;
-    record.events.push({ t: at(), kind: 'mark', shown });
-  };
-
-  // The rows that the chat list shows in its viewport, with each row's offset and height in the viewport.
-  const noteScreen = () => {
-    const el = list();
-    if (el === null) return;
-    const box = el.getBoundingClientRect();
-    const rows = [];
-    for (const row of el.children) {
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
-      const name = row.dataset.eventIndex ?? row.id ?? row.tagName;
-      rows.push(`${name}@${Math.round(rect.top - box.top)}+${Math.round(rect.height)}`);
-    }
-    const signature = `${el.scrollTop}|${el.scrollHeight}|${rows.join(',')}`;
-    if (signature === screen) return;
-    const initial = screen === null;
-    screen = signature;
-    record.events.push({
-      t: at(),
-      kind: 'screen',
-      initial,
-      scrollTop: el.scrollTop,
-      scrollHeight: el.scrollHeight,
-      visible: rows.length,
-      head: rows.slice(0, 3),
-      tail: rows.slice(-3),
-    });
-  };
+  const isShown = (el) => el !== null && !el.classList.contains('hidden');
+  // The not-current mark shows while the page holds a stored copy, so it tells a copy paint from a network paint.
+  const isCopyMark = (el) => isShown(el) && el.getAttribute('data-freshness') === 'not-current';
+  const keyOf = (el) => (el.dataset.messageId !== undefined
+    ? `id:${el.dataset.messageId}`
+    : `index:${el.dataset.eventIndex}`);
+  // A one-CSS-pixel gap is the existing turn engine's bottom threshold; scroll geometry rounds at CSS-pixel edges.
+  const bottomGap = (container, top) => container.scrollHeight - container.clientHeight - top;
+  // A short name for an element outside every message node: its tag, id and first class.
+  const describe = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}`
+    + `${el.classList.length > 0 ? `.${el.classList[0]}` : ''}`;
+  let run = 0;
+  // The message nodes the list held after the previous run, by key.
+  let known = new Map();
+  let paintAt = null;
+  let lineShown = false;
+  let markShown = false;
+  // The list's scroll position after the last run, so a scroll a run made is not recorded again as a scroll.
+  let lastTop = 0;
 
   new MutationObserver((batch) => {
-    const el = list();
-    let added = 0;
-    let removed = 0;
-    let attributes = 0;
-    let text = 0;
-    let markTouched = false;
-    for (const change of batch) {
-      if (el !== null && el.contains(change.target)) {
-        added += change.addedNodes.length;
-        removed += change.removedNodes.length;
-        if (change.type === 'attributes') attributes += 1;
-        if (change.type === 'characterData') text += 1;
+    run += 1;
+    const t = at();
+    const container = list();
+    if (container !== null) {
+      const current = new Map();
+      for (const el of container.querySelectorAll(NODES)) {
+        const key = keyOf(el);
+        if (!current.has(key)) current.set(key, el);
       }
-      const m = mark();
-      if (m !== null && m.contains(change.target)) markTouched = true;
+      // A key whose node a record touches (a node or a part of it changed) is a rewrite. A change outside every node
+      // is a list change.
+      const touched = new Set();
+      const outside = new Set();
+      for (const rec of batch) {
+        if (!container.contains(rec.target)) continue;
+        // A child-list change on the list names it only through the elements that are not message nodes. The message
+        // nodes it adds or removes are the inserts and rewrites that the key comparison below counts.
+        if (rec.target === container && rec.type === 'childList') {
+          for (const el of [...rec.addedNodes, ...rec.removedNodes]) {
+            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) outside.add(describe(el));
+          }
+          continue;
+        }
+        const host = rec.target.nodeType === Node.ELEMENT_NODE ? rec.target : rec.target.parentElement;
+        const node = host === container ? null : host.closest(NODES);
+        if (node !== null && container.contains(node)) touched.add(keyOf(node));
+        else outside.add(describe(host));
+      }
+      const containerChanged = outside.size > 0;
+      let inserted = 0;
+      let rewritten = 0;
+      const rewrittenKeys = [];
+      for (const key of current.keys()) if (!known.has(key)) inserted += 1;
+      // A node is rewritten when it is gone, replaced by another element with its key, or touched in this run.
+      for (const [key, el] of known) {
+        if (current.get(key) === el && !touched.has(key)) continue;
+        rewritten += 1;
+        if (rewrittenKeys.length < REWRITE_KEYS_KEPT) rewrittenKeys.push(key);
+      }
+      known = current;
+      if (inserted > 0) {
+        // The next rendering update runs the callback before it paints this run. A scroll that reaches the list before
+        // the callback runs is in the frame that paints the run; the judge reads that order from the timeline.
+        const frameRun = run;
+        requestAnimationFrame(() => record.events.push({ t: at(), run: frameRun, kind: 'frame' }));
+      }
+      if (inserted > 0 || rewritten > 0 || containerChanged) {
+        record.events.push({
+          t,
+          run,
+          kind: 'list',
+          inserted,
+          rewritten,
+          rewritten_keys: rewrittenKeys,
+          outside: [...outside].slice(0, REWRITE_KEYS_KEPT),
+        });
+      }
+      if (paintAt === null && current.size > 0) {
+        paintAt = t;
+        record.events.push({ t, run, kind: 'paint', paint_kind: isCopyMark(mark()) ? 'copy' : 'network' });
+      }
+      // A position the run left is the run's own scroll, so it belongs to the run's events.
+      const top = container.scrollTop;
+      if (top !== lastTop) {
+        record.events.push({
+          t,
+          run,
+          kind: 'scroll',
+          from: lastTop,
+          to: top,
+          bottom_gap_px: bottomGap(container, top),
+        });
+        lastTop = top;
+      }
     }
-    if (added + removed + attributes + text > 0) {
-      record.events.push({ t: at(), kind: 'list', added, removed, attributes, text });
+    const lineNow = isShown(line());
+    if (lineNow !== lineShown) {
+      lineShown = lineNow;
+      record.events.push({ t, run, kind: 'line', shown: lineNow });
     }
-    if (markTouched) noteMark();
+    const markNow = isShown(mark());
+    if (markNow !== markShown) {
+      markShown = markNow;
+      record.events.push({ t, run, kind: 'mark', shown: markNow });
+    }
   }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
-  new PerformanceObserver((entries) => {
-    for (const entry of entries.getEntries()) {
-      if (entry.name === 'first-contentful-paint' && record.paintMs === null) {
-        record.paintMs = entry.startTime;
-        record.events.push({ t: entry.startTime, kind: 'paint' });
-      }
-    }
-  }).observe({ type: 'paint', buffered: true });
+  // A scroll of the list that no run took: a run already accounts for the position it leaves.
+  document.addEventListener('scroll', (event) => {
+    const container = list();
+    if (container === null || event.target !== container || container.scrollTop === lastTop) return;
+    record.events.push({
+      t: at(),
+      kind: 'scroll',
+      from: lastTop,
+      to: container.scrollTop,
+      bottom_gap_px: bottomGap(container, container.scrollTop),
+    });
+    lastTop = container.scrollTop;
+  }, true);
 
-  // A timer, not a frame callback, so the sampling runs even when the page draws no frame.
-  const tick = () => {
-    noteMark();
-    noteScreen();
-    if (record.paintMs !== null && performance.now() >= record.paintMs + boundMs) {
+  // A timer, not a frame callback, so the bound passes even when the page draws no frame.
+  const timer = setInterval(() => {
+    if (paintAt !== null && performance.now() >= paintAt + boundMs) {
       record.done = true;
       clearInterval(timer);
     }
-  };
-  const timer = setInterval(tick, 25);
-  tick();
+  }, 25);
 }
 
 // Installs the recorder on the page of `send`, to run before the page's first navigation.
@@ -166,12 +223,13 @@ export function installRecorder(send, boundMs) {
   return send('Page.addScriptToEvaluateOnNewDocument', { source: `(${recorder})(${boundMs});` });
 }
 
-// Resolves to the record once the recorder reports it done. A page that paints nothing fails after TIMEOUT_MS.
+// Resolves to the record once the recorder reports it done. A page that paints no message content fails after
+// TIMEOUT_MS.
 export async function readRecord(send, timeoutMs) {
   await pollUntil(
     () => evaluate(send, 'globalThis.__firstScreen?.done === true'),
     timeoutMs,
-    `the page painted no first screen, or its bound did not pass, within ${timeoutMs} ms`,
+    `the page painted no first message content, or its bound did not pass, within ${timeoutMs} ms`,
   );
   return evaluate(send, 'globalThis.__firstScreen');
 }
@@ -187,54 +245,6 @@ export function cacheHoldsPath(send, pathname) {
     }
     return false;
   })()`, true);
-}
-
-// Applies the rule of ux.md's First screen section to a record from readRecord. Times in the result are milliseconds
-// from the first paint. A change is a list or screen event after the paint; the initial snapshot is no change.
-export function judge(record, { quietMs, boundMs }) {
-  const paint = record.paintMs;
-  if (paint === null) throw new Error('the page painted no first screen');
-  const rel = (t) => Math.round((t - paint) * 10) / 10;
-  const changes = record.events.filter(
-    (event) => !event.initial && (event.kind === 'list' || event.kind === 'screen') && event.t > paint,
-  );
-  const lastChange = changes.length > 0 ? rel(changes.at(-1).t) : 0;
-
-  let seen = false;
-  let shownNow = false;
-  let clearedAt = null;
-  for (const event of record.events) {
-    if (event.kind !== 'mark') continue;
-    if (event.shown) seen = true;
-    else if (shownNow) clearedAt = rel(event.t);
-    shownNow = event.shown;
-  }
-
-  // Settled is the first moment both hold: the quiet window has passed and the mark has cleared.
-  const settleFrom = Math.max(lastChange + quietMs, clearedAt ?? 0);
-  const settledAt = !shownNow && settleFrom <= boundMs ? settleFrom : null;
-  const reasons = [];
-  if (changes.length > 0) {
-    reasons.push(`the first screen changed ${changes.length} times after its first paint, last at ${lastChange} ms`);
-  }
-  if (changes.length > 0 && !seen) {
-    reasons.push('no completion signal shows: the page never marks the screen as not current');
-  }
-  if (changes.length > 0 && clearedAt !== null && clearedAt < lastChange) {
-    reasons.push(`the completion mark cleared at ${clearedAt} ms, before the last change at ${lastChange} ms`);
-  }
-  if (shownNow) reasons.push('the completion mark still shows at the bound');
-  if (settledAt === null && !shownNow) {
-    reasons.push(`the screen did not settle: its last change at ${lastChange} ms leaves no ${quietMs} ms quiet window`);
-  }
-  return {
-    paint_ms: paint,
-    settled_at_ms: settledAt,
-    changes_after_paint: changes.length,
-    completion_mark: { seen, shown_at_end: shownNow, cleared_at_ms: clearedAt },
-    verdict: reasons.length === 0 ? 'settled' : 'finding',
-    reasons,
-  };
 }
 
 async function getJson(ctx, pathname) {
@@ -332,8 +342,9 @@ async function checkSize(ctx, size) {
       throw new Error(`the relay left the server at ${after} events, not above the copy's ${before}`);
     }
     const record = await openWarm(ctx, size, profile);
-    if (!record.events.some((event) => event.kind === 'mark' && event.shown)) {
-      throw new Error('the warm open did not answer from the stored copy: the completion mark never showed');
+    const paint = record.events.find((event) => event.kind === 'paint');
+    if (paint.paint_kind !== 'copy') {
+      throw new Error('the warm open did not paint from the stored copy: its first message came from the network');
     }
     return {
       size: sizeName(size),

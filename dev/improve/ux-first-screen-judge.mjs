@@ -1,0 +1,214 @@
+// The verdict of one first-screen timeline. ux-first-screen.mjs records the timeline in the page; this module reads it
+// and applies the first-screen rule. It needs no browser, so its fixtures are plain recorded timelines.
+//
+// A timeline is { events }. Each event carries `t`, the page's performance.now() in ms, and `kind`:
+//   - paint: the first run in which the chat list (#messages) holds a message node. `paint_kind` is 'copy' when the
+//     not-current mark shows in that run (the page marks a stored copy with it), otherwise 'network';
+//   - list: a run that changed the chat list. `inserted` counts message nodes it added, `rewritten` counts existing
+//     message nodes it removed, replaced or changed (`rewritten_keys` names up to five), and `outside` names up to five
+//     elements the run changed that are not message nodes: an element added or removed at the list's top level, or a
+//     change to such an element. A run that inserts and rewrites is both an insert and a rewrite;
+//   - frame: the rendering update that paints a run which inserted message nodes. The recorder registers a
+//     requestAnimationFrame callback in that run, and the callback's event is the frame's marker;
+//   - scroll: a scroll position of the chat list (`from`, `to`, in px) and its distance from the bottom
+//     (`bottom_gap_px`). A scroll a run made carries that run's id; a scroll the page made between runs carries none;
+//   - line and mark: #catch-up-line or #freshness-mark shown or hidden (`shown`).
+// Every event that a run produced carries that run's `run` id. One run is one MutationObserver callback: the
+// mutations of one synchronous script run reach a callback together, so a line that leaves and a list that inserts
+// in the same synchronous run share a run id. Events are in the order the page made them, so an event's position in
+// the timeline is its order of arrival.
+//
+// The rule. ux.md's First screen section still states the older reading, that every change after the paint is a
+// finding; ux.md is frozen until plan D lands, and this module applies the reading that replaces it:
+//   1. The first paint is the first paint of message content. A placeholder before it is not a change.
+//   2. After the paint, exactly one insert is allowed. It is an insert of message nodes that shares its run with the
+//      #catch-up-line leaving, and the line was shown before the first newer message-node change and stayed shown
+//      until that run. A rewrite in that run is still a finding.
+//   3. That insert must also have exactly one scroll to the list's bottom in its frame. The frame is the rendering
+//      update that paints the insert, bounded by the frame event of the insert's run. A scroll belongs to the frame when
+//      the timeline records it after the insert and before that frame event: a scroll the insert's run made, or a
+//      scroll event that the rendering update dispatches before the frame's callbacks run. A scroll recorded after the
+//      frame event takes effect in a later frame, so the user sees it as a jump. A run without a frame event has no
+//      frame, so no scroll belongs to its insert.
+//      A second scroll in the frame, a scroll outside it, or a scroll more than one CSS px above the bottom is a
+//      finding. One CSS px follows turn-engine.js's existing bottom geometry threshold.
+//   4. Every other change after the paint is a finding, named with its kind: an insert outside that run, a rewrite of
+//      an existing message node, another list change (including a non-message element added to the list in the insert's
+//      run), a scroll jump. A change while the line is hidden is marked `hidden`. A newer frame without the line shown
+//      before it is a finding for the missing completion signal.
+//   5. Settled: the quiet window of quietMs starts when the last change, the line's leaving and the mark's clearing
+//      have all happened, and it passes with no change. The mark may clear after the line. A line or mark still shown
+//      at boundMs, or a window that ends after boundMs, is a finding.
+//
+// Times in the verdict are ms from the first paint, except paint_ms, which is the page's time of the paint.
+
+const KIND_LABEL = {
+  insert: 'inserts outside the completion run',
+  rewrite: 'rewrites of existing message nodes',
+  list: 'other list changes',
+  scroll: 'scroll jumps',
+};
+
+// One CSS px follows turn-engine.js's existing bottom geometry threshold.
+const BOTTOM_GAP_PX = 1;
+
+function listAt(changes) {
+  return changes.map((change) => change.at_ms).join(', ');
+}
+
+function summarize(changes) {
+  const parts = [];
+  for (const kind of Object.keys(KIND_LABEL)) {
+    const named = changes.filter((change) => change.kind === kind);
+    if (named.length > 0) parts.push(`${named.length} ${KIND_LABEL[kind]} (at ${listAt(named)} ms)`);
+  }
+  return parts.join('; ');
+}
+
+// judge(record, { quietMs, boundMs }) returns the verdict. It throws when the timeline has no paint of content.
+export function judge(record, { quietMs, boundMs }) {
+  const { events } = record;
+  const paintIndex = events.findIndex((event) => event.kind === 'paint');
+  if (paintIndex === -1) throw new Error('the page painted no first message content');
+  const paint = events[paintIndex];
+  const rel = (t) => Math.round((t - paint.t) * 10) / 10;
+
+  // The runs that hide the line. An insert in one of them is the allowed insert, if the line showed before it.
+  const hideRuns = new Set(events.filter((event) => event.kind === 'line' && !event.shown).map((event) => event.run));
+
+  let lineShown = false;
+  let lineSeen = false;
+  let firstNewerFrameSeen = false;
+  let lineShownBeforeFirstNewerFrame = false;
+  let lineLeftBeforeAllowedInsert = false;
+  let lineLeftAt = null;
+  let markShown = false;
+  let markSeen = false;
+  let markClearedAt = null;
+  let allowedInsertAt = null;
+  let allowedInsertEvent = null;
+  let allowedInsertIndex = -1;
+  const scrolls = [];
+  const changes = [];
+
+  events.forEach((event, index) => {
+    if (event.kind === 'line') {
+      if (event.shown) lineSeen = true;
+      else {
+        lineLeftAt = rel(event.t);
+        if (firstNewerFrameSeen && allowedInsertAt === null) lineLeftBeforeAllowedInsert = true;
+      }
+      lineShown = event.shown;
+      return;
+    }
+    if (event.kind === 'mark') {
+      if (event.shown) markSeen = true;
+      else markClearedAt = rel(event.t);
+      markShown = event.shown;
+      return;
+    }
+    if (index <= paintIndex) return;
+    if (event.kind === 'list') {
+      // The line's state before this run: its own line transition comes after this event in the timeline.
+      const shownBeforeRun = lineShown;
+      const hiddenNow = !shownBeforeRun;
+      const atMs = rel(event.t);
+      if ((event.inserted > 0 || event.rewritten > 0) && !firstNewerFrameSeen) {
+        firstNewerFrameSeen = true;
+        lineShownBeforeFirstNewerFrame = shownBeforeRun;
+      }
+      if (event.inserted > 0) {
+        if (lineShownBeforeFirstNewerFrame && !lineLeftBeforeAllowedInsert && shownBeforeRun
+          && hideRuns.has(event.run) && allowedInsertAt === null) {
+          allowedInsertAt = atMs;
+          allowedInsertEvent = event;
+          allowedInsertIndex = index;
+        } else {
+          changes.push({ at_ms: atMs, kind: 'insert', hidden: hiddenNow, inserted: event.inserted });
+        }
+      }
+      if (event.rewritten > 0) {
+        changes.push({ at_ms: atMs, kind: 'rewrite', hidden: hiddenNow, keys: event.rewritten_keys });
+      }
+      if (event.outside.length > 0) {
+        changes.push({ at_ms: atMs, kind: 'list', hidden: hiddenNow, targets: event.outside });
+      }
+      return;
+    }
+    if (event.kind === 'scroll') {
+      // The paint run establishes the first screen's position; a later scroll may be the insert's bottom jump.
+      if (event.run !== undefined && event.run === paint.run) return;
+      scrolls.push({
+        index,
+        event,
+        at_ms: rel(event.t),
+        hidden: !lineShown,
+        from: event.from,
+        to: event.to,
+      });
+    }
+  });
+
+  // The insert's frame lies between the insert and the frame event of its run. A run with no frame event never
+  // painted, so no scroll belongs to its frame.
+  let allowedScroll = null;
+  if (allowedInsertEvent !== null) {
+    const frameIndex = events.findIndex((event) => event.kind === 'frame' && event.run === allowedInsertEvent.run);
+    const inFrame = frameIndex === -1
+      ? []
+      : scrolls.filter(({ index }) => index > allowedInsertIndex && index < frameIndex);
+    allowedScroll = inFrame.find(({ event }) => Math.abs(event.bottom_gap_px) <= BOTTOM_GAP_PX) ?? null;
+  }
+  for (const scroll of scrolls) {
+    if (scroll === allowedScroll) continue;
+    const { index, event, ...change } = scroll;
+    changes.push({ ...change, kind: 'scroll' });
+  }
+  changes.sort((left, right) => left.at_ms - right.at_ms);
+
+  const lastChangeAt = changes.length > 0 ? changes[changes.length - 1].at_ms : 0;
+  const quietFrom = Math.max(lastChangeAt, allowedScroll?.at_ms ?? 0, lineLeftAt ?? 0, markClearedAt ?? 0);
+  const settledAt = lineShown || markShown ? null : quietFrom + quietMs;
+  const settledWithinBound = settledAt !== null && settledAt <= boundMs ? settledAt : null;
+
+  const reasons = [];
+  if (changes.length > 0) {
+    reasons.push(`the first screen changed ${changes.length} times after its first paint: ${summarize(changes)}`);
+  }
+  if (firstNewerFrameSeen && !lineShownBeforeFirstNewerFrame) {
+    reasons.push('missing completion signal: #catch-up-line was not shown before the first newer frame');
+  }
+  if (lineLeftBeforeAllowedInsert) {
+    reasons.push('the completion line left before the one-step insert in its render run');
+  }
+  if (allowedInsertEvent !== null && allowedScroll === null) {
+    reasons.push('the one-step insert had no scroll to the bottom in its render frame');
+  }
+  const hidden = changes.filter((change) => change.hidden);
+  if (hidden.length > 0) {
+    reasons.push(`${hidden.length} changes while the completion line is hidden (at ${listAt(hidden)} ms)`);
+  }
+  if (lineShown) reasons.push('the completion line still shows at the bound');
+  if (markShown) reasons.push('the completion mark still shows at the bound');
+  if (settledWithinBound === null && !lineShown && !markShown) {
+    reasons.push(`the screen did not settle within ${boundMs} ms of its first paint: its quiet window would end at `
+      + `${settledAt} ms`);
+  }
+
+  return {
+    paint_ms: paint.t,
+    paint_kind: paint.paint_kind,
+    settled_at_ms: settledWithinBound,
+    changes_after_paint: changes.length,
+    allowed_insert_ms: allowedInsertAt,
+    allowed_scroll: allowedScroll === null ? null : {
+      at_ms: allowedScroll.at_ms,
+      association: allowedScroll.event.run === allowedInsertEvent.run ? 'same_run' : 'same_frame',
+    },
+    completion_line: { seen: lineSeen, shown_at_end: lineShown, left_at_ms: lineLeftAt },
+    completion_mark: { seen: markSeen, shown_at_end: markShown, cleared_at_ms: markClearedAt },
+    changes,
+    verdict: reasons.length === 0 ? 'settled' : 'finding',
+    reasons,
+  };
+}

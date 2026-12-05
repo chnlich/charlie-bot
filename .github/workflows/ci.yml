@@ -88,7 +88,8 @@ jobs:
             ../dev/poor-network/proxy.test.mjs ../dev/poor-network/report.test.mjs \
             ../dev/poor-network/scenario-map.test.mjs ../dev/poor-network/search.test.mjs \
             ../dev/poor-network/segments.test.mjs \
-            ../dev/improve/ux-frame-guard.test.mjs ../dev/improve/ux-input-profile.test.mjs \
+            ../dev/improve/ux-first-screen.test.mjs ../dev/improve/ux-frame-guard.test.mjs \
+            ../dev/improve/ux-input-profile.test.mjs \
             ../dev/improve/ux-shot.test.mjs ../dev/improve/page-load/netlog-page-load-interval.test.mjs \
             ../dev/improve/page-load/host-state.test.mjs
 

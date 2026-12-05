@@ -92,7 +92,41 @@ function fixturePage(body, script = '') {
   return `<!doctype html><title>fixture</title><body style="margin:0">${body}<script>${script}</script>`;
 }
 
+// The completion fixtures. Each paints with #catch-up-line shown, over rows 1 to 20 in a 200 px viewport, so the list
+// has a bottom to scroll to. 500 ms after the paint, one task inserts rows 21 to 25 and hides the line; the fixture's
+// own script then does the one thing its name says, in that task or in a later frame.
+const COMPLETION_LIST = `<div id="messages" style="height:200px;overflow:auto">${rowsOf(1, 20)}</div>`;
+const COMPLETION_LINE = '<div id="catch-up-line" style="height:20px">Caught up</div>';
+const COMPLETION_INSERT = `const list = document.getElementById('messages');
+  list.insertAdjacentHTML('beforeend', ${JSON.stringify(rowsOf(21, 25))});
+  document.getElementById('catch-up-line').classList.add('hidden');`;
+const completionPage = (after) => fixturePage(`${COMPLETION_LINE}${COMPLETION_LIST}`, `setTimeout(() => {
+  ${COMPLETION_INSERT}
+  ${after}
+}, 500);`);
+
+const COMPLETION_FIXTURES = {
+  // Scrolls to the bottom in the insert's task: the scroll lands in the insert's frame.
+  '/completion-bottom': completionPage('list.scrollTop = list.scrollHeight;'),
+  // Scrolls to the bottom two frames after the insert's task, so the scroll takes effect after the frame that paints
+  // the insert.
+  '/completion-next-frame': completionPage(`requestAnimationFrame(() => requestAnimationFrame(() => {
+    list.scrollTop = list.scrollHeight;
+  }));`),
+  // Scrolls to the bottom in the insert's task, then to row 2 in a microtask, which runs after the insert's observer
+  // callback and before the frame. The second scroll reaches the list in the insert's frame.
+  '/completion-second-scroll': completionPage(`list.scrollTop = list.scrollHeight;
+  Promise.resolve().then(() => { list.scrollTop = 100; });`),
+  // Scrolls to 2 CSS px above the bottom in the insert's task.
+  '/completion-above-bottom': completionPage('list.scrollTop = list.scrollHeight - list.clientHeight - 2;'),
+  // Adds a non-message element to the list in the insert's task, then scrolls to the bottom.
+  '/completion-sentinel': completionPage(`list.insertAdjacentHTML('beforeend',
+    '<div id="load-more-sentinel" class="flex">Load more</div>');
+  list.scrollTop = list.scrollHeight;`),
+};
+
 const FIRST_SCREEN_FIXTURES = {
+  ...COMPLETION_FIXTURES,
   // Paints once and stays: no change after its first paint.
   '/still': fixturePage(listOf(1, 5)),
   // Gains rows 500 ms after the paint, below the first screen's rows.
@@ -177,6 +211,67 @@ test('the first-screen recorder flags a page whose completion mark still shows a
     assert.equal(verdict.verdict, 'finding');
     assert.equal(verdict.completion_mark.shown_at_end, true);
   }));
+
+// The insert and its scroll. Each case records one completion fixture in the pinned Chrome and judges its timeline.
+test('the first-screen recorder passes one insert whose bottom scroll lands in the insert\'s frame', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const verdict = judgeFixture(await recordFixture(browser, origin, '/completion-bottom'));
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+  assert.equal(verdict.allowed_scroll.association, 'same_run');
+  assert.equal(verdict.completion_line.left_at_ms, verdict.allowed_insert_ms);
+}));
+
+test('the first-screen recorder flags a bottom scroll that lands in the frame after the insert\'s frame', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/completion-next-frame');
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+  assert.equal(verdict.allowed_scroll, null);
+  assert.equal(verdict.changes.filter((change) => change.kind === 'scroll').length, 1);
+  // The scroll arrives after the insert's frame marker, the last frame event of the record.
+  const scroll = record.events.findIndex((event) => event.kind === 'scroll' && event.run === undefined);
+  assert.ok(scroll > record.events.findLastIndex((event) => event.kind === 'frame'));
+}));
+
+test('the first-screen recorder flags a second scroll in the insert\'s frame', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/completion-second-scroll');
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_scroll.association, 'same_run');
+  assert.equal(verdict.changes.filter((change) => change.kind === 'scroll').length, 1);
+  // The second scroll arrives before the insert's frame marker, so it is a second scroll in that frame.
+  const second = record.events.findIndex((event) => event.kind === 'scroll' && event.to === 100);
+  assert.ok(second !== -1 && second < record.events.findLastIndex((event) => event.kind === 'frame'));
+}));
+
+test('the first-screen recorder flags an insert whose scroll ends above the bottom', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const verdict = judgeFixture(await recordFixture(browser, origin, '/completion-above-bottom'));
+  assert.equal(verdict.verdict, 'finding');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+  assert.equal(verdict.allowed_scroll, null);
+  assert.ok(verdict.reasons.some((reason) => reason.includes('no scroll to the bottom in its render frame')));
+  assert.equal(verdict.changes.filter((change) => change.kind === 'scroll').length, 1);
+}));
+
+test('the first-screen recorder flags a non-message element added to the list in the insert\'s run', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const verdict = judgeFixture(await recordFixture(browser, origin, '/completion-sentinel'));
+  assert.equal(verdict.verdict, 'finding');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+  assert.notEqual(verdict.allowed_scroll, null);
+  const listChanges = verdict.changes.filter((change) => change.kind === 'list');
+  assert.equal(listChanges.length, 1);
+  assert.deepEqual(listChanges[0].targets, ['div#load-more-sentinel.flex']);
+}));
 
 // A page's stored copy survives two launches only when the launches share one profile and the first one closes
 // through the protocol. The fixture writes its copy once, so the second launch shows the first launch's write.

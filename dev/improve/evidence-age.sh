@@ -10,9 +10,10 @@
 
 # read_evidence_age_hours <stderr file>: set evidence_age_hours to the age line, in hours, of the improve_evidence class
 # in `charliebot config get disk_sweep`. It stays empty when no class deletes evidence: the section has no such class,
-# or the class's enabled switch is false (true when the key is absent, as disk_sweep reads it). A failed read, a
-# section that does not parse and a value that is not a whole number of hours each stop the launch through fail, before
-# any copy. The command's stderr goes to the file, and fail quotes its first lines.
+# or the class's enabled switch is false (true when the key is absent, as disk_sweep reads it). A disabled class needs
+# no age value. A failed read, a section that does not parse and an enabled class's value that is not a whole number
+# of hours each stop the launch through fail, before any copy. The command's stderr goes to the file, and fail quotes
+# its first lines.
 read_evidence_age_hours() {
   local errors=$1 json record enabled hours
   evidence_age_hours=
@@ -25,11 +26,14 @@ read_evidence_age_hours() {
       elif ($class | type) != "object" then error("classes.improve_evidence is not an object")
       else
         ($class | if has("enabled") then .enabled else true end) as $enabled
-        | $class.unchanged_hours as $hours
         | if ($enabled | type) != "boolean" then error("classes.improve_evidence.enabled is not true or false")
-          elif ($hours | type) != "number" or $hours < 0 or $hours != ($hours | floor) then
-            error("classes.improve_evidence.unchanged_hours is not a whole number of hours")
-          else "\($enabled) \($hours)" end
+          elif $enabled == false then "false"
+          else
+            $class.unchanged_hours as $hours
+            | if ($hours | type) != "number" or $hours < 0 or $hours != ($hours | floor) then
+                error("classes.improve_evidence.unchanged_hours is not a whole number of hours")
+              else "true \($hours)" end
+          end
       end' <<<"$json" 2>"$errors") \
     || fail 1 'the disk_sweep section does not parse, so no evidence was copied:' "$(head -n 5 -- "$errors")"
   if [[ $record == absent ]]; then
@@ -45,9 +49,10 @@ read_evidence_age_hours() {
 # filter_rounds_within_line <ages file> <listing file> <cutoff seconds> <cutoff nanoseconds>: print the listing without
 # entries of rounds past the age line, and print every other listing record. The ages file holds one NUL-terminated
 # record per evidence-root entry: its modification time in seconds with a fraction, a space, and its relative path.
-# The listing holds three NUL-terminated fields per entry: kind, size and relative path. The first path component names
-# a round, so its age is the newest modification time over its whole tree. A round is past the line when that age is
-# before the cutoff, now minus the configured hours: the disk sweep's strict comparison, `now - newest > hours`.
+# The listing holds three NUL-terminated fields per entry: kind, size and relative path. A round directory's first path
+# component names the round, so its age is the newest modification time over its whole tree. A round is past the line
+# when that age is before the cutoff, now minus the configured hours: the disk sweep's strict comparison,
+# `now - newest > hours`. Top-level non-directories are not rounds and remain in the listing.
 # Seconds and nanoseconds stay separate so a round at the exact cutoff is kept. One gawk pass avoids a bash loop over
 # every entry, which takes longer than the copy's bound on a large tree. gawk is named because RS is a NUL byte.
 filter_rounds_within_line() {
@@ -86,7 +91,7 @@ filter_rounds_within_line() {
       if ((FNR - 1) % 3 == 2) {
         round = field[2]
         sub(/\/.*/, "", round)
-        if (!(round in past)) {
+        if ((field[0] != "d" && index(field[2], "/") == 0) || !(round in past)) {
           print field[0]
           print field[1]
           print field[2]

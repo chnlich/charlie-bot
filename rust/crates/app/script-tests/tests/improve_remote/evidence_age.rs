@@ -4,8 +4,9 @@ use std::fs;
 
 use charliebot_shell_harness::{self as harness, Sandbox};
 
-fn append_listing_record(records: &mut Vec<u8>, name: &str) {
-  records.extend_from_slice(b"f\0");
+fn append_listing_record(records: &mut Vec<u8>, kind: &str, name: &str) {
+  records.extend_from_slice(kind.as_bytes());
+  records.push(0);
   records.extend_from_slice(b"1\0");
   records.extend_from_slice(name.as_bytes());
   records.push(0);
@@ -26,12 +27,16 @@ fn the_age_filter_keeps_the_exact_cutoff_and_drops_a_tree_one_nanosecond_past_it
   age_records.extend_from_slice(b"1999395200.400000000 exact/file\0");
   age_records.extend_from_slice(b"1999395200.500000000 exact\0");
   age_records.extend_from_slice(b"1999395200.500000001 recent/file\0");
+  age_records.extend_from_slice(b"1999395200.100000000 root-note\0");
+  age_records.extend_from_slice(b"1999395200.100000000 root-link\0");
   fs::write(&ages, age_records).expect("the whole-tree ages");
 
   let mut listing_records = Vec::new();
   for name in ["expired/file", "exact/file", "recent/file"] {
-    append_listing_record(&mut listing_records, name);
+    append_listing_record(&mut listing_records, "f", name);
   }
+  append_listing_record(&mut listing_records, "f", "root-note");
+  append_listing_record(&mut listing_records, "l", "root-link");
   fs::write(&listing, listing_records).expect("the remote listing");
 
   let module = harness::repo_root().join("dev/improve/evidence-age.sh");
@@ -50,7 +55,9 @@ fn the_age_filter_keeps_the_exact_cutoff_and_drops_a_tree_one_nanosecond_past_it
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let mut expected = Vec::new();
-  append_listing_record(&mut expected, "exact/file");
-  append_listing_record(&mut expected, "recent/file");
+  append_listing_record(&mut expected, "f", "exact/file");
+  append_listing_record(&mut expected, "f", "recent/file");
+  append_listing_record(&mut expected, "f", "root-note");
+  append_listing_record(&mut expected, "l", "root-link");
   assert_eq!(run.stdout.as_bytes(), expected.as_slice(), "{}", run.describe());
 }

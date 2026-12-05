@@ -2633,7 +2633,13 @@ fn an_absent_improve_evidence_class_copies_every_round_as_today() {
 #[ignore = "integration"]
 fn a_disabled_improve_evidence_class_copies_every_round_as_today() {
   let world = World::new();
-  world.write_disk_sweep_answer(&improve_evidence_section(false));
+  world.write_disk_sweep_answer(
+    &json!({"classes": {"improve_evidence": {
+      "roots": ["~/improve/perf/evidence"],
+      "enabled": false,
+    }}})
+    .to_string(),
+  );
   write_old_round(&world);
 
   let run = world.run(&world.env());

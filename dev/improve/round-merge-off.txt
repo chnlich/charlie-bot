@@ -1,3 +1,0 @@
-# The directions whose rounds merge outside the round, one name per line (dev/improve/round-merge.sh). A direction this
-# list does not name keeps round merges on.
-ux

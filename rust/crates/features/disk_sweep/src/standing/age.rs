@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 /// What one walk of a candidate's tree finds. The walk does not follow symbolic links.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,12 +65,33 @@ pub(super) fn is_gone(error: &io::Error) -> bool {
   error.kind() == io::ErrorKind::NotFound
 }
 
+/// One step of a walk: the entry it yields, or `None` when the entry vanished after the walk listed it. Any other walk
+/// error fails the run.
+pub(super) fn walked(entry: walkdir::Result<DirEntry>) -> Result<Option<DirEntry>> {
+  match entry {
+    Ok(entry) => Ok(Some(entry)),
+    Err(error) if error.io_error().is_some_and(is_gone) => Ok(None),
+    Err(error) => Err(error).context("walking a standing class tree"),
+  }
+}
+
+/// The entry's own metadata, which describes a symbolic link rather than its target, or `None` when the entry vanished
+/// after the walk listed it.
+pub(super) fn own_metadata(entry: &DirEntry) -> Result<Option<Metadata>> {
+  match entry.metadata() {
+    Ok(metadata) => Ok(Some(metadata)),
+    Err(error) if error.io_error().is_some_and(is_gone) => Ok(None),
+    Err(error) => Err(error).with_context(|| format!("inspecting {}", entry.path().display())),
+  }
+}
+
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
 fn now_nanos(now: DateTime<Utc>) -> i128 {
   i128::from(now.timestamp()) * NANOS_PER_SECOND + i128::from(now.timestamp_subsec_nanos())
 }
 
-fn mtime_nanos(metadata: &Metadata) -> i128 {
+/// The modification time of an entry, in nanoseconds since the Unix epoch.
+pub(super) fn mtime_nanos(metadata: &Metadata) -> i128 {
   i128::from(metadata.mtime()) * NANOS_PER_SECOND + i128::from(metadata.mtime_nsec())
 }

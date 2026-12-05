@@ -14,8 +14,10 @@ use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
-use crate::{check_history, delivery_gate, fork_tag};
+use crate::check_history::{self, ChildReport};
+use crate::{delivery_gate, fork_tag};
 
 /// The spec template, read from the repository.
 const SPEC_PATH: &str = "skills/file-server/taste_check_spec.md";
@@ -77,7 +79,9 @@ pub fn spawn(
 
 /// The newest check of the page's lineage that is running or completed and whose spec covers every open decision, when
 /// it can be reused. A failed check is never reused. A running check is reused. A completed check is reused only when
-/// its report is usable, so a report the gate cannot judge leads to a fresh check instead of a refusal loop.
+/// its report is usable, so a report the gate cannot judge leads to a fresh check instead of a refusal loop. A completed
+/// check is also not reused when the page changed after its report and the gate still holds the page back on its
+/// verdicts, because a fresh check must judge the page as it now stands.
 pub(crate) fn reusable_check(
   home: &Path,
   events: &[serde_json::Value],
@@ -94,8 +98,25 @@ pub(crate) fn reusable_check(
   let Some(report) = check.completed_report() else {
     return Ok(Some(check));
   };
-  let usable = delivery_gate::usable_verdicts(home, &check, report)?.is_ok();
-  Ok(usable.then_some(check))
+  let Ok(verdicts) = delivery_gate::usable_verdicts(home, &check, report)? else {
+    return Ok(None);
+  };
+  if edited_after(page, report)? && delivery_gate::verdicts_hold_page(home, page, &check, &verdicts, questions)? {
+    return Ok(None);
+  }
+  Ok(Some(check))
+}
+
+/// Whether the page's modification time is later than the completed report's timestamp.
+fn edited_after(page: &Path, report: &ChildReport) -> anyhow::Result<bool> {
+  let stamp = report.timestamp.as_deref().context("the completed taste-match report carries no timestamp")?;
+  let recorded = OffsetDateTime::parse(stamp, &Rfc3339)
+    .with_context(|| format!("the completed taste-match report's timestamp is not RFC 3339: {stamp}"))?;
+  let modified = std::fs::metadata(page)
+    .with_context(|| format!("could not read {}", page.display()))?
+    .modified()
+    .with_context(|| format!("could not read the modification time of {}", page.display()))?;
+  Ok(OffsetDateTime::from(modified) > recorded)
 }
 
 /// The spec of the page's taste-match check: the template with the page's path and its open decisions filled in. Each
@@ -143,9 +164,12 @@ mod tests {
 mod reuse_tests {
   use super::*;
   use crate::check_history::session_events;
-  use crate::test_support::{Home, SESSION, delegation, report};
+  use crate::test_support::{Home, SESSION, active_row, delegation, report, report_at};
 
   const BOTH: [&str; 2] = ["Which store?", "Which label?"];
+
+  /// A report recorded before any page the tests write, so a page written after the report counts as edited after it.
+  const BEFORE_THE_PAGE: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
 
   /// The child of the newest check of the page that can be reused for the open decisions `questions`, read from the
   /// home's chat events.
@@ -217,5 +241,47 @@ mod reuse_tests {
     home.events(SESSION, &[delegation("c1", &page, &BOTH), report("c1", "completed", "")]);
 
     assert_eq!(reuse(&home, &page, &BOTH), None);
+  }
+
+  #[test]
+  fn a_completed_check_holding_a_settled_decision_is_not_reused_after_the_page_is_edited() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, reworded.</p>", &["Which store?"]);
+    let settled =
+      "mismatch | [F1] Which store? | settled-by-taste; T1 | an active row answers it\nRESULT: 1 mismatch (0 approval)";
+    home.events(
+      SESSION,
+      &[delegation("c1", &page, &["Which store?"]), report_at("c1", "completed", settled, BEFORE_THE_PAGE)],
+    );
+
+    assert_eq!(reuse(&home, &page, &["Which store?"]), None);
+  }
+
+  #[test]
+  fn a_completed_check_whose_omission_the_edited_page_now_cites_is_reused() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, as T1 decided.</p>", &["Which store?"]);
+    let omitted =
+      "mismatch | [F1] Which store? | omitted-taste; T1 | a precedent applies\nRESULT: 1 mismatch (0 approval)";
+    home.events(
+      SESSION,
+      &[delegation("c1", &page, &["Which store?"]), report_at("c1", "completed", omitted, BEFORE_THE_PAGE)],
+    );
+
+    assert_eq!(reuse(&home, &page, &["Which store?"]).as_deref(), Some("c1"));
+  }
+
+  #[test]
+  fn a_completed_clean_check_is_reused_after_the_page_is_edited() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick, reworded.</p>", &BOTH);
+    let clean = "confirmed | [F1] Which store? | uncovered; none | no precedent\n\
+                 confirmed | [F2] Which label? | uncovered; none | no precedent\n\
+                 RESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &BOTH), report_at("c1", "completed", clean, BEFORE_THE_PAGE)]);
+
+    assert_eq!(reuse(&home, &page, &BOTH).as_deref(), Some("c1"));
   }
 }

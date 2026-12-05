@@ -188,9 +188,11 @@ A SIGKILL cannot be caught: a side that receives one leaves its trial running, s
 
 ### The lock of a side
 
-Only an improve-ux side runs beside the bench lock. Its entry runs with `IMPROVE_TRIAL_USE_LOCK=0`, and
-`dev/improve/trial-side.sh` refuses that value for every other direction. Screenshots and clicks do not depend on a
-quiet host, and the bench's scopes keep CPU priority over the improve scopes, so the side does not take the bench's CPU.
+Only an improve-ux side runs beside the bench lock. Each screenshot and click side of a ux round runs with
+`IMPROVE_TRIAL_USE_LOCK=0`, and `dev/improve/trial-side.sh` refuses that value for every other direction and for
+`dev/improve/first-screen-side.sh`. The first-screen side keeps the default of `IMPROVE_TRIAL_USE_LOCK` and holds the
+lock, because its timeline reports milliseconds. Screenshots and clicks do not depend on a quiet host, and the bench's
+scopes keep CPU priority over the improve scopes, so the side does not take the bench's CPU.
 The side's evidence records the bench-lock holder (the process that holds the lock, or `none`) at the side's start and
 at its end. A holder that the side cannot read is recorded as unreadable, with the reader's reason, and the side runs
 anyway: a side beside the bench lock never waits for it and never refuses to start because of its holder.

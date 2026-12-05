@@ -49,21 +49,27 @@ For a control that starts a delayed write, the round also clicks it and leaves t
 
 ## First screen
 
-A page's first screen does not change after it paints. Late inserts, redraws, scroll jumps and a missing completion
-signal are cases of this kind. Each one either changes what the reader sees after the first paint, or leaves the reader
-with no sign of when the page has finished loading.
+A page's first screen changes after its first paint only in one catch-up step. The rule covers a first screen that
+paints from a stored copy as well as one that paints from the network. For a copy, the copy's paint is the first paint.
 
-The rule covers a first screen that paints from a stored copy as well as one that paints from the network. The copy's
-paint is the first paint, and the content that replaces or adds to it after that paint is a change.
+The catch-up line (`#catch-up-line`) shows from before the first newer frame. The catch-up step is exactly one insert
+of the missed messages and exactly one scroll that ends at the bottom, both in the same render run in which
+`#catch-up-line` leaves.
 
-The first screen is settled once it has had no change for 3 s and its not-current mark, if the mark showed, has cleared.
-A first screen that is not settled 30 s after its first paint is a finding. A first screen that changes after its first
-paint is a finding even when it settles.
+Completion is the catch-up line leaving. The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag
+the line's leaving by up to 30 s, and a mark that still shows 30 s after the line leaves is a finding.
+
+Every other change after the first paint is a finding, including:
+
+- a rewrite of content on the screen;
+- a second scroll;
+- a scroll that stops above the bottom;
+- a hide and return of the catch-up line or the freshness mark.
 
 The evidence for this kind is the timeline of a session page opened from a warm profile at each required width: a
 profile whose stored copy is present, with the server holding events newer than that copy. The timeline names each
-change and when it came, and whether the completion mark showed and cleared. A round that reports this kind names the
-timeline file and the change or the unsettled state that its verdict gives.
+change and when it came, and whether the catch-up line left and the freshness mark, if it showed, cleared. A round that
+reports this kind names the timeline file and the change or the uncleared mark that its verdict gives.
 
 ## Evidence
 

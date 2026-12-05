@@ -479,6 +479,24 @@ test('a lock-off side records a failed binary hash as its exit status', () => {
   assert.equal(fields.binary_sha256, undefined);
 });
 
+test('a side that runs first-screen-side.sh refuses the lock-off switch before its trial starts', () => {
+  const run = newRound('first-screen-lock');
+  const binary = binaryOf('server-first-screen', 'server build\n');
+  // A stand-in driver named as the first-screen side's: it marks its run, so a run with the lock off shows as a file.
+  const driver = path.join(run, 'first-screen-side.sh');
+  fs.writeFileSync(driver, '#!/usr/bin/env bash\n: >"$1"\n', { mode: 0o755 });
+  const ran = path.join(run, 'ran');
+  const evidence = path.join(run, 'evidence');
+  const side = spawnSync('bash', [TRIAL_SIDE, 'bash', STUB_TRIAL, '--serve', COMMIT, binary, '--', driver, ran], {
+    env: sideEnv({ IMPROVE_DIRECTION: 'ux', IMPROVE_TRIAL_USE_LOCK: '0', CHARLIEBOT_RELEASE_RUN_DIR: evidence }),
+    encoding: 'utf8',
+  });
+  assert.equal(side.status, 2, side.stderr);
+  assert.match(side.stderr, /first-screen-side\.sh holds the bench lock/);
+  assert.equal(fs.existsSync(ran), false, 'the first-screen side ran with the bench lock off');
+  assert.equal(fs.existsSync(evidence), false, 'the side created its record before the refusal');
+});
+
 test('a command without --serve writes no side record', () => {
   const run = newRound('plain');
   const side = spawnSync(TRIAL_SIDE, ['true'], { env: sideEnv({ CHARLIEBOT_RELEASE_RUN_DIR: run }), encoding: 'utf8' });

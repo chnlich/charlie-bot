@@ -37,6 +37,7 @@
 # reader's reason, and it runs its command anyway. The side serves on a port range the bench's default does not use.
 # Either way the side exits with the command's exit code. The lock and its flock call belong to
 # dev/poor-network/lock.sh; the poor-network bench's own sides take the same lock with their own wait.
+# A command that runs first-screen-side.sh refuses 0: that side's timeline reports milliseconds, so it holds the lock.
 #
 # Lock-free serve sides in one round share a lock in the round's record directory. A side holds it through the trial
 # command, so the next side starts after the previous trial has stopped its server and scope.
@@ -402,9 +403,25 @@ trap 'side_stop TERM 15' TERM
 trap 'side_stop INT 2' INT
 trap 'side_stop HUP 1' HUP
 
+# side_runs_first_screen <args...>: succeed when an argument names first-screen-side.sh, the first-screen side's driver.
+# That side's timeline reports milliseconds, so it holds the bench lock (landing.md's "The lock of a side").
+side_runs_first_screen() {
+  local arg
+  for arg in "$@"; do
+    if [[ ${arg##*/} == first-screen-side.sh ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 if (( IMPROVE_TRIAL_USE_LOCK == 0 )); then
   if [[ ${IMPROVE_DIRECTION:-} != ux ]]; then
     printf 'improve trial side: IMPROVE_TRIAL_USE_LOCK=0 requires IMPROVE_DIRECTION=ux\n' >&2
+    exit 2
+  fi
+  if side_runs_first_screen "$@"; then
+    printf 'improve trial side: first-screen-side.sh holds the bench lock; IMPROVE_TRIAL_USE_LOCK=0 is refused\n' >&2
     exit 2
   fi
   if [[ -z ${CHARLIEBOT_RELEASE_RUN_DIR:-} ]]; then

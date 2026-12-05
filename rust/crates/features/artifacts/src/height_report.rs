@@ -22,14 +22,16 @@ const TALLEST_BLOCK_COUNT: usize = 3;
 /// The probe page. It writes the `page-height` marker once the artifact loads: the plain height at or under the target,
 /// and otherwise a JSON report with the height and the tallest open top-level blocks. A block is open when no closed
 /// `details` holds it. Its label is the nearest preceding `h2` number, when there is one, with its tag and first class.
+///
+/// The script precedes the iframe, and the iframe's `onload` attribute binds the handler when the parser creates the
+/// element, before the artifact starts loading. Chrome can deliver the probe file in more than one chunk; a listener
+/// attached by a script after the iframe can then arrive after the artifact has loaded, and no marker is ever written.
 const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
 <html><head><meta charset="utf-8">
 <style>html,body{margin:0;padding:0}iframe{width:{width}px;border:0;display:block}</style>
 </head><body>
-<iframe id="artifact" src="{src}"></iframe>
 <script>
-  const frame = document.getElementById('artifact');
-  frame.addEventListener('load', () => {
+  function measure(frame) {
     const doc = frame.contentDocument;
     for (const mark of doc.querySelectorAll('.revbadge,.revnote')) mark.style.display = 'none';
     const height = doc.documentElement.scrollHeight;
@@ -37,7 +39,7 @@ const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
     marker.id = 'page-height';
     marker.textContent = height > {target} ? JSON.stringify({height, top: tallestOpenBlocks(doc)}) : String(height);
     document.body.appendChild(marker);
-  });
+  }
   function tallestOpenBlocks(doc) {
     const heads = [...doc.querySelectorAll('h2')];
     const candidates = [...doc.querySelectorAll('main > *, section.plan-section > *, .card, table, div.fork')]
@@ -61,6 +63,7 @@ const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
       .slice(0, {top});
   }
 </script>
+<iframe id="artifact" src="{src}" onload="measure(this)"></iframe>
 </body></html>
 "##;
 
@@ -88,15 +91,19 @@ pub(crate) fn measure(chrome_bin: &Path, artifact: &Path) -> anyhow::Result<Resu
     .join(format!(".page-height-probe-{}.html", Uuid::new_v4().simple()));
   let artifact_uri = Url::from_file_path(fs::canonicalize(artifact)?)
     .map_err(|()| anyhow!("could not build a file URL for artifact {}", artifact.display()))?;
-  let page = PAGE_PROBE_TEMPLATE
-    .replace("{width}", &PAGE_PROBE_WIDTH_PX.to_string())
-    .replace("{target}", &PAGE_HEIGHT_TARGET.to_string())
-    .replace("{top}", &TALLEST_BLOCK_COUNT.to_string())
-    .replace("{src}", artifact_uri.as_str());
-  fs::write(&probe, page.as_bytes())?;
+  fs::write(&probe, probe_page(&artifact_uri).as_bytes())?;
   let result = render_probe(chrome_bin, &probe);
   fs::remove_file(&probe)?;
   result
+}
+
+/// The probe page that loads the artifact at `artifact_uri`.
+fn probe_page(artifact_uri: &Url) -> String {
+  PAGE_PROBE_TEMPLATE
+    .replace("{width}", &PAGE_PROBE_WIDTH_PX.to_string())
+    .replace("{target}", &PAGE_HEIGHT_TARGET.to_string())
+    .replace("{top}", &TALLEST_BLOCK_COUNT.to_string())
+    .replace("{src}", artifact_uri.as_str())
 }
 
 fn render_probe(chrome_bin: &Path, probe: &Path) -> anyhow::Result<Result<String, String>> {
@@ -205,6 +212,28 @@ mod tests {
     assert_eq!(blocks[0]["label"], "5 · div.fork", "{raw}");
     assert!(blocks.iter().all(|block| !block["label"].as_str().unwrap().contains("details")), "{raw}");
     assert!(blocks[0]["px"].as_i64().unwrap() >= 1200, "{raw}");
+  }
+
+  /// The size of the comment the chunked-delivery test puts on each side of the probe's iframe. Chrome hands a file
+  /// this large to the parser in many chunks, so the artifact can finish loading before the probe has been parsed.
+  const CHUNKING_COMMENT_BYTES: usize = 32 << 20;
+
+  #[test]
+  #[ignore = "integration"]
+  fn the_probe_measures_the_page_when_the_probe_arrives_in_chunks() {
+    let chrome = PathBuf::from(std::env::var_os("CHARLIEBOT_TEST_CHROME_BIN").expect("a headless Chrome path is set"));
+    let directory = tempfile::tempdir().unwrap();
+    let page = directory.path().join("page.html");
+    fs::write(&page, "<html><body><p>line</p></body></html>").unwrap();
+    let artifact_uri = Url::from_file_path(fs::canonicalize(&page).unwrap()).unwrap();
+    let comment = format!("<!--{}-->", "x".repeat(CHUNKING_COMMENT_BYTES));
+    let padded_before = probe_page(&artifact_uri).replacen("<iframe", &format!("{comment}<iframe"), 1);
+    let chunked = padded_before.replacen("</iframe>", &format!("</iframe>{comment}"), 1);
+    let probe = directory.path().join("probe.html");
+    fs::write(&probe, chunked).unwrap();
+    let measured = render_probe(&chrome, &probe).unwrap();
+    headless_render::close_renderer().unwrap();
+    measured.expect("the probe measures the page although its iframe loads before the probe is parsed");
   }
 
   #[test]

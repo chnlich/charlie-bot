@@ -20,7 +20,7 @@
 # starts the round's scope through systemd-run; the scope runs the `--in-scope` form, which empties the session
 # TMPDIR of what earlier rounds left in it, makes the round's TMPDIR there, checks the browser in that directory, runs
 # the member's agent under the Landlock boundary that limits its writes and signals, and records the scope's memory
-# peak.
+# facts (round-memory.sh). When the scope's memory cap kills a process, the wrapper's record names the killed command.
 # Preflight scratch stays in this launch's directory. The review's login is written into
 # the launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
 # there. No round environment holds either login. The probe answer that the launcher shipped is the file
@@ -883,19 +883,6 @@ prepare_scope_tmpdir() {
   side_env_tmpdir "$tmpdir"
 }
 
-# Append the scope's peak memory with the launch id. The value disappears when the scope ends, so
-# the round reads it inside the scope.
-record_memory_peak() {
-  local cgroup peak
-  cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup)
-  peak=$(cat "/sys/fs/cgroup$cgroup/memory.peak" 2>/dev/null) || peak=
-  if [[ -n $peak ]]; then
-    printf '%s\t%s\n' "$launch_id" "$peak" >>"$ROUND_ROOT/memory-peaks.tsv"
-  else
-    printf '%s no memory.peak for launch %s; the peak is not recorded\n' "$STDERR_PREFIX" "$launch_id" >&2
-  fi
-}
-
 # Export the member's own credential under the name its CLI reads. The review's login is not exported: it reaches only the
 # review's own process, through the file that write_review_login writes. The member's credential is its record in the
 # launch's member-credential file: ANTHROPIC_AUTH_TOKEN for a gateway member, CLAUDE_CODE_OAUTH_TOKEN for a subscription
@@ -1079,6 +1066,11 @@ round_evidence_dir() {
 }
 
 run_in_scope() {
+  # The scope's memory facts are recorded whatever ends this form. The memory cap's OOM kill makes systemd stop the
+  # scope, which sends this form SIGTERM: the form exits 143 through its trap, and the exit trap reads the scope while
+  # it still exists.
+  trap 'round_memory_record "$launch_id" "$LAUNCH_DIR/scope-memory" "$ROUND_ROOT/memory-peaks.tsv"' EXIT
+  trap 'exit 143' TERM
   # The round's evidence directory is new for each round, so an earlier round's facts are never overwritten. It is made
   # before the marker, so a refused directory leaves no marker and the launch keeps no facts.
   [[ ! -e $(round_evidence_dir) ]] || fail 1 "the round's evidence directory already exists: $(round_evidence_dir)"
@@ -1100,7 +1092,6 @@ run_in_scope() {
   # from it. The log exists even when the agent writes nothing.
   "$RUNNER_ROOT/bin/improve-sandbox" "$direction" --round-cgroup "${CHARLIEBOT_SESSION_CGROUP-}" \
     -- "$kind" "${REWRITTEN[@]}" | tee -a "$ROUND_EVENTS" || status=$?
-  record_memory_peak
   # A review that outlives its agent never reaches the pull request, so the round fails by name. round-job.sh moves a
   # review into the round cgroup, so the check reads that cgroup too. Other leftovers keep the handling of a stale scope
   # at the start (above).
@@ -1211,6 +1202,7 @@ if [[ $mode == in_scope ]]; then
   source "$LAUNCH_DIR/trial-serve-units.sh"
   source "$LAUNCH_DIR/round-tmpdir.sh"
   source "$LAUNCH_DIR/round-cgroup.sh"
+  source "$LAUNCH_DIR/round-memory.sh"
   run_in_scope
 fi
 
@@ -1299,6 +1291,8 @@ source "$LAUNCH_DIR/trial-serve-units.sh"
 source "$LAUNCH_DIR/round-tmpdir.sh"
 [[ -r $LAUNCH_DIR/round-cgroup.sh ]] || fail 1 "the round cgroup module is missing: $LAUNCH_DIR/round-cgroup.sh"
 source "$LAUNCH_DIR/round-cgroup.sh"
+[[ -r $LAUNCH_DIR/round-memory.sh ]] || fail 1 "the round memory module is missing: $LAUNCH_DIR/round-memory.sh"
+source "$LAUNCH_DIR/round-memory.sh"
 [[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"
 source "$LAUNCH_DIR/round-merge.sh"
 open_round_record
@@ -1368,6 +1362,12 @@ if [[ ! -e $ROUND_ROOT/memory-peaks.tsv ]]; then
 fi
 cd "$ROUND_ROOT"
 
+# A test world sets IMPROVE_MEMORY_MAX to a smaller cap, a systemd size such as 256M. Unset, the round's scope keeps
+# UNIT_MEMORY_MAX, the production cap; the launch passes the variable only when its own environment sets it.
+readonly ROUND_MEMORY_MAX=${IMPROVE_MEMORY_MAX-$UNIT_MEMORY_MAX}
+[[ $ROUND_MEMORY_MAX =~ ^[1-9][0-9]*[KMG]$ ]] \
+  || fail 1 "IMPROVE_MEMORY_MAX is not a size such as 256M: $ROUND_MEMORY_MAX"
+
 ensure_cli "$commit"
 ensure_member_cli "$kind" "$member_version"
 ensure_member_cli "$review_kind" "$review_version"
@@ -1430,12 +1430,17 @@ if [[ $kind == codex || $review_kind == codex ]]; then
 fi
 # Background + wait lets HUP, INT and TERM traps fire during the round instead of waiting for systemd-run to exit.
 systemd-run --user --scope --unit "improve-$direction" \
-  -p "MemoryMax=$UNIT_MEMORY_MAX" -p MemorySwapMax=0 -- \
+  -p "MemoryMax=$ROUND_MEMORY_MAX" -p MemorySwapMax=0 -- \
   bash "$LAUNCH_DIR/remote-runner.sh" --in-scope "$launch_id" "$direction" "$kind" <&0 2>"$scope_stderr" &
 SCOPE_PID=$!
 wait "$SCOPE_PID" || scope_status=$?
 SCOPE_PID=
 cat -- "$scope_stderr" >&2 || true
+# A refused scope never started its form, so it has no memory facts to report.
+if [[ -e $LAUNCH_DIR/started ]]; then
+  round_memory_report "$LAUNCH_DIR/scope-memory" "$ROUND_EVENTS" "improve-$direction.scope" "$ROUND_MEMORY_MAX" \
+    "$scope_status" "$(round_memory_scope_result "improve-$direction.scope")"
+fi
 if (( scope_status != 0 )); then
   if grep -q 'already loaded' "$scope_stderr"; then
     OWNS_CODEX_AUTH=0

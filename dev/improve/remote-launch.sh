@@ -175,6 +175,11 @@ if [[ -n ${IMPROVE_SCRATCH_ROOT+x} ]]; then
   [[ $IMPROVE_SCRATCH_ROOT == /* ]] || fail 1 'IMPROVE_SCRATCH_ROOT must be an absolute path'
   printf -v scratch_assignment 'IMPROVE_SCRATCH_ROOT=%q ' "$IMPROVE_SCRATCH_ROOT"
 fi
+# The round's memory cap, the same way: a test world sets IMPROVE_MEMORY_MAX, and the runner checks its size.
+memory_assignment=
+if [[ -n ${IMPROVE_MEMORY_MAX+x} ]]; then
+  printf -v memory_assignment 'IMPROVE_MEMORY_MAX=%q ' "$IMPROVE_MEMORY_MAX"
+fi
 [[ -n $REMOTE_HOST ]] || fail 7 'IMPROVE_REMOTE_HOST is not set; it names the improve host in host config'
 [[ -n $SESSION_ID ]] || fail 6 'CHARLIEBOT_SESSION_ID is not set, so the round has no direction'
 # The least access-token life, in seconds, that a round may start with. The server sets it beside IMPROVE_REMOTE_HOST.
@@ -733,6 +738,8 @@ cp -- "$SCRIPT_DIR/codex-skill-roots.sh" "$payload/codex-skill-roots.sh"
 cp -- "$SCRIPT_DIR/target-cache.sh" "$payload/target-cache.sh"
 # The runner sources the round's cgroup functions from this copy: the round's guarded commands run in that cgroup.
 cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
+# The runner sources the memory facts and the failure record of the round's scope from this copy.
+cp -- "$SCRIPT_DIR/round-memory.sh" "$payload/round-memory.sh"
 # The runner sources the serve unit stop and the session TMPDIR removal from these copies: the round's cgroup removal
 # stops the serve units of its trials, and the round's start and end empty the session TMPDIR.
 cp -- "$SCRIPT_DIR/trial-serve-units.sh" "$payload/trial-serve-units.sh"
@@ -861,7 +868,8 @@ launch_step='the round start'
 : >"$round_stream"
 set +e
 map_skill_roots <"$prompt_copy" | "${SSH[@]}" "$REMOTE_HOST" \
-  "${scratch_assignment}bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction $cli_commit $kind $member_version $review_kind $review_version" \
+  "${scratch_assignment}${memory_assignment}bash \$HOME/improve/launch/$launch_id/remote-runner.sh $launch_id $direction \
+  $cli_commit $kind $member_version $review_kind $review_version" \
   3>&- | tee -a -- "$round_stream"
 run_status=${PIPESTATUS[1]}
 set -e

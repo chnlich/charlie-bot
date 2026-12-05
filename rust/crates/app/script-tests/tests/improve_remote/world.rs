@@ -953,6 +953,7 @@ impl World {
       "codex-skill-roots.sh",
       "target-cache.sh",
       "round-cgroup.sh",
+      "round-memory.sh",
       "trial-serve-units.sh",
       "round-tmpdir.sh",
       "round-merge.sh",
@@ -1646,6 +1647,7 @@ impl World {
     harness::copy_file(&self.repo.join("dev/improve/trial-serve-units.sh"), &launch.join("trial-serve-units.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-tmpdir.sh"), &launch.join("round-tmpdir.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-cgroup.sh"), &launch.join("round-cgroup.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/round-memory.sh"), &launch.join("round-memory.sh"));
     harness::copy_file(&self.repo.join("dev/improve/round-merge.sh"), &launch.join("round-merge.sh"));
     fs::write(launch.join("enable-round-merge"), "1\n").expect("the launch's round-merge switch");
     harness::copy_file(&self.resolve_answer, &launch.join("review/option.json"));

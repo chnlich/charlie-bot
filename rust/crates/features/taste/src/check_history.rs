@@ -59,25 +59,24 @@ impl TasteCheck {
   }
 }
 
-/// The session's events that the checks read: its delegations and its child reports, as JSON. A server caller passes
-/// its store, whose cached view of the session serves the read; a CLI caller reads the session's files.
+/// Every delegation and child report in the session. The lineage check needs earlier reports because the newest
+/// completed check may name a page from before its current fork list. The store path parses only these event types; a
+/// CLI caller reads the session's files.
 pub fn session_events(store: Option<&Store>, home: &Path, session_id: &str) -> anyhow::Result<Vec<Value>> {
-  let relevant = |event: &ChatEvent| {
-    matches!(
-      event.get("type").and_then(ChatEvent::as_str),
-      Some(event_types::TASK_DELEGATED | event_types::CHILD_REPORT)
-    )
-  };
   let events: Vec<Value> = match store {
     Some(store) => store
-      .load_all_facts_view_sync(session_id)?
+      .chat_facts_of_types_sync(session_id, &[event_types::TASK_DELEGATED, event_types::CHILD_REPORT])?
       .iter()
-      .filter(|event| relevant(event))
       .map(ChatEvent::to_value)
       .collect(),
     None => charliebot_store::session_history::read_session_history(&sessions_dir_in(home).join(session_id))?
       .iter()
-      .filter(|event| relevant(event))
+      .filter(|event| {
+        matches!(
+          event.get("type").and_then(ChatEvent::as_str),
+          Some(event_types::TASK_DELEGATED | event_types::CHILD_REPORT)
+        )
+      })
       .map(ChatEvent::to_value)
       .collect(),
   };

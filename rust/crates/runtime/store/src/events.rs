@@ -10,7 +10,9 @@ use charliebot_core::{fsutil, str_methods, text_repr};
 use memchr::{memchr_iter, memchr2, memchr2_iter};
 use serde_json::Value;
 
-use crate::chat_events::{append_event, decode_line, is_chat_events_archive};
+#[cfg(test)]
+use crate::chat_events::append_event;
+use crate::chat_events::{decode_line, is_chat_events_archive};
 use crate::compact::CompactValue;
 use crate::event_state::{
   LINE_INDEX_STRIDE, LIVE_RANGE_WALK_BYTE_BUDGET, LineIndex, LiveRangeMemo, ParsedLiveLine, SharedLiveLines,
@@ -22,7 +24,7 @@ use crate::layout;
 use crate::lock::lock;
 use crate::metadata::{SessionMetadata, UtcDateTime};
 use crate::ndjson;
-use crate::read_memos::FileSignature;
+use crate::read_memos::{FileSignature, file_signature};
 use crate::run_logs;
 use crate::store::{CachedChatEvents, HistoryWork};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
@@ -78,51 +80,6 @@ pub struct SharedChatEventRange {
 }
 
 impl Store {
-  /// Append one event, injecting its id and an ISO 8601 timestamp when absent.
-  pub async fn append_chat_event(&self, session_id: &str, mut event: Value) -> StoreResult<ChatEvent> {
-    let object = event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
-    if !object.contains_key("id") {
-      object.insert("id".to_string(), Value::String(uuid::Uuid::new_v4().to_string()));
-    }
-    if !object.contains_key("timestamp") {
-      object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));
-    }
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let path = self.chat_events_path(session_id);
-    #[cfg(any(test, feature = "write-faults"))]
-    self.fail_chat_append(session_id, &event, &path)?;
-    let before = file_signature(&path)?.map(|(_, signature)| signature);
-    let appended = append_event(&path, &event);
-    // The count moves after every attempt: an append whose sync fails can still have written its line.
-    self.note_history_change();
-    let line_bytes = appended?;
-    self.record_appended_line_count(&path, before, line_bytes)?;
-    let compact = ChatEvent::from_value(&event);
-    let mut cached_events = None;
-    if let Some(cached) = cache.as_mut() {
-      Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
-      lock(&self.run_facts_memo, "run facts memo mutex").refresh_events(&cached.identity, Arc::clone(&cached.events));
-      cached_events = Some(cached.events.len());
-    }
-    if let Some(events) = cached_events {
-      self.cached_events_changed(session_id, events);
-    }
-    let kind = compact.get("type").and_then(CompactValue::as_str);
-    drop(cache);
-    if !self.note_tree_state_event(session_id, kind) {
-      self.refresh_tree_index_input(session_id)?;
-    }
-    // A click on a Waiting on you item moves the row's waiting flag, which the next sidebar poll reads from a fresh
-    // probe. Every other append leaves the flag where it is.
-    if kind == Some(charliebot_core::event_types::USER)
-      && !crate::waiting_clicks::status_waiting_clicks(&compact, session_id).is_empty()
-    {
-      crate::sidebar_state::mark_sidebar_dirty(session_id);
-    }
-    Ok(compact)
-  }
-
   /// Append one control fact while the caller holds the tree-wide control lock, then notify the sidebar of its type.
   pub async fn append_control_fact(
     &self,
@@ -222,6 +179,7 @@ impl Store {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
         Err(error) => return Err(StoreError::new(format!("{}: {error}", archive.display()))),
       };
+      self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
       let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
       examined += bytes;
       if value.is_some() {
@@ -854,16 +812,6 @@ impl Store {
     Ok(Some(lines.into_iter().map(|line| ndjson::parse_line_compact(&line).map(Arc::new)).collect()))
   }
 
-  /// Find the first event with `id` in archived and live history.
-  pub fn find_event_by_id(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
-    Ok(
-      self
-        .load_all_facts(session_id)?
-        .into_iter()
-        .find(|event| event.get("id").and_then(CompactValue::as_str) == Some(event_id)),
-    )
-  }
-
   /// Return the total event-index extent, using parsed cache length or physical live lines.
   pub fn get_chat_event_count_sync(&self, session_id: &str) -> StoreResult<usize> {
     let offset = self.read_archive_offset(session_id)?;
@@ -920,41 +868,6 @@ impl Store {
       caches.count.record(path.to_path_buf(), signature, index.clone());
     }
     Ok(index)
-  }
-
-  /// Record the count this append makes. Do so when the count memo holds the count of the file the append grew, and the
-  /// append's own line is the whole of the file's growth.
-  ///
-  /// The page's bootstrap counts a session's log lines to name its event count, and the count memo answers only while
-  /// its `(mtime_ns, size)` signature holds. Without this record, every bootstrap that follows an append reads the
-  /// whole log again. On the mock home's largest session, that read is the page's whole 15-30 ms. The append writes one
-  /// newline-terminated line, separated from an unterminated tail by one newline, so it always adds one physical line.
-  /// `line_bytes` is what the append wrote, separator included. Any other growth between the two stats means another
-  /// writer moved the file as well, so the memo is left alone.
-  fn record_appended_line_count(
-    &self,
-    path: &Path,
-    before: Option<FileSignature>,
-    line_bytes: usize,
-  ) -> StoreResult<()> {
-    let Some(before) = before else { return Ok(()) };
-    let Some((held_signature, mut index)) =
-      lock(&self.event_read_caches, "event read cache mutex").count.held(&path.to_path_buf())
-    else {
-      return Ok(());
-    };
-    if held_signature != before {
-      return Ok(());
-    }
-    let Some((_, after)) = file_signature(path)? else { return Ok(()) };
-    if after.size != before.size.saturating_add(line_bytes as u64) {
-      return Ok(());
-    }
-    let separator = u64::from(!ends_with_newline(path, before.size)?);
-    // The appended line starts after the separator the append inserted, and it is the next line after the held count.
-    index.record_append(before.size + separator);
-    lock(&self.event_read_caches, "event read cache mutex").count.record(path.to_path_buf(), after, index);
-    Ok(())
   }
 
   /// Discard the parsed live-log cache after a rewrite.
@@ -1088,6 +1001,9 @@ impl Store {
   /// the live log, the archive and `archive_offset` stay unchanged.
   pub async fn archive_events_before(&self, session_id: &str, cutoff: UtcDateTime) -> StoreResult<Option<PathBuf>> {
     let live_path = self.chat_events_path(session_id);
+    let previous_identity = FileIdentity::read(&live_path)?;
+    let previous_archived = self.read_archive_offset(session_id)?;
+    let previous_live_events = self.status_fact_coverage(session_id, previous_identity, previous_archived)?;
     let raw = match fs::read(&live_path) {
       Ok(raw) => raw,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1155,6 +1071,16 @@ impl Store {
         Ok(true)
       })
       .await?;
+    if let Some(previous_live_events) = previous_live_events {
+      self.rebase_status_facts_after_archive(
+        session_id,
+        previous_identity,
+        previous_archived,
+        previous_live_events,
+        archived_raw.len(),
+        FileIdentity::read(&live_path)?,
+      );
+    }
     self.clear_chat_events_cache(session_id);
     Ok(Some(archive_path))
   }
@@ -1244,21 +1170,6 @@ impl Store {
 /// Take the physical-line slots in `[start, end)`, dropping the slots that parsed to nothing.
 fn slice_live_lines(lines: &[Option<Arc<ChatEvent>>], start: usize, end: usize) -> Vec<ChatEvent> {
   lines.iter().skip(start).take(end.saturating_sub(start)).flatten().map(|event| (**event).clone()).collect()
-}
-
-/// Whether the byte before `size` in `path` ends a line, or the file holds nothing yet.
-///
-/// The count charges one for a final line without a newline. A reader uses this to tell whether a byte range that
-/// starts at `size` starts on a line boundary.
-pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
-  if size == 0 {
-    return Ok(true);
-  }
-  let mut file = fs::File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  file.seek(SeekFrom::Start(size - 1)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  let mut last = [0u8; 1];
-  file.read_exact(&mut last).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  Ok(last[0] == b'\n')
 }
 
 /// The smallest log whose line count is split across the host's cores. A smaller log counts faster than the cores it
@@ -1398,14 +1309,6 @@ fn last_byte_of(file: &fs::File, len: u64, path: &Path) -> StoreResult<Option<u8
   let read =
     file.read_at(&mut byte, len - 1).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
   Ok((read == 1).then_some(byte[0]))
-}
-
-fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, FileSignature)>> {
-  match fs::metadata(path) {
-    Ok(metadata) => Ok(Some((metadata.clone(), FileSignature::from_metadata(&metadata)))),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
-  }
 }
 
 /// Visit one NDJSON file's lines whose type is in `types`, newest first, from byte `end` back to byte `floor`.
@@ -1550,7 +1453,7 @@ fn mapped_span(file_len: usize, lowest: usize, scan_end: usize) -> usize {
 
 /// `Some(false)` when the `type` string that the head's first bytes serialize is not one of `types`. `None` when the
 /// head cannot prove it (a string that runs past the head, or an escape).
-fn type_head_verdict(head: &[u8], types: &[&str]) -> Option<bool> {
+pub(crate) fn type_head_verdict(head: &[u8], types: &[&str]) -> Option<bool> {
   let (event_type, _) = if head.starts_with(b"{\"type\"") {
     string_value_after_key(head, b"{\"type\"".len())?
   } else if head.starts_with(b"{\"id\"") {
@@ -1789,24 +1692,6 @@ fn raw_line_spans(bytes: &[u8]) -> (Vec<(usize, usize)>, bool) {
   (spans, ends_on_boundary)
 }
 
-fn event_timestamp(value: UtcDateTime) -> String {
-  let datetime = value.into_inner();
-  let base = format!(
-    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-    datetime.year(),
-    u8::from(datetime.month()),
-    datetime.day(),
-    datetime.hour(),
-    datetime.minute(),
-    datetime.second(),
-  );
-  if datetime.microsecond() == 0 {
-    format!("{base}+00:00")
-  } else {
-    format!("{base}.{:06}+00:00", datetime.microsecond())
-  }
-}
-
 /// Whether a non-blank line before the split point is an event older than `cutoff`. A line that is not JSON, or
 /// whose `timestamp` is missing, falsy or unparsable, is not archived and starts the kept part. A JSON value that
 /// is not an object, or a truthy `timestamp` that is not a string, fails the archive.
@@ -1854,12 +1739,6 @@ mod tests {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"archive_offset\": 3, ").unwrap();
     store.read_archive_offset("synthetic").unwrap_err();
-  }
-
-  #[test]
-  fn event_timestamp_matches_isoformat_offset() {
-    let value = UtcDateTime::parse("2026-01-01T00:00:00.123400Z").unwrap();
-    assert_eq!(event_timestamp(value), "2026-01-01T00:00:00.123400+00:00");
   }
 
   #[test]

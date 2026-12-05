@@ -1,0 +1,430 @@
+//! Streaming lookups over one chat history.
+//!
+//! A history lookup keeps only matching events. It visits archive lines in place, parses lines of the requested type
+//! or id, and releases each file mapping before it opens the next one.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use crate::event_state::TYPE_HEAD_PROOF_BYTES;
+use crate::event_types::{ChatEvent, FileIdentity};
+use crate::events::{open_fact_file, type_head_verdict};
+use crate::history_version::ArchiveIdentity;
+pub use crate::history_version::ChatHistoryVersion;
+use crate::ndjson;
+use crate::{Store, StoreError, StoreResult};
+
+/// One archive scan's physical event count and matching events, each named by its zero-based line position.
+struct FileMatches {
+  event_lines: usize,
+  matches: Vec<(usize, ChatEvent)>,
+}
+
+impl Store {
+  /// The live-log and archive metadata that name this history snapshot.
+  pub fn chat_history_version_sync(&self, session_id: &str) -> StoreResult<ChatHistoryVersion> {
+    let archives = self
+      .archive_paths(session_id)?
+      .iter()
+      .map(|path| {
+        let metadata = fs::metadata(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+        Ok(ArchiveIdentity {
+          name: path.file_name().expect("an archive path has a file name").to_string_lossy().into_owned(),
+          device: metadata.dev(),
+          inode: metadata.ino(),
+          size: metadata.size(),
+          mtime_seconds: metadata.mtime(),
+          mtime_nanoseconds: metadata.mtime_nsec(),
+        })
+      })
+      .collect::<StoreResult<Vec<_>>>()?;
+    Ok(ChatHistoryVersion {
+      live: FileIdentity::read(&self.chat_events_path(session_id))?,
+      archive_offset: self.read_archive_offset(session_id)?,
+      archives,
+    })
+  }
+
+  /// The first event for each requested id, in the same archive-before-live order as the whole-history reader.
+  pub fn chat_events_by_ids_sync(
+    &self,
+    session_id: &str,
+    event_ids: &[String],
+  ) -> StoreResult<HashMap<String, ChatEvent>> {
+    let wanted: HashSet<&str> = event_ids.iter().map(String::as_str).collect();
+    if wanted.is_empty() {
+      return Ok(HashMap::new());
+    }
+    let id_hints = raw_id_hints(&wanted);
+    let archives = self.archive_paths(session_id)?;
+    let archive_offset = self.read_archive_offset(session_id)?;
+    let mut archived_lines = 0;
+    let mut scans = Vec::new();
+    for path in archives.iter() {
+      if archived_lines >= archive_offset {
+        break;
+      }
+      let scan = scan_file_prefix(path, archive_offset - archived_lines, None, id_hints.as_deref(), |event| {
+        event_id(event).is_some_and(|id| wanted.contains(id))
+      })?;
+      archived_lines += scan.event_lines;
+      scans.push(scan);
+    }
+    let mut found = HashMap::new();
+    visit_archive_prefix(archive_offset, scans, |event| {
+      if let Some(id) = event_id(&event)
+        && wanted.contains(id)
+      {
+        found.entry(id.to_string()).or_insert(event);
+      }
+    });
+    let live = scan_file(&self.chat_events_path(session_id), 0, u64::MAX, None, id_hints.as_deref(), |event| {
+      event_id(event).is_some_and(|id| wanted.contains(id))
+    })?;
+    for (_, event) in chronological(live) {
+      if let Some(id) = event_id(&event)
+        && wanted.contains(id)
+      {
+        found.entry(id.to_string()).or_insert(event);
+      }
+    }
+    Ok(found)
+  }
+
+  /// The chat facts of the requested types, in the history's original order.
+  pub fn chat_facts_of_types_sync(&self, session_id: &str, types: &[&str]) -> StoreResult<Vec<ChatEvent>> {
+    if types.is_empty() {
+      return Err(StoreError::new("a history fact lookup needs at least one event type"));
+    }
+    let archives = self.archive_paths(session_id)?;
+    let archive_offset = self.read_archive_offset(session_id)?;
+    let mut archived_lines = 0;
+    let mut scans = Vec::new();
+    for path in archives.iter() {
+      if archived_lines >= archive_offset {
+        break;
+      }
+      let scan = scan_file_prefix(path, archive_offset - archived_lines, Some(types), None, |_| true)?;
+      archived_lines += scan.event_lines;
+      scans.push(scan);
+    }
+    let mut events = Vec::new();
+    visit_archive_prefix(archive_offset, scans, |event| events.push(event));
+    let live = scan_file(&self.chat_events_path(session_id), 0, u64::MAX, Some(types), None, |_| true)?;
+    events.extend(chronological(live).into_iter().map(|(_, event)| event));
+    Ok(events)
+  }
+
+  /// The earliest `input_delivered` fact for each selected input in one run.
+  pub fn input_deliveries_for_run_sync(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    input_ids: &[String],
+  ) -> StoreResult<HashMap<String, ChatEvent>> {
+    let wanted: HashSet<&str> = input_ids.iter().map(String::as_str).collect();
+    if wanted.is_empty() {
+      return Ok(HashMap::new());
+    }
+    let id_hints = raw_id_hints(&wanted);
+    let matches_delivery = |event: &ChatEvent| {
+      event.get("run_id").and_then(ChatEvent::as_str) == Some(run_id)
+        && event.get("input_event_id").and_then(ChatEvent::as_str).is_some_and(|id| wanted.contains(id))
+    };
+    let archives = self.archive_paths(session_id)?;
+    let archive_offset = self.read_archive_offset(session_id)?;
+    let mut archived_lines = 0;
+    let mut scans = Vec::new();
+    for path in archives.iter() {
+      if archived_lines >= archive_offset {
+        break;
+      }
+      let scan = scan_file_prefix(
+        path,
+        archive_offset - archived_lines,
+        Some(&["input_delivered"]),
+        id_hints.as_deref(),
+        matches_delivery,
+      )?;
+      archived_lines += scan.event_lines;
+      scans.push(scan);
+    }
+    let mut found = HashMap::new();
+    visit_archive_prefix(archive_offset, scans, |event| {
+      if let Some(id) = event.get("input_event_id").and_then(ChatEvent::as_str) {
+        found.entry(id.to_string()).or_insert(event);
+      }
+    });
+    let live = scan_file(
+      &self.chat_events_path(session_id),
+      0,
+      u64::MAX,
+      Some(&["input_delivered"]),
+      id_hints.as_deref(),
+      matches_delivery,
+    )?;
+    for (_, event) in chronological(live) {
+      if let Some(id) = event.get("input_event_id").and_then(ChatEvent::as_str) {
+        found.entry(id.to_string()).or_insert(event);
+      }
+    }
+    Ok(found)
+  }
+
+  /// Find a request event appended after `version`, reading only the new live-log suffix.
+  pub fn chat_event_by_id_since_sync(
+    &self,
+    session_id: &str,
+    target_id: &str,
+    version: &ChatHistoryVersion,
+  ) -> StoreResult<Option<ChatEvent>> {
+    let current = self.chat_history_version_sync(session_id)?;
+    if current.archive_offset != version.archive_offset || current.archives != version.archives {
+      return Err(StoreError::new("the session archives changed during the web reply checks"));
+    }
+    let (floor, end) = match (version.live, current.live) {
+      (None, None) => return Ok(None),
+      (None, Some(current)) => (0, current.size()),
+      (Some(previous), Some(current)) if previous.inode == current.inode && current.size() >= previous.size() => {
+        if current.size() == previous.size() {
+          return if current == previous {
+            Ok(None)
+          } else {
+            Err(StoreError::new("the session live log changed without an append during the web reply checks"))
+          };
+        }
+        (previous.size(), current.size())
+      }
+      _ => return Err(StoreError::new("the session live log was replaced during the web reply checks")),
+    };
+    let scan = scan_file(&self.chat_events_path(session_id), floor, end, None, Some(&[target_id]), |event| {
+      event_id(event) == Some(target_id)
+    })?;
+    Ok(chronological(scan).into_iter().next().map(|(_, event)| event))
+  }
+}
+
+impl Store {
+  /// Find the first event with `id` in archived and live history without materializing all events.
+  pub fn find_event_by_id(&self, session_id: &str, event_id: &str) -> StoreResult<Option<ChatEvent>> {
+    Ok(self.chat_events_by_ids_sync(session_id, &[event_id.to_string()])?.remove(event_id))
+  }
+}
+
+/// Read one file, parsing only lines that match `types` and `matches`.
+fn scan_file(
+  path: &Path,
+  floor: u64,
+  end: u64,
+  types: Option<&[&str]>,
+  id_hints: Option<&[&str]>,
+  matches: impl FnMut(&ChatEvent) -> bool,
+) -> StoreResult<FileMatches> {
+  let Some(map) = open_fact_file(path)? else { return Ok(FileMatches { event_lines: 0, matches: Vec::new() }) };
+  scan_bytes(&map, floor, end, None, types, id_hints, matches)
+}
+
+/// Read at most the first `event_limit` nonblank archive lines, so bytes beyond `archive_offset` are never parsed.
+fn scan_file_prefix(
+  path: &Path,
+  event_limit: usize,
+  types: Option<&[&str]>,
+  id_hints: Option<&[&str]>,
+  matches: impl FnMut(&ChatEvent) -> bool,
+) -> StoreResult<FileMatches> {
+  let Some(map) = open_fact_file(path)? else { return Ok(FileMatches { event_lines: 0, matches: Vec::new() }) };
+  scan_bytes(&map, 0, map.len() as u64, Some(event_limit), types, id_hints, matches)
+}
+
+fn scan_bytes(
+  bytes: &[u8],
+  floor: u64,
+  end: u64,
+  event_limit: Option<usize>,
+  types: Option<&[&str]>,
+  id_hints: Option<&[&str]>,
+  mut matches: impl FnMut(&ChatEvent) -> bool,
+) -> StoreResult<FileMatches> {
+  let floor = usize::try_from(floor.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  let end = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  let mut event_lines = 0;
+  let mut found = Vec::new();
+  let mut start = floor;
+  while start < end && event_limit.is_none_or(|limit| event_lines < limit) {
+    let line_end = memchr::memchr(b'\n', &bytes[start..end]).map_or(end, |offset| start + offset);
+    let line = &bytes[start..line_end];
+    start = line_end.saturating_add(1);
+    if line.iter().all(u8::is_ascii_whitespace) {
+      continue;
+    }
+    let line_index = event_lines;
+    event_lines += 1;
+    if id_hints.is_some_and(|hints| !hints.iter().any(|id| line_contains(line, id.as_bytes()))) {
+      continue;
+    }
+    if types
+      .is_some_and(|types| type_head_verdict(&line[..line.len().min(TYPE_HEAD_PROOF_BYTES)], types) == Some(false))
+    {
+      continue;
+    }
+    let Some(event) = ndjson::parse_line_compact(line) else { continue };
+    if types.is_some_and(|types| !types.contains(&event.get("type").and_then(ChatEvent::as_str).unwrap_or(""))) {
+      continue;
+    }
+    if matches(&event) {
+      found.push((line_index, event));
+    }
+  }
+  Ok(FileMatches { event_lines, matches: found })
+}
+
+/// A raw substring can reject only printable ASCII ids that JSON writes without escapes.
+fn raw_id_hints<'a>(ids: &HashSet<&'a str>) -> Option<Vec<&'a str>> {
+  ids
+    .iter()
+    .all(|id| id.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\')))
+    .then(|| ids.iter().copied().collect())
+}
+
+fn line_contains(line: &[u8], needle: &[u8]) -> bool {
+  needle.is_empty()
+    || (0..line.len()).any(|start| {
+      let mut offset = start;
+      for expected in needle {
+        let Some((actual, next)) = json_ascii_byte(line, offset) else { return false };
+        if actual != *expected {
+          return false;
+        }
+        offset = next;
+      }
+      true
+    })
+}
+
+/// Decode one raw or JSON-escaped printable ASCII byte from a line.
+fn json_ascii_byte(line: &[u8], offset: usize) -> Option<(u8, usize)> {
+  match *line.get(offset)? {
+    b'\\' => match *line.get(offset + 1)? {
+      b'/' => Some((b'/', offset + 2)),
+      b'u' => {
+        let digits = line.get(offset + 2..offset + 6)?;
+        let value = digits.iter().try_fold(0_u16, |value, digit| {
+          let digit = match digit {
+            b'0'..=b'9' => u16::from(digit - b'0'),
+            b'a'..=b'f' => u16::from(digit - b'a' + 10),
+            b'A'..=b'F' => u16::from(digit - b'A' + 10),
+            _ => return None,
+          };
+          Some((value << 4) | digit)
+        })?;
+        u8::try_from(value).ok().map(|byte| (byte, offset + 6))
+      }
+      _ => None,
+    },
+    byte if byte.is_ascii() => Some((byte, offset + 1)),
+    _ => None,
+  }
+}
+
+/// The archive facts inside `archive_offset`, in history order. The offset counts nonblank archived events.
+fn visit_archive_prefix(archive_offset: usize, scans: Vec<FileMatches>, mut visit: impl FnMut(ChatEvent)) {
+  let mut indexed = Vec::new();
+  let mut global_line = 0;
+  for scan in scans {
+    let included = archive_offset.saturating_sub(global_line).min(scan.event_lines);
+    for (line, event) in scan.matches {
+      if line < included {
+        indexed.push((global_line + line, event));
+      }
+    }
+    global_line += scan.event_lines;
+  }
+  indexed.sort_by_key(|(line, _)| *line);
+  for (_, event) in indexed {
+    visit(event);
+  }
+}
+
+/// A file's matching events in chronological order, each paired with its line position.
+fn chronological(scan: FileMatches) -> Vec<(usize, ChatEvent)> {
+  let mut matches = scan.matches;
+  matches.sort_by_key(|(line, _)| *line);
+  matches
+}
+
+fn event_id(event: &ChatEvent) -> Option<&str> {
+  event.get("id").and_then(ChatEvent::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs::OpenOptions;
+  use std::io::Write;
+
+  use serde_json::json;
+
+  use super::*;
+  use crate::metadata::{TaskProfile, UtcDateTime};
+  use crate::task_tree::tests::{create_node, make_store};
+
+  #[test]
+  fn raw_id_hint_matches_json_escaped_ascii() {
+    assert!(line_contains(br#"{"id":"abc\/def\u0031"}"#, b"abc/def1"));
+    assert!(!line_contains(br#"{"id":"abc\/def\u0031"}"#, b"abc/def2"));
+  }
+
+  #[tokio::test]
+  async fn history_lookups_match_the_archive_prefix_and_live_log() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "history-lookup", None, TaskProfile::Manager).await;
+    let archived = store
+      .append_chat_event(&node.id, json!({"id": "archived-close", "type": "task_closed", "outcome": "failed"}))
+      .await
+      .unwrap();
+    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    let archive = store.archive_events_before(&node.id, far_future).await.unwrap().unwrap();
+    let live = store.append_chat_event(&node.id, json!({"id": "live-close", "type": "task_closed"})).await.unwrap();
+    let escaped_id = "quote\" slash\\ and\nnewline";
+    let escaped = store.append_chat_event(&node.id, json!({"id": escaped_id, "type": "task_closed"})).await.unwrap();
+    let mut stale = OpenOptions::new().append(true).open(&archive).unwrap();
+    writeln!(stale, "{{\"id\":\"stale-close\",\"type\":\"task_closed\"}}").unwrap();
+    drop(stale);
+
+    let full = store.load_all_facts(&node.id).unwrap();
+    let wanted =
+      vec!["archived-close".to_string(), "stale-close".to_string(), "live-close".to_string(), escaped_id.to_string()];
+    let found = store.chat_events_by_ids_sync(&node.id, &wanted).unwrap();
+    assert_eq!(found.get("archived-close"), Some(&archived));
+    assert_eq!(found.get("live-close"), Some(&live));
+    assert_eq!(found.get(escaped_id), Some(&escaped), "JSON-escaped ids still match");
+    assert!(!found.contains_key("stale-close"), "an event beyond archive_offset is not in history");
+    let prefix = scan_file_prefix(&archive, 2, Some(&["task_closed"]), None, |_| true).unwrap();
+    assert_eq!(prefix.event_lines, 2, "the scanner stops at the archived prefix");
+    assert_eq!(prefix.matches.len(), 1, "stale archive suffix lines are not parsed into matches");
+    let expected = full
+      .into_iter()
+      .filter(|event| event.get("type").and_then(ChatEvent::as_str) == Some("task_closed"))
+      .collect::<Vec<_>>();
+    assert_eq!(store.chat_facts_of_types_sync(&node.id, &["task_closed"]).unwrap(), expected);
+  }
+
+  #[tokio::test]
+  async fn history_version_append_serializes_the_replay_check_with_the_append() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "history-append", None, TaskProfile::Manager).await;
+    let version = store.chat_history_version_sync(&node.id).unwrap();
+
+    let (first, second) = tokio::join!(
+      store
+        .append_chat_event_if_history_version(&node.id, json!({"id": "request-one", "type": "web_reply"}), &version,),
+      store
+        .append_chat_event_if_history_version(&node.id, json!({"id": "request-two", "type": "web_reply"}), &version,),
+    );
+
+    assert_eq!(usize::from(first.unwrap().is_some()) + usize::from(second.unwrap().is_some()), 1);
+  }
+}

@@ -17,6 +17,7 @@ pub mod pending_wake;
 mod plan_links;
 pub mod remaining_reminder;
 mod reply;
+mod reply_history;
 pub mod route_paths;
 mod sidebar;
 pub mod status;

@@ -15,7 +15,9 @@ use charliebot_compat::file_urls;
 use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::config::LabelStyle;
 use charliebot_core::config::sessions_dir_in;
-use charliebot_core::event_types::{BACKEND_LABEL, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED};
+use charliebot_core::event_types::{
+  BACKEND_LABEL, COLD_READ_CHECK, WEB_REPLY, WEB_STATUS, WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
+};
 use charliebot_core::json_loads::{self, LoadError};
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
@@ -38,6 +40,7 @@ use crate::plan_links::{self, PlanLinks};
 use crate::remaining_reminder;
 use crate::reply;
 pub use crate::reply::WebReplyError;
+use crate::reply_history;
 use crate::status_record::{
   GOAL_FIELD, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD, WAITING_FIELD, WebStatus,
 };
@@ -143,8 +146,9 @@ pub(crate) fn has_unanswered_waiting(store: &Store, meta: &SessionMetadata) -> a
   let Some(status) = status.filter(|status| !status.waiting.is_empty()) else {
     return Ok(false);
   };
-  // Only a session that holds items reads its click facts, so a session with none costs no history read.
-  let clicked = store.facts_of(&meta.id)?.clicked;
+  // Clicks are retained only while their item stays on the list and reset at clone start, so a waiting item needs the
+  // exact click fold since that boundary. A session with no waiting items costs no history read.
+  let clicked = store.status_clicked(&meta.id)?;
   Ok(login_wait::sidebar_unanswered(&status.waiting, &clicked))
 }
 
@@ -384,7 +388,7 @@ async fn read_item_digests(
   session_id: &str,
   name: &str,
 ) -> Result<HashSet<String>, WebReplyError> {
-  let events = reply::load_events(features, session_id).await?;
+  let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
   let mut digests = HashSet::new();
   for event in events.iter() {
     let event: &charliebot_store::ChatEvent = event;
@@ -976,18 +980,19 @@ struct StatusDescendant {
 ///
 /// A session deleted since the task-tree index was read is absent, so it answers no row.
 fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebReplyError> {
-  let children = store.child_ids(session_id)?;
+  let (children, open_descendants) = store.status_subtree(session_id)?;
   let config = store.config();
   let mut open = Vec::new();
   let mut statuses = Vec::new();
-  for meta in store.open_descendants(session_id)? {
+  for meta in open_descendants {
     let descendant_id = meta.id.clone();
     let backend_label = config.backends.pool(&meta.backend).map(|_| {
       let member = meta.extra(POOL_MEMBER_FIELD).and_then(Value::as_str).unwrap_or_default();
       config.backends.session_model_label(&meta.backend, member, LabelStyle::Compact)
     });
     if let Some(status) = stored_status(&meta)? {
-      let clicked = if status.waiting.is_empty() { Vec::new() } else { store.facts_of(&descendant_id)?.clicked };
+      // The click fold needs earlier clicks that remain valid for these waiting items.
+      let clicked = if status.waiting.is_empty() { Vec::new() } else { store.status_clicked(&descendant_id)? };
       statuses.push(StatusDescendant {
         session_id: descendant_id.clone(),
         metadata: meta,
@@ -1043,12 +1048,14 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
 pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<Value, WebReplyError> {
   let meta = reply::require_manager_session(features, session_id).await?;
   let stored = stored_status(&meta)?;
+  // The exact click fold is needed only when the session stores waiting items; see has_unanswered_waiting above.
+  let own_has_waiting = stored.as_ref().is_some_and(|status| !status.waiting.is_empty());
   let (tree, own_task_state, own_clicked) = tree_read_reply(&features.store, {
     let session_id = session_id.to_string();
     move |store| {
       let tree = read_status_tree(store, &session_id)?;
-      let own_task_state = store.task_state(&session_id)?;
-      let own_clicked = store.facts_of(&session_id)?.clicked;
+      let own_task_state = store.status_task_state(&session_id)?;
+      let own_clicked = if own_has_waiting { store.status_clicked(&session_id)? } else { Vec::new() };
       Ok((tree, own_task_state, own_clicked))
     }
   })
@@ -1121,7 +1128,7 @@ pub async fn read_status_with_reminder(features: &FeatureContext, session_id: &s
   let stored = stored_status(&meta)?;
   let stored_remaining = stored.as_ref().map_or(&[][..], |status| status.remaining.as_slice());
   answer[remaining_reminder::REMINDER_FIELD] =
-    json!(remaining_reminder::reminder(features, session_id, stored_remaining)?);
+    json!(remaining_reminder::reminder(features, session_id, stored_remaining).await?);
   Ok(answer)
 }
 
@@ -1169,6 +1176,10 @@ async fn ancestor_ids(store: &Arc<Store>, session_id: &str) -> Result<Vec<String
   let session_id = session_id.to_string();
   tree_read(store, move |store| store.ancestor_ids(&session_id)).await
 }
+
+#[cfg(test)]
+#[path = "status/tests/own_read.rs"]
+mod own_read;
 
 #[cfg(test)]
 mod tests {

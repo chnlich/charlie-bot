@@ -1,0 +1,113 @@
+//! The live chat history's serialized append and its optional snapshot check.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::chat_events::{append_event, event_timestamp};
+use crate::compact::CompactValue;
+use crate::event_types::ChatEvent;
+use crate::history_version::ChatHistoryVersion;
+use crate::lock::lock;
+use crate::metadata::UtcDateTime;
+use crate::read_memos::{FileSignature, ends_with_newline, file_signature};
+use crate::{Store, StoreError, StoreResult};
+
+impl Store {
+  /// Append one event, injecting its id and an ISO 8601 timestamp when absent.
+  pub async fn append_chat_event(&self, session_id: &str, mut event: Value) -> StoreResult<ChatEvent> {
+    Ok(self.append_chat_event_checked(session_id, &mut event, None)?.expect("an unguarded append always writes"))
+  }
+
+  /// Append an event only while its checked history snapshot still holds. The check and append share the session's
+  /// event-cache lock, so another live-log append cannot land between them.
+  pub async fn append_chat_event_if_history_version(
+    &self,
+    session_id: &str,
+    mut event: Value,
+    expected: &ChatHistoryVersion,
+  ) -> StoreResult<Option<ChatEvent>> {
+    self.append_chat_event_checked(session_id, &mut event, Some(expected))
+  }
+
+  fn append_chat_event_checked(
+    &self,
+    session_id: &str,
+    event: &mut Value,
+    expected: Option<&ChatHistoryVersion>,
+  ) -> StoreResult<Option<ChatEvent>> {
+    let object = event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
+    if !object.contains_key("id") {
+      object.insert("id".to_string(), Value::String(uuid::Uuid::new_v4().to_string()));
+    }
+    if !object.contains_key("timestamp") {
+      object.insert("timestamp".to_string(), Value::String(event_timestamp(UtcDateTime::now())));
+    }
+    let cache_entry = self.events_cache_entry(session_id);
+    let mut cache = lock(&cache_entry, "session event cache mutex");
+    if let Some(expected) = expected
+      && self.chat_history_version_sync(session_id)? != *expected
+    {
+      return Ok(None);
+    }
+    let path = self.chat_events_path(session_id);
+    #[cfg(any(test, feature = "write-faults"))]
+    self.fail_chat_append(session_id, event, &path)?;
+    let before = file_signature(&path)?.map(|(_, signature)| signature);
+    let appended = append_event(&path, event);
+    // The count moves after every attempt: an append whose sync fails can still have written its line.
+    self.note_history_change();
+    let line_bytes = appended?;
+    self.record_appended_line_count(&path, before, line_bytes)?;
+    let compact = ChatEvent::from_value(event);
+    let mut cached_events = None;
+    if let Some(cached) = cache.as_mut() {
+      Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
+      lock(&self.run_facts_memo, "run facts memo mutex").refresh_events(&cached.identity, Arc::clone(&cached.events));
+      cached_events = Some(cached.events.len());
+    }
+    if let Some(events) = cached_events {
+      self.cached_events_changed(session_id, events);
+    }
+    let kind = compact.get("type").and_then(CompactValue::as_str);
+    drop(cache);
+    if !self.note_tree_state_event(session_id, kind) {
+      self.refresh_tree_index_input(session_id)?;
+    }
+    // A click on a Waiting on you item moves the row's waiting flag, which the next sidebar poll reads from a fresh
+    // probe. Every other append leaves the flag where it is.
+    if kind == Some(charliebot_core::event_types::USER)
+      && !crate::waiting_clicks::status_waiting_clicks(&compact, session_id).is_empty()
+    {
+      crate::sidebar_state::mark_sidebar_dirty(session_id);
+    }
+    Ok(Some(compact))
+  }
+
+  /// Record the count this append makes while the memo still names the file version it grew.
+  pub(crate) fn record_appended_line_count(
+    &self,
+    path: &Path,
+    before: Option<FileSignature>,
+    line_bytes: usize,
+  ) -> StoreResult<()> {
+    let Some(before) = before else { return Ok(()) };
+    let Some((held_signature, mut index)) =
+      lock(&self.event_read_caches, "event read cache mutex").count.held(&path.to_path_buf())
+    else {
+      return Ok(());
+    };
+    if held_signature != before {
+      return Ok(());
+    }
+    let Some((_, after)) = file_signature(path)? else { return Ok(()) };
+    if after.size != before.size.saturating_add(line_bytes as u64) {
+      return Ok(());
+    }
+    let separator = u64::from(!ends_with_newline(path, before.size)?);
+    index.record_append(before.size + separator);
+    lock(&self.event_read_caches, "event read cache mutex").count.record(path.to_path_buf(), after, index);
+    Ok(())
+  }
+}

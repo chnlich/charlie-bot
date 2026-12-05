@@ -421,6 +421,8 @@ pub struct Store {
   pub(crate) sealed_prompt_changes: StdMutex<HashMap<String, SealedPromptChanges>>,
   /// Chat-history walks that read a node's facts from its files without caching them.
   pub(crate) history_fact_walks: AtomicU64,
+  /// Archive files that those walks opened and read backward.
+  pub(crate) history_fact_walk_archives: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
   pub(crate) task_tree_activity_calls: AtomicU64,
@@ -535,6 +537,7 @@ impl Store {
       run_facts_by_session: StdMutex::new(HashMap::new()),
       sealed_prompt_changes: StdMutex::new(HashMap::new()),
       history_fact_walks: AtomicU64::new(0),
+      history_fact_walk_archives: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),

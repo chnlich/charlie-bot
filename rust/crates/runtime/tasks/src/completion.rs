@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::git;
+use crate::initiator_notice;
 use crate::midturn_delivery;
 use crate::review_text;
 use crate::worker_processes;
@@ -1948,43 +1949,6 @@ impl TaskCompletion {
     Ok(pending)
   }
 
-  /// Admit one notice from `session_id` to its initiator under `notice_id`, then wake the initiator. `content` builds
-  /// the text from the session's name. A task without an initiator has no one to tell. An archived initiator takes no
-  /// new input, so the notice is skipped and logged, as the archived-task report is.
-  async fn notify_initiator(
-    &self,
-    session_id: &str,
-    notice_id: &str,
-    content: impl FnOnce(&str) -> String,
-  ) -> StoreResult<()> {
-    let meta = self.store().load_task_meta(session_id).await?;
-    let Some(initiator) = meta.task_parent_id.as_deref() else {
-      return Ok(());
-    };
-    let content = content(&meta.name);
-    let fields = json!({
-      (event_types::INPUT_ID): notice_id,
-      (event_types::FROM_SESSION): session_id,
-      (event_types::FROM_SESSION_NAME): meta.name,
-    });
-    let dispatcher = self.dispatcher()?;
-    match dispatcher.admit_input(initiator, event_types::AGENT_MESSAGE, &content, ACTOR_AGENT, fields).await {
-      Ok(_) => dispatcher.dispatch_pending(initiator).await.map(|_| ()),
-      Err(StoreError::Archived(message)) => {
-        tracing::info!(
-          target: "charliebot_tasks",
-          session_id,
-          initiator,
-          notice_id,
-          error = %message,
-          "initiator_notice_skipped_archived"
-        );
-        Ok(())
-      }
-      Err(error) => Err(error),
-    }
-  }
-
   /// Tell the initiator of a worker that the worker's run ended with pending triggers of its own.
   async fn notify_initiator_of_pending_triggers(
     &self,
@@ -1993,8 +1957,11 @@ impl TaskCompletion {
     triggers: &[PendingTrigger],
   ) -> StoreResult<()> {
     let notice_id = control_events::stable_trigger_pause_notice_id(session_id, run_id);
-    self
-      .notify_initiator(session_id, &notice_id, |name| {
+    initiator_notice::notify(
+      &self.features,
+      session_id,
+      &notice_id,
+      |name| {
         let waits = triggers
           .iter()
           .map(|trigger| {
@@ -2008,8 +1975,10 @@ impl TaskCompletion {
            one fires:\n{waits}\nDecide whether to wait for them or to cancel the task.",
           triggers.len()
         )
-      })
-      .await
+      },
+      |_| {},
+    )
+    .await
   }
 
   /// Tell the initiator of a child manager that its turn `run_id` ended with `error`, the error text. `consumed` holds
@@ -2023,14 +1992,7 @@ impl TaskCompletion {
     consumed: &[String],
     closing: &str,
   ) -> StoreResult<()> {
-    let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
-    let consumed_block =
-      if consumed.is_empty() { String::new() } else { format!("Consumed input:\n{}\n", consumed.join("\n")) };
-    self
-      .notify_initiator(session_id, &notice_id, |name| {
-        format!("Manager {name} ({session_id}) ended run {run_id} with an error:\n{error}\n{consumed_block}{closing}")
-      })
-      .await
+    initiator_notice::notify_run_error(&self.features, session_id, run_id, error, consumed, closing, |_| {}).await
   }
 
   /// Tell the initiator of a child session that one of the child's turn-end checks left a notice on a turn with no
@@ -2044,11 +2006,14 @@ impl TaskCompletion {
     notice: &str,
   ) -> StoreResult<()> {
     let notice_id = control_events::stable_turn_notice_id(session_id, notice_event_id);
-    self
-      .notify_initiator(session_id, &notice_id, |name| {
-        format!("Session {name} ({session_id}) left a notice from turn-end check {check}:\n{notice}")
-      })
-      .await
+    initiator_notice::notify(
+      &self.features,
+      session_id,
+      &notice_id,
+      |name| format!("Session {name} ({session_id}) left a notice from turn-end check {check}:\n{notice}"),
+      |_| {},
+    )
+    .await
   }
 
   /// Apply successful-run close requests and ordinary worker delivery follow-ups for a run's live end.

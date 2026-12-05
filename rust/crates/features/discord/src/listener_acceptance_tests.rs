@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use charliebot_chat_threads::listener::arrival::home_of;
 use charliebot_chat_threads::listener::attach::attach;
 use charliebot_chat_threads::listener::own_post;
+use charliebot_chat_threads::listener::reply::stored_message_id;
 use charliebot_chat_threads::listener::turn;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::run_token::RunTokenClaims;
@@ -363,4 +364,21 @@ async fn a_discord_link_attaches_its_thread_and_a_malformed_link_is_refused_by_n
     .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert!(refused.to_string().contains("names no Slack, Discord or Feishu place"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_stored_thread_message_is_found_under_the_discord_thread_key() {
+  let home = Home::new(true).await;
+  describe_places(&home);
+  listen_thread(&home, "s-key", THREAD, Some("999")).await;
+  let id = recent_snowflake(10);
+  let payload = message(&id, THREAD, ALLOWED_USER, false, "a stored thread reply");
+  assert_eq!(
+    handle_message_create(&payload, &home.features, discord_client(&home), BOT_USER).await.unwrap(),
+    Some("s-key".to_string())
+  );
+
+  // The stored block names the thread by `thread_id`, the key the Discord listener reads the thread by.
+  let event = stored_event(&home, "s-key", "a stored thread reply");
+  assert_eq!(stored_message_id(&DISCORD, &event, THREAD).as_deref(), Some(id.as_str()));
 }

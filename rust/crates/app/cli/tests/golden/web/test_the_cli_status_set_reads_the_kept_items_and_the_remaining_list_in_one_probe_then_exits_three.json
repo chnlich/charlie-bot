@@ -39,6 +39,15 @@
   {
    "status": 200,
    "body": {
+    "web_status": {"waiting": []},
+    "descendants": [],
+    "children": [],
+    "derived_waiting": []
+   }
+  },
+  {
+   "status": 200,
+   "body": {
     "item_sha256": "digest"
    }
   },
@@ -67,6 +76,17 @@
      "session_id": "abc",
      "text": "{\"waiting\": [{\"text\": \"Approve the deploy\", \"context\": \"The release is ready now. Options are deploy or wait; deploy is recommended.\", \"link\": null}], \"remaining\": [\"Milestone revised\"]}"
     }
+   },
+   {
+    "method": "GET",
+    "path": "/api/internal/web/status",
+    "query": "session_id=abc",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": null
+    },
+    "body": null
    },
    {
     "method": "POST",

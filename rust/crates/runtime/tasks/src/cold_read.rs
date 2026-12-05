@@ -12,13 +12,15 @@ use charliebot_agents::backend_pool;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::{backend_types, one_shot_text};
 use charliebot_core::config::CallClass;
-use charliebot_core::text_repr::{self, JsonStyle};
+use charliebot_core::text_repr;
 use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use charliebot_registry::backend::LaunchArgs;
 use serde_json::Value;
 
+use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_trim::sanitize_page_source;
 use crate::spawner_prompt;
+use crate::waiting_block;
 
 /// The cold-reader template under `prompts/`.
 pub const PROMPT_FILENAME: &str = "cold_read.md";
@@ -129,9 +131,6 @@ impl ColdReadRow {
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, in registry order.
 pub const RECORDED_NAMES: &[&str] = &[REPLY, ASK, SETTLE, REMAINING];
-/// The item JSON an ask probe carries: non-ASCII characters unescaped, two-space indentation.
-const ITEM_JSON: JsonStyle =
-  JsonStyle { ensure_ascii: false, sort_keys: false, item_separator: ",", key_separator: ": ", indent: Some(2) };
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -304,23 +303,31 @@ pub fn settle_probe_input(items: &Value, turn_text: &str, questions: &str) -> St
   format!("{}\n\n{turn_text}\n\n{questions}", text_repr::json_dumps(items, &ITEM_JSON))
 }
 
-/// The Remaining probe's whole input: the prospective list as JSON, the previous list when this set replaced it,
-/// then the turn's record, then the questions (`remaining_probe_input`), joined by blank lines.
-pub fn remaining_probe_input(remaining: &Value, previous: Option<&Value>, turn_text: &str, questions: &str) -> String {
-  format!("{}\n\n{turn_text}\n\n{questions}", remaining_lists(remaining, previous))
+/// The Remaining probe's whole input: the prospective list as JSON, the previous list when this set replaced it, the
+/// Waiting on you items, then the turn's record, then the questions (`remaining_probe_input`), joined by blank lines.
+pub fn remaining_probe_input(
+  remaining: &Value,
+  previous: Option<&Value>,
+  waiting: &Value,
+  turn_text: &str,
+  questions: &str,
+) -> String {
+  format!("{}\n\n{turn_text}\n\n{questions}", remaining_lists(remaining, previous, waiting))
 }
 
-/// The Remaining lists one probe input reads: the prospective list as JSON, then `Previous remaining: ...` when
-/// this set replaced the list, a clear to an empty list included.
-fn remaining_lists(remaining: &Value, previous: Option<&Value>) -> String {
-  match previous {
-    Some(previous) => format!(
-      "{}\nPrevious remaining: {}",
-      text_repr::json_dumps(remaining, &ITEM_JSON),
-      text_repr::json_dumps(previous, &ITEM_JSON)
-    ),
-    None => text_repr::json_dumps(remaining, &ITEM_JSON),
-  }
+/// The Remaining lists one probe input reads: the prospective list as JSON, the last item's line (`none` for an empty
+/// list), the previous list when this set replaced it, then the Waiting on you block (`waiting_block::render`).
+fn remaining_lists(remaining: &Value, previous: Option<&Value>, waiting: &Value) -> String {
+  let last = match remaining.as_array().and_then(|items| items.last()) {
+    Some(item) => text_repr::json_dumps(item, &ITEM_JSON),
+    None => "none".to_string(),
+  };
+  let previous = match previous {
+    Some(previous) => format!("\nPrevious remaining: {}", text_repr::json_dumps(previous, &ITEM_JSON)),
+    None => String::new(),
+  };
+  let list = text_repr::json_dumps(remaining, &ITEM_JSON);
+  format!("{list}\nLast remaining item: {last}{previous}\n{}", waiting_block::render(waiting))
 }
 
 /// The settle probe's whole input with the Remaining cold read appended, so the turn's one settle probe also asks
@@ -330,13 +337,14 @@ pub fn settle_probe_input_with_remaining(
   turn_text: &str,
   remaining: &Value,
   previous: Option<&Value>,
+  waiting: &Value,
   questions: &str,
   remaining_questions: &str,
 ) -> String {
   format!(
     "{}\n\n{}\n\n{remaining_questions}",
     settle_probe_input(items, turn_text, questions),
-    remaining_lists(remaining, previous)
+    remaining_lists(remaining, previous, waiting)
   )
 }
 
@@ -1115,22 +1123,27 @@ mod tests {
   }
 
   #[test]
-  fn the_remaining_probe_input_is_the_lists_then_the_turn_record_then_the_questions() {
+  fn the_remaining_probe_input_is_the_lists_then_the_waiting_items_then_the_turn_record_then_the_questions() {
     let input = remaining_probe_input(
       &serde_json::json!(["Revised milestone"]),
       Some(&serde_json::json!(["Milestone"])),
+      &serde_json::json!([{"text": "Decide", "context": "The line waits."}]),
       "[2026-01-01T00:00:00] agent: done",
       "questions",
     );
     assert!(input.starts_with("[\n  \"Revised milestone\"\n]"), "{input}");
-    assert!(input.contains("\nPrevious remaining: [\n  \"Milestone\"\n]"), "{input}");
+    assert!(input.contains("\nPrevious remaining: [\n  \"Milestone\"\n]\nWaiting on you: [\n  {"), "{input}");
     assert!(input.ends_with("\n\n[2026-01-01T00:00:00] agent: done\n\nquestions"), "{input}");
   }
 
   #[test]
-  fn the_remaining_probe_input_carries_no_previous_line_when_the_list_is_unchanged() {
-    let input = remaining_probe_input(&serde_json::json!(["Milestone"]), None, "turn", "questions");
-    assert!(input.starts_with("[\n  \"Milestone\"\n]\n\nturn\n\nquestions"), "{input}");
+  fn the_remaining_probe_input_carries_no_previous_line_and_an_empty_waiting_block_when_none_is_listed() {
+    let input =
+      remaining_probe_input(&serde_json::json!(["Milestone"]), None, &serde_json::json!([]), "turn", "questions");
+    assert!(input.starts_with("[\n  \"Milestone\"\n]\nLast remaining item: \"Milestone\"\n"), "{input}");
+    assert!(input.contains("\nWaiting on you: []\n\nturn\n\nquestions"), "{input}");
+    let empty = remaining_probe_input(&serde_json::json!([]), None, &serde_json::json!([]), "turn", "questions");
+    assert!(empty.starts_with("[]\nLast remaining item: none\n"), "{empty}");
   }
 
   #[test]
@@ -1141,6 +1154,7 @@ mod tests {
       "[2026-01-01T00:00:00] agent: done",
       &serde_json::json!(["Milestone"]),
       Some(&serde_json::json!([])),
+      &serde_json::json!([]),
       "settle questions",
       "remaining questions",
     );
@@ -1148,7 +1162,7 @@ mod tests {
     assert!(input.contains("Previous remaining: []"), "{input}");
     let (_, tail) = input.split_once("settle questions").expect("the settle questions come first");
     assert!(tail.contains("\n\n[\n  \"Milestone\"\n]"), "{tail}");
-    assert!(tail.contains("Previous remaining: []"), "{tail}");
+    assert!(tail.contains("Previous remaining: []\nWaiting on you: []"), "{tail}");
     assert!(tail.ends_with("remaining questions"), "{tail}");
     let without = settle_probe_input(&items, "turn", "questions");
     assert!(!without.contains("Milestone"), "the settle probe input stays unchanged without remaining: {without}");

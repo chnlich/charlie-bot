@@ -32,6 +32,15 @@
   {
    "status": 200,
    "body": {
+    "web_status": {"waiting": []},
+    "descendants": [],
+    "children": [],
+    "derived_waiting": []
+   }
+  },
+  {
+   "status": 200,
+   "body": {
     "remaining_sha256": "digest"
    }
   }
@@ -54,6 +63,17 @@
      "session_id": "abc",
      "text": "{\"remaining\": [\"Milestone revised\"]}"
     }
+   },
+   {
+    "method": "GET",
+    "path": "/api/internal/web/status",
+    "query": "session_id=abc",
+    "headers": {
+     "Authorization": null,
+     "X-CharlieBot-Caller-Session": null,
+     "Content-Type": null
+    },
+    "body": null
    },
    {
     "method": "POST",

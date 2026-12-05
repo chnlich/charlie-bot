@@ -328,6 +328,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
           &turn_text,
           &json!(remaining_list),
           previous_remaining.as_ref().map(|previous| json!(previous)).as_ref(),
+          &remaining_read_waiting(&text, &session_id)?,
           &questions,
           &remaining_questions,
         )
@@ -375,6 +376,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     let probe_prompt = cold_read::remaining_probe_input(
       &json!(remaining_list),
       previous_remaining.as_ref().map(|previous| json!(previous)).as_ref(),
+      &remaining_read_waiting(&text, &session_id)?,
       &turn_text,
       &questions,
     );
@@ -470,6 +472,27 @@ fn status_show(args: &SessionArgs) -> Result<(), CliExit> {
 /// The status response the `show` and `set` verbs read.
 fn status_read(session_id: &str) -> Result<Value, CliExit> {
   client::get(STATUS_PATH, Some(vec![("session_id".to_string(), session_id.to_string())]))
+}
+
+/// The Waiting on you items a Remaining read judges: the set file's `waiting` when the file names one, else the stored
+/// status's list.
+fn remaining_read_waiting(text: &str, session_id: &str) -> Result<Value, CliExit> {
+  let set: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
+  let stored = status_read(session_id)?;
+  waiting_for_read(&set, field(&stored, event_types::WEB_STATUS)?)
+}
+
+/// The waiting items for a Remaining read, given the set file and the stored status (`null` when none is stored). The
+/// set file's `waiting` takes precedence when it names a list, as `unread_waiting` applies it. A `null` names no list,
+/// so the stored list applies.
+fn waiting_for_read(set: &Value, stored: &Value) -> Result<Value, CliExit> {
+  if let Some(waiting) = set.get(WAITING_FIELD).filter(|waiting| !waiting.is_null()) {
+    return Ok(waiting.clone());
+  }
+  if stored.is_null() {
+    return Ok(json!([]));
+  }
+  Ok(field(stored, WAITING_FIELD)?.clone())
 }
 
 /// The non-empty Now value named by a status file, or no Now check for a missing or empty value.
@@ -642,9 +665,9 @@ fn anyhow_exit(error: anyhow::Error) -> CliExit {
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use serde_json::{Value, json};
 
-  use super::{render_status, requested_now, should_cold_read_now};
+  use super::{render_status, requested_now, should_cold_read_now, waiting_for_read};
 
   /// A GET result for a status that carries `status` and no descendant, child or derived rows.
   fn status_result(status: serde_json::Value) -> serde_json::Value {
@@ -708,5 +731,16 @@ mod tests {
     assert!(!should_cold_read_now("Unchanged", &status_result(json!({"now": "Unchanged"}))).unwrap());
     assert!(should_cold_read_now("Changed", &status_result(json!({"now": "Unchanged"}))).unwrap());
     assert!(should_cold_read_now("First Now", &status_result(serde_json::Value::Null)).unwrap());
+  }
+
+  #[test]
+  fn the_remaining_read_takes_the_set_files_waiting_items_else_the_stored_ones_else_none() {
+    let stored = json!({"waiting": [{"text": "Stored", "context": "Old context."}]});
+    let set = json!({"waiting": [{"text": "Decide", "context": "The line waits.", "link": "x"}]});
+    assert_eq!(waiting_for_read(&set, &stored).unwrap(), set["waiting"]);
+    assert_eq!(waiting_for_read(&json!({"waiting": []}), &stored).unwrap(), json!([]));
+    assert_eq!(waiting_for_read(&json!({"goal": "Ship"}), &stored).unwrap(), stored["waiting"]);
+    assert_eq!(waiting_for_read(&json!({"waiting": null}), &stored).unwrap(), stored["waiting"]);
+    assert_eq!(waiting_for_read(&json!({"goal": "Ship"}), &Value::Null).unwrap(), json!([]));
   }
 }

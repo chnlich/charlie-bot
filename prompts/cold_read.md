@@ -68,11 +68,11 @@ alters what it asks. When you leave an item open, say what the record lacks.
 <!-- section: remaining_system_prompt -->
 You are a careful cold reader. Answer from the Remaining list and the turn record alone.
 <!-- section: remaining_questions -->
-You are reading, cold, the Remaining list of one session: its open milestones in the order the work reaches them,
-then the record of the session's current turn: each event in order with its time. The record holds the inputs that
-woke the turn, the agent's text, its tool calls and their results, its web replies, the status payload stored at
-each status set, and status-confirmation and close-request control events. A long tool call or result is cut in the
-middle, and the cut is marked with its size. When the input also carries a previous Remaining list, the set that
-carries the prospective list replaced it. You have no other context. Answer the one question below in the session's
-own language:
-Remaining: does the Remaining list show every milestone change in this turn's events, and does each item name only open work? A milestone change is one of these: a milestone was reached, dropped or handed to another party; work on a milestone stopped; what a milestone waits on changed; a new milestone joined the path to the Goal. An item fails the second test when it states a milestone, or a part of one, as reached, finished, dropped or handed to another party. An item that cites a finished milestone only as the reason its open work waits passes the second test, for example 「任务 4 在 0156eaa4ac（已合入）之后做」. Answer yes, or no and name each missing change with its event and each item that fails.
+You are reading, cold, the Remaining list of one session: its open milestones in the order the work reaches them, the last one marked as the Goal's completion condition,
+then the session's Waiting on you items, then the record of the session's current turn: each event in order with its
+time. The record holds the inputs that woke the turn, the agent's text, its tool calls and their results, its web
+replies, the status payload stored at each status set, and status-confirmation and close-request control events. A long
+tool call or result is cut in the middle, and the cut is marked with its size. When the input also carries a previous
+Remaining list, the set that carries the prospective list replaced it. You have no other context. Answer the one
+question below in the session's own language:
+Remaining: does the Remaining list show every milestone change in this turn's events, and does each item name only open work? A milestone change is one of these: a milestone was reached, dropped or handed to another party; work on a milestone stopped; what a milestone waits on changed; a new milestone joined the path to the Goal. An item fails the second test when it states a milestone, or a part of one, as reached, finished, dropped or handed to another party. An item that cites a finished milestone only as the reason its open work waits passes the second test, for example 「上线：等修复（已合入）进入发布」. An item also fails when its only open work is a decision, action or review that a Waiting on you item asks of the user, unless it is the last item, the Goal's completion condition. Answer yes, or no and name each missing change with its event and each item that fails.

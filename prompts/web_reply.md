@@ -62,7 +62,7 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - While the task is open and no close request is pending, every manager session with a Goal holds at least one Remaining item.
 - `web status set` and `confirm` store a status that has a Goal and no Remaining, and echo `remaining_missing: true`. When a status command echoes `remaining_missing: true`, set `remaining` in the same turn.
 - Write each open milestone as one item, in the order the work reaches it. The last item is the Goal's completion condition.
-- Each item names only open work, with its state and what it waits on: a job, a worker, a child session or the user. A finished milestone may appear in an item only as the reason the item's open work waits.
+- Each item names only open work, with its state and what it waits on: a job, a worker, a child session or the user. A finished milestone may appear in an item only as the reason the item's open work waits. An item whose only open work is a decision, action or review that a Waiting on you item already asks of the user stays out of Remaining, except the last item, the Goal's completion condition.
 - Date an item only from a basis: a user deadline, a scheduled run or a dated prerequisite. Otherwise, state in the item that it has no date.
 - When this turn's events show a milestone change, set `remaining` again in this turn. A milestone change is one of these: a milestone was reached, dropped or handed to another party; work on a milestone stopped; what a milestone waits on changed; a new milestone joined the path to the Goal.
 - A milestone that is reached, dropped or handed to another party leaves Remaining in the turn whose events show that change.

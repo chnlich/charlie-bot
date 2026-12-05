@@ -97,6 +97,9 @@ async fn send(
   closing: &str,
   part: &str,
 ) -> anyhow::Result<()> {
+  if features.store.load_task_meta(session_id).await?.task_parent_id.is_none() {
+    return Ok(());
+  }
   let lines = inputs.iter().map(consumed_line).collect::<anyhow::Result<Vec<_>>>()?;
   let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
   initiator_notice::notify_run_error(features, session_id, run_id, error, &lines, closing, |parent_id| {

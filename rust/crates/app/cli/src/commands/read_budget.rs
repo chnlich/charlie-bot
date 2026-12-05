@@ -47,6 +47,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
+use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
@@ -383,8 +384,8 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
     file.insert("content".to_string(), json!(notice));
   }
   json!({
-    "hookSpecificOutput": {
-      "hookEventName": claude_launch::POST_TOOL_USE_HOOK_EVENT,
+    (HOOK_SPECIFIC_OUTPUT_FIELD): {
+      (HOOK_EVENT_NAME_FIELD): claude_launch::POST_TOOL_USE_HOOK_EVENT,
       "updatedToolOutput": Value::Object(map)
     }
   })
@@ -393,9 +394,9 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
 /// The over-budget notice decision for a failure or a non-withholdable tool's output.
 fn notice_decision(hook_event: &str, notice: &str) -> Value {
   json!({
-    "hookSpecificOutput": {
-      "hookEventName": hook_event,
-      "additionalContext": notice
+    (HOOK_SPECIFIC_OUTPUT_FIELD): {
+      (HOOK_EVENT_NAME_FIELD): hook_event,
+      (ADDITIONAL_CONTEXT_FIELD): notice
     }
   })
 }

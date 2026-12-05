@@ -34,6 +34,7 @@ use charliebot_cli_common::json_out;
 use charliebot_core::config;
 use charliebot_core::event_types::{ASSISTANT, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH, TOOL_USE};
 use charliebot_core::home;
+use charliebot_core::hooks::{ADDITIONAL_CONTEXT_FIELD, HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD};
 use charliebot_core::json_loads;
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_regex;
@@ -154,9 +155,9 @@ fn run(session: &str, slot: i64, run_id: Option<&str>) -> Result<(), String> {
 
 fn hook_json(part: &str) -> Value {
   json!({
-    "hookSpecificOutput": {
-      "hookEventName": claude_launch::SESSION_START_HOOK_EVENT,
-      "additionalContext": part
+    (HOOK_SPECIFIC_OUTPUT_FIELD): {
+      (HOOK_EVENT_NAME_FIELD): claude_launch::SESSION_START_HOOK_EVENT,
+      (ADDITIONAL_CONTEXT_FIELD): part
     }
   })
 }

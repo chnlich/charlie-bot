@@ -1824,6 +1824,26 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::git::REMOTE_NAME`, the remote that the clones fetch from and push to.",
   },
+  OwnerRow {
+    name: "hookSpecificOutput",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::hooks::HOOK_SPECIFIC_OUTPUT_FIELD`, the envelope key of a hook answer.",
+  },
+  OwnerRow {
+    name: "hookEventName",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::hooks::HOOK_EVENT_NAME_FIELD`, the key that names the hook event in an answer.",
+  },
+  OwnerRow {
+    name: "permissionDecision",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::hooks::PERMISSION_DECISION_FIELD`, the key of a hook answer's allow or deny decision.",
+  },
+  OwnerRow {
+    name: "additionalContext",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::hooks::ADDITIONAL_CONTEXT_FIELD`, the key of the context a hook answer adds.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

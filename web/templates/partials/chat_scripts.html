@@ -42,5 +42,7 @@
   <script>{% include 'js/sidebar/session-menus.js' %}</script>
   <script>{% include 'js/chat/input.js' %}</script>
   <script>{% include 'js/websocket-handlers.js' %}</script>
-  <script>{% include 'js/app.js' %}</script>
+  {#- The page parts' scripts load before app.js starts the first render: a round group that render builds carries
+      the buttons the features registered in their parts, so a feature's registration must run first. #}
   {% for part in page_parts('scripts') %}{% include part %}{% endfor %}
+  <script>{% include 'js/app.js' %}</script>

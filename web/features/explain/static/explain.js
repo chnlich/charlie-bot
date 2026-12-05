@@ -4,84 +4,6 @@
 (function() {
   const Chat = globalThis.Chat;
   const escapeHtmlAttr = Chat.escapeHtmlAttr;
-  const escapeJsSingleQuoted = Chat.escapeJsSingleQuoted;
-
-// The lightbulb icon and the pending spinner: the four button states (none /
-// pending / ready / error) differ in icon and color class only. The state
-// applier swaps the button's inner SVG and never rebuilds the button itself.
-const EXPLAIN_BULB_SVG = cbIcon('explain', 14);
-const EXPLAIN_SPINNER_SVG = cbIcon('loading', 14, 'animate-spin');
-const EXPLAIN_TITLE = 'Explain this round with a chosen model';
-
-// Every button state with the color class and icon it paints. The server and the
-// status map can name only these states, so a value outside the table breaches
-// the contract and the lookup throws instead of painting a fallback.
-const EXPLAIN_STATE_VISUALS = {
-  none: {color: 'text-slate-500', icon: EXPLAIN_BULB_SVG},
-  pending: {color: 'text-amber-400', icon: EXPLAIN_SPINNER_SVG},
-  ready: {color: 'text-amber-400', icon: EXPLAIN_BULB_SVG},
-  error: {color: 'text-red-400', icon: EXPLAIN_BULB_SVG},
-};
-
-function explainStateVisual(state) {
-  if (!Object.hasOwn(EXPLAIN_STATE_VISUALS, state)) {
-    throw new Error('unknown explain state: ' + state);
-  }
-  return EXPLAIN_STATE_VISUALS[state];
-}
-
-// The persisted truth of this session's explain entries, as the /explain/status
-// summary shape ({upto: {state, backend, generated_at}}). Read at render time by
-// renderExplainButton, exactly like the round ratings above — turns the engine
-// materializes after the status load still land with their real state.
-let activeExplainStatuses = {};
-
-function setActiveExplainStatuses(statuses) {
-  activeExplainStatuses = statuses || {};
-}
-
-function getExplainStatus(eventIndex) {
-  return activeExplainStatuses[String(eventIndex)] || null;
-}
-
-function explainButtonState(eventIndex) {
-  const status = getExplainStatus(eventIndex);
-  return status ? status.state : 'none';
-}
-
-// A button whose state is unchanged is not written: a status load repaints every round, and a write to a round's
-// button replaces that button's markup and so rewrites the round's node.
-function applyExplainButtonVisual(btn, state) {
-  if (btn.dataset.explainState === state) return;
-  const visual = explainStateVisual(state);
-  btn.dataset.explainState = state;
-  btn.classList.remove('text-slate-500', 'text-amber-400', 'text-red-400');
-  btn.classList.add(visual.color);
-  btn.innerHTML = visual.icon;
-}
-
-function renderExplainButton(sessionId, eventIndex) {
-  const state = explainButtonState(eventIndex);
-  const visual = explainStateVisual(state);
-  const sessionArg = escapeJsSingleQuoted(sessionId);
-  return '<button type="button" data-explain-state="' + state + '"'
-    + ' onclick="explainSession(\'' + sessionArg + '\', ' + eventIndex + ')"'
-    + ' class="explain-toggle p-0.5 ' + visual.color + '"'
-    + ' title="' + EXPLAIN_TITLE + '">'
-    + visual.icon
-    + '</button>';
-}
-
-// Paint every rendered round group's button from the active status map. Groups
-// the turn engine materializes later read the map at render time. This covers
-// the ones already in the DOM when a status load or WS frame lands.
-function applyExplainStatusesToDom(root) {
-  root.querySelectorAll('.explain-toggle[data-explain-state]').forEach((btn) => {
-    const group = btn.closest('.round-buttons');
-    const eventIndex = group && group.dataset.roundEventIndex;
-    if (eventIndex != null) applyExplainButtonVisual(btn, explainButtonState(eventIndex));
-  });
-}
 
 // The round's one button group on the page: Everything hosts it on the round's
 // separator line, For you in the last reply bubble's time row.
@@ -280,9 +202,13 @@ async function loadExplainStatuses({sessionId, isCurrent}) {
   }
 }
 
-// The explain button sits in every round's button group, and its panel opens
-// under the group's host: the Everything separator line, or the For-you reply bubble.
-Chat.registerSeparatorButton(renderExplainButton, applyExplainStatusesToDom);
+// The explain button (explain-button.js) sits in every round's button group; its panel opens under the group's host:
+// the Everything separator line, or the For-you reply bubble. The button's click opens the explain dialog for its round.
+// The handler is delegated, so a button the page built before this module loaded works from its first click.
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest('.explain-toggle');
+  if (btn) explainSession(btn.dataset.sessionId, Number(btn.dataset.explainEvent));
+});
 const toggleExplainPanelTracked = Chat.registerSeparatorPanel({
   panelClass: 'explain-panel',
   toggleSelector: '.explain-toggle',
@@ -306,25 +232,12 @@ const GLOBALS = {
 };
 Chat.wire(GLOBALS, {});
 
-// The page fetches this module after its document, so the rounds it decorates are usually rendered by the
-// time it lands. Their button groups were built before the registration above, so they carry no explain
-// button. Add the button to each rendered group and paint its state. Read the statuses of the session the
-// page shows when its session-data-load event has already fired.
-if (document.readyState !== 'loading') {
-  if (SESSION_ID) {
-    document.querySelectorAll('.round-buttons[data-round-event-index]').forEach((group) => {
-      if (group.querySelector('.explain-toggle')) return;
-      // The button goes where a fresh group puts it: after the separator buttons the page registered before this
-      // module, and before the round's rating buttons. A group built with a different order no longer matches its
-      // fresh build, so the For-you projection would replace it.
-      const html = renderExplainButton(SESSION_ID, Number(group.dataset.roundEventIndex));
-      const rating = group.querySelector('[data-round-rating]');
-      if (rating !== null) rating.insertAdjacentHTML('beforebegin', html);
-      else group.insertAdjacentHTML('beforeend', html);
-    });
-    Chat.repaintRoundButtons(document);
-    if (!sessionDataLoaded) loadExplainStatuses({sessionId: SESSION_ID, isCurrent: () => true});
-  }
+// The page fetches this module after its document, so the session-data-load event may have fired before the
+// listener above existed. Then this module reads the shown session's statuses itself. A document still parsing
+// leaves the read to that event. The rounds carry their buttons already: explain-button.js registered them before
+// the first render, so this module writes no node of a round.
+if (document.readyState !== 'loading' && SESSION_ID) {
+  loadExplainStatuses({sessionId: SESSION_ID, isCurrent: () => true});
 }
 
 })();

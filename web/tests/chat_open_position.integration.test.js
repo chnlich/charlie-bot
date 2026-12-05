@@ -44,7 +44,14 @@ function turn(prefix, i, extra = {}) {
 // Mirrors transcriptRig in chat_scroll_reading_position.test.js: a chat
 // container with the turn engine supported, driving the real renderSessionView
 // with a master session's bootstrap payload.
-function openRig({messages, session = {}, thinkingSince = null, pendingDraft = null, clientHeight = CLIENT_HEIGHT} = {}) {
+function openRig({
+  messages,
+  session = {},
+  thinkingSince = null,
+  pendingDraft = null,
+  clientHeight = CLIENT_HEIGHT,
+  stored = false,
+} = {}) {
   const root = new FakeElement('DIV', {id: 'messages', className: 'space-y-3'});
   root.clientHeight = clientHeight;
   installScrollTopClamp(root);
@@ -90,7 +97,7 @@ function openRig({messages, session = {}, thinkingSince = null, pendingDraft = n
   if (payloadSession.profile === 'worker') {
     payload.worker_summary = {task_state: 'open', runs: [], closing: {}};
   }
-  context.renderSessionView(payload);
+  context.renderSessionView(payload, {stored});
   const engine = context.Chat.activeTurnEngineFor(root);
   assert.ok(engine && engine.alive, 'the turn engine mounted for the open');
   return {context, root, engine, timers};
@@ -315,4 +322,58 @@ test('openMountOptions anchors the last assistant message and defaults otherwise
   assert.equal(
       openMountOptions(session, data, [eMsg('user', 'h1', 'question')]),
       null, 'no assistant message');
+});
+
+// Counts the list's writes from now on: each child it adds, removes or replaces, and each scrollTop write that moves
+// the position. The engine writes its list through these instance methods and the scroll setter, so a wrapper on the
+// list sees every write the engine makes.
+function countListWrites(root) {
+  const writes = {children: 0, scrolls: 0};
+  for (const name of ['appendChild', 'insertBefore', 'removeChild']) {
+    const original = root[name];
+    root[name] = function countedWrite(...args) {
+      writes.children++;
+      return original.apply(this, args);
+    };
+  }
+  const scroll = Object.getOwnPropertyDescriptor(root, 'scrollTop');
+  Object.defineProperty(root, 'scrollTop', {
+    configurable: true,
+    get() { return scroll.get.call(this); },
+    set(value) {
+      if (value !== scroll.get.call(this)) writes.scrolls++;
+      scroll.set.call(this, value);
+    },
+  });
+  return writes;
+}
+
+// A stored copy's first window is built before its paint, so the idle pass after the paint writes nothing to the list:
+// no child is replaced and no scroll position moves. The reader's anchored open and a bottom-pinned open both hold.
+test('a stored first screen writes no list child and no scroll position after its paint', () => {
+  const messages = [];
+  for (let i = 0; i < 30; i++) messages.push(...turn('p', i));
+  for (const thinkingSince of [null, '2026-04-02T10:00:00.000Z']) {
+    const {root, timers} = openRig({messages, thinkingSince, stored: true});
+    const writes = countListWrites(root);
+    settle(timers);
+    assert.deepEqual(writes, {children: 0, scrolls: 0},
+        `the idle pass after the paint (thinkingSince ${thinkingSince})`);
+  }
+});
+
+// The one insert that ends a stored first screen's catch-up adds its own message and moves no window member. A window
+// sized from the paint's estimates would shrink here, removing and re-inserting the rows above the reader.
+test('the insert that completes a stored first screen adds only its own node', () => {
+  const messages = [];
+  for (let i = 0; i < 30; i++) messages.push(...turn('p', i));
+  for (const thinkingSince of [null, '2026-04-02T10:00:00.000Z']) {
+    const {root, timers, engine} = openRig({messages, thinkingSince, stored: true});
+    settle(timers);
+    const writes = countListWrites(root);
+    engine.appendMessage(eMsg('assistant', 'missed1', 'a missed answer', {event_index: 2000}));
+    settle(timers);
+    assert.ok(writes.children <= 2,
+        `the insert writes ${writes.children} list children (thinkingSince ${thinkingSince})`);
+  }
 });

@@ -33,7 +33,7 @@ function responseHeaders({stored}) {
 // first screen, the list refresh and the socket's catch-up land. The Starred view is the list the refresh reads: it
 // has no workspace badges to answer beside it.
 function buildOpenHarness() {
-  const page = {requests: [], readPosts: [], log: []};
+  const page = {requests: [], readPosts: [], log: [], paints: []};
   const h = buildSwitchFlowHarness({
     rows: [makeSidebarRow('session-a', 'Alpha'), makeSidebarRow('session-b', 'Beta')],
     scrollHeight: 100,
@@ -75,9 +75,10 @@ function buildOpenHarness() {
   h.elements.set('session-list', createElement());
   h.context.currentFilter = 'starred';
   const paint = h.context.renderSessionView;
-  h.context.renderSessionView = (data) => {
+  h.context.renderSessionView = (data, options) => {
     page.log.push('paint ' + data.session.id);
-    return paint(data);
+    page.paints.push(options);
+    return paint(data, options);
   };
   return {h, page};
 }
@@ -125,6 +126,8 @@ test('a stored first screen paints its messages before the sidebar list refresh 
   const refreshedAt = page.log.indexOf('fetch ' + STARRED_URL);
   assert.ok(paintedAt >= 0 && refreshedAt >= 0, page.log.join(', '));
   assert.ok(paintedAt < refreshedAt, 'the messages paint before the list refresh is requested');
+  // The copy's paint names it as stored, so the turn engine builds its first window before the paint.
+  assert.equal(page.paints[0].stored, true, 'the copy paints with its stored flag');
 });
 
 test('the first screen\'s render announces its messages for the page\'s own timing', async () => {

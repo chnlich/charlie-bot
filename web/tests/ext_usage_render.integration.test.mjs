@@ -271,6 +271,22 @@ test('a session render paints the snapshot its first screen carries, before any 
   assert.ok(ext.strip.children.length > 0, 'the strip holds the rows the snapshot describes');
 });
 
+test('a session whose stored snapshot has no rows hides the strip the previous session showed', () => {
+  const ext = loadExtUsageScript({readyState: 'complete'});
+  ext.dispatch('charliebot:session-rendered', {
+    detail: {sessionId: 'session-a', messages: [], extUsage: {providers: {claude: scopedClaudeFixture()}}},
+  });
+  assert.equal(ext.strip.classList.contains('hidden'), false, 'the first session shows its strip');
+
+  ext.dispatch('charliebot:session-rendered', {
+    detail: {sessionId: 'session-b', messages: [], extUsage: {providers: {}}},
+  });
+
+  assert.equal(ext.strip.children.length, 0, 'the empty snapshot clears the rows');
+  assert.equal(ext.strip.classList.contains('hidden'), true, 'and hides the strip, not only its contents');
+  assert.equal(ext.chip.classList.contains('hidden'), true, 'the disclosure chip follows the strip');
+});
+
 test('mobile CSS selectors for the strip match the attributes the renderer emits', () => {
   const { context, strip } = loadExtUsageScript();
 

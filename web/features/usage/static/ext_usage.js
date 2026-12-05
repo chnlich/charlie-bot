@@ -559,9 +559,8 @@ function renderExtUsage(data) {
 
   strip.replaceChildren(...nodes);
   _extUsageRows = rows;
-  if (nodes.length > 0) {
-    strip.classList.remove('hidden');
-  }
+  // A snapshot with no rows hides the strip: its border and padding would otherwise frame an empty box.
+  strip.classList.toggle('hidden', nodes.length === 0);
   _syncExtUsageChrome(strip);
 }
 

@@ -21,6 +21,7 @@ mod sidebar;
 pub mod status;
 mod status_record;
 mod turn_contribution;
+mod waiting_id;
 
 pub use entry::register;
 pub use reply::visible_reply_chars;
@@ -385,12 +386,10 @@ mod tests {
       "remaining": ["Build", "Read back"],
       "waiting": [],
       "updated_at": "2026-11-19T00:00:00Z",
-      "waiting_version": "derived",
     });
     let mut values = Map::from_iter([(event_types::WEB_STATUS.to_string(), stored)]);
     assert_eq!(validate_session_fields(&mut values), None);
     assert_eq!(values[event_types::WEB_STATUS]["remaining"], json!(["Build", "Read back"]));
-    assert!(values[event_types::WEB_STATUS].get("waiting_version").is_none(), "a derived key is dropped");
 
     let trial_form = json!({"goal": "Ship", "remaining": [{"text": "Build", "done": true}]});
     let mut values = Map::from_iter([(event_types::WEB_STATUS.to_string(), trial_form)]);

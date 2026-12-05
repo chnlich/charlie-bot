@@ -25,11 +25,11 @@
               "context": "The line is ready. Options are fold or show; fold is recommended.",
               "link": null,
               "since": "2026-10-16T18:00:00Z",
-              "since_exact": true
+              "since_exact": true,
+              "item_id": "2592f44eeaa2fe16"
             }
           ],
-          "updated_at": "2026-10-16T21:00:00+00:00",
-          "waiting_version": "0123456789abcdef"
+          "updated_at": "2026-10-16T21:00:00+00:00"
         },
         "descendants": [
           {
@@ -42,7 +42,8 @@
                 "context": "The plan needs review. Options are approve or revise; revise is recommended.",
                 "link": "/x",
                 "since": "2026-10-16T18:00:00Z",
-                "since_exact": false
+                "since_exact": false,
+                "item_id": "94bdcf9ce39a850b"
               }
             ]
           }
@@ -53,7 +54,7 @@
     }
   ],
   "expect": {
-    "stdout": "Goal: Ship\nRemaining: Nothing\nNow: Testing (updated 2026-10-16T21:00:00+00:00)\nWaiting on you version: 0123456789abcdef\nWaiting on you:\n- Pick a layout\n  since: 2026-10-16T18:00:00Z\n  since_exact: true\n  context: The line is ready. Options are fold or show; fold is recommended.\n\nPanel child (d7645e8f)\n- Answer plan 5 (/x)\n  since: 2026-10-16T18:00:00Z\n  since_exact: false\n  context: The plan needs review. Options are approve or revise; revise is recommended.\n",
+    "stdout": "Goal: Ship\nRemaining: Nothing\nNow: Testing (updated 2026-10-16T21:00:00+00:00)\nWaiting on you:\n- Pick a layout\n  item_id: 2592f44eeaa2fe16\n  since: 2026-10-16T18:00:00Z\n  since_exact: true\n  context: The line is ready. Options are fold or show; fold is recommended.\n\nPanel child (d7645e8f)\n- Answer plan 5 (/x)\n  item_id: 94bdcf9ce39a850b\n  since: 2026-10-16T18:00:00Z\n  since_exact: false\n  context: The plan needs review. Options are approve or revise; revise is recommended.\n",
     "stderr": "",
     "exit": 0,
     "requests": [

@@ -46,6 +46,7 @@ use crate::task_tree_state::{
 pub use crate::task_tree_state::{NodeFacts, TaskFacts, TaskState, TaskTreeActivity, TaskTreeRow};
 use crate::trigger_files;
 use crate::waiting_clicks::status_waiting_clicks;
+use crate::waiting_item_id::web_status_item_ids;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 pub(crate) const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
@@ -3149,7 +3150,12 @@ fn fold_task_facts_from(
       ChatEventType::WebReply => {}
       ChatEventType::WebReplyNotice => {}
       ChatEventType::WebReplyCheck => {}
-      ChatEventType::WebStatus => {}
+      ChatEventType::WebStatus => {
+        // A click stays while its item stays on the list. An item that was removed, or whose own text, context or
+        // link changed, has a new id, so its click leaves the facts here.
+        let current = web_status_item_ids(event);
+        facts.clicked.retain(|id| current.contains(id));
+      }
       ChatEventType::TurnHooks => {}
       ChatEventType::ContinuationRan => {}
       ChatEventType::FeishuAck => {}
@@ -5010,22 +5016,20 @@ pub(crate) mod tests {
     let mut lines = vec!["[Status · Waiting on you]".to_string()];
     for index in 0..70 {
       lines.push(format!(
-        "{}. ▸ Waiting on you · session synthetic · list {:016x} · since 2026-11-06T16:50:57.752710Z · #{}",
+        "{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2026-11-06T16:50:57.752710Z",
         index + 1,
-        index,
-        index + 1
+        index
       ));
     }
     lines.push(
-      "71. ▸ Waiting on you · session another-session · list ffffffffffffffff · since 2026-11-06T16:50:57Z · #1"
-        .to_string(),
+      "71. ▸ Waiting on you · session another-session · item ffffffffffffffff · since 2026-11-06T16:50:57Z".to_string(),
     );
-    lines.push("72. ▸ Waiting on you · session synthetic · list invalid · since 2026-11-06T16:50:57Z · #1".to_string());
+    lines.push("72. ▸ Waiting on you · session synthetic · item invalid · since 2026-11-06T16:50:57Z".to_string());
     let facts = fold_task_facts(&[json!({"id": "clicks", "type": "user", "content": lines.join("\n")})]).unwrap();
 
     assert_eq!(facts.clicked.len(), 64);
-    assert_eq!(facts.clicked.first(), Some(&(format!("{:016x}", 6), 7)));
-    assert_eq!(facts.clicked.last(), Some(&(format!("{:016x}", 69), 70)));
+    assert_eq!(facts.clicked.first(), Some(&format!("{:016x}", 6)));
+    assert_eq!(facts.clicked.last(), Some(&format!("{:016x}", 69)));
   }
 
   #[test]
@@ -5034,18 +5038,18 @@ pub(crate) mod tests {
       json!({
         "id": "before-fork",
         "type": "user",
-        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"
+        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
       }),
       json!({"type": "clone_start"}),
       json!({
         "id": "after-fork",
         "type": "user",
-        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list ffffffffffffffff · since 2026-11-06T16:50:57Z · #2\n   ↳ Done"
+        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item ffffffffffffffff · since 2026-11-06T16:50:57Z\n   ↳ Done"
       }),
     ])
     .unwrap();
 
-    assert_eq!(facts.clicked, [("ffffffffffffffff".to_string(), 2)]);
+    assert_eq!(facts.clicked, ["ffffffffffffffff".to_string()]);
   }
 
   #[test]

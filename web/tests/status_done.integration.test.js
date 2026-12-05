@@ -8,7 +8,7 @@
 // - the own item's row holds one checkbox, and the child's item holds none;
 // - checking the box and unchecking it inside the undo window sends nothing;
 // - checking it again sends, after the undo window, one click message to the owner in the landed format: the header,
-//   the reference with the list version and the position, and the answer Done. The message carries neither the item's
+//   the reference with the item's id and its since time, and the answer Done. The message carries neither the item's
 //   text nor its context;
 // - at desktop width the Waiting on you label is drawn in the label column the Now row uses, level with the first
 //   item's line and before it, and the heading does not stretch to the row's height;
@@ -31,8 +31,9 @@ const WEB_DIR = path.join(__dirname, '..');
 const PARENT = 'parent-session';
 const CHILD = 'child-session';
 const SINCE = '2026-11-19T08:00:00Z';
-const OWN_VERSION = 'aaaaaaaaaaaaaaaa';
-const CHILD_VERSION = 'cccccccccccccccc';
+// The item ids the server derives from each item's text, context and link.
+const OWN_ID = 'b10818d6144c1e88';
+const CHILD_ID = 'ea29d443a033f88a';
 const PAGE_PATH = '/chat';
 // The undo window is five seconds; the wait leaves room for the post.
 const SEND_WAIT_MS = 9000;
@@ -47,16 +48,14 @@ const STATUS = {
     goal: null,
     now: null,
     remaining: [],
-    waiting: [{text: 'Own decision', context: 'Own context', link: null, since: SINCE, answered: false}],
-    waiting_version: OWN_VERSION,
+    waiting: [{text: 'Own decision', context: 'Own context', link: null, since: SINCE, item_id: OWN_ID, answered: false}],
     updated_at: '2026-11-19T08:05:00Z',
   },
   descendants: [{
     session_id: CHILD,
     name: 'Child',
     updated_at: '2026-11-19T08:05:00Z',
-    waiting_version: CHILD_VERSION,
-    waiting: [{text: 'Child decision', context: 'Child context', link: null, since: SINCE, answered: false}],
+    waiting: [{text: 'Child decision', context: 'Child context', link: null, since: SINCE, item_id: CHILD_ID, answered: false}],
   }],
   children: [],
   derived_waiting: [],
@@ -238,7 +237,7 @@ test('a done checkbox sends one click after its undo window; unchecking inside t
     assert.equal(posts[0].body.content, [
       '[Status · Waiting on you]',
       '',
-      `1. ▸ Waiting on you · session ${PARENT} · list ${OWN_VERSION} · since ${SINCE} · #1`,
+      `1. ▸ Waiting on you · session ${PARENT} · item ${OWN_ID} · since ${SINCE}`,
       '   ↳ Done',
     ].join('\n'));
     assert.equal(posts[0].body.content.includes('Own decision'), false, 'the reference quotes no item text');

@@ -1189,7 +1189,7 @@ mod tests {
       [json!({
         "id": "ask",
         "type": "user",
-        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"
+        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
       })],
     );
     let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
@@ -1212,11 +1212,11 @@ mod tests {
     let facts = resumed.facts.task().unwrap();
     assert_eq!(facts.run_outcomes.get("run-1").map(String::as_str), Some("success"));
     assert!(facts.confirmed_input_ids.contains("ask"));
-    assert_eq!(facts.clicked, [("0123456789abcdef".to_string(), 1)]);
+    assert_eq!(facts.clicked, ["0123456789abcdef".to_string()]);
     let checkpoint = std::fs::read(writer.fact_checkpoint_path("synthetic")).unwrap();
     let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
     let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-    assert_eq!(header["version"], json!(4));
+    assert_eq!(header["version"], json!(5));
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
       let store = open();
@@ -1228,14 +1228,14 @@ mod tests {
   }
 
   #[test]
-  fn a_version_three_checkpoint_runs_a_cold_scan_and_is_rewritten_as_version_four() {
+  fn a_version_three_checkpoint_runs_a_cold_scan_and_is_rewritten_as_the_current_version() {
     let (home, writer) = make_test_store();
     let log_bytes = write_events(
       &writer,
       [json!({
         "id": "click",
         "type": "user",
-        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"
+        "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
       })],
     );
     let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
@@ -1247,11 +1247,11 @@ mod tests {
 
     assert_eq!(migrated.read_bytes(), log_bytes);
     assert_eq!(migrated.checkpoint_bytes(), 0);
-    assert_eq!(migrated.facts.task().unwrap().clicked, [("0123456789abcdef".to_string(), 1)]);
+    assert_eq!(migrated.facts.task().unwrap().clicked, ["0123456789abcdef".to_string()]);
     let checkpoint = std::fs::read(checkpoint_path).unwrap();
     let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
     let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
-    assert_eq!(header["version"], json!(4));
+    assert_eq!(header["version"], json!(5));
   }
 
   #[test]
@@ -1262,7 +1262,7 @@ mod tests {
     let mut events = vec![json!({
       "id": "click",
       "type": "user",
-      "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"
+      "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
     })];
     events.extend((0..256).map(|index| {
       json!({
@@ -1282,7 +1282,7 @@ mod tests {
 
     assert_eq!(cold.read_bytes(), log_bytes);
     assert_eq!(cold.checkpoint_bytes(), 0);
-    assert_eq!(cold.facts.task().unwrap().clicked, [("0123456789abcdef".to_string(), 1)]);
+    assert_eq!(cold.facts.task().unwrap().clicked, ["0123456789abcdef".to_string()]);
     eprintln!("checkpoint v3 cold scan: {log_bytes} fixture bytes in {} ms", elapsed.as_millis());
   }
 

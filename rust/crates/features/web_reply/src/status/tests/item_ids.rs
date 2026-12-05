@@ -1,0 +1,287 @@
+//! The Waiting on you item-id tests: the id a click names, the answered marks that follow it, the sidebar flag, the
+//! refusal of a repeated item and the legacy item answer. The helpers they share are in the status tests module.
+
+use super::*;
+
+#[tokio::test]
+async fn status_read_adds_item_ids_and_answers_for_own_and_descendant_items() {
+  let home = Home::status_only();
+  let (root, child) = ("root", "child");
+  home.seed_manager(root, None);
+  home.seed_manager(child, Some(root));
+  write_stored_status(
+    &home,
+    root,
+    json!({
+      "goal": "Ship the panel",
+      "now": "Reviewing",
+      "waiting": [
+        {
+          "text": "Decide the layout",
+          "context": "The decision is active now.",
+          "link": null,
+          "since": "2026-11-06T16:50:57.752710Z",
+          "since_exact": true,
+        },
+        {
+          "text": "Confirm the layout",
+          "context": "The decision is active now.",
+          "link": null,
+          "since": "2026-11-06T16:51:57.752710Z",
+          "since_exact": true,
+        },
+      ],
+      "updated_at": "2026-11-06T17:00:00Z",
+    }),
+  )
+  .await;
+  write_stored_status(
+    &home,
+    child,
+    json!({
+      "goal": null,
+      "now": null,
+      "waiting": [{
+        "text": "Review the child result",
+        "context": "The result is ready.",
+        "link": null,
+        "since": "2026-11-06T16:52:57.752710Z",
+        "since_exact": true,
+      }],
+      "updated_at": "2026-11-06T17:01:00Z",
+    }),
+  )
+  .await;
+
+  let before = read_status(&home.features, root).await.expect("the status reads");
+  let own_id = before["web_status"]["waiting"][1]["item_id"].as_str().unwrap().to_string();
+  let own_since = before["web_status"]["waiting"][1]["since"].as_str().unwrap().to_string();
+  let child_id = before["descendants"][0]["waiting"][0]["item_id"].as_str().unwrap().to_string();
+  let child_since = before["descendants"][0]["waiting"][0]["since"].as_str().unwrap().to_string();
+  assert_eq!(own_id.len(), 16);
+  assert!(own_id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+  assert_eq!(before["web_status"]["waiting"][0]["answered"], json!(false));
+
+  home.append(root, waiting_click(root, &own_id, &own_since)).await;
+  home.append(child, waiting_click(child, &child_id, &child_since)).await;
+  let after = read_status(&home.features, root).await.expect("the status reads after the clicks");
+
+  assert_eq!(after["web_status"]["waiting"][1]["item_id"], json!(own_id));
+  assert_eq!(
+    after["web_status"]["waiting"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|item| item["answered"].as_bool().unwrap())
+      .collect::<Vec<_>>(),
+    [false, true],
+    "the click marks only the item whose id it names"
+  );
+  assert_eq!(after["descendants"][0]["waiting"][0]["item_id"], json!(child_id));
+  assert_eq!(after["descendants"][0]["waiting"][0]["answered"], json!(true));
+}
+
+#[tokio::test]
+async fn answered_survives_now_and_confirm_and_clears_when_the_item_itself_changes() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let original = waiting_item("Pick a layout");
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [original]}).to_string()).await.expect("the first set stores");
+  let initial = read_status(&home.features, &sid).await.expect("the status reads");
+  let item_id = initial["web_status"]["waiting"][0]["item_id"].as_str().unwrap().to_string();
+  let since = initial["web_status"]["waiting"][0]["since"].as_str().unwrap().to_string();
+  home.append(&sid, waiting_click(&sid, &item_id, &since)).await;
+  assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
+
+  set_status(&home.features, &sid, VALID_SET).await.expect("the Now-only set stores");
+  let after_now = read_status(&home.features, &sid).await.expect("the status reads after Now");
+  assert_eq!(after_now["web_status"]["waiting"][0]["item_id"], json!(item_id));
+  assert_eq!(after_now["web_status"]["waiting"][0]["answered"], json!(true));
+
+  confirm_status(&home.features, &sid).await.expect("the status confirms");
+  assert_eq!(
+    read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"],
+    json!(true),
+    "confirm leaves clicked facts available"
+  );
+
+  let changed = json!({
+    "text": "Pick a layout",
+    "context": "The user has not reviewed the revised layout yet.",
+    "link": null,
+  });
+  record_item_check(&home.features, &sid, cold_read::ASK, &changed, "synthetic-haiku", "The revised layout is ready.")
+    .await
+    .expect("the changed item cold read records");
+  set_status(&home.features, &sid, &json!({"waiting": [changed]}).to_string()).await.expect("the context edit stores");
+  let after_edit = read_status(&home.features, &sid).await.expect("the status reads after the edit");
+  let changed_id = after_edit["web_status"]["waiting"][0]["item_id"].as_str().unwrap().to_string();
+  let changed_since = after_edit["web_status"]["waiting"][0]["since"].as_str().unwrap().to_string();
+  assert_ne!(changed_id, item_id, "the item's own context changed, so its id changed");
+  assert_eq!(after_edit["web_status"]["waiting"][0]["answered"], json!(false), "the edit clears the mark (T1663)");
+
+  home.append(&sid, waiting_click(&sid, &item_id, &since)).await;
+  assert_eq!(
+    read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"],
+    json!(false),
+    "a click on the id the item no longer has does not mark the current item"
+  );
+  home.append(&sid, waiting_click(&sid, &changed_id, &changed_since)).await;
+  assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
+}
+
+#[tokio::test]
+async fn the_sidebar_waiting_flag_counts_only_items_that_no_click_answered() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  for text in ["Approve the deploy", "Pick a layout"] {
+    check_waiting_item(&home, &sid, text).await;
+  }
+  set_status(
+    &home.features,
+    &sid,
+    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout")]}).to_string(),
+  )
+  .await
+  .expect("the set stores");
+  let reading = read_status(&home.features, &sid).await.expect("the status reads");
+  let ids: Vec<String> = reading["web_status"]["waiting"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|item| item["item_id"].as_str().unwrap().to_string())
+    .collect();
+  let since: Vec<String> = reading["web_status"]["waiting"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|item| item["since"].as_str().unwrap().to_string())
+    .collect();
+  let flag =
+    || WebReplySidebar.row_flags(&home.features.store, &sid).into_iter().find(|(name, _)| *name == HAS_WAITING_ITEMS);
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "two unmarked items show the mark");
+
+  home.append(&sid, waiting_click(&sid, &ids[0], &since[0])).await;
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "one unmarked item keeps the mark");
+
+  home.append(&sid, waiting_click(&sid, &ids[1], &since[1])).await;
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, false)), "every item answered lifts the mark");
+
+  let rewritten = json!({
+    "text": "Approve the deploy now",
+    "context": "The decision is active now. Options are deploy or wait; deploy is recommended.",
+    "link": null,
+  });
+  record_item_check(&home.features, &sid, cold_read::ASK, &rewritten, "synthetic-haiku", "Deploy now.")
+    .await
+    .expect("the rewritten item cold read records");
+  check_kept_item(&home, &sid, "Pick a layout").await;
+  set_status(&home.features, &sid, &json!({"waiting": [rewritten, waiting_item("Pick a layout")]}).to_string())
+    .await
+    .expect("the rewritten list stores");
+  let after = read_status(&home.features, &sid).await.expect("the status reads after the rewrite");
+  assert_eq!(after["web_status"]["waiting"][1]["answered"], json!(true), "a sibling's rewrite leaves this item marked");
+  assert_eq!(flag(), Some((HAS_WAITING_ITEMS, true)), "the rewritten item is unanswered, so the mark returns");
+}
+
+#[tokio::test]
+async fn a_clicked_item_keeps_its_mark_through_sibling_edits_and_starts_unchecked_when_re_added() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Approve the deploy").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Approve the deploy")]}).to_string())
+    .await
+    .expect("the first item stores");
+  let first = read_status(&home.features, &sid).await.expect("the status reads");
+  let deploy_id = first["web_status"]["waiting"][0]["item_id"].as_str().unwrap().to_string();
+  let deploy_since = first["web_status"]["waiting"][0]["since"].as_str().unwrap().to_string();
+  home.append(&sid, waiting_click(&sid, &deploy_id, &deploy_since)).await;
+
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  check_kept_item(&home, &sid, "Approve the deploy").await;
+  set_status(
+    &home.features,
+    &sid,
+    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout")]}).to_string(),
+  )
+  .await
+  .expect("the sibling is added");
+  let added = read_status(&home.features, &sid).await.expect("the status reads after the add");
+  assert_eq!(added["web_status"]["waiting"][0]["answered"], json!(true), "adding a sibling keeps the mark");
+
+  check_waiting_item(&home, &sid, "Pick a layout soon").await;
+  check_kept_item(&home, &sid, "Approve the deploy").await;
+  set_status(
+    &home.features,
+    &sid,
+    &json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Pick a layout soon")]}).to_string(),
+  )
+  .await
+  .expect("the sibling is edited");
+  let edited = read_status(&home.features, &sid).await.expect("the status reads after the sibling edit");
+  assert_eq!(edited["web_status"]["waiting"][0]["answered"], json!(true), "editing a sibling keeps the mark");
+
+  check_kept_item(&home, &sid, "Pick a layout soon").await;
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Pick a layout soon")]}).to_string())
+    .await
+    .expect("the item is removed");
+  set_status(&home.features, &sid, &json!({"waiting": [waiting_item("Approve the deploy")]}).to_string())
+    .await
+    .expect("the item is re-added with the same content");
+  let readded = read_status(&home.features, &sid).await.expect("the status reads after the re-add");
+  assert_eq!(readded["web_status"]["waiting"][0]["item_id"], json!(deploy_id), "the same content keeps its id");
+  assert_eq!(readded["web_status"]["waiting"][0]["answered"], json!(false), "a removed item's mark is gone");
+}
+
+#[tokio::test]
+async fn a_set_that_repeats_an_item_is_refused_with_400_and_stores_nothing() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  check_waiting_item(&home, &sid, "Approve the deploy").await;
+  let repeated = json!({"waiting": [waiting_item("Approve the deploy"), waiting_item("Approve the deploy")]});
+
+  let error =
+    set_status(&home.features, &sid, &repeated.to_string()).await.expect_err("an item repeated in one list is refused");
+
+  let WebReplyError::Refused { status, detail } = error else {
+    panic!("a repeated item is a refusal, not a failure");
+  };
+  assert_eq!(status, StatusCode::BAD_REQUEST);
+  assert!(detail.contains("items 1 and 2"), "the refusal names both positions: {detail}");
+  assert!(stored(&home, &sid).await.get("waiting").is_none_or(|waiting| waiting.as_array().is_some_and(Vec::is_empty)));
+}
+
+#[tokio::test]
+async fn a_legacy_item_keeps_its_answer_when_now_stores_its_effective_since() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  write_stored_status(
+    &home,
+    &sid,
+    json!({
+      "goal": null,
+      "now": null,
+      "waiting": [{
+        "text": "Review the old item",
+        "context": "The item predates per-item start times.",
+        "link": null,
+      }],
+      "updated_at": "2026-11-01T12:00:00Z",
+    }),
+  )
+  .await;
+  let before = read_status(&home.features, &sid).await.expect("the legacy status reads");
+  let item_id = before["web_status"]["waiting"][0]["item_id"].as_str().unwrap().to_string();
+  let since = before["web_status"]["waiting"][0]["since"].as_str().unwrap().to_string();
+  assert_eq!(since, "2026-11-01T12:00:00Z");
+  home.append(&sid, waiting_click(&sid, &item_id, &since)).await;
+  assert_eq!(read_status(&home.features, &sid).await.unwrap()["web_status"]["waiting"][0]["answered"], json!(true));
+
+  set_status(&home.features, &sid, VALID_SET).await.expect("the Now-only set stores");
+  let after = read_status(&home.features, &sid).await.expect("the status reads after Now");
+  assert_eq!(after["web_status"]["waiting"][0]["item_id"], json!(item_id));
+  assert_eq!(after["web_status"]["waiting"][0]["since"], json!(since));
+  assert_eq!(after["web_status"]["waiting"][0]["since_exact"], json!(false));
+  assert_eq!(after["web_status"]["waiting"][0]["answered"], json!(true));
+}

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -282,25 +283,33 @@ async function openSession(rig, session, messages = []) {
   await settled();
 }
 
+// The item id the server derives: the first 16 hex characters of the SHA-256 of the item's text, context and link,
+// joined by NUL bytes, with an absent context or link read as empty.
+function itemIdOf(text, context = '', link = null) {
+  return createHash('sha256').update(`${text}\0${context || ''}\0${link || ''}`).digest('hex').slice(0, 16);
+}
+
+function withItemId(item) {
+  return {...item, item_id: itemIdOf(item.text, item.context, item.link)};
+}
+
 function normalizeStatus(status) {
   return {
     ...status,
-    waiting_version: status.waiting_version || '1111111111111111',
     waiting: status.waiting.map((item) => ({
-      ...item,
+      ...withItemId(item),
       since: item.since || status.updated_at,
       answered: item.answered === true,
     })),
   };
 }
 
-// A descendant row as the status read answers it: its list version, and each stored item with its answered flag.
+// A descendant row as the status read answers it: each stored item with its id and its answered flag.
 function normalizeDescendantRow(row) {
   return {
     ...row,
-    waiting_version: row.waiting_version || '2222222222222222',
     waiting: row.waiting.map((item) => ({
-      ...item,
+      ...withItemId(item),
       answered: item.answered === true,
     })),
   };
@@ -606,13 +615,79 @@ test('an answered item shows its box checked and disabled; a list change without
   assert.equal(doneCheck(rig).checked, true);
   assert.equal(doneCheck(rig).disabled, true);
 
-  rig.page.web_status = normalizeStatus({...rig.page.web_status, waiting_version: '2222222222222222',
+  rig.page.web_status = normalizeStatus({...rig.page.web_status,
     waiting: [{text: 'New item', since: '2026-11-19T09:00:00Z', link: null}]});
   await deliver(rig, {type: 'message', message: {
     role: 'web_status', id: 'w-list', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
   }});
   assert.equal(doneCheck(rig).checked, false);
   assert.equal(doneCheck(rig).disabled, false);
+});
+
+test('a sibling added or edited keeps a clicked item checked, and its click names the same item id', async () => {
+  const rig = panelRig();
+  await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Keep this', link: null}]}});
+  selectStatus(rig);
+  toggleDone(rig);
+  rig.page.web_status = normalizeStatus({...rig.page.web_status, waiting: [
+    {text: 'Keep this', link: null},
+    {text: 'Added sibling', since: '2026-11-19T09:00:00Z', link: null},
+  ]});
+  await deliver(rig, {type: 'message', message: {
+    role: 'web_status', id: 'w-add', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+  }});
+  assert.equal(doneCheck(rig, 0).checked, true, 'adding a sibling keeps the mark');
+  rig.page.web_status = normalizeStatus({...rig.page.web_status, waiting: [
+    {text: 'Keep this', link: null},
+    {text: 'Edited sibling', since: '2026-11-19T09:00:00Z', link: null},
+  ]});
+  await deliver(rig, {type: 'message', message: {
+    role: 'web_status', id: 'w-edit', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+  }});
+  assert.equal(doneCheck(rig, 0).checked, true, 'editing a sibling keeps the mark');
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 1);
+  assert.match(rig.posts[0].body.content,
+    new RegExp('· item ' + itemIdOf('Keep this') + ' · since '));
+});
+
+test('an edit to the clicked item clears its check and sends no click for the old item', async () => {
+  const rig = panelRig();
+  await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Old item', context: 'First reason', link: null}]}});
+  selectStatus(rig);
+  toggleDone(rig);
+  rig.page.web_status = normalizeStatus({...rig.page.web_status,
+    waiting: [{text: 'Old item', context: 'The reason changed', link: null, since: '2026-11-19T09:00:00Z'}]});
+  await deliver(rig, {type: 'message', message: {
+    role: 'web_status', id: 'w-ctx', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+  }});
+  assert.equal(doneCheck(rig).checked, false, 'the edited item reads unchecked (T1663)');
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 0, 'the click for the replaced item is not sent');
+});
+
+test('an item removed and re-added with the same content starts unchecked', async () => {
+  const rig = panelRig();
+  await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Recurring item', link: null}]}});
+  selectStatus(rig);
+  toggleDone(rig);
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 1, 'the first click is sent');
+
+  rig.page.web_status = normalizeStatus({...rig.page.web_status, waiting: []});
+  await deliver(rig, {type: 'message', message: {
+    role: 'web_status', id: 'w-removed', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+  }});
+  rig.page.web_status = normalizeStatus({...rig.page.web_status,
+    waiting: [{text: 'Recurring item', since: '2026-11-20T09:00:00Z', link: null}]});
+  await deliver(rig, {type: 'message', message: {
+    role: 'web_status', id: 'w-readded', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+  }});
+  assert.equal(doneCheck(rig).checked, false, 'the re-added item starts unchecked');
+  assert.equal(doneCheck(rig).disabled, false, 'the re-added item can be clicked again');
 });
 
 test('descendant items show no checkbox, and an answered one reads Marked done', async () => {
@@ -640,6 +715,30 @@ test('descendant items show no checkbox, and an answered one reads Marked done',
   assert.equal(answered.querySelectorAll('[data-done-check]').length, 0, 'a child item has no checkbox');
   assert.equal(open.querySelectorAll('[data-done-check]').length, 0);
   assert.doesNotMatch(open.textContent, /Marked done/, 'an open child item shows no mark');
+});
+
+test('an Undo control shows while a done click waits, cancels it without a send, and leaves once the post begins', async () => {
+  const rig = panelRig();
+  await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Undo me', link: null}]}});
+  selectStatus(rig);
+  assert.equal(rig.panel.querySelector('[data-undo-click]'), null, 'no click, no Undo');
+  toggleDone(rig);
+  const strip = rig.panel.querySelector('[data-undo-strip]');
+  assert.ok(strip, 'the pending click opens a strip under the items');
+  const undo = strip.querySelector('[data-undo-click]');
+  assert.ok(undo, 'the strip offers Undo');
+  undo.onclick();
+  await settled();
+  assert.equal(doneCheck(rig).checked, false, 'Undo clears the pending check');
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 0, 'an undone click sends nothing');
+
+  toggleDone(rig);
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 1, 'a click left alone for five seconds sends once');
+  assert.equal(rig.panel.querySelector('[data-undo-click]'), null, 'no Undo once the post begins');
 });
 
 test('a done click keeps its undo timer through redraw and sends the exact text at five seconds', async () => {
@@ -670,13 +769,13 @@ test('a done click keeps its undo timer through redraw and sends the exact text 
   assert.equal(post.body.request_id, 'status-done-session-a-' + post.body.request_id.slice('status-done-session-a-'.length));
   assert.match(post.body.request_id, /^status-done-session-a-\d+$/);
   assert.equal(post.body.content,
-    '[Status · Waiting on you]\n\n1. ▸ Waiting on you · session session-a · list 1111111111111111 · since ' + since +
-      ' · #1\n   ↳ Done');
+    '[Status · Waiting on you]\n\n1. ▸ Waiting on you · session session-a · item ' +
+      itemIdOf('Private item text', 'Private context') + ' · since ' + since + '\n   ↳ Done');
   assert.equal(post.body.content.includes('Private item text'), false);
   assert.equal(post.body.content.includes('Private context'), false);
   assert.equal(post.options.keepalive, false, 'a click sent when its window closes is not keepalive');
-  assert.match(waitingHeaderControls(rig).textContent, /Sent: the list changed/,
-    'a 202 readback without the answered mark reports that the list changed');
+  assert.match(waitingHeaderControls(rig).textContent, /Sent: the item changed/,
+    'a 202 readback without the answered mark reports that the item changed');
 });
 
 test('an answered readback marks the item done after a 202', async () => {
@@ -715,28 +814,27 @@ const SECOND_QUESTION = {
   rec: 'later',
 };
 
-test('a changed list moves the pending checkbox to the header and still sends the clicked version', async () => {
+test('a replaced item moves its pending checkbox to the header and leaves it unsent', async () => {
   const rig = panelRig();
   await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Old item', link: null}]}});
   selectStatus(rig);
   toggleDone(rig);
-  rig.page.web_status = normalizeStatus({...rig.page.web_status, waiting_version: '2222222222222222',
+  rig.page.web_status = normalizeStatus({...rig.page.web_status,
     waiting: [{text: 'New item', since: '2026-11-19T09:00:00Z', link: null}]});
   await deliver(rig, {type: 'message', message: {
-    role: 'web_status', id: 'w-version', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
+    role: 'web_status', id: 'w-replaced', content: 'Status updated: Waiting on you', web_status: rig.page.web_status,
   }});
   assert.equal(waitingHeaderControls(rig).querySelectorAll('[data-done-check]')[0].checked, true,
     'the header keeps the pending box');
   assert.match(viewWaitingItems(rig.panel)[0].textContent, /New item/);
   rig.statusTimers.advance(5000);
   await settled();
-  assert.match(rig.posts[0].body.content, /list 1111111111111111/);
-  assert.match(waitingHeaderControls(rig).textContent, /Sent: the list changed/);
+  assert.equal(rig.posts.length, 0, 'the click names an item the list no longer holds, so nothing is sent');
   assert.equal(waitingHeaderControls(rig).querySelectorAll('[data-done-check]').length, 0,
-    'the header box leaves once the click is sent');
+    'the header box leaves once the click has failed');
 });
 
-test('a Now-only push refreshes status without changing the pending click version or timer', async () => {
+test('a Now-only push refreshes status without changing the pending click item or timer', async () => {
   const rig = panelRig();
   await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Keep this', link: null}]}});
   selectStatus(rig);
@@ -751,7 +849,7 @@ test('a Now-only push refreshes status without changing the pending click versio
   assert.equal(doneCheck(rig).checked, true);
   rig.statusTimers.advance(5000);
   await settled();
-  assert.match(rig.posts[0].body.content, /list 1111111111111111/);
+  assert.match(rig.posts[0].body.content, new RegExp('· item ' + itemIdOf('Keep this') + ' · since '));
 });
 
 test('a leave inside the undo window sends the click once with keepalive; Undo sends nothing', async (t) => {

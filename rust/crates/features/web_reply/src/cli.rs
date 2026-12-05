@@ -545,7 +545,6 @@ fn render_status(result: &Value) -> Result<String, CliExit> {
       or_not_set(field(status, NOW_FIELD)?),
       text_repr::value_str(field(status, UPDATED_AT_FIELD)?)
     ));
-    lines.push(format!("Waiting on you version: {}", text_repr::value_str(field(status, "waiting_version")?)));
     let waiting = list(field(status, WAITING_FIELD)?)?;
     if waiting.is_empty() {
       lines.push("Waiting on you: Nothing".to_string());
@@ -606,6 +605,7 @@ fn remaining_lines(remaining: &Value) -> Result<Vec<String>, CliExit> {
 fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
   let mut lines = vec![
     item_line(item)?,
+    format!("  item_id: {}", text_repr::value_str(field(item, "item_id")?)),
     format!("  since: {}", text_repr::value_str(field(item, "since")?)),
     format!("  since_exact: {}", text_repr::json_dumps(field(item, "since_exact")?, &text_repr::DEFAULT_JSON)),
   ];
@@ -690,7 +690,6 @@ mod tests {
       "remaining": [],
       "waiting": [],
       "updated_at": "2026-11-02T03:10:00Z",
-      "waiting_version": "0123456789abcdef",
     }));
 
     let text = render_status(&result).expect("the status renders");
@@ -701,7 +700,6 @@ mod tests {
         "Goal: Ship the panel",
         "Remaining: Nothing",
         "Now: Reviewing (updated 2026-11-02T03:10:00Z)",
-        "Waiting on you version: 0123456789abcdef",
         "Waiting on you: Nothing"
       ]
     );
@@ -715,7 +713,6 @@ mod tests {
       "remaining": ["Land the list", "Read back the trial"],
       "waiting": [],
       "updated_at": "2026-11-02T03:10:00Z",
-      "waiting_version": "0123456789abcdef",
     }));
 
     let text = render_status(&result).expect("the status renders");

@@ -110,25 +110,25 @@ test('postCommentMessage sends the comment-tray request shape', async () => {
 test('buildClickMessage owns the shared numbered reference and answer format', () => {
   const context = loadCommentPost();
   const message = context.buildClickMessage('[Status · Waiting on you]', [{
-    reference: 'Waiting on you · session session-a · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #2',
+    reference: 'Waiting on you · session session-a · item 0123456789abcdef · since 2026-11-06T16:50:57Z',
     answer: 'Done',
   }]);
 
   assert.equal(message, [
     '[Status · Waiting on you]',
     '',
-    '1. ▸ Waiting on you · session session-a · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #2',
+    '1. ▸ Waiting on you · session session-a · item 0123456789abcdef · since 2026-11-06T16:50:57Z',
     '   ↳ Done',
   ].join('\n'));
 
   const twoQuestions = context.buildClickMessage('[Status · Waiting on you]', [{
-    reference: 'Waiting on you · session session-a · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #2',
+    reference: 'Waiting on you · session session-a · item 0123456789abcdef · since 2026-11-06T16:50:57Z',
     answer: ['Q1 「keep」: keep the file.', 'Q2 「now」: act now.'],
   }]);
   assert.equal(twoQuestions, [
     '[Status · Waiting on you]',
     '',
-    '1. ▸ Waiting on you · session session-a · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #2',
+    '1. ▸ Waiting on you · session session-a · item 0123456789abcdef · since 2026-11-06T16:50:57Z',
     '   ↳ Q1 「keep」: keep the file.',
     '   ↳ Q2 「now」: act now.',
   ].join('\n'));

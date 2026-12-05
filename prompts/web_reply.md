@@ -124,12 +124,12 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - When your approver is the user, the user answers your Waiting on you items in your own session, by a typed message or by a click in the Status view.
   When your approver is your parent node, send blockers and approval requests to your parent instead of writing Waiting on you.
 - A message whose first line is `[Status · Waiting on you]` carries the user's clicks.
-  Each `▸` line names one of your items by its list version, its `since` time and its position in your list.
-  When the line's list version is your current list version (`charliebot web status show`), its position names the item;
-  otherwise ask the user which item the click meant, and change nothing.
+  Each `▸` line names one of your items by its item id and its `since` time.
+  When the line's item id matches a current item in your Waiting on you list (`charliebot web status show`), that item is
+  the clicked item; otherwise ask the user which item the click meant, and change nothing.
   The `↳` line below it is the user's answer. `↳ Done` confirms that the user finished the item's own action, fact or review;
   it gives no take off and no approval. Any other answer falls under Action Boundaries in `prompts/master.md`.
-- The Status view marks an item done from a click message while its list version matches your current Waiting on you list.
+- The Status view marks an item done from a click message while its item id remains in your current Waiting on you list.
 - The Status view shows the Waiting on you items of your open descendant sessions below your items.
 - The Status view shows the **Now** of each open child session, one row each, below your items.
 

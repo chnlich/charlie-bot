@@ -2014,7 +2014,7 @@ mod tests {
     store
       .append_chat_event(
         "synthetic",
-        json!({"type": "user", "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"}),
+        json!({"type": "user", "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"}),
       )
       .await
       .unwrap();

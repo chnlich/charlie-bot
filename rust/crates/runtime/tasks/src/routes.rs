@@ -2288,14 +2288,14 @@ mod tests {
     let first = send_operator(
       &router,
       path,
-      r#"{"content":"[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done","request_id":"browser-send-1"}"#.as_bytes().to_vec(),
+      r#"{"content":"[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done","request_id":"browser-send-1"}"#.as_bytes().to_vec(),
       Some("application/json"),
     )
     .await;
     let second = send_operator(
       &router,
       path,
-      r#"{"content":"[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done","request_id":"browser-send-1"}"#.as_bytes().to_vec(),
+      r#"{"content":"[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done","request_id":"browser-send-1"}"#.as_bytes().to_vec(),
       Some("application/json"),
     )
     .await;
@@ -2312,7 +2312,7 @@ mod tests {
     assert_eq!(inputs[0]["type"], "user");
     assert_eq!(
       inputs[0]["content"],
-      "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · list 0123456789abcdef · since 2026-11-06T16:50:57Z · #1\n   ↳ Done"
+      "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic-request-session · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
     );
   }
 

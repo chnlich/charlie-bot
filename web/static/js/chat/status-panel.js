@@ -10,7 +10,7 @@
 // session shows neither the option nor the badge. A manager session is one that
 // Chat.ForYou.isManagerSession (for-you.js) accepts, bound to a chat thread or not.
 //
-// The session's own status, list version and answered marks come from GET /api/internal/web/status. The descendant and
+// The session's own status, item ids and answered marks come from GET /api/internal/web/status. The descendant and
 // child rows use the same read, fetched at open and after status notifications.
 (function() {
   const Chat = globalThis.Chat;
@@ -39,8 +39,10 @@
   let panelFetchGen = 0;
   let panelHeaderNotice = '';
 
-  function doneKey(sessionId, waitingVersion, position) {
-    return JSON.stringify([sessionId, waitingVersion, position]);
+  // A done box, a pending click and its notice are keyed by the item's id, which the server derives from the item's
+  // own text, context and link.
+  function doneKey(sessionId, itemId) {
+    return JSON.stringify([sessionId, itemId]);
   }
 
   function setHeaderNotice(sessionId, notice) {
@@ -286,15 +288,15 @@
 
   // Whether one own stored item's done box reads checked: the server answered it, or this page's click for it is in
   // flight. The box and the session's sidebar mark read this one rule, so both show the same state.
-  function itemChecked(sessionId, waitingVersion, position, answered) {
-    return answered === true || pendingDone.has(doneKey(sessionId, waitingVersion, position));
+  function itemChecked(sessionId, itemId, answered) {
+    return answered === true || pendingDone.has(doneKey(sessionId, itemId));
   }
 
   // The done checkbox of one stored item. Checking it starts the Status click; unchecking inside the undo window
   // cancels it. The box is checked and disabled once the server reports the item answered and while the post is under
   // way. A status read that failed leaves it unchecked and disabled, since the item's state is then unknown.
   function doneCheckbox(click, answered) {
-    const key = doneKey(click.sessionId, click.waitingVersion, click.position);
+    const key = doneKey(click.sessionId, click.itemId);
     const pending = pendingDone.get(key);
     const notice = itemNotices.get(key);
     const unknown = Boolean(notice) && notice.startsWith('Status unknown:');
@@ -304,7 +306,7 @@
     box.title = DONE_TITLE;
     box.setAttribute('aria-label', DONE_TITLE);
     box.dataset.doneCheck = 'true';
-    box.checked = itemChecked(click.sessionId, click.waitingVersion, click.position, answered);
+    box.checked = itemChecked(click.sessionId, click.itemId, answered);
     box.disabled = answered || unknown || Boolean(pending && pending.undo.sending);
     box.onchange = () => {
       if (box.checked) scheduleClick(click);
@@ -313,12 +315,35 @@
     return box;
   }
 
+  // The Undo control of a done click still inside its window. It cancels the click the same way unchecking the box
+  // does, and it is gone once the post has begun.
+  function undoButton(key) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'shrink-0 whitespace-nowrap text-blue-400 hover:text-blue-300';
+    button.textContent = 'Undo';
+    button.dataset.undoClick = 'true';
+    button.onclick = () => cancelDone(key);
+    return button;
+  }
+
+  // The strip under the Waiting on you items that holds each done click still inside its window, as Panel 1 of the
+  // approved demo draws it. It names the item being sent and carries the Undo control.
+  function undoStrip(entry) {
+    const strip = document.createElement('div');
+    strip.className = 'flex flex-wrap items-center gap-2 rounded border border-amber-700 px-2 py-1 text-xs';
+    strip.dataset.undoStrip = 'true';
+    strip.appendChild(textSpan('min-w-0 break-words text-amber-200', 'Sending: ' + entry.text));
+    strip.appendChild(undoButton(doneKey(entry.sessionId, entry.itemId)));
+    return strip;
+  }
+
   // The one click path of the Status view: a checked done checkbox. The click waits its undo window, then posts one
   // click message to the owning session. Leaving the page or switching sessions flushes the window at once
   // (startUndoableSend), so the post runs then with keepalive. A new click replaces the item's earlier
   // notice.
   function scheduleClick(click) {
-    const key = doneKey(click.sessionId, click.waitingVersion, click.position);
+    const key = doneKey(click.sessionId, click.itemId);
     if (pendingDone.has(key)) return;
     itemNotices.delete(key);
     const entry = {...click, clickMs: Date.now(), undo: null};
@@ -351,14 +376,22 @@
     return body;
   }
 
+  // Whether the status this page shows still holds the clicked item. A session the page does not show has no status
+  // here to check, so its click goes out and the server's fold decides.
+  function itemStillListed(entry) {
+    if (entry.sessionId !== panelSessionId || !panelStatus) return true;
+    return panelStatus.waiting.some((item) => item.item_id === entry.itemId);
+  }
+
   // The Status click's post, the delayed send's one attempt: an answer other than 202 is an error.
   // A failed click reports "Not sent" and the user clicks again; the post itself never retries.
   // keepalive is startUndoableSend's flag: true only when a leave flushed the send.
   async function postClick(entry, {keepalive}) {
+    if (!itemStillListed(entry)) throw new Error('the item changed before the send');
     renderPanel();
     const content = buildClickMessage(CLICK_HEADER, [{
-      reference: 'Waiting on you · session ' + entry.sessionId + ' · list ' + entry.waitingVersion +
-        ' · since ' + entry.since + ' · #' + entry.position,
+      reference: 'Waiting on you · session ' + entry.sessionId + ' · item ' + entry.itemId +
+        ' · since ' + entry.since,
       answer: entry.answers,
     }]);
     const requestId = 'status-done-' + entry.sessionId + '-' + entry.clickMs;
@@ -372,12 +405,12 @@
     if (response.status !== 202) throw new Error('HTTP ' + response.status);
   }
 
-  // The stored item a click named, in its owner's status: the item at the click's position while the list still has the
-  // click's version. Null once the list changed.
+  // The stored item a click named, in its owner's status: the item whose id the click carries. Null once the item
+  // left the list or its text, context or link changed.
   function clickedItem(owner, entry) {
     const status = owner.web_status;
-    if (!status || status.waiting_version !== entry.waitingVersion) return null;
-    return status.waiting[entry.position - 1] || null;
+    if (!status) return null;
+    return status.waiting.find((item) => item.item_id === entry.itemId) || null;
   }
 
   // The post settled (postError null when it was accepted): read the owner's status back and say what the server holds.
@@ -396,7 +429,7 @@
       } else if (postError) {
         setHeaderNotice(entry.sessionId, 'Not sent: ' + postError.message);
       } else {
-        setHeaderNotice(entry.sessionId, 'Sent: the list changed');
+        setHeaderNotice(entry.sessionId, 'Sent: the item changed');
       }
     } catch (err) {
       if (postError) itemNotices.set(key, 'Status unknown: ' + err.message);
@@ -409,14 +442,14 @@
   // A Waiting on you item: its line holds the done checkbox (own stored items only), the text, the age and the
   // Open link. Its notice, when a click left one, sits under the line; its Context fold follows. A derived item has no
   // checkbox.
-  function waitingItem(item, sessionId, waitingVersion, position) {
+  function waitingItem(item, sessionId, own) {
     const el = document.createElement('div');
     el.className = 'break-words text-amber-200';
     el.dataset.waitingItem = 'true';
     const line = document.createElement('div');
     line.className = 'flex items-start gap-2';
-    if (position) {
-      const click = {sessionId, waitingVersion, position, since: item.since, answers: [DONE_ANSWER]};
+    if (own) {
+      const click = {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text};
       line.appendChild(doneCheckbox(click, item.answered === true));
     }
     line.appendChild(textSpan('min-w-0', item.text));
@@ -425,7 +458,8 @@
     const href = safeLink(item.link);
     if (href) line.appendChild(openLink(href));
     el.appendChild(line);
-    const notice = position ? itemNotices.get(doneKey(sessionId, waitingVersion, position)) : null;
+    const key = doneKey(sessionId, item.item_id);
+    const notice = own ? itemNotices.get(key) : null;
     if (notice) {
       const noticeClass = notice.startsWith('Status unknown:') ? 'block text-amber-200' : 'block text-slate-400';
       const noticeSpan = textSpan(noticeClass, notice);
@@ -528,10 +562,10 @@
     const controls = document.createElement('div');
     controls.className = 'flex items-center gap-2 text-xs';
     controls.dataset.waitingHeaderControls = 'true';
-    const currentVersion = panelStatus && panelStatus.waiting_version;
-    // A click whose list has since changed has no row now, so its checkbox stays here until its window closes.
+    const currentIds = storedItems.map((item) => item.item_id);
+    // A click whose item has left the list has no row now, so its checkbox stays here until its window closes.
     for (const entry of pendingForSession(panelSessionId)) {
-      if (entry.waitingVersion === currentVersion || entry.undo.sending) continue;
+      if (currentIds.includes(entry.itemId) || entry.undo.sending) continue;
       controls.appendChild(doneCheckbox(entry, false));
       controls.appendChild(textSpan('text-slate-400', DONE_LABEL));
     }
@@ -545,10 +579,11 @@
       nothing.dataset.waitingEmpty = 'true';
       column.appendChild(nothing);
     }
-    for (let i = 0; i < storedItems.length; i++) {
-      column.appendChild(waitingItem(storedItems[i], panelSessionId, currentVersion, i + 1));
+    for (const item of storedItems) column.appendChild(waitingItem(item, panelSessionId, true));
+    for (const item of derivedItems) column.appendChild(waitingItem(item, panelSessionId, false));
+    for (const entry of pendingForSession(panelSessionId)) {
+      if (!entry.undo.sending) column.appendChild(undoStrip(entry));
     }
-    for (const item of derivedItems) column.appendChild(waitingItem(item, panelSessionId, null, null));
     waiting.appendChild(column);
     return waiting;
   }
@@ -603,9 +638,7 @@
   // under. A page that holds no status yet holds none.
   function hasUncheckedWaiting() {
     if (!panelSessionId || !panelStatus) return false;
-    const version = panelStatus.waiting_version;
-    return panelStatus.waiting.some((item, index) =>
-      !itemChecked(panelSessionId, version, index + 1, item.answered));
+    return panelStatus.waiting.some((item) => !itemChecked(panelSessionId, item.item_id, item.answered));
   }
 
   // The shown session's sidebar mark follows its done boxes: checking the last item clears the mark where it was
@@ -627,7 +660,7 @@
   }
 
   // A response for a session the page no longer shows, or one overtaken by a
-  // later GET, is dropped. Only this endpoint supplies waiting_version/answered.
+  // later GET, is dropped. Only this endpoint supplies item_id/answered.
   function applyStatus(body) {
     panelStatus = body.web_status;
     panelDescendants = body.descendants;
@@ -679,7 +712,7 @@
   }
 
   // The push announces a change; the endpoint supplies the authoritative list and
-  // its derived version and answered marks.
+  // its item ids and answered marks.
   function observeWebStatusMessages(messages) {
     if (!panelSessionId) return;
     if (messages.some((msg) => msg.role === 'web_status')) fetchStatus(panelSessionId);

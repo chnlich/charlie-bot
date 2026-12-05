@@ -27,7 +27,8 @@
                 "context": "The plan needs review. Options are approve or revise; revise is recommended.",
                 "link": "/x",
                 "since": "2026-10-16T18:00:00Z",
-                "since_exact": false
+                "since_exact": false,
+                "item_id": "94bdcf9ce39a850b"
               }
             ]
           }
@@ -38,7 +39,7 @@
     }
   ],
   "expect": {
-    "stdout": "No status yet\n\nPanel child (d7645e8f)\n- Answer plan 5 (/x)\n  since: 2026-10-16T18:00:00Z\n  since_exact: false\n  context: The plan needs review. Options are approve or revise; revise is recommended.\n",
+    "stdout": "No status yet\n\nPanel child (d7645e8f)\n- Answer plan 5 (/x)\n  item_id: 94bdcf9ce39a850b\n  since: 2026-10-16T18:00:00Z\n  since_exact: false\n  context: The plan needs review. Options are approve or revise; revise is recommended.\n",
     "stderr": "",
     "exit": 0,
     "requests": [

@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { NavigationWatch } from './browser-load.mjs';
 import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
 import {
-  clockOffsetsOf, devtoolsRequestsFor, isStatusHref, missReportOf, pairingOf, startDifferenceOf,
+  clockOffsetsOf, clockPairsBeyond, DEVTOOLS_CLOCK_TOLERANCE_MS, devtoolsRequestsFor, isStatusHref, MIN_CLOCK_PAIRS,
+  missReportOf, pairingOf, startDifferenceOf,
 } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { hostStateOf } from './host-state.mjs';
@@ -512,8 +513,17 @@ test('a 10 ms request-start mismatch writes its dump first, then refuses the loa
     assert.equal(dump.netlog_entries.length, 1);
     const [entry] = dump.netlog_entries;
     assert.ok(entry.events.some((event) => event.type === 'REQUEST_ALIVE' && typeof event.ticks === 'string'));
-    // The clock pair of the document and the request pair of the status URL, each with its delta.
-    assert.deepEqual(dump.clock_pairs, [{ navigation: 0, netlog_begin_ms: 0, devtools_start_ms: 0, delta_ms: 0 }]);
+    // The clock of the navigation: the median of its three raw deltas (0, 0 and -10 ms) is 0, and the status request is
+    // the one pair beyond 3 ms. The dump also names the host state of the load.
+    assert.deepEqual(dump.clock_loads, [{
+      navigation: 0,
+      median_offset_ms: 0,
+      pair_count: 3,
+      document_excess_ms: 0,
+      pairs_over_3ms: [{ url_path: '/api/sessions/status', raw_delta_ms: -10, method: 'GET' }],
+    }]);
+    assert.equal(dump.host_loadavg_1m, 1.25);
+    assert.equal(dump.other_trial_serve_running, true);
     assert.deepEqual(dump.request_pairs, [{
       netlog_source_id: entry.source_id,
       netlog_begin_ms: 120,
@@ -543,9 +553,16 @@ test('a clean load writes the matching-delta file with every counted request and
     assert.equal(samples.length, 1);
     assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-')), []);
     const written = JSON.parse(fs.readFileSync(path.join(dir, 'matching-deltas-synthetic.json'), 'utf8'));
+    // The load row is the navigation's clock: every pair of the one navigation sits at the same 0.5 ms raw delta.
+    const [load] = written.rows.filter((row) => row.record === 'load');
+    assert.equal(load.median_offset_ms, 0.5);
+    assert.equal(load.pair_count, traces[0].requests.length);
+    assert.equal(load.document_excess_ms, 0);
+    assert.deepEqual(load.pairs_over_3ms, []);
     const countedUrls = counted.map((requestPath) => new URL(requestPath, FIXTURE_ORIGIN).href);
-    assert.deepEqual(written.rows.map((row) => row.url), countedUrls);
-    for (const row of written.rows) {
+    const requestRows = written.rows.filter((row) => row.record === 'request');
+    assert.deepEqual(requestRows.map((row) => row.url), countedUrls);
+    for (const row of requestRows) {
       assert.equal(row.page, EVIDENCE_PAGE);
       assert.equal(row.class, 'cold');
       assert.equal(row.load, 0);
@@ -563,25 +580,25 @@ test('a clean load writes the matching-delta file with every counted request and
   }
 });
 
-// The start matching. A navigation's clock is { netlogStartMs, devtoolsStartMs, nextNetlogStartMs }: the NetLog begin
-// and the DevTools start of its document, and the NetLog begin of the next navigation (null for the last one). A
-// DevTools request has an end, its loadingFinished or loadingFailed time, and it pairs through its candidates: the
-// NetLog requests with its URL and method that start no earlier than its DevTools start minus the pairing tolerance,
-// no later than its DevTools end plus the pairing tolerance, and before the next navigation starts, with DevTools
-// times corrected by the clock offset. One candidate pairs whatever its corrected difference; two or more pair only
-// when exactly one lies below the pairing tolerance. Each fixture is labelled by its shape. The check reads the
-// floating-point value of a corrected difference, which differs from its decimal by less than 1e-12 at the boundaries.
+// The start matching. A navigation's clock is { offsetMs, nextNetlogStartMs }: the median of its raw start deltas, and
+// the NetLog begin of the next navigation (null for the last one). A DevTools request has an end, its loadingFinished
+// or loadingFailed time, and it pairs through its candidates: the NetLog requests with its URL and method that start
+// no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end plus the pairing
+// tolerance, and before the next navigation starts, with DevTools times corrected by the clock offset. One candidate
+// pairs whatever its corrected difference; two or more pair only when exactly one lies below the pairing tolerance.
+// Each fixture is labelled by its shape. The check reads the floating-point value of a corrected difference, which
+// differs from its decimal by less than 1e-12 at the boundaries.
 const roundedMs = (value) => Number(value.toFixed(3));
 const GET = 'GET';
 const MATCHED_URL = `${ORIGIN}/fixture/matched`;
 const LATE_URL = `${ORIGIN}/fixture/late`;
 const OTHER_URL = `${ORIGIN}/fixture/other`;
-const BOUNDARY_CLOCK = { netlogStartMs: 1000, devtoolsStartMs: 999.5, nextNetlogStartMs: null };
+const BOUNDARY_CLOCK = { offsetMs: 0.5, nextNetlogStartMs: null };
 
 // Fixture A, must pair: the raw difference is 2.684 ms, the navigation offset is 0.541 ms, the corrected difference is
 // 2.143 ms.
 test('a 2.684 ms raw start difference pairs at 2.143 ms once its 0.541 ms navigation offset is removed', () => {
-  const clock = { netlogStartMs: 5314841021, devtoolsStartMs: 5314841020.459, nextNetlogStartMs: null };
+  const clock = { offsetMs: 0.541, nextNetlogStartMs: null };
   const netlogRequest = { href: MATCHED_URL, method: GET, begin: 5314841056 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 5314841053.316, endMs: 5314841100 };
   const difference = startDifferenceOf(netlogRequest, devtoolsRequest, clock);
@@ -597,7 +614,7 @@ test('a 2.684 ms raw start difference pairs at 2.143 ms once its 0.541 ms naviga
 // records no HTTP method. The page capture keeps GET requests only, so both requests are GET.
 const CRON_URL = 'https://localhost/api/cron/tasks';
 test('a unique candidate at 7.694 ms corrected pairs with its NetLog source (fixture a)', () => {
-  const clock = { netlogStartMs: 5322070192, devtoolsStartMs: 5322070191.989, nextNetlogStartMs: null };
+  const clock = { offsetMs: 0.011, nextNetlogStartMs: null };
   const devtoolsRequest = { href: CRON_URL, method: GET, startMs: 5322078390.295, endMs: 5322078715.539 };
   const earlier = { sourceId: 136, href: CRON_URL, method: GET, begin: 5322066447 };
   const candidate = { sourceId: 225, href: CRON_URL, method: GET, begin: 5322078398 };
@@ -610,7 +627,7 @@ test('a unique candidate at 7.694 ms corrected pairs with its NetLog source (fix
 // Fixture (b), synthetic and shaped like (a): the one candidate starts 9.819 ms after the DevTools start, once the
 // 0.335 ms navigation offset is removed. An earlier request of the same URL starts 11.9 s before the window.
 test('a unique candidate at 9.819 ms corrected pairs (fixture b)', () => {
-  const clock = { netlogStartMs: 5306177000, devtoolsStartMs: 5306176999.665, nextNetlogStartMs: null };
+  const clock = { offsetMs: 0.335, nextNetlogStartMs: null };
   const devtoolsRequest = { href: LATE_URL, method: GET, startMs: 5306177863.846, endMs: 5306178190 };
   const earlier = { sourceId: 1, href: LATE_URL, method: GET, begin: 5306165920 };
   const candidate = { sourceId: 2, href: LATE_URL, method: GET, begin: 5306177874 };
@@ -633,7 +650,7 @@ test('a corrected start difference of 2.999 ms is close and pairs (boundary fixt
 // Boundary fixture D: a candidate that starts exactly 3.000 ms before the DevTools start lies inside the window. All
 // values are integers, so the subtraction is exact.
 test('a candidate that starts exactly 3.000 ms before the DevTools start is a candidate (boundary fixture D)', () => {
-  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null };
+  const clock = { offsetMs: 0, nextNetlogStartMs: null };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
   const edge = { href: MATCHED_URL, method: GET, begin: 1007 };
   assert.equal(startDifferenceOf(edge, devtoolsRequest, clock).correctedMs, -3);
@@ -642,7 +659,7 @@ test('a candidate that starts exactly 3.000 ms before the DevTools start is a ca
 
 // The window ends with the navigation: a request that begins at the next navigation's start is not a candidate.
 test('a request that begins at the next navigation start is not a candidate', () => {
-  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: 1020 };
+  const clock = { offsetMs: 0, nextNetlogStartMs: 1020 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
   const next = { href: MATCHED_URL, method: GET, begin: 1020 };
   assert.equal(pairingOf(devtoolsRequest, [next], clock).candidateCount, 0);
@@ -666,7 +683,7 @@ test('each DevTools request pairs with the clock of its own navigation', () => {
   // is 2.9 ms. Navigation 1 has no offset, so its corrected difference is 3.4 ms. Each DevTools request keeps its own.
   const observed = { href: MATCHED_URL, method: GET, startMs: 1001.6, endMs: 1100 };
   const devtoolsNavigations = [{ requests: [observed] }, { requests: [observed] }];
-  const clocks = [BOUNDARY_CLOCK, { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null }];
+  const clocks = [BOUNDARY_CLOCK, { offsetMs: 0, nextNetlogStartMs: null }];
   const pairs = devtoolsRequestsFor(netlogRequest, { netlogRequests: [netlogRequest], devtoolsNavigations, clocks });
   assert.deepEqual(pairs.map((pair) => pair.navigationIndex), [0, 1]);
   assert.equal(roundedMs(pairs[0].correctedMs), 2.9);
@@ -697,7 +714,7 @@ test('two candidates both at 3 ms or more corrected refuse the load (fixture d)'
 // Fixture (e): a candidate that starts 4 ms before the DevTools start is outside the window. With no other candidate,
 // the DevTools request has none, and the load stops.
 test('a candidate that starts more than 3 ms before the DevTools start is not a candidate (fixture e)', () => {
-  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null };
+  const clock = { offsetMs: 0, nextNetlogStartMs: null };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1010, endMs: 1100 };
   const early = { href: MATCHED_URL, method: GET, begin: 1006 };
   const pairing = pairingOf(devtoolsRequest, [early], clock);
@@ -749,7 +766,7 @@ test('two candidates that are both close are refused as a match gate', () => {
 // request starts at 1007 ms, 7 ms corrected and not close; the later one starts at 1014 ms, after the end plus 3 ms, so
 // it is not a candidate. Without the end bound both would be candidates, neither close, and the load would refuse.
 test('a same-URL request after the DevTools end plus 3 ms is not a candidate in the last navigation (f)', () => {
-  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null, navigation: 1 };
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 1 };
   const devtoolsRequest = { href: MATCHED_URL, method: GET, startMs: 1000, endMs: 1010 };
   const inLoad = { href: MATCHED_URL, method: GET, begin: 1007 };
   const later = { href: MATCHED_URL, method: GET, begin: 1014 };
@@ -761,7 +778,7 @@ test('a same-URL request after the DevTools end plus 3 ms is not a candidate in 
 // A DevTools request with no end event stops the load. The refusal names the request by its URL, request id and
 // navigation, and it is not skipped.
 test('a DevTools request with no end event refuses the load and names the request', () => {
-  const clock = { netlogStartMs: 1000, devtoolsStartMs: 1000, nextNetlogStartMs: null, navigation: 2 };
+  const clock = { offsetMs: 0, nextNetlogStartMs: null, navigation: 2 };
   const devtoolsRequest = { requestId: '7.1', href: MATCHED_URL, method: GET, startMs: 1010, endMs: null };
   const netlogRequest = { href: MATCHED_URL, method: GET, begin: 1011 };
   assert.throws(
@@ -806,10 +823,14 @@ test('a status request with a 4.5 ms raw start difference pairs at 2.5 ms when i
 const PROJECTION_ORIGIN = 'https://localhost';
 const DOCUMENT_URL = `${PROJECTION_ORIGIN}/`;
 const STATUS_URL = `${PROJECTION_ORIGIN}/api/sessions/status?filter=all&ids=session-0000&answer=ids`;
+const SCRIPT_URL = `${PROJECTION_ORIGIN}/static/app.js`;
 const WATCH_SESSION = 'tab';
 
-// A navigation and its status request, with one clock offset of 0.395 ms: the Document's DevTools start and the status
-// request's DevTools start and end, in seconds, and the NetLog begins and end of the same two requests, in ms.
+// A navigation, its status request and a script. The script's DevTools start and NetLog begin are the Document's, so
+// the three raw deltas are the Document's, the status request's and the Document's again, and the median is the
+// Document's.
+// The DevTools times are in seconds: the Document's and the status request's start and the status request's end. The
+// NetLog begins and end are in ms.
 const PAIR_DEVTOOLS = {
   documentSeconds: 5329502.795605, statusSeconds: 5329517.810738, statusEndSeconds: 5329518.55658,
 };
@@ -837,15 +858,18 @@ function netlogOfNavigation({ documentBegin, statusBegin, statusEnd }) {
     href: DOCUMENT_URL, requestType: 'main frame', begin: documentBegin, end: documentBegin + 4,
   };
   const statusRequest = { href: STATUS_URL, requestType: 'other', begin: statusBegin, end: statusEnd };
+  const scriptRequest = { href: SCRIPT_URL, requestType: 'other', begin: documentBegin, end: documentBegin + 4 };
   return {
     constants: CONSTANTS,
-    events: [...requestEvents(1, documentRequest), ...requestEvents(2, statusRequest)],
+    events: [
+      ...requestEvents(1, documentRequest), ...requestEvents(2, statusRequest), ...requestEvents(3, scriptRequest),
+    ],
     polledData: {},
   };
 }
 
 // Resolves one navigation through NavigationWatch, fed as the driver feeds it: the Document request, the status
-// request, the load event, and the status request's finished event. The times are DevTools seconds.
+// request, the script request, the load event, and the status request's finished event. The times are DevTools seconds.
 async function projectedNavigationOf({ documentSeconds, statusSeconds, statusEndSeconds }) {
   const watch = new NavigationWatch(WATCH_SESSION);
   watch.begin(DOCUMENT_URL, [STATUS_URL]);
@@ -858,6 +882,10 @@ async function projectedNavigationOf({ documentSeconds, statusSeconds, statusEnd
   send('Network.requestWillBeSent', {
     requestId: 'status', loaderId: 'loader-0', type: 'XHR', timestamp: statusSeconds,
     request: { url: STATUS_URL, method: GET },
+  });
+  send('Network.requestWillBeSent', {
+    requestId: 'script', loaderId: 'loader-0', type: 'Script', timestamp: documentSeconds,
+    request: { url: SCRIPT_URL, method: GET },
   });
   send('Page.loadEventFired', {});
   send('Network.loadingFinished', { requestId: 'status', timestamp: statusEndSeconds });
@@ -905,4 +933,188 @@ test('a status request with one NetLog candidate at 7.694 ms corrected pairs thr
   assert.equal(roundedMs(difference.offsetMs), 0.011);
   assert.equal(roundedMs(difference.rawMs), 7.705);
   assert.equal(roundedMs(difference.correctedMs), 7.694);
+});
+
+// The clock of a navigation is the median of its raw start deltas (NetLog begin minus DevTools start). A navigation is
+// its Document, then one sub-request for each further raw delta, on its own URL. Its NetLog begin is 1000 ms, and its
+// sub-requests begin every 10 ms after the Document's end at 1100 ms.
+const CLOCK_DOCUMENT = `${ORIGIN}/`;
+function clockCaseOf(rawDeltas) {
+  const requests = [{ href: CLOCK_DOCUMENT, requestType: 'main frame', begin: 1000, method: GET }];
+  const devtoolsRequests = [{
+    requestId: 'doc',
+    loaderId: 'loader',
+    href: CLOCK_DOCUMENT,
+    type: 'Document',
+    startMs: 1000 - rawDeltas[0],
+    endMs: 1100,
+  }];
+  rawDeltas.slice(1).forEach((raw, index) => {
+    const href = `${ORIGIN}/sub/${index}`;
+    const begin = 1100 + index * 10;
+    requests.push({ href, requestType: 'other', begin, method: GET });
+    devtoolsRequests.push({
+      requestId: `r${index}`, loaderId: 'loader', href, type: 'Other', startMs: begin - raw, endMs: begin + 5,
+    });
+  });
+  return { requests, devtoolsNavigations: [{ loaderId: 'loader', requests: devtoolsRequests }] };
+}
+const clocksOf = ({ requests, devtoolsNavigations }) => clockOffsetsOf(requests, {
+  origin: ORIGIN, documentPath: '/', devtoolsNavigations,
+});
+
+test('the clock offset of an odd count of raw deltas is the middle one; the document excess is its delta less it', () => {
+  const [clock] = clocksOf(clockCaseOf([0.2, 0.1, 9, 0.3, 0.4]));
+  assert.equal(clock.pairCount, 5);
+  assert.equal(roundedMs(clock.offsetMs), 0.3);
+  assert.equal(roundedMs(clock.documentExcessMs), -0.1);
+});
+
+test('the clock offset of an even count of raw deltas is the mean of the two middle ones', () => {
+  const [clock] = clocksOf(clockCaseOf([0.2, 0.1, 0.4, 0.3]));
+  assert.equal(clock.pairCount, 4);
+  assert.equal(roundedMs(clock.offsetMs), 0.25);
+});
+
+test('two outlier pairs of 25 and 18 ms leave the median at 0.4 ms, and they are the pairs beyond 3 ms', () => {
+  const [clock] = clocksOf(clockCaseOf([0.1, 0.2, 0.3, 0.4, 0.5, 25, 18]));
+  assert.equal(roundedMs(clock.offsetMs), 0.4);
+  assert.deepEqual(clockPairsBeyond(clock).map((pair) => pair.href), [`${ORIGIN}/sub/4`, `${ORIGIN}/sub/5`]);
+});
+
+test('leftover requests of a URL form no pair when the counts differ, and neither do requests of one side only', () => {
+  const requests = [
+    { href: CLOCK_DOCUMENT, requestType: 'main frame', begin: 1000, method: GET },
+    { href: `${ORIGIN}/sub/0`, requestType: 'other', begin: 1100, method: GET },
+    { href: `${ORIGIN}/sub/2`, requestType: 'other', begin: 1200, method: GET },
+  ];
+  const devtoolsNavigations = [{
+    loaderId: 'loader',
+    requests: [
+      { requestId: 'doc', loaderId: 'loader', href: CLOCK_DOCUMENT, type: 'Document', startMs: 999.5, endMs: 1100 },
+      { requestId: 'a', loaderId: 'loader', href: `${ORIGIN}/sub/0`, type: 'Other', startMs: 1099.5, endMs: 1101 },
+      { requestId: 'b', loaderId: 'loader', href: `${ORIGIN}/sub/0`, type: 'Other', startMs: 1150, endMs: 1160 },
+      { requestId: 'c', loaderId: 'loader', href: `${ORIGIN}/sub/1`, type: 'Other', startMs: 1160, endMs: 1170 },
+    ],
+  }];
+  const [clock] = clocksOf({ requests, devtoolsNavigations });
+  assert.deepEqual(clock.pairs.map((pair) => pair.href), [CLOCK_DOCUMENT, `${ORIGIN}/sub/0`]);
+  assert.equal(clock.pairCount, 2);
+  assert.equal(roundedMs(clock.offsetMs), 0.5);
+});
+
+test('a navigation with fewer than three pairs stops the load by name and writes no dump', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 0, end: 100, filtered: 359 },
+    { path: '/static/app.js', begin: 100, end: 400, filtered: 300 },
+  ]);
+  const traces = devtoolsNavigationsOf(netlog);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dump-test-'));
+  try {
+    const counting = { origin: ORIGIN, documentPath: '/', counted: ['/'], background: [] };
+    assert.throws(
+      () => readColdSession(dir, netlog, traces, counting, FIXTURE_HOST),
+      /navigation 0 in netlog-synthetic-chat-cold-0\.json has 2 pairs, fewer than 3/,
+    );
+    assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-')), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The clock fixtures: the four failing navigations of the baseline validation, projected from the NetLog captures and
+// gate dumps by project-clock-fixture.mjs, and one synthetic shift of a navigation. The fixtures keep no host state, so
+// the test supplies FIXTURE_HOST, as the existing evidence tests do.
+const CLOCK_FIXTURES = fileURLToPath(new URL('./fixtures/clock/', import.meta.url));
+const clockFixtureOf = (name) => JSON.parse(fs.readFileSync(path.join(CLOCK_FIXTURES, name), 'utf8'));
+
+// The clock check of a fixture's navigations through readPageSamples, as the driver runs it on a cold run that reads no
+// load. It returns the load rows the check wrote, and it throws the check's refusal.
+function clockRowsOf(fixture, dir) {
+  const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-cold-0.json`);
+  fs.writeFileSync(file, JSON.stringify(fixture.netlog));
+  const deltaRows = [];
+  readPageSamples({
+    page: EVIDENCE_PAGE,
+    label: EVIDENCE_LABEL,
+    outDir: dir,
+    counting: { origin: fixture.origin, documentPath: fixture.documentPath, counted: [], background: [] },
+    runs: [{
+      kind: 'cold', file, traces: fixture.navigations.map((trace) => ({ ...trace, host: FIXTURE_HOST })), loads: [],
+    }],
+    deltaRows,
+  });
+  return deltaRows;
+}
+
+test('the four failing navigations pass the clock gate on their medians, with at least three pairs each', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clock-fixture-test-'));
+  try {
+    // Medians and pair counts as project-clock-fixture.mjs computes them from the recorded captures, and as an
+    // independent jq recomputation from the raw lines reproduced them.
+    const expected = {
+      'repeat-5.json': [[0.097, 27], [0.455, 24]],
+      'repeat-7-nav1.json': [[1.21, 25]],
+      'repeat-8-nav1.json': [[0.694, 23]],
+    };
+    for (const [name, navigations] of Object.entries(expected)) {
+      const rows = clockRowsOf(clockFixtureOf(name), dir);
+      assert.deepEqual(rows.map((row) => [roundedMs(row.median_offset_ms), row.pair_count]), navigations, name);
+      for (const row of rows) {
+        const where = `${name} navigation ${row.navigation}`;
+        assert.ok(Math.abs(row.median_offset_ms) <= DEVTOOLS_CLOCK_TOLERANCE_MS, where);
+        assert.ok(row.pair_count >= MIN_CLOCK_PAIRS, where);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a passing run writes each navigation\'s median, pair count, document excess and pairs beyond 3 ms', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clock-fixture-test-'));
+  try {
+    writeMatchingDeltas(dir, EVIDENCE_LABEL, clockRowsOf(clockFixtureOf('repeat-5.json'), dir));
+    const written = JSON.parse(fs.readFileSync(path.join(dir, 'matching-deltas-synthetic.json'), 'utf8'));
+    assert.deepEqual(written.rows.map((row) => row.record), ['load', 'load']);
+    const [first, second] = written.rows;
+    assert.equal(first.navigation, 0);
+    assert.equal(first.pair_count, 27);
+    // The document's 4.060 ms sits 3.963 ms above the median; no other pair lies beyond 3 ms of it.
+    assert.deepEqual(first.pairs_over_3ms.map((pair) => pair.url_path), ['/']);
+    assert.equal(second.navigation, 1);
+    assert.equal(second.median_offset_ms, 0.455);
+    assert.equal(second.document_excess_ms, 10.12);
+    assert.equal(second.host_loadavg_1m, 1.25);
+    assert.equal(second.other_trial_serve_running, true);
+    assert.equal(second.pairs_over_3ms.length, 6);
+    const marked = '/static/vendor/marked-15.0.12-highlight-11.9.0.min.js';
+    assert.ok(second.pairs_over_3ms.some((pair) => (
+      pair.url_path === marked && pair.raw_delta_ms === -1408.921 && pair.method === 'GET'
+    )));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a real load with every NetLog begin shifted 2.5 ms refuses the clock gate, and its dump names the host state', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clock-fixture-test-'));
+  try {
+    const fixture = clockFixtureOf('repeat-7-nav1-synthetic-shift-of-real-load-2.5ms.json');
+    assert.throws(
+      () => clockRowsOf(fixture, dir),
+      /clock check failed at tolerance 2 ms: cold navigation 0 in netlog-synthetic-chat-cold-0\.json: median 3\.71/,
+    );
+    const dumps = fs.readdirSync(dir).filter((name) => name.startsWith('gate-dump-'));
+    assert.deepEqual(dumps, ['gate-dump-synthetic-chat-cold-0-nav0-clock.json']);
+    const dump = JSON.parse(fs.readFileSync(path.join(dir, dumps[0]), 'utf8'));
+    assert.equal(dump.gate, 'clock');
+    assert.equal(dump.host_loadavg_1m, 1.25);
+    assert.equal(dump.other_trial_serve_running, true);
+    assert.equal(dump.clock_loads.length, 1);
+    assert.equal(roundedMs(dump.clock_loads[0].median_offset_ms), 3.71);
+    assert.equal(dump.clock_loads[0].pair_count, 25);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

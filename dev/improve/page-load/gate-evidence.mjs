@@ -2,17 +2,15 @@
 // matching. A gate refusal writes one dump into the side's output directory before the driver stops, and every run
 // writes one matching-delta file there. The DevTools traces exist only in memory during a run, so a dump is written at
 // the refusal, and it names the failing navigation's DevTools Network events, the NetLog entries of every request with
-// the failing URL, and the clock pairs and request pairs that the gate compared.
+// the failing URL, the clock of each navigation, and the host state of the failing navigation's load.
 //
 // The dump and the matching-delta file are JSON. A write error propagates, so the run stops with that error.
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
+import { clockOffsetsOf, clockPairsBeyond, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
 import { requestsOf } from './netlog-page-load-interval.mjs';
-
-const round3 = (value) => (value === null ? null : Math.round(value * 1000) / 1000);
 
 // The dump's file name. The netlog's name carries the label, the page, the class and the session, so the dump's name
 // repeats them, then names the failing navigation and the gate.
@@ -42,6 +40,36 @@ function netlogEntriesOf(netlog, sourceId) {
   }));
 }
 
+// The clock fields of one navigation's record: its median offset, its pair count, the document's excess over the
+// median, and each pair beyond CLOCK_PAIR_REPORT_MS with its URL path, raw delta and method.
+export function clockFieldsOf(clock) {
+  return {
+    navigation: clock.navigation,
+    median_offset_ms: clock.offsetMs,
+    pair_count: clock.pairCount,
+    document_excess_ms: clock.documentExcessMs,
+    pairs_over_3ms: clockPairsBeyond(clock).map((pair) => ({
+      url_path: new URL(pair.href).pathname,
+      raw_delta_ms: pair.rawMs,
+      method: pair.method,
+    })),
+  };
+}
+
+// The row of one navigation's clock in the matching-delta file: the clock fields, the page, the class, the netlog and
+// the host state the navigation's load carried when it settled.
+export function clockRowOf({ page, kind, file, clock, host }) {
+  return {
+    record: 'load',
+    page,
+    class: kind,
+    netlog: path.basename(file),
+    ...clockFieldsOf(clock),
+    host_loadavg_1m: host.loadavg_1m,
+    other_trial_serve_running: host.other_trial_serve_running,
+  };
+}
+
 // The dump of one refusal. `gate` is the gate's kind and the failing URL; `navigation` is the navigation whose DevTools
 // trace the dump reads.
 function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message }) {
@@ -59,17 +87,15 @@ function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath,
     navigation,
     href: gate.href,
     tolerance_ms: DEVTOOLS_CLOCK_TOLERANCE_MS,
+    host_loadavg_1m: trace.host.loadavg_1m,
+    other_trial_serve_running: trace.host.other_trial_serve_running,
     devtools_network_events: trace.events,
     netlog_entries: candidates.map((request) => ({
       source_id: request.sourceId,
       events: netlogEntriesOf(netlog, request.sourceId),
     })),
-    clock_pairs: clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations: traces }).map((entry) => ({
-      navigation: entry.navigation,
-      netlog_begin_ms: entry.netlogStartMs,
-      devtools_start_ms: entry.devtoolsStartMs,
-      delta_ms: entry.offsetMs,
-    })),
+    clock_loads: clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations: traces })
+      .map((clock) => clockFieldsOf(clock)),
     request_pairs: candidates.flatMap((request) => devtoolsRequests.map((devtoolsRequest) => ({
       netlog_source_id: request.sourceId,
       netlog_begin_ms: request.begin,
@@ -94,19 +120,23 @@ export function writeGateDump({
   return name;
 }
 
-// Writes the matching-delta file of one side. Each row is one counted request of one load: its page, class, netlog,
-// load index, URL, match result, the NetLog begin, the DevTools start, their raw difference, their corrected difference
-// and the navigation offset in ms, the candidate count of the DevTools request's pairing, and the host's 1-minute load
-// average and whether another serve trial runs, as they stood when the load settled.
+// Every number of a row, rounded to three decimals; the other values pass as they are.
+function roundDeep(value) {
+  if (typeof value === 'number') return Math.round(value * 1000) / 1000;
+  if (Array.isArray(value)) return value.map(roundDeep);
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, roundDeep(inner)]));
+  }
+  return value;
+}
+
+// Writes the matching-delta file of one side. Its rows come in two records, told apart by `record`. A `load` row is a
+// navigation's clock: its median offset, pair count, document excess and the pairs beyond CLOCK_PAIR_REPORT_MS. A
+// `request` row is one counted request of one load: its page, class, netlog, load index, URL, match result, the NetLog
+// begin, the DevTools start, their raw difference, their corrected difference and the navigation offset in ms, the
+// candidate count of the DevTools request's pairing, and the host's 1-minute load average and whether another serve
+// trial runs, as they stood when the load settled. A refused run still writes its `load` rows.
 export function writeMatchingDeltas(outDir, label, rows) {
-  const body = rows.map((row) => ({
-    ...row,
-    netlog_begin_ms: round3(row.netlog_begin_ms),
-    devtools_start_ms: round3(row.devtools_start_ms),
-    delta_ms: round3(row.delta_ms),
-    corrected_delta_ms: round3(row.corrected_delta_ms),
-    navigation_offset_ms: round3(row.navigation_offset_ms),
-  }));
-  const text = `${JSON.stringify({ label, rows: body }, null, 2)}\n`;
+  const text = `${JSON.stringify({ label, rows: roundDeep(rows) }, null, 2)}\n`;
   fs.writeFileSync(path.join(outDir, matchingDeltasNameOf(label)), text);
 }

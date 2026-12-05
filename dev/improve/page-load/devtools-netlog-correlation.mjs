@@ -1,5 +1,6 @@
 // Correlates Chrome DevTools observations with the browser netlog. Both timestamps are milliseconds on Chrome's
-// monotonic clock. A navigation's NetLog begin and its DevTools start differ by that navigation's clock offset.
+// monotonic clock. A navigation's clock offset is the median of the raw start deltas of its requests (the NetLog begin
+// minus the DevTools start), so one request's delay does not move it.
 //
 // A DevTools request pairs with a NetLog request through its candidates: the NetLog requests with its URL and its
 // method whose first event starts no earlier than the DevTools start minus the pairing tolerance, and no later than the
@@ -8,10 +9,16 @@
 // refuses the load. One candidate pairs whatever its corrected difference. Two or more candidates pair only when
 // exactly one of them has a corrected difference below the pairing tolerance; any other count refuses the load.
 
+import { median } from './statistics.mjs';
+
 export const STATUS_PATH = '/api/sessions/status';
 // The clock tolerance: the largest navigation clock offset that the clock check accepts, in ms. Host3 calibration
 // offsets ranged from -0.079 to +0.963 ms, and 2 ms covers that range.
 export const DEVTOOLS_CLOCK_TOLERANCE_MS = 2;
+// The fewest pairs that a navigation's clock offset may rest on. The driver's clock check stops a load below it.
+export const MIN_CLOCK_PAIRS = 3;
+// The side output lists each pair whose raw delta lies more than this many ms from its navigation's median.
+export const CLOCK_PAIR_REPORT_MS = 3;
 // The NetLog resolution: NetLog writes each start as a whole millisecond, so a NetLog start can differ from its exact
 // time by up to 1 ms.
 export const NETLOG_RESOLUTION_MS = 1;
@@ -43,27 +50,71 @@ export function documentRequestOf(navigation, documentHref, index) {
   return documents[0];
 }
 
-// The offset is NetLog minus DevTools milliseconds. The returned observations determine the tolerance; this function
-// deliberately does not convert either clock or choose that tolerance. `nextNetlogStartMs` is the begin of the next
-// main-frame request of the document, and null for the last navigation, which has no next navigation.
+// The clock of each navigation, in navigation order: { navigation, offsetMs, pairCount, documentExcessMs, pairs,
+// nextNetlogStartMs }. The window of a navigation runs from its NetLog begin to the next navigation's begin, or to the
+// end of the netlog for the last navigation. Its pairs come from its own DevTools requests (those of its loader) and
+// the NetLog requests of the window: the k-th DevTools request with URL u pairs with the k-th NetLog request with
+// URL u, in request order. Leftover requests of a URL, when the counts differ, form no pair. The document is one of the
+// requests, and no pair is excluded by hand. Each pair's raw delta is its NetLog begin minus its DevTools start, and
+// `offsetMs` is the median of those raw deltas. `documentExcessMs` is the document's raw delta minus that median. The
+// returned clocks determine the tolerance; this function deliberately does not choose it, and it does not gate the
+// pair count: the driver's clock check does.
 export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations }) {
   const documentHref = new URL(documentPath, origin).href;
   const netlogNavigations = requests.filter((request) => request.href === documentHref
-    && request.requestType === 'main frame');
+    && request.requestType === 'main frame').sort((a, b) => a.begin - b.begin);
   if (netlogNavigations.length !== devtoolsNavigations.length) {
     throw new Error(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
       + `${devtoolsNavigations.length}`);
   }
   return netlogNavigations.map((navigation, index) => {
-    const document = documentRequestOf(devtoolsNavigations[index], documentHref, index);
+    const nextNetlogStartMs = netlogNavigations[index + 1]?.begin ?? null;
+    const devtoolsNavigation = devtoolsNavigations[index];
+    const document = documentRequestOf(devtoolsNavigation, documentHref, index);
+    const pairs = pairsOf(requests, devtoolsNavigation, { navigation, nextNetlogStartMs });
+    const offsetMs = median(pairs.map((pair) => pair.rawMs));
     return {
       navigation: index,
-      netlogStartMs: navigation.begin,
-      devtoolsStartMs: document.startMs,
-      offsetMs: navigation.begin - document.startMs,
-      nextNetlogStartMs: netlogNavigations[index + 1]?.begin ?? null,
+      offsetMs,
+      pairCount: pairs.length,
+      documentExcessMs: navigation.begin - document.startMs - offsetMs,
+      pairs,
+      nextNetlogStartMs,
     };
   });
+}
+
+// The pairs of one navigation under the rule of clockOffsetsOf: each DevTools request of the navigation's loader, in
+// request order, pairs with the NetLog request of its URL that has the same index among the URL's NetLog requests in
+// the window, sorted by begin.
+function pairsOf(requests, devtoolsNavigation, { navigation, nextNetlogStartMs }) {
+  const windowRequests = requests.filter((request) => request.begin >= navigation.begin
+    && beginsBeforeNextNavigation(request, { nextNetlogStartMs }));
+  const netlogByHref = new Map();
+  for (const request of [...windowRequests].sort((a, b) => a.begin - b.begin)) {
+    netlogByHref.set(request.href, [...(netlogByHref.get(request.href) ?? []), request]);
+  }
+  const seen = new Map();
+  return devtoolsNavigation.requests
+    .filter((request) => request.loaderId === devtoolsNavigation.loaderId)
+    .flatMap((devtoolsRequest) => {
+      const index = seen.get(devtoolsRequest.href) ?? 0;
+      seen.set(devtoolsRequest.href, index + 1);
+      const netlogRequest = netlogByHref.get(devtoolsRequest.href)?.[index];
+      if (netlogRequest === undefined) {
+        return [];
+      }
+      return [{
+        href: devtoolsRequest.href,
+        method: netlogRequest.method,
+        rawMs: netlogRequest.begin - devtoolsRequest.startMs,
+      }];
+    });
+}
+
+// The pairs of a clock whose raw delta lies more than CLOCK_PAIR_REPORT_MS from its median: the side output lists them.
+export function clockPairsBeyond(clock) {
+  return clock.pairs.filter((pair) => Math.abs(pair.rawMs - clock.offsetMs) > CLOCK_PAIR_REPORT_MS);
 }
 
 // Whether a NetLog request begins before the navigation's next navigation starts. The last navigation has no next
@@ -73,15 +124,11 @@ export function beginsBeforeNextNavigation(netlogRequest, clock) {
 }
 
 // The start difference of one NetLog request and one DevTools request of the same navigation, in ms. `clock` is that
-// navigation's clock: its NetLog begin (netlogStartMs) and its DevTools start (devtoolsStartMs). The raw difference
-// keeps the navigation's clock offset. The corrected difference subtracts it, and the candidate window and the close
-// candidate both use the corrected difference.
+// navigation's clock, whose offset is the median of its raw deltas. The raw difference keeps the offset. The corrected
+// difference subtracts it, and the candidate window and the close candidate both use the corrected difference.
 export function startDifferenceOf(netlogRequest, devtoolsRequest, clock) {
-  return {
-    rawMs: netlogRequest.begin - devtoolsRequest.startMs,
-    offsetMs: clock.netlogStartMs - clock.devtoolsStartMs,
-    correctedMs: (netlogRequest.begin - clock.netlogStartMs) - (devtoolsRequest.startMs - clock.devtoolsStartMs),
-  };
+  const rawMs = netlogRequest.begin - devtoolsRequest.startMs;
+  return { rawMs, offsetMs: clock.offsetMs, correctedMs: rawMs - clock.offsetMs };
 }
 
 const isClose = (difference) => Math.abs(difference.correctedMs) < PAIRING_TOLERANCE_MS;
@@ -93,7 +140,7 @@ function netlogEndOf(devtoolsRequest, clock) {
     throw gateError(`DevTools request ${devtoolsRequest.requestId} for ${devtoolsRequest.href} in navigation `
       + `${clock.navigation} has no end event`, { kind: 'match', href: devtoolsRequest.href });
   }
-  return devtoolsRequest.endMs + (clock.netlogStartMs - clock.devtoolsStartMs);
+  return devtoolsRequest.endMs + clock.offsetMs;
 }
 
 // The candidates of a DevTools request: the NetLog requests with its URL and its method whose first event starts no

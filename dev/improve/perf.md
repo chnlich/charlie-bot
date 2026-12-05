@@ -114,7 +114,7 @@ Each DevTools request, including the counted status request (the first `/api/ses
 navigation's main-frame loader), pairs with NetLog through its candidates: the NetLog requests with its URL and method
 that start no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end (its
 loadingFinished or loadingFailed time) plus the pairing tolerance, and before the next navigation starts when there is
-one, with DevTools times corrected by the navigation's clock offset; a DevTools request with no end event refuses the
+one, with DevTools times corrected by the navigation's clock offset, which is the median of the raw start deltas (NetLog begin minus DevTools start) of all the navigation's requests paired by URL and request order, the Document included, with leftover requests of a URL forming no pair; a navigation passes the clock gate only with at least three pairs and an absolute offset of at most 2 ms, and a load with a navigation that fails it stops; a DevTools request with no end event refuses the
 load; one candidate pairs whatever its difference, two or more candidates pair only when exactly one has a corrected
 difference whose absolute value is below the pairing tolerance (the clock tolerance plus NetLog's 1 ms resolution), and
 any other count refuses the load; the status request's end and bytes count as any counted request's do. The side output location holds a dump for each clock or request-start refusal and a

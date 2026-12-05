@@ -19,10 +19,11 @@
 //
 // <out dir> holds the requests-<label>-<page>.json files that capture-requests.mjs wrote on this side. The driver
 // writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
-// matching-deltas-<label>.json, and prints one PAGELOAD line per page. A clock or request-start refusal first writes a
-// gate-dump file there, named by gate-evidence.mjs. Each row carries `kit_revision`, the caller's
-// IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id refuses before it
-// reads a capture or starts a browser.
+// matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A clock or
+// request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The matching-deltas file holds
+// each navigation's clock (its median offset and pair count) and each counted request's match. Each row carries
+// `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase
+// hex commit id refuses before it reads a capture or starts a browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,10 +31,13 @@ import { fileURLToPath } from 'node:url';
 
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
-import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
-import { writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
+import {
+  clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS,
+} from './devtools-netlog-correlation.mjs';
+import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
+import { median, sortedCopy } from './statistics.mjs';
 
 const PAGES = ['chat', 'events', 'home'];
 const SAMPLES = Object.freeze({ cold: 10, warmUp: 5, warm: 10, repeat: 10 });
@@ -80,18 +84,6 @@ export function serveFromEnv(env) {
     throw new Error('CHARLIEBOT_SERVE_AUTH_HEADER must be "Authorization: Bearer <key>"');
   }
   return { target: { host: url.hostname, port: Number(url.port) }, accessKey: match[1] };
-}
-
-function sortedCopy(values) {
-  if (values.length === 0) throw new Error('a statistic needs at least one value');
-  return [...values].sort((a, b) => a - b);
-}
-
-// The median: the middle value, or the mean of the two middle values when the count is even.
-export function median(values) {
-  const sorted = sortedCopy(values);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 // Q1, Q2 and Q3 by the inclusive method: quartile i sits at position (n-1)*i/4 of the sorted values, linearly
@@ -198,66 +190,74 @@ function readNetlog(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-// A navigation whose offset is beyond the tolerance writes its dump as it is found. A run that cannot be read or
-// compared is named in the stop message and writes no dump, because it is not a clock refusal.
-function verifyClockOffsets(runs, { label, page, outDir, counting }) {
+// The clock check of every navigation of the runs. A navigation's clock offset is the median of its raw start deltas.
+// A navigation with fewer than MIN_CLOCK_PAIRS pairs stops the load by name, and a navigation whose |offset| is beyond
+// the tolerance stops it and writes its gate dump as it is found. Each navigation adds its load row to `deltaRows`
+// before the check decides, so a refused run keeps the clocks it measured. A run that cannot be read or compared is
+// named in the stop message and writes no dump, because it is not a clock refusal.
+function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
   const documentHref = new URL(counting.documentPath, counting.origin).href;
-  const observations = [];
+  const observed = [];
   const failures = [];
   for (const { kind, file, traces } of runs) {
+    const base = path.basename(file);
     let netlog;
-    let offsets;
+    let clocks;
     try {
       netlog = readNetlog(file);
-      offsets = clockOffsetsOf(requestsOf(netlog), {
+      clocks = clockOffsetsOf(requestsOf(netlog), {
         origin: counting.origin,
         documentPath: counting.documentPath,
         devtoolsNavigations: traces,
       });
     } catch (error) {
-      failures.push(`${kind} ${path.basename(file)}: ${error.message}`);
+      failures.push(`${kind} ${base}: ${error.message}`);
       continue;
     }
-    const values = offsets.map((entry) => entry.offsetMs);
-    const rendered = values.map((value) => value.toFixed(3)).join(',');
-    console.log(`CLOCK ${path.basename(file)} navigation_offsets_ms=${rendered} `
+    const medians = clocks.map((clock) => clock.offsetMs.toFixed(3)).join(',');
+    const pairCounts = clocks.map((clock) => clock.pairCount).join(',');
+    console.log(`CLOCK ${base} navigation_offsets_ms=${medians} pair_counts=${pairCounts} `
       + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
-    for (const offset of offsets) {
-      observations.push({ kind, file: path.basename(file), ...offset });
-      if (Math.abs(offset.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
-        const failure = `${kind} navigation ${offset.navigation} in ${path.basename(file)}: ${offset.offsetMs} ms`;
+    for (const clock of clocks) {
+      deltaRows.push(clockRowOf({ page, kind, file, clock, host: traces[clock.navigation].host }));
+      observed.push(`${kind} navigation ${clock.navigation} in ${base}: median ${clock.offsetMs} ms over `
+        + `${clock.pairCount} pairs`);
+      if (clock.pairCount < MIN_CLOCK_PAIRS) {
+        failures.push(`${kind} navigation ${clock.navigation} in ${base} has ${clock.pairCount} pairs, `
+          + `fewer than ${MIN_CLOCK_PAIRS}`);
+      } else if (Math.abs(clock.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
+        const failure = `${kind} navigation ${clock.navigation} in ${base}: median ${clock.offsetMs} ms over `
+          + `${clock.pairCount} pairs`;
         failures.push(failure);
         writeGateDump({
           outDir,
           label,
           page,
           kind,
-          file: path.basename(file),
+          file: base,
           netlog,
           traces,
           origin: counting.origin,
           documentPath: counting.documentPath,
-          navigation: offset.navigation,
-          gate: { kind: 'clock', navigation: offset.navigation, href: documentHref },
+          navigation: clock.navigation,
+          gate: { kind: 'clock', navigation: clock.navigation, href: documentHref },
           message: failure,
         });
       }
     }
   }
   if (failures.length > 0) {
-    const offsets = observations.map((entry) => `${entry.kind} navigation ${entry.navigation} `
-      + `in ${entry.file}: ${entry.offsetMs} ms`).join('; ');
     throw new Error(`the NetLog and DevTools clock check failed at tolerance ${DEVTOOLS_CLOCK_TOLERANCE_MS} ms: `
-      + `${failures.join('; ')}. Observed offsets: ${offsets || 'none'}`);
+      + `${failures.join('; ')}. Observed clocks: ${observed.join('; ') || 'none'}`);
   }
-  return observations;
 }
 
 // Reads one page's samples from its recorded runs, each { kind, file, traces, loads }: a cold run and a repeat run read
-// their one load, and a warm run reads its measured loads. The clock check of every run comes first. Each read counted
-// request adds its matching delta and its load's host state to `deltaRows`. The samples return by class.
+// their one load, and a warm run reads its measured loads. The clock check of every run comes first, and it adds each
+// navigation's clock row to `deltaRows`. Each read counted request adds its matching delta and its load's host state to
+// `deltaRows`. The samples return by class.
 export function readPageSamples({ page, label, outDir, counting, runs, deltaRows }) {
-  verifyClockOffsets(runs, { label, page, outDir, counting });
+  verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows });
   const evidence = { outDir, label, page };
   const byKind = { cold: [], warm: [], repeat: [] };
   for (const run of runs) {
@@ -270,6 +270,7 @@ export function readPageSamples({ page, label, outDir, counting, runs, deltaRows
       const { host } = run.traces[load];
       for (const match of matches) {
         deltaRows.push({
+          record: 'request',
           page,
           class: run.kind,
           netlog: path.basename(run.file),

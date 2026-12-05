@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::config::{NAME, SlackConfig};
+use crate::metadata::STORED_THREAD_TS;
 use crate::slack_client::{SlackClient, THREAD_TS};
 use crate::thread_contract::SLACK;
 
@@ -89,7 +90,7 @@ fn speaks_to_operator(message: &Value, operators: &[String]) -> bool {
 /// The channel and thread timestamp of a Slack thread origin.
 fn thread_of(origin: &Value) -> Result<(&str, &str)> {
   let channel = origin.get("channel_id").and_then(Value::as_str).context("the Slack origin has no channel_id")?;
-  let thread_ts = origin.get(THREAD_TS).and_then(Value::as_str).context("the Slack origin has no thread_ts")?;
+  let thread_ts = origin.get(STORED_THREAD_TS).and_then(Value::as_str).context("the Slack origin has no thread_ts")?;
   Ok((channel, thread_ts))
 }
 

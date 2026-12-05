@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::colleague::{colleague_admitted, notify_handler_failure};
 use crate::config::SlackConfig;
 use crate::listener_intake;
+use crate::metadata::STORED_THREAD_TS;
 pub use crate::slack_client::SlackClient;
 use crate::slack_client::THREAD_TS;
 use crate::thread_adapter::SlackThreadAdapter;
@@ -98,10 +99,10 @@ async fn accept_app_mention(
     return Ok(None);
   }
   let label = format!("Slack #{}", client.get_channel_name(channel_id).await.as_deref().unwrap_or(channel_id));
-  let origin = json!({"team_id": team_id, "channel_id": channel_id, (THREAD_TS): thread_ts});
+  let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread_ts});
   let block = json!({
     "channel_id": channel_id,
-    (THREAD_TS): thread_ts,
+    (STORED_THREAD_TS): thread_ts,
     "mention_ts": mention_ts,
     (SENDER_USER_ID): user,
   });

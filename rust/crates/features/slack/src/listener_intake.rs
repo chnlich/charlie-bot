@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::colleague::{colleague_admitted, notify_handler_failure, sent_by};
 use crate::config::SlackConfig;
+use crate::metadata::STORED_THREAD_TS;
 use crate::slack_client::{SlackClient, THREAD_TS};
 use crate::thread_adapter::SlackThreadAdapter;
 use crate::thread_contract::SLACK;
@@ -52,7 +53,7 @@ fn message_origin(event: &Value, team_id: &str) -> Result<Value, ThreadReplyErro
   let channel_id = required_text(event, "channel")?;
   let ts = required_text(event, "ts")?;
   let thread = truthy_text(event.get(THREAD_TS)).unwrap_or(ts);
-  Ok(json!({"team_id": team_id, "channel_id": channel_id, (THREAD_TS): thread}))
+  Ok(json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread}))
 }
 
 /// The workspace id of an event: the envelope's top-level `team_id`, which Slack documents as the workspace each event
@@ -112,7 +113,7 @@ async fn accept_message(
     let sender = required_text(event, "user")?;
     if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
       let channel = required_text(event, "channel")?;
-      let thread = required_text(&origin, THREAD_TS)?;
+      let thread = required_text(&origin, STORED_THREAD_TS)?;
       if !colleague_admitted(features, &client, slack_config, channel, thread, sender, Some(&target.session_id)).await {
         return Ok(None);
       }
@@ -138,7 +139,7 @@ fn place_is_listened_without_team(features: &FeatureContext, event: &Value) -> R
   for (key, _) in listener_files::list_listeners(&home, PLATFORM)? {
     if let Some(origin) = (SLACK.listener.origin_of_key)(&key) {
       if truthy_text(origin.get("channel_id")) == Some(channel_id)
-        && truthy_text(origin.get(THREAD_TS)) == Some(thread_ts)
+        && truthy_text(origin.get(STORED_THREAD_TS)) == Some(thread_ts)
       {
         return Ok(true);
       }
@@ -169,7 +170,7 @@ pub(crate) async fn handle_mention(
     true
   } else if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
     let channel = required_text(event, "channel")?;
-    let thread = required_text(&origin, THREAD_TS)?;
+    let thread = required_text(&origin, STORED_THREAD_TS)?;
     colleague_admitted(features, &client, slack_config, channel, thread, sender, Some(&target.session_id)).await
   } else {
     false
@@ -260,7 +261,7 @@ async fn catch_up_channel(
   for post in &history {
     let ts = required_text(post, "ts")?;
     if top_point.as_deref().is_none_or(|point| arrival::id_after(&SLACK, ts, point)) && is_new_message(post) {
-      let origin = json!({"team_id": team_id, "channel_id": channel_id, (THREAD_TS): ts});
+      let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): ts});
       if backfill::accept_arrival(adapter, features, &origin, &thread_message(post, false)?).await?.is_some() {
         landed += 1;
       }
@@ -274,7 +275,7 @@ async fn catch_up_channel(
   }
   threads.extend(arrival::threads_with_taken_replies(file));
   for thread in threads {
-    let origin = json!({"team_id": team_id, "channel_id": channel_id, (THREAD_TS): thread});
+    let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread});
     // A thread with its own listener is that listener's to catch up; only the channel's own threads catch up here.
     let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
       continue;

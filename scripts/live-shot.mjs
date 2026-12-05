@@ -18,7 +18,7 @@
 // size must equal it; a capture that came out at another size fails here instead of passing a screenshot the release's
 // check would refuse.
 //
-// Each capture runs under the input profile of its window size, which dev/improve/ux-input-profile.mjs gives: the phone
+// Each capture runs under the input profile of its window size, which dev/improve/ux-input-profile.mjs gives: a touch
 // size reports touch with no hover, and each desktop size reports a fine pointer that hovers. The profile is applied
 // before the view loads and checked on the loaded page. A page that does not take it fails the capture, and no PNG is
 // written. The size must be one of the module's WINDOW_SIZES; any other size exits 2 before Chrome starts.

@@ -1,6 +1,6 @@
 //! The web UI screenshot gate of `charliebot land`, `charliebot screenshots check` and an improve round's
 //! merge: a change that alters a CharlieBot web page must carry a screenshot of the changed state at each
-//! window size in [`WINDOW_SIZES`].
+//! window size in [`window_sizes`].
 //!
 //! A web page change is a changed path that the server serves or renders, or a page template directly under
 //! `prompts/` (`*_template.html`), which the plan, understanding, sitrep and report pages follow. The served set
@@ -42,8 +42,10 @@
 //! The switch refuses each view that does not resolve, before it captures that view.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
 use charliebot_cli_common::{client, route};
@@ -55,10 +57,34 @@ use serde_json::Value;
 
 mod rust_pages;
 
-/// The CSS window sizes, at device pixel ratio 1, that a screenshot of a changed page shows: a 1920 wide
-/// screen at 125% zoom (`1536`), a narrower desktop window, and a phone. A capture at another scale, such as
-/// a 125% zoom's 1920 px width, matches no size.
-pub const WINDOW_SIZES: [(u32, u32); 3] = [(1536, 900), (1400, 1000), (390, 844)];
+/// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
+/// for takes touch input (`touch`), which an input profile sets for each capture at that size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct WindowSize {
+  pub width: u32,
+  pub height: u32,
+  pub touch: bool,
+}
+
+impl fmt::Display for WindowSize {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&size_label((self.width, self.height)))
+  }
+}
+
+/// The JSON list of window sizes that the gate, `charliebot screenshots` and the improve kit all read.
+const WINDOW_SIZES_JSON: &str = include_str!("../../../../../dev/window-sizes.json");
+
+/// The window sizes, in the list's order, that a screenshot of a changed page must show. The list is parsed at first
+/// use; a file that is not a list of `{width, height, touch}` entries stops the process and names the file.
+pub fn window_sizes() -> &'static [WindowSize] {
+  static SIZES: LazyLock<Vec<WindowSize>> = LazyLock::new(|| {
+    serde_json::from_str(WINDOW_SIZES_JSON).unwrap_or_else(|error| {
+      panic!("dev/window-sizes.json is not a list of {{width, height, touch}} entries: {error}")
+    })
+  });
+  &SIZES
+}
 
 /// The screenshots each window size needs from a landing: one, the changed state.
 pub const LANDING_SHOTS_PER_SIZE: usize = 1;
@@ -95,9 +121,9 @@ pub fn changes_web_page(changed_paths: &[String]) -> bool {
   changed_paths.iter().any(|path| is_web_page_path(path))
 }
 
-/// The window sizes as help and refusal text writes them, e.g. `1536x900, 1400x1000, 390x844`.
+/// The window sizes as help and refusal text writes them: each `WIDTHxHEIGHT`, in the list's order, comma-separated.
 pub fn window_sizes_text() -> String {
-  WINDOW_SIZES.iter().map(|size| size_label(*size)).collect::<Vec<_>>().join(", ")
+  window_sizes().iter().map(WindowSize::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// What a web page change's PR body promises: the approved demo's file, and the view paths to capture after
@@ -339,14 +365,15 @@ fn check_size_coverage(
   what: &str,
   allow_supplementary_sizes: bool,
 ) -> anyhow::Result<()> {
+  let required: Vec<(u32, u32)> = window_sizes().iter().map(|size| (size.width, size.height)).collect();
   let held = |window: (u32, u32)| sizes.iter().filter(|(_, size)| *size == window).count();
-  let short: Vec<(u32, u32)> = WINDOW_SIZES.iter().copied().filter(|window| held(*window) < count_per_size).collect();
+  let short: Vec<(u32, u32)> = required.iter().copied().filter(|window| held(*window) < count_per_size).collect();
   let outside: Vec<String> = if allow_supplementary_sizes {
     Vec::new()
   } else {
     sizes
       .iter()
-      .filter(|(_, size)| !WINDOW_SIZES.contains(size))
+      .filter(|(_, size)| !required.contains(size))
       .map(|(path, size)| format!("{} ({})", path.display(), size_label(*size)))
       .collect()
   };
@@ -358,7 +385,7 @@ fn check_size_coverage(
     "{what} must carry {count_per_size} {noun} at each CSS window size ({}) captured at device pixel ratio 1; it \
      carries {}",
     window_sizes_text(),
-    WINDOW_SIZES
+    required
       .iter()
       .map(|window| format!("{} at {}", held(*window), size_label(*window)))
       .collect::<Vec<_>>()
@@ -418,7 +445,7 @@ fn file_name(path: &str) -> &str {
   path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
-/// One window size's label, e.g. `1536x900` (`size_label`).
+/// A window size's label, `WIDTHxHEIGHT` (`size_label`).
 fn size_label(size: (u32, u32)) -> String {
   format!("{}x{}", size.0, size.1)
 }
@@ -456,13 +483,20 @@ mod tests {
   /// One PNG at each window size, named `shot-<index>`.
   fn write_window_shots(dir: &Path, first: usize, count: usize) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let numbered_window_sizes = WINDOW_SIZES.iter().enumerate();
-    for (offset, (width, height)) in numbered_window_sizes {
+    let numbered_window_sizes = window_sizes().iter().enumerate();
+    for (offset, size) in numbered_window_sizes {
       for copy in 0..count {
-        paths.push(write_png(dir, &format!("shot-{}.png", first + offset * count + copy), *width, *height));
+        paths.push(write_png(dir, &format!("shot-{}.png", first + offset * count + copy), size.width, size.height));
       }
     }
     paths
+  }
+
+  /// Asserts that `text` names each window size of the list.
+  fn assert_names_every_size(text: &str) {
+    for size in window_sizes() {
+      assert!(text.contains(&size.to_string()), "{text}");
+    }
   }
 
   /// The file names of the PNGs in `paths`, separated by spaces, as a PR body names them.
@@ -477,7 +511,7 @@ mod tests {
     let body = format!("View: /?session=abc\n{}", names_of(&shots));
     let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
     assert!(refusal.contains("Demo"), "{refusal}");
-    assert!(refusal.contains("1536x900"), "{refusal}");
+    assert_names_every_size(&refusal);
   }
 
   #[test]
@@ -543,9 +577,9 @@ mod tests {
   #[test]
   fn a_body_naming_a_file_the_evidence_directory_lacks_is_refused_by_name() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
-    let body = format!("{}\nAlso `not-saved-1536x900.png`", body_with_views(dir.path(), "View: /plans"));
+    let body = format!("{}\nAlso `not-saved.png`", body_with_views(dir.path(), "View: /plans"));
     let refusal = format!("{:#}", check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err());
-    assert!(refusal.contains("not-saved-1536x900.png"), "{refusal}");
+    assert!(refusal.contains("not-saved.png"), "{refusal}");
   }
 
   #[test]
@@ -650,8 +684,7 @@ mod tests {
     write_png(dir.path(), "demo.png", 10, 10);
     let body = "Demo: demo.png\nView: /".to_string();
     let refusal = check_pr_body_with(Some(&body), Some(dir.path()), &answers(200)).unwrap_err().to_string();
-    assert!(refusal.contains("1536x900"), "{refusal}");
-    assert!(refusal.contains("390x844"), "{refusal}");
+    assert_names_every_size(&refusal);
   }
 
   #[test]
@@ -660,7 +693,7 @@ mod tests {
     let mut shots = write_window_shots(dir.path(), 0, 1);
     shots[0] = write_png(dir.path(), "wrong.png", 1440, 1600);
     let refusal = check_screenshot_files(&shots, 1).unwrap_err().to_string();
-    assert!(refusal.contains("needs 1 at 1536x900"), "{refusal}");
+    assert!(refusal.contains(&format!("needs 1 at {}", window_sizes()[0])), "{refusal}");
   }
 
   #[test]
@@ -668,7 +701,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     write_window_shots(dir.path(), 0, 1);
     let refusal = check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).unwrap_err().to_string();
-    assert!(refusal.contains("needs 2 at 1536x900"), "{refusal}");
+    assert!(refusal.contains(&format!("needs 2 at {}", window_sizes()[0])), "{refusal}");
     write_window_shots(dir.path(), 10, 1);
     check_screenshot_dir(dir.path(), ROUND_SHOTS_PER_SIZE).expect("two of each size pass");
     write_png(dir.path(), "extra.png", 5120, 1440);
@@ -714,8 +747,9 @@ mod tests {
   }
 
   #[test]
-  fn the_window_sizes_text_names_every_size() {
-    assert_eq!(window_sizes_text(), "1536x900, 1400x1000, 390x844");
+  fn the_window_sizes_text_names_every_size_in_the_list_order() {
+    let labels: Vec<String> = window_sizes().iter().map(ToString::to_string).collect();
+    assert_eq!(window_sizes_text(), labels.join(", "));
   }
 
   /// A review record that reads each file in `reads`: a `Read` call on an assistant event, answered on the next user
@@ -745,12 +779,12 @@ mod tests {
 
   #[test]
   fn the_body_names_each_screenshot_by_its_file_name_once() {
-    let body = "- Before, 1536x900: `voice-before-idle-1536x900.png`\n\
-                - After, 1536x900: voice-after-idle-1536x900.png.\n\
-                - Again: evidence/voice-before-idle-1536x900.png\n\
+    let body = "- Before, idle: `voice-before-idle.png`\n\
+                - After, idle: voice-after-idle.png.\n\
+                - Again: evidence/voice-before-idle.png\n\
                 Demo: /tmp/demo.html\n";
 
-    assert_eq!(named_screenshots(body), ["voice-after-idle-1536x900.png", "voice-before-idle-1536x900.png"]);
+    assert_eq!(named_screenshots(body), ["voice-after-idle.png", "voice-before-idle.png"]);
   }
 
   #[test]

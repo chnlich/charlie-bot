@@ -15,7 +15,7 @@ const {after, before, test} = require('node:test');
 
 const {launchChrome, openPage, startFixtureServer, stopChrome, until} = require('./session_page_fixture');
 
-const WINDOW_SIZES = [{width: 1536, height: 900}, {width: 1400, height: 1000}, {width: 390, height: 844}];
+const WINDOW_SIZES = require('../../dev/window-sizes.json');
 const STATES = [
   {kind: 'update', detail: {peer_version: 'v2', script_path: null}},
   {kind: 'feature', detail: {peer_version: 'v2', script_path: '/features/usage/static/ext_usage.js'}},

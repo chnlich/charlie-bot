@@ -11,19 +11,20 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-import { DESKTOP, PHONE } from './ux-input-profile-expected.mjs';
+import { DESKTOP, sizeKey, TOUCH } from './ux-input-profile-expected.mjs';
 import { INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
 import { KEY, gatedServer, originOf } from './ux-shot-fixture.mjs';
 import { main, shootView, writeCaptures } from './ux-shot.mjs';
 
 // main takes the key from the environment, as shoot-side.sh exports it.
 process.env.CHARLIEBOT_ACCESS_KEY = KEY;
-const PHONE_SIZE = WINDOW_SIZES.find((size) => size.touch);
+const DESKTOP_SIZE = WINDOW_SIZES.find((size) => !size.touch);
+const TOUCH_SIZE = WINDOW_SIZES.find((size) => size.touch);
 
-// The answers that a page gives for a mouse-driven desktop, a touch phone, and a browser with no input.
+// The answers that a page gives for a mouse-driven desktop, a touch device, and a browser with no input.
 const READINGS = {
   mouse: DESKTOP,
-  touch: PHONE,
+  touch: TOUCH,
   none: {
     '(hover: hover)': false,
     '(hover: none)': true,
@@ -159,7 +160,7 @@ test('a desktop size whose browser lacks the input arguments refuses the run and
     );
     assert.equal(status, 1);
     const message = errors.mock.calls.map((call) => call.arguments.join(' ')).join('\n');
-    assert.match(message, /1536x900/);
+    assert.ok(message.includes(sizeKey(DESKTOP_SIZE)), message);
     assert.match(message, /\(pointer: fine\) false/, 'the page reading is named');
     assert.deepEqual(fs.readdirSync(directory), []);
   } finally {
@@ -167,7 +168,7 @@ test('a desktop size whose browser lacks the input arguments refuses the run and
   }
 });
 
-test('a phone size whose page misses its profile refuses the run; no size writes a PNG', async (t) => {
+test('a touch size whose page misses its profile refuses the run; no size writes a PNG', async (t) => {
   const server = await gatedServer();
   const directory = emptyDirectory();
   const errors = t.mock.method(console, 'error', () => {});
@@ -179,8 +180,8 @@ test('a phone size whose page misses its profile refuses the run; no size writes
     );
     assert.equal(status, 1);
     const message = errors.mock.calls.map((call) => call.arguments.join(' ')).join('\n');
-    assert.match(message, /390x844/);
-    assert.deepEqual(fs.readdirSync(directory), [], 'the desktop captures before the phone are not written');
+    assert.ok(message.includes(sizeKey(TOUCH_SIZE)), message);
+    assert.deepEqual(fs.readdirSync(directory), [], 'the desktop captures before the touch size are not written');
   } finally {
     server.close();
   }
@@ -206,8 +207,9 @@ test('a run whose every size passes writes one PNG per size, named by its size',
 
 test('writeCaptures names each file by its size and returns the file it wrote', () => {
   const directory = emptyDirectory();
-  const captures = [{ size: PHONE_SIZE, png: fakePng(PHONE_SIZE.width, PHONE_SIZE.height), readings: READINGS.touch }];
+  const captures = [{ size: TOUCH_SIZE, png: fakePng(TOUCH_SIZE.width, TOUCH_SIZE.height), readings: READINGS.touch }];
   const [written] = writeCaptures(captures, path.join(directory, 'chat-x'));
-  assert.equal(written.file, path.join(directory, 'chat-x-390x844.png'));
-  assert.deepEqual(pngDimensions(fs.readFileSync(written.file)), { width: 390, height: 844 });
+  assert.equal(written.file, path.join(directory, `chat-x-${sizeKey(TOUCH_SIZE)}.png`));
+  const { width, height } = TOUCH_SIZE;
+  assert.deepEqual(pngDimensions(fs.readFileSync(written.file)), { width, height });
 });

@@ -18,7 +18,7 @@ import {
   InputProfileRefused,
   WINDOW_SIZES,
 } from './ux-input-profile.mjs';
-import { DESKTOP, EXPECTED, PHONE, sizeKey } from './ux-input-profile-expected.mjs';
+import { DESKTOP, EXPECTED, sizeKey, TOUCH } from './ux-input-profile-expected.mjs';
 
 const NO_INPUT = {
   '(hover: hover)': false,
@@ -109,7 +109,7 @@ function browser(page) {
 }
 
 const DESKTOP_SIZE = WINDOW_SIZES.find((size) => !size.touch);
-const PHONE_SIZE = WINDOW_SIZES.find((size) => size.touch);
+const TOUCH_SIZE = WINDOW_SIZES.find((size) => size.touch);
 
 // The driver's order for one capture: the profile, then the check on the loaded page, then the capture.
 async function captureAt(send, size) {
@@ -128,7 +128,7 @@ test('each size profile gives the expected hover and pointer answers to matchMed
   }
 });
 
-test('a size sets a viewport of its size, and touch emulation on only for the phone', async () => {
+test('a size sets a viewport of its size, and touch emulation on only for a touch size', async () => {
   for (const size of WINDOW_SIZES) {
     const page = new FakePage({ launchArgs: INPUT_BROWSER_ARGS });
     await applyInputProfile(browser(page), size);
@@ -137,11 +137,11 @@ test('a size sets a viewport of its size, and touch emulation on only for the ph
   }
 });
 
-test('a profile applied after the phone leaves no touch emulation for a desktop size', async () => {
+test('a profile applied after a touch size leaves no touch emulation for a desktop size', async () => {
   const page = new FakePage({ launchArgs: INPUT_BROWSER_ARGS });
   const send = browser(page);
   await send('Page.navigate', { url: 'about:blank' });
-  await applyInputProfile(send, PHONE_SIZE);
+  await applyInputProfile(send, TOUCH_SIZE);
   await applyInputProfile(send, DESKTOP_SIZE);
   const answers = await send('Runtime.evaluate', { expression: READ_ANSWERS, returnByValue: true });
   assert.deepEqual(answers.result.value, DESKTOP);
@@ -164,7 +164,7 @@ test('a desktop size whose browser lacks the input arguments is refused, naming 
   await applyInputProfile(send, DESKTOP_SIZE);
   await assert.rejects(checkInputProfile(send, DESKTOP_SIZE), (error) => {
     assert.ok(error instanceof InputProfileRefused);
-    assert.match(error.message, /1536x900/);
+    assert.ok(error.message.includes(sizeKey(DESKTOP_SIZE)), error.message);
     assert.deepEqual(error.expected, DESKTOP);
     assert.deepEqual(error.actual, NO_INPUT);
     assert.match(error.message, /\(pointer: fine\) false/, 'the page reading is named');
@@ -172,11 +172,11 @@ test('a desktop size whose browser lacks the input arguments is refused, naming 
   });
 });
 
-test('the phone size takes its profile in a browser started without the input arguments', async () => {
+test('a touch size takes its profile in a browser started without the input arguments', async () => {
   const page = new FakePage();
   const send = browser(page);
-  await applyInputProfile(send, PHONE_SIZE);
-  assert.deepEqual(await checkInputProfile(send, PHONE_SIZE), PHONE);
+  await applyInputProfile(send, TOUCH_SIZE);
+  assert.deepEqual(await checkInputProfile(send, TOUCH_SIZE), TOUCH);
 });
 
 test('a driver captures nothing at a desktop size whose browser lacks the input arguments', async () => {
@@ -199,6 +199,15 @@ test('a size the profile does not name is refused before any Emulation call', as
   await assert.rejects(applyInputProfile(send, { width: 800, height: 600 }), /800x600/);
   await assert.rejects(checkInputProfile(send, { width: 800, height: 600 }), /800x600/);
   assert.deepEqual(page.calls, []);
+});
+
+// The list is the one that the landing gate reads, so each entry must carry the fields the profile reads: a pixel
+// width and height, and a touch flag that is a boolean. A string flag would pass as true and select touch silently.
+test('every window size is a pixel width and height with a boolean touch flag', () => {
+  for (const size of WINDOW_SIZES) {
+    assert.ok(Number.isInteger(size.width) && Number.isInteger(size.height), JSON.stringify(size));
+    assert.equal(typeof size.touch, 'boolean', JSON.stringify(size));
+  }
 });
 
 // A script outside dev/improve imports this module from the checkout, with no improve environment. The module must load

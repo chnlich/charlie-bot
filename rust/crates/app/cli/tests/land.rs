@@ -95,9 +95,9 @@ fn write_screenshot(dir: &Path, name: &str, width: u32, height: u32) -> String {
 
 /// Writes one PNG per window size and returns their file names, in the order the set lists them.
 fn write_window_screenshots(dir: &Path) -> Vec<String> {
-  charliebot_tasks::web_screenshots::WINDOW_SIZES
+  charliebot_tasks::web_screenshots::window_sizes()
     .iter()
-    .map(|(width, height)| write_screenshot(dir, &format!("shot-{width}x{height}.png"), *width, *height))
+    .map(|size| write_screenshot(dir, &format!("shot-{size}.png"), size.width, size.height))
     .collect()
 }
 
@@ -801,7 +801,9 @@ fn a_web_page_change_without_a_demo_line_is_refused() {
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(stderr.contains("Demo"), "stderr: {stderr}");
-  assert!(stderr.contains("1536x900"), "the refusal names the window sizes: {stderr}");
+  for size in charliebot_tasks::web_screenshots::window_sizes() {
+    assert!(stderr.contains(&size.to_string()), "the refusal names the window size {size}: {stderr}");
+  }
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
 }
@@ -830,7 +832,7 @@ fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplemen
   let shots = web_change(&venue);
   let demo = demo_file(&shots);
   let mut named = write_window_screenshots(&shots);
-  // Supplementary captures are allowed, but they cannot replace the missing 1536x900 view.
+  // Supplementary captures are allowed, but they cannot replace the missing first window size's view.
   named.remove(0);
   named.push(write_screenshot(&shots, "review-5120x1440.png", 5120, 1440));
   named.push(write_screenshot(&shots, "review-3840x1080.png", 3840, 1080));
@@ -840,7 +842,8 @@ fn a_web_page_change_with_a_missing_required_size_is_refused_even_with_supplemen
 
   assert_ne!(output.status.code(), Some(0));
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("needs 1 at 1536x900"), "the refusal names the missing required size: {stderr}");
+  let missing = charliebot_tasks::web_screenshots::window_sizes()[0];
+  assert!(stderr.contains(&format!("needs 1 at {missing}")), "the refusal names the missing required size: {stderr}");
   assert!(!stderr.contains("sizes outside the set"), "supplementary sizes are accepted: {stderr}");
   assert!(!venue.origin_has_task_branch());
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
@@ -1093,9 +1096,8 @@ fn the_help_names_every_window_size() {
 
   assert_eq!(output.status.code(), Some(0));
   let help = String::from_utf8_lossy(&output.stdout);
-  for size in charliebot_tasks::web_screenshots::WINDOW_SIZES {
-    let label = format!("{}x{}", size.0, size.1);
-    assert!(help.contains(&label), "the help names {label}: {help}");
+  for size in charliebot_tasks::web_screenshots::window_sizes() {
+    assert!(help.contains(&size.to_string()), "the help names {size}: {help}");
   }
 }
 

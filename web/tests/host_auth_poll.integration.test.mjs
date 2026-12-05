@@ -22,6 +22,8 @@ import test from 'node:test';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 
+import windowSizes from '../../dev/window-sizes.json' with {type: 'json'};
+
 const require = createRequire(import.meta.url);
 const {launchChrome, openPage, stopChrome, until} = require('./session_page_fixture');
 const {iconTable} = require('./read_static');
@@ -31,11 +33,7 @@ const TEMPLATES_DIR = path.join(WEB_DIR, 'templates');
 const TEMPLATE = fs.readFileSync(path.join(WEB_DIR, 'features', 'host_auth', 'templates', 'host_auth.html'), 'utf8');
 const SHOTS_DIR = path.join(WEB_DIR, 'target', 'host-auth-poll');
 // The window sizes the landing captures, as `charliebot land --help` lists them.
-const WINDOW_SIZES = [
-  {width: 1536, height: 900},
-  {width: 1400, height: 1000},
-  {width: 390, height: 844},
-];
+const WINDOW_SIZES = windowSizes;
 const INPUT_VALUE = 'https://github.com/callback?code=0f3c9a71b2d84e65&state=4f9e2c1b7a6d5e4f3a2b1c0d9e8f7a6b';
 
 // ---------------------------------------------------------------------------

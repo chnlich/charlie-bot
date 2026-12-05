@@ -18,6 +18,7 @@ paths = [
   "prompts/sitrep_template.html",
   "prompts/plan_template.html",
   "dev/improve/member_kinds.txt",
+  "dev/window-sizes.json",
   "dev/check-skills-host-leak.sh",
   "dev/leak-patterns.sh",
 ]
@@ -63,9 +64,15 @@ paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.
 rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::setup_scripts)"
 
 # The live capture stage the switch and a rerun share: its access-key tests run the page capture in a real Chrome. The
-# capture imports the input profile of dev/improve/ux-input-profile.mjs, which the kit's screenshot driver imports too.
+# capture imports the input profile of dev/improve/ux-input-profile.mjs, which the kit's screenshot driver imports too,
+# and the window-size list that profile reads.
 [[entry]]
-paths = ["scripts/live-shot.mjs", "scripts/live-capture.sh", "dev/improve/ux-input-profile.mjs"]
+paths = [
+  "scripts/live-shot.mjs",
+  "scripts/live-capture.sh",
+  "dev/improve/ux-input-profile.mjs",
+  "dev/window-sizes.json",
+]
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
 [[entry]]
@@ -75,7 +82,7 @@ rust = "binary_id(charliebot-script-tests::setup_scripts)"
 # The kit's integration suites run through this entry. Its other Node tests are named by ci.yml's Test step and by the
 # node-integration job's steps in integration.yml, which run them with the pinned Chrome.
 [[entry]]
-paths = ["dev/improve/**"]
+paths = ["dev/improve/**", "dev/window-sizes.json"]
 rust = "binary_id(charliebot-script-tests::improve_remote) + binary_id(charliebot-script-tests::leak_checks) + binary_id(charliebot-script-tests::no_python)"
 node = ["dev/poor-network/lock.integration.test.mjs", "dev/improve/trial-side.integration.test.mjs"]
 
@@ -119,7 +126,7 @@ paths = ["web/backends/opencode/cgroup_join.sh"]
 rust = "package(charliebot-opencode)"
 
 [[entry]]
-paths = ["web/**"]
+paths = ["web/**", "dev/window-sizes.json"]
 node = ["web/tests/*.integration.test.*"]
 
 # The icon rule's scan reads web/, the prompt templates and the Rust sources, so a change to any of them selects it.

@@ -21,7 +21,7 @@ keeps one category of change so the review has one scope owner.
 
 ## Topics
 
-Choose a defect at a required desktop or phone width on the shared mock home. Use the widths in the Web UI Screenshots
+Choose a defect at a required window size on the shared mock home. Use the widths in the Web UI Screenshots
 rule in `prompts/task_base.md`, and apply the screen-space rule in `AGENTS.md` to each chosen defect.
 
 A defect is one of three kinds:

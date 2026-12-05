@@ -12,6 +12,7 @@ use charliebot_charlie_code::TASK_FILE_NAME;
 use charliebot_cli_common::client;
 use charliebot_core::config::CONFIG_FILENAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_tasks::web_screenshots::window_sizes;
 use serde_json::json;
 
 fn main() {
@@ -37,7 +38,7 @@ fn main() {
   }
 }
 
-/// `sizes` prints `FAKE_SCREENSHOT_SIZES` (one per line) or `1536x900`. `resolve VIEW` passes only views listed in
+/// `sizes` prints `FAKE_SCREENSHOT_SIZES` (one per line) or the list's first desktop size. `resolve VIEW` passes only views listed in
 /// `KNOWN_VIEW` (one per line), and refuses any other with the shape the real CLI prints.
 fn screenshots(args: &[OsString]) -> ! {
   let args: Option<Vec<&str>> = args.iter().map(|argument| argument.to_str()).collect();
@@ -48,7 +49,8 @@ fn screenshots(args: &[OsString]) -> ! {
           println!("{size}");
         }
       } else {
-        println!("1536x900");
+        let desktop = window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
+        println!("{desktop}");
       }
       0
     }

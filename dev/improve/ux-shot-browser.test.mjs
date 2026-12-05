@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { DESKTOP, PHONE } from './ux-input-profile-expected.mjs';
+import { DESKTOP, TOUCH } from './ux-input-profile-expected.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
 import { cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
 import { KEY, gatedServer, originOf, pageServer } from './ux-shot-fixture.mjs';
@@ -21,7 +21,7 @@ import { evaluate, launchChrome, launchChromeOnProfile, pinnedBrowser, shootView
 const PINNED_BROWSER = pinnedBrowser();
 
 const DESKTOP_SIZE = WINDOW_SIZES.find((size) => !size.touch);
-const PHONE_SIZE = WINDOW_SIZES.find((size) => size.touch);
+const TOUCH_SIZE = WINDOW_SIZES.find((size) => size.touch);
 
 // The width and height that a PNG buffer's IHDR chunk names.
 function pngDimensions(png) {
@@ -44,30 +44,30 @@ async function withPinnedChrome(body) {
   }
 }
 
-test('the pinned Chrome captures a desktop size and the phone size, each under its checked answers', {
+test('the pinned Chrome captures a desktop size and the touch size, each under its checked answers', {
   timeout: 120000,
 }, () => withPinnedChrome(async (browser, origin) => {
   const captures = await shootView(
     () => browser.openPage({ origin, key: KEY }),
     `${origin}/?session=s1`,
-    [DESKTOP_SIZE, PHONE_SIZE],
+    [DESKTOP_SIZE, TOUCH_SIZE],
   );
-  assert.deepEqual(captures.map((capture) => capture.readings), [DESKTOP, PHONE]);
+  assert.deepEqual(captures.map((capture) => capture.readings), [DESKTOP, TOUCH]);
   assert.deepEqual(captures.map((capture) => pngDimensions(capture.png)), [
     { width: DESKTOP_SIZE.width, height: DESKTOP_SIZE.height },
-    { width: PHONE_SIZE.width, height: PHONE_SIZE.height },
+    { width: TOUCH_SIZE.width, height: TOUCH_SIZE.height },
   ]);
 }));
 
-test('the pinned Chrome gives the desktop size its fine pointer after the phone size', {
+test('the pinned Chrome gives the desktop size its fine pointer after the touch size', {
   timeout: 120000,
 }, () => withPinnedChrome(async (browser, origin) => {
   const captures = await shootView(
     () => browser.openPage({ origin, key: KEY }),
     `${origin}/?session=s1`,
-    [PHONE_SIZE, DESKTOP_SIZE],
+    [TOUCH_SIZE, DESKTOP_SIZE],
   );
-  assert.deepEqual(captures.map((capture) => capture.readings), [PHONE, DESKTOP]);
+  assert.deepEqual(captures.map((capture) => capture.readings), [TOUCH, DESKTOP]);
 }));
 
 // The first-screen fixtures run with a 3 s bound and a 1 s quiet window, so each case takes seconds, not the

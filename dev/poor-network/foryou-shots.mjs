@@ -15,11 +15,9 @@ import { triggerOlderPageUntilFailure } from './foryou.mjs';
 import { withLink } from './scenarios.mjs';
 import { pollFor, sleep } from './tabs.mjs';
 
-export const SHOT_SIZES = Object.freeze([
-  Object.freeze({ width: 1536, height: 900 }),
-  Object.freeze({ width: 1400, height: 1000 }),
-  Object.freeze({ width: 390, height: 844 }),
-]);
+import windowSizes from '../window-sizes.json' with { type: 'json' };
+
+export const SHOT_SIZES = Object.freeze(windowSizes);
 
 // The wait after a state's trigger, so the rows the page paints settle before the capture.
 const SHOT_SETTLE_MS = 5000;

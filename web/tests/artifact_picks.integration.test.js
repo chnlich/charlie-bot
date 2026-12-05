@@ -715,11 +715,7 @@ const COVER_SCROLLS = [0, 0.2, 0.4, 0.5, 0.6, 0.8, 1];
 const COVER_SHOT_LABELS = {0: 'top', 0.5: 'mid', 1: 'end'};
 
 // The landing evidence sizes, each at device pixel ratio 1.
-const TASK_A_VIEWPORTS = [
-  {width: 1536, height: 900},
-  {width: 1400, height: 1000},
-  {width: 390, height: 844},
-];
+const TASK_A_VIEWPORTS = require('../../dev/window-sizes.json');
 
 const SCROLL_TO_NOT_A_QUESTION = `(() => {
   const button = document.querySelector('.__cbc-pick-naq');

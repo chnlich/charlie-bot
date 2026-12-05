@@ -1,5 +1,5 @@
 // Tests of the improve-ux input profile in the pinned Chrome. Each case starts the browser that IMPROVE_BROWSER names,
-// with INPUT_BROWSER_ARGS, and drives one order of the window sizes on one page. The fake-page cases are in
+// with INPUT_BROWSER_ARGS, and drives one chain of the window sizes on one page. The fake-page cases are in
 // ux-input-profile.test.mjs. The Integration workflow runs this file with the pinned Chrome installed, and the build
 // host runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its pinned Chrome.
 
@@ -19,8 +19,8 @@ import {
 } from './ux-input-profile.mjs';
 import { EXPECTED, sizeKey } from './ux-input-profile-expected.mjs';
 
-// Each case drives one order of the window sizes on one page in the driver's order: the first size's profile, the
-// navigation, then each later size's profile followed by its check. Run them where the pinned build is installed:
+// Each case drives one chain of sizes on one page in the driver's order: the first size's profile, the navigation,
+// then each later size's profile followed by its check. Run them where the pinned build is installed:
 //   IMPROVE_BROWSER=<pinned Chrome> node --test dev/improve/ux-input-profile-browser.test.mjs
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,16 +37,15 @@ function requirePinnedBrowser() {
 // Read at load: without the pinned Chrome the file throws here, before any case starts, so no case runs or passes.
 const PINNED_BROWSER = requirePinnedBrowser();
 
-// Every order of ITEMS, each order a new array.
-function orders(items) {
-  if (items.length <= 1) return [items];
-  return items.flatMap((item, index) => orders([...items.slice(0, index), ...items.slice(index + 1)])
-    .map((rest) => [item, ...rest]));
-}
-
-const BROWSER_ORDERS = [
-  ...orders(WINDOW_SIZES),
-  [WINDOW_SIZES[0], WINDOW_SIZES[1], WINDOW_SIZES[2], WINDOW_SIZES[0]],
+// The four input-mode transitions as chains that one page takes in turn: desktop to desktop; desktop to touch, then
+// touch to touch; and touch to desktop, which reloads the page. Every size of the list is in a chain, and each chain
+// starts at a desktop size or a touch size. Every order of the list would grow factorially with its size count.
+const DESKTOP_SIZES = WINDOW_SIZES.filter((size) => !size.touch);
+const TOUCH_SIZES = WINDOW_SIZES.filter((size) => size.touch);
+const CHAINS = [
+  DESKTOP_SIZES,
+  [DESKTOP_SIZES[0], ...TOUCH_SIZES],
+  [TOUCH_SIZES[0], DESKTOP_SIZES[0]],
 ];
 
 // A CDP session over the browser's pipes. Each message ends with a NUL byte, as the driver's session reads them.
@@ -133,8 +132,8 @@ async function openPage(browserPath, url) {
   };
 }
 
-for (const order of BROWSER_ORDERS) {
-  test(`the input profile takes effect at each size in the order ${order.map(sizeKey).join(' -> ')}`, {
+for (const chain of CHAINS) {
+  test(`the input profile takes effect at each size in the chain ${chain.map(sizeKey).join(' -> ')}`, {
     timeout: 120000,
   }, async () => {
     const server = http.createServer((request, response) => {
@@ -144,9 +143,9 @@ for (const order of BROWSER_ORDERS) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const page = await openPage(PINNED_BROWSER, `http://127.0.0.1:${server.address().port}/`);
     try {
-      await applyInputProfile(page.send, order[0]);
+      await applyInputProfile(page.send, chain[0]);
       await page.navigate();
-      for (const [index, size] of order.entries()) {
+      for (const [index, size] of chain.entries()) {
         if (index > 0) await applyInputProfile(page.send, size);
         assert.deepEqual(await checkInputProfile(page.send, size), EXPECTED.get(sizeKey(size)), sizeKey(size));
       }

@@ -1,20 +1,20 @@
 // The input profile of a window size. A window size stands for one device, so each capture and click at that size runs
-// under the device's input mode: a desktop size reports a fine pointer that hovers, and the phone size reports touch
+// under the device's input mode: a desktop size reports a fine pointer that hovers, and a touch size reports touch
 // with no hover.
 //
-// This module imports nothing and reads no environment variable, so a script anywhere in the checkout can import it
-// from dev/improve/ux-input-profile.mjs. Keep it that way: a caller's own variables, paths and records stay with the
-// caller.
+// This module imports only the window-size list, dev/window-sizes.json, and reads no environment variable, so a script
+// anywhere in the checkout can import it from dev/improve/ux-input-profile.mjs. Keep it that way: a caller's own
+// variables, paths and records stay with the caller.
 //
 // The desktop mode is the browser's own default, and the browser's launch arguments set it: a browser that takes the
 // profile starts with INPUT_BROWSER_ARGS. The Playwright chromium-1248 build ignores the hover and pointer features of
 // Emulation.setEmulatedMedia, so no per-size call can set the desktop mode. Touch emulation does work per size, and it
-// overrides the launch default for the phone size.
+// overrides the launch default for a touch size.
 //
 // On a loaded page, turning touch emulation off leaves the page's primary pointer at none, and only a new document
 // gives the launch default back: on chromium-1248, Emulation.setTouchEmulationEnabled with enabled false followed by
 // Page.reload reads the desktop answers again, while the same call without the reload keeps the no-input answers. So a
-// desktop size after a phone size reloads the page. A desktop size on a page without touch emulation makes no touch
+// desktop size after a touch size reloads the page. A desktop size on a page without touch emulation makes no touch
 // call, because that call alone would leave the page with no input.
 //
 // applyInputProfile(send, size) sets the size's viewport and touch emulation. For a desktop size on a page with touch
@@ -29,13 +29,10 @@
 // `dev/improve/ux-input-profile-browser.test.mjs` runs them against the pinned Chrome that `IMPROVE_BROWSER` names.
 
 // The window sizes that `charliebot land --help` lists for the Web UI Screenshots rule, each with its device's input
-// mode. A touch size is a phone. The list mirrors WINDOW_SIZES in rust/crates/runtime/tasks/src/web_screenshots.rs, and
-// both change together.
-export const WINDOW_SIZES = [
-  { width: 1536, height: 900, touch: false },
-  { width: 1400, height: 1000, touch: false },
-  { width: 390, height: 844, touch: true },
-];
+// mode. The list is dev/window-sizes.json, which `charliebot land` reads too.
+import windowSizes from '../window-sizes.json' with { type: 'json' };
+
+export const WINDOW_SIZES = windowSizes;
 
 // The launch arguments of a browser that takes the profile. The blink setting names a primary pointer that is a mouse
 // and a primary hover type that hovers, so a desktop size's page reports `(pointer: fine)` and `(hover: hover)`.

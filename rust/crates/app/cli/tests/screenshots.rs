@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use charliebot_tasks::web_screenshots::WINDOW_SIZES;
+use charliebot_tasks::web_screenshots::window_sizes;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -25,10 +25,9 @@ fn write_png(dir: &Path, name: &str, width: u32, height: u32) {
 /// One directory holding `count` PNGs at each window size.
 fn evidence_dir(count: usize) -> TempDir {
   let dir = tempfile::tempdir().expect("a temporary directory");
-  let window_sizes = WINDOW_SIZES.iter().enumerate();
-  for (index, (width, height)) in window_sizes {
+  for (index, size) in window_sizes().iter().enumerate() {
     for copy in 0..count {
-      write_png(dir.path(), &format!("shot-{index}-{copy}.png"), *width, *height);
+      write_png(dir.path(), &format!("shot-{index}-{copy}.png"), size.width, size.height);
     }
   }
   dir
@@ -36,7 +35,7 @@ fn evidence_dir(count: usize) -> TempDir {
 
 /// The names `evidence_dir(count)` writes, in its order.
 fn shot_names(count: usize) -> Vec<String> {
-  (0..WINDOW_SIZES.len()).flat_map(|index| (0..count).map(move |copy| format!("shot-{index}-{copy}.png"))).collect()
+  (0..window_sizes().len()).flat_map(|index| (0..count).map(move |copy| format!("shot-{index}-{copy}.png"))).collect()
 }
 
 /// A review directory that holds a PR body naming each of `named` and a review record whose review read each of
@@ -138,22 +137,23 @@ fn a_web_page_change_with_one_screenshot_of_each_size_exits_1() {
   let output = check(dir.path(), "web/static/app.js\n", None);
 
   assert_eq!(output.status.code(), Some(1), "{}", text(&output));
-  assert!(text(&output).contains("1536x900"), "{}", text(&output));
+  assert!(text(&output).contains(&window_sizes()[0].to_string()), "{}", text(&output));
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_web_page_change_with_a_screenshot_of_the_wrong_height_exits_1() {
   let dir = evidence_dir(2);
-  let (width, height) = WINDOW_SIZES[2];
-  write_png(dir.path(), "wrong.png", width, height * 2);
-  fs::remove_file(dir.path().join("shot-2-0.png")).expect("one real phone screenshot is removed");
+  let index = window_sizes().iter().position(|size| size.touch).expect("the list names a touch size");
+  let size = window_sizes()[index];
+  write_png(dir.path(), "wrong.png", size.width, size.height * 2);
+  fs::remove_file(dir.path().join(format!("shot-{index}-0.png"))).expect("one real touch-size screenshot is removed");
   let output = check(dir.path(), "prompts/plan_template.html\n", None);
 
   assert_eq!(output.status.code(), Some(1), "{}", text(&output));
   let printed = text(&output);
-  assert!(printed.contains(&format!("{width}x{}", height * 2)), "{printed}");
-  assert!(printed.contains(&format!("{width}x{height}")), "{printed}");
+  assert!(printed.contains(&format!("{}x{}", size.width, size.height * 2)), "{printed}");
+  assert!(printed.contains(&size.to_string()), "{printed}");
 }
 
 #[test]
@@ -195,6 +195,6 @@ fn sizes_prints_every_window_size() {
     .expect("charliebot screenshots sizes runs");
 
   assert_eq!(output.status.code(), Some(0));
-  let expected: Vec<String> = WINDOW_SIZES.iter().map(|(width, height)| format!("{width}x{height}")).collect();
+  let expected: Vec<String> = window_sizes().iter().map(ToString::to_string).collect();
   assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{}\n", expected.join("\n")));
 }

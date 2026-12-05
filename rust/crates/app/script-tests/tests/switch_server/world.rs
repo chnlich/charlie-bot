@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, ScopeRecord, write_executable};
+use charliebot_tasks::web_screenshots::window_sizes;
 use chrono::{SecondsFormat, Utc};
 use nix::unistd::getuid;
 use regex::Regex;
@@ -690,6 +691,8 @@ switch_forward
     fs::write(&cli, CAPTURE_CLI_STUB).expect("the capture CLI stub");
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("the capture CLI stub is executable");
     fs::write(release.join("known-views.txt"), known_views).expect("the known views");
+    let (width, height) = desktop_size();
+    fs::write(release.join("screenshot-sizes.txt"), format!("{width}x{height}\n")).expect("the sizes the stub reports");
     release
   }
 
@@ -1436,9 +1439,22 @@ pub fn fake_charliebot() -> PathBuf {
   PathBuf::from(env!("CARGO_BIN_EXE_fake-charliebot"))
 }
 
+/// The desktop window size of the switch tests: the list's first size without touch, which the capture stage's stub
+/// reports as the release's `screenshots sizes`.
+pub fn desktop_size() -> (u32, u32) {
+  let size = window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
+  (size.width, size.height)
+}
+
+/// The touch window size of the switch tests: the list's first size with touch.
+pub fn touch_size() -> (u32, u32) {
+  let size = window_sizes().iter().find(|size| size.touch).expect("the list names a touch size");
+  (size.width, size.height)
+}
+
 /// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port from the
 /// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
-/// it makes that read unknown. `screenshots sizes` prints one window size, `screenshots resolve` passes the views
+/// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names, `screenshots resolve` passes the views
 /// listed in `known-views.txt` beside it, and `backend run` judges each View of its task file as shown.
 const CAPTURE_CLI_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
@@ -1450,7 +1466,7 @@ case "$1 $2" in
         printf '%s\n' "$KEY" > "$5" ;;
       *) exit 2 ;;
     esac ;;
-  "screenshots sizes") echo 1536x900 ;;
+  "screenshots sizes") cat "$(dirname "$0")/screenshot-sizes.txt" ;;
   "screenshots resolve")
     if grep -Fqx -- "$3" "$(dirname "$0")/known-views.txt"; then exit 0; fi
     echo "the View line \"$3\" must name a view on the live server" >&2

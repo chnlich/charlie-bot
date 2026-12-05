@@ -78,8 +78,9 @@ For any change that alters what a CharlieBot web page shows, use the reviewed `i
 would alter a page, report that it needs rerouting before editing.
 - Capture screenshots of the changed state before you commit.
 - Cover each state the change adds or alters, including open trays, menus and dialogs.
-- Capture each window size that `charliebot land --help` lists at device pixel ratio 1, filling each view with the
-  longest real content that the page shows in use and capturing the whole screen with every related change applied.
+- Capture each window size that `charliebot land --help` lists at device pixel ratio 1 and in the input mode that
+  dev/window-sizes.json gives that size (touch or desktop), filling each view with the longest real content that the
+  page shows in use and capturing the whole screen with every related change applied.
 - Keep the screenshot files out of the commits.
 - For a landing through `charliebot land`, the PR body names the approved demo and each screenshot by file name, never
   by a path. The directory that `--evidence-dir` names holds those files. The View line names the full URL (path and

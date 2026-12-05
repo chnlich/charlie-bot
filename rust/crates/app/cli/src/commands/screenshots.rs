@@ -60,8 +60,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
       check(dir.as_deref(), pr_body.as_deref(), review_record.as_deref())
     }
     ScreenshotsCommand::Sizes => {
-      for (width, height) in web_screenshots::WINDOW_SIZES {
-        println!("{width}x{height}");
+      for size in web_screenshots::window_sizes() {
+        println!("{size}");
       }
       Ok(())
     }

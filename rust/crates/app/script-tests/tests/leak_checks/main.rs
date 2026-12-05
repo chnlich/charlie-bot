@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use charliebot_tasks::web_screenshots::{WindowSize, window_sizes};
 use regex::Regex;
 
 use round_cgroup::RoundCgroup;
@@ -1781,7 +1782,7 @@ fn write_png(path: &Path, width: u32, height: u32) {
 
 /// Writes `count` PNGs at each window size into `dir`, named as `shot_names(count)` names them.
 fn write_window_shots(dir: &Path, count: usize) {
-  for (width, height) in charliebot_tasks::web_screenshots::WINDOW_SIZES {
+  for &WindowSize { width, height, .. } in window_sizes() {
     for copy in 0..count {
       write_png(&dir.join(format!("shot-{width}-{height}-{copy}.png")), width, height);
     }
@@ -1792,7 +1793,7 @@ fn write_window_shots(dir: &Path, count: usize) {
 /// their names in window-size order. The round's body names these, so they sit at the evidence directory's top level.
 fn write_round_pair(dir: &Path) -> Vec<String> {
   let mut names = Vec::new();
-  for (width, height) in charliebot_tasks::web_screenshots::WINDOW_SIZES {
+  for &WindowSize { width, height, .. } in window_sizes() {
     for state in ["before", "after"] {
       let name = format!("{state}-page-{width}x{height}.png");
       write_png(&dir.join(&name), width, height);
@@ -1807,7 +1808,7 @@ fn write_round_pair(dir: &Path) -> Vec<String> {
 fn write_extra_shots(evidence: &Path) {
   let extra = evidence.join("extra");
   std::fs::create_dir_all(&extra).unwrap();
-  for (width, height) in charliebot_tasks::web_screenshots::WINDOW_SIZES {
+  for &WindowSize { width, height, .. } in window_sizes() {
     write_png(&extra.join(format!("click-{width}x{height}.png")), width, height);
     write_png(&extra.join(format!("probe-{width}x{height}.png")), width, height);
   }
@@ -1908,13 +1909,15 @@ fn a_pr_create_refuses_a_screenshot_at_the_top_level_that_the_body_does_not_name
   let evidence = sandbox.dir("evidence");
   let names = write_round_pair(&evidence);
   // A side shot that stayed beside the body's pair, which the merge's check would accept at its window size.
-  write_png(&evidence.join("after-click-1536x900.png"), 1536, 900);
+  let first = window_sizes()[0];
+  let click = format!("after-click-{first}.png");
+  write_png(&evidence.join(&click), first.width, first.height);
   let body = body_file(&sandbox, "body.md", &body_naming(&names, "\nView: /?session=abc\n"));
 
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("after-click-1536x900.png"), "{}", run.stderr);
+  assert!(run.stderr.contains(&click), "{}", run.stderr);
   assert!(
     !gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
     "no refused body created a pull request: {}",
@@ -1933,15 +1936,17 @@ fn a_pr_create_refuses_a_body_whose_screenshot_is_not_at_the_top_level() {
   // The body names a state that the round left in the extra subfolder.
   let extra = evidence.join("extra");
   std::fs::create_dir_all(&extra).unwrap();
-  write_png(&extra.join("after-tray-1536x900.png"), 1536, 900);
+  let first = window_sizes()[0];
+  let tray = format!("after-tray-{first}.png");
+  write_png(&extra.join(&tray), first.width, first.height);
   let mut named = names.clone();
-  named.push("after-tray-1536x900.png".to_string());
+  named.push(tray.clone());
   let body = body_file(&sandbox, "body.md", &body_naming(&named, "\nView: /?session=abc\n"));
 
   let run = pr_create_with_evidence(&env, &clone, &body, &evidence);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("after-tray-1536x900.png"), "{}", run.stderr);
+  assert!(run.stderr.contains(&tray), "{}", run.stderr);
   assert!(
     !gh_log_lines(&gh_log).iter().any(|line| line.contains("pr create")),
     "no refused body created a pull request: {}",
@@ -2147,9 +2152,9 @@ fn bash_call(command: &str) -> String {
 
 /// The screenshot names that `MergeWorld::write_screenshots(count)` writes, in its order.
 fn shot_names(count: usize) -> Vec<String> {
-  charliebot_tasks::web_screenshots::WINDOW_SIZES
+  window_sizes()
     .iter()
-    .flat_map(|(width, height)| (0..count).map(move |copy| format!("shot-{width}-{height}-{copy}.png")))
+    .flat_map(|size| (0..count).map(move |copy| format!("shot-{}-{}-{copy}.png", size.width, size.height)))
     .collect()
 }
 
@@ -2666,7 +2671,8 @@ fn a_pr_merge_refuses_a_web_page_change_whose_review_record_lacks_a_read_of_a_na
   ]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("shows no read of shot-1536-900-0.png"), "{}", run.describe());
+  let first_shot = shot_names(1).remove(0);
+  assert!(run.stderr.contains(&format!("shows no read of {first_shot}")), "{}", run.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
   assert!(!world.merge_body.exists(), "no squash message was written");
 }
@@ -2731,7 +2737,9 @@ fn a_pr_merge_refuses_a_web_page_change_whose_top_level_holds_a_screenshot_the_b
   let world = MergeWorld::new("web/static/ui.js\n", &body_naming(&names, "\nView: /?session=abc\n"));
   world.write_screenshots(2);
   // A side shot left at a window size beside the pair: the merge's check accepts it, but the layout does not.
-  write_png(&world.evidence.join("after-tray-1536-900.png"), 1536, 900);
+  let first = window_sizes()[0];
+  let tray = format!("after-tray-{}-{}.png", first.width, first.height);
+  write_png(&world.evidence.join(&tray), first.width, first.height);
   let record = world.review_record(&names);
 
   let run = world.merge(&[
@@ -2743,7 +2751,7 @@ fn a_pr_merge_refuses_a_web_page_change_whose_top_level_holds_a_screenshot_the_b
   ]);
 
   assert_eq!(run.code, 2, "{}", run.describe());
-  assert!(run.stderr.contains("after-tray-1536-900.png"), "{}", run.describe());
+  assert!(run.stderr.contains(&tray), "{}", run.describe());
   assert!(world.merge_calls().is_empty(), "nothing may merge: {}", run.describe());
   assert!(!world.merge_body.exists(), "no squash message was written");
 }

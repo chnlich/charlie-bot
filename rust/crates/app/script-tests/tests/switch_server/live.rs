@@ -13,7 +13,7 @@ use std::time::Duration;
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
 
 use crate::drain_line;
-use crate::world::{World, install_release};
+use crate::world::{World, desktop_size, install_release, touch_size};
 
 /// The run of `body` in a shell that has sourced `scripts/live-capture.sh` for its functions, with the world's clone as
 /// the repository the stage reads.
@@ -76,8 +76,9 @@ fn test_a_view_the_live_server_resolves_is_captured_and_judged() {
   let (run, captures) = world.live_capture(&before, &head, "/?session=5f1c0d2e");
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(captures, vec!["/?session=5f1c0d2e 1536x900".to_string()], "{}", world.report(&run));
-  assert!(run.stdout.contains("view /?session=5f1c0d2e size 1536×900"), "{}", world.report(&run));
+  let (width, height) = desktop_size();
+  assert_eq!(captures, vec![format!("/?session=5f1c0d2e {width}x{height}")], "{}", world.report(&run));
+  assert!(run.stdout.contains(&format!("view /?session=5f1c0d2e size {width}×{height}")), "{}", world.report(&run));
   assert!(
     run.stdout.contains(&format!("live view check: commit {short} view /?session=5f1c0d2e shows")),
     "{}",
@@ -107,12 +108,13 @@ fn test_an_unresolvable_middle_view_fails_only_its_commit_and_the_others_are_cap
   let third = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
   let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
 
+  let (width, height) = desktop_size();
   let (run, captures) = world.live_capture(&before, &head, "/?session=first-session\n/plans");
 
   assert_eq!(run.code, 7, "{}", world.report(&run));
   assert_eq!(
     captures,
-    vec!["/?session=first-session 1536x900".to_string(), "/plans 1536x900".to_string()],
+    vec![format!("/?session=first-session {width}x{height}"), format!("/plans {width}x{height}")],
     "{}",
     world.report(&run)
   );
@@ -164,10 +166,12 @@ fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
 
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
-/// The desktop window size of the capture tests: one of the sizes the input profile names.
-const DESKTOP_SIZE: (u32, u32) = (1536, 900);
-/// The phone window size, which the input profile names as touch with no hover.
-const PHONE_SIZE: (u32, u32) = (390, 844);
+/// The two window sizes the fake `screenshots sizes` reports in the judge test: the desktop size, then the touch size.
+fn desktop_and_touch_sizes() -> String {
+  let (dw, dh) = desktop_size();
+  let (tw, th) = touch_size();
+  format!("{dw}x{dh} {tw}x{th}")
+}
 
 /// One request an origin received: its request target, its raw head, and the status it answered.
 #[derive(Clone, Debug)]
@@ -306,7 +310,7 @@ fn run_live_shot_at(sandbox: &Sandbox, base: &str, view: &str, size: (u32, u32),
 
 /// One `live-shot.mjs` capture of `view` from `base` at the desktop window size.
 fn run_live_shot(sandbox: &Sandbox, base: &str, view: &str, out: &Path) -> Run {
-  run_live_shot_at(sandbox, base, view, DESKTOP_SIZE, out)
+  run_live_shot_at(sandbox, base, view, desktop_size(), out)
 }
 
 /// A stand-in origin that answers every request with the login page, as the server does to a key it does not accept.
@@ -403,7 +407,7 @@ exit 1
     .arg(harness::repo_root().join("scripts/live-shot.mjs"))
     .arg("http://127.0.0.1:9")
     .arg(VIEW)
-    .args([DESKTOP_SIZE.0.to_string(), DESKTOP_SIZE.1.to_string()])
+    .args([desktop_size().0.to_string(), desktop_size().1.to_string()])
     .arg(sandbox.root().join("view.png"));
   let run = harness::run(&mut command);
 
@@ -596,12 +600,12 @@ fn test_a_phone_size_capture_passes_the_touch_profile_and_writes_the_phone_size(
   let _seen = stand_in_origin(listener, keyed_page(APP_PAGE.to_string()));
   let out = sandbox.dir("shots").join("phone.png");
 
-  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, PHONE_SIZE, &out);
+  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, touch_size(), &out);
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("(hover: none) true"), "the phone size has hover: {}", run.describe());
   assert!(run.stdout.contains("(pointer: coarse) true"), "the phone size has a fine pointer: {}", run.describe());
-  assert_eq!(picture_size(&out), PHONE_SIZE, "{}", run.describe());
+  assert_eq!(picture_size(&out), touch_size(), "{}", run.describe());
 }
 
 /// The counter-proof of the input profile: the page answers the hover and pointer queries as a desktop mouse at the
@@ -616,11 +620,16 @@ fn test_a_page_that_does_not_take_the_input_profile_fails_the_capture_and_writes
   let _seen = stand_in_origin(listener, desktop_readings_page());
   let out = sandbox.dir("shots").join("phone.png");
 
-  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, PHONE_SIZE, &out);
+  let run = run_live_shot_at(&sandbox, &format!("http://127.0.0.1:{port}"), VIEW, touch_size(), &out);
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(run.stderr.contains("InputProfileRefused"), "{}", run.describe());
-  assert!(run.stderr.contains("the input profile of 390x844 did not take effect"), "{}", run.describe());
+  let (width, height) = touch_size();
+  assert!(
+    run.stderr.contains(&format!("the input profile of {width}x{height} did not take effect")),
+    "{}",
+    run.describe()
+  );
   assert!(!out.exists(), "a page that did not take the profile is never written as a picture: {}", run.describe());
 }
 
@@ -652,19 +661,21 @@ fn test_a_login_page_capture_fails_its_commit_and_size_through_the_capture_stage
   let listener = world.take_port_listener().expect("the world's held port listener");
   let _seen = stand_in_origin(listener, login_page_only());
 
+  let (width, height) = desktop_size();
+  let shown = format!("{width}×{height}");
   let run = world.live_capture_against(world.port, &before, &head, "/?session=abc");
 
   assert_eq!(run.code, 7, "{}", world.report(&run));
   assert!(
     run.stdout.contains(&format!(
-      "live screenshot: commit {short} view /?session=abc size 1536×900: live-shot: /?session=abc at 1536×900: \
+      "live screenshot: commit {short} view /?session=abc size {shown}: live-shot: /?session=abc at {shown}: \
        the page is the access-key login page, not the app"
     )),
     "{}",
     world.report(&run)
   );
   assert!(
-    run.stdout.contains(&format!("live capture stage: commit {short} failed: view /?session=abc size 1536×900")),
+    run.stdout.contains(&format!("live capture stage: commit {short} failed: view /?session=abc size {shown}")),
     "{}",
     world.report(&run)
   );
@@ -979,7 +990,7 @@ fn test_judge_task_file_and_working_dir_include_commit_diff_views_and_pngs() {
     &drain_line("run-live"),
     "/?session=abc\n/plans",
     &[
-      ("FAKE_SCREENSHOT_SIZES", "1536x900 390x844"),
+      ("FAKE_SCREENSHOT_SIZES", desktop_and_touch_sizes().as_str()),
       ("FAKE_JUDGE_RECORD_DIR", &record_dir_str),
       (
         "FAKE_JUDGE_STDOUT",

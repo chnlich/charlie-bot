@@ -221,10 +221,15 @@ impl Browser {
     // The chat page loads its math renderer from this CDN on demand. Blocking it makes each load fail the same way,
     // whatever the network's speed, so the two loads of a page see the same scripts and the same errors.
     cdp.call(Some(&session), "Network.setBlockedURLs", json!({"urls": ["https://cdn.jsdelivr.net/*"]}));
+    // The page's window is the first desktop size of the screenshot list, a window that takes no touch input.
+    let desktop = charliebot_tasks::web_screenshots::window_sizes()
+      .iter()
+      .find(|size| !size.touch)
+      .expect("dev/window-sizes.json lists a desktop size");
     cdp.call(
       Some(&session),
       "Emulation.setDeviceMetricsOverride",
-      json!({"width": 1536, "height": 900, "deviceScaleFactor": 1, "mobile": false}),
+      json!({"width": desktop.width, "height": desktop.height, "deviceScaleFactor": 1, "mobile": false}),
     );
     Self { child, cdp, session }
   }

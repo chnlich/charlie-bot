@@ -27,14 +27,9 @@
 
 const LIST_REFRESH_RETRY_BASE_MS = 1000;
 const LIST_REFRESH_RETRY_MAX_MS = 30000;
-// The catch-up line shows only once a catch-up has run this long. Catch-ups at the six window sizes on both test
-// sessions end within 102 ms of the first paint, so a catch-up that ends like them never shows the line, and the line
-// never enters the layout after the stored paint only to leave it again. 300 ms is about three times that worst case.
-const CATCH_UP_LINE_DELAY_MS = 300;
 
 let catchUp = null;
 let storedListPending = false;
-let catchUpLineTimer = null;
 
 // The source of the content the page's first open painted: 'stored' for a copy, 'network' otherwise. page_load
 // reports it as content_source; null until the page opens a session.
@@ -83,21 +78,6 @@ function catchUpPending() {
 }
 registerStatusPollHold(catchUpPending);
 
-// The catch-up line enters the layout only when its catch-up is still running after CATCH_UP_LINE_DELAY_MS. The timer
-// belongs to the open that starts it: the open's end, its drop or its refetch failure clears it.
-function scheduleCatchUpLine(open) {
-  clearCatchUpLineTimer();
-  catchUpLineTimer = setTimeout(() => {
-    catchUpLineTimer = null;
-    if (catchUp === open && open.socketPending) setCatchUpLine(true);
-  }, CATCH_UP_LINE_DELAY_MS);
-}
-
-function clearCatchUpLineTimer() {
-  if (catchUpLineTimer !== null) clearTimeout(catchUpLineTimer);
-  catchUpLineTimer = null;
-}
-
 // Starts the catch-up of an open. A copy's open also starts the sidebar list refresh. A restart passes
 // the list state it inherits and starts no second refresh, since the first one still runs.
 function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDot}) {
@@ -116,7 +96,7 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     readDot,
   };
   setNotCurrent(copyBytes !== null || listPending);
-  scheduleCatchUpLine(catchUp);
+  setCatchUpLine(true);
   beginFrameHold();
   if (refreshList) requestListRefresh(sessionId, 0);
 }
@@ -183,7 +163,6 @@ function requestFirstScreenRefetch(open) {
 function shownListComplete(open) {
   open.socketPending = false;
   const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
-  clearCatchUpLineTimer();
   document.getElementById('catch-up-line').classList.add('hidden');
   endFrameHold();
   if (wasAtBottom) scrollToBottom();
@@ -217,7 +196,6 @@ function onSocketReplayBytes(bytes) {
 // render; the socket's frames then render as they arrive.
 function refetchFailed(open) {
   if (catchUp !== open) return;
-  clearCatchUpLineTimer();
   setCatchUpLine(false);
   endFrameHold();
 }
@@ -228,7 +206,6 @@ function refetchFailed(open) {
 // shown list is pending has no line and no hold to drop.
 function dropCatchUp() {
   if (catchUp === null || !catchUp.socketPending) return;
-  clearCatchUpLineTimer();
   setCatchUpLine(false);
   dropFrameHold();
 }

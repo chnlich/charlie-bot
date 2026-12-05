@@ -30,7 +30,6 @@ BINDING_ALLOWLIST=(
   'rust/crates/runtime/registry/src/thread_origin.rs' # defines the thread origin that the bindings read
   'rust/crates/features/chat_threads/src/thread_entry.rs' # loads the thread session on the platform reply path
   'rust/crates/features/discord/src/discord_commands.rs' # the Discord reply command loads the thread session
-  'rust/crates/features/feishu/src/adapter.rs' # the Feishu reply transport loads the thread session
   'rust/crates/features/feishu/src/commands.rs' # the Feishu reply commands load the thread session
   'rust/crates/features/chat_threads/src/sidebar.rs' # the Threads view filter reads the binding
 )

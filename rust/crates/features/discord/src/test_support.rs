@@ -113,6 +113,8 @@ pub struct FakeDiscord {
   pub channel_objects: HashMap<String, Value>,
   /// Channels whose reads answer 403.
   pub hidden: Vec<String>,
+  /// Channel-message reads whose channel does not exist answer Discord's 404.
+  pub missing_channels: Vec<String>,
   pub user: Value,
   pub application: Value,
   pub guilds: Value,
@@ -215,6 +217,9 @@ impl FakeDiscord {
 
   /// Discord's read of a channel: the newest `limit` messages without `after`, else the first `limit` above it.
   fn read_messages(&mut self, channel: &str, query: &HashMap<String, String>) -> Reply {
+    if self.missing_channels.iter().any(|missing| missing == channel) {
+      return Reply::json(404, json!({"code": 10003, "message": "Unknown Channel"}));
+    }
     if self.hidden.iter().any(|hidden| hidden == channel) {
       return Reply::json(403, json!({"code": 50001, "message": "Missing Access"}));
     }
@@ -334,6 +339,7 @@ impl Home {
       channels: HashMap::new(),
       channel_objects: HashMap::new(),
       hidden: Vec::new(),
+      missing_channels: Vec::new(),
       user: json!({"id": "600000000000000001", "username": "synthetic-bot"}),
       application: Value::Null,
       guilds: Value::Null,

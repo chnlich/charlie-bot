@@ -33,3 +33,4 @@ charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-tasks.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
+tower.workspace = true

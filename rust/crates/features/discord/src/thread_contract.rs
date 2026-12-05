@@ -64,7 +64,12 @@ fn listener_channel_key(origin: &Value) -> Option<String> {
 /// The origin of one thread of the Discord channel a channel listener's file key names.
 fn listener_thread_origin(channel_key: &str, thread_id: &str) -> Option<Value> {
   let parts = split_key(channel_key, 2)?;
-  Some(json!({"guild_id": parts[0], "parent_channel_id": parts[1], "thread_id": thread_id}))
+  Some(json!({
+    "guild_id": parts[0],
+    "parent_channel_id": parts[1],
+    "thread_id": thread_id,
+    "channel_id": parts[1],
+  }))
 }
 
 /// The thread id that keys a Discord thread's read point: its `thread_id`.
@@ -82,7 +87,8 @@ fn listener_origin(key: &str) -> Option<Value> {
 pub fn thread_contract_part() -> String {
   format!(
     "{}\n\
-     用 `{READ_COMMAND}` 读这条线程（服务端代读，返回 bot 在这条线程里能看到的消息，未读的随之记为已读）。\
+     用 `{READ_COMMAND}` 读这条线程（服务端代读，返回 bot 在这条线程里能看到的消息，未读的随之记为已读）。\n\
+     回复挂着整个频道的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个线程时不带。\n\
      读回里 `summon: true` 的消息就是本轮要回答的召唤。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()

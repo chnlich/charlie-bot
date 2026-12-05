@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use charliebot_chat_threads::listener::arrival::home_of;
 use charliebot_chat_threads::listener::attach::attach;
 use charliebot_chat_threads::listener::own_post;
@@ -25,6 +26,7 @@ use charliebot_store::trigger_files::TriggerStatus;
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::{Map, Value, json};
+use tower::ServiceExt;
 
 use crate::adapter::{Bot, FeishuThreadAdapter};
 use crate::api_base::ApiEndpoint;
@@ -255,6 +257,108 @@ async fn a_group_listener_takes_top_level_posts_bot_posts_and_topic_replies_no_l
   for text in ["top-level post", "bot post", "reply in an unlistened topic"] {
     assert!(stored.contains(text), "{text} lands in the group listener: {stored}");
   }
+}
+
+#[tokio::test]
+async fn a_group_listener_replies_in_the_named_message_thread_without_a_session_origin() {
+  let home = Home::new();
+  listen_group(&home, "s-group-reply", None).await;
+  let stub = serve(|request| match (request.method.as_str(), request.target.as_str()) {
+    ("GET", "/open-apis/im/v1/messages/om_synthetic_root") => {
+      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": "om_synthetic_root"}]}}))
+    }
+    ("GET", target) if target.starts_with("/open-apis/im/v1/chats/oc_synthetic_room/members") => Answer::json(json!({
+      "code": 0,
+      "data": {"items": [{"member_id": "ou_0000000000000000000000000000000000000001"}], "has_more": false}
+    })),
+    ("POST", "/open-apis/im/v1/messages/om_synthetic_root/reply") => {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_synthetic_reply"}}))
+    }
+    _ => Answer::json(json!({"code": 99991672, "msg": "unexpected request"})),
+  })
+  .await;
+  let router = crate::api::routes_at(&home.features, &stub.base_url);
+  let request = Request::builder()
+    .method(Method::POST)
+    .uri("/api/internal/feishu/reply")
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(
+      json!({"session_id": "s-group-reply", "text": "the answer", "thread": "om_synthetic_root"}).to_string(),
+    ))
+    .expect("the request builds");
+
+  let response = router.oneshot(request).await.expect("the router answers");
+  let status = response.status();
+  let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+  let body: Value = serde_json::from_slice(&bytes).expect("the answer is JSON");
+
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let requests = stub.requests.lock().expect("the request log is not poisoned");
+  assert!(requests.iter().any(|request| {
+    request.method == "POST" && request.target == "/open-apis/im/v1/messages/om_synthetic_root/reply"
+  }));
+}
+
+#[tokio::test]
+async fn a_group_listener_reply_leaves_another_session_origin_unchanged() {
+  let home = Home::new();
+  let session_id = "s-group-reply-with-origin";
+  listen_group(&home, session_id, None).await;
+  let origin = json!({"tenant_key": TENANT, "chat_id": "oc_original_room", "root_id": "om_original_root"});
+  home
+    .features
+    .store
+    .update_slot_fields_at(
+      session_id,
+      FEISHU.name,
+      Map::from_iter([(crate::metadata::FEISHU_ORIGIN.to_string(), origin.clone())]),
+      UtcDateTime::now(),
+    )
+    .await
+    .expect("the original Feishu origin is stored")
+    .expect("the session exists");
+  let stub = serve(|request| match (request.method.as_str(), request.target.as_str()) {
+    ("GET", "/open-apis/im/v1/messages/om_synthetic_root") => {
+      Answer::json(json!({"code": 0, "data": {"items": [{"message_id": "om_synthetic_root"}]}}))
+    }
+    ("GET", target) if target.starts_with("/open-apis/im/v1/chats/oc_synthetic_room/members") => Answer::json(json!({
+      "code": 0,
+      "data": {"items": [{"member_id": "ou_0000000000000000000000000000000000000001"}], "has_more": false}
+    })),
+    ("POST", "/open-apis/im/v1/messages/om_synthetic_root/reply") => {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_synthetic_reply"}}))
+    }
+    ("GET", "/open-apis/im/v1/messages/om_original_root") => Answer::json(json!({
+      "code": 0,
+      "data": {"items": [{"message_id": "om_original_root", "thread_id": "omt_original_thread"}]}
+    })),
+    _ => Answer::json(json!({"code": 99991672, "msg": "unexpected request"})),
+  })
+  .await;
+  let router = crate::api::routes_at(&home.features, &stub.base_url);
+  let request = Request::builder()
+    .method(Method::POST)
+    .uri("/api/internal/feishu/reply")
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(
+      json!({"session_id": session_id, "text": "the answer", "thread": "om_synthetic_root"}).to_string(),
+    ))
+    .expect("the request builds");
+
+  let response = router.oneshot(request).await.expect("the router answers");
+  assert_eq!(response.status(), StatusCode::OK);
+  let session =
+    home.features.store.get_session(session_id).await.expect("the session reads").expect("the session exists");
+
+  assert_eq!(session.extra(crate::metadata::FEISHU_ORIGIN), Some(&origin));
+  assert!(
+    !stub
+      .requests
+      .lock()
+      .expect("the request log is not poisoned")
+      .iter()
+      .any(|request| request.target == "/open-apis/im/v1/messages/om_original_root")
+  );
 }
 
 #[tokio::test]

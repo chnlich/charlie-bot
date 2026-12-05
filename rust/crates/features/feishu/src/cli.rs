@@ -1,11 +1,11 @@
-//! The `feishu` verbs. `reply` posts on a session's topic. Plain `read` reads that topic and marks unread messages.
+//! The `feishu` verbs. `reply` posts on a session's topic or a group's named message thread. Plain `read` reads that topic and marks unread messages.
 //! `--chat` and `--topic` read group messages without marking them. `download` saves a group image or file in the
 //! session directory. `check` prints setup status, and the user-token verbs manage user authorization.
 
 use std::ffi::OsString;
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, post_check, post_read, post_reply};
+use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
@@ -31,8 +31,8 @@ struct FeishuCli {
 
 #[derive(Subcommand)]
 enum FeishuCommand {
-  /// A reply on this session's Feishu thread
-  Reply(ReplyArgs),
+  /// A reply on this session's Feishu thread, or to a group's `--thread`
+  Reply(FeishuReplyArgs),
   /// Attach this session to a Feishu chat or topic link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// This session's topic, the group's main chat, or another topic
@@ -47,6 +47,15 @@ enum FeishuCommand {
   ConsentUrl(ConsentUrlArgs),
   /// An authorization code, exchanged for tokens and stored
   ExchangeCode(ExchangeCodeArgs),
+}
+
+#[derive(Args)]
+struct FeishuReplyArgs {
+  #[command(flatten)]
+  reply: ReplyArgs,
+  /// Feishu root message id to reply to in its thread; required for a whole-group listener
+  #[arg(long, value_name = "MESSAGE_ID")]
+  thread: Option<String>,
 }
 
 #[derive(Args)]
@@ -130,8 +139,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-fn reply(args: &ReplyArgs) -> Result<(), CliExit> {
-  post_reply(REPLY_PATH, args.session.as_deref(), &args.file, None)
+fn reply(args: &FeishuReplyArgs) -> Result<(), CliExit> {
+  let extra = args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
@@ -213,5 +223,16 @@ mod tests {
     };
     assert!(read_mode_fields(&args).is_err());
     assert!(FeishuCli::try_parse_from(["feishu", "read", "--group", "oc_other"]).is_err());
+  }
+
+  #[test]
+  fn reply_accepts_a_named_thread_for_a_group_listener() {
+    let cli =
+      FeishuCli::try_parse_from(["feishu", "reply", "--file", "answer.txt", "--thread", "om_synthetic_root"]).unwrap();
+    let FeishuCommand::Reply(args) = cli.command else {
+      panic!("reply arguments produce the reply command");
+    };
+    assert_eq!(args.reply.file, "answer.txt");
+    assert_eq!(args.thread.as_deref(), Some("om_synthetic_root"));
   }
 }

@@ -167,13 +167,17 @@ pub async fn assert_fresh(
   }
   let (meta, stored) = session_and_origin(features, platform, session_id).await?;
   let gated = roster_gated(platform, stored.as_ref(), &reply.origin);
-  let recorded = match &reply.listener {
+  let (recorded, channel_floor) = match &reply.listener {
     Some(listener) => {
       let home = arrival::home_of(features)?;
-      listener_files::read_listener(&home, platform.name, &listener.key)?
-        .and_then(|file| file.read_points.get(&thread_id).cloned())
+      let read_points =
+        listener_files::read_listener(&home, platform.name, &listener.key)?.map(|file| file.read_points);
+      let recorded = read_points.as_ref().and_then(|points| points.get(&thread_id)).cloned();
+      let channel_floor =
+        if listener.thread { None } else { read_points.as_ref().and_then(|points| points.get("")).cloned() };
+      (recorded, channel_floor)
     }
-    None => None,
+    None => (None, None),
   };
   // A thread with no recorded read point reads through the newest message the session stored from it: a thread stored
   // before read points were keyed per thread has none, and a session with no listener has none.
@@ -183,6 +187,15 @@ pub async fn assert_fresh(
   };
   let mut new_messages: Vec<Value> = Vec::new();
   for message in messages {
+    // A whole-channel listener's top-level post that the thread holds no bound for is checked against the channel's
+    // floor: the listener passed it when it stored a later top-level post. Pending stored inputs are still reported
+    // below by `waiting_inputs`.
+    if message.id == thread_id
+      && reply.listener.as_ref().is_some_and(|listener| !listener.thread)
+      && bound.as_deref().or(channel_floor.as_deref()).is_some_and(|point| !id_after(platform, &message.id, point))
+    {
+      continue;
+    }
     if bound.as_deref().is_some_and(|point| !id_after(platform, &message.id, point)) {
       continue;
     }

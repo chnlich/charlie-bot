@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::channel_verb::REPLY_BODY;
+use charliebot_cli_common::channel_verb::{REPLY_BODY, THREAD};
 use charliebot_cli_common::fields::{SESSION_ID, TEXT};
 use charliebot_compat::request_body::{self, BodyModel, text_field};
 use charliebot_compat::responses;
@@ -160,7 +160,7 @@ pub async fn post_reply_response<F, Fut>(
   post: F,
 ) -> Response
 where
-  F: FnOnce(String, String, Option<String>, Option<String>) -> Fut,
+  F: FnOnce(String, String, Option<String>, Option<String>, Option<String>) -> Fut,
   Fut: Future<Output = Result<Value, ThreadReplyError>>,
 {
   let (parts, stream) = request.into_parts();
@@ -174,6 +174,7 @@ where
   };
   let session_id = text_field(&fields, SESSION_ID);
   let text = text_field(&fields, TEXT);
+  let thread = fields.get(THREAD).and_then(Value::as_str).map(str::to_string);
   let identity = match caller::resolve_caller(&parts.headers, features) {
     Ok(identity) => identity,
     Err(response) => return response,
@@ -182,7 +183,7 @@ where
     Ok(context) => context,
     Err(response) => return response,
   };
-  reply_response(post(session_id, text, request_id, run_started_at).await)
+  reply_response(post(session_id, text, thread, request_id, run_started_at).await)
 }
 
 /// The check route's request model: the request carries no fields.

@@ -1,7 +1,7 @@
 ---
 name: plan-approval
 description: Enforces explicit user approval at the CharlieBot master-to-user
-  boundary. Use only when the CharlieBot master is producing an understanding page,
+  boundary. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page,
   presenting a plan, receiving plan feedback, or preparing to delegate implementation.
 user-invocable: false
 ---
@@ -42,9 +42,8 @@ not restate it here.
 
 ## Understanding
 
-An understanding page lists the divergences of a request that admits several readings, and every request that changes
-what a CharlieBot web page shows gets one (the trigger and its exemptions live in the master prompt; improve rounds
-follow their direction file).
+An understanding page lists the divergences of a request that admits several readings. The trigger for each page is
+Intent First in `prompts/master.md`; improve rounds follow their direction file.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, reusing the head and style of
   `prompts/plan_template.html`. Five blocks: goal in one sentence carrying the why one level up; the
@@ -53,16 +52,14 @@ follow their direction file).
   real content at each window size that `charliebot land --help` lists;
   acceptance criteria, each a trigger condition and an observable result in the page's natural language; non-goals; numbered
   divergences rendered as `div.fork` blocks, each carrying its options and their consequences outside folds
-  and the fork grammar's folded explainer (block kit section 5, `prompts/plan_template.html`). Add the Linear block
-  when the next bullet applies.
-- For each work line that the memory entry `workflow/linear-work-context` covers, or for work that already has a
-  ticket, include the Linear block on the understanding page.
-  The block lists candidate issues under the OKR issue that the work serves, or it carries a ready-to-file draft
-  filled from the Linear defaults in memory.
-  Use the `linear` and `okr` skills to list the candidates and to prepare the draft.
-  For a root session, the user decides which issue to use, and the `linear` skill's confirmation rule applies.
-  For a sub session, follow the master prompt's External System Writes rule.
-  After the ticket exists, carry its identifier as a header meta chip on the understanding page and the plan that
+  and the fork grammar's folded explainer (block kit section 5, `prompts/plan_template.html`). Add the tracking-issue
+  paragraph that the next bullet describes.
+- Each understanding page carries one `p.tracking-issue` paragraph outside every fold. When host rules require a
+  tracking issue for the work line, the paragraph names the existing issue to reuse, or the place where the new issue
+  is created. Otherwise it states that host rules require none.
+- When host rules require a tracking issue, the approver's answer on that paragraph releases the tracker writes and
+  the build, whatever the reading threshold. The approver chooses the issue.
+- After the ticket exists, carry its identifier as a header meta chip on the understanding page and the plan that
   follows.
 - Don't guess: list every unstated point where different readings lead to different designs as a numbered
   divergence, except points settled by an active row under Action Boundaries in `prompts/master.md`, and never
@@ -88,12 +85,12 @@ follow their direction file).
   deliverable, each claim carrying its evidence anchor.
 - Share the page with the line's approver.
   The approver then corrects a misread request before it costs a build.
-- An understanding page waits for its approver only when the estimated work exceeds about one worker-day
-  (8 hours of worker time) or its result reaches other people (the reading threshold).
+- Apart from the tracking-issue answer, an understanding page waits for its approver only when the estimated work
+  exceeds about one worker-day (8 hours of worker time) or its result reaches other people (the reading threshold).
   This applies to root lines and child lines alike.
 - A page whose approver is the user waits only while no e2e handover covers its reading (`prompts/master.md`).
-- Below the reading threshold, the line proceeds on the recommended reading, and its delivery lists each divergence
-  with the reply that selects the other reading.
+- Below the reading threshold, the line proceeds on the recommended reading (the tracking-issue answer excepted), and
+  its delivery lists each divergence with the reply that selects the other reading.
 - For a departure from the user's stated method, follow the Design section of `prompts/manager_workflows.md`.
 - Before drafting, read the current system behind each option and acceptance criterion: the code and config it touches,
   and the earlier user decisions of the line.
@@ -165,7 +162,7 @@ follow their direction file).
 ## Approval
 
 - Carry a line's work to delivery on its reading, and pause at high-consequence steps that wait for a take off.
-  The reading is the answered understanding page, or the recommended reading when the task starts directly.
+  The reading is the answered understanding page, or the recommended reading when that page does not wait.
 - For a reversible design choice, take the recommended option and name each alternative in the report.
 - A user message in a running line is feedback.
 - A request to stop, in any wording or language, or a cancel stops the line.

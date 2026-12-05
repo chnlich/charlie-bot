@@ -5,6 +5,7 @@
 mod api;
 pub mod artifact_check;
 mod artifact_view;
+mod assertion_outcome;
 mod assertion_run;
 pub mod cli;
 mod entry;
@@ -23,6 +24,7 @@ mod sidebar;
 mod taste_gate;
 #[cfg(test)]
 mod test_support;
+mod tracking_issue;
 
 pub use entry::{close_renderer, register};
 pub use package::PACKAGE;

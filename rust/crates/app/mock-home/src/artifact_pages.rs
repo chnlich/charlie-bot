@@ -28,12 +28,18 @@ fn template_of(genre: &str) -> &'static str {
   }
 }
 
+/// The paragraph that answers the tracking question on an understanding page: `artifact check` requires one
+/// `p.tracking-issue` outside every fold. It leads the body, and its prose fills with the rest of the body.
+const TRACKING_ISSUE_PARAGRAPH: &str =
+  r#"<p class="tracking-issue">The work line uses the tracking issue that host rules name.</p>"#;
+
 /// The page of `genre` named `name`, written for `session`: the genre's template with a body of synthetic prose.
 pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -> Result<String> {
   let template = template_of(genre);
   let mut rng = Rng::new(replies::fnv1a(format!("{session}/{name}").as_bytes()));
-  let body = template_body(template).map_err(anyhow::Error::msg).with_context(|| format!("the {genre} template"))?;
-  let filled = fill_body(body, &mut rng, language, 1)?;
+  let raw = template_body(template).map_err(anyhow::Error::msg).with_context(|| format!("the {genre} template"))?;
+  let body = if genre == "understanding" { format!("{TRACKING_ISSUE_PARAGRAPH}{raw}") } else { raw.to_owned() };
+  let filled = fill_body(&body, &mut rng, language, 1)?;
   assemble_page(genre, template, &filled).map_err(anyhow::Error::msg)
 }
 

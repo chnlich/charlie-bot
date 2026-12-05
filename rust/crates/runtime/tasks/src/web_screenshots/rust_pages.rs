@@ -63,6 +63,10 @@ mod harness {
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
     (
+      "rust/crates/app/mock-home/src/artifact_pages.rs",
+      "builds a mock home's synthetic artifact pages from the genre templates, test data that assemble_page builds",
+    ),
+    (
       "rust/crates/app/mock-home/src/page_fill.rs",
       "fills a genre template's prose for a mock home's synthetic pages, test data that page_assembly.rs assembles",
     ),

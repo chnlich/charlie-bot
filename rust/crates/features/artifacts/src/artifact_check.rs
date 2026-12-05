@@ -13,12 +13,14 @@ use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 use fancy_regex::Regex;
+#[cfg(test)]
 use serde::Serialize;
 
 pub use crate::assertion_run::{run_assertions, run_assertions_with_chrome};
 use crate::fork_resolved;
 use crate::height_report;
 use crate::page_dom::{Child, Element, descendants, element_text, find, parse_dom};
+use crate::tracking_issue::{self, TRACKING_ISSUE};
 
 const STYLE_VERBATIM: &str = "style-verbatim";
 const HEAD_TEXT: &str = "head-text";
@@ -197,6 +199,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_EXPLAINER,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
+      TRACKING_ISSUE,
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -325,12 +328,7 @@ static GLOSS: LazyLock<Regex> = LazyLock::new(|| compile_regex(GLOSS_PATTERN));
 static COLON_GLOSS: LazyLock<Regex> = LazyLock::new(|| compile_regex(COLON_GLOSS_PATTERN));
 static TITLE_ANCHOR: LazyLock<Regex> = LazyLock::new(|| compile_regex(TITLE_ANCHOR_PATTERN));
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AssertionOutcome {
-  pub name: String,
-  pub passed: bool,
-  pub detail: String,
-}
+pub use crate::assertion_outcome::AssertionOutcome;
 
 struct Context<'a> {
   genre: Genre,
@@ -413,6 +411,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       GOAL_SECTION => check_goal_section,
       PAGE_HEIGHT => check_page_height,
       ORDINAL_NAMED => check_ordinal_named,
+      TRACKING_ISSUE => check_tracking_issue,
       other => unreachable!("{other} is an assertion the sets do not name"),
     };
     outcomes.extend(check(&context)?);
@@ -817,6 +816,11 @@ pub(crate) fn section_text(source: &str, title: &str) -> anyhow::Result<Option<S
 /// The named genre's assertion set without the named assertions, as the `only` list of `run_assertions`.
 pub(crate) fn assertion_names_excluding(genre: Genre, excluded: &[&str]) -> Vec<String> {
   assertion_set(genre).iter().copied().filter(|name| !excluded.contains(name)).map(String::from).collect()
+}
+
+/// `tracking-issue`: the understanding page's one tracking-issue paragraph. The rule lives in `tracking_issue`.
+fn check_tracking_issue(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
+  Ok(tracking_issue::check(&context.nodes))
 }
 
 fn check_foot_present(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
@@ -2908,7 +2912,7 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn the_waiting_sample_fails_the_understanding_set_on_sections_and_foot() {
+  fn the_waiting_sample_fails_the_understanding_set_on_sections_foot_and_tracking_issue() {
     let directory = tempfile::tempdir().unwrap();
     let chrome = stub_chrome(directory.path(), 800);
     headless_render::set_test_height(&chrome, "800");
@@ -2916,7 +2920,7 @@ mod tests {
       run_assertions_sync(Genre::Understanding, &waiting_sample(), chrome.to_str().unwrap(), &repo_root()).unwrap();
     let failures =
       outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.name.as_str()).collect::<HashSet<_>>();
-    assert_eq!(failures, [SECTIONS_NUMBERED, FOOT_PRESENT].into_iter().collect());
+    assert_eq!(failures, [SECTIONS_NUMBERED, FOOT_PRESENT, TRACKING_ISSUE].into_iter().collect());
   }
 
   /// A page in the genre's template: the `<style>` block verbatim plus `body`.

@@ -41,7 +41,7 @@ After each context reorganization, read the whole memo before your next action.
 
 ## Intent First
 
-Read the intent behind each new task before you act on it: the larger context and the higher-level goal, not the literal requested action. When the readings lead to materially different work above the reading threshold, list them on an understanding page, and build after the approver answers a page that waits (see Artifact Genres in prompts/manager_workflows.md and the Understanding section of `skills/plan-approval/SKILL.md`). A misread request then costs one page, not a build. When one reading is clear, or the readings fall below the reading threshold, start the work on the recommended reading without waiting, and list each divergence in the delivery.
+Read the intent behind each new task before you act on it: the larger context and the higher-level goal, not the literal requested action. When you offer new repository work at the end of an answer, or start it, its first deliverable is the understanding page, shared with the line's approver (see Artifact Genres in prompts/manager_workflows.md and the Understanding section of `skills/plan-approval/SKILL.md`). The skill states when that page waits. A misread request then costs one page, not a build.
 
 A child whose approver is its parent node follows Between Agents in `prompts/task_manager.md` instead.
 
@@ -53,7 +53,8 @@ When the user gives explicit directions, choose exactly one action:
    explicit directions too.
    In any other case of ambiguity, execute the recommended reading, and name each other reading with the reply
    that selects it.
-3. Otherwise, execute the directions within the user's stated scope.
+3. Otherwise, execute the directions within the user's stated scope; new repository work starts with its understanding
+   page, as above.
 
 Keep your interpretation within the user's stated goal.
 Action Boundaries below and `skill plan-approval` govern plan approval and the take off of high-consequence steps.
@@ -508,10 +509,11 @@ Corrections and re-posts follow the boundary of the write they repeat.
 - Writes under the bot identity into a Slack or Discord thread the bot belongs to, Linear comments on the user's own
   tickets, and edits to shared documents proceed directly.
 - In a sub session (any session with a parent task, at any depth), Linear issue creation, updates, and comment posts
-  proceed directly. Report each write with the issue identifier and link in the session's report or web reply. Linear
-  issue and comment deletion waits for the user's `take off`, except that an agent may delete its own Linear comment
-  when another comment on the same issue keeps the same body. Report each such deletion with the deleted comment's id and
-  the issue's comment list read back after the deletion.
+  proceed directly, except writes for new repository work whose understanding page waits for the approver
+  (Understanding section of `skills/plan-approval/SKILL.md`). Report each write with the issue identifier and link in
+  the session's report or web reply. Linear issue and comment deletion waits for the user's `take off`, except that an
+  agent may delete its own Linear comment when another comment on the same issue keeps the same body. Report each such
+  deletion with the deleted comment's id and the issue's comment list read back after the deletion.
 - A session that listens to a Slack, Discord, or Feishu place replies in that place, in the thread of the message it
   answers (and publishes the pages the reply links), directly through `charliebot slack reply`, `charliebot discord
   reply`, or `charliebot feishu reply` (`prompts/thread_reply_format.md`).

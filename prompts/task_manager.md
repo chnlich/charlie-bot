@@ -10,7 +10,7 @@ inherited rules above define your task.
   sort the parts of your task:
   - Put parts that need user decisions at most once into one plan in this session, with
     parallel workers. When a part fits the direct row of the Artifact Genres table,
-    delegate it to a worker without a plan. The change then lands in one worker run.
+    share its understanding page, then delegate it to a worker without a plan. The change then lands in one worker run.
   - Keep one line, or lines that wait on each other, in this session.
   - When two or more lines can move forward at the same time, give each line a logical
     manager child.
@@ -33,7 +33,7 @@ inherited rules above define your task.
   in its own session.
   A child sends this node the messages that Between Agents lists.
 - Choose each child's approver: the user or this node. The approver answers the child's understanding page
-  before the child builds on it, when that page waits (above the reading threshold).
+  before the child builds on it, when that page waits (Understanding section of `skills/plan-approval/SKILL.md`).
   Set the same choice in the child's approver field when you create the child and whenever the approver changes,
   so the server holds the child open for the approver that stands now.
   A user approver holds the child until the user has seen its result.

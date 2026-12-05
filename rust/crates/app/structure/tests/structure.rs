@@ -2710,6 +2710,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "Patterns that parse the Chinese plan pages a model writes, and the Chinese numerals in them.",
   },
   UiTextExemption {
+    file: "rust/crates/features/taste/src/citation_check.rs",
+    reason: "The Chinese historical-status words that a page writes beside a cited precedent, and the GPU terms.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/slack/src/thread_contract.rs",
     reason: "The Slack thread contract a model reads on each turn; its Chinese text is the instruction.",
   },

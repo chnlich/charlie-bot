@@ -825,7 +825,6 @@ impl TaskExecutionAdapter {
       run_dir.join(run_records::RAW_LOG_NAME),
       None,
       Arc::clone(&callbacks.persist_and_broadcast),
-      false,
     );
     let env = self.child_env(session_id, run_id, meta.name.as_str())?;
     queue
@@ -2551,9 +2550,7 @@ impl TaskExecutionAdapter {
   /// terminal fact with the observed exit, and dispatches the node's pending inputs. It records the observation
   /// before persisting `master_done` and
   /// `run_finished` under the control lock. `ended_at` is the drain rule's end time for a turn that ended unseen; None
-  /// keeps the observed write time. `resumed` marks a turn the restart resumed: only its pool exhaustion notifies the
-  /// parent here, since its other ends are noticed when the resume ends.
-  #[allow(clippy::too_many_arguments)]
+  /// keeps the observed write time.
   pub fn manager_finish_recorder(
     &self,
     meta: &SessionMetadata,
@@ -2562,7 +2559,6 @@ impl TaskExecutionAdapter {
     raw_log: PathBuf,
     ended_at: Option<UtcDateTime>,
     persist_done: PersistAndBroadcastFn,
-    resumed: bool,
   ) -> TaskFinishCallback {
     let features = Arc::clone(&self.features);
     let dispatch = Arc::clone(&self.dispatch);
@@ -2649,7 +2645,7 @@ impl TaskExecutionAdapter {
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.
-          adapter.auto_quota_failover(&meta, &run_id, &extras, resumed).await?;
+          adapter.auto_quota_failover(&meta, &run_id, &extras).await?;
           Ok(true)
         }
         .await;
@@ -2676,16 +2672,15 @@ impl TaskExecutionAdapter {
   ///
   /// Every quota end records its member out. A pool-id session then switches through the one member-switch path
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
-  /// When no member is selectable the turn ends with one error that lists every member. A concrete session records the
-  /// member out and ends its turn with the quota error, as every other run does. Each end that leaves the turn failed
-  /// reports the turn's scheduled-trigger inputs to their owner (`report_lost_trigger`). A resumed turn whose pool is
-  /// exhausted also tells its parent (`refused_turn`).
+  /// When no member is selectable the turn ends with one error that lists every member, and the parent of a launched
+  /// run hears that error (`refused_turn`). A concrete session records the member out and ends its turn with the quota
+  /// error, as every other run does. Each end that leaves the turn failed reports the turn's scheduled-trigger inputs to
+  /// their owner (`report_lost_trigger`).
   async fn auto_quota_failover(
     &self,
     meta: &SessionMetadata,
     run_id: &str,
     extras: &Map<String, Value>,
-    resumed: bool,
   ) -> anyhow::Result<()> {
     let Some(failure) = auto_quota_failure(extras) else { return Ok(()) };
     let run = self
@@ -2701,6 +2696,14 @@ impl TaskExecutionAdapter {
       availability.record(&cfg, &self.features.registry, backend, failure.resets_at, reason, &failure.message)?;
     }
     if self.features.config.get()?.backends.pool(&meta.backend).is_none() {
+      if failure.reason.as_deref() == Some(backend_availability::REASON_QUOTA_ERROR) && run.started_at.is_some() {
+        let backend = run
+          .backend
+          .as_deref()
+          .filter(|backend| !backend.is_empty())
+          .with_context(|| format!("run {run_id} records no backend; refusing to notify its parent"))?;
+        refused_turn::notify_launched_quota_end(&self.features, &meta.id, run_id, backend).await?;
+      }
       return self.report_lost_trigger(&meta.id, run_id, &failure.message).await;
     }
     match self.fail_over_quota(meta, &run, &failure, HandoffSource::ManagerRun { run: &run }, Vec::new()).await? {
@@ -2719,9 +2722,7 @@ impl TaskExecutionAdapter {
           )
           .await?;
         tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
-        if resumed {
-          refused_turn::notify_resumed_turn(&self.features, &meta.id, run_id, &message, true).await?;
-        }
+        refused_turn::notify_launched_member_failure(&self.features, &meta.id, run_id, &message).await?;
         self.report_lost_trigger(&meta.id, run_id, &message).await
       }
       Failover::NoMember => Ok(()),

@@ -84,8 +84,11 @@ shutdown and re-attachment into server lifespan.
   closing.)
 - `refused_turn::notify_unstarted_turn` (E: a manager turn that never launched its process and ended on a quota handoff
   tells its parent, from `report_lost_trigger`)
-- `refused_turn::notify_resumed_turn` (F: a resumed manager turn that ended on an upstream error tells its parent once;
-  a pool member's end is left to its failover, and the exhausted pool of a resumed turn calls it from the finish recorder)
+- `refused_turn::notify_launched_member_failure` and `notify_launched_quota_end` (G: a launched manager run that ended
+  on a quota end with no member left, or on an exhausted pool, tells its parent once. The finish recorder calls them
+  after recording availability, whether the run is live or resumed)
+- `refused_turn::notify_resumed_turn` (F: a resumed manager turn that ended on a non-quota upstream error tells its parent
+  once; quota ends and pool-member ends are left to the finish recorder)
 - `completion::RunEnd` (`Live` or `Replay`)
 - `RunFinishedCompletion for TaskCompletion`
 - `SequenceCompletion for TaskCompletion`

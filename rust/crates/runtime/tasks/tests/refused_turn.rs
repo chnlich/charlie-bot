@@ -1,7 +1,7 @@
-//! The notices a child manager's parent gets for two run ends that plan 1's run-error notice does not cover: a turn that
-//! never launched its process and ended on a quota handoff (E), and a resumed manager turn that ended on an upstream
-//! error (F). Each test runs the production path: the raw log ends in the upstream's own result line, and no error is
-//! injected.
+//! The notices a child manager's parent gets for the manager run ends that plan 1's run-error notice does not cover: a
+//! turn that never launched its process and ended on a quota handoff (E), a launched turn that ended on a quota end or
+//! an exhausted pool (G), and a resumed manager turn that ended on an upstream error (F). Each test runs the production
+//! path: the raw log ends in the upstream's own result line, and no error is injected.
 //!
 //! A run's terminal fact lands before its finish handoff, and the handoff sends a notice. A test that expects a notice
 //! waits for the notice; a test that expects none waits a grace window after the terminal fact.
@@ -128,7 +128,7 @@ async fn f1_a_resumed_turn_on_a_bare_upstream_error_notifies_the_parent_once() -
 }
 
 /// F1g: a gateway's rejection text, which the quota classification reads, ends a resumed child manager turn. The
-/// parent still gets one notice: F sends for a quota end too.
+/// finish recorder sends the parent's one notice after it records the model's recovery time.
 #[tokio::test]
 #[ignore = "integration"]
 async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_notifies_the_parent_once() -> anyhow::Result<()> {
@@ -140,7 +140,10 @@ async fn f1g_a_resumed_turn_on_a_gateway_quota_rejection_notifies_the_parent_onc
 
   let notices = wait_for_notice(&stack, &parent, &child, &run_id).await?;
   let content = the_notice_text(&notices)?;
-  assert!(content.contains("No deployments available for selected model"), "{content}");
+  let cfg = stack.features.config.get()?;
+  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(BACKEND_ID)?;
+  assert!(content.contains(&exhausted), "{content}");
   Ok(())
 }
 
@@ -296,14 +299,19 @@ async fn f5_a_resumed_relay_refused_on_a_spent_quota_notifies_its_parent_once() 
   Ok(())
 }
 
-/// E4: a manager turn that launched its process and then ends on a spent quota is a live end. Its parent hears nothing:
-/// the turn had started, so neither the live notice nor the unstarted-turn notice applies.
+/// The script of a process that prints the spent-quota result line and exits on failure.
+fn spent_quota_script() -> String {
+  let result = json!({"type": event_types::RESULT, "subtype": "error", "is_error": true, "result": QUOTA_ERROR});
+  format!("printf '%s\\n' '{}'\nexit 1\n", result.to_string().replace('\'', r"'\''"))
+}
+
+/// E4: a manager turn that launched its process and then ends on a spent quota is a live end. Its parent hears one
+/// notice for the run, naming the model's availability and the input the turn consumed. The finish recorder sends G
+/// after it records the recovery time.
 #[tokio::test]
 #[ignore = "integration"]
-async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_no_one() -> anyhow::Result<()> {
-  let result = json!({"type": event_types::RESULT, "subtype": "error", "is_error": true, "result": QUOTA_ERROR});
-  let script = format!("printf '%s\\n' '{}'\nexit 1\n", result.to_string().replace('\'', r"'\''"));
-  let stack = Stack::start(&script).await?;
+async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_its_parent_once() -> anyhow::Result<()> {
+  let stack = Stack::start(&spent_quota_script()).await?;
   stack.write_access_key()?;
   let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
   let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
@@ -311,7 +319,17 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_no_one() -> anyh
   let decision = stack.dispatch.dispatch_pending(&child.id).await?;
   let run_id = decision["run_id"].as_str().context("the child's turn launched a run")?.to_string();
   wait_for_run_end(&stack, &child.id, &run_id).await?;
+
+  let notices = wait_for_notice(&stack, &parent.id, &child.id, &run_id).await?;
+  let content = the_notice_text(&notices)?;
+  let cfg = stack.features.config.get()?;
+  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(BACKEND_ID)?;
+  assert!(content.contains(&exhausted), "{content}");
+  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
+  assert!(content.ends_with(RUN_NOT_RERUN_CLOSING), "{content}");
   tokio::time::sleep(NO_NOTICE_GRACE).await;
+  assert_eq!(run_error_notices(&stack, &parent.id, &child.id, &run_id)?.len(), 1, "one notice per run");
 
   let errors = stack
     .run_event_values(&child.id)?
@@ -320,7 +338,27 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_notifies_no_one() -> anyh
     .collect::<Vec<_>>();
   assert_eq!(errors.len(), 1, "{errors:?}");
   assert!(errors[0]["content"].as_str().is_some_and(|text| text.contains(QUOTA_ERROR)), "{errors:?}");
-  assert!(run_error_notices(&stack, &parent.id, &child.id, &run_id)?.is_empty());
+  Ok(())
+}
+
+/// G1: a launched root turn that ends on a spent quota shows its error on the session and sends no notice: the root has
+/// no parent to tell.
+#[tokio::test]
+#[ignore = "integration"]
+async fn g1_a_launched_root_turn_that_ends_on_a_spent_quota_notifies_no_one() -> anyhow::Result<()> {
+  let stack = Stack::start(&spent_quota_script()).await?;
+  stack.write_access_key()?;
+  let root = stack.node("root", None, TaskProfile::Manager, None).await?;
+  stack.dispatch.admit_input(&root.id, event_types::USER, "run the turn", ACTOR_USER, json!({})).await?;
+  let decision = stack.dispatch.dispatch_pending(&root.id).await?;
+  let run_id = decision["run_id"].as_str().context("the root's turn launched a run")?.to_string();
+  wait_for_run_end(&stack, &root.id, &run_id).await?;
+  tokio::time::sleep(NO_NOTICE_GRACE).await;
+
+  let events = stack.run_event_values(&root.id)?;
+  let errors = events.iter().filter(|event| event["type"] == event_types::ASSISTANT_ERROR).count();
+  assert_eq!(errors, 1, "the root shows its error once: {events:?}");
+  assert!(!events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{events:?}");
   Ok(())
 }
 

@@ -1472,7 +1472,6 @@ async fn enqueue_manager_resume(
     raw_log.clone(),
     ended_at,
     std::sync::Arc::clone(&callbacks.persist_and_broadcast),
-    true,
   );
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
   let extra_env = adapter.child_env(session_id, &run.id, &meta.name)?;

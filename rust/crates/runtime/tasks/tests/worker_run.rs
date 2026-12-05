@@ -2186,6 +2186,14 @@ async fn assert_single_model_failure(
     summary.contains(&format!("pool '{model}' has no selectable member:")) && summary.contains(reason_line),
     "{reports:?}"
   );
+  // The failed report is the parent's one notice for this run: a worker's end sends no run-error notice on top of it.
+  let notice_id = charliebot_store::control_events::stable_run_error_notice_id(worker, "run-work");
+  let run_error_notices = stack
+    .run_event_values(manager)?
+    .into_iter()
+    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["id"].as_str() == Some(notice_id.as_str()))
+    .count();
+  assert_eq!(run_error_notices, 0, "the failed report is the parent's only notice for the run");
   Ok(())
 }
 

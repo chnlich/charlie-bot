@@ -332,15 +332,11 @@ async fn report_turn_error_and_salvage(
 }
 
 /// Tell a child manager's parent that the live turn `item` ended with `message`. A root session has no parent to tell.
-/// A quota end sends none here; `refused_turn` tells the parent of a quota end that never launched. The notice's id is
-/// the run's, so a second end of the same run admits no second notice.
-async fn notify_parent_of_run_error(
-  item: &WorkItem,
-  message: &str,
-  quota_exhausted: Option<bool>,
-) -> anyhow::Result<()> {
+/// The finish recorder owns quota notices because it records availability before building the exhausted message.
+/// The notice's id is the run's, so a second end of the same run admits no second notice.
+async fn notify_parent_of_run_error(item: &WorkItem, message: &str) -> anyhow::Result<()> {
   let metadata = item.session_metadata();
-  if quota_exhausted == Some(true) || metadata.task_parent_id.is_none() {
+  if metadata.task_parent_id.is_none() {
     return Ok(());
   }
   let completion = item.callbacks.features.startup.require::<TaskCompletion>()?;
@@ -362,7 +358,8 @@ async fn refuse_turn(
   let session_id = item.session_metadata().id;
   (item.callbacks.persist_and_broadcast)(session_id.clone(), agent_error_event(message, quota_exhausted)).await?;
   (item.callbacks.mark_unread)(session_id).await?;
-  notify_parent_of_run_error(item, message, quota_exhausted).await?;
+  // This refusal never launched, so no quota notice is due here: the parent hears it as plan 1's run-error notice.
+  notify_parent_of_run_error(item, message).await?;
   Ok(MasterRunOutcome {
     cc_session_id: None,
     exit_code: 1,
@@ -1013,14 +1010,15 @@ pub(crate) async fn run_cc(
     mark_turn_end_unread(process.item, error_msg.as_deref(), exit_code, &finish_extras).await?;
     tracing::info!(target: "charliebot_tasks", session = %session_id, exit_code, finish_extras = ?finish_extras, "master_cc_finished");
   }
-  // This turn's end is live: its process ended under this server. A restart resumes a turn through resume_cc, which
-  // sends its own notice (`refused_turn`). The notice follows the unread mark. The parent's dispatch only schedules
-  // the parent's turn, so this turn does not wait for that turn to end. The quota verdict is the finish extras': it
-  // reads a quota end from the message, where `quota_exhausted` reads only a refused launch, so a mid-run quota end
-  // stays silent as plan 1 states.
+  // This turn's end is live: its process ended under this server. A restart resumes a turn through resume_cc. The
+  // notice follows the unread mark. The parent's dispatch only schedules the parent's turn, so this turn does not wait
+  // for that turn to end. The finish recorder sends quota notices after it records member availability.
   let quota_end = finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
-  if !pool_member_end && let Some(message) = error_msg.as_deref() {
-    notify_parent_of_run_error(process.item, message, Some(quota_end)).await?;
+  if !pool_member_end
+    && !quota_end
+    && let Some(message) = error_msg.as_deref()
+  {
+    notify_parent_of_run_error(process.item, message).await?;
   }
   let cc_session_id = cc_session_id.lock().expect("session id mutex is not poisoned").clone();
   Ok(MasterRunOutcome {
@@ -1468,9 +1466,12 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   if !let_go {
     mark_turn_end_unread(item, error_msg.as_deref(), exit_code, &finish_extras).await?;
   }
-  // The parent hears a resumed turn's upstream end once (`refused_turn`). A pool member's end belongs to its failover,
-  // which tells the parent only when the pool is exhausted.
+  // The parent hears a resumed non-quota end once (`refused_turn`). A quota end belongs to the finish recorder, which
+  // records member availability before it builds the exhausted message. A pool member's end belongs to failover, which
+  // tells the parent only when the pool is exhausted.
+  let quota_end = finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
   if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras)
+    && !quota_end
     && let Some(message) = error_msg.as_deref()
   {
     let handed_off = finish_extras.contains_key(FINISH_ERROR_MESSAGE);

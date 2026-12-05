@@ -1,12 +1,15 @@
-//! The notices a child manager's parent gets for two run ends that the run-error notice of plan 1 does not cover.
+//! The notices a child manager's parent gets for the manager run ends that plan 1's run-error notice does not cover.
 //!
+//! Each send takes the run's run-error id, and a run ends in exactly one of these owners, split by its launch:
 //! E: a manager turn that never launched its process (`started_at` is empty) and ended on a quota handoff. The handoff
 //! reports it here before its own early returns.
-//! F: a resumed manager turn that ended on an upstream error, and a resumed pool turn whose pool is exhausted. A
-//! failover to the next pool member sends nothing, because the same inputs run on that member.
-//! Both send the run's run-error notice, so a run admits at most one notice to its parent.
+//! G: a manager turn that launched and ended on a quota end with no member left, or on an exhausted pool. The finish
+//! recorder sends it after recording availability, so a single-model quota notice includes its recovery time.
+//! F: a resumed manager turn that ended on a non-quota upstream error, which the resume path sends.
+//! A failover to the next pool member sends nothing, because the same inputs run on that member.
 
 use anyhow::Context;
+use charliebot_agents::model_pool::Selector;
 use charliebot_core::event_types;
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::ChatEvent;
@@ -43,7 +46,7 @@ pub(crate) fn claimed_inputs(
 }
 
 /// E: tell the parent of a manager turn that ended on a quota handoff before its process launched. A launched run keeps
-/// its own notice: plan 1's on a live end, F's on a resumed end.
+/// its own notice: G's on a live end, F's on a resumed end.
 pub(crate) async fn notify_unstarted_turn(
   features: &FeatureContext,
   session_id: &str,
@@ -79,6 +82,40 @@ pub(crate) async fn notify_resumed_turn(
   send(features, session_id, run_id, error, &inputs, closing(handed_off, &inputs), "f").await
 }
 
+/// G: tell the parent of a launched manager run that ended on a member failure with no member left to move it to: a
+/// quota end of a single-model session, or an exhausted pool. A run that never launched is E's, so this sends nothing
+/// for it. The turn's claimed trigger, if any, belongs to its cron owner, as in E.
+pub(crate) async fn notify_launched_member_failure(
+  features: &FeatureContext,
+  session_id: &str,
+  run_id: &str,
+  error: &str,
+) -> anyhow::Result<()> {
+  let run = features
+    .store
+    .read_run_sync(session_id, run_id)?
+    .with_context(|| format!("run {run_id} does not exist in session {session_id}"))?;
+  if run.started_at.is_none() {
+    return Ok(());
+  }
+  let inputs = claimed_inputs(features, session_id, &run)?;
+  send(features, session_id, run_id, error, &inputs, closing(true, &inputs), "g").await
+}
+
+/// G: build the current exhausted line after the finish recorder records a quota end, then tell the parent of a
+/// launched single-model manager run. The availability row gives the line its recovery time.
+pub(crate) async fn notify_launched_quota_end(
+  features: &FeatureContext,
+  session_id: &str,
+  run_id: &str,
+  backend_id: &str,
+) -> anyhow::Result<()> {
+  let cfg = features.config.get()?;
+  let selector = Selector::from_features(features, &cfg)?;
+  let error = selector.exhausted_message(backend_id)?;
+  notify_launched_member_failure(features, session_id, run_id, &error).await
+}
+
 /// The closing line: a turn that handed off with a claimed scheduled trigger leaves it to the cron owner's retry.
 fn closing(handed_off: bool, inputs: &[ChatEvent]) -> &'static str {
   let has_trigger =
@@ -87,7 +124,7 @@ fn closing(handed_off: bool, inputs: &[ChatEvent]) -> &'static str {
 }
 
 /// Send the run-error notice to the session's parent. A root session has no one to tell, so it renders nothing. A
-/// notice this call admits logs one `refused_turn_notice` line; `part` names the notice's end, `e` or `f`.
+/// notice this call admits logs one `refused_turn_notice` line; `part` names the notice's owner, `e`, `f` or `g`.
 async fn send(
   features: &FeatureContext,
   session_id: &str,

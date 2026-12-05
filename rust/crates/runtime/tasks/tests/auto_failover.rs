@@ -416,6 +416,58 @@ async fn a_turn_with_one_member_out_runs_on_the_other_and_notifies_no_one() -> a
   Ok(())
 }
 
+/// A member process that runs the quota test's tool calls and then ends on a spent quota.
+fn spent_quota_script() -> String {
+  let mut events = quota_events();
+  events.push(quota_error_result());
+  scripted_process(&events, 1)
+}
+
+/// G, live: a child manager's live quota end that moves to the next member sends the parent nothing. The same input
+/// runs on the next member, which finishes the turn.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_quota_end_that_moves_to_the_next_member_notifies_no_one() -> anyhow::Result<()> {
+  let stack = auto_stack(&spent_quota_script(), &success_script()).await?;
+  let parent = auto_session(&stack, "auto-parent").await?;
+  let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
+  dispatch_turn(&stack, &child.id).await?;
+  wait_for_retry_launch(&stack, &child.id).await?;
+  let runs = settle(&stack, &child.id).await?;
+
+  assert_eq!(runs.len(), 2, "the turn continued as one retry run: {runs:?}");
+  assert_eq!(quota_failovers(&stack, &child.id)?.len(), 1, "the chat holds one switch record");
+  let parent_events = stack.run_event_values(&parent.id)?;
+  assert!(!parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{parent_events:?}");
+  Ok(())
+}
+
+/// G, live: a live quota end on the last member exhausts the pool. The first member's end moved the input and sent
+/// nothing, so the parent hears exactly one notice, for the run whose end exhausted the pool.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_live_quota_end_that_exhausts_the_pool_notifies_its_parent_once() -> anyhow::Result<()> {
+  let stack = auto_stack(&spent_quota_script(), &spent_quota_script()).await?;
+  let parent = auto_session(&stack, "auto-parent").await?;
+  let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
+  dispatch_turn(&stack, &child.id).await?;
+  wait_for_retry_launch(&stack, &child.id).await?;
+  let runs = settle(&stack, &child.id).await?;
+
+  assert_eq!(runs.len(), 2, "the second member's end is the last run: {runs:?}");
+  let last = retry_of(&runs, original_run(&runs));
+  let content = run_error_notice_text(&stack, &parent.id, &child.id, &last.id).await?;
+  let cfg = stack.features.config.get()?;
+  let selector = charliebot_agents::model_pool::Selector::from_features(&stack.features, &cfg)?;
+  let exhausted = selector.exhausted_message(AUTO_POOL_ID)?;
+  assert!(content.contains(&exhausted), "{content}");
+  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
+  let parent_events = stack.run_event_values(&parent.id)?;
+  let notices = parent_events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
+  assert_eq!(notices, 1, "one notice for the exhausted turn: {parent_events:?}");
+  Ok(())
+}
+
 /// The text of the one run-error notice that `parent_id` holds for one run of `child_id`. The notice lands after the
 /// run's terminal fact, so this waits for it.
 async fn run_error_notice_text(stack: &Stack, parent_id: &str, child_id: &str, run_id: &str) -> anyhow::Result<String> {
@@ -629,7 +681,7 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
       }) as futures_util::future::BoxFuture<'static, anyhow::Result<()>>
     })
   };
-  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done, false);
+  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done);
   let extras = Map::from_iter([
     (FINISH_QUOTA_EXHAUSTED.to_string(), json!(true)),
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),

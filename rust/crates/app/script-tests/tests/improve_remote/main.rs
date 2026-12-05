@@ -2711,7 +2711,8 @@ fn settled_rounds_cost_no_listing_or_transfer_on_later_launches() {
 
   let first = world.run(&world.env());
   assert_eq!(first.code, 0, "{}", first.describe());
-  for (path, time) in copied.iter().zip(&before) {
+  let first_launch_pairs = copied.iter().zip(&before);
+  for (path, time) in first_launch_pairs {
     assert_eq!(
       status_change_time(path),
       *time,
@@ -2731,7 +2732,8 @@ fn settled_rounds_cost_no_listing_or_transfer_on_later_launches() {
   for stamp in earlier {
     assert!(!second_calls.contains(stamp), "the second launch touched the settled round {stamp}:\n{second_calls}");
   }
-  for (path, time) in copied.iter().zip(&before) {
+  let second_launch_pairs = copied.iter().zip(&before);
+  for (path, time) in second_launch_pairs {
     assert_eq!(status_change_time(path), *time, "the second launch transferred {}", path.display());
   }
 }

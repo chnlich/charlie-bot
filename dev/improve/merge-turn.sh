@@ -8,8 +8,9 @@
 # head, the readback and the release. The call waits at most MERGE_TURN_WAIT_SECS for the holder's result and relays
 # it. A call that finds its holder still alive attaches to it; a call that finds none starts one.
 #
-# The holder keeps the queue entry, so a pull request keeps its place from its first call until the merge, a head move
-# or the holder's bound. A head move ends the wait: the holder releases the entry and nothing merges.
+# The holder keeps the queue entry, so a pull request keeps its place from its first call until the merge, a head move,
+# a main-movement refusal or the holder's bound. A head move ends the wait: the holder releases the entry and nothing
+# merges. A foreground call that the main-movement gate refuses ends a live holder the same way (merge_turn_stop).
 #
 # Outside a round no cgroup outlives the caller, so the call waits in the foreground itself (merge_turn_acquire is the
 # wait in both places).
@@ -63,6 +64,31 @@ merge_turn_discard() {
   launch_dir=$(dirname -- "$dir")
   # rmdir removes a directory only when it is empty, so a launch with another pull request's holder stays.
   rmdir -- "$launch_dir" "$(dirname -- "$launch_dir")" 2>/dev/null || true
+}
+
+# merge_turn_stop <pr>: ends the live holder of PR <pr>, if one runs, and removes its holder directory. The holder's
+# exit releases its queue entry (github-post.sh's exit trap), so the call waits for the holder to end, up to
+# MERGE_TURN_STOP_SECS. A holder still alive at the bound is named, and the call goes on: its entry then expires with
+# its heartbeat, which the queue bounds.
+MERGE_TURN_STOP_SECS=${MERGE_TURN_STOP_SECS:-120}
+merge_turn_stop() {
+  local pr=$1 dir pid start=$SECONDS
+  dir=$(merge_turn_dir "$pr")
+  if merge_turn_live "$dir"; then
+    pid=$(<"$dir/pid")
+    kill -TERM "$pid" 2>/dev/null || true
+    until [[ -e $dir/done ]] || ! kill -0 "$pid" 2>/dev/null; do
+      if (( SECONDS - start >= MERGE_TURN_STOP_SECS )); then
+        printf 'PR %s: its merge job (pid %s) did not end within %s s; its queue entry expires with its heartbeat.\n' \
+          "$pr" "$pid" "$MERGE_TURN_STOP_SECS" >&2
+        break
+      fi
+      sleep 1
+    done
+  fi
+  if [[ -d $dir ]]; then
+    merge_turn_discard "$dir"
+  fi
 }
 
 # merge_turn_foreground <pr> <script> <pr-merge arguments...>: attaches the call to the live holder of PR <pr>, or starts

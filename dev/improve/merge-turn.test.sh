@@ -6,7 +6,9 @@
 # The stub charliebot answers the landing queue's acquire with the turn when the case creates TURN_FILE, and with the
 # queue's bound when the case creates BOUND_FILE. Each call is logged, so a case reads the entry's life: one acquire,
 # and a release only when the holder ends. The stub gh keeps the pull request's head and state in files the case
-# changes, and its merge is pinned to --match-head-commit as GitHub's is.
+# changes, and its merge is pinned to --match-head-commit as GitHub's is. The case runs in a clone whose origin is a
+# local repository, because the main-movement gate fetches origin/main on every call; a case that lands on main uses
+# main_moves.
 #
 #   dev/improve/merge-turn.test.sh
 set -euo pipefail
@@ -39,10 +41,24 @@ export BOUND_FILE=$TMP_ROOT/bound
 export GH_STATE=$TMP_ROOT/gh-state
 export IMPROVE_SKILLS_DIR=$TMP_ROOT/skills
 export MERGE_SHA=3f1a0c2b9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
-# The claim check reads each head in the clone, so the two heads are commits of this repository.
-REVIEWED_HEAD=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD^{commit})
-MOVED_HEAD=$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD~1^{commit})
+export RELEASED_FILE=$TMP_ROOT/released
+# The gate fetches origin/main, and the claim check reads each head, from the clone a case runs in. Its origin is a
+# local repository that holds main; the moved head and the reviewed head are commits on main above that base.
+export ORIGIN=$TMP_ROOT/origin.git
+CLONE=$TMP_ROOT/clone
+GIT_TEST=(-c user.name=test -c user.email=test@example.invalid)
+git init -q --bare -b main "$ORIGIN"
+git init -q -b main "$CLONE"
+git -C "$CLONE" "${GIT_TEST[@]}" commit -q --allow-empty -m base
+BASE_SHA=$(git -C "$CLONE" rev-parse --verify HEAD^{commit})
+git -C "$CLONE" remote add origin "$ORIGIN"
+git -C "$CLONE" push -q origin main
+git -C "$CLONE" "${GIT_TEST[@]}" commit -q --allow-empty -m moved
+MOVED_HEAD=$(git -C "$CLONE" rev-parse --verify HEAD^{commit})
+git -C "$CLONE" "${GIT_TEST[@]}" commit -q --allow-empty -m reviewed
+REVIEWED_HEAD=$(git -C "$CLONE" rev-parse --verify HEAD^{commit})
 export REVIEWED_HEAD MOVED_HEAD
+cd -- "$CLONE"
 mkdir -p -- "$HOME/bin" "$CHARLIEBOT_HOME" "$GH_STATE" "$IMPROVE_SKILLS_DIR"
 export PATH=$HOME/bin:$PATH
 # The posting script requires one leak pattern before any text leaves.
@@ -53,7 +69,8 @@ printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
 chmod 755 -- "$TMP_ROOT/launcher"
 export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
 
-# The stub gh answers the reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state and mcommit.
+# The stub gh answers the reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state, mcommit and the
+# pull request's files, which the files endpoint answers through the call's own --jq filter (GH_STATE/files.json).
 cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
@@ -61,13 +78,21 @@ head=$(<"$GH_STATE/head")
 state=$(<"$GH_STATE/state")
 mcommit=$(<"$GH_STATE/mcommit")
 case "$*" in
+  *'/files'*)
+    filter=
+    previous=
+    for argument in "$@"; do
+      if [[ $previous == --jq ]]; then filter=$argument; fi
+      previous=$argument
+    done
+    jq --raw-output "$filter" "$GH_STATE/files.json"
+    ;;
   *'--json isDraft'*) printf 'false\n' ;;
   *'--json headRefOid --jq'*) printf '%s\n' "$head" ;;
   *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$REVIEWED_HEAD" ;;
   *'--json body'*) printf 'No screenshot is named.\n' ;;
   *'--json number --jq'*) printf '5\n' ;;
   *'--json headRefName'*) printf 'improve/test/topic\n' ;;
-  *'/files'*) ;;
   *'pr merge'*)
     case "$*" in
       *"--match-head-commit $head"*) ;;
@@ -86,19 +111,20 @@ esac
 EOF
 chmod 755 -- "$HOME/bin/gh"
 
-# The stub charliebot logs each call. The queue's acquire waits for the turn or for the bound, whichever the case makes.
+# The stub charliebot logs each call. The queue's acquire waits for the turn, the bound, or the release of its entry,
+# whichever the case makes; a release marks RELEASED_FILE, so an acquire whose holder was stopped ends too.
 cat >"$HOME/bin/charliebot" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CALLS_LOG"
 case "$*" in
   'land queue '*'--help') ;;
   'land queue acquire --pr'*)
-    while [[ ! -e $TURN_FILE && ! -e $BOUND_FILE ]]; do
+    while [[ ! -e $TURN_FILE && ! -e $BOUND_FILE && ! -e $RELEASED_FILE ]]; do
       sleep 0.2
     done
     [[ -e $TURN_FILE ]] || exit 75
     ;;
-  'land queue release '*) ;;
+  'land queue release '*) touch -- "$RELEASED_FILE" ;;
   'screenshots check '*) ;;
   *) printf 'stub charliebot: unexpected call: %s\n' "$*" >&2; exit 1 ;;
 esac
@@ -124,14 +150,29 @@ fail_case() {
   exit 1
 }
 
-# reset_case: the queue turn and bound are absent, the pull request is open at the reviewed head, and the logs are empty.
+# reset_case: origin/main is back at the base, the queue turn, bound and release are absent, the pull request is open
+# at the reviewed head with changed.txt as its one file, and the logs are empty.
 reset_case() {
-  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$GH_LOG" "$CALLS_LOG"
+  git -C "$CLONE" push -q -f origin "$BASE_SHA:refs/heads/main"
+  rm -f -- "$TURN_FILE" "$BOUND_FILE" "$RELEASED_FILE" "$GH_LOG" "$CALLS_LOG"
   printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
   printf '%s\n' OPEN >"$GH_STATE/state"
   : >"$GH_STATE/mcommit"
+  printf '[{"filename":"changed.txt"}]\n' >"$GH_STATE/files.json"
   : >"$GH_LOG"
   : >"$CALLS_LOG"
+}
+
+# main_moves <path>: lands a commit that changes <path> on origin/main, from a second clone, as another landing does.
+# The case's clone fetches it when the gate runs.
+main_moves() {
+  local other=$TMP_ROOT/other
+  rm -rf -- "$other"
+  git clone -q -b main "$ORIGIN" "$other"
+  printf 'landed by another pull request\n' >"$other/$1"
+  git -C "$other" add -- "$1"
+  git -C "$other" "${GIT_TEST[@]}" commit -q -m "another landing changes $1"
+  git -C "$other" push -q origin main
 }
 
 # The case's pr-merge call: the status goes to got, the output to $TMP_ROOT/out and $TMP_ROOT/err. The call runs
@@ -194,7 +235,8 @@ grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the mer
 grep -qF "Reviewed head: $REVIEWED_HEAD" "$TMP_ROOT/out" || fail_case "the merged report names no reviewed head"
 grep -qF "Merge commit: $MERGE_SHA" "$TMP_ROOT/out" || fail_case "the merged report names no merge commit"
 grep -qxF 'State: MERGED' "$TMP_ROOT/out" || fail_case "the merged report's state line is not MERGED"
-(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) || fail_case "the holder did not release its entry once"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
+  fail_case "the holder did not release its entry once"
 
 # case 2: GitHub returns success, but its readback still says OPEN. The report carries that state and the reviewed head.
 case_name='the merge readback remains open'
@@ -251,4 +293,41 @@ grep -qF 'the entry was removed' "$TMP_ROOT/err" || fail_case "the bound does no
 grep -qxF 'State: OPEN' "$TMP_ROOT/out" || fail_case "the queue-bound report's state line is not OPEN"
 grep -qF 'GitHub reads state OPEN' "$TMP_ROOT/err" || fail_case "the queue-bound report names no readback state"
 
-printf 'PASS merge-turn: the turn after the bound, open readback, a head move, and the queue bound\n'
+# case 5: another landing changes a file the pull request changes while the holder waits for the turn. The turn then
+# arrives, and the holder refuses at its merge request: exit 77, no merge sent, the entry released, and the refusal
+# names the file.
+case_name='a landing that changes a PR file during the wait refuses at the merge request'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+run_call 60 background
+sleep 1
+main_moves changed.txt
+touch -- "$TURN_FILE"
+wait_background
+(( got == 77 )) || fail_case "the attached call exits $got, want 77"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after origin/main moved"
+grep -qF 'changes changed.txt' "$TMP_ROOT/err" || fail_case "the refusal does not name the changed file"
+grep -qF 'nothing was merged' "$TMP_ROOT/err" || fail_case "the refusal does not say that nothing was merged"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
+  fail_case "the holder did not release its entry once"
+
+# case 6: a rerun after another landing changed a PR file stops the live holder. The rerun refuses before it attaches,
+# the holder releases its entry and its directory is removed, and nothing merges.
+case_name='a rerun after a landing that changes a PR file stops the holder and refuses'
+reset_case
+run_call 2
+(( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
+wait_for_acquire
+main_moves changed.txt
+run_call 60
+(( got == 77 )) || fail_case "the rerun exits $got, want 77"
+(( $(count_lines 'pr merge' "$GH_LOG") == 0 )) || fail_case "a merge was sent after origin/main moved"
+(( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 1 )) ||
+  fail_case "the stopped holder did not release its entry once"
+[[ ! -e $TMPDIR/merge-turn/$OWNER/5 ]] || fail_case "the stopped holder's directory was kept"
+grep -qF 'changes changed.txt' "$TMP_ROOT/err" || fail_case "the rerun's refusal does not name the changed file"
+
+printf 'PASS merge-turn: the turn after the bound, open readback, a head move, the queue bound, '
+printf 'and the main-movement gate\n'

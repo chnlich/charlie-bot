@@ -41,6 +41,12 @@ fn local_only_line(path: &str, branch: &str, commit: &str) -> String {
   format!("{path}\t{branch}\tlocal-only\t{commit}")
 }
 
+/// The list's line of a committed claim on a path that origin/main lacks, on a branch that origin lacks: the
+/// absent and local-only fields are both set, and the claimant's commit is the fourth field.
+fn absent_local_only_line(path: &str, branch: &str, commit: &str) -> String {
+  format!("{path}\t{branch}\tabsent-on-origin-main,local-only\t{commit}")
+}
+
 /// The commit that `branch` holds in `repo`, which shares its refs with every checkout of it.
 fn branch_tip(world: &World, repo: &Path, branch: &str) -> String {
   world.git(repo, &["rev-parse", &format!("refs/heads/{branch}")])
@@ -3692,15 +3698,19 @@ fn a_running_rounds_clone_adds_its_checked_out_branchs_files_to_the_list() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the fake claude did not run:\n{}", run.describe());
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  // Every path the running ux round's clone holds prints with its branch: the committed paths
-  // carry unmerged commits, and the uncommitted and untracked paths are uncommitted work. The paths
-  // that origin/main lacks carry the absent field; MAIN_FILE is on origin/main, so its uncommitted change
-  // carries the local-only field.
+  // Every path the running ux round's clone holds prints with its branch: the committed paths carry
+  // unmerged commits, and the uncommitted and untracked paths are uncommitted work. origin lacks the topic
+  // branch, so a committed claim carries the branch's tip. dropped.md is both committed and dirty, so it
+  // prints twice: once with the tip and once as uncommitted work with no tip. MAIN_FILE is on origin/main,
+  // so its uncommitted change carries the local-only field alone.
+  let topic = format!("improve/{OTHER_DIRECTION}/topic");
+  let topic_tip = branch_tip(&world, &clone, &topic);
   for carried in [
-    format!("committed.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
-    format!("{MAIN_FILE}\timprove/{OTHER_DIRECTION}/topic\tlocal-only"),
-    format!("dropped.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
-    format!("untracked.md\timprove/{OTHER_DIRECTION}/topic\tabsent-on-origin-main"),
+    absent_local_only_line("committed.md", &topic, &topic_tip),
+    format!("{MAIN_FILE}\t{topic}\tlocal-only"),
+    absent_local_only_line("dropped.md", &topic, &topic_tip),
+    format!("dropped.md\t{topic}\tabsent-on-origin-main,local-only"),
+    format!("untracked.md\t{topic}\tabsent-on-origin-main,local-only"),
   ] {
     assert!(
       list.lines().any(|line| line == carried),
@@ -3873,13 +3883,14 @@ fn an_unowned_worktree_branch_keeps_all_changed_paths() {
   let mut listed: Vec<String> = list.lines().map(String::from).collect();
   listed.sort_unstable();
   // The branch's one commit carries an unmerged patch, so all four paths it touches print with the
-  // branch that carries them.
+  // branch that carries them. origin lacks the branch, so each path carries its tip; together.md and
+  // unlanded.md, which origin/main lacks, also carry the absent field.
   let partial = branch_tip(&world, &world.repo, "charliebot/partial");
   let mut expected = [
     local_only_line("base.md", "charliebot/partial", &partial),
     local_only_line("landed.md", "charliebot/partial", &partial),
-    "together.md\tcharliebot/partial\tabsent-on-origin-main".to_string(),
-    "unlanded.md\tcharliebot/partial\tabsent-on-origin-main".to_string(),
+    absent_local_only_line("together.md", "charliebot/partial", &partial),
+    absent_local_only_line("unlanded.md", "charliebot/partial", &partial),
   ];
   expected.sort_unstable();
   assert_eq!(listed, expected, "the unowned branch loses a changed path:\n{list}");
@@ -3984,7 +3995,7 @@ fn a_running_rounds_clone_keeps_all_changed_paths() {
   let mut expected = [
     local_only_line(MAIN_FILE, &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
     local_only_line("landed.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
-    format!("unlanded.md\timprove/{OTHER_DIRECTION}/partial\tabsent-on-origin-main"),
+    absent_local_only_line("unlanded.md", &format!("improve/{OTHER_DIRECTION}/partial"), &partial),
   ];
   expected.sort_unstable();
   assert_eq!(listed, expected, "the live clone loses a changed path:\n{list}");
@@ -4019,9 +4030,11 @@ fn a_process_in_another_directions_clone_keeps_its_checked_out_branchs_paths() {
   process.wait().expect("reap the clone process");
   assert_eq!(run.code, 0, "{}", run.describe());
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
+  let live = format!("improve/{OTHER_DIRECTION}/live");
+  let live_tip = branch_tip(&world, &clone, &live);
   for named in [
-    format!("committed.md\timprove/{OTHER_DIRECTION}/live\tabsent-on-origin-main"),
-    format!("dirty.md\timprove/{OTHER_DIRECTION}/live\tabsent-on-origin-main"),
+    absent_local_only_line("committed.md", &live, &live_tip),
+    format!("dirty.md\t{live}\tabsent-on-origin-main,local-only"),
   ] {
     assert!(list.lines().any(|line| line == named), "the in-flight list drops the process-held path {named}:\n{list}");
   }
@@ -4093,7 +4106,8 @@ fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clon
     );
   }
   let list = fs::read_to_string(&world.claude_inflight).expect("the round recorded its in-flight list");
-  let named = format!("committed.md\timprove/{OTHER_DIRECTION}/live\tabsent-on-origin-main");
+  let live = format!("improve/{OTHER_DIRECTION}/live");
+  let named = absent_local_only_line("committed.md", &live, &branch_tip(&world, &unreachable, &live));
   assert!(list.lines().any(|line| line == named), "the in-flight list drops the unreachable clone's branch:\n{list}");
 }
 
@@ -4627,9 +4641,11 @@ fn a_locked_origin_main_ref_does_not_stop_the_launchers_in_flight_list() {
   let run = harness::run(&mut command);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  for listed in
-    ["locked.md\tcharliebot/locked\tabsent-on-origin-main", "dirty.md\tcharliebot/locked\tabsent-on-origin-main"]
-  {
+  let locked_tip = branch_tip(&world, &world.repo, "charliebot/locked");
+  for listed in [
+    absent_local_only_line("locked.md", "charliebot/locked", &locked_tip),
+    "dirty.md\tcharliebot/locked\tabsent-on-origin-main,local-only".to_string(),
+  ] {
     assert!(run.stdout.lines().any(|line| line == listed), "the in-flight list misses {listed}:\n{}", run.describe());
   }
   assert!(!fetch_head.exists(), "the launcher's in-flight list wrote the shared FETCH_HEAD");
@@ -4675,15 +4691,19 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
   // that branch, so the file is local-only with that commit. The dirty worktree's uncommitted live.md is local-only
   // too, with no commit, so live.md's two claims print as two lines. An open pull request's head branch carries its
   // file.
-  // main deleted old.md and the fixture has no pr-only.md or fresh.md, so their claims carry the absent field.
+  // main deleted old.md, so its committed claim carries the absent field with the tip, and its uncommitted claim
+  // carries the absent field with the local-only field and no tip. fresh.md is untracked work that main lacks, so
+  // it carries both fields. pr-only.md is an open pull request's file, which its head branch carries, so it
+  // carries the absent field alone.
   let renamed = branch_tip(&world, &world.repo, "charliebot/renamed");
   let mut listed: Vec<String> = run.stdout.lines().map(String::from).collect();
   listed.sort_unstable();
   let mut expected = [
-    "fresh.md\tcharliebot/renamed\tabsent-on-origin-main".to_string(),
+    "fresh.md\tcharliebot/renamed\tabsent-on-origin-main,local-only".to_string(),
+    absent_local_only_line("old.md", "charliebot/renamed", &renamed),
+    "old.md\tcharliebot/renamed\tabsent-on-origin-main,local-only".to_string(),
     local_only_line("live.md", "charliebot/renamed", &renamed),
     "live.md\tcharliebot/renamed\tlocal-only".to_string(),
-    "old.md\tcharliebot/renamed\tabsent-on-origin-main".to_string(),
     "pr-only.md\tcharliebot/task-open\tabsent-on-origin-main".to_string(),
   ];
   expected.sort_unstable();
@@ -4900,9 +4920,11 @@ fn an_open_task_keeps_an_unlanded_worktrees_paths_claimed_after_its_run_ends() {
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  for listed in
-    ["topic.md\tcharliebot/open-task\tabsent-on-origin-main", "dirty.md\tcharliebot/open-task\tabsent-on-origin-main"]
-  {
+  let tip = branch_tip(&world, &world.repo, "charliebot/open-task");
+  for listed in [
+    absent_local_only_line("topic.md", "charliebot/open-task", &tip),
+    "dirty.md\tcharliebot/open-task\tabsent-on-origin-main,local-only".to_string(),
+  ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
       "the in-flight list drops the open task's path {listed} after its run ended:\n{}",
@@ -4966,10 +4988,11 @@ fn an_open_pull_request_keeps_a_closed_tasks_worktree_paths_claimed() {
   let run = run_inflight_list_with_env(&world, &env);
 
   assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, "charliebot/closed-pr");
   for listed in [
-    "topic.md\tcharliebot/closed-pr\tabsent-on-origin-main",
-    "dirty.md\tcharliebot/closed-pr\tabsent-on-origin-main",
-    "pr-only.md\tcharliebot/closed-pr\tabsent-on-origin-main",
+    absent_local_only_line("topic.md", "charliebot/closed-pr", &tip),
+    "dirty.md\tcharliebot/closed-pr\tabsent-on-origin-main,local-only".to_string(),
+    "pr-only.md\tcharliebot/closed-pr\tabsent-on-origin-main".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -4990,11 +5013,12 @@ fn a_worktree_without_a_task_name_keeps_its_uncommitted_paths_and_drops_its_land
   assert_eq!(run.code, 0, "{}", run.describe());
   // The topic commit is patch-equivalent on main, so its committed path names nothing. The same path's
   // uncommitted change, the staged path and the untracked path print with the branch that carries them. main has
-  // topic.md, so its uncommitted change carries the local-only field.
+  // topic.md, so its uncommitted change carries the local-only field. The staged and untracked paths are
+  // uncommitted work that main lacks, so they carry both fields.
   for listed in [
     "topic.md\tcharliebot/no-task\tlocal-only",
-    "staged.md\tcharliebot/no-task\tabsent-on-origin-main",
-    "untracked.md\tcharliebot/no-task\tabsent-on-origin-main",
+    "staged.md\tcharliebot/no-task\tabsent-on-origin-main,local-only",
+    "untracked.md\tcharliebot/no-task\tabsent-on-origin-main,local-only",
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -5033,9 +5057,10 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
   process.kill().expect("stop the worktree process");
   process.wait().expect("reap the worktree process");
   assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, "charliebot/with-process");
   for listed in [
-    "topic.md\tcharliebot/with-process\tabsent-on-origin-main",
-    "dirty.md\tcharliebot/with-process\tabsent-on-origin-main",
+    absent_local_only_line("topic.md", "charliebot/with-process", &tip),
+    "dirty.md\tcharliebot/with-process\tabsent-on-origin-main,local-only".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -5097,9 +5122,10 @@ fn an_open_owning_sessions_task_record_keeps_the_worktree_paths_claimed() {
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, "charliebot/open-record");
   for listed in [
-    "topic.md\tcharliebot/open-record\tabsent-on-origin-main",
-    "dirty.md\tcharliebot/open-record\tabsent-on-origin-main",
+    absent_local_only_line("topic.md", "charliebot/open-record", &tip),
+    "dirty.md\tcharliebot/open-record\tabsent-on-origin-main,local-only".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -5130,9 +5156,10 @@ fn a_launch_record_naming_the_worktree_claims_nothing() {
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, "charliebot/launch-record");
   for listed in [
-    "topic.md\tcharliebot/launch-record\tabsent-on-origin-main",
-    "dirty.md\tcharliebot/launch-record\tabsent-on-origin-main",
+    absent_local_only_line("topic.md", "charliebot/launch-record", &tip),
+    "dirty.md\tcharliebot/launch-record\tabsent-on-origin-main,local-only".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
@@ -5251,9 +5278,10 @@ fn a_no_record_worktree_with_one_edit_from_the_last_day_claims_all_its_paths() {
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  for listed in
-    ["tracked.md\tcharliebot/recent-edit\tlocal-only", "untracked.md\tcharliebot/recent-edit\tabsent-on-origin-main"]
-  {
+  for listed in [
+    "tracked.md\tcharliebot/recent-edit\tlocal-only",
+    "untracked.md\tcharliebot/recent-edit\tabsent-on-origin-main,local-only",
+  ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),
       "the in-flight list drops {listed} although one of the worktree's changes is a day old:\n{}",
@@ -5272,9 +5300,10 @@ fn a_no_record_worktree_with_a_commit_ahead_claims_its_paths_whatever_their_age(
   let run = run_inflight_list(&world);
 
   assert_eq!(run.code, 0, "{}", run.describe());
+  let tip = branch_tip(&world, &world.repo, "charliebot/ahead-old-edits");
   for listed in [
-    "topic.md\tcharliebot/ahead-old-edits\tabsent-on-origin-main",
-    "dirty.md\tcharliebot/ahead-old-edits\tabsent-on-origin-main",
+    absent_local_only_line("topic.md", "charliebot/ahead-old-edits", &tip),
+    "dirty.md\tcharliebot/ahead-old-edits\tabsent-on-origin-main,local-only".to_string(),
   ] {
     assert!(
       run.stdout.lines().any(|line| line == listed),

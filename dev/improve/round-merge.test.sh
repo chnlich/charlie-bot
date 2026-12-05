@@ -25,16 +25,30 @@ export PATH=$HOME/bin:$PATH
 # The posting script requires one leak pattern before any text leaves.
 printf 'improve-test-pattern-never-present\n' >"$CHARLIEBOT_HOME/skills_leak_patterns.local.txt"
 
-# The stub gh records each call. Its draft read answers GH_IS_DRAFT; any other call fails the case.
+# The stub gh records each call. Its draft read answers GH_IS_DRAFT, its head read answers GH_HEAD_SHA, and its files
+# read answers no path; any other call fails the case.
 cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case "$*" in
   *isDraft*) printf '%s\n' "${GH_IS_DRAFT:-true}" ;;
+  *headRefOid*) printf '%s\n' "$GH_HEAD_SHA" ;;
+  *'--json number --jq'*) printf '5\n' ;;
+  */files*) ;;
   *) exit 1 ;;
 esac
 EOF
 chmod 755 -- "$HOME/bin/gh"
+# The main-movement gate fetches origin/main from the clone's origin, so the in-round cases run in a clone whose origin
+# is a local repository. Its head is main's tip, so no commit of main lacks from it.
+ROUND_CLONE=$TMP_ROOT/round-clone
+git init -q --bare -b main "$TMP_ROOT/round-origin.git"
+git init -q -b main "$ROUND_CLONE"
+git -C "$ROUND_CLONE" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m base
+git -C "$ROUND_CLONE" remote add origin "$TMP_ROOT/round-origin.git"
+git -C "$ROUND_CLONE" push -q origin main
+GH_HEAD_SHA=$(git -C "$ROUND_CLONE" rev-parse --verify HEAD^{commit})
+export GH_HEAD_SHA
 # A round's merge runs as a holder job; the job starts in place here, since this case host's user has no round cgroup
 # (merge-turn.test.sh covers the holder).
 printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
@@ -70,6 +84,7 @@ run_pr_merge() {
       export ENABLE_ROUND_MERGE=$1
     fi
     export IMPROVE_LAUNCH_DIR=$round IMPROVE_SKILLS_DIR=$TMP_ROOT/skills GH_IS_DRAFT=true
+    cd -- "$ROUND_CLONE"
     exec "$POST" pr-merge 5
   ) >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || status=$?
   got=$status

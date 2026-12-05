@@ -20,8 +20,9 @@
 #
 # Exit codes: 2 a refusal (nothing sent); otherwise pr-merge's exit code (0 merged; 1 nothing merged, GitHub refused the
 # merge or the head moved; 75: no landing-queue turn within the wait and no merge sent; 4: GitHub does not confirm a
-# merge at the reviewed head). pr-merge reports its GitHub readback after a merge attempt or queue bound (landing.md,
-# Step 7).
+# merge at the reviewed head; 77: origin/main holds a commit that the reviewed head lacks and that changes a file the
+# pull request changes, so nothing merged and the pull request needs a rebase and a new review). pr-merge reports its
+# GitHub readback after a merge attempt or queue bound (landing.md, Step 7).
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

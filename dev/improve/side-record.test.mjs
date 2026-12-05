@@ -17,7 +17,6 @@ const TRIAL_SIDE = path.join(IMPROVE_DIR, 'trial-side.sh');
 const SIDE_RECORD = path.join(IMPROVE_DIR, 'side-record.sh');
 const POSTING = path.join(IMPROVE_DIR, 'github-post.sh');
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
-const HEAD_SHA = 'f'.repeat(40);
 const DIRECTION = `side_record_test_${process.pid}`;
 const MARKER_ROOT = `/tmp/improve-${DIRECTION}`;
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'side-record-'));
@@ -30,6 +29,10 @@ const STUB_BODY = path.join(ROOT, 'stub-body.md');
 const GH_LOG = path.join(ROOT, 'gh.log');
 const LAUNCH = path.join(ROOT, 'launch');
 const WORK = path.join(ROOT, 'work');
+const ORIGIN = path.join(ROOT, 'origin.git');
+// The pull request's head, a commit of the scratch clone and of its origin: the main-movement gate refuses a merge
+// whose origin/main holds a commit the head lacks, so every pr-merge case reads this head and fetches that origin.
+const HEAD_FILE = path.join(ROOT, 'gh-head');
 // The round's skills directory, named by IMPROVE_SKILLS_DIR for every post: pr-merge inside a round refuses without it.
 const SKILLS = path.join(ROOT, 'skills');
 
@@ -52,7 +55,8 @@ fs.writeFileSync(MEASURE, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$1" >"$IMPROVE
   mode: 0o755,
 });
 // The stub gh logs each call. It answers the draft-state and body reads of pr-merge from STUB_BODY_FILE, and it answers
-// the head and the verdict reads with a clean verdict on HEAD_SHA, so a merge reaches the side record check.
+// the head and the verdict reads from HEAD_FILE, which names the scratch clone's main tip, so a merge reaches the side
+// record check. Its files read prints no path.
 fs.mkdirSync(STUB_BIN);
 fs.mkdirSync(SKILLS);
 // A round's pr-merge runs its holder job in place: this test host's user has no round cgroup for the job to move into,
@@ -71,9 +75,9 @@ fs.writeFileSync(
     'elif [[ "$*" == *"--json body"* ]]; then',
     '  cat -- "$STUB_BODY_FILE"',
     'elif [[ "$*" == *"--json headRefOid"* ]]; then',
-    `  printf '%s\\n' '${HEAD_SHA}'`,
+    '  cat -- "$HEAD_FILE"',
     'elif [[ "$*" == *"--json comments"* ]]; then',
-    `  printf 'Review verdict on %s\\n\\nCode review: no issues found.\\n' '${HEAD_SHA}'`,
+    '  printf \'Review verdict on %s\\n\\nCode review: no issues found.\\n\' "$(cat -- "$HEAD_FILE")"',
     'fi',
     '',
   ].join('\n'),
@@ -117,18 +121,24 @@ function gitAt(cwd, args) {
   };
   const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
   assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
 }
 
 // The round's launch directory with an empty in-flight list and the round's repository, and the scratch checkout whose
 // branch b the pr-create cases name: the posting script's claim check reads the list and diffs the head against
-// origin/main, and every gh call names the repository.
+// origin/main, and every gh call names the repository. The checkout's origin is a bare repository that holds main, so
+// the main-movement gate of pr-merge can fetch origin/main.
 fs.mkdirSync(LAUNCH);
 fs.writeFileSync(path.join(LAUNCH, 'inflight-files.txt'), '');
 fs.writeFileSync(path.join(LAUNCH, 'repository'), 'github.com/fixture-owner/fixture-repo\n');
+gitAt(ROOT, ['init', '-q', '--bare', '-b', 'main', ORIGIN]);
 gitAt(ROOT, ['init', '-q', '-b', 'main', WORK]);
 fs.writeFileSync(path.join(WORK, 'seed.txt'), 'seed\n');
 gitAt(WORK, ['add', 'seed.txt']);
 gitAt(WORK, ['commit', '-q', '-m', 'seed commit']);
+gitAt(WORK, ['remote', 'add', 'origin', ORIGIN]);
+gitAt(WORK, ['push', '-q', 'origin', 'main']);
+fs.writeFileSync(HEAD_FILE, `${gitAt(WORK, ['rev-parse', 'HEAD'])}\n`);
 gitAt(WORK, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
 gitAt(WORK, ['switch', '-q', '-c', 'b']);
 
@@ -223,6 +233,7 @@ function post(args, body = '') {
       PATH: `${STUB_BIN}:${process.env.PATH}`,
       GH_LOG,
       STUB_BODY_FILE: STUB_BODY,
+      HEAD_FILE,
       EXTRA_PATTERNS_FILE: PATTERNS,
       MERGE_TURN_JOB_LAUNCHER: path.join(STUB_BIN, 'job-in-place'),
       TMPDIR: SCOPE_TMP,

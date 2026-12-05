@@ -25,6 +25,9 @@
 # whose evidence directory fails the screenshot check, whose body lacks a full-URL View line, or whose View value
 # does not start with `/`, and carries the View lines into the squash commit message. A web page change whose View line
 # names a session that the round's live sessions record does not list is refused too (dev/improve/live-sessions.sh).
+# pr-merge also runs the main-movement gate (dev/improve/main-movement.sh) on every call before any wait, and again
+# right before the merge request: it refuses a merge when origin/main holds a commit that the head lacks and that
+# changes a file the pull request changes, with exit 77 and nothing merged.
 # For a web page change, the review record (--review-record: the round's last review's events.ndjson, which review-run.sh
 # keeps as review-events.ndjson in the round's evidence directory) must show a read of each screenshot the body names. A
 # pre-review record that pr-create wrote for its own check is refused, and a web page change's evidence layout is
@@ -66,8 +69,10 @@
 # pr-create and pr-merge also refuse a diff that a claim in the round's in-flight list, inflight-files.txt, newly
 # conflicts with: the launch directory's inside a round, the evidence directory's outside one. The test is one function,
 # check_inflight_claims in dev/improve/claim-check.sh, which the Step 3 check runs too. A claim that the list marks
-# absent-on-origin-main does not refuse. The pull request's own head branch claims nothing for itself. A refusal names
-# each claimed path with its claimant and the cause, and sends nothing; each claim that passes is named on stderr.
+# absent-on-origin-main does not refuse while origin/main has no object at its path; once origin/main has the path, the
+# marker is stale and the claim is judged like any other. The pull request's own head branch claims nothing for itself.
+# A refusal names each claimed path with its claimant and the cause, and sends nothing; each claim that passes is named
+# on stderr.
 #
 # pr-create also refuses a diff that deletes or renames a path which the head's tree still names outside recorded
 # data, or names a recorded line that the body does not name as <path>:<line> (dev/improve/moved-references.sh). A
@@ -89,6 +94,9 @@
 # removed; no merge was sent, and the result includes GitHub's state readback. Its exit 76 means a round's holder job
 # still waits and keeps the entry:
 # nothing merged yet, and the caller reruns the same pr-merge (merge-turn.sh; landing.md, Step 7).
+# Its exit 77 means origin/main holds a commit that the reviewed head lacks and that changes a file the pull request
+# changes (main-movement.sh): nothing merged, and the round rebases the pull request onto origin/main and gets a new
+# review.
 set -euo pipefail
 
 usage() {
@@ -108,6 +116,7 @@ source "$repo_root/dev/improve/kit-skills.sh"
 source "$repo_root/dev/improve/github-repo.sh"
 source "$repo_root/dev/improve/round-merge.sh"
 source "$repo_root/dev/improve/merge-turn.sh"
+source "$repo_root/dev/improve/main-movement.sh"
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, and then
@@ -584,15 +593,11 @@ case "$subcommand" in
       esac
     done
     [[ -n "$pr_selector" ]] || { usage; exit 2; }
-    # Inside a round the merge runs as a holder job that keeps the queue entry; this call waits for its result
-    # (merge-turn.sh). The holder itself carries on below.
-    if [[ -n ${IMPROVE_LAUNCH_DIR-} && -z $merge_hold_dir ]]; then
-      merge_turn_foreground "$pr_selector" "$repo_root/dev/improve/github-post.sh" "${orig_args[@]}"
-    fi
     merge_facts
     [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
     repo_args=(--repo "$pr_repo")
-    # A draft waits for its measurements, so this check stays ahead of every read and merge of the pull request.
+    # A draft waits for its measurements, so this check stays ahead of every read and merge of the pull request, and
+    # ahead of the queue wait: a draft is refused before its call takes a turn.
     draft_state=$(gh pr view "$pr_selector" "${repo_args[@]}" --json isDraft --jq .isDraft) || {
       printf 'Cannot read the draft state of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
@@ -608,12 +613,42 @@ case "$subcommand" in
         exit 2
         ;;
     esac
-    # The merge head carries a clean verdict: the newest verdict comment names the head sha and reports no issues.
-    # A verdict on an older head, or one that reports findings, refuses the merge.
+    # The head and the changed paths are read before any wait, because the main-movement gate runs on every call: a
+    # rerun after exit 76 refuses here, and a live holder of the pull request stops (main-movement.sh). The changed
+    # paths come from the pull request's files endpoint, one page at a time. `gh pr diff` asks GitHub for the whole
+    # diff in one request, and GitHub answers HTTP 422 ("The diff is taking too long to generate") for a large one. A
+    # renamed file names its old path too, so a main commit that changes the old path is a change to a file the pull
+    # request changes.
+    # gh api takes the host of a HOST/OWNER/REPO name; an OWNER/REPO name uses gh's default host, as gh pr view does.
     merge_head=$(gh pr view "$pr_selector" "${repo_args[@]}" --json headRefOid --jq .headRefOid) || {
       printf 'Cannot read the head of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
+    pr_number=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number --jq .number) || {
+      printf 'Cannot read the number of PR %s; nothing was merged.\n' "$pr_selector" >&2
+      exit 2
+    }
+    if [[ $pr_repo == */*/* ]]; then
+      files_host=(--hostname "${pr_repo%%/*}")
+      files_path=${pr_repo#*/}
+    else
+      files_host=()
+      files_path=$pr_repo
+    fi
+    changed=$(gh api "${files_host[@]}" --paginate "repos/$files_path/pulls/$pr_number/files" \
+      --jq '.[] | .filename, (.previous_filename // empty)') || {
+      printf 'Cannot read the changed paths of PR %s; nothing was merged.\n' "$pr_selector" >&2
+      exit 2
+    }
+    printf '%s\n' "$changed" > "$tmp_dir/changed"
+    main_movement_gate "$pr_selector" "$merge_head" "$tmp_dir/changed"
+    # Inside a round the merge runs as a holder job that keeps the queue entry; this call waits for its result
+    # (merge-turn.sh). The holder itself carries on below.
+    if [[ -n ${IMPROVE_LAUNCH_DIR-} && -z $merge_hold_dir ]]; then
+      merge_turn_foreground "$pr_selector" "$repo_root/dev/improve/github-post.sh" "${orig_args[@]}"
+    fi
+    # The merge head carries a clean verdict: the newest verdict comment names the head sha and reports no issues.
+    # A verdict on an older head, or one that reports findings, refuses the merge.
     gh pr view "$pr_selector" "${repo_args[@]}" --json comments \
       --jq '[.comments[] | select(.body | startswith("Review verdict on "))] | last | .body // ""' \
       > "$tmp_dir/verdict" || {
@@ -646,25 +681,6 @@ case "$subcommand" in
       printf 'PR %s does not pass the citation check; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
-    # The changed paths come from the pull request's files endpoint, one page at a time. `gh pr diff` asks GitHub for the
-    # whole diff in one request, and GitHub answers HTTP 422 ("The diff is taking too long to generate") for a large one.
-    # gh api takes the host of a HOST/OWNER/REPO name; an OWNER/REPO name uses gh's default host, as gh pr view does.
-    pr_number=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number --jq .number) || {
-      printf 'Cannot read the number of PR %s; nothing was merged.\n' "$pr_selector" >&2
-      exit 2
-    }
-    if [[ $pr_repo == */*/* ]]; then
-      files_host=(--hostname "${pr_repo%%/*}")
-      files_path=${pr_repo#*/}
-    else
-      files_host=()
-      files_path=$pr_repo
-    fi
-    changed=$(gh api "${files_host[@]}" --paginate "repos/$files_path/pulls/$pr_number/files" --jq '.[].filename') || {
-      printf 'Cannot read the changed paths of PR %s; nothing was merged.\n' "$pr_selector" >&2
-      exit 2
-    }
-    printf '%s\n' "$changed" > "$tmp_dir/changed"
     pr_head=$(gh pr view "$pr_selector" "${repo_args[@]}" --json headRefName --jq .headRefName) || {
       printf 'Cannot read the head branch of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
@@ -825,6 +841,9 @@ case "$subcommand" in
         exit 2
       }
     fi
+    # The gate runs again at the merge request, after the turn: the wait for the turn may outlast the move of
+    # origin/main.
+    main_movement_gate "$pr_selector" "$merge_head" "$tmp_dir/changed"
     # gh's own merge line goes to stderr, so stdout carries the readback below and nothing else. A refused merge still
     # reads back: the readback decides between a merge that GitHub did make and a refusal.
     merge_status=0

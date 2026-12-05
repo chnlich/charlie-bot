@@ -4,13 +4,14 @@
 #   dev/improve/inflight-files.sh <own branch prefix>
 #
 # Print one `path<TAB>branch` line per claimed path: open pull request files, and the
-# committed and uncommitted paths of each worktree branch with a live claimant. A claimed
-# path that origin/main has no object at carries a third field, `absent-on-origin-main`.
-# Work that origin does not carry, on a path origin/main has, carries the third field `local-only`. Uncommitted work has
-# no commit to send, so its claim keeps the three fields and the claim check refuses it. A committed path of a branch
-# whose origin copy does not contain the commit this checkout holds carries a fourth field, that commit's id, and the
-# objects that origin lacks of the commit are written to INFLIGHT_LOCAL_ONLY_DIR as <commit>.pack, so the claim check
-# can merge-test the commit on the improve host (dev/improve/claim-check.sh).
+# committed and uncommitted paths of each worktree branch with a live claimant. The third field names the claim's state
+# as a comma-separated list of tokens: `absent-on-origin-main` when origin/main has no object at the path, and
+# `local-only` when origin does not carry the claimant's work. Uncommitted work is local-only and has no commit to send,
+# so its claim keeps the third field and the claim check refuses it. A committed path of a branch whose origin copy does
+# not contain the commit this checkout holds is local-only and carries a fourth field, that commit's id; the objects
+# that origin lacks of the commit are written to INFLIGHT_LOCAL_ONLY_DIR as <commit>.pack, so the claim check can
+# merge-test the commit on the improve host (dev/improve/claim-check.sh). Both tokens stay on a claim of an absent
+# path, so the claim check judges that claim like any other once origin/main has the path.
 # The branch is the one that carries the path: uncommitted work prints with the branch of
 # its dirty worktree, a path that an unmerged commit changes prints with that commit's
 # branch, and an open pull request's files print with its head branch. A path whose
@@ -75,11 +76,11 @@ read_main_patch_ids() {
   done <<<"$ids"
 }
 
-# The third field of a claim whose path origin/main has no object at. A claim without it names a path origin/main has.
+# The token of a claim whose path origin/main has no object at. A claim without it names a path origin/main has.
 readonly ABSENT_ON_MAIN_FIELD=absent-on-origin-main
 
-# The third field of a claim whose work origin does not carry: uncommitted work (three fields), or a committed path of a
-# branch whose origin copy lacks the commit this checkout holds (four fields, the fourth being that commit's id).
+# The token of a claim whose work origin does not carry: uncommitted work (no fourth field), or a committed path of a
+# branch whose origin copy lacks the commit this checkout holds (a fourth field, that commit's id).
 # dev/improve/claim-check.sh reads both forms.
 readonly LOCAL_ONLY_FIELD=local-only
 
@@ -114,29 +115,36 @@ bundle_local_tip() {
   mv -- "$pack.tmp" "$pack"
 }
 
-# Print one claim as `path<TAB>branch`, with the absent field when origin/main has no object at the path. A claim origin
-# does not carry (local_only=yes) on a path origin/main has prints the local-only field; when it names the commit (tip),
-# its pack is written and the commit prints as a fourth field. The lookup runs in the repository at root, any checkout
-# of it, because main_ref lives in the refs that all checkouts share. An unreadable repository stops the script. A
-# missing path is no error: git answers it with the object name and `missing`.
+# Print one claim as `path<TAB>branch`, with the third field's tokens: absent-on-origin-main when origin/main has no
+# object at the path, and local-only when the claim's work origin does not carry (local_only=yes). A local-only claim
+# that names its commit (tip) has that commit's pack written, and the commit prints as a fourth field. The lookup
+# runs in the
+# repository at root, any checkout of it, because main_ref lives in the refs that all checkouts share. An unreadable
+# repository stops the script. A missing path is no error: git answers it with the object name and `missing`.
 print_claim() {
   local root=$1
   local path=$2
   local branch=$3
   local local_only=${4:-no}
   local tip=${5:-}
-  local answer
+  local answer field=
   if ! answer=$(git -C "$root" cat-file --batch-check='%(objecttype)' <<<"$main_ref:$path"); then
     printf 'cannot read %s:%s in %s\n' "$main_ref" "$path" "$root" >&2
     exit 1
   fi
   if [[ $answer == "$main_ref:$path missing" ]]; then
-    printf '%s\t%s\t%s\n' "$path" "$branch" "$ABSENT_ON_MAIN_FIELD"
-  elif [[ $local_only == yes && -n $tip ]]; then
-    bundle_local_tip "$root" "$tip"
-    printf '%s\t%s\t%s\t%s\n' "$path" "$branch" "$LOCAL_ONLY_FIELD" "$tip"
-  elif [[ $local_only == yes ]]; then
-    printf '%s\t%s\t%s\n' "$path" "$branch" "$LOCAL_ONLY_FIELD"
+    field=$ABSENT_ON_MAIN_FIELD
+  fi
+  if [[ $local_only == yes ]]; then
+    field=${field:+$field,}$LOCAL_ONLY_FIELD
+    if [[ -n $tip ]]; then
+      bundle_local_tip "$root" "$tip"
+      printf '%s\t%s\t%s\t%s\n' "$path" "$branch" "$field" "$tip"
+      return 0
+    fi
+  fi
+  if [[ -n $field ]]; then
+    printf '%s\t%s\t%s\n' "$path" "$branch" "$field"
   else
     printf '%s\t%s\n' "$path" "$branch"
   fi

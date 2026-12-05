@@ -29,6 +29,11 @@
 # hold is no conflict: the check names it as `missing object <sha>` and returns 3, so a caller reports the missing
 # object instead of a conflict.
 #
+# A claim the list marks absent-on-origin-main is skipped only while origin/main has no object at its path. When
+# origin/main has the path, the marker is stale: the claim is judged like any other, with the merge test, the local-only
+# pack and the refusal of uncommitted work, and stderr names the stale marker. An unreadable origin/main refuses that
+# claim with its cause named, because the marker cannot be judged without it.
+#
 # Sourced, the file defines check_inflight_claims, which pr-create and pr-merge run in github-post.sh, so every claim
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
 # it refuses.
@@ -125,11 +130,32 @@ claim_local_tip() {
   printf '%s\n' "$tip"
 }
 
+# claim_marker_has <marker field> <token>: return 0 when the list's third field names the token. The field holds one
+# token or two, joined by a comma: absent-on-origin-main, local-only, or absent-on-origin-main,local-only.
+claim_marker_has() {
+  [[ ,$1, == *",$2,"* ]]
+}
+
+# claim_main_presence <path>: print `present` when origin/main has an object at the path and `absent` when it has none,
+# and return 0. An unreadable origin/main prints its cause and returns 1, so a marker is never judged on a guess.
+claim_main_presence() {
+  local path=$1 main_commit
+  if ! main_commit=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
+    printf 'cannot read origin/main, the round base, to judge the absent-on-origin-main marker\n'
+    return 1
+  fi
+  if git rev-parse --verify --quiet "$main_commit:$path" >/dev/null; then
+    printf 'present\n'
+  else
+    printf 'absent\n'
+  fi
+}
+
 # claim_commit <list> <branch> <marker> <local tip>: print the commit that a claim's merges run on, and return 1 with
 # its cause when this clone cannot read it. A local-only claim reads the commit its list entry names; any other claim
 # reads its branch's tip on origin.
 claim_commit() {
-  if [[ $3 == local-only ]]; then
+  if claim_marker_has "$3" local-only; then
     claim_local_tip "$(dirname -- "$1")" "$2" "$4"
   else
     claim_tip "$2"
@@ -256,6 +282,13 @@ claim_stale_line() {
   printf 'its merge with origin/main conflicts on the path, and the round adds no conflict\n' >&2
 }
 
+# claim_stale_marker_line <path> <claimant>: name on stderr a claim whose absent-on-origin-main marker is stale, because
+# origin/main has the path now. The claim is then tested like any other claim.
+claim_stale_marker_line() {
+  printf 'claim marker stale: path %s, claimed by %s: the list marks the path absent-on-origin-main, ' "$1" "$2" >&2
+  printf 'but origin/main has the path, so the claim is tested like any other\n' >&2
+}
+
 # check_claimed_path <round merge> <main merge> <path> <claimant>: name on stderr the verdict on one claimed path, and
 # return 0 when the claim passes or 1 when it refuses. The claim refuses when the round's merge conflicts on the path
 # and origin/main's merge does not, or when both conflict and the round's merge has a conflict region that origin/main's
@@ -300,16 +333,18 @@ check_claimed_path() {
 # check_inflight_claims <changed paths file> <head branch> <head rev> <in-flight list>: return 1 after naming on stderr
 # each claim that refuses the diff, and return 0 after naming each claim that passes. The head rev is the round's head
 # as this clone reads it, and origin/main is the round's base. The head branch never refuses itself, and a claim the
-# list marks absent-on-origin-main does not refuse. A claim merges its commit on origin, or for a local-only claim with
-# a fourth field, the commit that claim_local_tip reads from the pack beside the list; an uncommitted local-only claim
-# refuses. An unreadable list or origin/main needed for a claim merge refuses with its cause named (1), and so does an
+# list marks absent-on-origin-main refuses nothing while origin/main has no object at its path; once origin/main has the
+# path, the claim is judged like any other (the file's header). A claim merges its commit on origin, or for a local-only
+# claim with a fourth field, the commit that claim_local_tip reads from the pack beside the list; an uncommitted
+# local-only claim refuses. An unreadable list or origin/main needed for a claim merge refuses with its cause named
+# (1), and so does an
 # unknown merge. A head rev whose commit this clone lacks returns 3 after naming `missing object <head rev>`, and no
 # claim is judged: the check reads the head from this clone and fetches nothing, so the merge entry fetches the pull
 # request's head before it runs.
 check_inflight_claims() {
   local changed=$1 head=$2 head_rev=$3 list=$4
   local -A changed_paths=() merged=() merge_error=() released=() round_out=() main_out=()
-  local path claimed branch marker local_tip key head_commit main_commit= main_error= tip pull_out found=0
+  local path claimed branch marker local_tip key head_commit main_commit= main_error= tip pull_out presence found=0
   if [[ ! -r $list ]]; then
     printf 'cannot read the in-flight list %s\n' "$list" >&2
     return 1
@@ -327,10 +362,22 @@ check_inflight_claims() {
     if [[ -z $claimed || -z ${changed_paths["$claimed"]:-} ]]; then
       continue
     fi
-    if [[ $branch == "$head" || $marker == absent-on-origin-main ]]; then
+    if [[ $branch == "$head" ]]; then
       continue
     fi
-    if [[ $marker == local-only && -z $local_tip ]]; then
+    if claim_marker_has "$marker" absent-on-origin-main; then
+      if ! presence=$(claim_main_presence "$claimed"); then
+        printf 'claimed path %s, claimed by %s: cannot judge its absent-on-origin-main marker: %s\n' \
+          "$claimed" "$branch" "$(one_line "$presence")" >&2
+        found=1
+        continue
+      fi
+      if [[ $presence == absent ]]; then
+        continue
+      fi
+      claim_stale_marker_line "$claimed" "$branch"
+    fi
+    if claim_marker_has "$marker" local-only && [[ -z $local_tip ]]; then
       printf 'claimed path %s, claimed by %s: its work is not on origin, so no merge can test it\n' \
         "$claimed" "$branch" >&2
       found=1
@@ -340,7 +387,7 @@ check_inflight_claims() {
     if [[ -z ${merged["$key"]:-} ]]; then
       merged["$key"]=1
       if ! tip=$(claim_commit "$list" "$branch" "$marker" "$local_tip"); then
-        if [[ $marker == local-only ]]; then
+        if claim_marker_has "$marker" local-only; then
           merge_error["$key"]=$tip
         elif pull_out=$(claim_merged_pull "$list" "$branch"); then
           released["$key"]=$pull_out

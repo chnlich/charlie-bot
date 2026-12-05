@@ -29,6 +29,8 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{ControlGuard, CreateTask, RunRecord, Store, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{Dispatcher, RunFinishedCompletion};
+use charliebot_triggers::triggers::TriggerManager;
+use charliebot_usage::{ExtUsageSnapshot, SessionUsage};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
@@ -346,7 +348,32 @@ fn feature_context_with(config_body: &str, auto_backend: bool, task_slots: bool)
     Box::new(move || load_credentials(&credential_home)),
   ));
   let startup = Arc::new(StartupState::default());
-  (GatedHome::hold(home, permit), Arc::new(FeatureContext { config, credentials, store, registry, startup }))
+  let features = Arc::new(FeatureContext { config, credentials, store, registry, startup });
+  install_live_state_services(&features);
+  (GatedHome::hold(home, permit), features)
+}
+
+/// The services a bootstrap payload reads for its live state, registered as the server registers them at startup: the
+/// session usage owner, the trigger manager, and an external-usage snapshot that answers the panel's empty body.
+fn install_live_state_services(features: &Arc<FeatureContext>) {
+  let usage =
+    SessionUsage::new(Arc::clone(&features.config), Arc::clone(&features.store), Arc::clone(&features.registry));
+  features.startup.insert(usage).expect("one session usage owner per startup");
+  features
+    .startup
+    .insert(Arc::new(TriggerManager::new(Arc::clone(features))))
+    .expect("one trigger manager per startup");
+  let ext_usage: Arc<dyn ExtUsageSnapshot> = Arc::new(EmptyExtUsage);
+  features.startup.insert(ext_usage).expect("one external-usage snapshot per startup");
+}
+
+/// The external-usage snapshot of a test home whose panel holds no entry.
+struct EmptyExtUsage;
+
+impl ExtUsageSnapshot for EmptyExtUsage {
+  fn body(&self, _now: UtcDateTime) -> anyhow::Result<serde_json::Value> {
+    Ok(serde_json::json!({"error": "Usage data not yet available"}))
+  }
 }
 
 /// Completion hooks for the route tests, which never finish a run or a sequence child: any call is a test error.

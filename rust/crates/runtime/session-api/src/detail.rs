@@ -32,6 +32,7 @@ use charliebot_store::control_events::{ACTOR_FIELD, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_records::{HostBoot, RunFacts, RunOrder, RunRecord};
+#[cfg(test)]
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{Store, StoreError, StoreResult, TaskFacts, path_error};
 use charliebot_triggers::triggers::TriggerManager;
@@ -46,6 +47,7 @@ mod bootstrap_body_memo;
 mod bootstrap_payload;
 mod events_file;
 mod events_read;
+mod live_state;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -62,6 +64,7 @@ use bootstrap_payload::{
   EventLogIdentity, PageBootstrapKey, active_backend_payload, live_event_log_identity, page_bootstrap_inputs,
 };
 use events_read::store_error;
+pub use live_state::{LiveState, live_state};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on
@@ -122,8 +125,9 @@ pub fn page_bootstrap(
   store: &Store,
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
+  live: &LiveState,
 ) -> StoreResult<PageBootstrap> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let inputs = page_bootstrap_inputs(store, cfg, meta, live)?;
   if let Some(inputs) = &inputs {
     let mut entries = memo.entries.lock().expect("the page bootstrap memo mutex is not poisoned");
     if let Some(at) = entries.iter().position(|(cached_key, _)| cached_key.matches(inputs)) {
@@ -134,7 +138,8 @@ pub fn page_bootstrap(
       return Ok(bootstrap);
     }
   }
-  let payload = build_bootstrap_payload(store, cfg, meta)?;
+  let mut payload = build_bootstrap_payload(store, cfg, meta)?;
+  live.insert_into(payload.value.as_object_mut().expect("the bootstrap payload is an object"));
   let bootstrap = PageBootstrap {
     text: Arc::new(charliebot_compat::jinja::tojson_text(&payload.value)),
     session: Arc::new(payload.value["session"].clone()),
@@ -183,15 +188,11 @@ async fn pending_triggers(
     Ok(triggers) => triggers,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };
-  let mut pending: Vec<PendingTrigger> =
-    triggers.into_iter().filter(|trigger| trigger.status == TriggerStatus::Pending).collect();
-  // A stable sort keeps `list_triggers`' creation order among equal deadlines.
-  pending.sort_by_key(|trigger| trigger.fire_at);
-  let values = match pending.iter().map(serde_json::to_value).collect::<Result<Vec<Value>, _>>() {
+  let values = match live_state::pending_triggers_value(live_state::pending_sorted(triggers)) {
     Ok(values) => values,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  responses::json(StatusCode::OK, &Value::Array(values))
+  responses::json(StatusCode::OK, &values)
 }
 
 async fn session_bootstrap(
@@ -208,8 +209,13 @@ async fn session_bootstrap(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let store = Arc::clone(&features.store);
+  let live_features = Arc::clone(&features);
   let encoding = ResponseEncoding::for_request(request.headers());
-  let result = tokio::task::spawn_blocking(move || cached_bootstrap_body(&store, &cfg, &meta, encoding)).await;
+  let result = tokio::task::spawn_blocking(move || {
+    let live = live_state(&live_features, &meta)?;
+    cached_bootstrap_body(&store, &cfg, &meta, encoding, &live)
+  })
+  .await;
   match result {
     Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
     Ok(Err(error)) => store_error(error),
@@ -233,19 +239,8 @@ async fn session_usage(
     Ok(usage) => usage,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
-  let (usage, active_run_id) = if meta.profile == TaskProfile::Worker {
-    match worker_transcript::load_worker_transcript(&features.store, &session_id) {
-      Ok(transcript) => {
-        let events = transcript.events.iter().map(Arc::as_ref).collect::<Vec<_>>();
-        (usage_owner.resolve_events_usage(&session_id, &meta, &events), transcript.active_run_id.clone())
-      }
-      Err(error) => return store_error(error),
-    }
-  } else {
-    (usage_owner.resolve_session_usage(&session_id, &meta), None)
-  };
-  let usage = match usage {
-    Ok(usage) => usage,
+  let (usage, active_run_id) = match live_state::session_usage(&usage_owner, &features.store, &meta) {
+    Ok(pair) => pair,
     Err(error) => return store_error(error),
   };
   let mut payload = Map::new();
@@ -1220,8 +1215,7 @@ backends:
       .await
       .unwrap();
     let after = bootstrap_body(&features, &meta.id, false).await;
-    let fresh =
-      charliebot_compat::json::fast_json_bytes(&build_bootstrap_payload(&features.store, &cfg, &meta).unwrap().value);
+    let fresh = fresh_bootstrap_body(&features, &cfg, &meta);
     assert_ne!(after, plain, "a new event rebuilds the body");
     assert_eq!(after, fresh, "the rebuilt body matches a fresh payload");
   }
@@ -1241,12 +1235,14 @@ backends:
       .unwrap();
     let memo = PageBootstrapMemo::default();
     let cfg = features.config.get().expect("the test config loads");
-    let page_bootstrap_text = |memo: &PageBootstrapMemo| page_bootstrap(memo, &features.store, &cfg, &meta).unwrap();
+    let live = live_with_usage(json!({"context_tokens": 1, "context_full": 100}));
+    let page_bootstrap_text =
+      |memo: &PageBootstrapMemo| page_bootstrap(memo, &features.store, &cfg, &meta, &live).unwrap();
 
     let first = page_bootstrap_text(&memo);
-    let payload = build_bootstrap_payload(&features.store, &cfg, &meta).unwrap();
-    assert_eq!(first.text.as_str(), charliebot_compat::jinja::tojson_text(&payload.value));
-    assert_eq!(*first.session, payload.value["session"]);
+    let payload = with_live(build_bootstrap_payload(&features.store, &cfg, &meta).unwrap().value, &live);
+    assert_eq!(first.text.as_str(), charliebot_compat::jinja::tojson_text(&payload));
+    assert_eq!(*first.session, payload["session"]);
 
     let repeat = page_bootstrap_text(&memo);
     assert!(Arc::ptr_eq(&first.text, &repeat.text), "an unchanged payload keeps its text");
@@ -1258,9 +1254,38 @@ backends:
       .await
       .unwrap();
     let after = page_bootstrap_text(&memo);
-    let payload_after = build_bootstrap_payload(&features.store, &cfg, &meta).unwrap();
-    assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after.value));
+    let payload_after = with_live(build_bootstrap_payload(&features.store, &cfg, &meta).unwrap().value, &live);
+    assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after));
     assert_ne!(after.text.as_str(), first.text.as_str(), "a new event rebuilds the text");
+  }
+
+  /// The page's first screen carries the live state (usage, pending triggers, external usage), and the memo compares
+  /// that state by value: a change rebuilds the text, and an unchanged state keeps it.
+  #[tokio::test]
+  async fn a_page_bootstrap_carries_the_live_state_and_rebuilds_when_it_changes() {
+    let (_home, features) = feature_context();
+    let meta =
+      crate::test_support::create_node(&features.store, "page-bootstrap-live", None, TaskProfile::Manager).await;
+    features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
+    let memo = PageBootstrapMemo::default();
+    let cfg = features.config.get().expect("the test config loads");
+    let live = LiveState::new(json!({"context_tokens": 10}), json!([]), json!({"providers": {}}));
+
+    let first = page_bootstrap(&memo, &features.store, &cfg, &meta, &live).unwrap();
+    let carried: Value = serde_json::from_str(first.text.as_str()).unwrap();
+    assert_eq!(carried["usage"], json!({"context_tokens": 10}));
+    assert_eq!(carried["pending_triggers"], json!([]));
+    assert_eq!(carried["ext_usage"], json!({"providers": {}}));
+
+    let same = page_bootstrap(&memo, &features.store, &cfg, &meta, &live).unwrap();
+    assert!(Arc::ptr_eq(&first.text, &same.text), "an unchanged live state keeps the text");
+
+    let moved = LiveState::new(json!({"context_tokens": 11}), json!([{"id": "t1"}]), json!({"providers": {}}));
+    let after = page_bootstrap(&memo, &features.store, &cfg, &meta, &moved).unwrap();
+    assert!(!Arc::ptr_eq(&first.text, &after.text), "a changed live state rebuilds the text");
+    let carried_after: Value = serde_json::from_str(after.text.as_str()).unwrap();
+    assert_eq!(carried_after["usage"], json!({"context_tokens": 11}));
+    assert_eq!(carried_after["pending_triggers"], json!([{"id": "t1"}]));
   }
 
   /// A reader who moves between two sessions and comes back is served the payload the page built before, because one
@@ -1273,7 +1298,8 @@ backends:
       crate::test_support::create_node(&features.store, "page-bootstrap-b", None, TaskProfile::Manager).await;
     let memo = PageBootstrapMemo::default();
     let cfg = features.config.get().expect("the test config loads");
-    let served = |session: &SessionMetadata| page_bootstrap(&memo, &features.store, &cfg, session);
+    let live = live_with_usage(json!({"context_tokens": 1}));
+    let served = |session: &SessionMetadata| page_bootstrap(&memo, &features.store, &cfg, session, &live);
 
     let first_a = served(&first).unwrap();
     let first_b = served(&second).unwrap();
@@ -1286,6 +1312,24 @@ backends:
       Arc::ptr_eq(&first_a.session, &again_a.session) && Arc::ptr_eq(&first_b.session, &again_b.session),
       "a served-again payload shares the session object it built instead of copying it"
     );
+  }
+
+  /// The body a fresh bootstrap request answers with: the payload with the live state the route reads now.
+  fn fresh_bootstrap_body(features: &FeatureContext, cfg: &Arc<CharlieBotConfig>, meta: &SessionMetadata) -> Vec<u8> {
+    let mut value = build_bootstrap_payload(&features.store, cfg, meta).unwrap().value;
+    live_state(features, meta).unwrap().insert_into(value.as_object_mut().expect("the bootstrap payload is an object"));
+    charliebot_compat::json::fast_json_bytes(&value)
+  }
+
+  /// A live state with `usage` and no pending triggers and no external usage, for the memo tests.
+  fn live_with_usage(usage: Value) -> LiveState {
+    LiveState::new(usage, json!([]), json!({"error": "Usage data not yet available"}))
+  }
+
+  /// The payload object with the live state's fields added, as the page's memo builds it.
+  fn with_live(mut payload: Value, live: &LiveState) -> Value {
+    live.insert_into(payload.as_object_mut().expect("the bootstrap payload is an object"));
+    payload
   }
 
   /// Deterministic incompressible-ish text: a fixed LCG over a 62-character alphabet. The gzip of one
@@ -2230,11 +2274,39 @@ backends:
     (status, serde_json::from_slice(&body).unwrap())
   }
 
+  /// The bootstrap body carries the records `pending-triggers` answers, in the same order, so a first screen paints the
+  /// tray without a second request. A trigger that arrives after the body was built reaches the next body.
+  #[tokio::test]
+  async fn the_bootstrap_body_carries_the_pending_triggers_the_tray_lists() {
+    let (_home, features) = feature_context();
+    add_trigger_session(&features);
+    for trigger in [
+      trigger_record("late", TriggerStatus::Pending, "2026-10-18T12:00:00Z", "2026-10-18T09:30:00Z"),
+      trigger_record("soon", TriggerStatus::Pending, "2026-10-18T10:30:00Z", "2026-10-18T09:00:00Z"),
+      trigger_record("fired", TriggerStatus::Fired, "2026-10-18T10:00:00Z", "2026-10-18T09:20:00Z"),
+    ] {
+      write_trigger(&features, &trigger);
+    }
+    let (_status, listed) = pending_triggers_response(&features, TRIGGER_SESSION_ID).await;
+    let carried: Value = serde_json::from_slice(&bootstrap_body(&features, TRIGGER_SESSION_ID, false).await).unwrap();
+    assert_eq!(carried["pending_triggers"], listed);
+    assert_eq!(carried["pending_triggers"].as_array().map(Vec::len), Some(2));
+    assert!(carried["usage"].is_object(), "the bootstrap body carries the session usage the header row paints");
+    assert_eq!(carried["ext_usage"], json!({"error": "Usage data not yet available"}));
+
+    write_trigger(
+      &features,
+      &trigger_record("next", TriggerStatus::Pending, "2026-10-18T10:45:00Z", "2026-10-18T09:50:00Z"),
+    );
+    let later: Value = serde_json::from_slice(&bootstrap_body(&features, TRIGGER_SESSION_ID, false).await).unwrap();
+    assert_eq!(later["pending_triggers"].as_array().map(Vec::len), Some(3), "a new trigger reaches the next body");
+    assert_eq!(later["pending_triggers"][1]["id"], json!("next"), "the carried list keeps fire order");
+  }
+
   #[tokio::test]
   async fn pending_triggers_are_empty_without_trigger_records() {
     let (_home, features) = feature_context();
     add_trigger_session(&features);
-    features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
     let (status, body) = pending_triggers_response(&features, TRIGGER_SESSION_ID).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!([]));
@@ -2244,7 +2316,6 @@ backends:
   async fn pending_triggers_list_only_pending_records_by_fire_at() {
     let (_home, features) = feature_context();
     add_trigger_session(&features);
-    features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
     // Creation order runs opposite to fire order, so `soon` leads only because the route sorts by `fire_at`.
     for trigger in [
       trigger_record("late", TriggerStatus::Pending, "2026-10-18T12:00:00Z", "2026-10-18T09:30:00Z"),
@@ -2266,7 +2337,6 @@ backends:
   #[tokio::test]
   async fn pending_triggers_refuse_a_missing_session() {
     let (_home, features) = feature_context();
-    features.startup.insert(Arc::new(TriggerManager::new(Arc::clone(&features)))).unwrap();
     let (status, body) = pending_triggers_response(&features, "synthetic-missing-session").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": SESSION_NOT_FOUND_DETAIL}));

@@ -14,6 +14,7 @@ use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 
 use crate::detail::bootstrap_payload::{PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs};
+use crate::detail::live_state::LiveState;
 
 /// One body-memo entry: the payload key, the JSON body and its entity tag, its kept compressed form when built, and the
 /// wire bytes the untrimmed payload takes.
@@ -46,8 +47,9 @@ pub(super) fn cached_bootstrap_body(
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
   encoding: ResponseEncoding,
+  live: &LiveState,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, cfg, meta, encoding)
+  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, cfg, meta, encoding, live)
 }
 
 /// The bootstrap payload's response bytes for `meta`, the selected content coding, the untrimmed wire size, and the
@@ -58,8 +60,9 @@ fn bootstrap_body(
   cfg: &Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
   encoding: ResponseEncoding,
+  live: &LiveState,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  let inputs = page_bootstrap_inputs(store, cfg, meta)?;
+  let inputs = page_bootstrap_inputs(store, cfg, meta, live)?;
   let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
   let matches_cached = match (&inputs, entry.as_ref()) {
     (Some(inputs), Some(cached)) => cached.key.matches(inputs),
@@ -69,7 +72,9 @@ fn bootstrap_body(
     let cached = entry.as_ref().expect("matched entry exists");
     (cached.body.clone(), cached.untrimmed, cached.tag.clone(), true)
   } else {
-    let payload = build_bootstrap_payload(store, cfg, meta)?;
+    let mut payload = build_bootstrap_payload(store, cfg, meta)?;
+    // The live state follows the trim: it is state, not message tail, so the message budget does not count it.
+    live.insert_into(payload.value.as_object_mut().expect("the bootstrap payload is an object"));
     let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
     let untrimmed = payload.untrimmed_wire_bytes;
     let tag = entity_tag(&body);

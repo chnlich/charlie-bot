@@ -13,6 +13,7 @@ charliebot-acp.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-registry.workspace = true
+charliebot-usage.workspace = true
 charliebot-store.workspace = true
 futures-util.workspace = true
 http.workspace = true

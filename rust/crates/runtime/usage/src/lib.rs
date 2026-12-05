@@ -10,9 +10,11 @@
 //!   post-compaction token count.
 //! - The *compaction line* is the context fill at which a compaction happens, reported as `context_compact_at`.
 
+mod ext_snapshot;
 mod usage;
 mod window;
 #[cfg(test)]
 mod window_tests;
 
+pub use ext_snapshot::ExtUsageSnapshot;
 pub use usage::{SessionUsage, register, usage_run_kind};

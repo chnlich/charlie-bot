@@ -21,6 +21,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.router(api::routes, api::matches)?;
   registry.router(page::routes, page::matches)?;
   registry.service(Arc::new(ExtUsagePoller::default()))?;
+  registry.pre_recovery_step("ext_usage_snapshot", initialize_snapshot)?;
   registry.home_card(HomeCard {
     name: "Token usage by model",
     url: "/token-usage",
@@ -29,6 +30,14 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.scheduled_handler("usage_ledger", run_usage_ledger)?;
   registry.scheduled_handler("cool_storage", cool_storage::run_handler)?;
   registry.startup_check("backend_ids", backend_ids::check_backend_ids)
+}
+
+/// The external-usage snapshot the chat page's first screen carries, read through the startup registry.
+fn initialize_snapshot(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
+  Box::pin(async move {
+    features.startup.insert(api::panel_snapshot())?;
+    Ok(())
+  })
 }
 
 fn run_usage_ledger(context: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {

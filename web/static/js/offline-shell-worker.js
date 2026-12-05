@@ -20,7 +20,7 @@
 
 const COPY_PREFIX = 'last-state-';
 // The copy shape the page reads. Bump it in the change that alters what a stored first screen or sidebar list holds.
-const COPY_FORMAT = 1;
+const COPY_FORMAT = 2;
 const SHELL_CACHE = COPY_PREFIX + 'shell-' + WORKER_CONFIG.version;
 const DATA_CACHE = COPY_PREFIX + 'data-' + COPY_FORMAT;
 const FILE_CACHE = COPY_PREFIX + 'files';

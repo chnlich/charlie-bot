@@ -7,6 +7,7 @@ use axum::response::Response;
 use charliebot_compat::{responses, routing};
 use charliebot_registry::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
+use charliebot_usage::ExtUsageSnapshot;
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -30,6 +31,20 @@ async fn get_ext_usage() -> Response {
   match snapshot(panel(), UtcDateTime::now()) {
     Ok(snapshot) => responses::json(StatusCode::OK, &snapshot),
     Err(error) => responses::json(StatusCode::INTERNAL_SERVER_ERROR, &json!({"error": format!("{error:#}")})),
+  }
+}
+
+/// The reader the chat page's first screen takes its external-usage snapshot from: the body `get_ext_usage` answers
+/// with, read from the same panel.
+pub fn panel_snapshot() -> Arc<dyn ExtUsageSnapshot> {
+  Arc::new(PanelSnapshot)
+}
+
+struct PanelSnapshot;
+
+impl ExtUsageSnapshot for PanelSnapshot {
+  fn body(&self, now: UtcDateTime) -> anyhow::Result<Value> {
+    snapshot(panel(), now)
   }
 }
 

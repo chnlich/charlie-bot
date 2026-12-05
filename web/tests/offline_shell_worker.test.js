@@ -21,7 +21,7 @@ const LIST_URL = ORIGIN + '/api/sessions/?compact=1&screen=1&active=' + SESSION;
 
 const WAIT_CAP_MS = 400;
 // The copies sit in the data cache named for the copy format; the shell sits in the shell cache named for the release.
-const DATA_CACHE = 'last-state-data-1';
+const DATA_CACHE = 'last-state-data-2';
 const SHELL_CACHE = 'last-state-shell-v1';
 async function openStores(h) {
   return {copies: await h.caches.api.open(DATA_CACHE), shells: await h.caches.api.open(SHELL_CACHE)};

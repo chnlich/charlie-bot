@@ -18,7 +18,9 @@ import test, {after, before} from 'node:test';
 import {createRequire} from 'node:module';
 
 const require = createRequire(import.meta.url);
-const {SESSION_ID, launchChrome, openPage, startFixtureServer, stopChrome, until} = require('./session_page_fixture');
+const {
+  SESSION_ID, launchChrome, openPage, renderJinja, startFixtureServer, stopChrome, until,
+} = require('./session_page_fixture');
 
 // One Chrome serves the file's cases; each case opens its own page and closes it.
 let profileDir = null;
@@ -506,31 +508,73 @@ for (const viewport of SCROLL_BUTTON_WINDOWS) {
 
 // The session header's split row. From 769 to 964 px the first row holds the title, the backend switch and the running
 // badge, and the second row holds the usage cell, Compact, the events link and the tabs (styles.css and session-header-row.js).
-// The Fold's inner windows are the touch sizes of dev/window-sizes.json in that range. The desktop 1024 px window keeps
+// The split range is the bounds of the media query that sets --split-header-row in styles.css. The touch sizes of
+// dev/window-sizes.json inside it are measured, and so are the two bounds. The desktop 1024 px window keeps
 // main's header, which the test checks against the same page with session-header-row.js left out.
 const SIDEBAR_PX = 326;
-const HEADER_SPLIT_WINDOWS = JSON.parse(fs.readFileSync(new URL('../../dev/window-sizes.json', import.meta.url), 'utf8'))
-  .filter((size) => size.touch && size.width > 768 && size.width <= 964);
+const SPLIT_RANGE = (() => {
+  const css = fs.readFileSync(new URL('../static/css/styles.css', import.meta.url), 'utf8');
+  const match = /@media \(min-width: (\d+)px\) and \(max-width: (\d+)px\) \{\s*:root \{ --split-header-row: 1; \}/
+    .exec(css);
+  if (!match) throw new Error('styles.css has no media query that sets --split-header-row');
+  return {min: Number(match[1]), max: Number(match[2])};
+})();
+const LISTED_SPLIT_WINDOWS = JSON.parse(
+  fs.readFileSync(new URL('../../dev/window-sizes.json', import.meta.url), 'utf8'))
+  .filter((size) => size.touch && size.width >= SPLIT_RANGE.min && size.width <= SPLIT_RANGE.max);
+// The range's two bounds take the height of a listed window.
+const HEADER_SPLIT_WINDOWS = [
+  {width: SPLIT_RANGE.min, height: LISTED_SPLIT_WINDOWS[0].height},
+  ...LISTED_SPLIT_WINDOWS,
+  {width: SPLIT_RANGE.max, height: LISTED_SPLIT_WINDOWS[0].height},
+];
 const HEADER_ROW_SCRIPT = fs.readFileSync(new URL('../static/js/session-header-row.js', import.meta.url), 'utf8');
 const CONCURRENCY_CSS = fs.readFileSync(new URL('../static/css/concurrency-badge.css', import.meta.url), 'utf8');
 const SESSION_TITLE = '1652: CharlieBot Session Manager Role';
+// The 87-character name the layout's long-name case measures, and the longest name the widest reading holds.
+const LONG_SESSION_TITLE = 'Choice answers: the switch keeps its room while a long session name is cut short at 859';
 const LONG_TITLE = 'Choice answers: one-click replies for Chao, with each reply sent from the page and kept in the session';
 const BACKEND_LABEL = 'Human communication → CC · Opus · claude-opus-5-5';
 const TAB_BUTTONS = '<button onclick="openPlansTab()" id="btn-chat-plans" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Plans</button>'
   + '<button onclick="openTerminalTab()" id="btn-terminal" class="tab-btn px-3 py-2 text-sm rounded-lg font-medium transition-colors text-slate-400 hover:text-slate-200">Terminal</button>';
-// The two readings: the page's usual cell, and the widest reading 03c6b9c9ed's commit names, with a two-digit badge.
-// `rows` is the header's height in rows the plan names for the reading: the usual reading holds two rows, and the widest
-// one may wrap the tabs to a third row where the window is narrow.
-const HEADER_READINGS = [
-  {name: 'the 1652 session at its usual reading', title: SESSION_TITLE, usage: '62%', cost: '$4.12', count: '19 running',
-    rows: 2},
-  {name: 'the longest session name at the widest reading', title: LONG_TITLE, usage: '999k / 1000k',
-    cost: '$11,475.00', count: '88 running', rows: null},
+// The rule's numbers in px: the title's cap, its floor (8 rem), the switch's width beside the badge at the cap, and the
+// live badge's width with its dot and gap.
+const TITLE_CAP_PX = 203;
+const TITLE_FLOOR_PX = 128;
+const SWITCH_AT_CAP_PX = 181;
+const LIVE_BADGE_PX = 109;
+// The header's height: the usual reading holds two rows where the second row fits, and three rows where it does not.
+const TWO_ROWS_PX = 81;
+const THREE_ROWS_PX = 107;
+// The readings: the usual cell, and the widest reading 03c6b9c9ed's commit names, with a two-digit badge.
+const USUAL_READING = {usage: '62%', cost: '$4.12', count: '19 running'};
+const WIDEST_READING = {usage: '999k / 1000k', cost: '$11,475.00', count: '88 running'};
+// The cases each split window measures: both names at the usual reading, each with and without the badge, and the
+// longest name at the widest reading.
+const HEADER_CASES = [
+  {name: 'the 1652 session at its usual reading', title: SESSION_TITLE, reading: USUAL_READING, badge: true},
+  {name: 'the 87-character session name at its usual reading', title: LONG_SESSION_TITLE, reading: USUAL_READING,
+    badge: true},
+  {name: 'the 1652 session without the badge', title: SESSION_TITLE, reading: USUAL_READING, badge: false},
+  {name: 'the 87-character session name without the badge', title: LONG_SESSION_TITLE, reading: USUAL_READING,
+    badge: false},
+  {name: 'the longest session name at the widest reading', title: LONG_TITLE, reading: WIDEST_READING, badge: true},
 ];
+
+// The running badge as the live partial renders it: the dot icon, then the count. Without the badge its content is
+// hidden and its box kept, so the row keeps the room the badge takes.
+function badgeSlotHtml(count, shown) {
+  const style = shown ? '' : ' style="visibility:hidden"';
+  const markup = '<div class="cb-slot"' + style + '><div class="cb-anchor">'
+    + '<button id="concurrency-badge" class="cb-badge" type="button">'
+    + "{{ icon('dot', 7, 'cb-dot') }}"
+    + `<span id="concurrency-count">${count}</span></button></div></div>`;
+  return renderJinja(markup);
+}
 
 // The header parts the fixture omits (its partials are stripped): the usage cell's text, the backend switch's label, the
 // Plans and Terminal tabs and the running badge, each with the classes its partial gives it.
-function headerPartsScript({title, usage, cost, count}) {
+function headerPartsScript({title, usage, cost, count, badge}) {
   return `(() => {
     document.getElementById('header-session-name').textContent = ${JSON.stringify(title)};
     document.getElementById('usage-indicator').classList.remove('hidden');
@@ -546,7 +590,7 @@ function headerPartsScript({title, usage, cost, count}) {
     document.getElementById('backend-badge').append(select);
     document.getElementById('tab-buttons').insertAdjacentHTML('afterbegin', ${JSON.stringify(TAB_BUTTONS)});
     document.querySelector('main > header > .header-controls').insertAdjacentHTML('beforeend',
-      ${JSON.stringify(`<div class="cb-slot"><div class="cb-anchor"><button id="concurrency-badge" class="cb-badge" type="button"><span id="concurrency-count">${count}</span></button></div></div>`)});
+      ${JSON.stringify(badgeSlotHtml(count, badge))});
     const style = document.createElement('style');
     style.textContent = ${JSON.stringify(CONCURRENCY_CSS)};
     document.head.append(style);
@@ -584,11 +628,12 @@ const HEADER_MEASURE = `(() => {
 
 // Opens the session page at one window with the sidebar's width taken from the window, adds the header parts and, when
 // asked, the script. `resizeTo` changes the window after the script ran, to test the way back to main's header.
-async function measureHeader({width, height, touch = false, title = SESSION_TITLE, reading = HEADER_READINGS[0],
-  withScript = true, resizeTo = null}) {
+async function measureHeader({width, height, touch = false, title = SESSION_TITLE, reading = USUAL_READING,
+  badge = true, withScript = true, resizeTo = null}) {
   return withSessionPage({width, height, usage: {providers: {}}, bound: false, mainWidth: width - SIDEBAR_PX, touch},
     async (page) => {
-      await page.evaluate(headerPartsScript({title, usage: reading.usage, cost: reading.cost, count: reading.count}));
+      const parts = {title, usage: reading.usage, cost: reading.cost, count: reading.count, badge};
+      await page.evaluate(headerPartsScript(parts));
       if (withScript) await page.evaluate(HEADER_ROW_SCRIPT);
       await new Promise((resolve) => setTimeout(resolve, 200));
       if (resizeTo !== null) {
@@ -601,10 +646,13 @@ async function measureHeader({width, height, touch = false, title = SESSION_TITL
     });
 }
 
-function assertSplitHeader(m, width, reading) {
+// The first row at a split window. The title takes its own width up to its cap, between 8 rem and 203 px, and the
+// switch takes the rest after the title and the badge's slot: the margin before the badge and the badge's box. The slot
+// keeps its room without the badge, so the title and the switch are the same with the badge and without it.
+function assertSplitHeader(m, width, c) {
   const {title, usage, backend, badge} = m.parts;
   const contentWidth = m.header.w - m.header.padL - m.header.padR;
-  const label = `${width} px with ${reading.name}`;
+  const label = `${width} px with ${c.name}`;
   assert.equal(m.split, true, `the header takes the split row at ${label}`);
   assert.equal(m.scrollWidth - m.clientWidth, 0, `no sideways scroll at ${label}`);
   for (const [name, part] of Object.entries(m.parts)) {
@@ -614,33 +662,35 @@ function assertSplitHeader(m, width, reading) {
   const titleCenter = (title.t + title.b) / 2;
   const badgeCenter = (badge.t + badge.b) / 2;
   assert.ok(Math.abs(badgeCenter - titleCenter) <= 16, `the running badge sits on the title line at ${label}`);
+  assert.ok(Math.abs(badge.w - LIVE_BADGE_PX) <= 1,
+    `the badge is ${badge.w} px, not the live badge's ${LIVE_BADGE_PX} px at ${label}`);
   assert.ok(usage.t > title.b - 1, `the usage cell starts the second row at ${label}`);
-  // The title and the switch fill the first row beside the badge, with 8 px between the switch and the badge.
-  const rowRemainder = contentWidth - 8 - badge.w;
-  assert.ok(Math.abs(title.w + backend.w - rowRemainder) <= 1,
-    `title ${title.w} + switch ${backend.w} is ${title.w + backend.w}, not the ${rowRemainder} px the first row leaves`);
-  // The switch keeps the width it has with the badge absent: the title's natural width, capped so the switch keeps its
-  // reserve, 182 px or the row less 15 rem when the row is narrower (styles.css, the split row's title max-width).
-  const reserve = Math.min(182, contentWidth - 240);
-  const keep = contentWidth - Math.min(m.titleNatural, contentWidth - reserve);
-  assert.ok(Math.abs(backend.w - keep) <= 1,
-    `the switch is ${backend.w} px, not the ${keep} px it keeps without the badge at ${label}`);
-  // Two rows are 81 px and three are 107 px at these windows.
-  if (reading.rows === 2) {
-    assert.ok(Math.abs(m.header.h - 81) <= 1, `the usual reading's header is ${m.header.h} px tall at ${label}`);
+  const room = contentWidth - (badge.r - backend.r);
+  const cap = Math.min(Math.max(room - SWITCH_AT_CAP_PX, TITLE_FLOOR_PX), TITLE_CAP_PX);
+  const expectedTitle = Math.min(m.titleNatural, cap);
+  assert.ok(Math.abs(title.w - expectedTitle) <= 1,
+    `the title is ${title.w} px, the rule gives ${expectedTitle} px at ${label}`);
+  assert.ok(Math.abs(title.w + backend.w - room) <= 1,
+    `title ${title.w} + switch ${backend.w} is ${title.w + backend.w}, not the ${room} px the row leaves at ${label}`);
+  if (width === SPLIT_RANGE.min) {
+    assert.ok(Math.abs(m.header.h - THREE_ROWS_PX) <= 1,
+      `the header is ${m.header.h} px tall at ${label}, not three rows`);
+  } else if (c.reading === USUAL_READING) {
+    assert.ok(Math.abs(m.header.h - TWO_ROWS_PX) <= 1,
+      `the usual reading's header is ${m.header.h} px tall at ${label}`);
   } else {
-    assert.ok(Math.abs(m.header.h - 81) <= 1 || Math.abs(m.header.h - 107) <= 1,
+    assert.ok(Math.abs(m.header.h - TWO_ROWS_PX) <= 1 || Math.abs(m.header.h - THREE_ROWS_PX) <= 1,
       `the header is ${m.header.h} px tall at ${label}`);
   }
 }
 
 for (const size of HEADER_SPLIT_WINDOWS) {
-  for (const reading of HEADER_READINGS) {
-    test(`the session header splits into two rows at ${size.width}x${size.height} with ${reading.name}`,
+  for (const c of HEADER_CASES) {
+    test(`the session header's split row at ${size.width}x${size.height} with ${c.name}`,
       {timeout: 120000}, async () => {
-        const m = await measureHeader({width: size.width, height: size.height, touch: true, reading,
-          title: reading.title});
-        assertSplitHeader(m, size.width, reading);
+        const m = await measureHeader({width: size.width, height: size.height, touch: true, title: c.title,
+          reading: c.reading, badge: c.badge});
+        assertSplitHeader(m, size.width, c);
       });
   }
 }

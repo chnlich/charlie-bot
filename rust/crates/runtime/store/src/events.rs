@@ -243,6 +243,7 @@ impl Store {
       node_state_full_folds: self.history_work.node_state_full_folds.load(Ordering::Relaxed),
       node_state_folded_events: self.history_work.node_state_folded_events.load(Ordering::Relaxed),
       run_event_bytes_read: self.history_work.run_event_bytes_read.load(Ordering::Relaxed),
+      stored_events_parsed: self.history_work.stored_events_parsed.load(Ordering::Relaxed),
     }
   }
 
@@ -1427,7 +1428,7 @@ pub(crate) fn visit_file_facts_between<T>(
   Ok((value, walk.examined()))
 }
 
-fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
+pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
   match fsutil::read_or_map_file(path) {
     Ok(map) => Ok(map),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1435,7 +1436,7 @@ fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
   }
 }
 
-struct ReverseFactLines<'a> {
+pub(crate) struct ReverseFactLines<'a> {
   bytes: &'a [u8],
   pos: usize,
   /// The lowest byte the walk reads: a line boundary, or 0 for a whole file.
@@ -1447,7 +1448,7 @@ struct ReverseFactLines<'a> {
 }
 
 impl<'a> ReverseFactLines<'a> {
-  fn new(bytes: &'a [u8], floor: u64, end: u64) -> Self {
+  pub(crate) fn new(bytes: &'a [u8], floor: u64, end: u64) -> Self {
     let top = usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
     let floor = usize::try_from(floor).expect("a mapped file offset fits in usize");
     Self {
@@ -1460,7 +1461,7 @@ impl<'a> ReverseFactLines<'a> {
     }
   }
 
-  fn next_line(&mut self) -> Option<&'a [u8]> {
+  pub(crate) fn next_line(&mut self) -> Option<&'a [u8]> {
     while self.pos > self.floor {
       let pos = self.pos;
       let newline = memchr::memrchr(b'\n', &self.bytes[self.floor..pos]).map(|index| self.floor + index);

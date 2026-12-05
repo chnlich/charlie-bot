@@ -188,6 +188,8 @@ pub struct HistoryWork {
   pub node_state_folded_events: u64,
   /// Run event-log bytes parsed for the worker transcript rebuilds.
   pub run_event_bytes_read: u64,
+  /// Stored events parsed by a bounded walk of a session's history (`stored_walk`), each a line that named its needle.
+  pub stored_events_parsed: u64,
 }
 
 #[derive(Default)]
@@ -201,6 +203,7 @@ pub(crate) struct HistoryWorkCounters {
   pub(crate) node_state_full_folds: AtomicU64,
   pub(crate) node_state_folded_events: AtomicU64,
   pub(crate) run_event_bytes_read: AtomicU64,
+  pub(crate) stored_events_parsed: AtomicU64,
 }
 
 /// The sessions directory's entry names at the root signature that produced them (`_dir_names_memo`).

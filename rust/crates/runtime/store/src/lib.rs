@@ -50,6 +50,7 @@ mod session_events;
 pub mod session_fork;
 pub mod sidebar_state;
 mod store;
+mod stored_walk;
 pub mod streaming;
 pub mod task_child;
 pub mod task_node_absence;

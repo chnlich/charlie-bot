@@ -2491,6 +2491,7 @@ mod tests {
       node_state_full_folds: after.node_state_full_folds - before.node_state_full_folds,
       node_state_folded_events: after.node_state_folded_events - before.node_state_folded_events,
       run_event_bytes_read: after.run_event_bytes_read - before.run_event_bytes_read,
+      stored_events_parsed: after.stored_events_parsed - before.stored_events_parsed,
     }
   }
 

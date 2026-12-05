@@ -54,31 +54,40 @@ fn thread_of(platform: &dyn ListenerPlatform, block: &Value) -> Option<String> {
   (platform.place().thread_of)(block)
 }
 
-/// Whether a stored message of `platform` (block name `name`) in thread `thread` is a person's, not the operator's.
-fn thread_has_person(
-  features: &FeatureContext,
-  platform: &dyn ListenerPlatform,
-  name: &str,
-  events: &[Value],
-  thread: &str,
-) -> Result<bool> {
-  for event in events {
-    let Some(block) = event.get(name).filter(|block| block.is_object()) else {
-      continue;
-    };
-    let in_thread = thread_of(platform, block).as_deref() == Some(thread);
-    if in_thread && author_of(features, platform, block)? == Author::Person {
-      return Ok(true);
-    }
-  }
-  Ok(false)
-}
-
 /// A thread a run concerns: the block name of the platform that holds it, the platform, and the thread's id.
 struct ConcernedThread {
   name: &'static str,
   platform: Arc<dyn ListenerPlatform>,
   thread: String,
+}
+
+/// Whether the stored event `event` is a person's message in `thread`, not the operator's and not a bot's.
+fn is_person_message_in_thread(features: &FeatureContext, thread: &ConcernedThread, event: &Value) -> Result<bool> {
+  let Some(block) = event.get(thread.name).filter(|block| block.is_object()) else {
+    return Ok(false);
+  };
+  let in_thread = thread_of(thread.platform.as_ref(), block).as_deref() == Some(thread.thread.as_str());
+  Ok(in_thread && author_of(features, thread.platform.as_ref(), block)? == Author::Person)
+}
+
+/// Whether the session's stored history holds a person's message in `thread`. The walk parses only the stored lines
+/// that name the thread's platform block, newest first, and stops at the first person's message in the thread.
+fn thread_has_person(features: &FeatureContext, session_id: &str, thread: &ConcernedThread) -> Result<bool> {
+  let needle = serde_json::to_string(thread.name)?;
+  let person = features.store.visit_stored_events_from_end(session_id, needle.as_bytes(), |event| {
+    is_person_message_in_thread(features, thread, &event.event_value()).map(|person| person.then_some(())).transpose()
+  })?;
+  Ok(person.transpose()?.is_some())
+}
+
+/// The stored event with id `event_id`, found by a walk that parses only the stored lines that name that id.
+fn stored_event(features: &FeatureContext, session_id: &str, event_id: &str) -> Result<Option<Value>> {
+  let needle = serde_json::to_string(event_id)?;
+  let event = features.store.visit_stored_events_from_end(session_id, needle.as_bytes(), |event| {
+    let value = event.event_value();
+    (value.get("id").and_then(Value::as_str) == Some(event_id)).then_some(value)
+  })?;
+  Ok(event)
 }
 
 /// Whether `event` is a web message, the operator's own input from the web UI.
@@ -108,20 +117,18 @@ fn listened_threads(
   Ok(threads)
 }
 
-/// Whether run `run_id` of `session_id` is read-only. A run whose inputs are all the operator's is a full turn. Any
-/// other run is read-only when a thread it concerns holds a stored message from a person other than the operator.
+/// Whether run `run_id` of `session_id` is read-only. A run whose inputs are all the operator's is a full turn, and so
+/// is a run that concerns no thread. Any other run is read-only when a thread it concerns holds a stored message from a
+/// person other than the operator. The check reads each input by id and, per concerned thread, only the stored lines
+/// of that thread's platform, so no gate call copies the session's history.
 pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &str) -> Result<bool> {
   let run = features.store.read_run_sync(session_id, run_id)?.context("the run record is missing")?;
-  let events: Vec<Value> =
-    features.store.load_all_facts_view_sync(session_id)?.iter().map(|event| event.event_value()).collect();
   let platforms: Vec<(&'static str, Arc<dyn ListenerPlatform>)> = listener_platforms().collect();
   let mut operator_only = true;
   let mut needs_listened_threads = false;
   let mut concerned = Vec::new();
   for input in &run.input_event_ids {
-    let event = events
-      .iter()
-      .find(|event| event.get("id").and_then(Value::as_str) == Some(input.as_str()))
+    let event = stored_event(features, session_id, input)?
       .with_context(|| format!("run {run_id} claims input {input}, which session {session_id} does not hold"))?;
     let mut platform_input = false;
     for (name, platform) in &platforms {
@@ -136,7 +143,7 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
         .with_context(|| format!("input {input} is a {name} message that names no thread"))?;
       concerned.push(ConcernedThread { name, platform: Arc::clone(platform), thread });
     }
-    if !platform_input && !is_web_message(event) {
+    if !platform_input && !is_web_message(&event) {
       operator_only = false;
       needs_listened_threads = true;
     }
@@ -148,7 +155,7 @@ pub async fn is_read_only(features: &FeatureContext, session_id: &str, run_id: &
     concerned.extend(listened_threads(features, session_id, &platforms)?);
   }
   for thread in &concerned {
-    if thread_has_person(features, thread.platform.as_ref(), thread.name, &events, &thread.thread)? {
+    if thread_has_person(features, session_id, thread)? {
       return Ok(true);
     }
   }
@@ -229,7 +236,7 @@ mod tests {
   use charliebot_registry::store_hooks::store_hooks;
   use charliebot_registry::{FeatureContext, Registry, StartupState};
   use charliebot_store::listener_files::{self, ListenerFile};
-  use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec};
+  use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
   use charliebot_store::{ChatEvent, CreateTask, Store, TaskCaller};
   use charliebot_tasks::completion::TaskCompletion;
   use charliebot_tasks::turn_merge;
@@ -737,5 +744,79 @@ mod tests {
     let caller = home.launch_run("run-web-listened", events, &["evt-web"]).await;
 
     assert!(!home.refused(&caller).await, "the operator's web message is the whole run's input");
+  }
+
+  /// Events that name no platform and no run input: the bulk of a session's history that a gate call must not read.
+  fn filler(count: usize) -> Vec<Value> {
+    (0..count)
+      .map(|index| json!({"id": format!("evt-filler-{index}"), "type": "agent_message", "content": "filler"}))
+      .collect()
+  }
+
+  const FILLER_EVENTS: usize = 200;
+
+  #[tokio::test]
+  async fn a_non_thread_session_reads_no_full_history_on_either_gate_path() {
+    let home = Home::new().await;
+    let mut events = filler(FILLER_EVENTS);
+    events.push(scheduled_trigger("evt-schedule"));
+    let caller = home.launch_run("run-no-thread", events, &["evt-schedule"]).await;
+    let before = home.features.store.history_work();
+
+    assert!(!home.refused(&caller).await, "a trigger in a session that listens to no thread is a full turn");
+    assert!(!charliebot_registry::colleague_gate::run_read_only(&home.features, SESSION, "run-no-thread").await);
+
+    let after = home.features.store.history_work();
+    assert_eq!(after.event_history_views, before.event_history_views, "neither gate path loads the full history");
+    assert_eq!(after.stored_events_parsed - before.stored_events_parsed, 2, "each path parses only the input's line");
+  }
+
+  #[tokio::test]
+  async fn a_thread_check_stops_at_the_first_person_and_parses_no_filler() {
+    let home = Home::new().await;
+    let mut events = filler(FILLER_EVENTS);
+    events.extend([
+      bot_post("evt-older-b", "B"),
+      sent_by("evt-colleague", THREAD_A, COLLEAGUE),
+      bot_post("evt-alert", THREAD_A),
+    ]);
+    let caller = home.launch_run("run-thread-walk", events, &["evt-alert"]).await;
+    let before = home.features.store.history_work();
+
+    assert!(home.refused(&caller).await, "a colleague wrote in thread A, the alert's thread");
+
+    let after = home.features.store.history_work();
+    assert_eq!(after.event_history_views, before.event_history_views, "the thread check loads no full history");
+    // The input lookup parses the alert. The thread check parses the alert, then the colleague's message, where it
+    // stops: the filler and the older post in thread B are never parsed.
+    assert_eq!(after.stored_events_parsed - before.stored_events_parsed, 3);
+  }
+
+  #[tokio::test]
+  async fn a_colleagues_message_in_the_archive_makes_the_run_read_only() {
+    let home = Home::new().await;
+    home
+      .features
+      .store
+      .append_chat_event(SESSION, sent_by("evt-colleague", THREAD_A, COLLEAGUE))
+      .await
+      .expect("the colleague's message appends");
+    // The archive takes the log's prefix up to the cutoff, so a far-future cutoff moves the colleague's message and the
+    // setup events out of the live log.
+    let cutoff = UtcDateTime::parse("2999-01-01T00:00:00Z").expect("the cutoff parses");
+    let archive = home
+      .features
+      .store
+      .archive_events_before(SESSION, cutoff)
+      .await
+      .expect("the archive is written")
+      .expect("the colleague's message moves to the archive");
+    let archived = std::fs::read_to_string(&archive).expect("the archive file");
+    assert!(archived.contains("evt-colleague"), "the colleague's message is archived, not live");
+
+    let caller = home.launch_run("run-archived-thread", vec![bot_post("evt-alert", THREAD_A)], &["evt-alert"]).await;
+    assert!(home.refused(&caller).await, "the archived colleague message in the alert's thread is still stored");
+    let archived_input = home.launch_run("run-archived-input", vec![], &["evt-colleague"]).await;
+    assert!(home.refused(&archived_input).await, "an input held only in the archive is found, and it is a colleague's");
   }
 }

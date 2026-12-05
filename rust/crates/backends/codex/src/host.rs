@@ -2,10 +2,9 @@
 
 use std::path::PathBuf;
 
-pub use charliebot_agents::cli_base::CliHost as CodexHost;
+use charliebot_core::home::CODEX_HOME_DIR_NAME;
 
-/// The codex home's directory name under a home directory: `~/.codex` holds the rollouts and the run profiles.
-pub const CODEX_HOME_DIR_NAME: &str = ".codex";
+pub use charliebot_agents::cli_base::CliHost as CodexHost;
 
 /// `~/.codex` of `host`: the codex home that holds the rollouts. The user-local bin directory is
 /// [`charliebot_agents::cli_base::user_local_bin`] of the same home.

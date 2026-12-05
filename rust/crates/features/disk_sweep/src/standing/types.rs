@@ -8,12 +8,14 @@ use chrono::{DateTime, Utc};
 
 use crate::config::ClassName;
 
-/// What a selection reads besides the config: the time the age lines are measured at, and the uid whose `tmp` entries
-/// it admits. The caller passes the real values; a test passes its own.
-#[derive(Clone, Copy, Debug)]
+/// What a selection reads besides the config: the time the age lines are measured at, the uid whose `tmp` entries it
+/// admits, and the profile home. The guards read the home's sessions, pending triggers, host config and cron files.
+/// The caller passes the real values; a test passes its own.
+#[derive(Clone, Debug)]
 pub struct Inputs {
   pub now: DateTime<Utc>,
   pub uid: u32,
+  pub home: PathBuf,
 }
 
 /// A path that a class admits and whose guards, age line and proof keep.

@@ -28,7 +28,7 @@ use crate::git::{decode_error, run_git};
 pub(super) fn select(
   settings: &ClassConfig,
   protected: &[PathBuf],
-  inputs: Inputs,
+  inputs: &Inputs,
   deadline: &Deadline,
 ) -> Result<ClassScan> {
   let class = ClassName::ScriptsRebuildable;

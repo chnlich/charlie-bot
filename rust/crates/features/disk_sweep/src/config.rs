@@ -54,6 +54,7 @@ pub enum ClassName {
   ScriptsRebuildable,
   PkgCaches,
   ReleaseLogs,
+  Transcripts,
   ImproveEvidence,
   /// Linked worktrees of finished tasks. Its selection reads run records, not a root's children, so it takes no `roots`
   /// and no `unchanged_hours`.
@@ -69,6 +70,7 @@ impl ClassName {
       Self::ScriptsRebuildable => "scripts_rebuildable",
       Self::PkgCaches => "pkg_caches",
       Self::ReleaseLogs => "release_logs",
+      Self::Transcripts => "transcripts",
       Self::ImproveEvidence => "improve_evidence",
       Self::TaskWorktrees => "task_worktrees",
     }

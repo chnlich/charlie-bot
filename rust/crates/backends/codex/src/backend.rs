@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_core::home::CODEX_HOME_DIR_NAME;
 use charliebot_core::paths::HOME_ENV;
 use charliebot_core::proc_status;
 use charliebot_core::str_methods;
@@ -24,7 +25,6 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::host::CODEX_HOME_DIR_NAME;
 use super::options::CodexOptions;
 use super::text::is_truthy;
 use super::translate::{CodexTranslator, FILE_WRITE};

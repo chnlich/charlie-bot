@@ -33,6 +33,9 @@ pub fn display_dir(relative: &str) -> String {
 /// `CLAUDE_CONFIG_DIR` names a path in place of, and an excluded name wherever a profile backup meets one.
 pub const CLAUDE_CONFIG_DIR_NAME: &str = ".claude";
 
+/// The codex home's directory name under a home directory: `~/.codex` holds the rollouts and the run profiles.
+pub const CODEX_HOME_DIR_NAME: &str = ".codex";
+
 /// The profile's opencode store directory name, under the profile home.
 pub const OPENCODE_DIR_NAME: &str = "opencode";
 /// The `data` directory under the OpenCode store, which OpenCode itself lays out as its `XDG_DATA_HOME`.

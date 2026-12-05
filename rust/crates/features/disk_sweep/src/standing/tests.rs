@@ -20,8 +20,16 @@ fn fixed_now() -> DateTime<Utc> {
   DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)
 }
 
+/// The committed profile home with an empty `sessions` directory and no records, which the guards read as empty.
+const EMPTY_HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/empty_home");
+
 fn fixed_inputs() -> Inputs {
-  Inputs { now: fixed_now(), uid: current_uid() }
+  inputs_at(Path::new(EMPTY_HOME))
+}
+
+/// The inputs of a selection whose profile home is `home`.
+fn inputs_at(home: &Path) -> Inputs {
+  Inputs { now: fixed_now(), uid: current_uid(), home: home.to_path_buf() }
 }
 
 /// A deadline that never passes in these tests.
@@ -95,10 +103,12 @@ fn make_tree(path: &Path) -> PathBuf {
   path.to_path_buf()
 }
 
+/// A scratch base with a `root` directory and a `home/sessions` directory, so every guard has its records to read.
 fn temp_root() -> (TempDir, PathBuf) {
   let base = tempdir().unwrap();
   let root = base.path().join("root");
   fs::create_dir_all(&root).unwrap();
+  fs::create_dir_all(base.path().join("home").join("sessions")).unwrap();
   (base, root)
 }
 
@@ -870,4 +880,257 @@ fn test_an_unreadable_process_guard_entry_stops_the_run_and_removes_nothing() {
   assert!(outcome.stopped.as_deref().is_some_and(|reason| reason.contains("4242")));
   assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::NotRun)]);
   assert!(old.is_dir());
+}
+
+/// A UUID that a codex rollout file name ends in, which no record names.
+const UNNAMED_ID: &str = "11111111-2222-3333-4444-555555555555";
+/// The ids that session and run records name in the resume-guard tests.
+const NAMED_CLAUDE_ID: &str = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+const NAMED_CODEX_ID: &str = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+const UNNAMED_CLAUDE_ID: &str = "22222222-3333-4444-5555-666666666666";
+
+/// A section with one `transcripts` class over `roots` at its real age line of 168 hours.
+fn transcripts_section(roots: &[PathBuf]) -> DiskSweepConfig {
+  let roots: Vec<String> = roots.iter().map(|root| root.display().to_string()).collect();
+  section(json!({"transcripts": {"roots": roots, "unchanged_hours": 168}}))
+}
+
+/// A step that breaks one record of a fixture home, named by the home directory it receives.
+type Break = fn(&Path);
+
+/// A codex rollout file named by `id` under `sessions`, last changed `days` days before the fixed clock.
+fn codex_rollout(sessions: &Path, id: &str, days: i64) -> PathBuf {
+  let directory = sessions.join("2026").join("11").join("01");
+  fs::create_dir_all(&directory).unwrap();
+  let path = directory.join(format!("rollout-2026-11-01T10-00-00-{id}.jsonl"));
+  fs::write(&path, b"{}\n").unwrap();
+  set_mtime(&path, days_before_now(days));
+  path
+}
+
+/// A Claude transcript `<cwd>/<session>.jsonl` with its sidecar directory `<cwd>/<session>/`, which holds a subagent
+/// transcript. Both were last changed `days` days before the fixed clock. Returns the transcript and the sidecar.
+fn claude_transcript(cwd: &Path, session: &str, days: i64) -> (PathBuf, PathBuf) {
+  fs::create_dir_all(cwd).unwrap();
+  let transcript = cwd.join(format!("{session}.jsonl"));
+  fs::write(&transcript, b"{}\n").unwrap();
+  let sidecar = cwd.join(session);
+  fs::create_dir_all(sidecar.join("subagents")).unwrap();
+  fs::write(sidecar.join("subagents").join("agent.jsonl"), b"{}\n").unwrap();
+  set_tree_mtime(&sidecar, days_before_now(days));
+  set_mtime(&transcript, days_before_now(days));
+  (transcript, sidecar)
+}
+
+/// A home whose one session and run records are valid, and one old codex rollout under `root` that names no id. Returns
+/// the rollout and a section that selects the codex transcripts under `root`.
+fn record_fixture(base: &Path, root: &Path) -> (PathBuf, DiskSweepConfig) {
+  let session = base.join("home").join("sessions").join("sid");
+  let run = session.join("data").join("runs").join("run1");
+  fs::create_dir_all(&run).unwrap();
+  fs::write(session.join("metadata.json"), "{}").unwrap();
+  fs::write(run.join("metadata.json"), r#"{"id":"run1","session_id":"sid"}"#).unwrap();
+  let sessions = root.join(".codex").join("sessions");
+  let rollout = codex_rollout(&sessions, UNNAMED_ID, 10);
+  (rollout, transcripts_section(&[sessions]))
+}
+
+#[test]
+fn test_a_failed_record_read_fails_the_run_and_selects_no_transcript() {
+  // Each break leaves the intact fixture's transcript selectable, so the failure is the only reason nothing is selected.
+  let breaks: [(&str, Break); 3] = [
+    ("a session record that is not JSON", |home: &Path| {
+      fs::write(home.join("sessions").join("sid").join("metadata.json"), "{").unwrap();
+    }),
+    ("a sessions directory that is missing", |home: &Path| {
+      fs::remove_dir_all(home.join("sessions")).unwrap();
+    }),
+    ("a run record that is not text", |home: &Path| {
+      let record = home.join("sessions").join("sid").join("data").join("runs").join("run1").join("metadata.json");
+      fs::write(record, [0xff, 0xfe]).unwrap();
+    }),
+  ];
+  for (name, break_record) in breaks {
+    let (base, root) = temp_root();
+    let (rollout, config) = record_fixture(base.path(), &root);
+    let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
+    assert_eq!(candidate_paths(&selections, ClassName::Transcripts), vec![rollout], "{name}: intact fixture");
+
+    break_record(&base.path().join("home"));
+    assert!(select(&config, inputs_at(&base.path().join("home"))).is_err(), "{name} fails the run");
+  }
+}
+
+#[test]
+fn test_an_unreadable_trigger_cron_file_or_host_config_fails_the_run() {
+  let breaks: [(&str, Break); 3] = [
+    ("a trigger file that cannot be read", |home: &Path| {
+      let triggers = home.join("sessions").join("sid").join("triggers");
+      fs::create_dir_all(&triggers).unwrap();
+      symlink(triggers.join("missing.json"), triggers.join("broken.json")).unwrap();
+    }),
+    ("a cron file that is not YAML", |home: &Path| {
+      let cron = home.join("config.d").join("cron.d");
+      fs::create_dir_all(&cron).unwrap();
+      fs::write(cron.join("job.yaml"), "job: [unclosed").unwrap();
+    }),
+    ("a host config that is not YAML", |home: &Path| {
+      fs::write(home.join("config.yaml"), "key: [unclosed").unwrap();
+    }),
+  ];
+  for (name, break_read) in breaks {
+    let (base, root) = temp_root();
+    let candidate = make_tree(&root.join("old"));
+    set_tree_mtime(&candidate, days_before_now(5));
+    let config = section_for("scripts_dirs", &[&root], 72);
+    break_read(&base.path().join("home"));
+    assert!(select(&config, inputs_at(&base.path().join("home"))).is_err(), "{name} fails the run");
+  }
+}
+
+#[test]
+fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_is_selected() {
+  let (base, root) = temp_root();
+  let session = base.path().join("home").join("sessions").join("sid");
+  let run = session.join("data").join("runs").join("run1");
+  fs::create_dir_all(&run).unwrap();
+  fs::write(session.join("metadata.json"), json!({"cc_session_id": NAMED_CLAUDE_ID}).to_string()).unwrap();
+  let run_record = json!({"id": "run1", "session_id": "sid", "native_session_id": NAMED_CODEX_ID});
+  fs::write(run.join("metadata.json"), run_record.to_string()).unwrap();
+
+  let cwd = root.join(".claude-work").join("projects").join("-work");
+  let _named_claude = claude_transcript(&cwd, NAMED_CLAUDE_ID, 10);
+  let unnamed_claude = claude_transcript(&cwd, UNNAMED_CLAUDE_ID, 10);
+  let _named_codex = codex_rollout(&root.join(".codex").join("sessions"), NAMED_CODEX_ID, 10);
+  let unnamed_codex = codex_rollout(&root.join(".codex").join("sessions"), UNNAMED_ID, 10);
+
+  // The glob `.claude*` matches the `.claude-work` account directory, as the shell does.
+  let config = transcripts_section(&[root.join(".claude*").join("projects"), root.join(".codex").join("sessions")]);
+  let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
+  let mut expected = vec![unnamed_claude.0, unnamed_claude.1, unnamed_codex];
+  expected.sort();
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), expected);
+}
+
+#[test]
+fn test_a_codex_rollout_is_kept_by_the_id_that_ends_its_name() {
+  let (base, root) = temp_root();
+  let session = base.path().join("home").join("sessions").join("sid");
+  let run = session.join("data").join("runs").join("run1");
+  fs::create_dir_all(&run).unwrap();
+  fs::write(session.join("metadata.json"), "{}").unwrap();
+  let run_record = json!({"id": "run1", "session_id": "sid", "native_session_id": NAMED_CODEX_ID});
+  fs::write(run.join("metadata.json"), run_record.to_string()).unwrap();
+
+  // Both rollouts are equally old, so only the id at the end of the name tells the named one apart.
+  let sessions = root.join(".codex").join("sessions");
+  let _named = codex_rollout(&sessions, NAMED_CODEX_ID, 10);
+  let unnamed = codex_rollout(&sessions, UNNAMED_ID, 10);
+
+  let selections = select(&transcripts_section(&[sessions]), inputs_at(&base.path().join("home"))).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), vec![unnamed]);
+}
+
+#[test]
+fn test_a_transcript_root_without_a_known_layout_fails_the_run() {
+  let (base, root) = temp_root();
+  // CharlieBot's own sessions directory is a hidden home's `sessions`, but its `.jsonl` files are session stores, not
+  // transcripts, so it has no known layout.
+  let store = root.join(".charliebot").join("sessions");
+  fs::create_dir_all(store.join("sid")).unwrap();
+  let chat_events = store.join("sid").join("chat_events.jsonl");
+  fs::write(&chat_events, b"{}\n").unwrap();
+  set_mtime(&chat_events, days_before_now(10));
+
+  let error = select(&transcripts_section(&[store]), inputs_at(&base.path().join("home"))).unwrap_err();
+  assert!(format!("{error:#}").contains("has no known layout"), "{error:#}");
+}
+
+#[test]
+fn test_a_sidecar_directory_is_selected_with_its_transcript_and_kept_with_it() {
+  let (base, root) = temp_root();
+  let cwd = root.join(".claude-work").join("projects").join("-work");
+  let old = claude_transcript(&cwd, "old-session", 10);
+  // A fresh transcript keeps its old sidecar: the unit is changed as a whole.
+  let fresh = claude_transcript(&cwd, "fresh-session", 10);
+  set_mtime(&fresh.0, days_before_now(1));
+
+  let charlie = root.join(".charlie-code").join("sessions");
+  fs::create_dir_all(charlie.join("abc.d").join("inner")).unwrap();
+  fs::write(charlie.join("abc.json"), b"{}").unwrap();
+  fs::write(charlie.join("abc.d").join("inner").join("file"), b"x").unwrap();
+  set_tree_mtime(&charlie.join("abc.d"), days_before_now(10));
+  set_mtime(&charlie.join("abc.json"), days_before_now(10));
+
+  let config = transcripts_section(&[root.join(".claude*").join("projects"), charlie.clone()]);
+  let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
+  let mut expected = vec![old.0, old.1, charlie.join("abc.json"), charlie.join("abc.d")];
+  expected.sort();
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), expected);
+}
+
+#[test]
+fn test_a_directory_without_its_transcript_file_is_not_selected() {
+  let (base, root) = temp_root();
+  // Claude keeps a `memory` directory beside the transcripts of its project. It names no transcript, so it is no unit.
+  let cwd = root.join(".claude-work").join("projects").join("-work");
+  let memory = cwd.join("memory");
+  fs::create_dir_all(&memory).unwrap();
+  fs::write(memory.join("notes.md"), b"notes").unwrap();
+  set_tree_mtime(&memory, days_before_now(10));
+
+  let charlie = root.join(".charlie-code").join("sessions");
+  fs::create_dir_all(charlie.join("orphan.d")).unwrap();
+  fs::write(charlie.join("orphan.d").join("file"), b"x").unwrap();
+  set_tree_mtime(&charlie.join("orphan.d"), days_before_now(10));
+
+  let config = transcripts_section(&[root.join(".claude*").join("projects"), charlie]);
+  let selections = select(&config, inputs_at(&base.path().join("home"))).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn test_paths_named_by_a_pending_trigger_a_cron_prompt_or_a_login_command_are_kept() {
+  let (base, root) = temp_root();
+  let scripts = root.join("scripts");
+  for name in ["by-trigger", "by-fired-trigger", "by-cron", "by-login", "by-other-config", "plain"] {
+    let tree = make_tree(&scripts.join(name));
+    set_tree_mtime(&tree, days_before_now(5));
+  }
+  let home = base.path().join("home");
+  let triggers = home.join("sessions").join("sid").join("triggers");
+  fs::create_dir_all(&triggers).unwrap();
+  let pending = json!({
+    "id": "pending",
+    "session_id": "sid",
+    "fire_at": "2026-12-05T00:00:00Z",
+    "created_at": "2026-12-04T00:00:00Z",
+    "message": format!("resume {}", scripts.join("by-trigger").display()),
+  });
+  fs::write(triggers.join("pending.json"), pending.to_string()).unwrap();
+  // Only a pending trigger keeps the path it names; a fired one does not.
+  let fired = json!({
+    "id": "fired",
+    "session_id": "sid",
+    "fire_at": "2026-12-05T00:00:00Z",
+    "created_at": "2026-12-04T00:00:00Z",
+    "message": format!("resume {}", scripts.join("by-fired-trigger").display()),
+    "status": "fired",
+  });
+  fs::write(triggers.join("fired.json"), fired.to_string()).unwrap();
+  let cron = home.join("config.d").join("cron.d");
+  fs::create_dir_all(&cron).unwrap();
+  let prompt = scripts.join("by-cron").join("prompt.md");
+  fs::write(cron.join("job.yaml"), format!("handler: disk_sweep\nprompt_file: \"{}\"\n", prompt.display())).unwrap();
+  let other_config = home.join("config.d").join("other.d");
+  fs::create_dir_all(&other_config).unwrap();
+  fs::write(other_config.join("section.yaml"), format!("path: \"{}\"\n", scripts.join("by-other-config").display()))
+    .unwrap();
+  let login = scripts.join("by-login").join("login.sh");
+  fs::write(home.join("config.yaml"), format!("login_command: \"sh {}\"\n", login.display())).unwrap();
+
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs_at(&home)).unwrap();
+  let mut expected = vec![scripts.join("by-fired-trigger"), scripts.join("by-other-config"), scripts.join("plain")];
+  expected.sort();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), expected);
 }

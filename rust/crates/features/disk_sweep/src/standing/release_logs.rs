@@ -26,7 +26,7 @@ const CLASS: ClassName = ClassName::ReleaseLogs;
 pub(super) fn select(
   settings: &ClassConfig,
   protected: &[PathBuf],
-  inputs: Inputs,
+  inputs: &Inputs,
   deadline: &Deadline,
 ) -> Result<ClassScan> {
   let unchanged_hours = keys::unchanged_hours(CLASS, settings)?;

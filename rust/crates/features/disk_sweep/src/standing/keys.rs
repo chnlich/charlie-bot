@@ -21,7 +21,9 @@ struct Reads {
 impl Reads {
   fn of(class: ClassName) -> Self {
     let (roots, unchanged_hours, markers, release) = match class {
-      ClassName::Tmp | ClassName::ScriptsDirs | ClassName::ImproveEvidence => (true, true, false, false),
+      ClassName::Tmp | ClassName::ScriptsDirs | ClassName::Transcripts | ClassName::ImproveEvidence => {
+        (true, true, false, false)
+      }
       ClassName::ScriptsRebuildable => (true, true, true, false),
       ClassName::PkgCaches => (true, false, false, false),
       ClassName::ReleaseLogs => (true, true, false, true),

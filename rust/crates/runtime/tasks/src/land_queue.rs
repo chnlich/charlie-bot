@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use charliebot_core::git::REMOTE_NAME;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -282,7 +283,7 @@ impl Site {
         }
       }
     }
-    args.push("origin".to_string());
+    args.push(REMOTE_NAME.to_string());
     args.extend(refspecs);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let (ok, _, err) = git::git_stdout(&self.worktree, &argv, PUSH_TIMEOUT, "git push").await;
@@ -293,9 +294,13 @@ impl Site {
   async fn beats(&self) -> anyhow::Result<Vec<Beat>> {
     let mut last_error = String::new();
     for _ in 0..READ_ATTEMPTS {
-      let listed =
-        git_ok(&self.worktree, &["ls-remote", "origin", TURN_REF, "refs/land-queue/*"], GIT_TIMEOUT, "git ls-remote")
-          .await?;
+      let listed = git_ok(
+        &self.worktree,
+        &["ls-remote", REMOTE_NAME, TURN_REF, "refs/land-queue/*"],
+        GIT_TIMEOUT,
+        "git ls-remote",
+      )
+      .await?;
       let refs: Vec<(String, String)> = listed
         .lines()
         .filter_map(|line| line.split_once('\t'))
@@ -304,7 +309,7 @@ impl Site {
       if refs.is_empty() {
         return Ok(Vec::new());
       }
-      let mut fetch = vec!["fetch", "--no-write-fetch-head", "--no-tags", "--quiet", "origin"];
+      let mut fetch = vec!["fetch", "--no-write-fetch-head", "--no-tags", "--quiet", REMOTE_NAME];
       fetch.extend(refs.iter().map(|(_, name)| name.as_str()));
       let (ok, _, err) = git::git_stdout(&self.worktree, &fetch, GIT_TIMEOUT, "git fetch queue").await;
       if !ok {
@@ -375,7 +380,7 @@ impl Site {
       return Ok(());
     }
     let (ok, _, err) =
-      git::git_stdout(&self.worktree, &["fetch", "--no-tags", "--quiet", "origin", sha], GIT_TIMEOUT, "git fetch")
+      git::git_stdout(&self.worktree, &["fetch", "--no-tags", "--quiet", REMOTE_NAME, sha], GIT_TIMEOUT, "git fetch")
         .await;
     if !ok {
       anyhow::bail!("git fetch origin {sha} failed in {}: {err}", self.worktree.display());
@@ -1065,7 +1070,7 @@ pub async fn check_passed_ms(worktree: &Path, repo: &str, sha: &str) -> anyhow::
 
 /// The `owner/repo` that the worktree's `origin` names.
 pub async fn origin_repo(worktree: &Path) -> anyhow::Result<String> {
-  let url = git_ok(worktree, &["remote", "get-url", "origin"], GIT_TIMEOUT, "git remote get-url").await?;
+  let url = git_ok(worktree, &["remote", "get-url", REMOTE_NAME], GIT_TIMEOUT, "git remote get-url").await?;
   crate::git::repo_from_remote_url(&url).ok_or_else(|| anyhow::anyhow!("origin's URL {url} names no owner/repo path"))
 }
 

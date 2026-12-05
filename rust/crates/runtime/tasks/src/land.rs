@@ -55,6 +55,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_backend_check::{Hit, Vocabulary, gate};
 use charliebot_core::fsutil;
+use charliebot_core::git::{REMOTE_NAME, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_registry::Registry;
@@ -650,7 +651,7 @@ async fn default_branch_ref(worktree: &Path) -> anyhow::Result<String> {
     .await
     .map_err(|error| anyhow::anyhow!("cannot read the default branch of {}: {error}", worktree.display()))?;
   fetch_base(worktree, &branch).await?;
-  let reference = format!("origin/{branch}");
+  let reference = remote_ref(&branch);
   git::git_rev_parse(worktree, &reference)
     .await
     .ok_or_else(|| anyhow::anyhow!("{reference} does not resolve in {}", worktree.display()))?;
@@ -779,7 +780,7 @@ async fn land_in(
     anyhow::bail!("worktree {} of task {} does not exist", ctx.worktree.display(), ctx.session_id);
   }
   let published = review_text::review_published_branch(&ctx.base_branch);
-  let base_ref = format!("origin/{published}");
+  let base_ref = remote_ref(published);
   fetch_base(&ctx.worktree, published).await?;
   let landed_head = head_sha(&ctx.worktree).await?;
   let prev = read_landing_record(&ctx.session_dir)?;
@@ -1156,7 +1157,7 @@ async fn hold_and_publish<R: LandRemote>(
 ) -> anyhow::Result<QueueEnd> {
   let ctx = lane.ctx;
   let published = review_text::review_published_branch(&ctx.base_branch).to_string();
-  let base_ref = format!("origin/{published}");
+  let base_ref = remote_ref(&published);
   let site = ctx.queue_site();
   for _ in 0..MAX_LANDING_ROUNDS {
     if superseded(ctx, lane.queued)? {
@@ -1327,7 +1328,7 @@ fn write_queued_record(ctx: &TaskLanding, queued: &str, record: &LandingRecord) 
 async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
   let refname = format!("refs/heads/{published}");
   let (ok, out, err) =
-    git::git_stdout(worktree, &["ls-remote", "origin", &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
+    git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
   if !ok {
     anyhow::bail!("git ls-remote origin {refname} failed: {err}");
   }
@@ -1401,7 +1402,8 @@ async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Resul
 }
 
 async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
-  let (ok, _, err) = git::git_stdout(worktree, &["fetch", "origin", published], GIT_WRITE_TIMEOUT, "git fetch").await;
+  let (ok, _, err) =
+    git::git_stdout(worktree, &["fetch", REMOTE_NAME, published], GIT_WRITE_TIMEOUT, "git fetch").await;
   if !ok {
     anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }
@@ -1464,7 +1466,7 @@ enum RebaseStep {
 async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
   let lease = if origin_has_branch(ctx, branch).await? {
     let (fetched, _, fetch_err) =
-      git::git_stdout(&ctx.worktree, &["fetch", "origin", branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
+      git::git_stdout(&ctx.worktree, &["fetch", REMOTE_NAME, branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
     if !fetched {
       anyhow::bail!("git fetch origin {branch} failed: {fetch_err}");
     }
@@ -1473,13 +1475,13 @@ async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()>
     format!("--force-with-lease=refs/heads/{branch}:")
   };
   let refspec = format!("HEAD:refs/heads/{branch}");
-  crate::land_push::push_task_branch(&ctx.worktree, "origin", branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
+  crate::land_push::push_task_branch(&ctx.worktree, REMOTE_NAME, branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
 }
 
 async fn origin_has_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<bool> {
   let (ok, out, err) = git::git_stdout(
     &ctx.worktree,
-    &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+    &["ls-remote", REMOTE_NAME, &format!("refs/heads/{branch}")],
     GIT_READ_TIMEOUT,
     "git ls-remote",
   )
@@ -1500,7 +1502,7 @@ async fn gate_applicability(repo_path: &Path, published_base: &str) -> anyhow::R
   if default_branch != published_base {
     return Ok(GateApplicability::NotApplicable);
   }
-  let workflows = workflow_files_at(repo_path, &format!("origin/{published_base}")).await?;
+  let workflows = workflow_files_at(repo_path, &remote_ref(published_base)).await?;
   if ci_gate::pull_request_workflows(&workflows)?.is_empty() {
     return Ok(GateApplicability::NotApplicable);
   }

@@ -1633,6 +1633,25 @@ function pickForkTwo() {
   ], '「later」, to wait.');
 }
 
+test('a settled fork gets no option pick, and the pick line counts the open and the settled forks apart', () => {
+  const calls = [];
+  // A settled block by the class and a legacy one by its p.resolved alone: both are settled by the shared contract.
+  const open = pickForkOne();
+  const classed = makePickFork('2', [], null, {resolved: true});
+  classed.className = 'fork resolved';
+  const legacy = makePickFork('3', [], null, {resolved: true});
+  const {body} = loadArtifactCommentsScript(PICK_PAGE_PATH, false, {
+    hash: '#cbsession=viewer',
+    bodyChildren: [open, classed, legacy],
+    serverSessionId: 'owner',
+    fetch: pickFetchStub(calls),
+  });
+  assert.ok(pickButton(open, 'keep'), 'the open fork keeps its option buttons');
+  assert.equal(nodesWithClass(classed, '__cbc-picks').length, 0, 'a settled fork has no pick row');
+  assert.equal(nodesWithClass(legacy, '__cbc-picks').length, 0, 'a legacy settled fork has no pick row');
+  assert.equal(pickRowLabel(body), 'No pick on 1 of 1 open questions · 2 resolved');
+});
+
 test('a question inside a closed details or a demo is not a pick, all six genres have picks, and an unregistered page has none',
   () => {
     const calls = [];

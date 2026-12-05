@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -9,14 +9,16 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::regex_classes::compile_regex;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
-use charliebot_html::{EventKind, folds_at_open, parse_with, unescape};
+use charliebot_html::{folds_at_open, unescape};
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
 use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 use fancy_regex::Regex;
 use serde::Serialize;
 
+use crate::fork_resolved;
 use crate::height_report;
+use crate::page_dom::{Child, Element, descendants, element_text, find, parse_dom};
 
 const STYLE_VERBATIM: &str = "style-verbatim";
 const HEAD_TEXT: &str = "head-text";
@@ -32,6 +34,7 @@ const FORK_OPEN_SHAPE: &str = "fork-open-shape";
 const FORK_OPTIONS: &str = "fork-options";
 const FORK_DEMOS: &str = "fork-demos";
 const FORK_EXPLAINER: &str = "fork-explainer";
+const FORK_COUNTS: &str = "fork-counts";
 const FACT_ANCHORED: &str = "fact-anchored";
 const REQ_CHIPS: &str = "req-chips";
 const RENDER_PATH: &str = "render-path";
@@ -166,6 +169,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       NON_GOALS_LINE,
       ADDED_STATE,
       FOOT_PRESENT,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -183,6 +187,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       HEAD_TEXT,
       SECTIONS_NUMBERED,
       FOOT_PRESENT,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -198,6 +203,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       STYLE_VERBATIM,
       HEAD_TEXT,
       SECTIONS_NUMBERED,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -215,6 +221,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       STYLE_VERBATIM,
       HEAD_TEXT,
       SECTIONS_NUMBERED,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -234,6 +241,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       EXPLAIN_TRIAD,
       EXPLAIN_FIGURES,
       EXPLAIN_EXAMPLES,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -247,6 +255,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       BYTE_INTEGRITY,
       STYLE_VERBATIM,
       HEAD_TEXT,
+      FORK_COUNTS,
       FORK_OPEN_SHAPE,
       FORK_OPTIONS,
       FORK_DEMOS,
@@ -314,22 +323,6 @@ pub struct AssertionOutcome {
   pub name: String,
   pub passed: bool,
   pub detail: String,
-}
-
-#[derive(Clone, Debug)]
-struct Element {
-  tag: String,
-  classes: HashSet<String>,
-  /// Every attribute's raw value. A bare attribute is `None`.
-  attrs: HashMap<String, Option<String>>,
-  parent: Option<usize>,
-  children: Vec<Child>,
-}
-
-#[derive(Clone, Debug)]
-enum Child {
-  Element(usize),
-  Text(String),
 }
 
 struct Context<'a> {
@@ -443,6 +436,7 @@ fn run_assertions_sync_with_user_text(
       FORK_OPTIONS => check_fork_options,
       FORK_DEMOS => check_fork_demos,
       FORK_EXPLAINER => check_fork_explainer,
+      FORK_COUNTS => check_fork_counts,
       FACT_ANCHORED => check_fact_anchored,
       REQ_CHIPS => check_req_chips,
       RENDER_PATH => check_render_path,
@@ -454,102 +448,6 @@ fn run_assertions_sync_with_user_text(
     outcomes.extend(check(&context)?);
   }
   Ok(outcomes)
-}
-
-fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
-  let mut nodes = vec![Element {
-    tag: "#root".to_owned(),
-    classes: HashSet::new(),
-    attrs: HashMap::new(),
-    parent: None,
-    children: Vec::new(),
-  }];
-  let mut stack = vec![0];
-  parse_with(source, true, |mut event| match event.kind {
-    EventKind::StartTag | EventKind::StartEndTag => {
-      let arguments = event.args.as_array().expect("a start-tag event has arguments");
-      let tag = arguments[0].as_str().expect("a start-tag event has a tag").to_owned();
-      let attributes = arguments[1]
-        .as_array()
-        .expect("a start-tag event has attributes")
-        .iter()
-        .map(|attribute| {
-          let pair = attribute.as_array().expect("an attribute has a pair");
-          let name = pair[0].as_str().expect("an attribute name is text").to_owned();
-          let value = pair[1].as_str().map(str::to_owned);
-          (name, value)
-        })
-        .collect::<HashMap<_, _>>();
-      let class_value = attributes.get("class").and_then(Option::as_deref).unwrap_or("");
-      let classes = str_methods::split_whitespace(class_value).into_iter().map(str::to_owned).collect();
-      let parent = *stack.last().expect("the root remains on the parser stack");
-      let index = nodes.len();
-      nodes.push(Element { tag: tag.clone(), classes, attrs: attributes, parent: Some(parent), children: Vec::new() });
-      nodes[parent].children.push(Child::Element(index));
-      if event.kind == EventKind::StartTag && !crate::plan_diff::VOID_TAGS.contains(&tag.as_str()) {
-        stack.push(index);
-      }
-    }
-    EventKind::EndTag => {
-      let tag = event.args[0].as_str().expect("an end-tag event has a tag");
-      if let Some(position) = (1..stack.len()).rev().find(|&position| nodes[stack[position]].tag == tag) {
-        stack.truncate(position);
-      }
-    }
-    EventKind::Data => {
-      let text = match std::mem::take(&mut event.args[0]) {
-        serde_json::Value::String(text) => text,
-        other => unreachable!("a data event has text, got {other:?}"),
-      };
-      let parent = *stack.last().expect("the root remains on the parser stack");
-      nodes[parent].children.push(Child::Text(text));
-    }
-    EventKind::EntityReference
-    | EventKind::CharacterReference
-    | EventKind::Comment
-    | EventKind::Declaration
-    | EventKind::ProcessingInstruction
-    | EventKind::UnknownDeclaration => {}
-  })
-  .map_err(|error| anyhow!("{}: {}", error.exception, error.message))?;
-  Ok(nodes)
-}
-
-fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
-  fn walk(nodes: &[Element], element: usize, result: &mut Vec<usize>) {
-    for child in &nodes[element].children {
-      if let Child::Element(child) = child {
-        result.push(*child);
-        walk(nodes, *child, result);
-      }
-    }
-  }
-  let mut result = Vec::new();
-  walk(nodes, element, &mut result);
-  result
-}
-
-fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {
-  descendants(nodes, element)
-    .into_iter()
-    .filter(|&candidate| {
-      nodes[candidate].tag == tag && classes.iter().all(|class| nodes[candidate].classes.contains(*class))
-    })
-    .collect()
-}
-
-fn element_text(nodes: &[Element], element: usize) -> String {
-  fn append(nodes: &[Element], element: usize, output: &mut String) {
-    for child in &nodes[element].children {
-      match child {
-        Child::Element(child) => append(nodes, *child, output),
-        Child::Text(text) => output.push_str(text),
-      }
-    }
-  }
-  let mut text = String::new();
-  append(nodes, element, &mut text);
-  text
 }
 
 fn section_heading(nodes: &[Element], element: usize) -> String {
@@ -959,11 +857,19 @@ fn check_foot_present(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
   }
 }
 
+/// `fork-counts`: the open and resolved fork counts, or the markup that makes the two readings disagree.
+fn check_fork_counts(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
+  Ok(vec![match fork_resolved::fork_counts(&context.nodes) {
+    Ok((open, resolved)) => outcome(FORK_COUNTS, true, format!("{open} open, {resolved} resolved")),
+    Err(problems) => outcome(FORK_COUNTS, false, problems),
+  }])
+}
+
 fn open_forks(nodes: &[Element]) -> Vec<(usize, usize)> {
   find(nodes, 0, "div", &["fork"])
     .into_iter()
     .enumerate()
-    .filter_map(|(index, fork)| find(nodes, fork, "p", &["resolved"]).is_empty().then_some((index + 1, fork)))
+    .filter_map(|(index, fork)| (!fork_resolved::is_resolved(nodes, fork)).then_some((index + 1, fork)))
     .collect()
 }
 
@@ -2250,12 +2156,12 @@ mod tests {
       };
       let chrome_text = chrome.to_string_lossy().into_owned();
       let outcomes = run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_root()).unwrap();
-      // The fixture predates the fork, schema-dropped, non-goals-line, added-state and head-text assertions, so those
-      // outcomes have no recorded counterpart.
+      // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state and head-text
+      // assertions, so those outcomes have no recorded counterpart.
       let mut actual = outcomes
         .iter()
         .filter(|outcome| {
-          ![FORK_OPTIONS, FORK_DEMOS, SCHEMA_DROPPED, NON_GOALS_LINE, ADDED_STATE, HEAD_TEXT]
+          ![FORK_COUNTS, FORK_OPTIONS, FORK_DEMOS, SCHEMA_DROPPED, NON_GOALS_LINE, ADDED_STATE, HEAD_TEXT]
             .contains(&outcome.name.as_str())
         })
         .map(outcome_value)
@@ -2313,7 +2219,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 18);
+    assert_eq!(outcomes.len(), 19);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2749,6 +2655,41 @@ mod tests {
     assert!(outcomes[0].passed, "{outcomes:#?}");
   }
 
+  /// The plan page of `goal` with a settled fork numbered 2 after its open fork 1, as the template writes it.
+  fn page_with_a_resolved_fork(goal: &str) -> String {
+    fork_page(goal, "").replacen(
+      "<span class=\"fn\">1</span> Which one?</p></div>",
+      "<span class=\"fn\">1</span> Which one?</p></div><div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2</span> Keep the file?</p><p class=\"resolved\">Resolved: keep the file.</p></div>",
+      1,
+    )
+  }
+
+  /// `fork-counts` reports open and resolved forks apart, and fails a resolved class that lacks its paragraph.
+  #[test]
+  fn fork_counts_reports_open_and_resolved_forks_apart() {
+    let page = page_with_a_resolved_fork("Ship the fix.");
+    let outcomes = run_only(Genre::Plan, &page, &[FORK_COUNTS]);
+    assert!(outcomes[0].passed, "{outcomes:#?}");
+    assert_eq!(outcomes[0].detail, "1 open, 1 resolved");
+
+    let bare = page.replacen("<p class=\"resolved\">Resolved: keep the file.</p>", "", 1);
+    let outcomes = run_only(Genre::Plan, &bare, &[FORK_COUNTS]);
+    assert!(!outcomes[0].passed, "{outcomes:#?}");
+    assert_eq!(outcomes[0].detail, "fork #2 has class resolved but no p.resolved child");
+  }
+
+  /// A citation of a settled fork's number stays valid, because the ordinal bound counts every fork block.
+  #[test]
+  fn a_citation_of_a_resolved_fork_number_stays_valid() {
+    let settled = page_with_a_resolved_fork("Keep the file as fork 2 settled.");
+    let outcomes = run_only(Genre::Plan, &settled, &[ORDINAL_NAMED]);
+    assert!(outcomes[0].passed, "{outcomes:#?}");
+
+    let beyond = page_with_a_resolved_fork("Keep the file as fork 3 settled.");
+    let outcomes = run_only(Genre::Plan, &beyond, &[ORDINAL_NAMED]);
+    assert!(!outcomes[0].passed, "{outcomes:#?}");
+  }
+
   const DEMO_AND_REASON_OPTIONS: &str = "<ul><li>「keep」: keep the file.\
      <div class=\"demo\"><p>the file stays on the page</p></div></li>\
      <li>「delete」: delete the file.\
@@ -2902,6 +2843,7 @@ mod tests {
         BYTE_INTEGRITY,
         STYLE_VERBATIM,
         HEAD_TEXT,
+        FORK_COUNTS,
         FORK_OPEN_SHAPE,
         FORK_OPTIONS,
         FORK_DEMOS,
@@ -3213,7 +3155,7 @@ mod tests {
   fn test_shipped_explain_template_passes_its_explain_set() {
     let template = repo_root().join("prompts/explain_template.html");
     let outcomes = run_assertions_sync(Genre::Explain, &template, "", &repo_root()).unwrap();
-    assert_eq!(outcomes.len(), 16, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 17, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

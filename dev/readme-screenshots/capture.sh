@@ -219,6 +219,9 @@ cat > "$PLAN_DIR/plan_01_v1.html" <<'PLAN'
   .fork .rec b{color:var(--grn)}
   .fork .trade{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
   .fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:600;color:#187f37}
+  .fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:var(--grn)}
+  .fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
+  .fork.resolved .fn, .fork:has(> p.resolved) .fn{background:var(--grn)}
   .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
 </style>
 </head>
@@ -248,7 +251,7 @@ cat > "$PLAN_DIR/plan_01_v1.html" <<'PLAN'
     <li>Opening an archived session serves the full history, runs included.</li>
   </ul>
   <h2><span class="n">5</span> Trade-offs</h2>
-  <div class="fork">
+  <div class="fork resolved">
     <p class="q"><span class="fn">1</span> Archive on run end or by request?</p>
     <p class="rec"><b>By request:</b> the reader decides when a thread is done, and the archived filter undoes it.</p>
     <p class="trade">Cost: a session nobody archives lingers; the daily digest names the candidates instead.</p>

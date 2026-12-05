@@ -1288,7 +1288,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var open = unpickedCount();
       tray.style.display = pending.length > 0 || picks.length > 0 ? 'flex' : 'none';
       trayPickRow.style.display = picks.length > 0 && open > 0 ? 'flex' : 'none';
-      trayPickLabel.textContent = 'No pick on ' + open + ' of ' + picks.length + ' questions';
+      var forkCounts = window.CbcForkCounts.countForks(document);
+      trayPickLabel.textContent = 'No pick on ' + open + ' of ' + picks.length + ' open questions · ' +
+        forkCounts.resolved + ' resolved';
       trayRestButton.disabled = !idle || unpickedRecommendedCount() === 0;
       trayClearBtn.disabled = !idle;
       traySendBtn.disabled = !idle || !resolveTargetSessionId() || pending.length === 0;
@@ -1654,7 +1656,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // ---- Option picks on the page's open questions ----
     //
     // The parser reads the grammar of the Rust checker's page_forks (artifact_check.rs).
-    // An open div.fork holds no p.resolved, its question number is span.fn in a p.q, and its
+    // An open div.fork is not resolved (fork-counts.js), its question number is span.fn in a p.q, and its
     // options are the li lines outside every details and every div.demo. Each option
     // opens with its name in 「」.
     // The shared fixture plan_template_forks.json pins this parser and the Rust one to one output.
@@ -1736,11 +1738,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function forkIsResolved(fork) {
-      var marks = fork.querySelectorAll('.resolved');
-      for (var i = 0; i < marks.length; i++) {
-        if (marks[i].tagName === 'P') return true;
-      }
-      return false;
+      return window.CbcForkCounts.isResolved(fork);
     }
 
     // One record per pickable open fork. The record holds the fork's number and its named options.

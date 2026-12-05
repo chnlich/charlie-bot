@@ -12,6 +12,7 @@ const { readStatic, readPackageStatic, runIconModule } = require('./read_static'
 const { makeElement } = require('./artifact_comments_dom_stub');
 
 const ARTIFACT_COMMENTS_JS = readPackageStatic('features', 'artifacts', 'artifact-comments.js');
+const FORK_COUNTS_JS = readPackageStatic('features', 'artifacts', 'fork-counts.js');
 const COMMENT_POST_JS = readStatic('comment_post.js');
 
 function loadArtifactCommentsContext(opts = {}) {
@@ -107,6 +108,7 @@ function loadArtifactCommentsContext(opts = {}) {
   vm.createContext(context);
   runIconModule(context);
   vm.runInContext(COMMENT_POST_JS, context, {filename: 'comment_post.js'});
+  vm.runInContext(FORK_COUNTS_JS, context, {filename: 'fork-counts.js'});
   vm.runInContext(ARTIFACT_COMMENTS_JS, context, {filename: 'artifact-comments.js'});
   return {context, window, head, body, documentElement, listeners};
 }

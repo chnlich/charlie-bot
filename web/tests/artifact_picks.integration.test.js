@@ -78,6 +78,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     `<script>${iconTableScript()}</script>\n` +
     '<script src="/static/js/icons.js"></script>\n' +
     '<script src="/static/js/comment_post.js"></script>\n' +
+    '<script src="/static/features/artifacts/fork-counts.js"></script>\n' +
     '<script src="/static/features/artifacts/artifact-comments.js"></script>';
   const page = template.replace('</body>', `${tags}\n</body>`);
   const server = http.createServer((req, res) => {
@@ -96,6 +97,8 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     const statics = {
       '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
       '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
+      '/static/features/artifacts/fork-counts.js':
+        path.join(WEB_DIR, 'features', 'artifacts', 'static', 'fork-counts.js'),
       '/static/features/artifacts/artifact-comments.js':
         path.join(WEB_DIR, 'features', 'artifacts', 'static', 'artifact-comments.js'),
     };

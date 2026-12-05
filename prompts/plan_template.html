@@ -54,6 +54,9 @@
   .fork .rec b{color:var(--grn)}
   .fork .trade{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
   .fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:600;color:#187f37}
+  .fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:var(--grn)}
+  .fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
+  .fork.resolved .fn, .fork:has(> p.resolved) .fn{background:var(--grn)}
   details.details-layer{background:var(--panel);border:1px solid var(--bd);border-radius:9px;margin:6px 0 0}
   details.details-layer summary{cursor:pointer;padding:11px 15px;font-size:13px;font-weight:600;color:var(--mut)}
   details.details-layer summary:hover{color:var(--tx)}
@@ -145,8 +148,9 @@
                     collapsed by default, so the reader can verify the recommendation from the block alone while
                     the choice and each consequence stay visible: it retells the decision from scratch, glosses per the
                     Vocabulary rule (prompts/master.md), walks the causal chain through one worked example small
-                    enough to check by hand, and anchors each fact to its source. A resolved item keeps only the question and resolution
-                    (p.resolved); never record rejected alternatives. When nothing needs judging, keep one line
+                    enough to check by hand, and anchors each fact to its source. A resolved item is a div.fork with the class
+                    resolved; it keeps only the question and its resolution, in one p.resolved that is a direct child of the
+                    block; never record rejected alternatives. When nothing needs judging, keep one line
                     stating there are no open trade-offs.
                     A mechanism that outlives the task and that the request did not name enters the plan as an
                     open Trade-off.
@@ -250,7 +254,7 @@
           </ul>
         </details>
       </div>
-      <div class="fork">
+      <div class="fork resolved">
         <p class="q"><span class="fn">2</span> Which trigger states should the command display?</p>
         <p class="resolved">Resolved: all persisted states.</p>
       </div>

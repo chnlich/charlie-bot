@@ -668,6 +668,9 @@ pattern_file="$PROFILE_HOME/skills_leak_patterns.local.txt"
 [[ -r $pattern_file ]] || fail 1 "the leak pattern file is missing: $pattern_file"
 cp -- "$pattern_file" "$payload/skills_leak_patterns.local.txt"
 cp -- "$SCRIPT_DIR/remote-runner.sh" "$payload/remote-runner.sh"
+# The runner sources the side environment's one owner beside it, so the round takes its side environment from the same
+# file that an entry outside a round uses.
+cp -- "$SCRIPT_DIR/side-env.sh" "$payload/side-env.sh"
 # The revision of the kit the runner fetches from this launcher's origin; the runner refuses the launch unless its
 # charliebot is built from this commit.
 printf '%s\n' "$cli_commit" >"$payload/kit-revision"

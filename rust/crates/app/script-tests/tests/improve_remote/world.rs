@@ -919,6 +919,7 @@ impl World {
     for name in [
       "remote-launch.sh",
       "remote-runner.sh",
+      "side-env.sh",
       "round-cargo.sh",
       "inflight-files.sh",
       "github-repo.sh",
@@ -1599,6 +1600,7 @@ impl World {
     fs::create_dir_all(launch.join("probe")).expect("the launch's probe directory");
     harness::copy_file(&self.repo.join("dev/improve/member_kinds.txt"), &launch.join("member_kinds.txt"));
     harness::copy_file(&self.repo.join("dev/improve/clone-check.sh"), &launch.join("clone-check.sh"));
+    harness::copy_file(&self.repo.join("dev/improve/side-env.sh"), &launch.join("side-env.sh"));
     harness::copy_file(&self.repo.join("dev/improve/github-repo.sh"), &launch.join("github-repo.sh"));
     harness::copy_file(&self.repo.join("dev/improve/profile-home.sh"), &launch.join("profile-home.sh"));
     fs::write(launch.join("repository"), format!("{GITHUB_REPOSITORY}\n")).expect("the launch's repository");

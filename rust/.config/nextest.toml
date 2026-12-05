@@ -47,9 +47,9 @@ path = "junit.xml"
 # The profile a round runs the improve_remote suite with:
 #   cargo nextest run --profile improve-round --run-ignored only --test improve_remote
 # Its default filter excludes the tests that need a host privilege the round's write boundary withholds: creating
-# cgroups and reading a real cgroup. Most excluded tests start a round. The runner creates the round cgroup at line 1370
+# cgroups and reading a real cgroup. Most excluded tests start a round. The runner creates the round cgroup at line 1358
 # of remote-runner.sh, before it starts the round's scope, and the boundary refuses that mkdir (line 21 of
-# dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs (remote-runner.sh line 1099),
+# dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs (remote-runner.sh line 1110),
 # which only a real cgroup has. The review test that outlives its agent makes a real cgroup itself, and the
 # real-boundary test runs the real sandbox on its fixed /tmp paths and reads a real cgroup. A round never starts an
 # excluded test, and no test checks its environment to pass. The integration profile does not inherit this filter, so
@@ -128,6 +128,7 @@ binary_id(=charliebot-script-tests::improve_remote) and not (
   test(=the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names) or
   test(=the_round_reads_the_probe_answer_the_launcher_shipped) or
   test(=the_round_receives_claudes_arguments_with_the_launch_directory_paths) or
+  test(=the_round_side_environment_matches_the_base_revisions_golden) or
   test(=the_round_writes_only_the_evidence_copy_on_this_host) or
   test(=the_runner_builds_the_round_tools_with_its_own_cargo_home_and_tmpdir_and_the_launchers_origin) or
   test(=the_runner_generates_a_missing_shared_mock_home_before_the_round_starts) or

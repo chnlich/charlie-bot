@@ -205,8 +205,20 @@ fi
 if [[ $mode == run ]]; then
   grep -Fxq -- "$review_kind" "$member_kinds_file" || fail 1 "not a review CLI kind: $review_kind"
 fi
-readonly ROUND_HOME="$HOME_DIR/improve/home"
-readonly RUNNER_ROOT="$HOME_DIR/improve/runner"
+# The side environment's one owner, dev/improve/side-env.sh, which the launcher ships beside this file. It owns the
+# round home, the runner root and the side environment, and a kit entry that runs a side outside a round sources the
+# same file.
+# The round-state, round-output and round-release forms read this file from standard input on a host that needs no side
+# value, so they source nothing and define no round path.
+case $mode in
+  round_state | round_output | round_release) ;;
+  *)
+    [[ -r $SCRIPT_DIR/side-env.sh ]] || fail 1 "the side environment module is missing: $SCRIPT_DIR/side-env.sh"
+    source "$SCRIPT_DIR/side-env.sh" || fail 1 "cannot read the side environment module: $SCRIPT_DIR/side-env.sh"
+    readonly ROUND_HOME=$(side_env_round_home "$HOME_DIR")
+    readonly RUNNER_ROOT=$(side_env_runner_root "$HOME_DIR")
+    ;;
+esac
 # The login records of this launch: the member's record and the review's record that `--prepare` wrote, each `NAME=value`
 # with a NUL after it.
 readonly MEMBER_CREDENTIAL="$LAUNCH_DIR/member-credential"
@@ -214,13 +226,12 @@ readonly MEMBER_CREDENTIAL="$LAUNCH_DIR/member-credential"
 if [[ $mode == run || $mode == in_scope ]]; then
   [[ -d $LAUNCH_DIR ]] || fail 1 "the launch directory is missing: $LAUNCH_DIR"
   readonly ROUND_ROOT="$HOME_DIR/improve/$direction"
-  # The directory that holds the round's two scratch directories. Production leaves IMPROVE_SCRATCH_ROOT unset, so they
-  # sit in /tmp, where the write boundary allows them. A test world names a directory of its own, so no two worlds share
-  # a scratch path. An explicit value that is not an absolute path to a writable directory stops the run.
-  readonly SCRATCH_ROOT=${IMPROVE_SCRATCH_ROOT-/tmp}
-  [[ $SCRATCH_ROOT == /* ]] || fail 1 "IMPROVE_SCRATCH_ROOT is not an absolute path: $SCRATCH_ROOT"
-  [[ -d $SCRATCH_ROOT && -w $SCRATCH_ROOT ]] \
-    || fail 1 "IMPROVE_SCRATCH_ROOT names a missing or unwritable directory: $SCRATCH_ROOT"
+  # The directory that holds the round's two scratch directories, from the side environment's one owner. Production
+  # leaves IMPROVE_SCRATCH_ROOT unset, so they sit in /tmp, where the write boundary allows them. A test world names a
+  # directory of its own, so no two worlds share a scratch path. An explicit value that is not an absolute path to a
+  # writable directory stops the run.
+  side_env_resolve_scratch_root || fail 1 "$side_env_error"
+  readonly SCRATCH_ROOT=$side_env_scratch_root
   readonly ROUND_TMP="$SCRATCH_ROOT/improve-$direction"
   readonly ROUND_TMPDIR="$SCRATCH_ROOT/improve-$direction-tmp"
   if [[ $mode == run ]]; then
@@ -874,7 +885,7 @@ prepare_scope_tmpdir() {
     rm -rf -- "$entry" || fail 1 "cannot remove an earlier round's entry from the round's TMPDIR: $entry"
   done
   tmpdir=$(mktemp -d "$ROUND_TMPDIR/scope.XXXXXXXX") || fail 1 "cannot make this scope's TMPDIR under $ROUND_TMPDIR"
-  export TMPDIR=$tmpdir
+  side_env_tmpdir "$tmpdir"
 }
 
 # Append the scope's peak memory with the launch id. The value disappears when the scope ends, so
@@ -1174,36 +1185,10 @@ check_boundary_starts() {
     || fail 7 "the write boundary does not start, so the round does not start: ${output:-improve-sandbox printed no diagnostic}"
 }
 
-# The Playwright build whose Chrome every round tool starts. Build 1248 is Google Chrome for Testing 156.0.8078.4, the
-# build the improve host holds under the runner's own home. A Playwright update that drops this build stops every
-# round at its start, which names the path that is missing.
-readonly BROWSER_BUILD='chromium-1248'
-
-# The environment inputs through which repository code and round tools pick a Chrome binary. The round environment sets
-# each of them to the round's browser. landing.md's "The round's browser" section lists the same names: change both
-# together.
-readonly ROUND_BROWSER_INPUTS=(
-  IMPROVE_BROWSER
-  LIVE_SHOT_CHROME
-  POOR_NETWORK_CHROME
-  CHARLIEBOT_TEST_CHROME_BIN
-  CHROME_BIN
-  README_CAPTURE_CHROME
-)
-
-# The round's browser: the one executable Chrome of the pinned build under the runner's own home. A round takes no
-# browser from PATH, because the system chromium is a snap wrapper, and snap-confine cannot start under the boundary.
+# The round's browser, from the side environment's one owner. A failure to find it stops the round by name.
 resolve_round_browser() {
-  local build_dir="$HOME_DIR/.cache/ms-playwright/$BROWSER_BUILD" candidate
-  local -a found=()
-  for candidate in "$build_dir"/chrome-linux*/chrome; do
-    [[ -x $candidate ]] && found+=("$candidate")
-  done
-  case ${#found[@]} in
-    1) printf '%s' "${found[0]}" ;;
-    0) fail 7 "the round's browser is missing: no executable Chrome at $build_dir/chrome-linux*/chrome" ;;
-    *) fail 7 "the round's browser is ambiguous: ${found[*]}" ;;
-  esac
+  side_env_resolve_browser "$HOME_DIR" || fail 7 "$side_env_browser_error"
+  printf '%s' "$side_env_browser_path"
 }
 
 # Start the round's browser under the write boundary with scratch inside the claimed round TMPDIR. A failed check or
@@ -1335,32 +1320,31 @@ check_clone_identity
 sync_clone
 check_clone
 
-# The round works in the direction's root, because `--resume` finds a Claude session by the
-# directory. The PATH puts the round's member CLI first, from ensure_member_cli, then the review's CLI, so
-# claude and codex resolve to the versions the server host runs and never to a copy in ~/.local/bin. Then
-# come the round tools of this commit, the runner's bin with the charliebot CLI that the hooks and the review
-# call, and cargo from ~/.cargo/bin.
-export CHARLIEBOT_HOME="$ROUND_HOME"
-# The CLI reads its checkout (prompts, gh wrapper, ssh guard) from this variable and fails without it. The round's clone
-# is that checkout at origin/main. The launcher forwards no such variable: the launching host's checkout path does not
-# exist on the improve host.
-export CHARLIEBOT_REPO_ROOT="$ROUND_ROOT/charlie-bot"
-export CLAUDE_CONFIG_DIR="$HOME_DIR/.claude-improve"
-export IMPROVE_LAUNCH_DIR="$LAUNCH_DIR"
-# The round's GitHub repository, which every gh call of the round names: the launch's repository fact.
+# The round works in the direction's root, because `--resume` finds a Claude session by the directory. The launch values
+# come first, from the side environment's one owner: the profile home and checkout, the launch's probe answer and
+# repository, and a PATH whose first entry is the runner's bin, then ~/.local/bin, ~/.cargo/bin and the host's PATH. The
+# round's CLI setup below runs its tools from that PATH, as it did before the side environment had an owner.
+#
+# The CLI reads its checkout (prompts, gh wrapper, ssh guard) through CHARLIEBOT_REPO_ROOT and fails without it. The
+# round's clone is that checkout at origin/main. The launcher forwards no such variable: the launching host's checkout
+# path does not exist on the improve host.
+#
+# The round's GitHub repository is the launch's repository fact, which every gh call of the round names.
 read_round_repository "$LAUNCH_DIR/repository" \
   || fail 1 "cannot read the round's GitHub repository from the launch: $LAUNCH_DIR/repository"
-export IMPROVE_REPOSITORY=$gh_repository
-# The serve trial's probe member: this host runs no server to resolve backends.calls.probe, so the trial reads the answer
-# that the launcher resolved and shipped.
-export CHARLIEBOT_TRIAL_PROBE_ANSWER="$LAUNCH_DIR/probe/option.json"
-export IMPROVE_DIRECTION="$direction"
-# The direction's round-merge switch, which the round's github-post.sh pr-merge reads (round-merge.sh).
+# The serve trial's probe member: this host runs no server to resolve backends.calls.probe, so the trial reads the
+# answer that the launcher resolved and shipped, $LAUNCH_DIR/probe/option.json.
+side_env_export_launch home="$ROUND_HOME" repo_root="$ROUND_ROOT/charlie-bot" \
+  claude_config_dir="$(side_env_claude_config_dir "$HOME_DIR")" launch_dir="$LAUNCH_DIR" repository="$gh_repository" \
+  probe_answer="$LAUNCH_DIR/probe/option.json" direction="$direction" runner_bin="$RUNNER_ROOT/bin" \
+  || fail 1 "cannot set the round's launch environment: $side_env_error"
+# The direction's round-merge switch, which the round's github-post.sh pr-merge reads (round-merge.sh). It is round
+# policy rather than a value a side reads, so it stays in its own module.
 round_merge_export "$LAUNCH_DIR" \
   || fail 1 "the launch's round-merge switch is missing or not 0 or 1: $LAUNCH_DIR/enable-round-merge"
-export PATH="$RUNNER_ROOT/bin:$HOME_DIR/.local/bin:$HOME_DIR/.cargo/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 check_existing_runner_directory "$ROUND_TMP"
-mkdir -p -- "$ROUND_ROOT/evidence" "$ROUND_TMP" "$ROUND_TMPDIR" "$ROUND_HOME" "$CLAUDE_CONFIG_DIR"
+mkdir -p -- "$ROUND_ROOT/evidence" "$ROUND_TMP" "$ROUND_TMPDIR" "$ROUND_HOME" \
+  "$(side_env_claude_config_dir "$HOME_DIR")"
 check_runner_directory "$ROUND_TMP"
 check_existing_runner_directory "$CODEX_HOME_TARGET"
 if [[ ! -e $ROUND_ROOT/memory-peaks.tsv ]]; then
@@ -1369,19 +1353,19 @@ fi
 cd "$ROUND_ROOT"
 
 ensure_cli "$commit"
-# The round reads and runs the kit from this commit's tool directory, and the same commit's charliebot is first on PATH.
-export IMPROVE_KIT_REVISION=$commit
-export IMPROVE_KIT_DIR="$RUNNER_ROOT/bin/$commit/kit"
-export IMPROVE_SKILLS_DIR="$RUNNER_ROOT/bin/$commit/skills"
 ensure_member_cli "$kind" "$member_version"
 ensure_member_cli "$review_kind" "$review_version"
 round_cgroup_create "$launch_id"
 check_boundary_starts
+
+# The side environment's remaining values, after the round's CLI setup and its write boundary's check. The browser is
+# the round's one Chrome. The PATH puts the round's member CLI first, then the review's CLI, so claude and codex resolve
+# to the versions the server host runs and never to a copy in ~/.local/bin. Then come the round tools of this commit.
 ROUND_BROWSER=$(resolve_round_browser)
-for browser_input in "${ROUND_BROWSER_INPUTS[@]}"; do
-  export "$browser_input=$ROUND_BROWSER"
-done
-export PATH="$RUNNER_ROOT/members/$kind-$member_version/bin:$RUNNER_ROOT/members/$review_kind-$review_version/bin:$RUNNER_ROOT/bin/$commit:$PATH"
+side_env_export kit_revision="$commit" kit_dir="$RUNNER_ROOT/bin/$commit/kit" \
+  skills_dir="$RUNNER_ROOT/bin/$commit/skills" browser="$ROUND_BROWSER" \
+  path_prefix="$RUNNER_ROOT/members/$kind-$member_version/bin:$RUNNER_ROOT/members/$review_kind-$review_version/bin:$RUNNER_ROOT/bin/$commit" \
+  || fail 1 "cannot set the round's side environment: $side_env_error"
 
 # A failed scope is dead: an OOM kill or another fatal end leaves the unit failed, and systemd-run
 # then refuses the same unit name forever, so the runner clears it before the start.
@@ -1416,8 +1400,9 @@ elif systemctl --user is-active --quiet "improve-$direction.scope"; then
 fi
 sweep_launch_files
 ensure_mock_home "$commit"
-# The round's start stamp names its evidence directory, and the agent reads it as IMPROVE_ROUND_START.
-IMPROVE_ROUND_START=$(date -u +%Y%m%dT%H%MZ)
+# The round's start stamp names its evidence directory, and the agent reads it as IMPROVE_ROUND_START. The launch sets
+# it before its scope starts, so the scope and the launch's end name the same directory.
+IMPROVE_ROUND_START=$(side_env_round_stamp)
 export IMPROVE_ROUND_START
 # The scope bounds the round's memory: the round and every process it starts, the trial server
 # included, die inside it instead of pushing another owner's build into swap. The scope's stderr

@@ -660,6 +660,64 @@ fn the_round_environment_hands_its_browser_to_each_tool_input() {
   }
 }
 
+/// The side environment a round side gets, pinned by a golden this harness produced from the base revision
+/// `0fdf8cb3a9`. The dump is the fake claude's environment record, kept to the names the side environment owns, with
+/// the sandbox root, the launch id, the round's start stamp, its scope name and the commit normalised so that two runs
+/// and two revisions compare equal. A name, value or PATH order that the change altered fails here.
+#[test]
+#[ignore = "integration"]
+fn the_round_side_environment_matches_the_base_revisions_golden() {
+  let world = World::new();
+  let run = world.run(&world.env());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let env = world.claude_environment();
+  let sandbox = world.sandbox.root().display().to_string();
+  let launch = regex::Regex::new(r"\d{8}T\d{6}Z-\d+-\d+").expect("the launch id pattern");
+  let scope = regex::Regex::new(r"scope\.[A-Za-z0-9]{8}").expect("the scope name pattern");
+  let commit = regex::Regex::new(r"[0-9a-f]{40}").expect("the commit pattern");
+  let mut lines = Vec::new();
+  for name in [
+    "CHARLIEBOT_HOME",
+    "CHARLIEBOT_REPO_ROOT",
+    "CHARLIEBOT_TEST_CHROME_BIN",
+    "CHARLIEBOT_TRIAL_PROBE_ANSWER",
+    "CHROME_BIN",
+    "CLAUDE_CONFIG_DIR",
+    "IMPROVE_BROWSER",
+    "IMPROVE_DIRECTION",
+    "IMPROVE_KIT_DIR",
+    "IMPROVE_KIT_REVISION",
+    "IMPROVE_LAUNCH_DIR",
+    "IMPROVE_REPOSITORY",
+    "IMPROVE_ROUND_START",
+    "IMPROVE_SKILLS_DIR",
+    "LIVE_SHOT_CHROME",
+    "PATH",
+    "POOR_NETWORK_CHROME",
+    "README_CAPTURE_CHROME",
+    "TMPDIR",
+  ] {
+    let value = env.get(name).unwrap_or_else(|| panic!("the round's side environment has no {name}"));
+    let value = if name == "IMPROVE_ROUND_START" {
+      "<round start>".to_string()
+    } else {
+      let rooted = value.replace(&sandbox, "<sandbox>");
+      let launched = launch.replace_all(&rooted, "<launch>");
+      let scoped = scope.replace_all(&launched, "scope.<random>");
+      commit.replace_all(&scoped, "<commit>").into_owned()
+    };
+    lines.push(format!("{name}={value}"));
+  }
+  let golden = fs::read_to_string(harness::repo_root().join("dev/improve/side-env-golden.txt"))
+    .expect("the base revision's side environment golden");
+  assert_eq!(
+    lines.join("\n") + "\n",
+    golden,
+    "the round's side environment differs from the base revision's:\n{}",
+    run.describe()
+  );
+}
+
 #[test]
 #[ignore = "integration"]
 fn the_review_runs_backend_run_on_the_launch_review_directory_from_its_scratch_directory() {

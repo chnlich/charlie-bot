@@ -20,6 +20,7 @@ use crate::colleague::{colleague_admitted, notify_handler_failure};
 use crate::config::SlackConfig;
 use crate::listener_intake;
 pub use crate::slack_client::SlackClient;
+use crate::slack_client::THREAD_TS;
 use crate::thread_adapter::SlackThreadAdapter;
 use crate::thread_contract::SLACK;
 
@@ -47,7 +48,7 @@ pub async fn handle_app_mention(
     tracing::debug!(
       event = "slack_mention_dropped",
       channel = ?event.get("channel"),
-      thread_ts = ?truthy_text(event.get("thread_ts")),
+      thread_ts = ?truthy_text(event.get(THREAD_TS)),
       slack_user = ?user,
     );
     return Ok(None);
@@ -85,7 +86,7 @@ async fn accept_app_mention(
   is_colleague: bool,
 ) -> Result<Option<String>, ThreadReplyError> {
   let channel_id = required_text(event, "channel")?;
-  let thread_ts = truthy_text(event.get("thread_ts"))
+  let thread_ts = truthy_text(event.get(THREAD_TS))
     .or_else(|| truthy_text(event.get("ts")))
     .ok_or_else(|| ThreadReplyError::failure("Slack app_mention has no ts"))?;
   let mention_ts = required_text(event, "ts")?;
@@ -97,10 +98,10 @@ async fn accept_app_mention(
     return Ok(None);
   }
   let label = format!("Slack #{}", client.get_channel_name(channel_id).await.as_deref().unwrap_or(channel_id));
-  let origin = json!({"team_id": team_id, "channel_id": channel_id, "thread_ts": thread_ts});
+  let origin = json!({"team_id": team_id, "channel_id": channel_id, (THREAD_TS): thread_ts});
   let block = json!({
     "channel_id": channel_id,
-    "thread_ts": thread_ts,
+    (THREAD_TS): thread_ts,
     "mention_ts": mention_ts,
     (SENDER_USER_ID): user,
   });
@@ -243,7 +244,7 @@ async fn serve_socket_mode(
     match inner.get("type").and_then(Value::as_str) {
       Some("app_mention") => {
         let channel = inner.get("channel");
-        let thread_ts = truthy_text(inner.get("thread_ts")).or_else(|| truthy_text(inner.get("ts")));
+        let thread_ts = truthy_text(inner.get(THREAD_TS)).or_else(|| truthy_text(inner.get("ts")));
         let slack_user = inner.get("user");
         match handle_app_mention(inner, team_id, features, Arc::clone(&client)).await {
           Ok(session) => tracing::info!(
@@ -267,7 +268,7 @@ async fn serve_socket_mode(
           tracing::error!(
             event = "slack_listener_message_handle_failed",
             channel = ?inner.get("channel"),
-            thread_ts = ?inner.get("thread_ts"),
+            thread_ts = ?inner.get(THREAD_TS),
             slack_user = ?inner.get("user"),
             error = %error,
           );

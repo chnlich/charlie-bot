@@ -15,7 +15,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::config::{NAME, SlackConfig};
-use crate::slack_client::SlackClient;
+use crate::slack_client::{SlackClient, THREAD_TS};
 use crate::thread_contract::SLACK;
 
 const MESSAGE_ADMISSION_CHECK: &str = "colleague message admission";
@@ -89,7 +89,7 @@ fn speaks_to_operator(message: &Value, operators: &[String]) -> bool {
 /// The channel and thread timestamp of a Slack thread origin.
 fn thread_of(origin: &Value) -> Result<(&str, &str)> {
   let channel = origin.get("channel_id").and_then(Value::as_str).context("the Slack origin has no channel_id")?;
-  let thread_ts = origin.get("thread_ts").and_then(Value::as_str).context("the Slack origin has no thread_ts")?;
+  let thread_ts = origin.get(THREAD_TS).and_then(Value::as_str).context("the Slack origin has no thread_ts")?;
   Ok((channel, thread_ts))
 }
 
@@ -191,7 +191,7 @@ pub(crate) async fn notify_handler_failure(
 ) {
   let channel = event.get("channel").and_then(Value::as_str).unwrap_or("unavailable");
   let thread_ts = event
-    .get("thread_ts")
+    .get(THREAD_TS)
     .and_then(Value::as_str)
     .or_else(|| event.get("ts").and_then(Value::as_str))
     .unwrap_or("unavailable");

@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::colleague::sent_by;
 use crate::config::SlackConfig;
-use crate::slack_client::SlackClient;
+use crate::slack_client::{SlackClient, THREAD_TS};
 use crate::thread_contract::SLACK;
 
 /// The reaction that marks a summon as acknowledged.
@@ -60,7 +60,7 @@ impl ThreadAdapter for SlackThreadAdapter {
     Box::pin(async move {
       self
         .client()?
-        .post_message(object_text(address, "channel_id"), text, object_text(address, "thread_ts"), post_key, session_id)
+        .post_message(object_text(address, "channel_id"), text, object_text(address, THREAD_TS), post_key, session_id)
         .await?;
       Ok(())
     })
@@ -108,7 +108,7 @@ impl ThreadAdapter for SlackThreadAdapter {
       let thread = match messages {
         Some(messages) => messages.to_vec(),
         None => client
-          .get_thread_replies(object_text(address, "channel_id"), object_text(address, "thread_ts"))
+          .get_thread_replies(object_text(address, "channel_id"), object_text(address, THREAD_TS))
           .await?
           .into_iter()
           .map(|message| -> Result<ThreadMessage> {
@@ -169,7 +169,7 @@ impl ThreadAdapter for SlackThreadAdapter {
   ) -> BoxFuture<'a, Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
       let messages =
-        self.client()?.get_thread_replies(object_text(origin, "channel_id"), object_text(origin, "thread_ts")).await?;
+        self.client()?.get_thread_replies(object_text(origin, "channel_id"), object_text(origin, THREAD_TS)).await?;
       let slack_config = config.section::<SlackConfig>("slack");
       messages
         .iter()
@@ -197,13 +197,13 @@ impl ThreadAdapter for SlackThreadAdapter {
   }
 
   fn address_of(&self, origin: &Value) -> Value {
-    json!({"channel_id": object_text(origin, "channel_id"), "thread_ts": object_text(origin, "thread_ts")})
+    json!({"channel_id": object_text(origin, "channel_id"), (THREAD_TS): object_text(origin, THREAD_TS)})
   }
 
   fn log_fields(&self, address: &Value) -> Value {
     let mut fields = Map::new();
     fields.insert("channel".to_string(), Value::String(object_text(address, "channel_id").to_string()));
-    fields.insert("thread_ts".to_string(), Value::String(object_text(address, "thread_ts").to_string()));
+    fields.insert(THREAD_TS.to_string(), Value::String(object_text(address, THREAD_TS).to_string()));
     Value::Object(fields)
   }
 }

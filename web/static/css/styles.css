@@ -406,13 +406,17 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 }
 /* From 769 to 964 px the first header row holds the title, the backend switch and the running badge, and the second row
    holds the usage cell, Compact, the events link and the tabs. session-header-row.js moves the usage cell and the badge into that
-   order and sets --backend-keep, the switch's width without the badge, so the title gives the badge its room. The second
-   row may run into the header's right padding, as the approved demo shows; it wraps only where its content would pass the
-   window's right edge. Windows 965 px and wider, and phones, keep the header above. */
+   order and sets --backend-keep, the switch's width without the badge. The second row may run into the header's
+   right padding, as the approved demo shows; it wraps only where its content would pass the window's right edge.
+   Windows 965 px and wider, and phones, keep the header above. */
 @media (min-width: 769px) and (max-width: 964px) {
   :root { --split-header-row: 1; }
   main > header.header-row-split { justify-content: flex-start; }
   main > header.header-row-split:has(#usage-indicator:not(.hidden)) > .flex-1.min-w-0 { max-width: calc(100% - 3.5rem); }
+  /* A shown switch keeps at least 182 px, the width the approved demo keeps at 859 px, whatever the title's
+     length: a longer title ellipsizes instead of leaving the switch one letter wide. A session with no backend
+     keeps the title's room. */
+  main > header.header-row-split:has(#backend-badge:not(:empty)) > .flex-1.min-w-0 { max-width: calc(100% - 11.375rem); }
   main > header.header-row-split > .flex-1.min-w-0 { flex: 1 1 0; }
   main > header.header-row-split > #backend-badge { flex: 0 0 var(--backend-keep); }
   main > header.header-row-split > .cb-slot { margin-left: 0.5rem; }

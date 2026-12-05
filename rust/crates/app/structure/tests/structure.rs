@@ -1573,6 +1573,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::proc_identity::read_pid_stat`, or `read_stat_text` with `parse_stat_fields`.",
   },
   OwnerRow {
+    name: "/proc/{pid}/status",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::proc_identity::read_status_text`.",
+  },
+  OwnerRow {
     name: "/proc/{pid}/cmdline",
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_cmdline` with `process_dir`.",

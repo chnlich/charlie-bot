@@ -1,5 +1,5 @@
-// Tests of the long-stream reply text count: the notices the reader sees count, the events the reader never sees do
-// not, and the count stops on a definition name or an event type that it does not know.
+// Tests of the long-stream reply text count: the reply's own text counts, the events the reader never sees do not, and
+// the count stops on a definition name or an event type that it does not know.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { NOTICE_COUNTS_AS_CONTENT, replyTextBytes } from './reply-text.mjs';
+import { replyTextBytes, TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
 // Counts a stream the way the bench does: the events are written as reply-0.ndjson, and replyTextBytes reads that file.
 function countStream(events, definition) {
@@ -20,23 +20,8 @@ function countStream(events, definition) {
   }
 }
 
-// Fixture A: a reply whose stream carries two notices the chat view shows, an error line and a progress line. The
-// progress line quotes the command that the stream named under the same id. The byte counts are the UTF-8 lengths of
-// the lines as the chat view shows them: 22 + 61 + 30 + 19.
-test('a notice the reader sees counts as reply content, at the byte count of the line the chat view shows', () => {
-  const events = [
-    { type: 'thought', text: 'The reply says hello.\n' },
-    { type: 'command', id: 'c-1', command: 'make   build\nall' },
-    { type: 'command_progress', id: 'c-1', killed: false, elapsed_seconds: 75, pid: 42 },
-    { type: 'error', message: 'rate limit: retry later' },
-    { type: 'thought', text: 'Retry in a minute.\n' },
-  ];
-  assert.equal(countStream(events, NOTICE_COUNTS_AS_CONTENT), 132);
-});
-
-// Fixture B: a reply stream with events the reader never sees: a session id, a context reading, a compaction marker
-// and a result whose own text is not shown. Only the reply's text counts: 22 bytes, the same count as before notices
-// counted.
+// A reply stream with events the reader never sees: a session id, a context reading, a compaction marker and a result
+// whose own text is not shown. Only the reply's text counts: 22 bytes.
 test('text the reader never sees does not count', () => {
   const events = [
     { type: 'session', session_id: 'c-session-7' },
@@ -48,19 +33,22 @@ test('text the reader never sees does not count', () => {
     { type: 'compact', trigger: 'auto', pre_tokens: 180000 },
     { type: 'result', result: 'hidden final text', usage: { input_tokens: 1000, output_tokens: 2000 } },
   ];
-  assert.equal(countStream(events, NOTICE_COUNTS_AS_CONTENT), 22);
+  assert.equal(countStream(events, TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT), 22);
 });
 
-// A progress line says whether the command was killed, its elapsed time in seconds below one minute and in minutes
-// from one minute up, and its pid. Without a command under the id, it names no command.
-test('a progress line states its state and time as the translator writes them', () => {
-  const progress = (fields) => countStream(
-    [{ type: 'command_progress', id: 'c-9', pid: 42, ...fields }],
-    NOTICE_COUNTS_AS_CONTENT,
+// A chat notice is not a turn-end notification frame, so a stream that carries one stops the count under this name.
+test('a chat notice in the reply stream stops the count', () => {
+  assert.throws(
+    () => countStream([{ type: 'error', message: 'rate limit' }], TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT),
+    /event type "error" has no chat view/,
   );
-  assert.equal(progress({ killed: true, elapsed_seconds: 5 }), 37); // "Command terminated after 5 s (pid 42)"
-  assert.equal(progress({ killed: false, elapsed_seconds: 0.5 }), 42); // "Command still running after 0.5 s (pid 42)"
-  assert.equal(progress({ killed: false, elapsed_seconds: 3600 }), 43); // "Command still running after 60 min (pid 42)"
+  assert.throws(
+    () => countStream(
+      [{ type: 'command_progress', id: 'c-9', killed: false, elapsed_seconds: 5, pid: 42 }],
+      TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT,
+    ),
+    /event type "command_progress" has no chat view/,
+  );
 });
 
 test('an unknown definition name stops the count', () => {
@@ -72,7 +60,7 @@ test('an unknown definition name stops the count', () => {
 
 test('an event type that has no chat view stops the count', () => {
   assert.throws(
-    () => countStream([{ type: 'status', text: 'unclassified' }], NOTICE_COUNTS_AS_CONTENT),
+    () => countStream([{ type: 'status', text: 'unclassified' }], TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT),
     /event type "status" has no chat view/,
   );
 });

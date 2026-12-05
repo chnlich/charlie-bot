@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 
 import { LINK, LIVE_READBACK, TARGETS, VIEW } from './profile.mjs';
-import { NOTICE_COUNTS_AS_CONTENT } from './reply-text.mjs';
+import { TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
 
@@ -108,10 +108,10 @@ export const METRICS = Object.freeze([
   {
     id: 'long-stream',
     scenario: 6,
-    title: 'long stream, socket bytes per reply text byte (the reply and the notices the reader sees)',
+    title: 'long stream, socket bytes per reply text byte (the reply and the displayed turn-end notice text)',
     unit: 'ratio',
     target: TARGETS.longStreamRatio,
-    definition: NOTICE_COUNTS_AS_CONTENT,
+    definition: TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT,
     value: (rep) => rep.socketBytes / rep.replyTextBytes,
   },
   {
@@ -337,7 +337,9 @@ export function deriveSide(side) {
       return value !== undefined && value !== null;
     };
     if (reps.some(hasValue) && side.status === 'measured') {
-      side.metrics[metric.id] = summarize(reps, metric);
+      const row = summarize(reps, metric);
+      // A row that names its counting definition also names the bench commit that counted it.
+      side.metrics[metric.id] = metric.definition === undefined ? row : { ...row, harnessCommit: side.harnessCommit };
     }
   }
   return side;

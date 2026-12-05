@@ -14,6 +14,7 @@ import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
 import { Tabs, pollFor, sleep, waitFor } from './tabs.mjs';
+import { displayedNoticeBytes } from './turn-end-notice.mjs';
 
 // Bytes per millisecond of the link: 12.5 KB/s.
 const BYTES_PER_MS = LINK.bytesPerSecond / 1000;
@@ -773,8 +774,9 @@ export async function resetBlackoutRep(ctx) {
   });
 }
 
-// Scenario 6: the socket bytes of one reply of about 8 KB.
-export async function longStreamRep(ctx) {
+// Scenario 6: the socket bytes of one reply of about 8 KB. The reply's text bytes are the reply's own text and the
+// displayed turn-end notice text that arrived in the same window (turn-end-notice.mjs).
+export async function longStreamRep(ctx, repetition) {
   const { sessions } = ctx;
   return withLink(ctx, 'stream', ['visible'], async ({ tabs, tab }) => {
     await tabs.navigate(tab, `/?session=${sessions.open.id}`);
@@ -791,8 +793,14 @@ export async function longStreamRep(ctx) {
     ).catch(async (caught) => {
       throw new Error(`${caught.message}; seen since the send: ${await tab.diagnose(sentAt)}`);
     });
-    const socketBytes = tab.framesBetween(sentAt, finished.at).reduce((sum, frame) => sum + frame.bytes, 0);
-    return { socketBytes, replyTextBytes: ctx.replyBytes, frameBreakdown: tab.frameBreakdown(sentAt, finished.at) };
+    const frames = tab.framesBetween(sentAt, finished.at);
+    const socketBytes = frames.reduce((sum, frame) => sum + frame.bytes, 0);
+    const noticeBytes = displayedNoticeBytes(frames, repetition);
+    return {
+      socketBytes,
+      replyTextBytes: ctx.replyBytes + noticeBytes,
+      frameBreakdown: tab.frameBreakdown(sentAt, finished.at),
+    };
   });
 }
 

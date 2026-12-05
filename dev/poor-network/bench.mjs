@@ -31,7 +31,7 @@ import {
   TASK_TREE_LOAD,
   VIEW,
 } from './profile.mjs';
-import { NOTICE_COUNTS_AS_CONTENT, replyTextBytes } from './reply-text.mjs';
+import { replyTextBytes, TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT } from './reply-text.mjs';
 import { REPLY_PIECES, REPLY_SOURCES, TOOL_CALL_SPAN_SECONDS, TOOL_PAIRS, toolRowBytes } from './reply.mjs';
 import {
   backgroundRep,
@@ -387,7 +387,7 @@ function checkMockHome(args, api) {
 // scenario needs them. Runs as one step, which is not retried, since a retry would create a second set of sessions.
 async function prepareSessions(ctx, args) {
   ctx.assets = await loadAssets(args.assets);
-  ctx.replyBytes = replyTextBytes(args.replyDir, NOTICE_COUNTS_AS_CONTENT);
+  ctx.replyBytes = replyTextBytes(args.replyDir, TURN_END_NOTICE_TEXT_COUNTS_AS_CONTENT);
   ctx.sessions = await createSessions(ctx.api);
   if (args.mode === 'seed' || args.scenarios.includes(FOR_YOU_SCENARIO)) {
     ctx.sessions.foryou = await seedForYouTargets(ctx.api, ctx.sessions);

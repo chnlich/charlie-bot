@@ -1,4 +1,4 @@
-//! The `discord` verbs: reply on a session's own Discord thread, read thread messages,
+//! The `discord` verbs: reply on a session's own Discord thread or a channel listener's named thread, read thread messages,
 //! and check the bot's setup.
 //!
 //! `reply` posts the file's text to the thread the session was summoned from and prints the server's readback. `read`
@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, post_check, post_read, post_reply};
+use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read, post_reply};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use clap::{Args, Parser, Subcommand};
@@ -26,14 +26,23 @@ struct DiscordCli {
 
 #[derive(Subcommand)]
 enum DiscordCommand {
-  /// Post a reply to this session's Discord thread
-  Reply(ReplyArgs),
+  /// Post a reply to this session's Discord thread, or to a channel listener's `--thread`
+  Reply(DiscordReplyArgs),
   /// Attach this session to a Discord channel or thread link; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Read the unread thread messages, marking them read. `--before` reads earlier history instead
   Read(ReadArgs),
   /// Verify the Discord bot setup. Exits 1 when ok is false
   Check,
+}
+
+#[derive(Args)]
+struct DiscordReplyArgs {
+  #[command(flatten)]
+  reply: ReplyArgs,
+  /// Discord message id to reply to in its thread; required for a whole-channel listener
+  #[arg(long, value_name = "MESSAGE_ID")]
+  thread: Option<String>,
 }
 
 #[derive(Args)]
@@ -65,8 +74,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
 }
 
-fn reply(args: &ReplyArgs) -> Result<(), CliExit> {
-  post_reply(REPLY_PATH, args.session.as_deref(), &args.file, None)
+fn reply(args: &DiscordReplyArgs) -> Result<(), CliExit> {
+  let extra = args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  post_reply(REPLY_PATH, args.reply.session.as_deref(), &args.reply.file, extra)
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
@@ -78,4 +88,21 @@ fn read(args: &ReadArgs) -> Result<(), CliExit> {
 
 fn check() -> Result<(), CliExit> {
   post_check(CHECK_PATH)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn reply_accepts_a_named_thread_for_a_channel_listener() {
+    let cli =
+      DiscordCli::try_parse_from(["discord", "reply", "--file", "answer.txt", "--thread", "123456789012345678"])
+        .unwrap();
+    let DiscordCommand::Reply(args) = cli.command else {
+      panic!("reply arguments produce the reply command");
+    };
+    assert_eq!(args.reply.file, "answer.txt");
+    assert_eq!(args.thread.as_deref(), Some("123456789012345678"));
+  }
 }

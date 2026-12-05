@@ -98,7 +98,7 @@ impl Bot {
 
   /// The readback the CLI prints from posting `text` to the session's Discord thread (`post_reply`).
   pub async fn post_reply(&self, session_id: &str, text: &str) -> Result<Value, thread_entry::ThreadReplyError> {
-    self.post_reply_with_caller_context(session_id, text, None, None).await
+    self.post_reply_with_caller_context(session_id, text, None, None, None).await
   }
 
   /// A reply posted bound to the verified caller's run request.
@@ -106,14 +106,16 @@ impl Bot {
     &self,
     session_id: &str,
     text: &str,
+    thread: Option<&str>,
     request_id: Option<&str>,
     run_started_at: Option<&str>,
   ) -> Result<Value, thread_entry::ThreadReplyError> {
-    thread_entry::post_reply_with_caller_context(
+    thread_entry::post_reply_to_thread(
       &self.adapter(),
       &self.features,
       session_id,
       text,
+      thread,
       request_id,
       run_started_at,
     )
@@ -249,9 +251,20 @@ impl ThreadAdapter for DiscordThreadAdapter {
     config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
+      let channel_target = origin
+        .get("channel_id")
+        .and_then(Value::as_str)
+        .is_some_and(|channel| origin.get("parent_channel_id").and_then(Value::as_str) == Some(channel));
       let origin = origin_of(origin)?;
       let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-      let messages = self.client().await?.all_messages(&origin.thread_id).await?;
+      let client = self.client().await?;
+      let messages = match client.all_messages(&origin.thread_id).await {
+        Ok(messages) => messages,
+        Err(error) if channel_target && is_not_found(&error) => {
+          vec![client.get_message(&origin.parent_channel_id, &origin.thread_id).await?]
+        }
+        Err(error) => return Err(error),
+      };
       Ok(messages.iter().map(|message| thread_message(message, eligible_message(message, allowed_users))).collect())
     })
   }

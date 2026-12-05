@@ -13,6 +13,9 @@ use crate::files;
 use crate::json_out;
 use crate::resolve;
 
+/// The message id a reply to a whole-channel listener answers in its thread.
+pub const THREAD: &str = "thread";
+
 /// The smallest page size a read accepts: the CLI flag's range and the internal read route's bound.
 pub const READ_LIMIT_MIN: i64 = 1;
 /// The largest page size a read accepts: the CLI flag's range and the internal read route's bound.
@@ -20,9 +23,12 @@ pub const READ_LIMIT_MAX: i64 = 100;
 /// The page size a read takes when the caller names none: the CLI flag's default and the route's fallback.
 pub const READ_LIMIT_DEFAULT: i64 = 50;
 
-/// The reply request's fields: the calling session's id and the reply text.
-pub const REPLY_FIELDS: &[Field] =
-  &[Field::required(SESSION_ID, FieldType::String), Field::required(TEXT, FieldType::String)];
+/// The reply request's fields: the calling session's id, reply text and optional channel-listener thread.
+pub const REPLY_FIELDS: &[Field] = &[
+  Field::required(SESSION_ID, FieldType::String),
+  Field::required(TEXT, FieldType::String),
+  Field::optional(THREAD, FieldType::String),
+];
 
 /// The reply request body that `post_reply` builds and a chat channel's internal reply route validates: `REPLY_FIELDS`
 /// and no other field.

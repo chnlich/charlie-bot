@@ -363,28 +363,40 @@ impl Bot {
     &self,
     session_id: &str,
     text: &str,
+    thread: Option<&str>,
     request_id: Option<&str>,
     run_started_at: Option<&str>,
   ) -> Result<Value, thread_entry::ThreadReplyError> {
-    let readback = thread_entry::post_reply_with_caller_context(
+    let readback = thread_entry::post_reply_to_thread(
       &self.adapter(),
       &self.features,
       session_id,
       text,
+      thread,
       request_id,
       run_started_at,
     )
     .await?;
-    self.record_thread_id(session_id).await?;
+    self.record_thread_id(session_id, thread).await?;
     Ok(readback)
   }
 
   /// The recording of the thread id on the session's origin once the thread exists. The first reply creates the thread,
-  /// and the origin carries no thread id until then. A session that already holds one is left as it is.
-  async fn record_thread_id(&self, session_id: &str) -> Result<(), thread_entry::ThreadReplyError> {
-    let session = thread_entry::require_thread_session(&FEISHU, &self.features, session_id).await?;
-    let origin = origin_of(&session.origin)?;
-    if origin.thread_id.is_some() {
+  /// and the origin carries no thread id until then. A reply to a different listener thread leaves the stored origin
+  /// as it is.
+  async fn record_thread_id(
+    &self,
+    session_id: &str,
+    reply_thread: Option<&str>,
+  ) -> Result<(), thread_entry::ThreadReplyError> {
+    let session = self.features.store.get_session(session_id).await?.ok_or_else(|| {
+      thread_entry::ThreadReplyError::failure(format!("session {session_id} vanished during the reply"))
+    })?;
+    let Some(value) = session.extra(FEISHU_ORIGIN).filter(|value| !value.is_null()) else {
+      return Ok(());
+    };
+    let origin = origin_of(value)?;
+    if origin.thread_id.is_some() || reply_thread.is_some_and(|thread| origin.root_id != thread) {
       return Ok(());
     }
     let root = self.client()?.message(&origin.root_id).await.map_err(api_failure)?;

@@ -82,8 +82,16 @@ async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response 
     &features,
     request,
     "feishu reply",
-    move |session_id, text, request_id, run_started_at| async move {
-      bot.post_reply_with_caller_context(&session_id, &text, request_id.as_deref(), run_started_at.as_deref()).await
+    move |session_id, text, thread, request_id, run_started_at| async move {
+      bot
+        .post_reply_with_caller_context(
+          &session_id,
+          &text,
+          thread.as_deref(),
+          request_id.as_deref(),
+          run_started_at.as_deref(),
+        )
+        .await
     },
   )
   .await

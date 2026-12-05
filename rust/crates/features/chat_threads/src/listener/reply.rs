@@ -167,16 +167,28 @@ pub async fn assert_fresh(
   }
   let (meta, stored) = session_and_origin(features, platform, session_id).await?;
   let gated = roster_gated(platform, stored.as_ref(), &reply.origin);
-  let bound = match &reply.listener {
+  let (bound, channel_bound) = match &reply.listener {
     Some(listener) => {
       let home = arrival::home_of(features)?;
-      listener_files::read_listener(&home, platform.name, &listener.key)?
-        .and_then(|file| file.read_points.get(&thread_id).cloned())
+      let read_points =
+        listener_files::read_listener(&home, platform.name, &listener.key)?.map(|file| file.read_points);
+      let bound = read_points.as_ref().and_then(|points| points.get(&thread_id)).cloned();
+      let channel_bound =
+        if listener.thread { None } else { read_points.as_ref().and_then(|points| points.get("")).cloned() };
+      (bound, channel_bound)
     }
-    None => newest_stored_in_thread(features, platform, &meta, &thread_id)?,
+    None => (newest_stored_in_thread(features, platform, &meta, &thread_id)?, None),
   };
   let mut new_messages: Vec<Value> = Vec::new();
   for message in messages {
+    // A whole-channel listener stores a top-level root under its channel read point. Check that point for the anchor
+    // when no thread read point exists; pending stored inputs are still reported below by `waiting_inputs`.
+    if message.id == thread_id
+      && reply.listener.as_ref().is_some_and(|listener| !listener.thread)
+      && bound.as_deref().or(channel_bound.as_deref()).is_some_and(|point| !id_after(platform, &message.id, point))
+    {
+      continue;
+    }
     if bound.as_deref().is_some_and(|point| !id_after(platform, &message.id, point)) {
       continue;
     }

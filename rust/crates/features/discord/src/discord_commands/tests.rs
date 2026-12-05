@@ -1,12 +1,15 @@
 //! The cases of the Discord server-side commands, run through the thread core and the internal routes against the
 //! loopback Discord fake in `test_support`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use charliebot_chat_threads::listener::arrival::home_of;
 use charliebot_core::event_types;
+use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -39,6 +42,19 @@ async fn make_session(home: &Home, watermark: Option<String>) -> String {
 /// The messages the fake serves for the thread, set oldest first.
 fn thread_messages(home: &Home, messages: &[Msg]) {
   home.fake().channels.insert(THREAD.to_string(), messages.iter().map(Msg::value).collect());
+}
+
+async fn listen_channel(home: &Home, session_id: &str, read_points: BTreeMap<String, String>) {
+  let home_dir = home_of(&home.features).expect("the home resolves");
+  let guard = home.features.store.control_lock().await;
+  listener_files::write_listener(
+    &home_dir,
+    DISCORD.name,
+    &format!("{GUILD}-{PARENT}"),
+    &ListenerFile { session_id: session_id.to_string(), label: "Discord #general".to_string(), read_points },
+    &guard,
+  )
+  .expect("the channel listener writes");
 }
 
 fn messages(read: &Value) -> &[Value] {
@@ -638,6 +654,86 @@ async fn reply_posts_after_reading_the_unread_thread() {
   assert_eq!(status, StatusCode::OK);
   assert_eq!(posted["posted"], true);
   assert_eq!(home.fake().posts, [(THREAD.to_string(), "the answer".to_string())]);
+}
+
+#[tokio::test]
+async fn a_reply_rejects_a_null_thread_target() {
+  let home = Home::new(true).await;
+  let (status, body) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": "missing", "text": "the answer", "thread": null}),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+  assert!(body["detail"].to_string().contains("thread"), "{body}");
+}
+
+#[tokio::test]
+async fn a_channel_listener_replies_in_a_missing_message_thread() {
+  let home = Home::new(true).await;
+  let session_id = home.plain_session("channel-listener").await;
+  let root = snowflake(10);
+  let root_message = json!({
+    "id": root,
+    "author": {"id": ALLOWED_USER, "username": ALLOWED_PERSON, "bot": false},
+    "timestamp": "2026-12-04T00:00:00Z",
+    "type": 0,
+    "content": "Please answer this",
+  });
+  home.fake().channels.insert(PARENT.to_string(), vec![root_message]);
+  home.fake().missing_channels.push(root.clone());
+  listen_channel(&home, &session_id, BTreeMap::from([(String::new(), root.clone())])).await;
+
+  let (status, body) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer", "thread": root}),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert_eq!(home.fake().started_threads, [(PARENT.to_string(), root.clone(), "CharlieBot".to_string())]);
+  assert_eq!(home.fake().posts, [(root, "the answer".to_string())]);
+}
+
+#[tokio::test]
+async fn a_channel_listener_freshness_check_skips_the_root_but_refuses_an_unread_reply() {
+  let home = Home::new(true).await;
+  let session_id = home.plain_session("channel-listener").await;
+  let root = snowflake(10);
+  let reply = snowflake(11);
+  let root_message = json!({
+    "id": root,
+    "author": {"id": ALLOWED_USER, "username": ALLOWED_PERSON, "bot": false},
+    "timestamp": "2026-12-04T00:00:00Z",
+    "type": 0,
+    "content": "Please answer this",
+  });
+  let reply_message = json!({
+    "id": reply,
+    "author": {"id": ALLOWED_USER, "username": ALLOWED_PERSON, "bot": false},
+    "timestamp": "2026-12-04T00:00:01Z",
+    "type": 19,
+    "content": "One more detail",
+  });
+  home.fake().channels.insert(root.clone(), vec![root_message, reply_message]);
+  listen_channel(&home, &session_id, BTreeMap::from([(String::new(), root.clone())])).await;
+
+  let (status, body) = send(
+    home.router(),
+    "/api/internal/discord/reply",
+    json!({"session_id": session_id, "text": "the answer", "thread": root}),
+  )
+  .await;
+
+  assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+  assert_eq!(
+    body["detail"]["new_messages"].as_array().unwrap().iter().map(|message| message["id"].clone()).collect::<Vec<_>>(),
+    [reply].map(Value::String)
+  );
+  assert!(home.fake().posts.is_empty());
 }
 
 /// A guild missing ADD_REACTIONS names it, the intent off reads false, and ok is false.

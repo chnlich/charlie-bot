@@ -13,8 +13,9 @@ use anyhow::{Context, Result};
 use charliebot_core::paths;
 
 use super::age::{self, TreeScan};
+use super::deadline::Deadline;
 use super::roots::{Child, children_of, expanded};
-use super::types::{Candidate, Inputs};
+use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
 
@@ -22,19 +23,26 @@ const CLASS: ClassName = ClassName::ReleaseLogs;
 
 /// The candidates of the class: each log of each root that is not kept by rank or by release, and is unchanged past
 /// the age line.
-pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], inputs: Inputs) -> Result<Vec<Candidate>> {
+pub(super) fn select(
+  settings: &ClassConfig,
+  protected: &[PathBuf],
+  inputs: Inputs,
+  deadline: &Deadline,
+) -> Result<ClassScan> {
   let unchanged_hours = keys::unchanged_hours(CLASS, settings)?;
   let keep_newest = keys::keep_newest(CLASS, settings)?;
   let releases = expanded(keys::releases_dir(CLASS, settings)?);
   let (current, rollback) = current_and_rollback(&releases)?;
   let mut candidates = Vec::new();
-  for root in &settings.roots {
+  for root in keys::roots(CLASS, settings)? {
     let root = expanded(root);
     let Some(children) = children_of(&root)? else {
       continue;
     };
     let real_root = paths::realpath(&root);
-    let logs = logs_newest_first(children, &real_root, protected)?;
+    let Some(logs) = logs_newest_first(children, &real_root, protected, deadline)? else {
+      return Ok(ClassScan { candidates, expired: true });
+    };
     for (rank, log) in logs.into_iter().enumerate() {
       if rank < keep_newest {
         continue;
@@ -46,10 +54,10 @@ pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], inputs: Inpu
       if log.scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, log.scan.newest_nanos) {
         continue;
       }
-      candidates.push(Candidate { path: log.path, bytes: log.scan.bytes });
+      candidates.push(Candidate { path: log.path, bytes: log.scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(candidates)
+  Ok(ClassScan { candidates, expired: false })
 }
 
 /// One entry of a log root: its name, its path, and its tree's scan.
@@ -59,30 +67,38 @@ struct Log {
   scan: TreeScan,
 }
 
-/// The entries of a log root, newest first by their trees' newest change. Each child's guards run first, so a path
-/// that resolves outside the root fails the run. A symbolic link is not a log and is left out.
-fn logs_newest_first(children: Vec<Child>, real_root: &Path, protected: &[PathBuf]) -> Result<Vec<Log>> {
+/// The entries of a log root, newest first by their trees' newest change. Each entry's guards run first, so an entry
+/// that resolves outside the root fails the run. A symbolic link is not a log and is left out. `None` when the deadline
+/// passed before the last entry.
+fn logs_newest_first(
+  children: Vec<Child>,
+  real_root: &Path,
+  protected: &[PathBuf],
+  deadline: &Deadline,
+) -> Result<Option<Vec<Log>>> {
   let mut logs = Vec::new();
   for child in children {
-    guards::check_child(real_root, &child.path, protected)?;
+    if deadline.expired() {
+      return Ok(None);
+    }
+    let own = guards::check_entry(real_root, &child.path, protected)?;
     if child.metadata.file_type().is_symlink() {
       continue;
     }
-    let Some(scan) = TreeScan::of(&child.path)? else {
+    let Some(scan) = TreeScan::of(&own)? else {
       continue;
     };
-    let name = child
-      .path
+    let name = own
       .file_name()
       .and_then(|name| name.to_str())
-      .with_context(|| format!("release log {} has no UTF-8 name", child.path.display()))?
+      .with_context(|| format!("release log {} has no UTF-8 name", own.display()))?
       .to_string();
-    logs.push(Log { name, path: child.path, scan });
+    logs.push(Log { name, path: own, scan });
   }
   logs.sort_by(|left, right| {
     right.scan.newest_nanos.cmp(&left.scan.newest_nanos).then_with(|| left.name.cmp(&right.name))
   });
-  Ok(logs)
+  Ok(Some(logs))
 }
 
 /// The release that `current` links to, and the release just older than it. Both come from the release root, which

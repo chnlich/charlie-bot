@@ -16,40 +16,49 @@ use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
+use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
-use super::types::{Candidate, Inputs};
+use super::types::{Candidate, ClassScan, Inputs};
 use super::{age, guards, keys};
 use crate::config::{ClassConfig, ClassName, Marker, PYVENV_CFG_NAME};
 use crate::git::{decode_error, run_git};
 
 /// The candidates of the class: each marked directory whose guards pass, whose tree is unchanged past the age line,
 /// and which is not a clone that git cannot prove rebuildable.
-pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], inputs: Inputs) -> Result<Vec<Candidate>> {
+pub(super) fn select(
+  settings: &ClassConfig,
+  protected: &[PathBuf],
+  inputs: Inputs,
+  deadline: &Deadline,
+) -> Result<ClassScan> {
   let class = ClassName::ScriptsRebuildable;
   let markers = keys::markers(class, settings)?;
   let unchanged_hours = keys::unchanged_hours(class, settings)?;
   let mut candidates = Vec::new();
-  for root in &settings.roots {
+  for root in keys::roots(class, settings)? {
     let root = expanded(root);
     if !root_is_present(&root)? {
       continue;
     }
     let real_root = paths::realpath(&root);
     for marked in marked_dirs(&root, markers)? {
-      guards::check_child(&real_root, &marked.path, protected)?;
-      let Some(scan) = age::TreeScan::of(&marked.path)? else {
+      if deadline.expired() {
+        return Ok(ClassScan { candidates, expired: true });
+      }
+      let own = guards::check_entry(&real_root, &marked.path, protected)?;
+      let Some(scan) = age::TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_socket || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos) {
         continue;
       }
-      if marked.git && !clean_clone(&marked.path)? {
+      if marked.git && !clean_clone(&own)? {
         continue;
       }
-      candidates.push(Candidate { path: marked.path, bytes: scan.bytes });
+      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(candidates)
+  Ok(ClassScan { candidates, expired: false })
 }
 
 /// A directory that holds a marker. `git` says it holds a `.git` directory, which `clean_clone` must still prove.

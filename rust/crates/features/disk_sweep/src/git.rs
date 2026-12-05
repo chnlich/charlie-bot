@@ -50,20 +50,6 @@ pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
   Ok(WorktreeInspection { status, untracked, skip_reason: None })
 }
 
-/// Why a nested repository of a scratch candidate must be kept, or `None` when removing it loses nothing.
-pub(crate) fn repo_unsaved_reason(path: &Path) -> Result<Option<&'static str>> {
-  if !git_output(path, &["status", "--porcelain"], None)?.is_empty() {
-    return Ok(Some("has-unsaved-repo"));
-  }
-  if !git_output(path, &["rev-list", "--all", "--not", "--remotes"], None)?.is_empty() {
-    return Ok(Some("has-unsaved-repo"));
-  }
-  if has_non_rebuildable_ignored(path)? {
-    return Ok(Some("non-rebuildable-ignored"));
-  }
-  head_keeping_reason(path)
-}
-
 /// Whether HEAD survives the removal of this checkout: some ref other than the checkout's own branch must contain it.
 /// `unborn-head` names a repository with no commit, which keeps nothing and is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

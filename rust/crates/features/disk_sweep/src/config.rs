@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// The name of the registered `disk_sweep:` config section.
 pub const NAME: &str = "disk_sweep";
 
-/// The `disk_sweep:` section. Unset, the sweep runs no standing class and no external reference check.
+/// The `disk_sweep:` section. Unset, the sweep runs no class and no external reference check.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskSweepConfig {
@@ -20,23 +20,32 @@ pub struct DiskSweepConfig {
   /// anything.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reference_command: Option<String>,
-  /// The standing classes, keyed by class name. A class that is not listed does not run.
+  /// The classes, keyed by class name. A class that is not listed does not run.
   #[serde(default)]
   pub classes: BTreeMap<ClassName, ClassConfig>,
   /// Paths that no standing class may select, contain or sit under. Required once `classes` names a class: a run
   /// with a class and no `protected` list fails, and no default stands in for the list.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub protected: Option<Vec<PathBuf>>,
-  /// The longest a run may take, in seconds. Required once `classes` names a class, as `protected` is.
+  /// The longest a run may take, in seconds, counted from the handler's start. Required once `classes` names a class,
+  /// as `protected` is.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub run_deadline_seconds: Option<u64>,
+}
+
+impl DiskSweepConfig {
+  /// Whether the `task_worktrees` class is configured and on. Host config that does not name it leaves linked worktrees
+  /// alone, so the sweep never reads their run records.
+  pub fn task_worktrees_enabled(&self) -> bool {
+    self.classes.get(&ClassName::TaskWorktrees).is_some_and(|class| class.enabled)
+  }
 }
 
 impl SectionModel for DiskSweepConfig {
   const KEY: &'static str = NAME;
 }
 
-/// A standing class: a fixed kind of path the daily sweep may select. Its name is its key under `classes:`.
+/// A class: a kind of path the sweep may select. Its name is its key under `classes:`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassName {
@@ -46,6 +55,9 @@ pub enum ClassName {
   PkgCaches,
   ReleaseLogs,
   ImproveEvidence,
+  /// Linked worktrees of finished tasks. Its selection reads run records, not a root's children, so it takes no `roots`
+  /// and no `unchanged_hours`.
+  TaskWorktrees,
 }
 
 impl ClassName {
@@ -58,22 +70,26 @@ impl ClassName {
       Self::PkgCaches => "pkg_caches",
       Self::ReleaseLogs => "release_logs",
       Self::ImproveEvidence => "improve_evidence",
+      Self::TaskWorktrees => "task_worktrees",
     }
   }
 }
 
 /// One class's entry under `classes:`. Each class reads its own keys: `standing::keys` fails the run when a class
-/// lacks a key it reads or sets a key it does not read.
+/// lacks a key it reads or sets a key it does not read. A standing class reads `roots` and `unchanged_hours`;
+/// `task_worktrees` reads neither.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassConfig {
   /// The switch that pauses the class: `false` keeps it from running. Unset, the class is on.
   #[serde(default = "enabled_by_default")]
   pub enabled: bool,
-  /// The directories whose children the class considers. A leading `~` is the home directory.
-  pub roots: Vec<PathBuf>,
+  /// The directories whose children the class considers. A leading `~` is the home directory. Required by every
+  /// class but `task_worktrees`, which takes none.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub roots: Option<Vec<PathBuf>>,
   /// A child is selected once no entry in its tree has changed for longer than this many hours. Every class but
-  /// `pkg_caches` reads it, and that class has no age line.
+  /// `pkg_caches` and `task_worktrees` reads it; neither has an age line.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub unchanged_hours: Option<u64>,
   /// `scripts_rebuildable`: the proofs a directory may pass, one per marker.

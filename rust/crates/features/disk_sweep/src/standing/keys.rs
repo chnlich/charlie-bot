@@ -1,16 +1,18 @@
-//! The keys a standing class reads from its `classes:` entry. A class fails the run when it lacks a key it reads, and
-//! the run refuses a key that a class does not read, so a setting that would do nothing never passes silently. The
-//! refusal applies to every configured class, enabled or not.
+//! The keys a class reads from its `classes:` entry. A class fails the run when it lacks a key it reads, and the run
+//! refuses a key that a class does not read, so a setting that would do nothing never passes silently. The refusal
+//! applies to every configured class, enabled or not.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::config::{ClassConfig, ClassName, Marker};
 
-/// The keys a class reads: the age line (every class but `pkg_caches`), the markers (`scripts_rebuildable`), and the
-/// keep count with the releases root (`release_logs`).
+/// The keys a class reads: its roots (every class but `task_worktrees`, which reads its run records), the age line
+/// (every class but `pkg_caches` and `task_worktrees`), the markers (`scripts_rebuildable`), and the keep count
+/// with the releases root (`release_logs`).
 struct Reads {
+  roots: bool,
   unchanged_hours: bool,
   markers: bool,
   release: bool,
@@ -18,13 +20,14 @@ struct Reads {
 
 impl Reads {
   fn of(class: ClassName) -> Self {
-    let (unchanged_hours, markers, release) = match class {
-      ClassName::Tmp | ClassName::ScriptsDirs | ClassName::ImproveEvidence => (true, false, false),
-      ClassName::ScriptsRebuildable => (true, true, false),
-      ClassName::PkgCaches => (false, false, false),
-      ClassName::ReleaseLogs => (true, false, true),
+    let (roots, unchanged_hours, markers, release) = match class {
+      ClassName::Tmp | ClassName::ScriptsDirs | ClassName::ImproveEvidence => (true, true, false, false),
+      ClassName::ScriptsRebuildable => (true, true, true, false),
+      ClassName::PkgCaches => (true, false, false, false),
+      ClassName::ReleaseLogs => (true, true, false, true),
+      ClassName::TaskWorktrees => (false, false, false, false),
     };
-    Self { unchanged_hours, markers, release }
+    Self { roots, unchanged_hours, markers, release }
   }
 }
 
@@ -32,6 +35,7 @@ impl Reads {
 pub(super) fn reject_unread(class: ClassName, settings: &ClassConfig) -> Result<()> {
   let reads = Reads::of(class);
   let unread = [
+    ("roots", settings.roots.is_some() && !reads.roots),
     ("unchanged_hours", settings.unchanged_hours.is_some() && !reads.unchanged_hours),
     ("markers", settings.markers.is_some() && !reads.markers),
     ("keep_newest", settings.keep_newest.is_some() && !reads.release),
@@ -41,6 +45,29 @@ pub(super) fn reject_unread(class: ClassName, settings: &ClassConfig) -> Result<
     Some((key, _)) => bail!("disk_sweep.classes.{}.{key} is set, but the class does not read it", class.as_str()),
     None => Ok(()),
   }
+}
+
+/// Fails when an enabled standing class lacks a key it reads. The selection runs this for every such class before it
+/// scans any path, so a missing key stops the run before the scan.
+pub(super) fn check_required(class: ClassName, settings: &ClassConfig) -> Result<()> {
+  let reads = Reads::of(class);
+  roots(class, settings)?;
+  if reads.unchanged_hours {
+    unchanged_hours(class, settings)?;
+  }
+  if reads.markers {
+    markers(class, settings)?;
+  }
+  if reads.release {
+    keep_newest(class, settings)?;
+    releases_dir(class, settings)?;
+  }
+  Ok(())
+}
+
+/// The roots a class reads its candidates from.
+pub(super) fn roots(class: ClassName, settings: &ClassConfig) -> Result<&[PathBuf]> {
+  settings.roots.as_deref().with_context(|| missing(class, "roots"))
 }
 
 /// The age line in hours.

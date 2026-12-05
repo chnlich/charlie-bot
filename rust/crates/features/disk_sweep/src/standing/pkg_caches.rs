@@ -15,10 +15,13 @@ use anyhow::Result;
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
+use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
-use super::types::Candidate;
-use super::{age, guards};
-use crate::config::ClassConfig;
+use super::types::{Candidate, ClassScan};
+use super::{age, guards, keys};
+use crate::config::{ClassConfig, ClassName};
+
+const CLASS: ClassName = ClassName::PkgCaches;
 
 /// The store groups whose directories are units, by exact name.
 const STORE_GROUPS: [&str; 6] = ["archive-v0", "builds-v0", "git-v0", "pkgs", "conda-pypi-mapping", "repodata"];
@@ -28,9 +31,9 @@ const VERSIONED_GROUPS: [&str; 4] = ["wheels-v", "sdists-v", "simple-v", "interp
 const ENVIRONMENT_STORES: [&str; 2] = ["environments-v2", "cached-envs-v0"];
 
 /// The candidates of the class: each unit with no file holding a second hard link, and no socket, in each root.
-pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf]) -> Result<Vec<Candidate>> {
+pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf], deadline: &Deadline) -> Result<ClassScan> {
   let mut candidates = Vec::new();
-  for root in &settings.roots {
+  for root in keys::roots(CLASS, settings)? {
     let root = expanded(root);
     if !root_is_present(&root)? {
       continue;
@@ -69,20 +72,23 @@ pub(super) fn select(settings: &ClassConfig, protected: &[PathBuf]) -> Result<Ve
     let mut units: Vec<&Path> = unit_set.iter().map(PathBuf::as_path).collect();
     units.sort();
     for unit in units {
+      if deadline.expired() {
+        return Ok(ClassScan { candidates, expired: true });
+      }
       if kept.contains(unit) {
         continue;
       }
-      guards::check_child(&real_root, unit, protected)?;
-      let Some(scan) = age::TreeScan::of(unit)? else {
+      let own = guards::check_entry(&real_root, unit, protected)?;
+      let Some(scan) = age::TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_socket {
         continue;
       }
-      candidates.push(Candidate { path: unit.to_path_buf(), bytes: scan.bytes });
+      candidates.push(Candidate { path: own, bytes: scan.bytes, root: real_root.clone() });
     }
   }
-  Ok(candidates)
+  Ok(ClassScan { candidates, expired: false })
 }
 
 /// Whether a directory name is a store group. A name that is not UTF-8 is none of the known groups.

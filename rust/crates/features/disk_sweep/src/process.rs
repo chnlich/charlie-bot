@@ -3,13 +3,20 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use charliebot_core::{paths, proc_identity};
 
 type ProcessPaths = Vec<(u32, Vec<PathBuf>)>;
 
+/// Paths held by processes the guard can inspect, plus other-user process ids and fatal read failures.
 pub(crate) fn in_use_paths(candidates: &[PathBuf], proc_root: &Path) -> Result<(HashSet<PathBuf>, HashSet<u32>)> {
-  let (processes, unreadable) = process_paths(proc_root)?;
+  let (processes, unreadable, failed) = process_paths(proc_root)?;
+  if !failed.is_empty() {
+    let mut pids: Vec<u32> = failed.into_iter().collect();
+    pids.sort_unstable();
+    let pids = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    bail!("could not read open paths for process ids: {pids}");
+  }
   let mut used = HashSet::new();
   for candidate in candidates {
     let resolved_candidate = paths::realpath(candidate);
@@ -24,7 +31,7 @@ pub(crate) fn in_use_paths(candidates: &[PathBuf], proc_root: &Path) -> Result<(
   Ok((used, unreadable))
 }
 
-fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
+fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>, HashSet<u32>)> {
   let process_dirs = proc_identity::list_process_dirs(proc_root)
     .with_context(|| format!("reading process root {}", proc_root.display()))?
     .collect::<std::io::Result<Vec<_>>>()
@@ -33,16 +40,18 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
   let own_uid = unsafe { libc::getuid() };
   let mut processes = Vec::new();
   let mut unreadable = HashSet::new();
+  let mut failed = HashSet::new();
   for (pid, process_dir) in process_dirs {
     let process_uid = match proc_identity::process_dir_uid(&process_dir) {
       Ok(uid) => uid,
       Err(error) if process_gone(&error) => continue,
       Err(_) => {
-        unreadable.insert(pid);
+        failed.insert(pid);
         continue;
       }
     };
     if process_uid != own_uid {
+      // The plan accepts that this guard cannot inspect other users' processes.
       unreadable.insert(pid);
       continue;
     }
@@ -90,11 +99,11 @@ fn process_paths(proc_root: &Path) -> Result<(ProcessPaths, HashSet<u32>)> {
     };
     resolved.extend(cmdline_paths(&cmdline, cwd.as_deref()));
     if process_unreadable {
-      unreadable.insert(pid);
+      failed.insert(pid);
     }
     processes.push((pid, resolved));
   }
-  Ok((processes, unreadable))
+  Ok((processes, unreadable, failed))
 }
 
 /// The path that a kernel-reported target names: the target without the kernel's ` (deleted)` marker, resolved

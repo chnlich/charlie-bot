@@ -13,20 +13,45 @@ use tempfile::tempdir;
 use walkdir::WalkDir;
 
 use super::{SweepAction, SweepMode, SweepRoots, run_sweep};
-use crate::config::DiskSweepConfig;
+use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
+use crate::standing::deadline::{Deadline, StepClock};
 
+/// The fixture's roots. Its config names the `task_worktrees` class on, so the worktree tests run their class; no
+/// standing class is named.
 fn fixture(base: &Path) -> SweepRoots {
   let roots = SweepRoots {
     worktree_root: base.join("worktrees"),
-    scratch_root: base.join("scripts"),
     sessions_root: base.join("sessions"),
     proc_root: base.join("proc"),
-    disk_sweep: DiskSweepConfig::default(),
+    records_dir: base.join("records"),
+    disk_sweep: DiskSweepConfig {
+      classes: [(
+        ClassName::TaskWorktrees,
+        ClassConfig {
+          enabled: true,
+          roots: None,
+          unchanged_hours: None,
+          markers: None,
+          keep_newest: None,
+          releases_dir: None,
+        },
+      )]
+      .into_iter()
+      .collect(),
+      protected: Some(Vec::new()),
+      run_deadline_seconds: Some(300),
+      ..DiskSweepConfig::default()
+    },
   };
-  for path in [&roots.worktree_root, &roots.scratch_root, &roots.sessions_root, &roots.proc_root] {
+  for path in [&roots.worktree_root, &roots.sessions_root, &roots.proc_root] {
     fs::create_dir_all(path).unwrap();
   }
   roots
+}
+
+/// A deadline that never passes in these tests.
+fn never_expires() -> Deadline {
+  Deadline::start(StepClock::new(Duration::ZERO), Some(300))
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> Vec<u8> {
@@ -128,7 +153,7 @@ fn remove_worktree(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Option<String>
 }
 
 async fn run(roots: &SweepRoots, mode: SweepMode, now: DateTime<Utc>) -> super::SweepReport {
-  run_sweep(roots.clone(), mode, now, remove_worktree).await.unwrap()
+  run_sweep(roots.clone(), mode, now, never_expires(), remove_worktree).await.unwrap()
 }
 
 fn utc(value: &str) -> DateTime<Utc> {
@@ -138,7 +163,7 @@ fn utc(value: &str) -> DateTime<Utc> {
 fn row_by_path<'a>(report: &'a super::SweepReport, path: &Path) -> &'a super::SweepRow {
   let row = report.rows.iter().find(|row| row.path == path);
   if row.is_none() {
-    // A missing row for a scratch candidate means the sweep found it younger than the cutoff and skipped it without
+    // A missing row for a worktree means the sweep found it younger than its wait and skipped it without
     // a row. Name the newest entry so a failure points at whatever kept the tree fresh.
     let detail = if path.exists() {
       let (newest, freshest) = newest_entry(path);
@@ -183,19 +208,6 @@ fn newest_entry(path: &Path) -> (f64, PathBuf) {
     }
   }
   newest
-}
-
-/// The assertion that one fixture tree is older than the sweep's scratch cutoff, naming the entry that keeps it fresh.
-fn assert_scratch_aged(path: &Path, now: DateTime<Utc>) {
-  let cutoff = super::scratch_cutoff(now);
-  let (newest, freshest) = newest_entry(path);
-  assert!(
-    newest < cutoff,
-    "{} is not aged: {} is {:.3}s newer than the scratch cutoff",
-    path.display(),
-    freshest.display(),
-    newest - cutoff
-  );
 }
 
 type TreeEntry = (String, u32, u64, i64, i64, Option<Vec<u8>>);
@@ -687,91 +699,6 @@ async fn test_a_deleted_marker_on_a_process_target_still_protects_a_worktree() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_scratch_age_and_nested_repository_safety() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-
-  let old_clean = roots.scratch_root.join("old-clean");
-  fs::create_dir(&old_clean).unwrap();
-  fs::write(old_clean.join("file.txt"), b"data\n").unwrap();
-  set_tree_mtime(&old_clean, old_time);
-  let new = roots.scratch_root.join("new");
-  fs::create_dir(&new).unwrap();
-  fs::write(new.join("file.txt"), b"new\n").unwrap();
-
-  let dirty = roots.scratch_root.join("dirty-repo");
-  let dirty_repo = create_repo(&dirty.join("nested"));
-  fs::write(dirty_repo.join("tracked.txt"), b"uncommitted\n").unwrap();
-  set_tree_mtime(&dirty, old_time);
-
-  let unpushed = roots.scratch_root.join("unpushed-repo");
-  create_repo(&unpushed.join("nested"));
-  set_tree_mtime(&unpushed, old_time);
-
-  let detached = roots.scratch_root.join("detached-repo");
-  let detached_repo = create_repo(&detached.join("nested"));
-  let remote = root.path().join("remote.git");
-  git(root.path(), &["init", "--bare", remote.to_str().unwrap()]);
-  git(&detached_repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
-  git(&detached_repo, &["push", "-u", "origin", "main"]);
-  git(&detached_repo, &["checkout", "--detach"]);
-  fs::write(detached_repo.join("tracked.txt"), b"detached commit\n").unwrap();
-  git(&detached_repo, &["commit", "-am", "detached head commit"]);
-  set_tree_mtime(&detached, old_time);
-
-  // The sweep skips a candidate whose newest entry is younger than the cutoff, so the fixture must be quiet while
-  // the sweep reads it. A writer inside a tree would make that entry look fresh.
-  for path in [&old_clean, &dirty, &unpushed, &detached] {
-    assert_scratch_aged(path, now);
-  }
-
-  let report = run(&roots, SweepMode::List, now).await;
-  assert_eq!(row_by_path(&report, &old_clean).action, SweepAction::Delete);
-  assert_eq!(row_by_path(&report, &dirty).reason, "has-unsaved-repo");
-  assert_eq!(row_by_path(&report, &unpushed).reason, "has-unsaved-repo");
-  assert_eq!(row_by_path(&report, &detached).reason, "has-unsaved-repo");
-  assert!(report.rows.iter().all(|row| row.path != new));
-}
-
-#[tokio::test]
-async fn test_scratch_tree_with_unreadable_entries_is_reported_as_skipped() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let unreadable = roots.scratch_root.join("unreadable");
-  fs::create_dir(&unreadable).unwrap();
-  fs::set_permissions(&unreadable, Permissions::from_mode(0o000)).unwrap();
-  let _restore_permissions = RestorePermissions(unreadable.clone());
-
-  let report = run(&roots, SweepMode::List, utc("2026-05-20T00:00:00Z")).await;
-  let row = row_by_path(&report, &unreadable);
-  assert_eq!(row.action, SweepAction::Skip);
-  assert!(row.reason.starts_with("unreadable-path:"));
-  assert!(unreadable.is_dir());
-  fs::set_permissions(&unreadable, Permissions::from_mode(0o700)).unwrap();
-}
-
-#[tokio::test]
-async fn test_scratch_child_that_cannot_be_statted_is_reported_as_unreadable() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let partly_unreadable = roots.scratch_root.join("partly-unreadable");
-  let listable = partly_unreadable.join("listable");
-  fs::create_dir_all(&listable).unwrap();
-  fs::write(listable.join("child"), b"content\n").unwrap();
-  // Readable but not searchable: the names list, and the lstat of each name inside it fails.
-  fs::set_permissions(&listable, Permissions::from_mode(0o600)).unwrap();
-  let _restore_permissions = RestorePermissions(listable.clone());
-
-  let report = run(&roots, SweepMode::List, utc("2026-05-20T00:00:00Z")).await;
-  let row = row_by_path(&report, &partly_unreadable);
-  assert_eq!(row.action, SweepAction::Skip);
-  assert!(row.reason.starts_with("unreadable-path:"), "reason {}", row.reason);
-}
-
-#[tokio::test]
-#[ignore = "integration"]
 async fn test_cli_without_yes_is_read_only_and_reports_a_total() {
   let root = tempdir().unwrap();
   let roots = fixture(root.path());
@@ -796,7 +723,7 @@ async fn test_cli_without_yes_is_read_only_and_reports_a_total() {
   let row = row_by_path(&report, &worktree);
   let fields = row.to_tsv().split('\t').map(str::to_string).collect::<Vec<_>>();
   assert_eq!(fields.len(), 5);
-  assert_eq!(&fields[0], "worktree");
+  assert_eq!(&fields[0], "task_worktrees");
   assert_eq!(&fields[1], worktree.to_str().unwrap());
   assert_eq!(&fields[3..], ["archive+delete", "uncommitted-changes"]);
   assert_eq!(report.total_line(), format!("total\t1\t{}\t0\t0", row.freed_bytes));
@@ -822,16 +749,6 @@ fn test_bare_chat_events_archive_name_does_not_change_close_time() {
   )
   .unwrap();
   assert_eq!(super::latest_closed_at(&session).unwrap(), Some(utc("2026-02-02T00:00:00Z")));
-}
-
-/// A repository whose `main` is pushed to a bare remote, so every commit is saved and a scratch copy of it may go.
-fn create_pushed_repo(root: &Path, name: &str) -> PathBuf {
-  let repo = create_repo(&root.join(name));
-  let remote = root.join(format!("{name}-remote.git"));
-  git(root, &["init", "--bare", remote.to_str().unwrap()]);
-  git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
-  git(&repo, &["push", "-u", "origin", "main"]);
-  repo
 }
 
 /// A worktree named `name` on its own branch, owned by a session closed on 2026-01-01.
@@ -925,88 +842,6 @@ async fn test_head_reachable_only_from_no_other_ref_keeps_a_worktree_and_unborn_
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_scratch_linked_worktrees_are_removed_through_their_main_repository() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  let repo = create_pushed_repo(root.path(), "repo");
-
-  // A linked worktree inside an old scratch directory, and a scratch directory that is itself the linked worktree.
-  let holder = roots.scratch_root.join("old-task");
-  fs::create_dir_all(&holder).unwrap();
-  let nested = holder.join("repo-submit");
-  git(&repo, &["worktree", "add", "-b", "charliebot/submit", nested.to_str().unwrap(), "HEAD"]);
-  set_tree_mtime(&holder, old_time);
-  let itself = roots.scratch_root.join("self-linked");
-  git(&repo, &["worktree", "add", "-b", "charliebot/self", itself.to_str().unwrap(), "HEAD"]);
-  set_tree_mtime(&itself, old_time);
-  for path in [&holder, &itself] {
-    assert_scratch_aged(path, now);
-  }
-
-  let report = run(&roots, SweepMode::Apply, now).await;
-  assert!(report.failures.is_empty(), "{:?}", report.failures);
-  assert_eq!(row_reason(&report, &holder), (SweepAction::Delete, "old-scratch".to_string()));
-  assert_eq!(row_reason(&report, &itself), (SweepAction::Delete, "old-scratch".to_string()));
-  assert!(!holder.exists());
-  assert!(!itself.exists());
-  let listed = String::from_utf8(git(&repo, &["worktree", "list", "--porcelain"])).unwrap();
-  assert!(!listed.contains("repo-submit"), "{listed}");
-  assert!(!listed.contains("self-linked"), "{listed}");
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_scratch_git_file_pointing_outside_a_worktree_list_is_kept_as_foreign_gitdir() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  let candidate = roots.scratch_root.join("foreign");
-  let submodule = candidate.join("sub");
-  fs::create_dir_all(&submodule).unwrap();
-  let elsewhere = root.path().join("elsewhere/.git/modules/sub");
-  fs::write(submodule.join(".git"), format!("gitdir: {}\n", elsewhere.display())).unwrap();
-  set_tree_mtime(&candidate, old_time);
-  assert_scratch_aged(&candidate, now);
-
-  let report = run(&roots, SweepMode::List, now).await;
-  assert_eq!(row_reason(&report, &candidate), (SweepAction::Skip, "foreign-gitdir".to_string()));
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_scratch_candidate_holding_an_open_sessions_worktree_is_task_open() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  let candidate = roots.scratch_root.join("busy");
-  let worktree = candidate.join("wt");
-  fs::create_dir_all(&worktree).unwrap();
-  let repo = create_repo(&root.path().join("repo"));
-  write_owner(
-    &roots,
-    Owner {
-      session_id: "busy",
-      worktree: &worktree,
-      repo: &repo,
-      branch: "charliebot/busy",
-      closed_at: None,
-      keep_worktree: false,
-      reopened: false,
-    },
-  );
-  set_tree_mtime(&candidate, old_time);
-  assert_scratch_aged(&candidate, now);
-
-  let report = run(&roots, SweepMode::List, now).await;
-  assert_eq!(row_reason(&report, &candidate), (SweepAction::Skip, "task-open".to_string()));
-}
-
-#[tokio::test]
-#[ignore = "integration"]
 async fn test_reference_command_keeps_the_named_worktree_and_not_one_whose_name_it_extends() {
   let root = tempdir().unwrap();
   let mut roots = fixture(root.path());
@@ -1033,44 +868,10 @@ async fn test_failing_or_non_array_reference_command_fails_the_sweep_and_removes
 
   for command in ["exit 1", "echo '{}'"] {
     roots.disk_sweep.reference_command = Some(command.to_string());
-    let result = run_sweep(roots.clone(), SweepMode::Apply, now, remove_worktree).await;
+    let result = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await;
     assert!(result.is_err(), "reference command {command:?} must fail the sweep");
     assert!(worktree.is_dir(), "reference command {command:?} must not remove anything");
   }
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_open_worktree_is_held_when_the_scratch_root_is_reached_through_a_symlink() {
-  let root = tempdir().unwrap();
-  let mut roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-  // The run record stores the real path (`write_owner` canonicalizes it), while the sweep walks the symlinked root.
-  let link = root.path().join("scripts-link");
-  std::os::unix::fs::symlink(&roots.scratch_root, &link).unwrap();
-  roots.scratch_root = link;
-  let candidate = roots.scratch_root.join("busy");
-  let worktree = root.path().join("scripts/busy/wt");
-  fs::create_dir_all(&worktree).unwrap();
-  let repo = create_repo(&root.path().join("repo"));
-  write_owner(
-    &roots,
-    Owner {
-      session_id: "busy",
-      worktree: &worktree,
-      repo: &repo,
-      branch: "charliebot/busy",
-      closed_at: None,
-      keep_worktree: false,
-      reopened: false,
-    },
-  );
-  set_tree_mtime(&root.path().join("scripts/busy"), old_time);
-  assert_scratch_aged(&root.path().join("scripts/busy"), now);
-
-  let report = run(&roots, SweepMode::List, now).await;
-  assert_eq!(row_reason(&report, &candidate), (SweepAction::Skip, "task-open".to_string()));
 }
 
 #[tokio::test]
@@ -1096,7 +897,7 @@ async fn test_a_worktree_whose_owner_record_names_a_missing_repo_is_removed() {
   );
 
   let report = run(&roots, SweepMode::Apply, utc("2026-01-20T00:00:00Z")).await;
-  assert!(report.failures.is_empty(), "{:?}", report.failures);
+  assert!(report.failures().is_empty(), "{:?}", report.failures());
   assert_eq!(row_reason(&report, &recorded), (SweepAction::Delete, "closed-task".to_string()));
   assert!(!worktree.exists());
   let listed = String::from_utf8(git(&repo, &["worktree", "list", "--porcelain"])).unwrap();
@@ -1128,7 +929,7 @@ async fn test_the_archive_holds_a_valid_links_target_and_a_dangling_link_as_a_li
   std::os::unix::fs::symlink(&missing, worktree.join("dangling-link")).unwrap();
 
   let report = run(&roots, SweepMode::Apply, utc("2026-01-20T00:00:00Z")).await;
-  assert!(report.failures.is_empty(), "{:?}", report.failures);
+  assert!(report.failures().is_empty(), "{:?}", report.failures());
   assert!(!worktree.exists());
   let mut entries = BTreeMap::new();
   for entry in tar::Archive::new(File::open(run_dir.join("worktree-changes.tar")).unwrap()).entries().unwrap() {
@@ -1146,95 +947,140 @@ async fn test_the_archive_holds_a_valid_links_target_and_a_dangling_link_as_a_li
   assert_eq!(entries["untracked/dangling-link"].1.as_deref(), Some(missing.to_str().unwrap()));
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_read_only_scratch_tree_is_removed_and_the_outside_link_target_keeps_its_mode() {
-  let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let now = utc("2026-05-20T00:00:00Z");
-  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
-
-  let candidate = roots.scratch_root.join("go-cache");
-  let locked = candidate.join("pkg/mod");
-  let deep = candidate.join("pkg/mod/cache/download");
-  fs::create_dir_all(&deep).unwrap();
-  fs::write(deep.join("mod.zip"), b"zip\n").unwrap();
-  let outside = root.path().join("outside-target");
-  fs::create_dir(&outside).unwrap();
-  fs::write(outside.join("kept.txt"), b"kept\n").unwrap();
-  std::os::unix::fs::symlink(&outside, candidate.join("outside-link")).unwrap();
-  set_tree_mtime(&candidate, old_time);
-  // The link's own mtime is fresh at creation. The age gate reads it, so it must be aged like the rest.
-  let aged =
-    Command::new("touch").arg("-h").arg("-r").arg(&candidate).arg(candidate.join("outside-link")).status().unwrap();
-  assert!(aged.success());
-  fs::set_permissions(&locked, Permissions::from_mode(0o555)).unwrap();
-  fs::set_permissions(&deep, Permissions::from_mode(0o555)).unwrap();
-  fs::set_permissions(&outside, Permissions::from_mode(0o555)).unwrap();
-  let _restore_locked = RestorePermissions(locked.clone());
-  let _restore_deep = RestorePermissions(deep.clone());
-  let _restore_outside = RestorePermissions(outside.clone());
-  assert_scratch_aged(&candidate, now);
-
-  let report = run(&roots, SweepMode::Apply, now).await;
-  assert!(report.failures.is_empty(), "{:?}", report.failures);
-  assert_eq!(row_reason(&report, &candidate), (SweepAction::Delete, "old-scratch".to_string()));
-  assert!(!candidate.exists());
-  assert_eq!(fs::read(outside.join("kept.txt")).unwrap(), b"kept\n");
-  assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555);
+/// A directory with one file under it, so a tree has an entry to age and remove.
+fn make_tree(path: &Path) -> PathBuf {
+  fs::create_dir_all(path.join("inner")).unwrap();
+  fs::write(path.join("inner").join("file"), b"content").unwrap();
+  path.to_path_buf()
 }
 
-/// A worktree removal that always fails, reporting like the real remover does.
-fn fail_removal(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Option<String>> {
-  Box::pin(
-    async move { Some(format!("{} cleanup failed for {}: synthetic refusal", request.label, request.worktree_path)) },
-  )
-}
-
+/// A delete that the filesystem refuses fails the run: the failure line names the path, the summary follows it with
+/// each class's line, and the other class's candidate is still removed.
 #[tokio::test]
-#[ignore = "integration"]
-async fn test_a_failed_row_reports_the_failure_line_and_the_full_summary() {
+async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_summary() {
   let root = tempdir().unwrap();
-  let roots = fixture(root.path());
-  let repo = create_repo(&root.path().join("repo"));
-  let (worktree, branch) = create_worktree(&roots, &repo, "bad");
-  write_owner(
-    &roots,
-    Owner {
-      session_id: "bad",
-      worktree: &worktree,
-      repo: &repo,
-      branch: &branch,
-      closed_at: Some(utc("2026-01-01T00:00:00Z")),
-      keep_worktree: false,
-      reopened: false,
-    },
-  );
-  let good = roots.scratch_root.join("old-scratch");
-  fs::create_dir(&good).unwrap();
-  fs::write(good.join("file.txt"), b"data\n").unwrap();
+  let mut roots = fixture(root.path());
+  let tmp_root = root.path().join("tmp-root");
+  let scripts = root.path().join("scripts");
+  fs::create_dir_all(&tmp_root).unwrap();
+  fs::create_dir_all(&scripts).unwrap();
+  let good = make_tree(&tmp_root.join("good"));
+  let bad = make_tree(&scripts.join("bad"));
   let now = utc("2026-05-20T00:00:00Z");
   let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
   set_tree_mtime(&good, old_time);
-  assert_scratch_aged(&good, now);
-  let worktree_path = worktree.canonicalize().unwrap();
+  set_tree_mtime(&bad, old_time);
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {
+      "tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24},
+      "scripts_dirs": {"roots": [scripts.to_str().unwrap()], "unchanged_hours": 72},
+    },
+    "protected": [],
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap();
+  // A read-only root keeps its child's entry from being unlinked, so the removal of `bad` fails after its contents go.
+  let _restore = RestorePermissions(scripts.clone());
+  fs::set_permissions(&scripts, Permissions::from_mode(0o555)).unwrap();
 
-  let report = run_sweep(roots.clone(), SweepMode::Apply, now, fail_removal).await.unwrap();
-  let error = crate::entry::handler_result(&report).expect_err("a failed row fails the handler");
+  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await.unwrap();
+  let error = crate::entry::handler_result(&report).expect_err("a failed delete fails the handler");
   let message = error.to_string();
   let (first, rest) = message.split_once('\n').expect("the summary follows the failure line");
-  assert_eq!(
-    first,
-    format!(
-      "disk_sweep failed: {}: Disk sweep worktree cleanup failed for {}: synthetic refusal",
-      worktree_path.display(),
-      worktree_path.display()
-    )
-  );
+  assert!(first.starts_with("disk_sweep failed: "), "{first}");
+  assert!(first.contains(&bad.display().to_string()), "{first}");
   assert_eq!(rest, report.apply_summary());
-  assert!(rest.contains(&format!("scratch\t{}", good.display())), "{rest}");
-  assert!(rest.contains("skipped\tapply-failed\t1"), "{rest}");
-  assert!(rest.contains("total\t"), "{rest}");
+  let class_line = |name: &str| rest.lines().find(|line| line.starts_with(&format!("class\t{name}\t"))).unwrap();
+  assert!(class_line("tmp").contains("deleted=1"), "{rest}");
+  assert!(class_line("scripts_dirs").contains("deleted=0\tfreed=0\tkept=0\tfailed=1"), "{rest}");
+  assert!(rest.contains("total\t1\t"), "{rest}");
   assert!(!good.exists());
+  assert!(bad.is_dir());
+}
+
+/// An apply run records one line per path it considered, the class and the bytes its scan measured, and its summary
+/// names each class that ran and the record file.
+#[tokio::test]
+async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let tmp_root = root.path().join("tmp-root");
+  let old = make_tree(&tmp_root.join("old-dir"));
+  let fresh = make_tree(&tmp_root.join("fresh-dir"));
+  let now = utc("2026-05-20T00:00:00Z");
+  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  let fresh_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(1)).timestamp() as u64);
+  set_tree_mtime(&old, old_time);
+  set_tree_mtime(&fresh, fresh_time);
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
+    "protected": [],
+    "run_deadline_seconds": 300,
+  }))
+  .unwrap();
+
+  let report = run_sweep(roots.clone(), SweepMode::Apply, now, never_expires(), remove_worktree).await.unwrap();
+
+  let file = report.records_file.clone().expect("the run wrote its record file");
+  assert_eq!(file, roots.records_dir.join("20260520T000000Z.tsv"));
+  let bytes = report.standing[0].candidates[0].bytes;
+  assert_eq!(fs::read_to_string(&file).unwrap(), format!("tmp\t{bytes}\t{}\tdeleted\n", old.display()));
+  let summary = report.apply_summary();
+  assert!(summary.contains("class\ttmp\tunchanged-24h\tcandidates=1\t"), "{summary}");
+  assert!(summary.contains(&format!("records\t{}", file.display())), "{summary}");
+  assert!(summary.contains("\nfree\t"), "{summary}");
+  assert!(!old.exists() && fresh.is_dir());
+  assert!(crate::entry::handler_result(&report).is_ok(), "a clean run succeeds");
+}
+
+/// The run deadline counts from the handler's start, scan included: when it passes during the scan, the run removes
+/// nothing, records no file, and fails with the stop line.
+#[tokio::test]
+async fn test_a_deadline_passing_during_the_scan_removes_nothing_and_fails_the_handler() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let tmp_root = root.path().join("tmp-root");
+  let old = make_tree(&tmp_root.join("old-dir"));
+  let now = utc("2026-05-20T00:00:00Z");
+  let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs((now - chrono::Duration::days(15)).timestamp() as u64);
+  set_tree_mtime(&old, old_time);
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
+    "protected": [],
+    "run_deadline_seconds": 1,
+  }))
+  .unwrap();
+  // The clock reads 1 s after the start at the scan's first check, which is the limit.
+  let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(1));
+
+  let report = run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree).await.unwrap();
+
+  assert_eq!(report.stopped.as_deref(), Some("run deadline of 1 s exceeded"));
+  assert_eq!(report.records_file, None);
+  assert!(old.is_dir(), "a stopped run removes nothing");
+  let error = crate::entry::handler_result(&report).expect_err("a stopped run fails the handler");
+  assert!(error.to_string().starts_with("disk_sweep stopped: run deadline of 1 s exceeded\n"), "{error:#}");
+}
+
+/// A host whose `disk_sweep:` section names no class runs nothing: the apply run removes nothing, writes no record,
+/// and succeeds. A closed linked worktree stays, because the `task_worktrees` class is not configured.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_a_config_with_no_class_runs_nothing_and_leaves_closed_worktrees_alone() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let repo = create_repo(&root.path().join("repo"));
+  let worktree = closed_worktree(&roots, &repo, "closed");
+  roots.disk_sweep = DiskSweepConfig::default();
+
+  let report =
+    run_sweep(roots.clone(), SweepMode::Apply, utc("2026-05-20T00:00:00Z"), never_expires(), remove_worktree)
+      .await
+      .unwrap();
+
+  assert!(report.standing.is_empty() && report.outcomes.is_empty());
+  assert!(report.rows.is_empty(), "the run reads no worktree rows");
+  assert_eq!(report.records_file, None);
   assert!(worktree.is_dir());
+  assert!(crate::entry::handler_result(&report).is_ok(), "an empty run succeeds");
 }

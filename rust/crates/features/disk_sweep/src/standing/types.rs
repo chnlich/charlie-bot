@@ -19,9 +19,12 @@ pub struct Inputs {
 /// A path that a class admits and whose guards, age line and proof keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
+  /// The entry's own path: its root's resolved path, then its name. A symbolic link is named by its link.
   pub path: PathBuf,
   /// The allocated bytes of the candidate's tree.
   pub bytes: u64,
+  /// The class root the entry was admitted under, resolved. The delete stage rechecks the entry against it.
+  pub root: PathBuf,
 }
 
 /// The selection of one class that ran: its candidates in path order. `unchanged_hours` is `None` for a class with no
@@ -31,4 +34,10 @@ pub struct ClassSelection {
   pub class: ClassName,
   pub unchanged_hours: Option<u64>,
   pub candidates: Vec<Candidate>,
+}
+
+/// What one class's scan produced: its candidates, and whether the run deadline stopped it before its last entry.
+pub(super) struct ClassScan {
+  pub(super) candidates: Vec<Candidate>,
+  pub(super) expired: bool,
 }

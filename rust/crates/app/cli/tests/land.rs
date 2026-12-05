@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, read_session_metadata};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -182,6 +182,7 @@ impl Venue {
     let run = json!({
       "id": TASK_RUN,
       "session_id": TASK_SESSION,
+      "kind": "work",
       "repo_path": repo.display().to_string(),
       "base_branch": "main",
       "branch_name": TASK_BRANCH,
@@ -350,14 +351,65 @@ impl Venue {
       run["work_commits"] = json!(count);
     }
     fs::write(run_dir.join("metadata.json"), run.to_string()).expect("the review run record is written");
+    self.act_as(REVIEW_RUN);
+  }
+
+  /// Makes the land calls that follow run as the task's work run: its run token rides in their environment.
+  fn work_run(&mut self) {
+    self.act_as(TASK_RUN);
+  }
+
+  /// Makes the calls that follow run as *run_id* of the task. The token is signed with the access key the credentials
+  /// hold, as the server signs a run's token.
+  fn act_as(&mut self, run_id: &str) {
     fs::write(self.home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
       .expect("the credentials are written");
-    let claims = RunTokenClaims {
-      session_id: TASK_SESSION.to_string(),
-      run_id: REVIEW_RUN.to_string(),
-      agent: "worker".to_string(),
-    };
+    let claims =
+      RunTokenClaims { session_id: TASK_SESSION.to_string(), run_id: run_id.to_string(), agent: "worker".to_string() };
     self.caller_token = Some(run_token::sign_run_token(&claims, ACCESS_KEY).expect("the run token signs"));
+  }
+
+  /// Sets the task type of the task's record, which the caller check reads.
+  fn set_task_type(&self, task_type: TaskType) {
+    let path = self.home.join("sessions").join(TASK_SESSION).join("metadata.json");
+    let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+    metadata.task.as_mut().expect("the task records its spec").task_type = Some(task_type);
+    fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
+  }
+
+  /// The land-queue refs of the origin, which a queued landing pushes; empty when none is pushed.
+  fn origin_land_queue_refs(&self) -> String {
+    git(&self.origin, &["for-each-ref", "refs/land-queue"])
+  }
+
+  /// Asserts that a refused call changed nothing: main still names *main_tip*, no task branch or land-queue ref reached
+  /// origin, no GitHub request went out, and no trigger was registered.
+  fn assert_nothing_landed(&self, main_tip: &str) {
+    assert_eq!(self.origin_tip("main"), main_tip, "the refused call moves no base branch");
+    assert!(!self.origin_has_task_branch(), "the refused call pushes no task branch");
+    assert_eq!(self.origin_land_queue_refs(), "", "the refused call pushes no land-queue ref");
+    assert!(self.gh_calls().is_empty(), "the refused call makes no GitHub request: {}", self.gh_calls());
+    assert!(!self.trigger_log.exists(), "the refused call registers no trigger");
+  }
+
+  /// Runs `charliebot` with *args* in the task worktree as the calling run, and returns the output. The call is not
+  /// followed by a wake: a refused call registers none.
+  fn run_as_caller(&self, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+    command
+      .args(args)
+      .current_dir(&self.worktree)
+      .env("CHARLIEBOT_HOME", &self.home)
+      .env("CHARLIEBOT_SESSION_ID", TASK_SESSION)
+      .env("PATH", self.path_with_stub())
+      .env("GH_STUB_STATE", &self.gh_state)
+      .env("GH_STUB_ORIGIN", &self.origin)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env("GIT_CONFIG_NOSYSTEM", "1");
+    if let Some(token) = &self.caller_token {
+      command.env(RUN_TOKEN_ENV, token);
+    }
+    command.output().expect("charliebot runs")
   }
 
   /// Runs the command the waiting landing registered, in the task worktree under the run's session id, as the trigger
@@ -373,7 +425,8 @@ impl Venue {
       })
       .collect();
     assert_eq!(commands.len(), 1, "the landing registers one wake command: {log}");
-    Command::new("sh")
+    let mut command = Command::new("sh");
+    command
       .arg("-c")
       .arg(commands[0])
       .current_dir(&self.worktree)
@@ -383,9 +436,12 @@ impl Venue {
       .env("GH_STUB_STATE", &self.gh_state)
       .env("GH_STUB_ORIGIN", &self.origin)
       .env("GIT_CONFIG_GLOBAL", "/dev/null")
-      .env("GIT_CONFIG_NOSYSTEM", "1")
-      .output()
-      .expect("the registered wake runs")
+      .env("GIT_CONFIG_NOSYSTEM", "1");
+    // The trigger launches the command from the registering call's environment, so the wake carries that run's token.
+    if let Some(token) = &self.caller_token {
+      command.env(RUN_TOKEN_ENV, token);
+    }
+    command.output().expect("the registered wake runs")
   }
 
   /// Run `charliebot land --task` from the task worktree; returns the exit code and the printed landing record.
@@ -1103,4 +1159,91 @@ fn a_review_run_record_without_a_commit_count_is_refused_before_any_push() {
   let stderr = assert_refused_before_push(&venue);
   assert!(stderr.contains("no commit count"), "the refusal names the missing count: {stderr}");
   assert!(stderr.contains("re-dispatch"), "the refusal names the next step: {stderr}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_implement_work_run_is_refused_before_any_push_queue_ref_merge_or_trigger() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::Implement);
+  venue.work_run();
+  let main_tip = venue.origin_tip("main");
+
+  let output = venue.land_output();
+
+  assert_ne!(
+    output.status.code(),
+    Some(0),
+    "the work run's land call is refused: {}",
+    String::from_utf8_lossy(&output.stdout)
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains(TASK_RUN), "the refusal names the work run: {stderr}");
+  assert!(stderr.contains("review run lands"), "the refusal names the rule: {stderr}");
+  venue.assert_nothing_landed(&main_tip);
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_implement_work_run_cannot_run_a_queued_landing_or_a_queued_merge() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::Implement);
+  venue.work_run();
+  let main_tip = venue.origin_tip("main");
+  let head = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  let marker = venue.home.join("merged");
+  let merge_cmd = format!("touch {}", marker.display());
+
+  let outputs = [
+    venue.run_as_caller(&["land", "queue", "run", "--sha", &head]),
+    venue.run_as_caller(&["land", "queue", "pr-merge", "--pr", "1", "--sha", &head, "--merge-cmd", &merge_cmd]),
+    venue.run_as_caller(&["land", "queue", "run", "--pr-merge", "1", "--merge-cmd", &merge_cmd]),
+  ];
+
+  for output in outputs {
+    assert_ne!(output.status.code(), Some(0), "the queue verb is refused: {}", String::from_utf8_lossy(&output.stdout));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(TASK_RUN), "the refusal names the work run: {stderr}");
+  }
+  assert!(!marker.exists(), "no merge command ran");
+  venue.assert_nothing_landed(&main_tip);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_review_run_of_an_implement_task_lands_its_work_commit() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::Implement);
+  venue.review_run(Some(1));
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_queued_landing_of_an_implement_review_run_lands_through_its_wake() {
+  let mut venue = Venue::new(true);
+  venue.set_task_type(TaskType::Implement);
+  venue.review_run(Some(1));
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_work_run_of_a_quick_edit_task_lands_as_before() {
+  let mut venue = Venue::new(false);
+  venue.set_task_type(TaskType::QuickEdit);
+  venue.work_run();
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(record["state"], "landed-no-ci");
 }

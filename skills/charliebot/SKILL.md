@@ -22,7 +22,7 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 3. On worker success → review uses its configured target or the worker route fallback. It prefers a selectable backend
    outside the work run and earlier work-run backends, then tries the writer first and another previously used member.
    A reviewer that already failed this work run stays excluded from its retries.
-4. A reviewer lands the task with `charliebot land`. On a gated landing, a single-commit branch supplies the PR title
+4. The review run lands an implement task with `charliebot land`, after its clean verdict; the work run that wrote the commit is refused. On a gated landing, a single-commit branch supplies the PR title
    from its subject and the PR body from its body. A linear branch of several commits lands as one squash commit.
    A branch containing a merge keeps its history while the base has not moved. Once the base has moved, it lands as one
    commit on the base, and a conflict in that merge refuses the landing and names the conflicting files. A branch of
@@ -48,8 +48,8 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 ### Merge-back failover
 
 `charliebot land` binds to the calling run's session: the server writes `CHARLIEBOT_SESSION_ID` into every run's
-environment, and the command refuses a `--task` that names a different session, so only the task's own run — its
-reviewer — lands it. A blocked landing after a moved base, failed or unstarted checks, or a rebase conflict keeps the
+environment, and the command refuses a `--task` that names a different session. Item 4 names which of the task's runs
+may land it. A blocked landing after a moved base, failed or unstarted checks, or a rebase conflict keeps the
 work branch, PR, and worktree. A manager recovers a blocked landing by a new implement delegation that carries the kept
 branch's commits onto the current base; the new task's reviewer lands it, resolving any rebase conflict inside that
 task. Never hand-push.

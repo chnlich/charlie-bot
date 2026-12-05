@@ -22,6 +22,7 @@ mod kept_worktree_detach;
 pub mod land;
 mod land_push;
 pub mod land_queue;
+pub mod landing_caller;
 pub mod landing_worktree;
 mod lost_trigger;
 pub mod master_queue;

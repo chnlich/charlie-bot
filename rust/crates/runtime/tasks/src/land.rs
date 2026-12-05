@@ -762,7 +762,7 @@ pub async fn land(
   options: &LandOptions,
 ) -> anyhow::Result<LandingRecord> {
   options.validate()?;
-  crate::work_commits::refuse_verify_only_caller(home, task_session_id, options.caller_run_token.as_deref())?;
+  crate::landing_caller::refuse_caller(home, options.caller_run_token.as_deref(), Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   land_in(&ctx, registry, home, options).await
 }
@@ -948,15 +948,17 @@ pub enum QueueEnd {
 
 /// The command `charliebot land queue run --sha` runs: waits for CI on the head, enters the queue, takes the turn when
 /// it is the earliest entry, rebases, pushes the task branch, waits for CI on the rebased head, and writes `main` in
-/// one atomic push that also releases the turn and the entry.
+/// one atomic push that also releases the turn and the entry. The caller check runs first.
 pub async fn run_queued(
   registry: &Registry,
   home: &Path,
   task_session_id: &str,
   sha: &str,
+  caller_run_token: Option<&str>,
   cadence: Cadence,
   ci_wait: Duration,
 ) -> anyhow::Result<QueueEnd> {
+  crate::landing_caller::refuse_caller(home, caller_run_token, Some(task_session_id))?;
   let ctx = TaskLanding::load(home, task_session_id).await?;
   queued_landing(&ctx, registry, home, sha, &GitHub, cadence, ci_wait).await
 }

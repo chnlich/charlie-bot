@@ -2,19 +2,14 @@
 //!
 //! The count is the commits the task branch adds after its reflog's creation point. A base that moves forward after
 //! the branch was created does not change that start point, even when it advances to include a branch commit. The count
-//! is stored on the review run's record as `work_commits`. The review prompt and the landing refusal read that field
-//! and never count again.
+//! is stored on the review run's record as `work_commits`. The review prompt and the landing caller check
+//! (`landing_caller`) read that field and never count again.
 
 use std::path::Path;
 
 use anyhow::Context as _;
-use charliebot_core::config::sessions_dir_in;
-use charliebot_core::credentials::load_credentials;
-use charliebot_core::run_kind::RunKind;
-use charliebot_core::run_token;
 use charliebot_store::control_events;
-use charliebot_store::layout;
-use charliebot_store::run_records::{self, RunRecord};
+use charliebot_store::run_records::RunRecord;
 use charliebot_store::{Store, StoreError, StoreResult};
 
 use crate::git;
@@ -75,56 +70,6 @@ pub(crate) async fn work_commits_for_review(
   let range = format!("{creation}..{branch}");
   let count = git::git_rev_list_count_checked(Path::new(repo_path), &range).await?;
   u64::try_from(count).map(Some).with_context(|| format!("git counted {count} commits in {range}"))
-}
-
-/// The refusal for a `charliebot land` call that a review run of a repo task makes when its work delivered no commit,
-/// or when its record holds no count. `None` lets the call through, and every other caller passes unchanged.
-pub(crate) fn landing_refusal(caller: &RunRecord) -> Option<String> {
-  if caller.kind != RunKind::Review || caller.repo_path.as_deref().is_none_or(str::is_empty) {
-    return None;
-  }
-  let work = caller.review_of_run_id.as_deref().unwrap_or_default();
-  match caller.work_commits {
-    Some(count) if count > 0 => None,
-    Some(_) => Some(format!(
-      "review run {} refuses to land: work run {work} delivered no commit, so this review only verifies its report \
-       and does not land. The delegator should resolve the blocker the report names and re-dispatch the task.",
-      caller.id
-    )),
-    None => Some(format!(
-      "review run {} refuses to land: its record holds no commit count for work run {work}, so the work side's \
-       delivery cannot be verified. The delegator should re-dispatch the task.",
-      caller.id
-    )),
-  }
-}
-
-/// Refuse a `charliebot land` call made by a review run whose work run delivered no commit. The caller is the run that
-/// the token in `CHARLIEBOT_RUN_TOKEN` names; a call with no token is not an agent run and passes.
-pub(crate) fn refuse_verify_only_caller(
-  home: &Path,
-  task_session_id: &str,
-  caller_run_token: Option<&str>,
-) -> anyhow::Result<()> {
-  let Some(token) = caller_run_token else {
-    return Ok(());
-  };
-  let key = load_credentials(home)?.require_access_key()?;
-  let claims = run_token::verify_run_token(token, &key)
-    .map_err(|error| anyhow::anyhow!("the run token of the landing call does not verify: {error}"))?;
-  anyhow::ensure!(
-    claims.session_id == task_session_id,
-    "the run token names session {} but the landing call lands task {task_session_id}",
-    claims.session_id
-  );
-  let session_dir = sessions_dir_in(home).join(task_session_id);
-  let path = layout::runs_dir(&session_dir).join(&claims.run_id).join(run_records::RUN_METADATA_NAME);
-  let caller = run_records::read_run_record_file(&path)
-    .map_err(|error| anyhow::anyhow!("reading the caller run record {}: {error}", path.display()))?;
-  match landing_refusal(&caller) {
-    Some(refusal) => anyhow::bail!("{refusal}"),
-    None => Ok(()),
-  }
 }
 
 #[cfg(test)]
@@ -256,34 +201,5 @@ mod tests {
 
     assert_eq!(work_commits_for_review(&run, None).await.expect("a fresh count reads"), Some(1));
     assert_eq!(work_commits_for_review(&run, Some(&first_review)).await.expect("the stored count reads"), Some(0));
-  }
-
-  #[test]
-  fn a_run_without_a_repository_has_no_count_and_no_refusal() {
-    let run: RunRecord = serde_json::from_value(json!({
-      "id": "review-run",
-      "session_id": "task-session",
-      "kind": "review",
-    }))
-    .expect("the review run record parses");
-    assert_eq!(landing_refusal(&run), None);
-  }
-
-  #[test]
-  fn a_review_run_refuses_on_a_zero_count_and_on_a_missing_count_and_passes_on_a_commit() {
-    let mut run: RunRecord = serde_json::from_value(json!({
-      "id": "review-run",
-      "session_id": "task-session",
-      "kind": "review",
-      "review_of_run_id": "work-run",
-      "repo_path": "/repo",
-      "work_commits": 0,
-    }))
-    .expect("the review run record parses");
-    assert!(landing_refusal(&run).is_some_and(|refusal| refusal.contains("work-run")));
-    run.work_commits = None;
-    assert!(landing_refusal(&run).is_some());
-    run.work_commits = Some(2);
-    assert_eq!(landing_refusal(&run), None);
   }
 }

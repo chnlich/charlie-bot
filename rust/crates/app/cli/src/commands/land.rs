@@ -2,8 +2,9 @@
 //!
 //! `charliebot land` serves the task of the current run: the server writes `CHARLIEBOT_SESSION_ID`
 //! into every run's environment, and the session resolution refuses an explicit `--task` naming a
-//! different session, so only the task's own run can land it. A blocked landing's recovery is a new
-//! implement delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
+//! different session. Only the task's review run lands an implement task, after its clean verdict; the
+//! work run that wrote the commit is refused. A blocked landing's recovery is a new implement
+//! delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
 //! stdout with the record `landing.json` also holds, and each state carries its own exit code
 //! (`landed` and `landed-no-ci` exit 0).
 
@@ -14,10 +15,12 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{self, CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
-use charliebot_core::run_token::RUN_TOKEN_ENV;
 use clap::{Arg, Command};
 
-const ABOUT: &str = "Land an implement task, then move the base branch. Where the CI gate applies (the default \
+use super::caller_run_token::caller_run_token;
+
+const ABOUT: &str = "Land an implement task, then move the base branch. The review run of the task lands it after its \
+     clean verdict; the work run that wrote the commit is refused. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow), push the task branch, keep one draft PR, and move the base \
      only after CI passed on the head sha. Elsewhere, open no PR and push no task branch: the base moves and the \
      landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \
@@ -26,16 +29,6 @@ const ABOUT: &str = "Land an implement task, then move the base branch. Where th
      those values and the squashed subjects. A branch containing a merge keeps its history while the base has not \
      moved; once the base has moved, it lands as one commit on the base whose tree is the branch merged into the base, \
      and a conflict in that merge refuses the landing and names the conflicting files";
-
-/// The calling run's token from the run environment. The server sets it in every agent run; a shell outside a run
-/// has none.
-fn caller_run_token() -> Result<Option<String>, CliExit> {
-  match std::env::var(RUN_TOKEN_ENV) {
-    Ok(token) => Ok(Some(token)),
-    Err(std::env::VarError::NotPresent) => Ok(None),
-    Err(error) => Err(CliExit::error(format!("{RUN_TOKEN_ENV} is not valid text: {error}"))),
-  }
-}
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {

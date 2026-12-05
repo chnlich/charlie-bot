@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod backup;
 pub mod bash_hook;
+pub mod caller_run_token;
 pub mod compaction_context;
 pub mod config;
 pub mod delegate;

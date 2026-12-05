@@ -5,7 +5,8 @@
 //! the gate that queues a merge behind the landing queue: it exits 0 when the caller holds the turn or its merge ran,
 //! and 75 (`queued`) when the merge waits and a wake runs it. No kit script calls it. `acquire` and `release` are the
 //! server-free verbs that a merge calls inside a round and outside one: `acquire` waits for the turn with a heartbeat
-//! and a bound, and `release` removes the turn and the entry after the merge.
+//! and a bound, and `release` removes the turn and the entry after the merge. `run`, `run --pr-merge` and `pr-merge`
+//! refuse a call from an implement task's work run before they act (`landing_caller::refuse_caller`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,8 +20,11 @@ use charliebot_core::config;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::{self, Cadence, Owner, Site};
+use charliebot_tasks::landing_caller;
 use clap::{Arg, ArgAction, Command};
 use serde_json::json;
+
+use super::caller_run_token::caller_run_token;
 
 /// The exit code of a `run --sha` whose head moved on: a newer landing call owns the landing now.
 const SUPERSEDED_EXIT: i32 = 9;
@@ -80,6 +84,14 @@ fn owner_of(session_id: String, worktree: &Path) -> Result<Owner, CliExit> {
 /// `CHARLIEBOT_SESSION_ID` when the run carries one; an empty value is no session.
 fn env_session() -> Option<String> {
   std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty())
+}
+
+/// Refuse a merge call that the calling run may not make, before the call reads or writes the queue or a PR. The caller
+/// is the run that `CHARLIEBOT_RUN_TOKEN` names; `session` is the session the call acts on, when it names one.
+fn refuse_caller(session: Option<&str>) -> Result<(), CliExit> {
+  let home = charliebot_home_or_exit()?;
+  let token = caller_run_token()?;
+  landing_caller::refuse_caller(&home, token.as_deref(), session).map_err(|error| CliExit::error(format!("{error:#}")))
 }
 
 fn pr_arg(matches: &clap::ArgMatches) -> Result<u64, CliExit> {
@@ -159,6 +171,7 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
     .map_err(|error| CliExit::error(format!("--pr-merge takes a PR number: {error}")))?;
   let merge_cmd =
     matches.get_one::<String>("merge-cmd").ok_or_else(|| CliExit::error("--pr-merge needs --merge-cmd"))?;
+  refuse_caller(Some(&session_id))?;
   let owner = owner_of(session_id, &worktree)?;
   let site = Site { worktree };
   let code = runtime()?
@@ -172,10 +185,19 @@ fn run(args: &[OsString]) -> Result<(), CliExit> {
 
 fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
+  let caller = caller_run_token()?;
   let registry = charliebot_packages::registry().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let ci_wait = Duration::from_secs(u64::try_from(charliebot_tasks::land::HOLDER_CI_WAIT_SECS).unwrap_or(u64::MAX));
   let end = runtime()?
-    .block_on(charliebot_tasks::land::run_queued(&registry, &home, session_id, sha, Cadence::PRODUCTION, ci_wait))
+    .block_on(charliebot_tasks::land::run_queued(
+      &registry,
+      &home,
+      session_id,
+      sha,
+      caller.as_deref(),
+      Cadence::PRODUCTION,
+      ci_wait,
+    ))
     .map_err(|error| CliExit::error(format!("landing queue failed: {error:#}")))?;
   match end {
     QueueEnd::Record(record) => {
@@ -216,10 +238,12 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   let pr = pr_arg(&matches)?;
   let head = matches.get_one::<String>("sha").expect("clap requires --sha");
   let merge_cmd = matches.get_one::<String>("merge-cmd").map(String::as_str);
+  let session = env_session();
+  refuse_caller(session.as_deref())?;
   let turn_env = std::env::var(land_queue::TURN_ENV).ok().filter(|value| !value.is_empty());
   let worktree = working_dir()?;
   let site = Site { worktree: worktree.clone() };
-  let owner = env_session().map(|session| owner_of(session, &worktree)).transpose()?;
+  let owner = session.map(|session| owner_of(session, &worktree)).transpose()?;
   let runtime = runtime()?;
   let ci_passed_ms = if turn_env.is_none() {
     runtime

@@ -7,8 +7,9 @@ async fn review_continuation_records_the_first_attempts_count() {
   use charliebot_store::run_records::{RunKind, RunRecord};
   use serde_json::json;
 
+  use crate::landing_caller::landing_refusal;
   use crate::test_fixtures;
-  use crate::work_commits::{first_review_run_id, landing_refusal};
+  use crate::work_commits::first_review_run_id;
 
   use super::UtcDateTime;
 

@@ -17,9 +17,10 @@ pub(crate) fn is_resolved(nodes: &[Element], fork: usize) -> bool {
 /// that the styling reads differently.
 pub(crate) fn fork_counts(nodes: &[Element]) -> Result<(usize, usize), String> {
   let forks = find(nodes, 0, "div", &["fork"]);
+  let numbered_forks = forks.iter().enumerate();
   let mut problems = Vec::new();
   let mut resolved = 0;
-  for (index, &fork) in forks.iter().enumerate() {
+  for (index, &fork) in numbered_forks {
     let number = index + 1;
     let direct = direct_resolved_paragraphs(nodes, fork);
     if nodes[fork].classes.contains("resolved") && direct == 0 {

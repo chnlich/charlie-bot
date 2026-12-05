@@ -12,8 +12,9 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use charliebot_compat::host_auth_page::PAGE_PATH;
+use charliebot_compat::host_auth_page::{PAGE_PATH, login_row_link};
 use charliebot_registry::FeatureContext;
+use charliebot_registry::host_row::HostLoginRow;
 use charliebot_registry::registry::{HostLogin, OpenWaitingRow};
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -62,6 +63,8 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
   }
   let read_logins = features.registry.host_logins_reader()?;
   let logins = read_logins(features)?;
+  let read_rows = features.registry.host_row_readers()?.rows;
+  let catalog = read_rows(features)?;
   let mut seen = HashSet::new();
   let mut rows = Vec::new();
   for (task, alias) in hosted {
@@ -75,8 +78,8 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
       continue;
     };
     let holder_id = holder_of(features, bound).await?;
-    if seen.insert((holder_id.clone(), alias)) {
-      rows.push(wait_row(holder_id, login)?);
+    if seen.insert((holder_id.clone(), alias.clone())) {
+      rows.push(wait_row(holder_id, login, &catalog, &task.name)?);
     }
   }
   Ok(rows)
@@ -96,15 +99,26 @@ async fn holder_of(features: &FeatureContext, bound: &str) -> anyhow::Result<Str
   Ok(meta.id)
 }
 
-/// The derived item of one host for the session that holds it. Its context is the probe's first line, and its start
-/// time is the moment the host's verdict last changed.
-fn wait_row(holder_id: String, login: &HostLogin) -> anyhow::Result<OpenWaitingRow> {
+/// The derived item of one host for the session that holds it, fired by the task `task`. Its context is the probe's
+/// first line, and its start time is the moment the host's verdict last changed. Its link names the login row bound to
+/// the host, so the item merges with that login's other waits; a host that no login renews links the page itself.
+fn wait_row(
+  holder_id: String,
+  login: &HostLogin,
+  catalog: &[HostLoginRow],
+  task: &str,
+) -> anyhow::Result<OpenWaitingRow> {
+  let link = match catalog.iter().find(|row| row.alias.as_deref() == Some(login.alias.as_str())) {
+    Some(row) => login_row_link(&row.name),
+    None => PAGE_PATH.to_string(),
+  };
   Ok(OpenWaitingRow {
     session_id: holder_id,
     text: format!("Approve the ssh login to {} on {PAGE_PATH}", login.alias),
     context: Some(login.detail.lines().next().unwrap_or_default().to_string()),
-    link: Some(PAGE_PATH.to_string()),
+    link: Some(link),
     since: UtcDateTime::parse(&login.last_change_at)?,
+    task: Some(task.to_string()),
   })
 }
 
@@ -159,7 +173,8 @@ mod tests {
     assert_eq!(row.session_id, root.id);
     assert_eq!(row.text, "Approve the ssh login to synthetic-login-host on /host-auth");
     assert_eq!(row.context.as_deref(), Some("Synthetic login check"));
-    assert_eq!(row.link.as_deref(), Some("/host-auth"));
+    assert_eq!(row.link.as_deref(), Some("/host-auth#login:synthetic-login-host"));
+    assert!(row.task.is_some(), "the derived item names the task that fires it: {row:?}");
     assert_eq!(row.since.to_str(), UtcDateTime::parse(SINCE).unwrap().to_str());
 
     set_host_login(&home, verdict("synthetic-other-host", "needs-okta", SINCE));

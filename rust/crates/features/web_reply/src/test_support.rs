@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -13,6 +14,8 @@ use charliebot_core::config::{BackendOption, CREDENTIALS_FILENAME, PoolConfig, P
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_registry::registry::HostRowReaders;
 use charliebot_registry::registry::OpenWaitingRow;
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
@@ -108,6 +111,70 @@ pub fn set_derived_waiting(home: &Path, rows: Vec<OpenWaitingRow>) {
 
 fn register_derived_waiting(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.derived_waiting_items(read_derived_waiting)
+}
+
+/// One login's stub check: the answer it gives and how long it takes to give it.
+#[derive(Clone, Copy)]
+pub struct StubCheck {
+  pub answer: Option<(RowState, Finding)>,
+  pub delay: Duration,
+}
+
+/// The login rows that the stub catalog serves, each with the profile home it belongs to.
+static LOGIN_ROWS: Mutex<Vec<(PathBuf, HostLoginRow)>> = Mutex::new(Vec::new());
+/// The stub check of each login, with the profile home it belongs to.
+static STUB_CHECKS: Mutex<Vec<(PathBuf, String, StubCheck)>> = Mutex::new(Vec::new());
+/// Each stub check that ran: its home, its login and the instants it started and ended.
+static CHECK_RUNS: Mutex<Vec<(PathBuf, String, Instant, Instant)>> = Mutex::new(Vec::new());
+
+/// Set the login rows that the stub catalog serves for the profile home `home`, replacing the earlier ones.
+pub fn set_login_rows(home: &Path, rows: Vec<HostLoginRow>) {
+  let mut stored = LOGIN_ROWS.lock().expect("the login rows are not poisoned");
+  stored.retain(|(owner, _)| owner != home);
+  stored.extend(rows.into_iter().map(|row| (home.to_path_buf(), row)));
+}
+
+/// Set the stub check of login `name` for the profile home `home`, replacing the earlier one.
+pub fn set_stub_check(home: &Path, name: &str, check: StubCheck) {
+  let mut stored = STUB_CHECKS.lock().expect("the stub checks are not poisoned");
+  stored.retain(|(owner, login, _)| !(owner == home && login == name));
+  stored.push((home.to_path_buf(), name.to_string(), check));
+}
+
+/// The stub checks that ran for the profile home `home`: each login's name and the instants it started and ended.
+pub fn check_runs(home: &Path) -> Vec<(String, Instant, Instant)> {
+  let runs = CHECK_RUNS.lock().expect("the check runs are not poisoned");
+  runs.iter().filter(|(owner, ..)| owner == home).map(|(_, name, start, end)| (name.clone(), *start, *end)).collect()
+}
+
+fn register_host_rows(registry: &mut Registry) -> Result<(), RegistryError> {
+  registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })
+}
+
+fn read_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
+  let home = features.config.get()?.charliebot_home.clone();
+  let stored = LOGIN_ROWS.lock().expect("the login rows are not poisoned");
+  Ok(stored.iter().filter(|(owner, _)| *owner == home).map(|(_, row)| row.clone()).collect())
+}
+
+/// The stub row check: it waits the login's stub delay and answers the login's stub answer, and records the run.
+fn check_login_stub<'a>(
+  features: &'a FeatureContext,
+  id: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
+  Box::pin(async move {
+    let home = features.config.get()?.charliebot_home.clone();
+    let name = id.strip_prefix("login:").unwrap_or(id).to_string();
+    let check = {
+      let stored = STUB_CHECKS.lock().expect("the stub checks are not poisoned");
+      let found = stored.iter().find(|(owner, login, _)| *owner == home && *login == name);
+      found.map(|(_, _, check)| *check).ok_or_else(|| anyhow::anyhow!("no stub check serves login {name:?}"))?
+    };
+    let started = Instant::now();
+    tokio::time::sleep(check.delay).await;
+    CHECK_RUNS.lock().expect("the check runs are not poisoned").push((home, name, started, Instant::now()));
+    Ok(check.answer)
+  })
 }
 
 /// The bound-next-fire reader of this harness: it binds no scheduled task, so no session holds a next fire. The real
@@ -212,6 +279,7 @@ impl Home {
       registry
         .register_package("tests.derived_waiting", register_derived_waiting)
         .expect("the derived Waiting on you reader registers");
+      registry.register_package("tests.host_rows", register_host_rows).expect("the host row readers register");
     }
     let registry = Arc::new(registry);
     let mut loaded = registry.load_config(dir.path()).expect("an empty home loads with the defaults");

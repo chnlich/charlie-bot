@@ -30,6 +30,7 @@ use tokio::sync::watch;
 use crate::account_usage::AccountProvider;
 pub use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
+use crate::host_row::{Finding, HostLoginRow, RowState};
 use crate::lost_turn::LostTurn;
 use crate::member_failure::MemberFailure;
 use crate::route_claims::RouteClaims;
@@ -183,6 +184,8 @@ pub struct Registry {
   pub(crate) host_logins: Ledger<HostLoginsFn>,
   /// The one probe of a host, which `features/host_auth` registers.
   pub(crate) host_probes: Ledger<HostProbeFn>,
+  /// The one set of host row readers, which `features/host_auth` registers.
+  pub(crate) host_rows: Ledger<HostRowReaders>,
   /// The one set of readers that a bound delegate reads a scheduled task through, which `features/cron` registers.
   pub(crate) bound_rounds: Ledger<BoundRoundReaders>,
   /// The one owner of a turn's lost scheduled-trigger inputs, which `features/cron` registers.
@@ -251,6 +254,7 @@ impl Registry {
       derived_waiting_items,
       host_logins,
       host_probes,
+      host_rows,
       bound_rounds,
       lost_triggers,
       bound_next_fire,
@@ -317,6 +321,7 @@ impl Registry {
     append_ledger_inventory(&mut inventory, derived_waiting_items);
     append_ledger_inventory(&mut inventory, host_logins);
     append_ledger_inventory(&mut inventory, host_probes);
+    append_ledger_inventory(&mut inventory, host_rows);
     append_ledger_inventory(&mut inventory, bound_rounds);
     append_ledger_inventory(&mut inventory, lost_triggers);
     append_ledger_inventory(&mut inventory, bound_next_fire);
@@ -571,6 +576,8 @@ pub struct OpenWaitingRow {
   pub context: Option<String>,
   pub link: Option<String>,
   pub since: UtcDateTime,
+  /// The scheduled task whose fire derives the row, when a task holds it.
+  pub task: Option<String>,
 }
 
 /// The reader of the derived Waiting on you items, the whole home's list (`derived_waiting_items`).
@@ -600,6 +607,18 @@ pub type HostLoginsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLogin>>;
 /// Probe one host now over a new connection, write the result back, and return the host's record
 /// (`host_auth.probe_alias_now`).
 pub type HostProbeFn = for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<HostLogin>>;
+
+/// The reader of the configured login rows and their cached state (`host_auth.host_login_rows`).
+pub type HostLoginRowsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLoginRow>>;
+/// The row check that `/host-auth` and the write-time gate both run (`host_auth.host_row_check`).
+pub type HostRowCheckFn =
+  for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>>;
+/// The readers that `features/host_auth` registers as one set: the login catalog and the row check.
+#[derive(Clone, Copy)]
+pub struct HostRowReaders {
+  pub rows: HostLoginRowsFn,
+  pub check: HostRowCheckFn,
+}
 
 /// The kind of a scheduled task, as a bound delegate reads it: a prompt task (its round runs a worker), a `mode: master`
 /// prompt task (its input is its own prompt), a steps task, or a handler task.

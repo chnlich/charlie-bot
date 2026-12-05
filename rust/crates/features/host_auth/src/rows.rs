@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use charliebot_registry::host_row::HostLoginRow;
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 
@@ -230,10 +231,11 @@ pub fn summary(rows: &[Value]) -> Value {
   json!({ "needs_user": ids(RowState::NeedsUser.id()), "broken": ids(RowState::Broken.id()) })
 }
 
-/// `check_row`: run the row's check, persist what it found, and report whether the table has the row. A host row, and a
-/// host-bound login, check with the single-host probe that `probe` runs. A login with no host runs its readback. With
-/// `link_probe`, a login row that shows as needing approval also records its link probe, and a login row in any other
-/// state skips the probe. A host row, which has no login, refuses the request.
+/// `check_row`: run the row's check, persist what it found, and answer the finding with the state it leaves the row in.
+/// The answer is `None` when the table has no such row. A host row, and a host-bound login, check with the single-host
+/// probe that `probe` runs, and the finding is its verdict. A login with no host runs its readback, and the finding is
+/// the one the readback recorded. With `link_probe`, a login row that shows as needing approval also records its link
+/// probe, and a login row in any other state skips the probe. A host row, which has no login, refuses the request.
 pub async fn check_row<P, F>(
   state_path: &Path,
   config_path: &Path,
@@ -241,49 +243,76 @@ pub async fn check_row<P, F>(
   id: &str,
   link_probe: bool,
   probe: P,
-) -> anyhow::Result<bool>
+) -> anyhow::Result<Option<(RowState, Finding)>>
 where
   P: Fn(String) -> F,
   F: Future<Output = io::Result<(i32, String)>>,
 {
   let Some(target) = parse_id(id) else {
-    return Ok(false);
+    return Ok(None);
   };
   if link_probe && !matches!(target, RowId::Login(_)) {
     bail!("row {id} has no login whose link to probe");
   }
-  match target {
+  let finding = match target {
     RowId::Login(name) => {
       let Some(login) = logins.iter().find(|login| login.name == name) else {
-        return Ok(false);
+        return Ok(None);
       };
       if link_probe && browser_login::live_attempt(name).is_some() {
         bail!("login {name} has an attempt in progress, so its link probe waits for that attempt");
       }
-      match &login.host {
+      let finding = match &login.host {
         Some(alias) => {
           let _checking = CheckGuard::start(id);
-          host_auth::probe_alias_with(state_path, config_path, alias, std::slice::from_ref(login), probe).await?;
+          let answer = host_auth::probe_alias_with(state_path, config_path, alias, std::slice::from_ref(login), probe);
+          probe_finding(&answer.await?)?
         }
         None => {
           // The readback task marks the row as checking itself, so a request that goes away leaves no check unowned.
           let rules = readback_rule::profile_facts(logins).map_err(anyhow::Error::msg)?;
           readback_task::spawn_row_check(state_path, login, &rules)
             .await
-            .context("the readback check task did not finish")??;
+            .context("the readback check task did not finish")??
         }
-      }
+      };
       if link_probe {
         let _checking = CheckGuard::start(id);
         probe_waiting_login(state_path, login).await?;
       }
+      finding
     }
     RowId::Host(alias) => {
       let _checking = CheckGuard::start(id);
-      host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?;
+      probe_finding(&host_auth::probe_alias_with(state_path, config_path, alias, &[], probe).await?)?
     }
-  }
-  Ok(true)
+  };
+  Ok(Some((classify_row_attention(finding), finding)))
+}
+
+/// The finding of one host probe: the verdict that the host's record names.
+fn probe_finding(answer: &host_auth::ProbeAnswer) -> anyhow::Result<Finding> {
+  let word = answer.login.status.as_str();
+  let verdict = ProbeStatus::from_word(word).with_context(|| format!("no probe verdict is named {word:?}"))?;
+  Ok(Finding::Probe(verdict))
+}
+
+/// The configured login rows as the cached state gives them, in config order, with no live probe.
+pub fn catalog(state: &State, logins: &[BrowserLoginConfig]) -> anyhow::Result<Vec<HostLoginRow>> {
+  let hosts = host_auth::host_entries(state)?;
+  logins
+    .iter()
+    .map(|login| {
+      let row = login_row(state, &hosts, login, None)?;
+      Ok(HostLoginRow {
+        name: login.name.clone(),
+        alias: login.host.clone(),
+        state: row.state,
+        detail: row.detail,
+        approved_at: row.approved_at,
+      })
+    })
+    .collect()
 }
 
 /// The link probe of a login whose row shows that it needs approval. A passing check that ends the need during the probe

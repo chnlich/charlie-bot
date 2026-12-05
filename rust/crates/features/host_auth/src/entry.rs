@@ -25,6 +25,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.service(Arc::new(poller::HostAuthPoller::default()))?;
   registry.host_logins(readers::host_logins)?;
   registry.host_probe(readers::probe_alias_now)?;
+  registry.host_rows(readers::host_row_readers())?;
   registry.home_card(HomeCard {
     name: "Host login authorization",
     url: PAGE_PATH,

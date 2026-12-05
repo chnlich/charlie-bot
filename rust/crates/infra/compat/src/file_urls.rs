@@ -13,6 +13,7 @@ use charliebot_core::paths;
 use percent_encoding::{AsciiSet, percent_decode_str, percent_encode};
 use regex::Regex;
 
+use crate::host_auth_page;
 use crate::urlquote::quote_set;
 
 /// The first file-server mount, without its trailing slash.
@@ -440,10 +441,11 @@ fn unsplit(parts: &SplitUrl, path: &str) -> String {
   url
 }
 
-/// Whether a link path names an application route rather than a host file: the diff page, the API, and every path
-/// under either. This crate's link scanner and `charliebot-user-text-checks`'s page-link check read this one answer.
+/// Whether a link path names an application route rather than a host file: the diff page, the host-auth page, the API,
+/// and every path under either. This crate's link scanner and `charliebot-user-text-checks`'s page-link check read this
+/// one answer.
 pub fn is_application_route(path: &str) -> bool {
-  [DIFF_PAGE_PATH, API_ROUTE_PREFIX]
+  [DIFF_PAGE_PATH, host_auth_page::PAGE_PATH, API_ROUTE_PREFIX]
     .iter()
     .any(|route| path == *route || path.strip_prefix(route).is_some_and(|rest| rest.starts_with('/')))
 }

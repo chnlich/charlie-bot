@@ -39,12 +39,13 @@ static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(|| Mutex:
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// `spawn_row_check`: start the readback check of `login` as a task. The row shows Checking until the task ends, and the
-/// task's result is the handle's. The row's state, its result and its log line are written by the task.
+/// task's result is the handle's: the finding the check recorded, or `Superseded` when a Start ended it. The row's
+/// state, its result and its log line are written by the task.
 pub fn spawn_row_check(
   state_path: &Path,
   login: &BrowserLoginConfig,
   rules: &RuleFacts,
-) -> JoinHandle<anyhow::Result<()>> {
+) -> JoinHandle<anyhow::Result<Finding>> {
   let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
   let checking = CheckGuard::start(&format!("login:{}", login.name));
   let (done, _) = watch::channel(false);
@@ -63,19 +64,19 @@ pub fn spawn_row_check(
 }
 
 /// The check's body: start the readback under the sandbox, wait for it, log what it owes a line, and record its result.
-/// A check that a Start ended before it started, or while it ran, records nothing.
+/// A check that a Start ended before it started, or while it ran, records nothing and answers `Superseded`.
 async fn run_row_check(
   id: u64,
   state_path: &Path,
   login: &BrowserLoginConfig,
   rules: &RuleFacts,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Finding> {
   let started = Instant::now();
   let child = {
     let mut running = RUNNING.lock().expect("the running-check map is never poisoned");
     let entry = running.get_mut(&id).expect("a check is registered before its task runs");
     if entry.ended_by_start {
-      return Ok(());
+      return Ok(Finding::Superseded);
     }
     let child = browser_login::start_readback(&login.readback_command, rules);
     if let Ok(child) = &child {
@@ -88,7 +89,7 @@ async fn run_row_check(
     Err(reason) => Readback::CannotRun { reason },
   };
   if ended_by_start(id) {
-    return Ok(());
+    return Ok(Finding::Superseded);
   }
   readback_watch::report(&login.name, &readback, started.elapsed(), rules);
   let (finding, detail) = match readback {
@@ -100,7 +101,7 @@ async fn run_row_check(
   let state = classify_row_attention(finding);
   let detail = browser_login::shown_output(&detail);
   login_state::record_check(state_path, &login.name, state, detail, timestamps::utc_now()).await?;
-  Ok(())
+  Ok(finding)
 }
 
 /// Whether a Start ended the check with this id.

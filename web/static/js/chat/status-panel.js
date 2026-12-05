@@ -36,6 +36,7 @@
   let panelDescendants = [];
   let panelChildren = [];
   let panelDerived = [];
+  let panelLogins = [];
   let panelFetchGen = 0;
   let panelHeaderNotice = '';
 
@@ -439,6 +440,30 @@
     renderPanel();
   }
 
+  // The notice a click left on one own stored item, or null.
+  function itemNotice(sessionId, itemId) {
+    const notice = itemNotices.get(doneKey(sessionId, itemId));
+    if (!notice) return null;
+    const noticeClass = notice.startsWith('Status unknown:') ? 'block text-amber-200' : 'block text-slate-400';
+    const noticeSpan = textSpan(noticeClass, notice);
+    noticeSpan.dataset.itemNotice = 'true';
+    return noticeSpan;
+  }
+
+  // The line of a Waiting on you item or a merged login row: the done checkbox when a click owns it, the text, the age
+  // and the Open link. `timing` carries the item's since and since_exact.
+  function itemLine(text, timing, link, click, answered) {
+    const line = document.createElement('div');
+    line.className = 'flex items-start gap-2';
+    if (click) line.appendChild(doneCheckbox(click, answered));
+    line.appendChild(textSpan('min-w-0', text));
+    const age = waitedAgeSpan(timing);
+    if (age) line.appendChild(age);
+    const href = safeLink(link);
+    if (href) line.appendChild(openLink(href));
+    return line;
+  }
+
   // A Waiting on you item: its line holds the done checkbox (own stored items only), the text, the age and the
   // Open link. Its notice, when a click left one, sits under the line; its Context fold follows. A derived item has no
   // checkbox.
@@ -446,28 +471,48 @@
     const el = document.createElement('div');
     el.className = 'break-words text-amber-200';
     el.dataset.waitingItem = 'true';
-    const line = document.createElement('div');
-    line.className = 'flex items-start gap-2';
-    if (own) {
-      const click = {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text};
-      line.appendChild(doneCheckbox(click, item.answered === true));
-    }
-    line.appendChild(textSpan('min-w-0', item.text));
-    const age = waitedAgeSpan(item);
-    if (age) line.appendChild(age);
-    const href = safeLink(item.link);
-    if (href) line.appendChild(openLink(href));
-    el.appendChild(line);
-    const key = doneKey(sessionId, item.item_id);
-    const notice = own ? itemNotices.get(key) : null;
-    if (notice) {
-      const noticeClass = notice.startsWith('Status unknown:') ? 'block text-amber-200' : 'block text-slate-400';
-      const noticeSpan = textSpan(noticeClass, notice);
-      noticeSpan.dataset.itemNotice = 'true';
-      el.appendChild(noticeSpan);
-    }
+    const click = own
+      ? {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text}
+      : null;
+    el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true));
+    const notice = own ? itemNotice(sessionId, item.item_id) : null;
+    if (notice) el.appendChild(notice);
     if (item.context) el.appendChild(contextFold(item.context, true));
     return el;
+  }
+
+  // The sources of a merged login row, each named once: a cron task by its task name, a session by its name or its
+  // short id.
+  function sourcesLine(sources) {
+    const names = sources.map((source) => (
+      source.kind === 'cron' ? 'cron task ' + source.task : source.name || source.session_id.slice(0, 8)));
+    const line = textSpan('block text-slate-400', 'Affects ' + sources.length + ' items: ' + names.join(', '));
+    line.dataset.loginSources = String(sources.length);
+    return line;
+  }
+
+  // A merged login row: one row per login across the tree. Its checkbox marks the session's own item and only that;
+  // its Open link goes to the login's row on /host-auth. The sources line shows only when more than one source shares
+  // the login, and the Context fold opens as an own item's does.
+  function loginItem(row) {
+    const own = row.own_item;
+    const el = document.createElement('div');
+    el.className = 'break-words text-amber-200';
+    el.dataset.loginItem = row.login;
+    const click = own
+      ? {sessionId: panelSessionId, itemId: own.item_id, since: own.since, answers: [DONE_ANSWER], text: own.text}
+      : null;
+    el.appendChild(itemLine(row.text, row, row.link, click, Boolean(own) && own.answered === true));
+    const notice = own ? itemNotice(panelSessionId, own.item_id) : null;
+    if (notice) el.appendChild(notice);
+    if (row.sources.length > 1) el.appendChild(sourcesLine(row.sources));
+    if (row.context) el.appendChild(contextFold(row.context, true));
+    return el;
+  }
+
+  // The items that stay in their own rows. A login item is a merged login row instead, so it is left out here.
+  function plainItems(items) {
+    return items.filter((item) => !item.login_target);
   }
 
   // A child's item, in the parent's Status view: no done checkbox, since the owner marks its own items. An answered
@@ -494,7 +539,7 @@
 
   // The derived Waiting on you items the server holds for one session of the tree, such as a host login it awaits.
   function derivedFor(sessionId) {
-    return panelDerived.filter((item) => item.session_id === sessionId);
+    return plainItems(panelDerived.filter((item) => item.session_id === sessionId));
   }
 
   // ---- Status panel --------------------------------------------------------
@@ -520,9 +565,10 @@
       group.appendChild(header);
       const notice = headerNotices.get(child.session_id);
       if (notice) group.appendChild(textSpan('text-amber-200', notice));
-      for (const item of child.waiting) group.appendChild(childItem(item, child.session_id));
+      const open = plainItems(child.waiting);
+      for (const item of open) group.appendChild(childItem(item, child.session_id));
       for (const item of derivedFor(child.session_id)) group.appendChild(childItem(item, child.session_id));
-      if (child.waiting.length || derivedFor(child.session_id).length) column.appendChild(group);
+      if (open.length || derivedFor(child.session_id).length) column.appendChild(group);
     }
     row.appendChild(column);
     return row;
@@ -551,8 +597,9 @@
     return row;
   }
 
-  // The Waiting on you row: the session's items, each with its context open.
-  function waitingRow(storedItems, derivedItems) {
+  // The Waiting on you row: the session's items, each with its context open, then the merged login rows.
+  // storedItems holds every stored item, login items included, so a pending click still finds its item.
+  function waitingRow(storedItems, derivedItems, loginRows) {
     const waiting = statusRow('waiting');
     const heading = document.createElement('div');
     // At desktop width the heading is a child of the flex row, which would stretch it to the row's height and centre
@@ -574,13 +621,15 @@
     waiting.appendChild(heading);
     const column = document.createElement('div');
     column.className = 'min-w-0 flex-1 space-y-1';
-    if (!storedItems.length && !derivedItems.length) {
+    const plain = plainItems(storedItems);
+    if (!plain.length && !derivedItems.length && !loginRows.length) {
       const nothing = textSpan('text-slate-400', 'Nothing');
       nothing.dataset.waitingEmpty = 'true';
       column.appendChild(nothing);
     }
-    for (const item of storedItems) column.appendChild(waitingItem(item, panelSessionId, true));
+    for (const item of plain) column.appendChild(waitingItem(item, panelSessionId, true));
     for (const item of derivedItems) column.appendChild(waitingItem(item, panelSessionId, false));
+    for (const row of loginRows) column.appendChild(loginItem(row));
     for (const entry of pendingForSession(panelSessionId)) {
       if (!entry.undo.sending) column.appendChild(undoStrip(entry));
     }
@@ -610,12 +659,14 @@
     if (!panelStatus) {
       el.appendChild(noStatusRow());
       const held = derivedFor(panelSessionId);
-      if (held.length || pendingForSession(panelSessionId).length || panelHeaderNotice) el.appendChild(waitingRow([], held));
+      if (held.length || panelLogins.length || pendingForSession(panelSessionId).length || panelHeaderNotice) {
+        el.appendChild(waitingRow([], held, panelLogins));
+      }
     } else {
       el.appendChild(goalRow(panelStatus.goal));
       if (panelStatus.remaining.length) el.appendChild(remainingRow(panelStatus.remaining));
       el.appendChild(nowRow(panelStatus));
-      el.appendChild(waitingRow(panelStatus.waiting, derivedFor(panelSessionId)));
+      el.appendChild(waitingRow(panelStatus.waiting, derivedFor(panelSessionId), panelLogins));
     }
     if (panelDescendants.length) el.appendChild(childrenRow());
     if (panelChildren.length) el.appendChild(childrenNowRow());
@@ -638,7 +689,7 @@
   // under. A page that holds no status yet holds none.
   function hasUncheckedWaiting() {
     if (!panelSessionId || !panelStatus) return false;
-    return panelStatus.waiting.some((item) => !itemChecked(panelSessionId, item.item_id, item.answered));
+    return plainItems(panelStatus.waiting).some((item) => !itemChecked(panelSessionId, item.item_id, item.answered));
   }
 
   // The shown session's sidebar mark follows its done boxes: checking the last item clears the mark where it was
@@ -666,6 +717,7 @@
     panelDescendants = body.descendants;
     panelChildren = body.children;
     panelDerived = body.derived_waiting;
+    panelLogins = body.login_waiting;
     renderPanel();
   }
 
@@ -696,6 +748,7 @@
     panelDescendants = [];
     panelChildren = [];
     panelDerived = [];
+    panelLogins = [];
     panelHeaderNotice = headerNotices.get(session.id) || '';
     renderPanel();
     fetchStatus(session.id);
@@ -707,6 +760,7 @@
     panelDescendants = [];
     panelChildren = [];
     panelDerived = [];
+    panelLogins = [];
     panelHeaderNotice = '';
     renderPanel();
   }

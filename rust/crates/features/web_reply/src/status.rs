@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::audit;
 use crate::cold_read_record;
 use crate::json_input::replace_unrepresentable_numbers;
+use crate::login_wait;
 use crate::metadata::WaitingItem;
 use crate::plan_links::{self, PlanLinks};
 use crate::remaining_reminder;
@@ -144,7 +145,7 @@ pub(crate) fn has_unanswered_waiting(store: &Store, meta: &SessionMetadata) -> a
   };
   // Only a session that holds items reads its click facts, so a session with none costs no history read.
   let clicked = store.facts_of(&meta.id)?.clicked;
-  Ok(status.waiting.iter().any(|item| !clicked.contains(&waiting_id::item_id(item))))
+  Ok(login_wait::sidebar_unanswered(&status.waiting, &clicked))
 }
 
 /// The status error as the failure a caller outside this package reports.
@@ -864,6 +865,7 @@ pub async fn set_status(features: &FeatureContext, session_id: &str, text: &str)
       format!("Status set refused; nothing was stored:\n{}", refusal_lines(&refusal_details)),
     ));
   }
+  login_wait::gate_written_items(features, &stored_waiting, patch.waiting.as_deref().unwrap_or_default()).await?;
   let now = UtcDateTime::now();
   let waiting = match patch.waiting.as_deref() {
     Some([]) => Vec::new(),
@@ -1017,6 +1019,7 @@ async fn derived_items(
         context: row.context,
         link: row.link,
         since: row.since,
+        task: row.task,
       })
       .collect(),
   )
@@ -1030,6 +1033,7 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
     "context": item.context,
     "link": item.link,
     "since": item.since.to_str(),
+    "task": item.task,
   })
 }
 
@@ -1093,13 +1097,18 @@ pub async fn read_status(features: &FeatureContext, session_id: &str) -> Result<
     children.push((child.status.updated_at, row));
   }
   children.sort_by_key(|(updated_at, _)| std::cmp::Reverse(*updated_at));
-  let own_status = stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
+  let mut own_status = stored.as_ref().map(|status| status_payload_with_clicked(status, &own_clicked));
+  let mut descendants: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+  let mut derived_waiting: Vec<Value> = derived.iter().map(derived_payload).collect();
+  let login_waiting =
+    login_wait::merge(features, own_status.as_mut(), session_id, &meta.name, &mut descendants, &mut derived_waiting)?;
   Ok(json!({
     "session_id": session_id,
     "own_task_state": own_task_state,
     (WEB_STATUS): own_status,
-    "derived_waiting": derived.iter().map(derived_payload).collect::<Vec<_>>(),
-    "descendants": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+    "derived_waiting": derived_waiting,
+    "login_waiting": login_waiting,
+    "descendants": descendants,
     "children": children.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
   }))
 }
@@ -1129,6 +1138,7 @@ pub struct OpenWaitingItem {
   pub context: Option<String>,
   pub link: Option<String>,
   pub since: UtcDateTime,
+  pub task: Option<String>,
 }
 
 /// The task-tree reads run off the runtime's worker threads, never on the async worker.
@@ -1685,6 +1695,7 @@ mod tests {
   }
 
   mod item_ids;
+  mod login_waits;
 
   #[tokio::test]
   async fn the_status_read_omits_empty_waiting_closed_and_archived_descendants() {
@@ -2881,6 +2892,7 @@ mod tests {
       context: Some("Synthetic login check".to_string()),
       link: Some("/host-auth".to_string()),
       since: UtcDateTime::parse("2026-11-01T21:43:00-07:00").expect("the fixture time parses"),
+      task: None,
     }
   }
 

@@ -15,47 +15,7 @@ use tokio::process::Command;
 pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DETAIL_MAX_CHARS: usize = 200;
 
-/// A host probe's verdict. Its word is what the state file and the status JSON hold, and `as_str` is the one place
-/// that maps each verdict to its word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeStatus {
-  Ok,
-  NeedsOkta,
-  NeedsInteractiveAuth,
-  RouterRejected,
-  Unreachable,
-}
-
-impl ProbeStatus {
-  const ALL: [ProbeStatus; 5] = [
-    ProbeStatus::Ok,
-    ProbeStatus::NeedsOkta,
-    ProbeStatus::NeedsInteractiveAuth,
-    ProbeStatus::RouterRejected,
-    ProbeStatus::Unreachable,
-  ];
-
-  /// The verdict's word in the state file and the status JSON.
-  pub fn as_str(self) -> &'static str {
-    match self {
-      ProbeStatus::Ok => "ok",
-      ProbeStatus::NeedsOkta => "needs-okta",
-      ProbeStatus::NeedsInteractiveAuth => "needs-interactive-auth",
-      ProbeStatus::RouterRejected => "router-rejected",
-      ProbeStatus::Unreachable => "unreachable",
-    }
-  }
-
-  /// The verdict that a stored word names, or `None` for a word that no probe writes.
-  pub fn from_word(word: &str) -> Option<ProbeStatus> {
-    ProbeStatus::ALL.into_iter().find(|status| status.as_str() == word)
-  }
-
-  /// Whether this verdict waits for the user to approve the host's login.
-  pub fn awaits_approval(self) -> bool {
-    matches!(self, ProbeStatus::NeedsOkta | ProbeStatus::NeedsInteractiveAuth | ProbeStatus::RouterRejected)
-  }
-}
+pub use charliebot_registry::host_row::ProbeStatus;
 
 /// Output markers that name a hold. They are matched before any return code: a held host's prompt waits until the
 /// probe timeout kills it, so the return code of a held probe says nothing.

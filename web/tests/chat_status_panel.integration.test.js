@@ -103,7 +103,9 @@ function panelRig() {
     ['status-waiting-count', badge], ['btn-chat', chatButton],
     ['scroll-to-bottom', scrollButton], ['input-area', inputArea],
   ]);
-  const page = {own_task_state: 'open', web_status: null, descendants: [], children: [], derived_waiting: []};
+  const page = {
+    own_task_state: 'open', web_status: null, descendants: [], children: [], derived_waiting: [], login_waiting: [],
+  };
   const statusGets = [];
   const posts = [];
   const postResults = [];
@@ -184,7 +186,7 @@ function panelRig() {
       return {ok: true, status: 200, json: async () => ({
         session_id: sessionId, own_task_state: page.own_task_state, web_status: page.web_status,
         descendants: page.descendants.map(normalizeDescendantRow), children: page.children,
-        derived_waiting: page.derived_waiting,
+        derived_waiting: page.derived_waiting, login_waiting: page.login_waiting,
       })};
     }
     if (url.startsWith('/api/chat/')) {
@@ -566,6 +568,122 @@ test('a derived item shows under its holder: the session\'s own in Waiting on yo
   assert.ok(child[0].includes('synthetic-other-host'), child[0]);
   // The badge counts the stored items only, as before.
   assert.equal(rig.badge.textContent, '2');
+});
+
+// A login item as the status read stores it: login_target names the login row its link points at.
+const LOGIN_LINK = '/host-auth#login:rancher';
+const LOGIN_SINCE = '2026-12-04T09:10:00Z';
+
+function loginStored() {
+  return {
+    ...withItemId({text: 'Rancher approval', context: 'Approve the login in the browser', link: LOGIN_LINK}),
+    since: LOGIN_SINCE,
+    answered: false,
+    login_target: 'rancher',
+  };
+}
+
+// One merged login row of the read: the session's own item, a child's item and a cron task's derived item.
+function loginRowFixture(ownItem) {
+  return {
+    login: 'rancher',
+    link: LOGIN_LINK,
+    text: 'Rancher approval',
+    context: 'Approve the login in the browser',
+    since: LOGIN_SINCE,
+    own_item: ownItem,
+    sources: [
+      {kind: 'session', session_id: 'session-a', name: 'Session a', task: null},
+      {kind: 'session', session_id: OTHER_CHILD_ID, name: 'Child two', task: null},
+      {kind: 'cron', session_id: 'session-a', name: 'Session a', task: 'nightly'},
+    ],
+  };
+}
+
+test('a login item leaves the ordinary rows and shows as one merged login row with its link and sources', async () => {
+  const rig = panelRig();
+  const ownLogin = loginStored();
+  rig.page.descendants = [{
+    session_id: OTHER_CHILD_ID,
+    name: 'Child two',
+    updated_at: '2026-10-16T20:30:00Z',
+    waiting: [{text: 'Rancher approval', context: 'Approve the login in the browser', link: LOGIN_LINK,
+      since: LOGIN_SINCE, login_target: 'rancher'}],
+  }];
+  rig.page.derived_waiting = [{
+    session_id: 'session-a', text: 'rancher needs login', context: null, link: LOGIN_LINK,
+    since: LOGIN_SINCE, task: 'nightly', login_target: 'rancher',
+  }];
+  rig.page.login_waiting = [loginRowFixture(ownLogin)];
+  await openSession(rig, {web_status: {...STATUS, waiting: [ownLogin, {text: 'Decide the size', link: null}]}});
+  selectStatus(rig);
+  const plain = viewWaitingItems(rig.panel);
+  assert.equal(plain.length, 1, 'only the ordinary item is an ordinary row');
+  assert.match(plain[0].textContent, /Decide the size/);
+  assert.equal(viewChildItems(rig.panel).length, 0, 'a child login item shows only in the merged row');
+  const rows = rig.panel.querySelectorAll('[data-login-item]');
+  assert.equal(rows.length, 1, 'the login items of the tree merge into one row');
+  const row = rows[0];
+  assert.equal(row.dataset.loginItem, 'rancher');
+  assert.equal(row.querySelector('[data-open-link]').href, LOGIN_LINK, 'the row opens its login on /host-auth');
+  assert.equal(row.querySelector('[data-login-sources]').textContent,
+    'Affects 3 items: Session a, Child two, cron task nightly');
+  assert.ok(row.querySelector('[data-done-check]'), 'the own item keeps its done checkbox');
+  assert.equal(rig.badge.textContent, '2', 'the badge counts the stored items, login items included');
+});
+
+test('a merged login row\'s checkbox sends its own item\'s click once the undo window closes', async () => {
+  const rig = panelRig();
+  const ownLogin = loginStored();
+  rig.page.login_waiting = [loginRowFixture(ownLogin)];
+  await openSession(rig, {web_status: {...STATUS, waiting: [ownLogin]}});
+  selectStatus(rig);
+  const box = rig.panel.querySelector('[data-login-item]').querySelector('[data-done-check]');
+  box.checked = true;
+  box.onchange();
+  assert.equal(rig.posts.length, 0, 'the click waits its undo window');
+  rig.statusTimers.advance(5000);
+  await settled();
+  assert.equal(rig.posts.length, 1, 'the closed window posts one click');
+  assert.ok(rig.posts[0].body.content.includes(ownLogin.item_id), 'the click names the own item\'s id');
+});
+
+test('a login row with one source and no own item shows no checkbox and no sources line', async () => {
+  const rig = panelRig();
+  rig.page.login_waiting = [{
+    login: 'okta',
+    link: '/host-auth#login:okta',
+    text: 'Okta approval',
+    context: null,
+    since: LOGIN_SINCE,
+    own_item: null,
+    sources: [{kind: 'session', session_id: OTHER_CHILD_ID, name: 'Child two', task: null}],
+  }];
+  await openSession(rig, {web_status: {...STATUS, waiting: []}});
+  selectStatus(rig);
+  const row = rig.panel.querySelector('[data-login-item]');
+  assert.equal(row.dataset.loginItem, 'okta');
+  assert.equal(row.querySelector('[data-done-check]'), null, 'a descendant\'s login has no checkbox here');
+  assert.equal(row.querySelector('[data-login-sources]'), null, 'one source needs no sources line');
+  assert.equal(row.querySelector('[data-open-link]').href, '/host-auth#login:okta');
+});
+
+test('a login item alone leaves the sidebar mark off', async () => {
+  const {rig, marker} = panelRigWithWaitingMark();
+  const ownLogin = loginStored();
+  rig.page.login_waiting = [loginRowFixture(ownLogin)];
+  await openSession(rig, {web_status: normalizeStatus({...STATUS, waiting: [ownLogin]})});
+  selectStatus(rig);
+  assert.equal(marker.classList.contains('hidden'), true, 'an unchecked login item does not light the sidebar (T1645)');
+});
+
+test('an unchecked item beside a login item still shows the sidebar mark', async () => {
+  const {rig, marker} = panelRigWithWaitingMark();
+  const ownLogin = loginStored();
+  rig.page.login_waiting = [loginRowFixture(ownLogin)];
+  await openSession(rig, {web_status: normalizeStatus({...STATUS, waiting: [ownLogin, {text: 'Decide', link: null}]})});
+  selectStatus(rig);
+  assert.equal(marker.classList.contains('hidden'), false, 'the ordinary item lights the sidebar');
 });
 
 test('an own Waiting on you row holds its checkbox, text, age, Open link and Context fold, and no button', async () => {

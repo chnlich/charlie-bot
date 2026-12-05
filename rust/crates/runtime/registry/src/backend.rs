@@ -85,6 +85,7 @@ impl Registry {
       derived_waiting_items: crate::registry::Ledger::new("derived waiting items reader"),
       host_logins: crate::registry::Ledger::new("host login reader"),
       host_probes: crate::registry::Ledger::new("host probe"),
+      host_rows: crate::registry::Ledger::new("host row readers"),
       bound_rounds: crate::registry::Ledger::new("bound round readers"),
       lost_triggers: crate::registry::Ledger::new("lost trigger owner"),
       bound_next_fire: crate::registry::Ledger::new("bound next fire reader"),

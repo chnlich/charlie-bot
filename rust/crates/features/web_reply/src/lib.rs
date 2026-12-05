@@ -9,6 +9,7 @@ pub mod cli;
 mod cold_read_record;
 mod entry;
 mod json_input;
+mod login_wait;
 pub mod metadata;
 mod now_claim;
 pub mod parent_idle;

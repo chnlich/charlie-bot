@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use charliebot_core::RepoRoot;
@@ -211,6 +211,107 @@ fn segment_json(segment: &RuleSegment) -> Value {
     })).collect::<Vec<_>>(),
     "delivery": segment.delivery,
   })
+}
+
+/// The prompt documents that each checkout carries.
+const DOCUMENTS: [&str; 5] = [
+  "discord_reply_scope.md",
+  "slack_reply_scope.md",
+  "thread_reply_format.md",
+  "thread_reply_redline.md",
+  "web_reply.md",
+];
+/// The text that `padded` wraps around each document.
+const PADDING_PREFIX: &str = "\x1c \u{3000}\n";
+const PADDING_SUFFIX: &str = "\n\t\u{3000}\x1f";
+/// Each fixture's checkout name and the document that checkout leaves out.
+const CHECKOUTS: [(&str, Option<&str>); 7] = [
+  ("real", None),
+  ("padded", None),
+  ("without-web_reply.md", Some("web_reply.md")),
+  ("without-slack_reply_scope.md", Some("slack_reply_scope.md")),
+  ("without-discord_reply_scope.md", Some("discord_reply_scope.md")),
+  ("without-thread_reply_redline.md", Some("thread_reply_redline.md")),
+  ("without-thread_reply_format.md", Some("thread_reply_format.md")),
+];
+
+// Rewrites each checkout fixture from the repo's prompts/ and the Rust registry's answers on them. Each case keeps its
+// session, kind and checkout; its recorded answers are replaced, and temp paths read as $TMPROOT. Run it after a prompt
+// edit: `cargo test -p charliebot-packages --test instruction_segments_golden -- --ignored regenerate_fixtures`.
+#[test]
+#[ignore = "integration"]
+fn regenerate_fixtures() {
+  let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+  let fixtures_dir = crate_dir.join("tests/fixtures/instruction_segments_golden");
+  let prompts_dir = crate_dir.join("../../../../prompts");
+  let prompts: Vec<(&str, String)> = DOCUMENTS
+    .iter()
+    .map(|name| (*name, fs::read_to_string(prompts_dir.join(name)).expect("the prompt document reads")))
+    .collect();
+  let registries: Vec<Registry> =
+    PACKAGES.iter().map(|(_, package, register)| registered_package(package, *register)).collect();
+  for (checkout_name, omitted) in CHECKOUTS {
+    let documents: Vec<(&str, String)> = prompts
+      .iter()
+      .filter(|(name, _)| Some(*name) != omitted)
+      .map(|(name, text)| match checkout_name {
+        "padded" => (*name, format!("{PADDING_PREFIX}{text}{PADDING_SUFFIX}")),
+        _ => (*name, text.clone()),
+      })
+      .collect();
+    let mut previous = String::new();
+    GzDecoder::new(checkout_fixture(checkout_name)).read_to_string(&mut previous).unwrap();
+    let previous: Value = serde_json::from_str(&previous).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let root_text = root.path().to_string_lossy().into_owned();
+    let repo_path = root.path().join(checkout_name);
+    let prompts_path = repo_path.join("prompts");
+    fs::create_dir_all(&prompts_path).unwrap();
+    for (name, text) in &documents {
+      fs::write(prompts_path.join(name), text).unwrap();
+    }
+
+    let mut cases = Vec::new();
+    for case in previous["cases"].as_array().unwrap() {
+      let mut expected = serde_json::Map::new();
+      for ((key, _, _), registry) in PACKAGES.iter().zip(&registries) {
+        let answer = rust_answer(case, &repo_path, registry);
+        expected.insert(key.to_string(), with_placeholder_root(answer, &root_text));
+      }
+      let mut case = case.clone();
+      case["expected"] = Value::Object(expected);
+      cases.push(case);
+    }
+
+    let docs: serde_json::Map<String, Value> =
+      documents.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
+    let mut checkouts = serde_json::Map::new();
+    checkouts.insert(checkout_name.to_string(), Value::Object(docs));
+    let fixture = json!({
+      "base_commit": previous["base_commit"],
+      "checkouts": checkouts,
+      "cases": cases,
+    });
+    if fixture == previous {
+      continue;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(serde_json::to_string_pretty(&fixture).unwrap().as_bytes()).unwrap();
+    let path = fixtures_dir.join(format!("{checkout_name}.json.gz"));
+    fs::write(&path, encoder.finish().unwrap()).unwrap();
+  }
+}
+
+fn with_placeholder_root(value: Value, root: &str) -> Value {
+  match value {
+    Value::String(text) => Value::String(text.replace(root, "$TMPROOT")),
+    Value::Array(items) => Value::Array(items.into_iter().map(|item| with_placeholder_root(item, root)).collect()),
+    Value::Object(map) => {
+      Value::Object(map.into_iter().map(|(key, item)| (key, with_placeholder_root(item, root))).collect())
+    }
+    other => other,
+  }
 }
 
 fn matches_materialized_paths(expected: &Value, actual: &Value, root: &str) -> bool {

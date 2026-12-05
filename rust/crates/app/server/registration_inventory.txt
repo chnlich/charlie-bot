@@ -210,6 +210,7 @@ plan registry	features.artifacts	plan_registry
 derived waiting items reader	features.cron	derived_waiting_items
 host login reader	features.host_auth	host_logins
 host probe	features.host_auth	host_probe
+host row readers	features.host_auth	host_rows
 bound round readers	features.cron	bound_round
 lost trigger owner	features.cron	lost_trigger
 bound next fire reader	features.cron	bound_next_fire

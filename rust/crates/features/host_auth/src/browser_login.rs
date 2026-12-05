@@ -24,6 +24,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use charliebot_core::proc_status;
+use charliebot_registry::host_row::READBACK_TIMEOUT_SEC;
 use regex::Regex;
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest, ReadBuf};
@@ -46,7 +47,6 @@ use time::OffsetDateTime;
 const START_TIMEOUT_SEC: u64 = 30;
 /// An AWS device code expires after 600 seconds. This limit only bounds a wedged child process.
 const HOLD_LIMIT_SEC: u64 = 30 * 60;
-const READBACK_TIMEOUT_SEC: u64 = 30;
 const OUTPUT_KEEP_LINES: usize = 200;
 const START_FAILURE_TAIL_LINES: usize = 20;
 /// The status table shows, and the state file keeps, at most this many characters of a readback's output.

@@ -15,7 +15,9 @@ use charliebot_registry::backend::{
   TransportKind,
 };
 use charliebot_registry::context::{FeatureContext, StartupState};
+use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_registry::registry::HostLogin;
+use charliebot_registry::registry::HostRowReaders;
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::{CreateTask, Store, TaskCaller};
@@ -367,7 +369,36 @@ fn register_host_auth_stub(registry: &mut Registry) -> Result<(), RegistryError>
     dump: dump_host_auth,
   })?;
   registry.host_logins(host_logins_stub)?;
-  registry.host_probe(host_probe_stub)
+  registry.host_probe(host_probe_stub)?;
+  registry.host_rows(HostRowReaders { rows: host_rows_stub, check: host_row_check_stub })
+}
+
+/// The stub's login catalog: one row per browser login that the config names, bound to that login's host.
+fn host_rows_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
+  let cfg = features.config.get()?;
+  let Some(value) = cfg.section_value(HOST_AUTH_SECTION_KEY) else { return Ok(Vec::new()) };
+  let settings = value.downcast_ref::<HostAuthConfig>().expect("host_auth is parsed as HostAuthConfig");
+  Ok(
+    settings
+      .browser_logins
+      .iter()
+      .map(|login| HostLoginRow {
+        name: login.name.clone(),
+        alias: login.host.clone(),
+        state: RowState::NeedsUser,
+        detail: String::new(),
+        approved_at: None,
+      })
+      .collect(),
+  )
+}
+
+/// The stub row check. The cron tests never check a row, so a call is a test error.
+fn host_row_check_stub<'a>(
+  _: &'a FeatureContext,
+  _: &'a str,
+) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
+  Box::pin(async { anyhow::bail!("the cron tests run no row check") })
 }
 
 /// The `host_auth` section as the cron loader reads it: its browser logins name the hosts a task may use.

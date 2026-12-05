@@ -161,7 +161,7 @@ async fn host_auth_row_check(
   };
   let outcome: anyhow::Result<Option<Value>> = async {
     let (state_path, config_path) = host_auth::default_paths()?;
-    if !rows::check_row(&state_path, &config_path, &logins, &id, query.link_probe, host_probe).await? {
+    if rows::check_row(&state_path, &config_path, &logins, &id, query.link_probe, host_probe).await?.is_none() {
       return Ok(None);
     }
     rows::row(&host_auth::load_state(&state_path), &logins, &id, timestamps::utc_now())

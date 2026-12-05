@@ -59,6 +59,7 @@ const STATUS = {
   }],
   children: [],
   derived_waiting: [],
+  login_waiting: [],
 };
 
 // The page's platform stub: mobile is the platform.isMobile the status panel reads for its layout.

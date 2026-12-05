@@ -1,65 +1,17 @@
 //! The one "needs you" classification of a status row.
 //!
 //! A row's state is the state its latest check or attempt left. The page and `GET /api/host-auth/status` both read the
-//! states this module assigns. A row that needs the user on the page needs them in the status JSON too.
+//! states this module assigns. A row that needs the user on the page needs them in the status JSON too. The vocabulary
+//! itself lives in the registry, which the other features read it from.
+
+pub use charliebot_registry::host_row::{Finding, RowState};
 
 use crate::probe::ProbeStatus;
 
-/// What a row's latest check or attempt found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Finding {
-  /// A host probe's verdict.
-  Probe(ProbeStatus),
-  /// A check that ran with no approval before it. `exit` is `None` when the timeout ended the check.
-  Check { exit: Option<i32> },
-  /// A check that ran after its login exited 0. `exit` is `None` when the timeout ended the check.
-  CheckAfterApproval { exit: Option<i32> },
-  /// A command that cannot run: its file is missing, or it could not be started.
-  CannotRun,
-  /// A start that gave no approval link.
-  StartFailed,
-  /// A link probe that found no approval link before its timeout, or whose login could not run. A row takes this
-  /// finding only while its check says a login is needed.
-  LinkNotFound,
-}
-
-/// A row's state. `Unchecked` is a row that no check has answered yet, so [`classify_row_attention`] never returns it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowState {
-  NeedsUser,
-  Broken,
-  Unreachable,
-  Unchecked,
-  Ok,
-}
-
-impl RowState {
-  /// The state's word in the status JSON.
-  pub fn id(self) -> &'static str {
-    match self {
-      RowState::NeedsUser => "needs_user",
-      RowState::Broken => "broken",
-      RowState::Unreachable => "unreachable",
-      RowState::Unchecked => "unchecked",
-      RowState::Ok => "ok",
-    }
-  }
-
-  /// The state's word on the page.
-  pub fn label(self) -> &'static str {
-    match self {
-      RowState::NeedsUser => "Needs you",
-      RowState::Broken => "Broken",
-      RowState::Unreachable => "Unreachable",
-      RowState::Unchecked => "Not checked yet",
-      RowState::Ok => "Available",
-    }
-  }
-}
-
 /// The state a finding leaves its row in. A probe that answers `needs-okta`, `needs-interactive-auth` or
 /// `router-rejected` needs the user. A check that cannot run, a start or a link probe that gives no link, and a check
-/// that fails after its login approved are broken. The login entry itself does not work.
+/// that fails after its login approved are broken. The login entry itself does not work. A check that a Start ended
+/// leaves the row unchecked.
 pub fn classify_row_attention(finding: Finding) -> RowState {
   match finding {
     Finding::Probe(status) => match status {
@@ -72,6 +24,7 @@ pub fn classify_row_attention(finding: Finding) -> RowState {
     Finding::CheckAfterApproval { .. } | Finding::CannotRun | Finding::StartFailed | Finding::LinkNotFound => {
       RowState::Broken
     }
+    Finding::Superseded => RowState::Unchecked,
   }
 }
 
@@ -103,5 +56,10 @@ mod tests {
     assert_eq!(classify_row_attention(Finding::Check { exit: Some(0) }), RowState::Ok);
     assert_eq!(classify_row_attention(Finding::CheckAfterApproval { exit: Some(0) }), RowState::Ok);
     assert_eq!(classify_row_attention(Finding::Probe(ProbeStatus::Unreachable)), RowState::Unreachable);
+  }
+
+  #[test]
+  fn a_superseded_check_leaves_its_row_unchecked() {
+    assert_eq!(classify_row_attention(Finding::Superseded), RowState::Unchecked);
   }
 }

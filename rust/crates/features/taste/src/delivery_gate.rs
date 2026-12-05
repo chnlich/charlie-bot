@@ -14,6 +14,7 @@ use charliebot_registry::taste_hooks::PageForksSource;
 use charliebot_store::Store;
 use charliebot_tasks::review::read_run_conclusion;
 
+use crate::anchor;
 use crate::check_history::{self, ChildReport, TasteCheck};
 use crate::citation_check;
 use crate::fork_tag;
@@ -68,6 +69,9 @@ pub fn check_page(
   }
   let events = check_history::session_events(store, home, session_id)?;
   let checks = check_history::lineage_checks(&events, &page);
+  if let Some(check) = checks.iter().rev().find(|check| check.report.is_none() && check.covers(&current)) {
+    return Ok(Some(refusal(&page, &format!("the taste check is still running: session {}", check.child))));
+  }
   let completed = checks.iter().rev().find_map(|check| check.completed_report().map(|report| (check, report)));
   let Some((check, report)) = completed else {
     return Ok(Some(refusal(&page, "no completed taste-match check of this page; the taste check has not run")));
@@ -181,13 +185,14 @@ fn judge(
     let requires_citations =
       line.omits_precedent() || (line.category == Category::HighConsequence && !line.is_mismatch());
     if requires_citations && still_open {
-      let ids = citation_check::named_ids(&line.anchor);
+      let ids = anchor::required_ids(&line.anchor);
       if ids.is_empty() && line.omits_precedent() {
         return Some(refusal(page, &format!("an omission names no precedent: {}", line.text)));
       }
+      // Only an active row can be cited, so an inactive, retired or unknown id never holds the page back.
       let uncited: Vec<String> = ids
         .iter()
-        .filter(|id| !(cited.contains(*id) && matches!(taste.status(&format!("T{id}")), Some(RowStatus::Active))))
+        .filter(|id| matches!(taste.status(&format!("T{id}")), Some(RowStatus::Active)) && !cited.contains(*id))
         .map(|id| format!("T{id}"))
         .collect();
       if !uncited.is_empty() {
@@ -199,6 +204,21 @@ fn judge(
     }
   }
   None
+}
+
+/// Whether the verdicts of a completed check still hold back the page at `page` as it stands now: the gate's own
+/// judgement of them against the page's current citations and open decisions.
+pub(crate) fn verdicts_hold_page(
+  home: &Path,
+  page: &Path,
+  check: &TasteCheck,
+  verdicts: &[IndexedVerdict],
+  current: &[String],
+) -> anyhow::Result<bool> {
+  let html = fs::read_to_string(page).with_context(|| format!("could not read {}", page.display()))?;
+  let taste = store::load_store(&store::taste_dir(home))?;
+  let cited = citation_check::check_html(&html, &taste)?;
+  Ok(judge(page, verdicts, current, check, &cited.cited, &taste).is_some())
 }
 
 /// The verdict text of a completed check: its summary when the summary holds a whole report, else the conclusion of
@@ -255,14 +275,13 @@ mod tests {
   }
 
   #[test]
-  fn a_page_with_no_completed_check_is_refused() {
+  fn a_page_with_no_taste_check_is_refused() {
     let home = Home::new();
     let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
-    home.events(SESSION, &[delegation("c1", &page, &["Which store?"])]);
 
     let reason = gate(&home, &page).expect("the page is refused");
 
-    assert!(reason.contains("no completed taste-match check"), "{reason}");
+    assert!(reason.contains("no completed taste-match check") && reason.contains("has not run"), "{reason}");
   }
 
   #[test]
@@ -525,5 +544,98 @@ mod tests {
     let reason = check_text(&registry(), None, home.path(), SESSION, &text).expect("the gate runs");
 
     assert!(reason.expect("the reply is refused").contains("no completed taste-match check"));
+  }
+
+  #[test]
+  fn a_none_anchor_whose_notes_name_considered_precedents_passes_uncited() {
+    let home = Home::new();
+    home.rows(&[active_row("T1777"), active_row("T1297")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let confirmed = "confirmed | [F1] Which store? | high-consequence; none (T1777, T1297 considered) | the card is \
+                     outside both precedents\nRESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn an_active_precedent_outside_the_notes_blocks_until_it_is_cited() {
+    let home = Home::new();
+    home.rows(&[active_row("T1830"), active_row("T1777")]);
+    let v1 = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let confirmed = "confirmed | [F1] Which store? | high-consequence; T1830 (T1777 considered) | a boundary applies\n\
+                     RESULT: clean";
+    home.events(SESSION, &[delegation("c1", &v1, &["Which store?"]), report("c1", "completed", confirmed)]);
+
+    let reason = gate(&home, &v1).expect("the uncited precedent is refused");
+
+    assert!(reason.contains("still omits precedent(s) T1830") && !reason.contains("T1777"), "{reason}");
+
+    let v2 = home.page(SESSION, "plan_export_v2.html", "<p>Pick, as T1830 decided.</p>", &["Which store?"]);
+
+    assert_eq!(gate(&home, &v2), None);
+  }
+
+  #[test]
+  fn an_inactive_or_unknown_precedent_in_the_anchor_never_holds_the_page_back() {
+    let home = Home::new();
+    let superseded = crate::store::Row { supersedes: Some("T5".to_owned()), ..active_row("T6") };
+    home.rows(&[active_row("T5"), superseded]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let confirmed = "confirmed | [F1] Which store? | high-consequence; T5 (T6 considered), T999 | a boundary applies\n\
+                     RESULT: clean";
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"]), report("c1", "completed", confirmed)]);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_check_still_running_is_named_with_its_session_not_reported_as_never_run() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    home.events(SESSION, &[delegation("c1", &page, &["Which store?"])]);
+
+    let reason = gate(&home, &page).expect("the page is refused while the check runs");
+
+    assert!(reason.contains("the taste check is still running: session c1"), "{reason}");
+    assert!(!reason.contains("has not run"), "{reason}");
+  }
+
+  #[test]
+  fn a_matching_running_check_takes_precedence_over_an_older_completed_check() {
+    let home = Home::new();
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    let clean = "confirmed | [F1] Which store? | uncovered; none | no active precedent matches\nRESULT: clean";
+    home.events(
+      SESSION,
+      &[
+        delegation("c1", &page, &["Which store?"]),
+        report("c1", "completed", clean),
+        delegation("c2", &page, &["Which store?"]),
+      ],
+    );
+
+    let reason = gate(&home, &page).expect("the page waits for the newer matching check");
+
+    assert!(reason.contains("the taste check is still running: session c2"), "{reason}");
+  }
+
+  #[test]
+  fn a_withheld_duplicate_after_a_completed_check_still_judges_the_completed_report() {
+    let home = Home::new();
+    home.rows(&[active_row("T1")]);
+    let page = home.page(SESSION, "plan_export_v1.html", "<p>Pick.</p>", &["Which store?"]);
+    home.events(
+      SESSION,
+      &[
+        delegation("c1", &page, &["Which store?"]),
+        report("c1", "completed", CLEAN_OMISSION),
+        report("c1", "blocked", "launch withheld: task c1 is completed"),
+      ],
+    );
+
+    let reason = gate(&home, &page).expect("the omission is refused, not the missing check");
+
+    assert!(reason.contains("omits precedent(s) T1"), "{reason}");
   }
 }

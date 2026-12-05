@@ -21,11 +21,13 @@ const THREAD_FIELD: &str = "thread_id";
 /// The report outcome of a child that finished its work.
 pub const COMPLETED: &str = "completed";
 
-/// A child's report of its delegation: how it ended, and its summary.
+/// A child's report of its delegation: how it ended, its summary, and when it was recorded (RFC 3339, absent only on a
+/// report the store did not stamp).
 #[derive(Debug, Clone)]
 pub struct ChildReport {
   pub outcome: String,
   pub summary: String,
+  pub timestamp: Option<String>,
 }
 
 /// One taste-match check that the session delegated: the child, its first run, the open forks its spec checked, and
@@ -137,19 +139,27 @@ fn is_taste_match(event: &Value) -> bool {
   verify && scoped
 }
 
-/// The child's latest report in `events`.
+/// The child's report in `events`: its latest completed report, else its latest report. A duplicate delegation's
+/// `launch withheld` report (outcome `blocked`) recorded after the completed one never hides it.
 fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
-  events
+  let reports: Vec<&Value> = events
     .iter()
-    .rev()
-    .find(|event| {
+    .filter(|event| {
       event_type(event) == Some(event_types::CHILD_REPORT)
         && event.get(event_types::CHILD_SESSION_ID).and_then(Value::as_str) == Some(child)
     })
-    .map(|report| ChildReport {
-      outcome: report.get("outcome").and_then(Value::as_str).unwrap_or_default().to_owned(),
-      summary: report.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned(),
-    })
+    .collect();
+  let report = reports
+    .iter()
+    .rev()
+    .find(|report| report.get("outcome").and_then(Value::as_str) == Some(COMPLETED))
+    .or_else(|| reports.last())
+    .copied()?;
+  Some(ChildReport {
+    outcome: report.get("outcome").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    summary: report.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    timestamp: report.get("timestamp").and_then(Value::as_str).map(str::to_owned),
+  })
 }
 
 /// The first path under a spec's `## Source Files` heading.
@@ -290,5 +300,28 @@ mod tests {
   #[test]
   fn normalize_collapses_whitespace() {
     assert_eq!(normalize("  a \n  b\tc "), "a b c");
+  }
+
+  #[test]
+  fn a_withheld_duplicate_after_a_completed_report_does_not_hide_it() {
+    let events = vec![
+      delegation("c1", PAGE, &["Q"]),
+      report("c1", COMPLETED, "RESULT: clean"),
+      report("c1", "blocked", "launch withheld: task c1 is completed"),
+    ];
+
+    let checks = lineage_checks(&events, Path::new(PAGE));
+
+    assert_eq!(checks[0].completed_report().map(|r| r.summary.as_str()), Some("RESULT: clean"));
+  }
+
+  #[test]
+  fn a_withheld_report_stands_when_the_child_never_completed() {
+    let events = vec![delegation("c1", PAGE, &["Q"]), report("c1", "blocked", "launch withheld: stop requested")];
+
+    let checks = lineage_checks(&events, Path::new(PAGE));
+
+    assert_eq!(checks[0].report.as_ref().map(|r| r.outcome.as_str()), Some("blocked"));
+    assert!(checks[0].completed_report().is_none());
   }
 }

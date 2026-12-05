@@ -13,6 +13,8 @@ use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::layout;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::store::{self, Row, RowKind, Source, SourceRef};
 
@@ -105,13 +107,19 @@ pub fn delegation(child: &str, source: &Path, checked: &[&str]) -> Value {
   })
 }
 
-/// A `child_report` event of `child` with its `outcome` and `summary`.
+/// A `child_report` event of `child` with its `outcome` and `summary`, recorded now.
 pub fn report(child: &str, outcome: &str, summary: &str) -> Value {
+  report_at(child, outcome, summary, OffsetDateTime::now_utc())
+}
+
+/// A `child_report` event of `child` with its `outcome` and `summary`, recorded at `at`.
+pub fn report_at(child: &str, outcome: &str, summary: &str, at: OffsetDateTime) -> Value {
   json!({
     "type": event_types::CHILD_REPORT,
     "child_session_id": child,
     "outcome": outcome,
     "summary": summary,
+    "timestamp": at.format(&Rfc3339).expect("the timestamp formats as RFC 3339"),
   })
 }
 

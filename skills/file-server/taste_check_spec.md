@@ -13,8 +13,8 @@ Judge each listed open decision against those full active rows and assign exactl
 ### Open Forks Checked
 {open_forks_list}
 ## Acceptance Tests
-- Each listed open decision has one harness verify line `<verdict> | <claim> | <anchor> | <one-line evidence>`: `<claim>` begins with that decision's listed fork tag (`[F1]`, `[F2]`, …); `<anchor>` carries its single assigned category and its matching active `T<id>`s (or `none`); `<one-line evidence>` carries the checked domains and rationale, including any ruled-out precedents.
-- `<claim>` and `<anchor>` hold no `|`; `<one-line evidence>` is the last field and may hold `|`.
+- Each listed open decision has one harness verify line `<verdict> | <claim> | <anchor> | <one-line evidence>`: `<claim>` begins with that decision's listed fork tag (`[F1]`, `[F2]`, …); `<anchor>` holds only its single assigned category and its matching active `T<id>`s, or `none` after the category; `<one-line evidence>` carries the checked domains, the rationale, and any ruled-out or considered `T<id>`s.
+- `<claim>` and `<anchor>` hold no `|` and no parenthetical note; `<one-line evidence>` is the last field and may hold `|`.
 - The final line matches the harness `RESULT:` trailer.
 ## Expected Outputs
 - (none)

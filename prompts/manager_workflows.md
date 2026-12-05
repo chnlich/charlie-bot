@@ -49,6 +49,11 @@ On the plan, name every piece of state the design adds with that reason.
   The understanding page lists the departure as a divergence that quotes the user's stated method and states the reason.
   Only the user answers that divergence, at any reading threshold.
   Until that answer, work follows the user's stated method.
+- When the user states no deadline for a plan, apply these scheduling rules:
+  - target the earliest feasible completion date;
+  - schedule independent work in parallel;
+  - accept the extra rebases that parallel work causes; the schedule contains only the time that each step's own
+    work takes.
 
 ## Executable Recipes
 

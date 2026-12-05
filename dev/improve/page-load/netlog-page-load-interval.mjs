@@ -183,7 +183,7 @@ export function readLoadFromNetlog(netlog, {
   if (routed.some((request) => request.requestType === undefined)) {
     throw new Error(`a request for ${documentPath} has no request type in the netlog`);
   }
-  const clocks = clockOffsetsOf(routed, { origin, documentPath, devtoolsNavigations });
+  const clocks = clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations });
   const correlation = { netlogRequests: requests, devtoolsNavigations, clocks };
   const navigations = navigationsOf(routed, documentPath, correlation, clockToleranceMs);
   if (load >= navigations.length) {

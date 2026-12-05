@@ -1,0 +1,1945 @@
+{
+  "source": "projected from netlog-base-chat-repeat-3.json and gate-dump-base-chat-repeat-3-nav1-clock.json",
+  "origin": "https://localhost:8443",
+  "documentPath": "/?session=session-1",
+  "shift": null,
+  "netlog": {
+    "constants": {
+      "logEventTypes": {
+        "REQUEST_ALIVE": 2,
+        "URL_REQUEST_START_JOB": 136,
+        "HTTP_TRANSACTION_READ_RESPONSE_HEADERS": 245,
+        "URL_REQUEST_JOB_BYTES_READ": 149,
+        "URL_REQUEST_JOB_FILTERED_BYTES_READ": 150
+      },
+      "logSourceType": {
+        "URL_REQUEST": 1
+      },
+      "logEventPhase": {
+        "PHASE_BEGIN": 1,
+        "PHASE_END": 2
+      }
+    },
+    "events": [
+      {
+        "source": {
+          "type": 1,
+          "id": 1
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356133931",
+        "params": {
+          "url": "https://localhost:8443/?session=session-1"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 1
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356133931",
+        "params": {
+          "method": "GET",
+          "request_type": "main frame"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 1
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356134431",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 2
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356134734",
+        "params": {
+          "url": "https://localhost:8443/?session=session-1"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 2
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356134734",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 2
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149321",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 3
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356135167",
+        "params": {
+          "url": "https://localhost:8443/api/concurrency/now"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 3
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356135167",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 3
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356142817",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 4
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356141396",
+        "params": {
+          "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 4
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356141396",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 4
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356141397",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 5
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356142059",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/status?filter=all&since=1796441016195973579-46&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 5
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356142059",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 5
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356142816",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 6
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356142817",
+        "params": {
+          "url": "https://localhost:8443/api/concurrency/now"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 6
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356142817",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 6
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356142818",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 7
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356148996",
+        "params": {
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 7
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356148996",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 7
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356148997",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 8
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149324",
+        "params": {
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 8
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149324",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 8
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149324",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 9
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149324",
+        "params": {
+          "url": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 9
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149324",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 9
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149325",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 10
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149327",
+        "params": {
+          "url": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 10
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149327",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 10
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149328",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 11
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149419",
+        "params": {
+          "url": "https://localhost:8443/api/cron/tasks"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 11
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149419",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 11
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150148",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 12
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149420",
+        "params": {
+          "url": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 12
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149420",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 12
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149421",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 13
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149420",
+        "params": {
+          "url": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 13
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149420",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 13
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149422",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 14
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149421",
+        "params": {
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 14
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149421",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 14
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149423",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 15
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149425",
+        "params": {
+          "url": "https://localhost:8443/api/concurrency/now"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 15
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149425",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 15
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150164",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 16
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149426",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 16
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149426",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 16
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150171",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 17
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149427",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/session-1/usage"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 17
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149427",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 17
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150176",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 18
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149427",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 18
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149427",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 18
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150877",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 19
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149429",
+        "params": {
+          "url": "https://localhost:8443/api/ext-usage"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 19
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149429",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 19
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150181",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 20
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149448",
+        "params": {
+          "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 20
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149448",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 20
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149450",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 21
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149449",
+        "params": {
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 21
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149449",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 21
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149450",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 22
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149452",
+        "params": {
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 22
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149452",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 22
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149453",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 23
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356149455",
+        "params": {
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 23
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356149455",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 23
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356149456",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 24
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "url": "https://localhost:8443/api/diag/client-events"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 24
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "method": "POST",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 24
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356150952",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 25
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/session-1/read?page_dot=false"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 25
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "method": "POST",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 25
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356151003",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 26
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "url": "https://localhost:8443/api/diag/client-events"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 26
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356150554",
+        "params": {
+          "method": "POST",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 26
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356151005",
+        "params": {}
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 27
+        },
+        "type": 2,
+        "phase": 1,
+        "time": "5356152399",
+        "params": {
+          "url": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 27
+        },
+        "type": 136,
+        "phase": 1,
+        "time": "5356152399",
+        "params": {
+          "method": "GET",
+          "request_type": "other"
+        }
+      },
+      {
+        "source": {
+          "type": 1,
+          "id": 27
+        },
+        "type": 2,
+        "phase": 2,
+        "time": "5356153327",
+        "params": {}
+      }
+    ]
+  },
+  "navigations": [
+    {
+      "loaderId": "loader-1",
+      "requests": [
+        {
+          "requestId": "request-1",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/?session=session-1",
+          "type": "Document",
+          "startMs": 5356133928.391,
+          "endMs": 5356149321.801001
+        },
+        {
+          "requestId": "request-2",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+          "type": "Other",
+          "startMs": 5356142822.402,
+          "endMs": 5356142824.061
+        },
+        {
+          "requestId": "request-3",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356148995.3880005,
+          "endMs": 5356148997.963
+        },
+        {
+          "requestId": "request-4",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356148998.4,
+          "endMs": 5356148999.766
+        },
+        {
+          "requestId": "request-5",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149322.671,
+          "endMs": 5356149326.117
+        },
+        {
+          "requestId": "request-6",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149323.125,
+          "endMs": 5356149326.328
+        },
+        {
+          "requestId": "request-7",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149326.612,
+          "endMs": 5356149328.95
+        },
+        {
+          "requestId": "request-8",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/cron/tasks",
+          "type": "Other",
+          "startMs": 5356149396.580001,
+          "endMs": 5356150148.688
+        },
+        {
+          "requestId": "request-9",
+          "loaderId": "loader-1",
+          "href": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css",
+          "type": "Other",
+          "startMs": 5356149398.561,
+          "endMs": null
+        },
+        {
+          "requestId": "request-10",
+          "loaderId": "loader-1",
+          "href": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js",
+          "type": "Other",
+          "startMs": 5356149398.952,
+          "endMs": null
+        },
+        {
+          "requestId": "request-11",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149410.787001,
+          "endMs": 5356149412.332
+        },
+        {
+          "requestId": "request-12",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149419.907,
+          "endMs": 5356149423.447
+        },
+        {
+          "requestId": "request-13",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/concurrency/now",
+          "type": "Other",
+          "startMs": 5356149424.995,
+          "endMs": 5356150164.372
+        },
+        {
+          "requestId": "request-14",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "type": "Other",
+          "startMs": 5356149425.938,
+          "endMs": 5356150170.971
+        },
+        {
+          "requestId": "request-15",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149426.573,
+          "endMs": 5356149428.074
+        },
+        {
+          "requestId": "request-16",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/sessions/session-1/usage",
+          "type": "Other",
+          "startMs": 5356149427.040999,
+          "endMs": 5356150176.422
+        },
+        {
+          "requestId": "request-17",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "type": "Other",
+          "startMs": 5356149427.194,
+          "endMs": 5356150876.852
+        },
+        {
+          "requestId": "request-18",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/ext-usage",
+          "type": "Other",
+          "startMs": 5356149428.983,
+          "endMs": 5356150180.985
+        },
+        {
+          "requestId": "request-19",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149447.322,
+          "endMs": 5356149450.747
+        },
+        {
+          "requestId": "request-20",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149447.586,
+          "endMs": 5356149450.944
+        },
+        {
+          "requestId": "request-21",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149450.933,
+          "endMs": 5356149453.451
+        },
+        {
+          "requestId": "request-22",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149454.273999,
+          "endMs": 5356149456.297
+        },
+        {
+          "requestId": "request-23",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "type": "Other",
+          "startMs": 5356149456.29,
+          "endMs": 5356149457.934999
+        },
+        {
+          "requestId": "request-24",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/diag/client-events",
+          "type": "Other",
+          "startMs": 5356150553.281,
+          "endMs": 5356150952.633
+        },
+        {
+          "requestId": "request-25",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/sessions/session-1/read?page_dot=false",
+          "type": "Other",
+          "startMs": 5356150553.806001,
+          "endMs": 5356151002.969
+        },
+        {
+          "requestId": "request-26",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/diag/client-events",
+          "type": "Other",
+          "startMs": 5356150554.2369995,
+          "endMs": 5356151005.762
+        },
+        {
+          "requestId": "request-27",
+          "loaderId": "loader-1",
+          "href": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids",
+          "type": "Other",
+          "startMs": 5356152398.751,
+          "endMs": 5356153327.68
+        }
+      ],
+      "events": [
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356133.928391
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356142.813974
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356142.821705
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-2",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+          "timestamp": 5356142.822402
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-2",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+          "timestamp": 5356142.827263
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-2",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+          "timestamp": 5356142.827278
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-2",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/vendor/marked-15.0.12-highlight-11.9.0.min.js",
+          "timestamp": 5356142.824061
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356144.06094
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356145.462767
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356147.672815
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356148.992655
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-3",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.995388
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-3",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.997973
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-4",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.9984
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-3",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.998629
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-4",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356149.000332
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-4",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356149.000354
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-4",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.999766
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-3",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/cron/cron.js?v=-603929c0b243",
+          "timestamp": 5356148.997963
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356149.321444
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-5",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.322671
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-6",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243",
+          "timestamp": 5356149.323125
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-1",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/?session=session-1",
+          "timestamp": 5356149.321801
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-6",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243",
+          "timestamp": 5356149.326102
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-7",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243",
+          "timestamp": 5356149.326612
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-8",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/cron/tasks",
+          "timestamp": 5356149.39658
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-9",
+          "loader_id": "loader-1",
+          "url": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css",
+          "timestamp": 5356149.398561
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-10",
+          "loader_id": "loader-1",
+          "url": "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js",
+          "timestamp": 5356149.398952
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-6",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243",
+          "timestamp": 5356149.410052
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-6",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/usage.css?v=-603929c0b243",
+          "timestamp": 5356149.326328
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-5",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.410487
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-11",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.410787
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-7",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243",
+          "timestamp": 5356149.417586
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-7",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243",
+          "timestamp": 5356149.417613
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-7",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/js/concurrency-badge.js?v=-603929c0b243",
+          "timestamp": 5356149.32895
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-12",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.419907
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-5",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.420057
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-11",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.420122
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-11",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.420139
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-11",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.412332
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-13",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/concurrency/now",
+          "timestamp": 5356149.424995
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-14",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356149.425938
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-12",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.426438
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-15",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.426573
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-12",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.426896
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-16",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/usage",
+          "timestamp": 5356149.427041
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-17",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356149.427194
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-15",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.428721
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-15",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.428737
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-15",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.428074
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-18",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/ext-usage",
+          "timestamp": 5356149.428983
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-19",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243",
+          "timestamp": 5356149.447322
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-20",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.447586
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-19",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243",
+          "timestamp": 5356149.450377
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-19",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243",
+          "timestamp": 5356149.450701
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-20",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.450757
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-21",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.450933
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-19",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-overlay.css?v=-603929c0b243",
+          "timestamp": 5356149.450747
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-20",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.451358
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-21",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.453835
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-21",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.453853
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-21",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.453451
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-22",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.454274
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-22",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.45615
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-23",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.45629
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-22",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.456612
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-23",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.458905
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-23",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.458916
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-23",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.457935
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-5",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/explain/explain.js?v=-603929c0b243",
+          "timestamp": 5356149.326117
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-12",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/usage/ext_usage.js?v=-603929c0b243",
+          "timestamp": 5356149.423447
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-20",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-backend-menu.js?v=-603929c0b243",
+          "timestamp": 5356149.450944
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-22",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/static/features/voice/voice-input.js?v=-603929c0b243",
+          "timestamp": 5356149.456297
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-8",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/cron/tasks",
+          "timestamp": 5356150.148668
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-8",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/cron/tasks",
+          "timestamp": 5356150.148997
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-8",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/cron/tasks",
+          "timestamp": 5356150.148688
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-13",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/concurrency/now",
+          "timestamp": 5356150.18469
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-14",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.184958
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-16",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/usage",
+          "timestamp": 5356150.185174
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-18",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/ext-usage",
+          "timestamp": 5356150.185381
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-13",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/concurrency/now",
+          "timestamp": 5356150.18583
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-13",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/concurrency/now",
+          "timestamp": 5356150.164372
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-14",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.186015
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-14",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.170971
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-16",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/usage",
+          "timestamp": 5356150.186158
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-16",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/usage",
+          "timestamp": 5356150.176422
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-18",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/ext-usage",
+          "timestamp": 5356150.186353
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-18",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/ext-usage",
+          "timestamp": 5356150.180985
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-24",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356150.553281
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-25",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/read?page_dot=false",
+          "timestamp": 5356150.553806
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-26",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356150.554237
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-17",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.876946
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-17",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.877233
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-17",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/explain/status",
+          "timestamp": 5356150.876852
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-24",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356150.950078
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-24",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356150.952839
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-25",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/read?page_dot=false",
+          "timestamp": 5356150.995914
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-24",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356150.952633
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-25",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/read?page_dot=false",
+          "timestamp": 5356151.003086
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-26",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356151.003397
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-26",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356151.005997
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-25",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/session-1/read?page_dot=false",
+          "timestamp": 5356151.002969
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-26",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/diag/client-events",
+          "timestamp": 5356151.005762
+        },
+        {
+          "method": "Network.requestWillBeSent",
+          "request_id": "request-27",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids",
+          "timestamp": 5356152.398751
+        },
+        {
+          "method": "Network.responseReceived",
+          "request_id": "request-27",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids",
+          "timestamp": 5356153.327664
+        },
+        {
+          "method": "Network.dataReceived",
+          "request_id": "request-27",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids",
+          "timestamp": 5356153.327916
+        },
+        {
+          "method": "Network.loadingFinished",
+          "request_id": "request-27",
+          "loader_id": "loader-1",
+          "url": "https://localhost:8443/api/sessions/status?filter=all&ids=session-2,session-3,session-4,session-5,session-6,session-7,session-8,session-9,session-10,session-11,session-12,session-13,session-14,session-15,session-16,session-17,session-18,session-19,session-20,session-21,session-22,session-23,session-24,session-25,session-26,session-27,session-28,session-29,session-30,session-31,session-32,session-33,session-34,session-35,session-36,session-37,session-1,session-38,session-39,session-40,session-41,session-42,session-43,session-44,session-45,session-46&answer=ids",
+          "timestamp": 5356153.32768
+        }
+      ]
+    }
+  ]
+}

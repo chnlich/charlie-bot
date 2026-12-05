@@ -17,8 +17,9 @@ import { fileURLToPath } from 'node:url';
 import { NavigationWatch } from './browser-load.mjs';
 import { windowRequests } from './capture-requests.mjs';
 import { main as measureMain } from './measure-server.mjs';
+import { median } from './statistics.mjs';
 import {
-  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, median, quartiles, resultsHeader, summarize,
+  countedAndBackground, fetchListFromCapture, kitRevisionOf, main, quartiles, resultsHeader, summarize,
 } from './pageloads.mjs';
 
 const ORIGIN = 'http://serve.test:8080';

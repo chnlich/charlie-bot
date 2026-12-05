@@ -9,8 +9,8 @@
 #   IMPROVE_BROWSER      the round's pinned Chrome, which ux-first-screen.mjs starts;
 #   CHARLIEBOT_SERVE_URL and CHARLIEBOT_SERVE_AUTH_HEADER, which the serve trial exports.
 #
-# The check's exit status is the side's: 0 when every size settles with no change after its first paint, 1 when a size
-# is a finding, 2 when the check could not run. The timeline goes to <out file>. `mock-home` comes from PATH.
+# The check's exit status is the side's: 0 when every size settles with no finding (ux-first-screen-judge.mjs), 1 when a
+# size is a finding, 2 when the check could not run. The timeline goes to <out file>. `mock-home` comes from PATH.
 set -uo pipefail
 
 if [[ $# -ne 3 ]]; then

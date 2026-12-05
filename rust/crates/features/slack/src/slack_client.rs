@@ -42,8 +42,8 @@ pub(crate) const USERS_LIST: &str = "users.list";
 // The Slack Web API field names. `channel` is the channel a call addresses and `text` is the message text.
 // `users` names the group a conversation opens for. The client and the draft sender both build these bodies, so both
 // read the names from here.
-// `thread_ts` makes a post a reply. Inbound events and the stored thread origin carry the same name, and production
-// code in this crate spells it only here.
+// `thread_ts` makes a post a reply. Inbound events and this API's payloads carry the name. The stored thread origin
+// spells its own key in `metadata::STORED_THREAD_TS`, with the same bytes.
 pub(crate) const CHANNEL: &str = "channel";
 pub(crate) const USER: &str = "user";
 pub(crate) const TEXT: &str = "text";

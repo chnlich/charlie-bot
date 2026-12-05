@@ -6,8 +6,7 @@ use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_fie
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use serde_json::{Value, json};
 
-use crate::metadata::{SLACK_ORIGIN, SLACK_WATERMARK_TS, SlackOrigin};
-use crate::slack_client::THREAD_TS;
+use crate::metadata::{SLACK_ORIGIN, SLACK_WATERMARK_TS, STORED_THREAD_TS, SlackOrigin};
 
 /// The Slack platform as the shared contract reads it.
 pub const SLACK: ThreadPlatform = ThreadPlatform {
@@ -25,7 +24,7 @@ pub const SLACK: ThreadPlatform = ThreadPlatform {
   watermark_field: SLACK_WATERMARK_TS,
   id_label: "ts",
   mention_key: "mention_ts",
-  block_keys: &["channel_id", THREAD_TS, "mention_ts", SENDER_USER_ID],
+  block_keys: &["channel_id", STORED_THREAD_TS, "mention_ts", SENDER_USER_ID],
   summon_line: "Slack 线程召唤",
   listener: ListenerPlace {
     key_of: listener_key,
@@ -42,7 +41,7 @@ fn listener_key(origin: &Value) -> Option<String> {
     "{}-{}-{}",
     str_field(origin, "team_id")?,
     str_field(origin, "channel_id")?,
-    str_field(origin, THREAD_TS)?
+    str_field(origin, STORED_THREAD_TS)?
   ))
 }
 
@@ -54,18 +53,18 @@ fn listener_channel_key(origin: &Value) -> Option<String> {
 /// The origin of one thread of the Slack channel a channel listener's file key names.
 fn listener_thread_origin(channel_key: &str, thread_ts: &str) -> Option<Value> {
   let parts = split_key(channel_key, 2)?;
-  Some(json!({"team_id": parts[0], "channel_id": parts[1], (THREAD_TS): thread_ts}))
+  Some(json!({"team_id": parts[0], "channel_id": parts[1], (STORED_THREAD_TS): thread_ts}))
 }
 
 /// The thread id that keys a Slack thread's read point: its `thread_ts`.
 fn listener_thread(origin: &Value) -> Option<String> {
-  str_field(origin, THREAD_TS)
+  str_field(origin, STORED_THREAD_TS)
 }
 
 /// The Slack thread origin a listener file key names.
 fn listener_origin(key: &str) -> Option<Value> {
   let parts = split_key(key, 3)?;
-  Some(json!({"team_id": parts[0], "channel_id": parts[1], (THREAD_TS): parts[2]}))
+  Some(json!({"team_id": parts[0], "channel_id": parts[1], (STORED_THREAD_TS): parts[2]}))
 }
 
 /// The trigger-label prefix of a session's armed thread-follow record.

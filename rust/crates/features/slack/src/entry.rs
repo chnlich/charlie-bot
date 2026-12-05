@@ -11,7 +11,6 @@ use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 use futures_util::future::BoxFuture;
 
 use crate::service::SlackService;
-use crate::slack_client::THREAD_TS;
 use crate::turn_contribution::SlackTurnContribution;
 use crate::{api, colleague, config, draft, metadata, slack_client, thread_contract};
 
@@ -19,7 +18,7 @@ use crate::{api, colleague, config, draft, metadata, slack_client, thread_contra
 const THREAD_SLOT: ThreadSlot = ThreadSlot {
   origin_field: metadata::SLACK_ORIGIN,
   origin_type: "SlackOrigin",
-  origin_keys: &["team_id", "channel_id", THREAD_TS],
+  origin_keys: &["team_id", "channel_id", metadata::STORED_THREAD_TS],
   watermark_field: thread_contract::SLACK.watermark_field,
 };
 

@@ -1,6 +1,7 @@
 //! The cc-claude option, factory, lifecycle, environment, event translation, and the Claude Code usage source.
 
 pub mod account_labels;
+mod account_provider;
 pub mod claude_accounts;
 pub mod claude_compaction;
 pub mod claude_config;

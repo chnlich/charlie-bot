@@ -19,6 +19,7 @@ use std::ffi::OsString;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::json_out;
+use charliebot_core::accounts::{self, ACCOUNTS_SECTION_KEY};
 use charliebot_core::config::{self, BackendOption, CharlieBotConfig, OptionFieldKind};
 use charliebot_core::home;
 use charliebot_core::paths;
@@ -169,6 +170,7 @@ fn value(key: &str, cfg: &CharlieBotConfig, registry: &Registry) -> Result<Optio
     config::UI_KEY => Rendered::Json(serialize_section(&cfg.ui)?),
     config::TELEGRAM_KEY => Rendered::Json(serialize_section(&cfg.telegram)?),
     config::GITHUB_KEY => Rendered::Json(serialize_section(&cfg.github)?),
+    ACCOUNTS_SECTION_KEY => Rendered::Json(accounts::dump_accounts(&cfg.accounts).map_err(Failure::value)?),
     _ => {
       let Some(section) = registry.config_sections().find(|section| section.key == key) else {
         return Err(Failure::unknown_key(key));

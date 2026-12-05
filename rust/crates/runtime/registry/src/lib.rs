@@ -6,6 +6,7 @@
 //! (`charliebot_packages`), then shares it read-only. Each hook kind has one typed registration method and one
 //! reader. `docs/registry.md` lists them.
 
+pub mod account_usage;
 pub mod backend;
 pub mod caller;
 pub mod colleague_gate;

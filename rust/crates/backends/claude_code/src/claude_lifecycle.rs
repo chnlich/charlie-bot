@@ -18,8 +18,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_config, claude_idle_compaction, claude_metadata, claude_relay,
-  login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
+  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_idle_compaction, claude_metadata, claude_relay, login_dirs,
+  master_cc_relay, midturn_delivery, out_of_family_served_models,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -139,7 +139,7 @@ impl BackendLifecycle for ClaudeCliLifecycle {
 }
 
 struct PooledLaunch {
-  account: claude_config::ClaudeAccount,
+  account: charliebot_core::accounts::ClaudeAccount,
   relays: usize,
   /// The logins this run has launched on, `account` among them. A relay never picks one of them again.
   used: HashSet<String>,
@@ -174,7 +174,7 @@ impl ClaudeCodeLifecycle {
   fn pooled_launch(
     &self,
     ctx: &LaunchContext,
-    account: claude_config::ClaudeAccount,
+    account: charliebot_core::accounts::ClaudeAccount,
     resume_id: Option<String>,
     prompt: Option<String>,
     relays: usize,
@@ -1257,8 +1257,10 @@ mod tests {
         improve_host: Some("remote-test-host".to_string()),
       });
     }
-    let account =
-      claude_config::ClaudeAccount { label: "current".to_string(), config_dir: current.display().to_string() };
+    let account = charliebot_core::accounts::ClaudeAccount {
+      label: "current".to_string(),
+      config_dir: current.display().to_string(),
+    };
     let launch = lifecycle.pooled_launch(&ctx, account, None, None, 0, None, HashSet::new()).unwrap();
     (ctx, launch)
   }
@@ -1401,8 +1403,10 @@ mod tests {
     assert_eq!(refusal.resets_at, None);
     assert!(refusal.failure.fails_over(), "the pool moves the round to its next member");
     assert!(!refusal.failure.records_out(), "a token shortage records no member out");
-    let account =
-      claude_config::ClaudeAccount { label: "current".to_string(), config_dir: current.display().to_string() };
+    let account = charliebot_core::accounts::ClaudeAccount {
+      label: "current".to_string(),
+      config_dir: current.display().to_string(),
+    };
     assert!(
       claude_accounts::healthy(&state, &account, None),
       "the forwarded copy failed, not the local login, so the login stays selectable"
@@ -1556,8 +1560,10 @@ mod tests {
     account_credentials(&account_dir);
     let cfg = config(&root.path().join("home"), &[("a", &account_dir)]);
     let ctx = context(cfg.clone(), LaunchKind::Turn, None, None, Some(Arc::new(Vec::new)));
-    let account =
-      claude_config::ClaudeAccount { label: "a".to_string(), config_dir: account_dir.display().to_string() };
+    let account = charliebot_core::accounts::ClaudeAccount {
+      label: "a".to_string(),
+      config_dir: account_dir.display().to_string(),
+    };
     let lifecycle = ClaudeCodeLifecycle::new();
 
     let first = lifecycle.pooled_launch(&ctx, account.clone(), None, None, 0, None, HashSet::new()).unwrap();

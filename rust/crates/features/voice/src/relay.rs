@@ -662,6 +662,7 @@ mod tests {
       telegram: TelegramConfig { chat_id: None },
       remote_run: RemoteRunConfig::default(),
       github: GithubConfig::default(),
+      accounts: charliebot_core::accounts::AccountsConfig::default(),
       sections: Sections::default(),
     })
   }

@@ -8,6 +8,7 @@ use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeR
 use charliebot_registry::usage::{NativeCacheRead, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
+use crate::account_provider::AntigravityAccounts;
 use crate::options::{self, TYPE_NAME};
 use crate::{factory, lifecycle, usage_quota};
 
@@ -42,6 +43,7 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
     translate_fallback: false,
   })?;
   registry.option_schema(TYPE_NAME, options::SCHEMA)?;
+  registry.account_provider(TYPE_NAME, Arc::new(AntigravityAccounts::new(Arc::clone(&state))))?;
   registry.member_reading(TYPE_NAME, usage_quota::AntigravityQuotaState::member_reading(Arc::clone(&state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,

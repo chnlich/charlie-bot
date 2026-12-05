@@ -8,6 +8,7 @@ use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, Resum
 use charliebot_registry::usage::{NativeCacheRead, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
+use crate::account_provider::DevinAccounts;
 use crate::{factory, options, usage_quota};
 
 /// The ledger's source value and the usage page's card title for devin's usage.
@@ -45,6 +46,7 @@ pub fn register_with_host(registry: &mut Registry, host: CliHost) -> Result<(), 
     translate_fallback: false,
   })?;
   registry.option_schema("devin", options::SCHEMA)?;
+  registry.account_provider("devin", Arc::new(DevinAccounts::new(Arc::clone(&state))))?;
   registry.member_reading("devin", usage_quota::DevinUsageSource::member_reading(Arc::clone(&state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,

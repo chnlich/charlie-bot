@@ -84,9 +84,7 @@ impl OpenCodeQuotaAccount {
     }
     let data: Value = response.json().await.map_err(|_| anyhow!("OpenCode Go response was not JSON"))?;
     let entry = parse_usage(&data, UtcDateTime::now())?;
-    let mut current = self.state.current.lock().expect("the OpenCode quota state is not poisoned");
-    current.reading = Some(entry.clone());
-    current.last_error.clear();
+    self.state.install_reading(entry.clone());
     Ok(Some(entry))
   }
 }
@@ -124,14 +122,27 @@ impl OpenCodeQuotaState {
   pub fn member_reading(state: Arc<Self>) -> MemberReadingFn {
     Arc::new(move |_cfg, option, now| read_member(&state, option, now))
   }
+
+  /// Store a successful usage response and clear the last error, as a fetch round does.
+  pub(crate) fn install_reading(&self, entry: Map<String, Value>) {
+    let mut current = self.current.lock().expect("the OpenCode quota state is not poisoned");
+    current.reading = Some(entry);
+    current.last_error.clear();
+  }
 }
 
-fn read_member(
+/// Whether the option draws on the OpenCode Go plan: a subscription `opencode-go/` model.
+pub(crate) fn draws_on_go_plan(option: &BackendOption) -> bool {
+  option.billing == Some(PoolBilling::Subscription) && option.model.starts_with("opencode-go/")
+}
+
+/// The windows of the last successful usage response for `option`, with the time it was sampled. `None` for an option
+/// off the Go plan and before any reading.
+pub(crate) fn plan_windows(
   state: &OpenCodeQuotaState,
   option: &BackendOption,
-  now: UtcDateTime,
-) -> anyhow::Result<Option<MemberReading>> {
-  if option.billing != Some(PoolBilling::Subscription) || !option.model.starts_with("opencode-go/") {
+) -> anyhow::Result<Option<(Vec<Value>, UtcDateTime)>> {
+  if !draws_on_go_plan(option) {
     return Ok(None);
   }
   let current = state.current.lock().expect("the OpenCode quota state is not poisoned");
@@ -144,7 +155,16 @@ fn read_member(
     .expect("a successful OpenCode Go reading carries its sample time");
   let windows =
     entry.get(PANEL_WINDOWS).and_then(Value::as_array).expect("a successful OpenCode Go reading carries its windows");
-  member_reading_from_windows(windows, sampled, now)
+  Ok(Some((windows.clone(), sampled)))
+}
+
+fn read_member(
+  state: &OpenCodeQuotaState,
+  option: &BackendOption,
+  now: UtcDateTime,
+) -> anyhow::Result<Option<MemberReading>> {
+  let Some((windows, sampled)) = plan_windows(state, option)? else { return Ok(None) };
+  member_reading_from_windows(&windows, sampled, now)
 }
 
 fn read_access_token(db: &std::path::Path) -> anyhow::Result<String> {

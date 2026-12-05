@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use tokio::io::AsyncWrite;
 use tokio::sync::watch;
 
+use crate::account_usage::AccountProvider;
 use crate::draft::DraftPlatformFactory;
 use crate::lost_turn::LostTurn;
 pub use crate::member::{MemberReading, MemberWindow};
@@ -167,6 +168,9 @@ pub struct Registry {
   pub(crate) usage_resolvers: Ledger<UsageResolverConstructor>,
   /// Each backend type's quota reading, keyed by the type name: what the Auto set selects on.
   pub(crate) member_readings: Ledger<MemberReadingFn>,
+  /// Each backend type's account provider, keyed by the type name: the logins, quota buckets and live usage of the
+  /// type's personal-subscription accounts.
+  pub(crate) account_providers: Ledger<Arc<dyn AccountProvider>>,
   pub(crate) sequence_controllers: Ledger<Arc<dyn SequenceController>>,
   /// Each platform's draft support, keyed by the platform name its drafts carry.
   pub(crate) draft_platforms: Ledger<DraftPlatformFactory>,
@@ -237,6 +241,7 @@ impl Registry {
       backend_reading_limits,
       usage_resolvers,
       member_readings,
+      account_providers,
       sequence_controllers,
       draft_platforms,
       plan_registry,
@@ -301,6 +306,7 @@ impl Registry {
     }
     append_ledger_inventory(&mut inventory, usage_resolvers);
     append_ledger_inventory(&mut inventory, member_readings);
+    append_ledger_inventory(&mut inventory, account_providers);
     append_ledger_inventory(&mut inventory, sequence_controllers);
     append_ledger_inventory(&mut inventory, draft_platforms);
     append_ledger_inventory(&mut inventory, plan_registry);

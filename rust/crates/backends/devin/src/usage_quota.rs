@@ -62,10 +62,7 @@ impl DevinQuotaAccount {
     let result = self.fetch_sources().await;
     match result {
       Ok((entry, free_models)) => {
-        let mut current = self.state.current.lock().expect("the Devin quota state is not poisoned");
-        current.reading = Some(entry.clone());
-        current.free_models = free_models;
-        current.last_error.clear();
+        self.state.install_reading(entry.clone(), free_models);
         Ok(Some(entry))
       }
       Err(error) => {
@@ -159,6 +156,22 @@ pub struct DevinUsageSource {
   account: Arc<DevinQuotaAccount>,
 }
 
+impl DevinQuotaState {
+  /// Whether the catalog names `model` a free model, which carries no quota window. A model is paid until a catalog
+  /// names it free.
+  pub(crate) fn is_free_model(&self, model: &str) -> bool {
+    self.current.lock().expect("the Devin quota state is not poisoned").free_models.contains(&model_key(model))
+  }
+
+  /// Store a successful status reading and the catalog's free models, and clear the last error.
+  pub(crate) fn install_reading(&self, entry: Map<String, Value>, free_models: HashSet<String>) {
+    let mut current = self.current.lock().expect("the Devin quota state is not poisoned");
+    current.reading = Some(entry);
+    current.free_models = free_models;
+    current.last_error.clear();
+  }
+}
+
 impl DevinUsageSource {
   pub fn new(account: Arc<DevinQuotaAccount>) -> Self {
     Self { account }
@@ -184,14 +197,21 @@ fn read_member(
   option: &BackendOption,
   now: UtcDateTime,
 ) -> anyhow::Result<Option<MemberReading>> {
-  if option.billing != Some(PoolBilling::Subscription) {
+  let Some((windows, sampled)) = model_windows(state, option)? else { return Ok(None) };
+  member_reading_from_windows(&windows, sampled, now)
+}
+
+/// The windows that a successful reading holds for `option`, with the time it was sampled. `None` for a non-subscription
+/// option, for a free model, and before any reading.
+pub(crate) fn model_windows(
+  state: &DevinQuotaState,
+  option: &BackendOption,
+) -> anyhow::Result<Option<(Vec<Value>, UtcDateTime)>> {
+  if option.billing != Some(PoolBilling::Subscription) || state.is_free_model(&option.model) {
     return Ok(None);
   }
   let current = state.current.lock().expect("the Devin quota state is not poisoned");
   let Some(entry) = current.reading.as_ref() else { return Ok(None) };
-  if current.free_models.contains(&model_key(&option.model)) {
-    return Ok(None);
-  }
   let sampled = entry
     .get(PANEL_FETCHED_AT)
     .and_then(Value::as_str)
@@ -200,7 +220,7 @@ fn read_member(
     .expect("a successful Devin reading carries its sample time");
   let windows =
     entry.get(PANEL_WINDOWS).and_then(Value::as_array).expect("a successful Devin reading carries its windows");
-  member_reading_from_windows(windows, sampled, now)
+  Ok(Some((windows.clone(), sampled)))
 }
 
 #[derive(Deserialize)]

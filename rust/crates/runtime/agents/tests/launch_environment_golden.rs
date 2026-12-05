@@ -248,6 +248,7 @@ fn main_config() -> CharlieBotConfig {
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: GithubConfig { user_token_command: None, app_token_command: None },
+    accounts: charliebot_core::accounts::AccountsConfig::default(),
     sections: Sections::default(),
   }
 }

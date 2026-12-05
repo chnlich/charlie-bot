@@ -11,6 +11,7 @@ use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSour
 use charliebot_registry::{Registry, RegistryError, registration_step};
 use serde_json::{Map, Value};
 
+use crate::account_provider;
 use crate::claude_lifecycle::ClaudeCodeLifecycle;
 use crate::factory::ClaudeCodeFactory;
 use crate::options::option_model;
@@ -59,12 +60,8 @@ pub fn register_with_host(registry: &mut Registry, host: ClaudeHost, http: Quota
     backend_types::CC_CLAUDE,
     Arc::new(move |cfg, option, now| claude_accounts::member_reading(&reading_state, cfg, option, now)),
   )?;
-  registry.config_section(charliebot_core::config::ConfigSection {
-    key: claude_config::ACCOUNTS_SECTION_KEY,
-    legacy_keys: &[("claude_accounts", "accounts.claude"), ("claude_compaction", "accounts.claude_compaction")],
-    parse: claude_config::parse_accounts,
-    dump: claude_config::dump_accounts,
-  })?;
+  registry
+    .account_provider(backend_types::CC_CLAUDE, Arc::new(account_provider::ClaudeAccounts::new(Arc::clone(&state))))?;
   registry.config_section(charliebot_core::config::ConfigSection {
     key: "claude_code",
     legacy_keys: &[],
@@ -104,7 +101,6 @@ pub fn register_with_host(registry: &mut Registry, host: ClaudeHost, http: Quota
     implementation: Some(Arc::new(ClaudeLogs::new(host, Arc::clone(&state), Arc::new(http)))),
   })?;
   registry.attribute_backend_type(backend_types::CC_CLAUDE, USAGE_SOURCE)?;
-  registry.config_check("check_claude_pools", claude_config::check_claude_pools)?;
   registry.turn_contribution("claude_code", Arc::new(turn_contribution::ClaudeCodeTurnContribution))
 }
 

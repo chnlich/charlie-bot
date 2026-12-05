@@ -30,7 +30,6 @@ use charliebot_anthropic_compatible as anthropic_compatible;
 use charliebot_charlie_code as charlie_code;
 use charliebot_claude_code as claude_code;
 use charliebot_claude_code::claude_accounts::{self, ClaudeAccountState};
-use charliebot_claude_code::claude_config;
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_claude_code::claude_metadata;
 use charliebot_claude_code::claude_relay;
@@ -39,7 +38,7 @@ use charliebot_claude_code::login_dirs;
 use charliebot_codex as codex;
 use charliebot_codex::CodexHost;
 use charliebot_core::RepoRoot;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSection};
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types as ET;
 use charliebot_core::hot_reload::HotReload;
@@ -235,12 +234,6 @@ fn register_scripted_claude(registry: &mut Registry) -> Result<(), RegistryError
   let state = CLAUDE_STATE
     .with(|cell| cell.borrow_mut().take())
     .expect("the test sets the Claude account state before registering");
-  registry.config_section(ConfigSection {
-    key: "accounts",
-    legacy_keys: &[],
-    parse: claude_config::parse_accounts,
-    dump: claude_config::dump_accounts,
-  })?;
   let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
     Arc::new(ClaudeCodeLifecycle::with_state(state));
   registry.backend_type(scripted_type("cc-claude", Some(lifecycle)))
@@ -1050,7 +1043,7 @@ async fn test_worker_login_failure_marks_the_account_and_notifies_the_session() 
 
   assert_eq!(task_worker.run().await?, 0);
 
-  let main = setup.cfg.section::<claude_config::AccountsConfig>("accounts").claude[0].clone();
+  let main = setup.cfg.accounts.claude[0].clone();
   assert!(!claude_accounts::healthy(&state, &main, None));
   let notices = notices.lock().expect("notices mutex is not poisoned").clone();
   let notice = notices.first().context("the session hears of the login failure")?;
@@ -1080,7 +1073,7 @@ async fn test_worker_login_refusal_result_relays_to_the_next_login() -> anyhow::
 
   assert_eq!(scripts.builds().len(), 2);
   assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"));
-  let main = setup.cfg.section::<claude_config::AccountsConfig>("accounts").claude[0].clone();
+  let main = setup.cfg.accounts.claude[0].clone();
   assert!(!claude_accounts::healthy(&state, &main, None));
   Ok(())
 }

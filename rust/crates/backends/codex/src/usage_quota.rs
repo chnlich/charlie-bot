@@ -290,13 +290,20 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
 /// secondary windows, its weekly window's reset, and the near-exhaustion and exhaustion decisions those windows
 /// state.
 pub fn member_reading(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<Option<MemberReading>> {
+  let Some((windows, sampled)) = plan_windows(sessions_dir, now)? else { return Ok(None) };
+  member_reading_from_windows(&windows, sampled, now)
+}
+
+/// The newest plan-pool windows under `sessions_dir`, with the instant their event was sampled. `None` when no plan
+/// event exists.
+pub fn plan_windows(sessions_dir: &Path, now: UtcDateTime) -> anyhow::Result<Option<(Vec<Value>, UtcDateTime)>> {
   let paths = list_rollout_files(sessions_dir)?;
   let NewestPlanEvent::Event(event) = newest_plan_event(&paths, now.into_inner())? else { return Ok(None) };
   let payload = object_or_empty(&event, "payload")?;
   let rate_limits = object_or_empty(payload, "rate_limits")?;
   let windows = codex_windows(rate_limits, DEFAULT_ACCOUNT_LABEL)?;
   let sampled = UtcDateTime::from(parse_codex_timestamp(event.get("timestamp"))?);
-  member_reading_from_windows(&windows, sampled, now)
+  Ok(Some((windows, sampled)))
 }
 
 fn unix_seconds(instant: OffsetDateTime) -> f64 {

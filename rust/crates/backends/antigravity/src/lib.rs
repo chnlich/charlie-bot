@@ -2,6 +2,7 @@
 //! translated from the raw log and its live messages are sent over the same protocol. Quota-panel readings come from the
 //! CLI's `/usage` command.
 
+mod account_provider;
 mod antigravity_cli;
 mod api;
 mod envelope;

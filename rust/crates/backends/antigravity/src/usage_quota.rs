@@ -23,7 +23,16 @@ use super::options::TYPE_NAME;
 
 const PROVIDER: &str = "antigravity";
 const PROVIDER_LABEL: &str = "Antigravity";
-type ModelReadings = HashMap<String, Vec<Value>>;
+/// One model's reading: the name of its quota group, which the group's buckets are keyed by, the group's windows and
+/// the time of the successful response that carried them.
+#[derive(Clone, Debug)]
+pub(crate) struct ModelReading {
+  pub(crate) group: String,
+  pub(crate) windows: Vec<Value>,
+  pub(crate) sampled: UtcDateTime,
+}
+
+type ModelReadings = HashMap<String, ModelReading>;
 type ParsedUsage = (Map<String, Value>, ModelReadings);
 
 /// The state shared by the panel account and the registered model readers.
@@ -72,10 +81,7 @@ impl AntigravityQuotaAccount {
     let result = self.fetch_usage(&models).await;
     match result {
       Ok((entry, readings)) => {
-        let mut current = self.state.lock();
-        current.panel_entry = Some(entry.clone());
-        current.readings = readings;
-        current.last_error.clear();
+        self.state.install_reading(entry.clone(), readings);
         Ok(Some(entry))
       }
       Err(error) => {
@@ -149,6 +155,14 @@ impl AntigravityQuotaState {
   }
 
   /// The Auto member reader backed only by the last successful `/usage` response.
+  /// Store a successful response's panel entry and its model readings, as a fetch round does.
+  pub(crate) fn install_reading(&self, entry: Map<String, Value>, readings: ModelReadings) {
+    let mut current = self.lock();
+    current.panel_entry = Some(entry);
+    current.readings = readings;
+    current.last_error.clear();
+  }
+
   pub fn member_reading(state: Arc<Self>) -> MemberReadingFn {
     Arc::new(move |_cfg, option, now| read_member(&state, option, now))
   }
@@ -187,17 +201,17 @@ fn read_member(
   if option.billing != Some(PoolBilling::Subscription) {
     return Ok(None);
   }
-  let current = state.lock();
-  let Some(windows) = current.readings.get(&option.model) else { return Ok(None) };
-  let sampled = current
-    .panel_entry
-    .as_ref()
-    .and_then(|entry| entry.get(PANEL_FETCHED_AT))
-    .and_then(Value::as_str)
-    .map(UtcDateTime::parse)
-    .transpose()?
-    .expect("a successful Antigravity reading carries its sample time");
-  member_reading_from_windows(windows, sampled, now)
+  let Some(reading) = state.lock().readings.get(&option.model).cloned() else { return Ok(None) };
+  member_reading_from_windows(&reading.windows, reading.sampled, now)
+}
+
+/// The model's reading for the account provider: `None` for a non-subscription option, or a model whose group no
+/// successful response has read yet.
+pub(crate) fn model_reading(state: &AntigravityQuotaState, option: &BackendOption) -> Option<ModelReading> {
+  if option.billing != Some(PoolBilling::Subscription) {
+    return None;
+  }
+  state.lock().readings.get(&option.model).cloned()
 }
 
 fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> anyhow::Result<ParsedUsage> {
@@ -237,7 +251,7 @@ fn parse_usage(response: &Value, models: &[String], fetched_at: UtcDateTime) -> 
     if seen_groups.insert((group_name.to_string(), description.to_string())) {
       panel_windows.extend(windows.iter().cloned());
     }
-    by_model.insert(model.clone(), windows);
+    by_model.insert(model.clone(), ModelReading { group: group_name.to_string(), windows, sampled: fetched_at });
   }
 
   let entry = Map::from_iter([
@@ -334,7 +348,7 @@ mod tests {
     assert!(entry[PANEL_WINDOWS][1].get(PANEL_SCOPE_LABEL).is_none());
     assert_eq!(entry[PANEL_WINDOWS][1][PANEL_UTILIZATION], 8.0);
     assert_eq!(entry[PANEL_WINDOWS][1][PANEL_RESETS_AT], "");
-    assert_eq!(readings.get("series-1").unwrap().len(), 2);
+    assert_eq!(readings.get("series-1").unwrap().windows.len(), 2);
   }
 
   #[test]
@@ -353,7 +367,7 @@ mod tests {
         .unwrap();
 
     assert_eq!(entry[PANEL_WINDOWS][0][PANEL_WINDOW_NAME], "7d Model Alpha");
-    let utilization = readings["model-alpha-1-high"][0][PANEL_UTILIZATION].as_f64().unwrap();
+    let utilization = readings["model-alpha-1-high"].windows[0][PANEL_UTILIZATION].as_f64().unwrap();
     assert!((utilization - 5.0).abs() < 1e-9);
   }
 

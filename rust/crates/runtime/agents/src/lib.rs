@@ -20,8 +20,10 @@ pub mod one_shot;
 pub mod policy_refusal;
 pub mod pool_display;
 pub mod pool_recovery;
+pub mod quota_ledger;
 pub mod runner;
 pub mod runs;
+pub mod slot_reservation;
 pub mod ssh_guard;
 pub mod temporary_unavailable;
 #[cfg(feature = "test-support")]

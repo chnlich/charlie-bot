@@ -17,6 +17,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
+use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
 use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use crate::{paths, text_repr};
 
@@ -113,6 +114,7 @@ pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
   TELEGRAM_KEY,
   REMOTE_RUN_KEY,
   GITHUB_KEY,
+  ACCOUNTS_SECTION_KEY,
 ];
 
 /// `CORE_LEGACY_KEYS`: the retired top-level keys the core config names, each with its new location.
@@ -125,6 +127,8 @@ const CORE_LEGACY_KEYS: &[(&str, &str)] = &[
   ("worktree_dir", "paths.worktree_dir"),
   ("backend_options", "backends.options"),
   ("model_preference", "backends.pools"),
+  ("claude_accounts", "accounts.claude"),
+  ("claude_compaction", "accounts.claude_compaction"),
   ("home_services", "ui.home_services"),
   ("telegram_chat_id", "telegram.chat_id"),
   ("credentials: telegram_bot_token", "telegram.bot_token"),
@@ -1016,6 +1020,8 @@ pub struct CharlieBotConfig {
   pub telegram: TelegramConfig,
   pub remote_run: RemoteRunConfig,
   pub github: GithubConfig,
+  /// The personal-subscription logins the backends run under: `accounts.claude` and its pools and compaction.
+  pub accounts: AccountsConfig,
   /// Every registered package section, parsed by its package's parser. An omitted section holds the
   /// parser's result for an empty mapping, which is the package's defaults.
   pub sections: Sections,
@@ -1201,18 +1207,28 @@ pub fn load_config_file(
   github.user_token_command = github.user_token_command.as_deref().map(paths::expanduser);
   github.app_token_command = github.app_token_command.as_deref().map(paths::expanduser);
 
+  let backends = parse_backends(&config_path_text, section(BACKENDS_KEY), &schema.backend_types)?;
+  let accounts_raw = section(ACCOUNTS_SECTION_KEY).unwrap_or_else(|| Value::Mapping(Mapping::new()));
+  let accounts = parse_accounts(&accounts_raw).map_err(|message| {
+    ConfigError(format!("{config_path_text}: invalid config key {ACCOUNTS_SECTION_KEY}: {message}"))
+  })?;
+  let options =
+    backends.options.iter().map(|option| (option.backend_type.as_str(), option.id.as_str(), &option.type_fields));
+  check_accounts(&accounts, options).map_err(ConfigError)?;
+
   Ok(CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
     headless_chrome_bin,
     server: typed_section(&config_path_text, SERVER_KEY, section(SERVER_KEY), default_server)?,
     paths: paths_config,
-    backends: parse_backends(&config_path_text, section(BACKENDS_KEY), &schema.backend_types)?,
+    backends,
     ui: typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig { home_services: Vec::new() })?,
     telegram: typed_section(&config_path_text, TELEGRAM_KEY, section(TELEGRAM_KEY), || TelegramConfig {
       chat_id: None,
     })?,
     remote_run: typed_section(&config_path_text, REMOTE_RUN_KEY, section(REMOTE_RUN_KEY), RemoteRunConfig::default)?,
     github,
+    accounts,
     sections: Sections(sections),
   })
 }

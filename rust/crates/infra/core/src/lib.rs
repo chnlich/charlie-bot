@@ -3,6 +3,7 @@
 //! the process's TLS crypto provider, the text renderings the wire formats need, and the int reading their configs,
 //! flags and headers parse.
 
+pub mod accounts;
 pub mod backend_types;
 pub mod cgroup;
 pub mod config;
@@ -44,6 +45,7 @@ pub mod repo_root;
 pub mod run_kind;
 pub mod run_token;
 pub mod session_memo;
+pub mod slot;
 pub mod ssh;
 pub mod str_methods;
 pub mod subagent;

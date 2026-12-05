@@ -464,6 +464,7 @@ fn config(home: &Path, options: Vec<BackendOption>, pool: Vec<String>, min_free_
     telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),
+    accounts: charliebot_core::accounts::AccountsConfig::default(),
     sections: Sections::default(),
   }
 }

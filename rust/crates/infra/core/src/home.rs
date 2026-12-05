@@ -167,6 +167,9 @@ pub const BOOT_TRIGGER_INDEX_FILE_NAME: &str = "boot_trigger_index.json";
 /// The backends' persisted usage availability: one row per backend option id that is out until a time.
 pub const BACKEND_AVAILABILITY_FILE_NAME: &str = "backend_availability.json";
 
+/// The persisted quota ledger: the cooldown of each quota bucket, keyed by its canonical bucket key.
+pub const QUOTA_LEDGER_FILE_NAME: &str = "quota_ledger.json";
+
 /// The home's `state` directory.
 pub fn state_dir(home: &Path) -> PathBuf {
   home.join(STATE_DIR_NAME)
@@ -195,6 +198,11 @@ pub fn boot_trigger_index_path(home: &Path) -> PathBuf {
 /// The backends' persisted usage availability.
 pub fn backend_availability_path(home: &Path) -> PathBuf {
   state_dir(home).join(BACKEND_AVAILABILITY_FILE_NAME)
+}
+
+/// The persisted quota ledger.
+pub fn quota_ledger_path(home: &Path) -> PathBuf {
+  state_dir(home).join(QUOTA_LEDGER_FILE_NAME)
 }
 
 #[cfg(test)]

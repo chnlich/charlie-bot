@@ -6,7 +6,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{claude_accounts, claude_compaction, claude_config, claude_metadata, claude_relay};
+use super::{claude_accounts, claude_compaction, claude_metadata, claude_relay};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_registry::backend::{LaunchContext, LaunchKind, LaunchRefused, MemberFailure, RunningTurnsFn};
@@ -27,7 +27,7 @@ fn session_metadata(ctx: &LaunchContext) -> SessionMetadata {
 async fn compact_session_transcript(
   ctx: &LaunchContext,
   session_id: &str,
-  account: &claude_config::ClaudeAccount,
+  account: &charliebot_core::accounts::ClaudeAccount,
   trigger: &str,
   context_tokens: Option<i64>,
 ) -> anyhow::Result<bool> {
@@ -52,7 +52,7 @@ async fn compact_session_transcript(
 /// The login a placement put a run on and the reservation handle that holds the placement.
 #[derive(Debug)]
 pub struct AccountPlacement {
-  pub account: claude_config::ClaudeAccount,
+  pub account: charliebot_core::accounts::ClaudeAccount,
   pub handle: Option<Arc<claude_accounts::ReservationHandle>>,
 }
 
@@ -68,7 +68,11 @@ pub fn choose_turn_account(
   running_turns: &[SessionMetadata],
   is_resuming: bool,
   run_id: &str,
-) -> anyhow::Result<(Option<claude_config::ClaudeAccount>, bool, Option<Arc<claude_accounts::ReservationHandle>>)> {
+) -> anyhow::Result<(
+  Option<charliebot_core::accounts::ClaudeAccount>,
+  bool,
+  Option<Arc<claude_accounts::ReservationHandle>>,
+)> {
   let moment = claude_accounts::now_or(now);
   let current_label = claude_metadata::account_of(session_meta);
   let current = claude_accounts::account_by_label(cfg, current_label.as_deref())?;
@@ -109,7 +113,7 @@ pub fn choose_turn_account(
 pub async fn adopt_transcript_holder(
   ctx: &LaunchContext,
   session_id: Option<&str>,
-  holder: &claude_config::ClaudeAccount,
+  holder: &charliebot_core::accounts::ClaudeAccount,
   previous_label: Option<&str>,
   reason: &str,
 ) -> anyhow::Result<()> {
@@ -265,7 +269,7 @@ where
 
 async fn report_login_required(
   ctx: &LaunchContext,
-  account: &claude_config::ClaudeAccount,
+  account: &charliebot_core::accounts::ClaudeAccount,
   reason: &str,
 ) -> anyhow::Result<()> {
   tracing::error!(
@@ -283,7 +287,7 @@ async fn report_login_required(
 pub async fn report_login_failure(
   state: &ClaudeAccountStateRef,
   ctx: &LaunchContext,
-  account: &claude_config::ClaudeAccount,
+  account: &charliebot_core::accounts::ClaudeAccount,
 ) -> anyhow::Result<()> {
   claude_accounts::record_auth_failure(state, &account.label, None);
   report_login_required(ctx, account, claude_relay::LOGIN_REASON_AUTH_FAILED).await
@@ -303,7 +307,7 @@ async fn report_empty_credentials(state: &ClaudeAccountStateRef, ctx: &LaunchCon
 pub async fn prepare_relay(
   state: &ClaudeAccountStateRef,
   ctx: &LaunchContext,
-  current: &claude_config::ClaudeAccount,
+  current: &charliebot_core::accounts::ClaudeAccount,
   session_id: Option<&str>,
   reason: Option<&str>,
   used: &HashSet<String>,

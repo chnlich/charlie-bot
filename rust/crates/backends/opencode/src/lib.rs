@@ -1,5 +1,6 @@
 //! The opencode backend package: its shared server, session backend, usage source and snapshot reading limits.
 
+mod account_provider;
 pub(crate) mod backend;
 mod entry;
 mod opencode_limits;

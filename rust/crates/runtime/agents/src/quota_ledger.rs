@@ -1,0 +1,373 @@
+//! The persisted quota ledger: the instant each quota bucket is out until, kept in `state/quota_ledger.json`.
+//!
+//! One file holds every bucket's cooldown, so a bucket that is out stays out across a restart, and the server and every
+//! CLI command read the same entries. Each read-merge-write holds an exclusive `flock` on a sibling lock file, and the
+//! file is replaced by a synced atomic rename, so concurrent processes never lose each other's entries. A reader reloads
+//! the file when its identity changes: the rename gives the file a new inode and mtime.
+//!
+//! A file that is absent is an empty ledger. A file that cannot be read, parsed, or that names another version is an
+//! error, so no caller treats a damaged ledger as an empty one.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use anyhow::{Context, bail};
+use charliebot_core::fsutil;
+use charliebot_core::home;
+use charliebot_core::slot::QuotaBucketKey;
+use charliebot_core::utc_datetime::UtcDateTime;
+use serde::{Deserialize, Serialize};
+use time::Duration;
+
+/// The version of the ledger file. A file that names another version is refused.
+pub const LEDGER_VERSION: u32 = 1;
+
+/// The cooldown of an error that states no reset. Every such error holds its bucket out for this long.
+pub const DEFAULT_COOLDOWN: Duration = Duration::minutes(30);
+
+/// The suffix of the lock file that serializes the writers of the ledger file.
+const LOCK_SUFFIX: &str = ".lock";
+
+/// Why a bucket is out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CooldownReason {
+  /// A quota or rate-limit error.
+  QuotaError,
+  /// The gateway refused the option's model for this caller.
+  AccessRefused,
+  /// The login's authentication was refused (401 or 403).
+  AuthRefused,
+}
+
+/// One bucket's cooldown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerEntry {
+  /// The bucket is out until this instant.
+  pub out_until: UtcDateTime,
+  /// Why the bucket is out.
+  pub reason: CooldownReason,
+  /// The error text that the cooldown came from.
+  pub detail: String,
+  /// When the cooldown was recorded.
+  pub recorded_at: UtcDateTime,
+}
+
+/// The ledger file's shape: a version and the buckets, keyed by their canonical text.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LedgerFile {
+  version: u32,
+  buckets: BTreeMap<QuotaBucketKey, LedgerEntry>,
+}
+
+/// The identity of the file as it was read. The atomic rename gives a rewritten file a new inode.
+#[derive(PartialEq, Eq)]
+struct FileIdentity {
+  inode: u64,
+  mtime: SystemTime,
+}
+
+struct Cached {
+  identity: FileIdentity,
+  buckets: BTreeMap<QuotaBucketKey, LedgerEntry>,
+}
+
+/// The quota ledger of one profile home.
+pub struct QuotaLedger {
+  path: PathBuf,
+  /// The last parsed file, kept while the file's identity is unchanged.
+  cache: Mutex<Option<Cached>>,
+}
+
+impl QuotaLedger {
+  /// The ledger of `home`. Nothing is read until a method needs it.
+  pub fn open(home: &Path) -> Self {
+    Self { path: home::quota_ledger_path(home), cache: Mutex::new(None) }
+  }
+
+  /// The bucket's entry when it is still out at `now`, or `None` when the bucket is selectable.
+  pub fn active(&self, key: &QuotaBucketKey, now: UtcDateTime) -> anyhow::Result<Option<LedgerEntry>> {
+    let buckets = self.read()?;
+    Ok(buckets.get(key).filter(|entry| entry.out_until > now).cloned())
+  }
+
+  /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
+  ///
+  /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. A bucket that
+  /// is already out until a later instant keeps that entry: the later end wins.
+  pub fn record(
+    &self,
+    key: QuotaBucketKey,
+    reason: CooldownReason,
+    detail: &str,
+    resets_at: Option<UtcDateTime>,
+    now: UtcDateTime,
+  ) -> anyhow::Result<LedgerEntry> {
+    let out_until = resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
+    let _lock = self.lock()?;
+    let mut buckets = self.read()?;
+    if let Some(stored) = buckets.get(&key)
+      && stored.out_until > out_until
+    {
+      return Ok(stored.clone());
+    }
+    let entry = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
+    buckets.insert(key, entry.clone());
+    self.write(buckets)?;
+    Ok(entry)
+  }
+
+  /// Remove the bucket's entry, so that the bucket is selectable at once. A re-login's recovery calls this.
+  pub fn clear(&self, key: &QuotaBucketKey) -> anyhow::Result<()> {
+    let _lock = self.lock()?;
+    let mut buckets = self.read()?;
+    if buckets.remove(key).is_some() {
+      self.write(buckets)?;
+    }
+    Ok(())
+  }
+
+  /// Take the exclusive lock that serializes every process's read-merge-write of the ledger file.
+  fn lock(&self) -> anyhow::Result<fsutil::ExclusiveLock> {
+    let file_name = self.path.file_name().expect("the ledger path names a file").to_string_lossy().into_owned();
+    let lock_path = self.path.with_file_name(format!("{file_name}{LOCK_SUFFIX}"));
+    fs::create_dir_all(self.path.parent().expect("the ledger path has a state directory"))?;
+    fsutil::lock_exclusive(&lock_path).with_context(|| format!("locking {}", self.path.display()))
+  }
+
+  /// The file's buckets as they are now. A missing file is empty; the cache serves a file whose identity is unchanged.
+  fn read(&self) -> anyhow::Result<BTreeMap<QuotaBucketKey, LedgerEntry>> {
+    let mut cache = self.cache.lock().expect("the quota ledger cache is not poisoned");
+    let metadata = match fs::metadata(&self.path) {
+      Ok(metadata) => metadata,
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        *cache = None;
+        return Ok(BTreeMap::new());
+      }
+      Err(error) => return Err(error).with_context(|| format!("reading {}", self.path.display())),
+    };
+    let identity = FileIdentity {
+      inode: metadata.ino(),
+      mtime: metadata.modified().with_context(|| format!("reading the mtime of {}", self.path.display()))?,
+    };
+    if let Some(cached) = cache.as_ref()
+      && cached.identity == identity
+    {
+      return Ok(cached.buckets.clone());
+    }
+    let buckets = parse(&self.path)?;
+    *cache = Some(Cached { identity, buckets: buckets.clone() });
+    Ok(buckets)
+  }
+
+  /// Replace the file with `buckets`, synced and renamed into place. The caller holds the lock.
+  fn write(&self, buckets: BTreeMap<QuotaBucketKey, LedgerEntry>) -> anyhow::Result<()> {
+    let file = LedgerFile { version: LEDGER_VERSION, buckets };
+    let text = serde_json::to_string_pretty(&file).context("serializing the quota ledger")?;
+    fsutil::atomic_write_text_synced(&self.path, &text).with_context(|| format!("writing {}", self.path.display()))?;
+    *self.cache.lock().expect("the quota ledger cache is not poisoned") = None;
+    Ok(())
+  }
+}
+
+/// Parse the ledger file. Corrupt JSON, an unknown version, or any read error is an error that names the file.
+fn parse(path: &Path) -> anyhow::Result<BTreeMap<QuotaBucketKey, LedgerEntry>> {
+  let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+  let file: LedgerFile = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+  if file.version != LEDGER_VERSION {
+    bail!("{} has ledger version {}; this server reads version {LEDGER_VERSION}", path.display(), file.version);
+  }
+  Ok(file.buckets)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+  use std::thread;
+
+  use super::*;
+
+  fn at(text: &str) -> UtcDateTime {
+    UtcDateTime::parse(text).unwrap()
+  }
+
+  fn bucket(index: usize) -> QuotaBucketKey {
+    QuotaBucketKey::Account { provider: "claude".into(), account: format!("t{index}"), scope: "*".into() }
+  }
+
+  fn ledger_path(home: &Path) -> PathBuf {
+    home::quota_ledger_path(home)
+  }
+
+  #[test]
+  fn an_absent_file_is_an_empty_ledger() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    assert_eq!(ledger.active(&bucket(0), at("2026-12-04T10:00:00Z")).unwrap(), None);
+    assert!(!ledger_path(home.path()).exists(), "a read creates no file");
+  }
+
+  #[test]
+  fn a_recorded_cooldown_lasts_until_the_stated_reset_and_then_expires() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let entry = ledger
+      .record(bucket(0), CooldownReason::QuotaError, "rate limit", Some(at("2026-12-04T19:00:00Z")), now)
+      .unwrap();
+    assert_eq!(entry.out_until, at("2026-12-04T19:00:00Z"));
+    assert!(ledger.active(&bucket(0), at("2026-12-04T18:59:00Z")).unwrap().is_some());
+    assert!(ledger.active(&bucket(0), at("2026-12-04T19:00:00Z")).unwrap().is_none(), "the reset ends the cooldown");
+  }
+
+  #[test]
+  fn an_error_without_a_reset_is_held_for_the_default_cooldown() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let quota = ledger.record(bucket(0), CooldownReason::QuotaError, "quota", None, now).unwrap();
+    assert_eq!(quota.out_until, at("2026-12-04T10:30:00Z"));
+    let auth = ledger.record(bucket(1), CooldownReason::AuthRefused, "401", None, now).unwrap();
+    assert_eq!(auth.out_until, at("2026-12-04T10:30:00Z"));
+    assert_eq!(auth.reason, CooldownReason::AuthRefused);
+  }
+
+  #[test]
+  fn the_later_end_wins_for_a_bucket_that_is_already_out() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    ledger.record(bucket(0), CooldownReason::QuotaError, "first", Some(at("2026-12-04T19:00:00Z")), now).unwrap();
+    let earlier =
+      ledger.record(bucket(0), CooldownReason::QuotaError, "earlier", Some(at("2026-12-04T18:00:00Z")), now).unwrap();
+    assert_eq!(earlier.out_until, at("2026-12-04T19:00:00Z"), "an earlier end does not shorten the cooldown");
+    assert_eq!(earlier.detail, "first");
+
+    let later =
+      ledger.record(bucket(0), CooldownReason::AccessRefused, "later", Some(at("2026-12-04T20:00:00Z")), now).unwrap();
+    assert_eq!(later.out_until, at("2026-12-04T20:00:00Z"));
+    assert_eq!(later.reason, CooldownReason::AccessRefused);
+  }
+
+  #[test]
+  fn an_explicit_clear_makes_the_bucket_selectable_again() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    ledger.record(bucket(0), CooldownReason::AuthRefused, "401", None, now).unwrap();
+    ledger.clear(&bucket(0)).unwrap();
+    assert_eq!(ledger.active(&bucket(0), now).unwrap(), None);
+    ledger.clear(&bucket(7)).unwrap();
+  }
+
+  #[test]
+  fn an_entry_survives_a_restart_and_a_second_handle_reloads_a_rewritten_file() {
+    let home = tempfile::tempdir().unwrap();
+    let now = at("2026-12-04T10:00:00Z");
+    QuotaLedger::open(home.path())
+      .record(bucket(0), CooldownReason::QuotaError, "quota", Some(at("2026-12-04T19:00:00Z")), now)
+      .unwrap();
+    let restarted = QuotaLedger::open(home.path());
+    assert!(restarted.active(&bucket(0), now).unwrap().is_some());
+
+    QuotaLedger::open(home.path()).clear(&bucket(0)).unwrap();
+    assert_eq!(restarted.active(&bucket(0), now).unwrap(), None, "the cached copy reloads after the rewrite");
+  }
+
+  #[test]
+  fn a_corrupt_file_an_unknown_version_and_an_unreadable_file_each_fail_fast() {
+    let home = tempfile::tempdir().unwrap();
+    let path = ledger_path(home.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = at("2026-12-04T10:00:00Z");
+    let ledger = QuotaLedger::open(home.path());
+
+    fs::write(&path, "{\"version\": 1, \"buckets\": ").unwrap();
+    let error = ledger.active(&bucket(0), now).unwrap_err();
+    assert!(format!("{error:#}").contains("parsing"), "{error:#}");
+
+    fs::write(&path, "{\"version\": 2, \"buckets\": {}}").unwrap();
+    let error = ledger.active(&bucket(0), now).unwrap_err();
+    assert!(format!("{error:#}").contains("ledger version 2"), "{error:#}");
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(ledger.active(&bucket(0), now).is_err(), "a read error is not an empty ledger");
+    assert!(ledger.record(bucket(0), CooldownReason::QuotaError, "x", None, now).is_err());
+  }
+
+  #[test]
+  fn writers_on_separate_handles_lose_no_entry() {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = Arc::new(home.path().to_path_buf());
+    let now = at("2026-12-04T10:00:00Z");
+    let threads = (0..8)
+      .map(|thread_index| {
+        let home_path = Arc::clone(&home_path);
+        thread::spawn(move || {
+          let ledger = QuotaLedger::open(&home_path);
+          // Five records per writer keep the test under the 0.1 s unit-test time budget: the fsync per record
+          // dominates, and the strength of the test is the eight concurrent handles, not the per-handle count.
+          for index in 0..5 {
+            let key = bucket(thread_index * 100 + index);
+            ledger.record(key, CooldownReason::QuotaError, "burst", None, now).unwrap();
+          }
+        })
+      })
+      .collect::<Vec<_>>();
+    for handle in threads {
+      handle.join().unwrap();
+    }
+    let ledger = QuotaLedger::open(home.path());
+    let missing = (0..8)
+      .flat_map(|thread_index| (0..5).map(move |index| thread_index * 100 + index))
+      .filter(|index| ledger.active(&bucket(*index), now).unwrap().is_none())
+      .count();
+    assert_eq!(missing, 0, "every write from every handle is in the file");
+  }
+
+  /// The child of [`writers_in_separate_processes_lose_no_entry`]: it writes the buckets of its index when the
+  /// parent names its home, and does nothing in a normal test run.
+  #[test]
+  fn multi_process_child() {
+    let Ok(home) = std::env::var("QUOTA_LEDGER_CHILD_HOME") else { return };
+    let index: usize = std::env::var("QUOTA_LEDGER_CHILD_INDEX").unwrap().parse().unwrap();
+    let ledger = QuotaLedger::open(Path::new(&home));
+    let now = at("2026-12-04T10:00:00Z");
+    for entry in 0..20 {
+      ledger.record(bucket(index * 100 + entry), CooldownReason::QuotaError, "child", None, now).unwrap();
+    }
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn writers_in_separate_processes_lose_no_entry() {
+    let home = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let children = (0..4)
+      .map(|index| {
+        std::process::Command::new(&exe)
+          .args(["--exact", "quota_ledger::tests::multi_process_child", "--test-threads=1"])
+          .env("QUOTA_LEDGER_CHILD_HOME", home.path())
+          .env("QUOTA_LEDGER_CHILD_INDEX", index.to_string())
+          .spawn()
+          .unwrap()
+      })
+      .collect::<Vec<_>>();
+    for mut child in children {
+      assert!(child.wait().unwrap().success(), "a writer process failed");
+    }
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let missing = (0..4)
+      .flat_map(|index| (0..20).map(move |entry| index * 100 + entry))
+      .filter(|index| ledger.active(&bucket(*index), now).unwrap().is_none())
+      .count();
+    assert_eq!(missing, 0, "every write from every process is in the file");
+  }
+}

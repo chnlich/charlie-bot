@@ -8,6 +8,7 @@ use charliebot_registry::backend::{BackendTraits, BackendTypeRegistration, Resum
 use charliebot_registry::usage::{NativeCacheRead, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
+use crate::account_provider::CodexAccounts;
 use crate::factory::CodexFactory;
 use crate::host::{CodexHost, codex_home};
 use crate::options;
@@ -44,6 +45,7 @@ pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(
   })?;
   registry.option_schema(backend_types::CODEX, options::SCHEMA)?;
   let sessions_dir = codex_home(host).join(rollout::CODEX_SESSIONS_DIR_NAME);
+  registry.account_provider(backend_types::CODEX, Arc::new(CodexAccounts::new(sessions_dir.clone())))?;
   registry.member_reading(
     backend_types::CODEX,
     Arc::new(move |_cfg, _option, now| usage_quota::member_reading(&sessions_dir, now)),

@@ -86,7 +86,6 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 
 - Rust: `config_check(name: &'static str, check: CheckFn)`. The checks run after every config load, including a hot
   reload, which then keeps the previous config.
-- Example: `registry.config_check("check_claude_pools", claude_config::check_claude_pools)?;`
 
 ### Diff roots
 
@@ -212,6 +211,18 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
     `AgentBackend::finish_final_stdout(stdout, stderr, exit_code)`, which returns a `FinalStdoutOutcome { events,
     exit_code, guard_error }`. The runner emits the events, records `exit_code` (`AgentRunner::exit_code()`), and then
     fails the run with `guard_error` when it is set.
+
+### Account providers
+
+- Rust: `account_provider(backend_type: &'static str, provider: Arc<dyn AccountProvider>)`. A backend type that runs
+  under personal-subscription logins registers one provider. The trait `AccountProvider`
+  (`charliebot_registry::account_usage`) has `provider_id`, `accounts_for_option`, `quota_buckets`, `read_usage`,
+  `account_env`, and two defaults: `can_hot_relay` and `reserves_five_hour_headroom`, both `false`.
+- `quota_buckets` returns `QuotaBucketKey` values (`charliebot_core::slot`): `account:<provider>:<account>:<scope>` for a
+  login's window, and `option:<option_id>` for an option that no login holds.
+- `read_usage` returns the reading that the backend's usage reader already holds. A provider starts no polling of its
+  own.
+- Example: `registry.account_provider("codex", Arc::new(CodexAccounts::new(sessions_dir)))?;`
 
 ### Running turns
 

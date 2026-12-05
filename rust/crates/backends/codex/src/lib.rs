@@ -1,6 +1,7 @@
 //! The codex backend package: the backend type, its usage resolver, and its usage source with the Codex quota
 //! account.
 
+mod account_provider;
 mod api;
 mod backend;
 pub mod factory;

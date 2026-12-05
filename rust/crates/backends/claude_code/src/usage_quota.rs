@@ -40,9 +40,9 @@ use serde_json::{Map, Value, json};
 
 pub use super::claude_accounts::QuotaState;
 use super::claude_accounts::{self, ClaudeAccountState};
-use super::claude_config::{ACCOUNTS_SECTION_KEY, AccountsConfig, ClaudeAccount};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use crate::usage_outage::UsageOutage;
+use charliebot_core::accounts::ClaudeAccount;
 
 /// The OAuth usage endpoint.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -123,12 +123,8 @@ impl QuotaAccounts {
   /// the config keeps its account object, and a login the config dropped is forgotten. `quota_accounts` returns this
   /// list.
   pub fn derive(&self, host: &ClaudeHost, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    let pool: Vec<(String, String)> = cfg
-      .section::<AccountsConfig>(ACCOUNTS_SECTION_KEY)
-      .claude
-      .iter()
-      .map(|account| (account.label.clone(), account.config_dir.clone()))
-      .collect();
+    let pool: Vec<(String, String)> =
+      cfg.accounts.claude.iter().map(|account| (account.label.clone(), account.config_dir.clone())).collect();
     let mut pool_dirs = HashMap::new();
     for (label, raw) in &pool {
       pool_dirs.insert(label.clone(), abspath(&host.expand(raw))?.to_string_lossy().into_owned());
@@ -972,12 +968,12 @@ mod tests {
   }
 
   #[test]
-  fn a_shared_label_skips_the_later_pool_entry() {
+  fn a_pool_label_shared_with_the_default_login_skips_the_pool_entry() {
     let root = tempfile::tempdir().unwrap();
     let host = host_at(root.path());
-    let first = root.path().join(".claude-invite-1");
-    let second = root.path().join("accounts/invite-1");
-    let cfg = pool_config(root.path(), &[("invite-1", &first), ("invite-1", &second)]);
+    let first = root.path().join("accounts/main");
+    let second = root.path().join(".claude-invite-1");
+    let cfg = pool_config(root.path(), &[("main", &first), ("invite-1", &second)]);
 
     let labels: Vec<String> =
       accounts().derive(&host, &cfg).unwrap().iter().map(|account| account.label().to_string()).collect();

@@ -24,9 +24,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
-use super::{
-  EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_compaction, claude_config, claude_metadata, login_dirs,
-};
+use super::{EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_accounts, claude_compaction, claude_metadata, login_dirs};
 
 pub const IDLE_DELAY: Duration = Duration::from_secs(54 * 60);
 
@@ -298,14 +296,14 @@ pub fn account_for_session(
   option: &BackendOption,
   account_label: Option<&str>,
   default_dir: &Path,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+) -> anyhow::Result<Option<charliebot_core::accounts::ClaudeAccount>> {
   if let Some(account) = claude_accounts::account_by_label(cfg, account_label)? {
     return Ok(Some(account));
   }
   if claude_accounts::is_pooled(option, cfg) {
     return Ok(None);
   }
-  Ok(Some(claude_config::ClaudeAccount {
+  Ok(Some(charliebot_core::accounts::ClaudeAccount {
     label: "default".to_string(),
     config_dir: default_dir.to_string_lossy().into_owned(),
   }))
@@ -316,7 +314,7 @@ pub fn build_idle_process(
   registry: Arc<Registry>,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
-  account: &claude_config::ClaudeAccount,
+  account: &charliebot_core::accounts::ClaudeAccount,
   identity: IdleProcessIdentity,
   base_env: &Env,
 ) -> anyhow::Result<(Vec<String>, Env)> {
@@ -366,7 +364,7 @@ pub struct IdleRunOptions {
 /// Describe the idle event and model identity alongside the built command.
 pub fn idle_run_options(
   option: &BackendOption,
-  account: &claude_config::ClaudeAccount,
+  account: &charliebot_core::accounts::ClaudeAccount,
   cwd: &Path,
   pre_tokens: Option<i64>,
   argv: Vec<String>,
@@ -558,14 +556,7 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
           Ok(())
         }) as BoxFuture<'static, anyhow::Result<()>>
       });
-      Ok(Some(IdleCandidate {
-        facts,
-        idle_tokens: current_cfg
-          .section::<claude_config::AccountsConfig>(claude_config::ACCOUNTS_SECTION_KEY)
-          .claude_compaction
-          .idle_tokens,
-        run,
-      }))
+      Ok(Some(IdleCandidate { facts, idle_tokens: current_cfg.accounts.claude_compaction.idle_tokens, run }))
     });
     let busy_gate = Arc::clone(&gate);
     let is_busy: BusyFn = Arc::new(move |session_id| {
@@ -649,8 +640,6 @@ mod tests {
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::run_records::RunKind;
   use serde_json::Value;
-
-  use crate::claude_config;
 
   use super::*;
 
@@ -875,8 +864,10 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let (_registry, cfg) = config(root.path(), true);
     let option = cfg.backends.options[0].clone();
-    let account =
-      claude_config::ClaudeAccount { label: "acct-a".to_string(), config_dir: "/synthetic/account-a".to_string() };
+    let account = charliebot_core::accounts::ClaudeAccount {
+      label: "acct-a".to_string(),
+      config_dir: "/synthetic/account-a".to_string(),
+    };
     let run = idle_run_options(
       &option,
       &account,
@@ -927,8 +918,10 @@ mod tests {
     let root = tempfile::tempdir().unwrap();
     let (registry, cfg) = config(root.path(), true);
     let option = cfg.backends.options[0].clone();
-    let account =
-      claude_config::ClaudeAccount { label: "acct-a".to_string(), config_dir: "/synthetic/account-a".to_string() };
+    let account = charliebot_core::accounts::ClaudeAccount {
+      label: "acct-a".to_string(),
+      config_dir: "/synthetic/account-a".to_string(),
+    };
     let base_env = Env::from([
       ("HOME".to_string(), root.path().to_string_lossy().into_owned()),
       ("PATH".to_string(), "/synthetic/bin:/usr/bin:/bin".to_string()),

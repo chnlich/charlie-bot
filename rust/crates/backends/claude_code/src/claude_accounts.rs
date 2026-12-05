@@ -22,6 +22,7 @@ use std::sync::{Arc, Weak};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, anyhow};
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED};
@@ -40,7 +41,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use walkdir::WalkDir;
 
-use super::{claude_config, login_dirs};
+use super::login_dirs;
 
 pub const POOL_DOMAIN: &str = "pool";
 pub const WARNING_UTILIZATION: f64 = usage::WARNING_UTILIZATION;
@@ -146,7 +147,7 @@ impl ClaudeAccountState {
 
 /// The login a placement picked and the handle that holds its reservation.
 pub struct LoginReservation {
-  pub account: claude_config::ClaudeAccount,
+  pub account: ClaudeAccount,
   pub handle: Arc<ReservationHandle>,
 }
 
@@ -154,13 +155,13 @@ pub fn now_or(now: Option<UtcDateTime>) -> UtcDateTime {
   now.unwrap_or_else(UtcDateTime::now)
 }
 
-pub fn pool(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<claude_config::ClaudeAccount>> {
-  let accounts = cfg.section::<claude_config::AccountsConfig>(claude_config::ACCOUNTS_SECTION_KEY);
+pub fn pool(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<ClaudeAccount>> {
+  let accounts = &cfg.accounts;
   accounts
     .claude
     .iter()
     .map(|account| {
-      Ok(claude_config::ClaudeAccount {
+      Ok(ClaudeAccount {
         label: account.label.clone(),
         config_dir: expand_account_path(&account.config_dir)?.to_string_lossy().into_owned(),
       })
@@ -174,8 +175,7 @@ fn expand_account_path(value: &str) -> anyhow::Result<PathBuf> {
 }
 
 pub fn is_pooled(option: &BackendOption, cfg: &CharlieBotConfig) -> bool {
-  option.backend_type == backend_types::CC_CLAUDE
-    && !cfg.section::<claude_config::AccountsConfig>(claude_config::ACCOUNTS_SECTION_KEY).claude.is_empty()
+  option.backend_type == backend_types::CC_CLAUDE && !cfg.accounts.claude.is_empty()
 }
 
 pub fn option_pool(option: &BackendOption) -> Option<String> {
@@ -186,16 +186,13 @@ pub fn option_pool(option: &BackendOption) -> Option<String> {
     .map(str::to_string)
 }
 
-pub fn pool_accounts(
-  cfg: &CharlieBotConfig,
-  account_pool: Option<&str>,
-) -> anyhow::Result<Vec<claude_config::ClaudeAccount>> {
+pub fn pool_accounts(cfg: &CharlieBotConfig, account_pool: Option<&str>) -> anyhow::Result<Vec<ClaudeAccount>> {
   let accounts = pool(cfg)?;
   let Some(name) = account_pool else {
     return Ok(accounts);
   };
   let members = cfg
-    .section::<claude_config::AccountsConfig>(claude_config::ACCOUNTS_SECTION_KEY)
+    .accounts
     .claude_pools
     .get(name)
     .ok_or_else(|| anyhow!("account pool {name:?} is not defined"))?
@@ -209,15 +206,12 @@ pub fn in_pool(cfg: &CharlieBotConfig, label: &str, account_pool: Option<&str>) 
   let Some(name) = account_pool else {
     return Ok(true);
   };
-  let pools = &cfg.section::<claude_config::AccountsConfig>(claude_config::ACCOUNTS_SECTION_KEY).claude_pools;
+  let pools = &cfg.accounts.claude_pools;
   let members = pools.get(name).ok_or_else(|| anyhow!("account pool {name:?} is not defined"))?;
   Ok(members.iter().any(|member| member == label))
 }
 
-pub fn account_by_label(
-  cfg: &CharlieBotConfig,
-  label: Option<&str>,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+pub fn account_by_label(cfg: &CharlieBotConfig, label: Option<&str>) -> anyhow::Result<Option<ClaudeAccount>> {
   let Some(label) = label.filter(|label| !label.is_empty()) else {
     return Ok(None);
   };
@@ -234,13 +228,13 @@ pub fn continuation_domain(option: &BackendOption, cfg: &CharlieBotConfig) -> an
   Ok(login_dirs::claude_config_dir()?.display().to_string())
 }
 
-pub fn credentials_present(account: &claude_config::ClaudeAccount) -> bool {
+pub fn credentials_present(account: &ClaudeAccount) -> bool {
   oauth_with_access_token(account).is_some()
 }
 
 /// The `claudeAiOauth` object of a login's credentials, when the file is readable JSON that holds an access token.
 /// `None` covers each case that `credentials_present` reports as absent.
-fn oauth_with_access_token(account: &claude_config::ClaudeAccount) -> Option<Value> {
+pub(crate) fn oauth_with_access_token(account: &ClaudeAccount) -> Option<Value> {
   let path = Path::new(&account.config_dir).join(login_dirs::CREDENTIALS_FILE);
   let contents = fs::read_to_string(path).ok()?;
   let data = serde_json::from_str::<Value>(&contents).ok()?;
@@ -263,7 +257,7 @@ pub struct ShortTokenLogin {
 
 /// The access token's expiry in a login's `claudeAiOauth`. The stamp is in milliseconds, as the Claude CLI writes it.
 /// An error names the field whose value cannot be used. It never carries credential contents.
-fn token_expiry(oauth: &Value) -> Result<UtcDateTime, &'static str> {
+pub(crate) fn token_expiry(oauth: &Value) -> Result<UtcDateTime, &'static str> {
   let expires_at = oauth.get("expiresAt").ok_or("expiresAt_missing")?;
   let expires_at_ms = expires_at.as_i64().ok_or("expiresAt_not_numeric")?;
   let seconds = OffsetDateTime::from_unix_timestamp(expires_at_ms / 1000).map_err(|_| "expiresAt_out_of_range")?;
@@ -388,7 +382,7 @@ pub fn login_notice_due(state: &ClaudeAccountState, label: &str, unhealthy: bool
   readings.login_notified.insert(label.to_string())
 }
 
-pub fn healthy(state: &ClaudeAccountState, account: &claude_config::ClaudeAccount, now: Option<UtcDateTime>) -> bool {
+pub fn healthy(state: &ClaudeAccountState, account: &ClaudeAccount, now: Option<UtcDateTime>) -> bool {
   credentials_present(account) && !auth_failed_recently(state, &account.label, now)
 }
 
@@ -456,6 +450,13 @@ pub fn rejected_until(
     .filter_map(|key| readings.rejections.get(&(label.to_string(), key.to_string())).copied())
     .filter(|reset| *reset > moment)
     .max()
+}
+
+/// One login's panel sample and windows, with the time of its latest live usage event.
+pub fn observations(state: &ClaudeAccountState, label: &str) -> Option<(UtcDateTime, Vec<Value>, Option<UtcDateTime>)> {
+  let readings = state.readings.lock().expect("Claude account state is not poisoned");
+  let panel = readings.panel.get(label)?;
+  Some((panel.at, panel.windows.clone(), readings.event.get(label).map(|reading| reading.at)))
 }
 
 pub fn observe_usage_panel(state: &ClaudeAccountState, label: &str, usage_data: &Value) {
@@ -577,7 +578,7 @@ pub fn tiered_candidates(
   now: Option<UtcDateTime>,
   account_pool: Option<&str>,
   min_headroom: f64,
-) -> anyhow::Result<Vec<(claude_config::ClaudeAccount, f64)>> {
+) -> anyhow::Result<Vec<(ClaudeAccount, f64)>> {
   let moment = now_or(now);
   let available = pool_accounts(cfg, account_pool)?
     .into_iter()
@@ -605,7 +606,7 @@ pub fn select(
   now: Option<UtcDateTime>,
   account_pool: Option<&str>,
   min_headroom: f64,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+) -> anyhow::Result<Option<ClaudeAccount>> {
   let moment = now_or(now);
   let tier = tiered_candidates(state, cfg, model, exclude, Some(moment), account_pool, min_headroom)?;
   scored_pick(state, model, busy_accounts, moment, tier)
@@ -619,8 +620,8 @@ fn scored_pick(
   model: Option<&str>,
   busy: Option<&BTreeSet<String>>,
   moment: UtcDateTime,
-  contenders: Vec<(claude_config::ClaudeAccount, f64)>,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+  contenders: Vec<(ClaudeAccount, f64)>,
+) -> anyhow::Result<Option<ClaudeAccount>> {
   if contenders.is_empty() {
     return Ok(None);
   }
@@ -667,7 +668,7 @@ pub fn cool_destination(
   model: Option<&str>,
   account_pool: Option<&str>,
   now: Option<UtcDateTime>,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+) -> anyhow::Result<Option<ClaudeAccount>> {
   select(state, cfg, model, &HashSet::new(), None, now, account_pool, 1.0 - WARNING_UTILIZATION)
 }
 
@@ -683,7 +684,7 @@ fn unreserved_headroom(reading: Option<&RateLimitReading>, remaining: f64, handl
 
 /// One login's unreserved candidacy: its raw headroom and the headroom its reservations leave.
 struct UnreservedCandidate {
-  account: claude_config::ClaudeAccount,
+  account: ClaudeAccount,
   unreserved: f64,
 }
 
@@ -719,9 +720,7 @@ fn unreserved_candidates(
 /// The under-line tier comes first.
 /// Then come the logins with any unreserved headroom, and then the overflow on every healthy login with headroom.
 /// The tier names the `claude_login_reserved` outcome.
-fn unreserved_tier(
-  candidates: Vec<UnreservedCandidate>,
-) -> Option<(&'static str, Vec<(claude_config::ClaudeAccount, f64)>)> {
+fn unreserved_tier(candidates: Vec<UnreservedCandidate>) -> Option<(&'static str, Vec<(ClaudeAccount, f64)>)> {
   let into = |candidates: Vec<UnreservedCandidate>| {
     candidates.into_iter().map(|candidate| (candidate.account, candidate.unreserved)).collect::<Vec<_>>()
   };
@@ -824,7 +823,7 @@ pub fn unreserved_cool_destination(
   model: Option<&str>,
   account_pool: Option<&str>,
   now: Option<UtcDateTime>,
-) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+) -> anyhow::Result<Option<ClaudeAccount>> {
   let moment = now_or(now);
   let mut table = state.reservations.lock().expect("Claude account reservation table is not poisoned");
   let counts = live_counts(&mut table, moment);
@@ -838,7 +837,7 @@ pub fn unreserved_cool_destination(
 }
 
 /// The login whose credentials directory the process `pid` carries as `CLAUDE_CONFIG_DIR` in its environment.
-fn process_login(cfg: &CharlieBotConfig, pid: u32) -> anyhow::Result<Option<claude_config::ClaudeAccount>> {
+fn process_login(cfg: &CharlieBotConfig, pid: u32) -> anyhow::Result<Option<ClaudeAccount>> {
   let data = match proc_identity::read_environ(pid) {
     Ok(data) => data,
     Err(_) => return Ok(None),
@@ -1086,7 +1085,7 @@ pub fn no_usable_login_excluding(
 /// its authentication disable runs again once both have ended.
 fn login_unavailability(
   state: &ClaudeAccountState,
-  account: &claude_config::ClaudeAccount,
+  account: &ClaudeAccount,
   model: Option<&str>,
   now: UtcDateTime,
 ) -> (bool, Option<UtcDateTime>) {
@@ -1125,11 +1124,7 @@ pub fn unavailable_detail(
   Ok(entries.join("; "))
 }
 
-fn unavailable_reason(
-  state: &ClaudeAccountState,
-  account: &claude_config::ClaudeAccount,
-  now: UtcDateTime,
-) -> Option<String> {
+fn unavailable_reason(state: &ClaudeAccountState, account: &ClaudeAccount, now: UtcDateTime) -> Option<String> {
   if !credentials_present(account) {
     return Some("missing credentials".to_string());
   }
@@ -1380,8 +1375,8 @@ pub fn move_transcript(session_id: &str, src_dir: &Path, dst_dir: &Path) -> anyh
 pub fn newest_transcript_copy(
   cfg: &CharlieBotConfig,
   session_id: &str,
-) -> anyhow::Result<Option<(claude_config::ClaudeAccount, PathBuf)>> {
-  let mut best: Option<(i128, PathBuf, claude_config::ClaudeAccount)> = None;
+) -> anyhow::Result<Option<(ClaudeAccount, PathBuf)>> {
+  let mut best: Option<(i128, PathBuf, ClaudeAccount)> = None;
   for account in pool(cfg)? {
     for path in transcript_matches(Path::new(&account.config_dir), session_id)? {
       let candidate = (file_mtime_ns(&path)?, path, account.clone());
@@ -2109,7 +2104,7 @@ mod tests {
 
   fn unreserved_candidate(label: &str, unreserved: f64) -> UnreservedCandidate {
     UnreservedCandidate {
-      account: claude_config::ClaudeAccount { label: label.to_string(), config_dir: "/synthetic".to_string() },
+      account: ClaudeAccount { label: label.to_string(), config_dir: "/synthetic".to_string() },
       unreserved,
     }
   }

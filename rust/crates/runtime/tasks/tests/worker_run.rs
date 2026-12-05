@@ -23,12 +23,10 @@ use charliebot_agents::model_pool;
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_claude_code::claude_accounts::ClaudeAccountState;
-use charliebot_claude_code::claude_config;
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_claude_code::login_dirs;
 use charliebot_core::config::{
-  BackendOption, CallClass, CallTarget, CharlieBotConfig, ConfigSection, PoolBilling, PoolConfig, PoolMember, PoolRule,
-  RoutingConfig,
+  BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
 };
 use charliebot_core::event_types;
 use charliebot_registry::Registry;
@@ -4122,12 +4120,6 @@ fn register_routed_claude_package(registry: &mut Registry) -> Result<(), charlie
   let state = ROUTED_CLAUDE_STATE
     .with(|cell| cell.borrow_mut().take())
     .expect("test sets ROUTED_CLAUDE_STATE before registering");
-  registry.config_section(ConfigSection {
-    key: "accounts",
-    legacy_keys: &[],
-    parse: claude_config::parse_accounts,
-    dump: claude_config::dump_accounts,
-  })?;
   let traits = BackendTraits {
     resume: ResumeStyle::CliFlag,
     restart_reattach: true,
@@ -4226,6 +4218,7 @@ async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyho
   let loaded = stack.features.registry.load_config(stack.home.path())?;
   let mut cfg = stack.cfg.as_ref().clone();
   cfg.sections = loaded.sections;
+  cfg.accounts = loaded.accounts;
   cfg.backends.pools.push(PoolConfig {
     id: CHEAP_POOL_ID.to_string(),
     label: "Cheap".to_string(),

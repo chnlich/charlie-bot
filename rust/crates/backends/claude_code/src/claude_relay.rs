@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use time::Duration;
 
 use super::claude_accounts::ShortTokenLogin;
-use super::{claude_accounts, claude_config, event_types};
+use super::{claude_accounts, event_types};
 
 pub const MAX_RELAYS_PER_TURN: usize = 3;
 pub const RELAY_MIN_RESET_AHEAD: Duration = charliebot_registry::usage::NEAR_EXHAUSTION_RESET_HORIZON;
@@ -388,7 +388,7 @@ pub fn lost_login_refusal(decision: &str, account: &str, refusal: LaunchRefused)
   }
 }
 
-pub fn login_required_event(account: &claude_config::ClaudeAccount, reason: &str) -> Value {
+pub fn login_required_event(account: &charliebot_core::accounts::ClaudeAccount, reason: &str) -> Value {
   json!({
     "type": event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED,
     "account": account.label,
@@ -398,9 +398,9 @@ pub fn login_required_event(account: &claude_config::ClaudeAccount, reason: &str
 }
 
 pub struct RelayMove {
-  pub account: Option<claude_config::ClaudeAccount>,
+  pub account: Option<charliebot_core::accounts::ClaudeAccount>,
   pub error: Option<String>,
-  pub refused_holder: Option<claude_config::ClaudeAccount>,
+  pub refused_holder: Option<charliebot_core::accounts::ClaudeAccount>,
   pub pool_exhausted: bool,
   /// The reservation the pick registered on the login it chose, held by the launch that adopts the move.
   pub handle: Option<Arc<claude_accounts::ReservationHandle>>,
@@ -412,7 +412,7 @@ pub fn relay_move(
   state: &ClaudeAccountStateRef,
   cfg: &CharlieBotConfig,
   model: Option<&str>,
-  current: &claude_config::ClaudeAccount,
+  current: &charliebot_core::accounts::ClaudeAccount,
   session_id: Option<&str>,
   now: Option<UtcDateTime>,
   account_pool: Option<&str>,
@@ -428,7 +428,7 @@ pub fn relay_move_excluding(
   state: &ClaudeAccountStateRef,
   cfg: &CharlieBotConfig,
   model: Option<&str>,
-  current: &claude_config::ClaudeAccount,
+  current: &charliebot_core::accounts::ClaudeAccount,
   used: &HashSet<String>,
   session_id: Option<&str>,
   now: Option<UtcDateTime>,

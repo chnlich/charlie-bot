@@ -88,7 +88,6 @@ file view	features.artifacts	artifacts
 startup check	features.cron	cron_backend_refs
 startup check	features.usage	backend_ids
 config check	features.host_auth	check_readback_commands
-config check	backends.claude_code	check_claude_pools
 config check	backends.claude_code	check_ui_labels
 config section	runtime.tasks	delegate
 config section	runtime.tasks	session_archive
@@ -103,7 +102,6 @@ config section	features.feishu	feishu
 config section	features.disk_sweep	disk_sweep
 config section	features.host_auth	host_auth
 config section	features.voice	voice
-config section	backends.claude_code	accounts
 config section	backends.claude_code	claude_code
 legacy config key	features.artifacts	publish_dir
 legacy config key	features.artifacts	public_base_url
@@ -113,8 +111,6 @@ legacy config key	features.slack	slack_allowed_user_ids
 legacy config key	features.slack	credentials: slack_bot_token
 legacy config key	features.slack	credentials: slack_app_token
 legacy config key	features.slack	credentials: slack_user_token
-legacy config key	backends.claude_code	claude_accounts
-legacy config key	backends.claude_code	claude_compaction
 legacy config key	backends.gemini	credentials: gemini_api_key
 legacy config key	backends.gemini	credentials: gemini_model
 diff root	features.memory	memory
@@ -206,6 +202,11 @@ member reading	backends.claude_code	cc-claude
 member reading	backends.codex	codex
 member reading	backends.devin	devin
 member reading	backends.opencode	opencode
+account provider	backends.antigravity	antigravity
+account provider	backends.claude_code	cc-claude
+account provider	backends.codex	codex
+account provider	backends.devin	devin
+account provider	backends.opencode	opencode
 sequence controller	features.cron	cron
 sequence controller	features.improve	improve
 draft platform	features.slack	slack

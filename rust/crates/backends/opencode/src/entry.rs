@@ -9,6 +9,7 @@ use charliebot_registry::backend::{BackendLifecycle, BackendTraits, BackendTypeR
 use charliebot_registry::usage::{NativeCacheRead, SNAPSHOT_READING_KIND, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
 
+use crate::account_provider::OpenCodeAccounts;
 use crate::backend::{OpenCodeFactory, OpenCodeLifecycle};
 use crate::server::{OpenCodeHost, OpenCodeServerPool, ServerTimeouts};
 use crate::usage_logs::{OpencodeLogs, USAGE_SOURCE};
@@ -72,6 +73,7 @@ pub fn register_usage_source(registry: &mut Registry) -> Result<(), RegistryErro
 /// for the writer count.
 pub(crate) fn register_source(registry: &mut Registry, db: PathBuf, proc_root: PathBuf) -> Result<(), RegistryError> {
   let quota_state = Arc::new(usage_quota::OpenCodeQuotaState::default());
+  registry.account_provider("opencode", Arc::new(OpenCodeAccounts::new(Arc::clone(&quota_state))))?;
   registry.member_reading("opencode", usage_quota::OpenCodeQuotaState::member_reading(Arc::clone(&quota_state)))?;
   registry.usage_source(UsageSource {
     name: USAGE_SOURCE,

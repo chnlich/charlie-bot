@@ -71,11 +71,6 @@ pub struct RunLog {
 }
 
 impl RunLog {
-  /// The path a writer and the stored metadata refs name.
-  pub fn plain_path(&self) -> &Path {
-    &self.plain
-  }
-
   /// The file that exists: the plain path, or its `.zst` sibling.
   pub fn stored_path(&self) -> &Path {
     &self.stored
@@ -212,7 +207,6 @@ mod tests {
     let plain = dir.path().join(RUN_EVENTS_NAME);
     fs::write(&plain, b"{\"a\": 1}\n").unwrap();
     let log = resolve(&dir.path().join(RunLogKind::Events.file_name())).expect("the plain log resolves");
-    assert_eq!(log.plain_path(), plain);
     assert_eq!(log.stored_path(), plain);
     assert!(!log.is_compressed());
     assert_eq!(log.read_to_string().unwrap(), "{\"a\": 1}\n");
@@ -224,7 +218,6 @@ mod tests {
     let content = b"{\"a\": 1}\n{\"b\": 2}\n".repeat(100);
     let plain = compressed_log(dir.path(), RAW_LOG_NAME, &content);
     let log = resolve(&dir.path().join(RunLogKind::Raw.file_name())).expect("the compressed log resolves");
-    assert_eq!(log.plain_path(), plain);
     assert_eq!(log.stored_path(), compressed_path(&plain));
     assert!(log.is_compressed());
     assert_eq!(log.read_to_string().unwrap().as_bytes(), content);

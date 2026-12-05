@@ -74,6 +74,7 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - When an investigation stops at an open cause, state in the answer reply that the cause is open, make "whether to pursue it" its own Waiting on you item, and offer "wait and watch" only when a registered trigger or alert watches the cause.
 - Keep each web reply under 500 characters. A markdown link counts as its label.
 - Write an optional review, and a default that proceeds without a reply, into the web reply.
+- `charliebot web status set` refuses each Waiting on you item whose `text` or `context` cold-reads as optional or as proceeding by default without a reply.
 - Write the web reply and the session status in the language of your chat replies.
 - Write **Now** in one or two sentences.
 - Keep **Now** under 200 characters.

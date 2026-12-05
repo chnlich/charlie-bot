@@ -66,7 +66,9 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
     target = item[..start].trim_end();
   }
   if target == item {
-    for index in item.char_indices().filter_map(|(index, character)| character.is_whitespace().then_some(index)) {
+    let whitespace_starts =
+      item.char_indices().filter_map(|(index, character)| character.is_whitespace().then_some(index));
+    for index in whitespace_starts {
       let annotation = item[index..].trim_start();
       let mut words = annotation.split_whitespace();
       let first_word = words.next().expect("trimmed item has text after each whitespace boundary");

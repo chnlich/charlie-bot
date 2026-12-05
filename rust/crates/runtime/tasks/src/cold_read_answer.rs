@@ -38,7 +38,8 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
   );
 
   let mut questions = Vec::with_capacity(question_count);
-  for (index, question) in readings.into_iter().enumerate() {
+  let numbered_readings = readings.into_iter().enumerate();
+  for (index, question) in numbered_readings {
     let mut question_findings = Vec::new();
     let mut none_count = 0;
     for reading in question {

@@ -3,10 +3,11 @@
 //!
 //! `status set` runs the fork assertions of each unread item's linked page, cold-reads a changed Now line, cold-reads
 //! each unread Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record
-//! before it stores anything. Each probe goes to the light backends in pool rotation, and each answer is recorded
-//! with one `cold-read-check` event named by its registry row. When a page fails its fork assertions, Now has
-//! findings, or any item, kept list or Remaining list was read, the status is not stored: the verb exits 3 so the
-//! caller revises and runs it again.
+//! before it stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked
+//! against this session's report sources (`now_claim`). Each probe goes to the light backends in pool rotation, and
+//! each answer is recorded with one `cold-read-check` event named by its registry row. When a page fails its fork
+//! assertions, Now has findings, a report claim has no source, or any item, kept list or Remaining list was read, the
+//! status is not stored: the verb exits 3 so the caller revises and runs it again.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -23,11 +24,12 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::cold_read;
+use charliebot_tasks::{cold_read, cold_read_answer};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
 use crate::cold_read_record;
+use crate::now_claim;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
@@ -56,7 +58,8 @@ enum WebCommand {
 
 #[derive(Subcommand)]
 enum StatusCommand {
-  /// Cold read a changed Now line and Waiting on you items before storing the status
+  /// Cold read a changed Now line and Waiting on you items, and refuse a Now claim that no child session can report on,
+  /// before storing the status
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,
@@ -165,7 +168,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       };
       let answer = probe.answer.expect("a successful reply probe has the answering backend's response");
       let model_findings =
-        cold_read::parse_reply_findings(&answer, cold_read::REPLY_QUESTION_COUNT).map_err(anyhow_exit)?;
+        cold_read_answer::parse_questions(&answer, cold_read::REPLY_QUESTION_COUNT).map_err(anyhow_exit)?.concat();
       if !model_findings.is_empty() {
         client::post(
           COLD_READ_CHECK_PATH,
@@ -253,6 +256,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     gate_fork_assertions(host, unread)?;
   }
   let mut now_findings = Vec::new();
+  let mut now_claims = Vec::new();
   if let Some(now) = now_to_check {
     let (system_prompt, questions) = cold_read::row(cold_read::NOW)
       .expect("the Now row is registered")
@@ -270,7 +274,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       std::process::exit(1);
     };
     let answer = probe.answer.expect("a successful Now probe has the answering backend's response");
-    now_findings = cold_read::parse_reply_findings(&answer, cold_read::NOW_QUESTION_COUNT).map_err(anyhow_exit)?;
+    let mut questions =
+      cold_read_answer::parse_questions(&answer, cold_read::NOW_QUESTION_COUNT).map_err(anyhow_exit)?;
+    now_claims = questions.pop().expect("a Now answer has its claim question");
+    now_findings = questions.pop().expect("a Now answer has its findings question");
   }
 
   if !unread.is_empty() {
@@ -398,7 +405,8 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   for finding in &now_findings {
     println!("FAIL Now: {finding}");
   }
-  if now_findings.is_empty() && unread.is_empty() && settle.is_empty() && remaining.is_none() {
+  let claims_have_source = now_claim::check_claims(&session_id, &now_claims)?;
+  if now_findings.is_empty() && claims_have_source && unread.is_empty() && settle.is_empty() && remaining.is_none() {
     let result = client::post(STATUS_PATH, request, None, &[])?;
     print!("{}", json_out::render(&result, None));
     return Ok(());

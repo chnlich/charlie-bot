@@ -2730,7 +2730,7 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Chinese no-answers 否, 不是 and 不完整 that a cold read writes, which the reminder matches.",
   },
   UiTextExemption {
-    file: "rust/crates/runtime/tasks/src/cold_read.rs",
+    file: "rust/crates/runtime/tasks/src/cold_read_answer.rs",
     reason: "Accepted clean verdicts a model writes for Chinese cold reads; no browser shows these parser tokens.",
   },
   UiTextExemption {

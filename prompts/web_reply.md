@@ -159,6 +159,8 @@ Remaining lists the open milestones between the session and its Goal, so the use
   something the user is to do.
 - When the reader quotes such a part, the command stores nothing; rewrite **Now** as the Status Block of
   `prompts/master.md` defines it, then run the set again.
+- When the reader quotes a part that says a child session will report, and the command finds nothing that will report
+  to this session, it prints the session tree and stores nothing.
 - When this turn received an input and **Remaining** holds items, or the file changes **Remaining**, the command
   cold-reads the list against this turn's record and prints the answer without storing. The answer is advice:
   when it names a milestone change the list misses, update **Remaining** and run the set again.
@@ -170,8 +172,8 @@ Remaining lists the open milestones between the session and its Goal, so the use
   - When a part reads `NOT STATED`, reads `FOLDED`, reads `NO DEMO`, or differs from your intent, revise the item.
   - When an item asks about a reversible step that Action Boundaries in `prompts/master.md` allow directly, remove
     the item, carry out the step, and state how to undo it in the web reply.
-- The command stores the status once the reader has read every item and the Remaining list as it stands and quotes
-  nothing in a changed **Now**, and prints the stored session status with `now_chars`, `now_over_budget` and
+- The command stores the status once the reader has read every item and the Remaining list as it stands and a
+  changed **Now** passes its cold read, and prints the stored session status with `now_chars`, `now_over_budget` and
   `remaining_missing`.
 - `charliebot web status confirm` records the confirmation and cold reads nothing. It refuses a stale stored plan
   link and names the newest file.

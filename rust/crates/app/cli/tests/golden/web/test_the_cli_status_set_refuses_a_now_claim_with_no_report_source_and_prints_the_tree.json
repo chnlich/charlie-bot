@@ -1,0 +1,64 @@
+{
+  "argv": ["web", "status", "set", "--file", "{root}/status.json", "--session", "abc"],
+  "cwd": "{root}",
+  "env": {"PATH": "{root}/bin", "HOME": "{root}/user", "CHARLIEBOT_REPO_ROOT": "{repo}"},
+  "files": {
+    "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: probe-pool, label: Probe Pool, rule: rotate, members: [probe-option]}\n  calls:\n    worker: probe-pool\n    improve: probe-pool\n    verify: probe-pool\n    review: probe-pool\n    cold_read: probe-pool\n    probe: probe-pool\n    autoname: probe-pool\n    triage: probe-pool\n  options:\n    - id: probe-option\n      label: Probe Option\n      type: cc-claude\n      model: claude-probe-test\n",
+    "bin/claude": "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) none.' '(2) \"The worker' 'reports back here.\"'\n",
+    "home/config.d/cron.d/report.yaml": "cron: \"* * * * *\"\nsession_id: abc\nprompt_file: prompts/cron/proactive_agent/prompt.md\n",
+    "status.json": "{\"now\": \"New step\"}"
+  },
+  "responses": [
+    {"status": 200, "body": {"unread": []}},
+    {"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}},
+    {"status": 200, "body": {"items": [], "next_cursor": null}},
+    {"status": 200, "body": []},
+    {"status": 200, "body": {"items": [
+      {"id": "w1", "profile": "worker", "task_state": "completed", "archived": true},
+      {"id": "w2", "profile": "worker", "task_state": "completed", "archived": true},
+      {"id": "w3", "profile": "worker", "task_state": "completed", "archived": true}
+    ], "next_cursor": null}}
+  ],
+  "expect": {
+    "stdout": "FAIL Now: \"The worker reports back here.\" says a child session will report; this session has no open, unarchived worker and no pending trigger.\nSession tree (archived rows included):\n{\"items\": [{\"id\": \"w1\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w2\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}, {\"id\": \"w3\", \"profile\": \"worker\", \"task_state\": \"completed\", \"archived\": true}], \"next_cursor\": null}\nNothing was stored.\n",
+    "stderr": "",
+    "exit": 3,
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/internal/web/status/unread",
+        "query": "",
+        "headers": {"Authorization": null, "X-CharlieBot-Caller-Session": null, "Content-Type": "application/json"},
+        "body": {"session_id": "abc", "text": "{\"now\": \"New step\"}"}
+      },
+      {
+        "method": "GET",
+        "path": "/api/internal/web/status",
+        "query": "session_id=abc",
+        "headers": {"Authorization": null, "X-CharlieBot-Caller-Session": null, "Content-Type": null},
+        "body": null
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/tree",
+        "query": "parent_id=abc&limit=100",
+        "headers": {"Authorization": null, "X-CharlieBot-Caller-Session": null, "Content-Type": null},
+        "body": null
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/abc/pending-triggers",
+        "query": "",
+        "headers": {"Authorization": null, "X-CharlieBot-Caller-Session": null, "Content-Type": null},
+        "body": null
+      },
+      {
+        "method": "GET",
+        "path": "/api/sessions/tree",
+        "query": "parent_id=abc&limit=100&include_archived=true",
+        "headers": {"Authorization": null, "X-CharlieBot-Caller-Session": null, "Content-Type": null},
+        "body": null
+      }
+    ]
+  }
+}

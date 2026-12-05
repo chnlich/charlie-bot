@@ -10,6 +10,7 @@ mod cold_read_record;
 mod entry;
 mod json_input;
 pub mod metadata;
+mod now_claim;
 pub mod pending_wake;
 mod plan_links;
 pub mod remaining_reminder;

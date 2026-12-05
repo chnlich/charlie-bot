@@ -39,6 +39,14 @@ pub const CANCELLED_TRIGGERS_FIELD: &str = "cancelled_triggers";
 const SPEC_REF_PREFIX: &str = "spec:";
 const REVIEW_REF_PREFIX: &str = "review:";
 const LANDING_REF_PREFIX: &str = "landed:";
+/// The last line of a run-error notice whose run the server does not run again.
+pub const RUN_NOT_RERUN_CLOSING: &str =
+  "The server did not run it again. Decide whether to run it again or to leave it.";
+/// The last lines of a run-error notice whose run handed its scheduled-trigger inputs to the cron owner. The owner
+/// runs one more fire of each cron task, and the other inputs stay with the initiator.
+pub const TRIGGER_RETRY_CLOSING: &str = "The server did not run these inputs again, except each cron task fire. The cron \
+   scheduler runs a cron task fire once more, unless its task has run since the fire. A fire whose id ends in \":retry\" \
+   was that retry, and it does not run again. Decide whether to run the other inputs again or to leave them.";
 type DeliveryRunOutcomes = (HashMap<String, RunRecord>, HashMap<String, Option<String>>);
 const RESTORE_CHAIN_HOP_LIMIT: usize = 1000;
 
@@ -2004,16 +2012,23 @@ impl TaskCompletion {
       .await
   }
 
-  /// Tell the initiator of a child manager that its live turn `run_id` ended with `error`, the error text. The server
-  /// runs nothing again; the initiator decides.
-  pub async fn notify_initiator_of_run_error(&self, session_id: &str, run_id: &str, error: &str) -> StoreResult<()> {
+  /// Tell the initiator of a child manager that its turn `run_id` ended with `error`, the error text. `consumed` holds
+  /// one line per input the turn took; an empty list leaves out the block. `closing` says what the server does with
+  /// those inputs next, and the initiator decides.
+  pub async fn notify_initiator_of_run_error(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    error: &str,
+    consumed: &[String],
+    closing: &str,
+  ) -> StoreResult<()> {
     let notice_id = control_events::stable_run_error_notice_id(session_id, run_id);
+    let consumed_block =
+      if consumed.is_empty() { String::new() } else { format!("Consumed input:\n{}\n", consumed.join("\n")) };
     self
       .notify_initiator(session_id, &notice_id, |name| {
-        format!(
-          "Manager {name} ({session_id}) ended run {run_id} with an error:\n{error}\n\
-           The server did not run it again. Decide whether to run it again or to leave it."
-        )
+        format!("Manager {name} ({session_id}) ended run {run_id} with an error:\n{error}\n{consumed_block}{closing}")
       })
       .await
   }

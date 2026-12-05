@@ -61,6 +61,7 @@ use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
 use crate::no_work;
 use crate::prompts::{self, PromptSnapshot, TaskPromptError};
+use crate::refused_turn;
 use crate::review;
 use crate::review_text;
 use crate::run_error;
@@ -816,6 +817,7 @@ impl TaskExecutionAdapter {
       run_dir.join(run_records::RAW_LOG_NAME),
       None,
       Arc::clone(&callbacks.persist_and_broadcast),
+      false,
     );
     let env = self.child_env(session_id, run_id, meta.name.as_str())?;
     queue
@@ -2541,7 +2543,9 @@ impl TaskExecutionAdapter {
   /// terminal fact with the observed exit, and dispatches the node's pending inputs. It records the observation
   /// before persisting `master_done` and
   /// `run_finished` under the control lock. `ended_at` is the drain rule's end time for a turn that ended unseen; None
-  /// keeps the observed write time.
+  /// keeps the observed write time. `resumed` marks a turn the restart resumed: only its pool exhaustion notifies the
+  /// parent here, since its other ends are noticed when the resume ends.
+  #[allow(clippy::too_many_arguments)]
   pub fn manager_finish_recorder(
     &self,
     meta: &SessionMetadata,
@@ -2550,6 +2554,7 @@ impl TaskExecutionAdapter {
     raw_log: PathBuf,
     ended_at: Option<UtcDateTime>,
     persist_done: PersistAndBroadcastFn,
+    resumed: bool,
   ) -> TaskFinishCallback {
     let features = Arc::clone(&self.features);
     let dispatch = Arc::clone(&self.dispatch);
@@ -2636,7 +2641,7 @@ impl TaskExecutionAdapter {
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.
-          adapter.auto_quota_failover(&meta, &run_id, &extras).await?;
+          adapter.auto_quota_failover(&meta, &run_id, &extras, resumed).await?;
           Ok(true)
         }
         .await;
@@ -2665,12 +2670,14 @@ impl TaskExecutionAdapter {
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input and launches.
   /// When no member is selectable the turn ends with one error that lists every member. A concrete session records the
   /// member out and ends its turn with the quota error, as every other run does. Each end that leaves the turn failed
-  /// reports the turn's scheduled-trigger inputs to their owner (`report_lost_trigger`).
+  /// reports the turn's scheduled-trigger inputs to their owner (`report_lost_trigger`). A resumed turn whose pool is
+  /// exhausted also tells its parent (`refused_turn`).
   async fn auto_quota_failover(
     &self,
     meta: &SessionMetadata,
     run_id: &str,
     extras: &Map<String, Value>,
+    resumed: bool,
   ) -> anyhow::Result<()> {
     let Some(failure) = auto_quota_failure(extras) else { return Ok(()) };
     let run = self
@@ -2704,6 +2711,9 @@ impl TaskExecutionAdapter {
           )
           .await?;
         tracing::warn!(target: "charliebot_tasks", session_id = %meta.id, run_id, "auto_set_exhausted_mid_turn");
+        if resumed {
+          refused_turn::notify_resumed_turn(&self.features, &meta.id, run_id, &message, true).await?;
+        }
         self.report_lost_trigger(&meta.id, run_id, &message).await
       }
       Failover::NoMember => Ok(()),

@@ -26,8 +26,8 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_registry::backend::{
-  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, Launch, LaunchArgs,
-  LaunchContext, LaunchRefused, MemberFailure, ResumeStyle, Translate, TransportKind,
+  AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env, LaunchArgs, ResumeStyle,
+  Translate, TransportKind,
 };
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_registry::registry::ReattachHold;
@@ -45,12 +45,11 @@ use charliebot_tasks::execution::{TaskExecutionAdapter, is_out_of_space_error};
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
 use charliebot_tasks::recovery::{self, PassCounters};
-use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, LOOP_KIND, LogCapture, LoopClose, LoopMarker, PROBE_KIND, ROTATION_POOL_ID, Scripts, Stack,
-  SyntheticRepo, cold_read_spec, implement_spec, last_child_report, script_option, scripted_type, synthetic_run,
-  task_spec_markdown,
+  SyntheticRepo, cold_read_spec, implement_spec, last_child_report, script_option, scripted_type, stage_raw_error,
+  synthetic_run, task_spec_markdown,
 };
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -1275,18 +1274,7 @@ async fn ending_run(stack: &Stack, node_id: &str, run_id: &str, input_ids: Vec<S
 /// Stage a raw log that ends in the 429 result, with the cursor at the start of that line, as a run whose process died
 /// unseen leaves it. Returns the raw log's write time.
 fn stage_raw_429(run_dir: &Path, age: Duration) -> anyhow::Result<SystemTime> {
-  std::fs::create_dir_all(run_dir)?;
-  let prefix = format!(
-    "{}\n",
-    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "working"}]}})
-  );
-  let result = format!("{}\n", result_429());
-  let raw = run_dir.join(RAW_LOG_NAME);
-  std::fs::write(&raw, format!("{prefix}{result}"))?;
-  std::fs::write(run_dir.join(CURSOR_NAME), prefix.len().to_string())?;
-  let stamped = SystemTime::now() - age;
-  std::fs::OpenOptions::new().write(true).open(&raw)?.set_modified(stamped)?;
-  Ok(stamped)
+  stage_raw_error(run_dir, &result_429(), age)
 }
 
 /// Run one ending case through `entry`. Returns the stack with the manager and worker ids, the run id, and the raw
@@ -2483,60 +2471,6 @@ async fn child_manager_run_error_notifies_the_parent_once() -> anyhow::Result<()
   assert!(content.contains(&run_id), "{content}");
   let run = stack.store().read_run_sync(&child.id, &run_id)?.context("the child's turn is recorded")?;
   assert_eq!(run.error.as_deref(), Some("synthetic turn failure"), "{run:?}");
-  Ok(())
-}
-
-/// A backend type whose every launch is refused on a spent quota, as an account placement refuses one.
-struct SpentQuotaLifecycle;
-
-impl BackendLifecycle for SpentQuotaLifecycle {
-  fn place<'a>(&'a self, _ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
-    Box::pin(async {
-      Err(LaunchRefused { message: "quota exhausted".to_string(), failure: MemberFailure::Quota, resets_at: None })
-    })
-  }
-}
-
-fn register_spent_quota(
-  registry: &mut charliebot_registry::Registry,
-) -> Result<(), charliebot_registry::RegistryError> {
-  registry.backend_type(scripted_type(
-    "spent_quota",
-    BackendTraits {
-      resume: ResumeStyle::CliFlag,
-      restart_reattach: false,
-      preassigned_session_id: false,
-      family_prefix: None,
-      manual_compact: false,
-      compact_hint: None,
-    },
-    Some(Arc::new(SpentQuotaLifecycle)),
-  ))
-}
-
-/// A child manager whose launch is refused on a spent quota sends its parent no notice. The refused turn still posts
-/// its error with the quota mark, so the absence is the gate's doing and not a turn that never failed.
-#[tokio::test]
-#[ignore = "integration"]
-async fn child_manager_quota_end_sends_no_run_error_notice() -> anyhow::Result<()> {
-  let option = BackendOption { backend_type: "spent_quota".to_string(), ..script_option(BACKEND_ID, "exit 0") };
-  let stack =
-    Stack::start_with_package(vec![option], vec![BACKEND_ID.to_string()], ("spent_quota", register_spent_quota))
-      .await?;
-  stack.write_access_key()?;
-  let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
-  let child = stack.node("child", Some(&parent.id), TaskProfile::Manager, None).await?;
-
-  let run_id = launch_manager_turn(&stack, &child.id).await?;
-  settle_manager(&stack, &parent.id).await?;
-  assert!(run_error_notices(&stack, &parent.id, &child.id, &run_id)?.is_empty());
-  let events = stack.run_event_values(&child.id)?;
-  assert!(
-    events
-      .iter()
-      .any(|event| event["type"] == event_types::ASSISTANT_ERROR && event[event_types::QUOTA_EXHAUSTED] == json!(true)),
-    "{events:?}"
-  );
   Ok(())
 }
 

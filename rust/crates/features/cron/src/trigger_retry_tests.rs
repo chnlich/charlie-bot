@@ -192,3 +192,52 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
   let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
   assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("skipped")));
 }
+
+/// A turn lost on a 401 hands its fire's trigger to the owner as a quota end does: the retry is recorded once, at the
+/// next whole minute when the failure names no reset. A lost turn whose trigger is that retry records the fire as
+/// failed, with the reason, and schedules no retry of its own (F2's cron half).
+#[tokio::test]
+async fn a_lost_turn_on_a_401_retries_once_and_a_retry_lost_as_well_is_recorded_failed() {
+  let (_home, features) = feature_context_with_auto(&["member-a"]);
+  install_execution(&features).await;
+  let node = bound_task(&features).await;
+  let scheduler = CronScheduler::new(Arc::clone(&features));
+  scheduler.run_now(TASK).await.ok().expect("the fire is admitted");
+  let trigger = pending_inputs(&features, &node.id).into_iter().next().expect("the fire's input is queued");
+
+  let lost = LostTurn {
+    session_id: node.id.clone(),
+    run_id: "refused-turn".to_string(),
+    triggers: vec![trigger],
+    resets_at: None,
+    reason: "API Error: 401 Unauthorized".to_string(),
+  };
+  trigger_retry::on_lost_turn(&features, lost).await.unwrap();
+  let pending = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap().expect("the lost fire has a retry");
+  assert!(pending.input_id.ends_with(":retry"), "{pending:?}");
+  assert!(pending.resume_at > UtcDateTime::now(), "the retry resumes in the future: {pending:?}");
+
+  // The retry's own turn is lost on the 401 too: the fire is recorded as failed, with the reason, and no second retry
+  // is scheduled.
+  let retry_trigger = json!({"id": pending.input_id.clone()});
+  let lost = LostTurn {
+    session_id: node.id.clone(),
+    run_id: "refused-retry".to_string(),
+    triggers: vec![retry_trigger.into()],
+    resets_at: None,
+    reason: "API Error: 401 Unauthorized".to_string(),
+  };
+  trigger_retry::on_lost_turn(&features, lost).await.unwrap();
+  let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+  assert_eq!(task_slot(&meta, LAST_RUN_STATUS), Some(json!("failed")));
+  let errors = events_of_type(&features, &node.id, event_types::ASSISTANT_ERROR);
+  assert!(
+    errors.iter().any(|error| error
+      .get("content")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|text| text.contains("its retry failed as well: API Error: 401"))),
+    "the failed retry carries the 401: {errors:?}"
+  );
+  let pending_now = trigger_retry::pending_retry(&features, TASK, &node.id).unwrap();
+  assert_eq!(pending_now.map(|retry| retry.input_id), Some(pending.input_id), "no second retry is scheduled");
+}

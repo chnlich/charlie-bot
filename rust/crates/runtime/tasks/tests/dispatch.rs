@@ -850,8 +850,15 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
       })
     })
   };
-  let on_finish =
-    adapter.manager_finish_recorder(&task, "run-turn", &option, PathBuf::from("raw-log.jsonl"), None, persist_done);
+  let on_finish = adapter.manager_finish_recorder(
+    &task,
+    "run-turn",
+    &option,
+    PathBuf::from("raw-log.jsonl"),
+    None,
+    persist_done,
+    false,
+  );
 
   let handled =
     on_finish(Some("native-session".to_string()), 0, Map::new(), make_master_done_event(0, false), None).await.unwrap();

@@ -78,9 +78,14 @@ shutdown and re-attachment into server lifespan.
 - `TaskCompletion::pause_delivery(session, run, RunEnd)` (every run-end pause. A `RunEnd::Live` end notifies the
   initiator once per run when the worker holds pending triggers created by that run's end. A `RunEnd::Replay` end
   decides the same pause and sends no notice.)
-- `TaskCompletion::notify_initiator_of_run_error(session, run, error)` (a child manager's live turn that ended with a
-  non-quota error, a refusal to start the turn included. The initiator gets one notice with the error text and the run
-  id. Nothing runs again.)
+- `TaskCompletion::notify_initiator_of_run_error(session, run, error, consumed, closing)` (a child manager's turn that
+  ended with an error. The initiator gets one notice with the error text, the run id, the inputs the turn consumed and
+  the closing line that says what runs again. Plan 1's live non-quota end passes no consumed inputs and the run-not-rerun
+  closing.)
+- `refused_turn::notify_unstarted_turn` (E: a manager turn that never launched its process and ended on a quota handoff
+  tells its parent, from `report_lost_trigger`)
+- `refused_turn::notify_resumed_turn` (F: a resumed manager turn that ended on an upstream error tells its parent once;
+  a pool member's end is left to its failover, and the exhausted pool of a resumed turn calls it from the finish recorder)
 - `completion::RunEnd` (`Live` or `Replay`)
 - `RunFinishedCompletion for TaskCompletion`
 - `SequenceCompletion for TaskCompletion`
@@ -184,8 +189,8 @@ A re-attached or drained worker run ends through the end handling its first laun
 `resume_worker_run` both call `TaskExecutionAdapter::end_worker_run`, which records the run's end and then takes the
 first-launch follow-up, either the pool failover or the parent report. A re-attached process still alive when its
 follow ends is terminated first. A manager resume whose follow returns an error lands the first launch's failure
-through `land_launch_failure`: the failed end record, the "Turn failed" notice and the node's pending inputs. The
-follow checkpoints a line whose event ended the run as a quota or temporary-unavailable rejection (such as an `is_error`
+through `land_launch_failure`: the failed end record, the "Turn failed" notice and the node's pending inputs. A resumed
+turn that ends on an upstream error tells its parent through `refused_turn::notify_resumed_turn`. The follow checkpoints a line whose event ended the run as a quota or temporary-unavailable rejection (such as an `is_error`
 result with a 429 or 5xx status), so a later boot does not append that line again.
 
 ### Sequence runs whose kind no controller claims

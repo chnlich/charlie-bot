@@ -11,24 +11,22 @@ use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 
 use crate::execution::TaskExecutionAdapter;
+use crate::refused_turn;
 
 impl TaskExecutionAdapter {
-  /// Hand the scheduled-trigger inputs that run `run_id` claimed to the registered owner, when the run's turn ended on
-  /// a quota error. A run that claimed no trigger, or a server with no owner registered, reports nothing.
+  /// Report a manager turn that ended on a quota error. A turn that never launched its process tells its parent first
+  /// (`refused_turn`). Then the scheduled-trigger inputs that run `run_id` claimed go to the registered owner. A run
+  /// that claimed no trigger, or a server with no owner registered, hands nothing over.
   pub(crate) async fn report_lost_trigger(&self, session_id: &str, run_id: &str, reason: &str) -> anyhow::Result<()> {
-    let Some(on_lost) = self.features.registry.lost_trigger_observer() else { return Ok(()) };
     let run = self
       .features
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow::anyhow!("run {run_id} does not exist in session {session_id}"))?;
-    let triggers: Vec<ChatEvent> = self
-      .features
-      .store
-      .load_all_facts(session_id)?
-      .into_iter()
-      .filter(|event| is_claimed_trigger(event, &run.input_event_ids))
-      .collect();
+    let inputs = refused_turn::claimed_inputs(&self.features, session_id, &run)?;
+    refused_turn::notify_unstarted_turn(&self.features, session_id, &run, reason, &inputs).await?;
+    let Some(on_lost) = self.features.registry.lost_trigger_observer() else { return Ok(()) };
+    let triggers: Vec<ChatEvent> = inputs.into_iter().filter(is_scheduled_trigger).collect();
     if triggers.is_empty() {
       return Ok(());
     }
@@ -49,8 +47,7 @@ impl TaskExecutionAdapter {
   }
 }
 
-/// Whether `event` is a scheduled-trigger input that the run claimed.
-fn is_claimed_trigger(event: &CompactValue, claimed: &[String]) -> bool {
+/// Whether `event` is a scheduled-trigger input.
+fn is_scheduled_trigger(event: &ChatEvent) -> bool {
   event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
-    && event.get("id").and_then(CompactValue::as_str).is_some_and(|id| claimed.iter().any(|input| input == id))
 }

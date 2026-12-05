@@ -1442,6 +1442,26 @@ impl Stack {
   }
 }
 
+/// Stage a raw log whose last line is the result event `result`, with the cursor at the start of that line, as a run
+/// whose process died unseen leaves it. The log's write time is `age` before now, and the function returns that time.
+pub fn stage_raw_error(
+  run_dir: &Path,
+  result: &serde_json::Value,
+  age: std::time::Duration,
+) -> anyhow::Result<std::time::SystemTime> {
+  std::fs::create_dir_all(run_dir)?;
+  let prefix = format!(
+    "{}\n",
+    serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "working"}]}})
+  );
+  let raw = run_dir.join(run_records::RAW_LOG_NAME);
+  std::fs::write(&raw, format!("{prefix}{result}\n"))?;
+  std::fs::write(run_dir.join(run_records::CURSOR_NAME), prefix.len().to_string())?;
+  let stamped = std::time::SystemTime::now() - age;
+  std::fs::OpenOptions::new().write(true).open(&raw)?.set_modified(stamped)?;
+  Ok(stamped)
+}
+
 /// Poll until `condition` holds, failing after ten seconds.
 pub async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

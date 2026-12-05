@@ -26,8 +26,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use crate::backend_retry;
-use crate::completion::TaskCompletion;
+use crate::completion::{RUN_NOT_RERUN_CLOSING, TaskCompletion};
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
+use crate::refused_turn;
 use crate::run_support::{
   extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel, subprocess_buffer_bytes,
 };
@@ -331,7 +332,8 @@ async fn report_turn_error_and_salvage(
 }
 
 /// Tell a child manager's parent that the live turn `item` ended with `message`. A root session has no parent to tell.
-/// A quota end sends none. The notice's id is the run's, so a second end of the same run admits no second notice.
+/// A quota end sends none here; `refused_turn` tells the parent of a quota end that never launched. The notice's id is
+/// the run's, so a second end of the same run admits no second notice.
 async fn notify_parent_of_run_error(
   item: &WorkItem,
   message: &str,
@@ -342,7 +344,9 @@ async fn notify_parent_of_run_error(
     return Ok(());
   }
   let completion = item.callbacks.features.startup.require::<TaskCompletion>()?;
-  completion.notify_initiator_of_run_error(&metadata.id, &item.task_run.run_id, message).await?;
+  completion
+    .notify_initiator_of_run_error(&metadata.id, &item.task_run.run_id, message, &[], RUN_NOT_RERUN_CLOSING)
+    .await?;
   Ok(())
 }
 
@@ -1010,10 +1014,13 @@ pub(crate) async fn run_cc(
     tracing::info!(target: "charliebot_tasks", session = %session_id, exit_code, finish_extras = ?finish_extras, "master_cc_finished");
   }
   // This turn's end is live: its process ended under this server. A restart resumes a turn through resume_cc, which
-  // sends no notice. The notice follows the unread mark. The parent's dispatch only schedules the parent's turn, so
-  // this turn does not wait for that turn to end.
+  // sends its own notice (`refused_turn`). The notice follows the unread mark. The parent's dispatch only schedules
+  // the parent's turn, so this turn does not wait for that turn to end. The quota verdict is the finish extras': it
+  // reads a quota end from the message, where `quota_exhausted` reads only a refused launch, so a mid-run quota end
+  // stays silent as plan 1 states.
+  let quota_end = finish_extras.get(FINISH_QUOTA_EXHAUSTED).and_then(Value::as_bool).unwrap_or(false);
   if !pool_member_end && let Some(message) = error_msg.as_deref() {
-    notify_parent_of_run_error(process.item, message, quota_exhausted).await?;
+    notify_parent_of_run_error(process.item, message, Some(quota_end)).await?;
   }
   let cc_session_id = cc_session_id.lock().expect("session id mutex is not poisoned").clone();
   Ok(MasterRunOutcome {
@@ -1460,6 +1467,14 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
   }
   if !let_go {
     mark_turn_end_unread(item, error_msg.as_deref(), exit_code, &finish_extras).await?;
+  }
+  // The parent hears a resumed turn's upstream end once (`refused_turn`). A pool member's end belongs to its failover,
+  // which tells the parent only when the pool is exhausted.
+  if !is_pool_member_failure_end(&item.cfg, &metadata, &finish_extras)
+    && let Some(message) = error_msg.as_deref()
+  {
+    let handed_off = finish_extras.contains_key(FINISH_ERROR_MESSAGE);
+    refused_turn::notify_resumed_turn(&features, &session_id, &resume_run_id, message, handed_off).await?;
   }
   tracing::info!(target: "charliebot_tasks", session = %metadata.id, exit_code, finish_extras = ?finish_extras, "master_cc_resume_finished");
   Ok(MasterRunOutcome {

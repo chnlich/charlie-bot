@@ -10,6 +10,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling, Pool
 use charliebot_core::event_types;
 use charliebot_registry::registry::{MemberReading, MemberWindow};
 use charliebot_registry::{RegisterFn, Registry, RegistryError};
+use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
@@ -18,7 +19,9 @@ use charliebot_tasks::handoff;
 use charliebot_tasks::master_queue::PersistAndBroadcastFn;
 use charliebot_tasks::master_run::{FINISH_ERROR_MESSAGE, FINISH_FAILURE_REASON, FINISH_QUOTA_EXHAUSTED};
 use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME};
-use charliebot_tasks::test_support::recovery_support::{BACKEND_TYPE, Stack, script_option, synthetic_run};
+use charliebot_tasks::test_support::recovery_support::{
+  BACKEND_TYPE, Stack, script_option, settle_until, synthetic_run,
+};
 use serde_json::{Map, Value, json};
 
 const MEMBER_A: &str = "member-a";
@@ -347,16 +350,17 @@ fn put_every_member_out(stack: &Stack) -> anyhow::Result<()> {
   record_out(stack, MEMBER_B, Some(reset))
 }
 
-/// Pool cooling: a child manager whose pool has every member out ends its turn with the exhausted error. That end is
-/// not a refusal, so its parent hears nothing.
+/// E1: a child manager whose pool has every member out at turn start ends its turn with the exhausted error, and its
+/// parent hears it once. The turn never launched a process, so the notice names the exhausted pool and the input the
+/// turn consumed.
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_exhausted_child_manager_turn_sends_its_parent_no_notice() -> anyhow::Result<()> {
+async fn an_exhausted_child_manager_turn_notifies_its_parent_once() -> anyhow::Result<()> {
   let stack = auto_stack(&success_script(), &success_script()).await?;
   let parent = auto_session(&stack, "auto-parent").await?;
   let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
   put_every_member_out(&stack)?;
-  dispatch_turn(&stack, &child.id).await?;
+  let run_id = dispatch_turn(&stack, &child.id).await?;
   settle(&stack, &child.id).await?;
 
   let errors = stack
@@ -366,9 +370,70 @@ async fn an_exhausted_child_manager_turn_sends_its_parent_no_notice() -> anyhow:
     .collect::<Vec<_>>();
   assert_eq!(errors.len(), 1, "the exhausted turn ends with one error: {errors:?}");
   assert_eq!(errors[0]["quota_exhausted"], json!(true));
+  let content = run_error_notice_text(&stack, &parent.id, &child.id, &run_id).await?;
+  assert!(content.contains("has no selectable member"), "{content}");
+  assert!(content.contains(&format!("- {} ", event_types::USER)), "{content}");
+  assert!(content.contains("fix the failing test"), "{content}");
+  Ok(())
+}
+
+/// E9: an exhausted turn that claimed a scheduled trigger names the cron owner's retry as the notice's closing line.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_exhausted_child_manager_turn_with_a_trigger_names_the_cron_retry() -> anyhow::Result<()> {
+  let stack = auto_stack(&success_script(), &success_script()).await?;
+  let parent = auto_session(&stack, "auto-parent").await?;
+  let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
+  put_every_member_out(&stack)?;
+  stack
+    .dispatch
+    .admit_input(&child.id, event_types::SCHEDULED_TRIGGER, "scheduled check", control_events::ACTOR_SYSTEM, json!({}))
+    .await?;
+  let run_id = dispatch_turn(&stack, &child.id).await?;
+  settle(&stack, &child.id).await?;
+
+  let content = run_error_notice_text(&stack, &parent.id, &child.id, &run_id).await?;
+  assert!(content.contains(&format!("- {} ", event_types::SCHEDULED_TRIGGER)), "{content}");
+  assert!(content.contains(charliebot_tasks::completion::TRIGGER_RETRY_CLOSING), "{content}");
+  Ok(())
+}
+
+/// E6: a pool with one member out still runs the turn on the other member, so the parent hears nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_turn_with_one_member_out_runs_on_the_other_and_notifies_no_one() -> anyhow::Result<()> {
+  let stack = auto_stack(&success_script(), &success_script()).await?;
+  let parent = auto_session(&stack, "auto-parent").await?;
+  let child = auto_session_under(&stack, "auto-child", Some(&parent.id)).await?;
+  record_out(&stack, MEMBER_A, Some(UtcDateTime::parse("2999-01-02T03:04:05Z")?))?;
+  dispatch_turn(&stack, &child.id).await?;
+  let runs = settle(&stack, &child.id).await?;
+
+  let run = runs.last().ok_or_else(|| anyhow::anyhow!("the child ran no turn"))?;
+  assert_eq!(run.backend.as_deref(), Some(MEMBER_B), "{run:?}");
   let parent_events = stack.run_event_values(&parent.id)?;
   assert!(!parent_events.iter().any(|event| event["type"] == event_types::AGENT_MESSAGE), "{parent_events:?}");
   Ok(())
+}
+
+/// The text of the one run-error notice that `parent_id` holds for one run of `child_id`. The notice lands after the
+/// run's terminal fact, so this waits for it.
+async fn run_error_notice_text(stack: &Stack, parent_id: &str, child_id: &str, run_id: &str) -> anyhow::Result<String> {
+  let notice_id = control_events::stable_run_error_notice_id(child_id, run_id);
+  let notices = |stack: &Stack| -> anyhow::Result<Vec<Value>> {
+    Ok(
+      stack
+        .run_event_values(parent_id)?
+        .into_iter()
+        .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["id"].as_str() == Some(notice_id.as_str()))
+        .collect(),
+    )
+  };
+  settle_until(|| Ok(!notices(stack)?.is_empty())).await?;
+  let found = notices(stack)?;
+  anyhow::ensure!(found.len() == 1, "the parent holds one notice for the run: {found:?}");
+  let text = found[0]["content"].as_str().ok_or_else(|| anyhow::anyhow!("the notice carries no text: {found:?}"))?;
+  Ok(text.to_string())
 }
 
 /// Test ③: with every member out, the turn ends with one error that lists each member.
@@ -564,7 +629,7 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
       }) as futures_util::future::BoxFuture<'static, anyhow::Result<()>>
     })
   };
-  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done);
+  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done, false);
   let extras = Map::from_iter([
     (FINISH_QUOTA_EXHAUSTED.to_string(), json!(true)),
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),

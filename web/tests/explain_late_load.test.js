@@ -10,7 +10,7 @@ const {readPackageStatic, runIconModule} = require('./read_static');
 
 const EXPLAIN_JS = readPackageStatic('features', 'explain', 'explain.js');
 
-function load({readyState = 'complete', sessionId = 'sid-1', statuses = {}, button = null} = {}) {
+function load({readyState = 'complete', sessionId = 'sid-1', statuses = {}, button = null, ratingButton = null} = {}) {
   const inserted = [];
   const repainted = [];
   const statusFetches = [];
@@ -18,7 +18,7 @@ function load({readyState = 'complete', sessionId = 'sid-1', statuses = {}, butt
   let separatorButton = null;
   const group = {
     dataset: {roundEventIndex: '7'},
-    querySelector: () => null,
+    querySelector: (selector) => (ratingButton !== null && selector === '[data-round-rating]' ? ratingButton : null),
     insertAdjacentHTML(position, html) {
       inserted.push({position, html});
     },
@@ -61,10 +61,20 @@ function load({readyState = 'complete', sessionId = 'sid-1', statuses = {}, butt
 test('a module that lands on a parsed document adds its button to the rendered rounds', () => {
   const {inserted, repainted} = load();
   assert.equal(inserted.length, 1);
-  assert.equal(inserted[0].position, 'afterbegin');
+  assert.equal(inserted[0].position, 'beforeend');
   assert.match(inserted[0].html, /class="explain-toggle/);
   assert.match(inserted[0].html, /explainSession\('sid-1', 7\)/);
   assert.equal(repainted.length, 1);
+});
+
+test('a module that lands on a rendered round with rating buttons puts its button before them', () => {
+  // A fresh group orders its buttons as the separator buttons registered, then the ratings; the late button keeps that order.
+  const inserted = [];
+  const ratingButton = {insertAdjacentHTML(position, html) { inserted.push({position, html, on: 'rating'}); }};
+  load({ratingButton});
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].on, 'rating');
+  assert.equal(inserted[0].position, 'beforebegin');
 });
 
 test('a module that lands on a parsed document reads the shown session statuses itself', () => {

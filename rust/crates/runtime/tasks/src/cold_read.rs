@@ -28,6 +28,8 @@ const SYSTEM_SECTION: &str = "system_prompt";
 const QUESTIONS_SECTION: &str = "questions";
 const ASK_SYSTEM_SECTION: &str = "ask_system_prompt";
 const ASK_QUESTIONS_SECTION: &str = "ask_questions";
+const ASK_OPTIONAL_SYSTEM_SECTION: &str = "ask_optional_system_prompt";
+const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
 const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
 const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
@@ -49,6 +51,7 @@ pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 pub const PAGE: &str = "page";
 pub const REPLY: &str = "reply";
 pub const ASK: &str = "ask";
+pub const ASK_OPTIONAL: &str = "ask_optional";
 pub const SETTLE: &str = "settle";
 pub const REMAINING: &str = "remaining";
 pub const NOW: &str = "now";
@@ -78,7 +81,7 @@ pub struct ColdReadRow {
 }
 
 /// The registry: every command-side cold read, one row each.
-pub const REGISTRY: [ColdReadRow; 6] = [
+pub const REGISTRY: [ColdReadRow; 7] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -96,6 +99,12 @@ pub const REGISTRY: [ColdReadRow; 6] = [
     system_section: ASK_SYSTEM_SECTION,
     questions_section: ASK_QUESTIONS_SECTION,
     refusal: RefusalRule::RequireRecord,
+  },
+  ColdReadRow {
+    name: ASK_OPTIONAL,
+    system_section: ASK_OPTIONAL_SYSTEM_SECTION,
+    questions_section: ASK_OPTIONAL_QUESTIONS_SECTION,
+    refusal: RefusalRule::RefuseOnFindings,
   },
   ColdReadRow {
     name: SETTLE,
@@ -861,6 +870,7 @@ mod tests {
       (PAGE, RefusalRule::None),
       (REPLY, RefusalRule::HoldOnFindings),
       (ASK, RefusalRule::RequireRecord),
+      (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
       (REMAINING, RefusalRule::RequireRecordSinceInput),
       (NOW, RefusalRule::RefuseOnFindings),

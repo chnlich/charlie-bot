@@ -402,6 +402,7 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_the_cli_status_set_does_not_start_a_cold_read_after_a_link_rejection",
   "test_the_cli_status_set_stops_on_missing_context_before_calling_a_light_backend",
   "test_the_cli_status_set_reads_and_records_each_unread_item_then_exits_three_before_storing",
+  "test_the_cli_status_set_refuses_an_optional_waiting_item_with_exit_three_and_stores_nothing",
   "test_the_cli_status_set_reads_the_kept_items_then_exits_three_before_storing",
   "test_the_cli_status_set_reads_the_remaining_list_then_exits_three_before_storing",
   "test_the_cli_status_set_reads_the_kept_items_and_the_remaining_list_in_one_probe_then_exits_three",

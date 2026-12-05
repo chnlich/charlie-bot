@@ -1,13 +1,14 @@
 //! The `web` verbs: record a web reply, print the For-you layer, and set, confirm or
 //! show the session status.
 //!
-//! `status set` runs the fork assertions of each unread item's linked page, cold-reads a changed Now line, cold-reads
-//! each unread Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record
-//! before it stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked
-//! against this session's report sources (`now_claim`). Each probe goes to the light backends in pool rotation, and
-//! each answer is recorded with one `cold-read-check` event named by its registry row. When a page fails its fork
-//! assertions, Now has findings, a report claim has no source, or any item, kept list or Remaining list was read, the
-//! status is not stored: the verb exits 3 so the caller revises and runs it again.
+//! `status set` runs the fork assertions of each unread item's linked page, and refuses an unread item whose `text`
+//! or `context` reads as optional or as proceeding by default. It then cold-reads a changed Now line and each unread
+//! Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record before it
+//! stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked against this
+//! session's report sources (`now_claim`). Each probe goes to the light backends in pool rotation, and each answer is
+//! recorded with one `cold-read-check` event named by its registry row. When a page fails its fork assertions, an item
+//! reads as optional, Now has findings, a report claim has no source, or any item, kept list or Remaining list was
+//! read, the status is not stored: the verb exits 3 so the caller revises and runs it again.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -25,7 +26,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::{cold_read, cold_read_answer};
+use charliebot_tasks::{cold_read, cold_read_answer, cold_read_optional};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
@@ -256,6 +257,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let host = lazy_host.get().map_err(anyhow_exit)?;
   if !unread.is_empty() {
     gate_fork_assertions(host, unread)?;
+    gate_optional_items(host, unread)?;
   }
   let mut now_findings = Vec::new();
   let mut now_claims = Vec::new();
@@ -506,6 +508,36 @@ fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit>
     std::process::exit(3);
   }
   Ok(())
+}
+
+/// The gate before the cold reads: each unread item's `text` and `context` must not read as optional or as proceeding
+/// by default. A quoted phrase refuses the status before any item is recorded.
+fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> {
+  let mut findings = Vec::new();
+  for item in unread {
+    let text = text_repr::value_str(field(item, "text")?);
+    let probe = block_on(cold_read_optional::probe(host, item))?.map_err(anyhow_exit)?;
+    let Some(answer) = probe.answer else {
+      for (backend, error) in &probe.attempts {
+        eprintln!("attempt {backend} failed: {error}");
+      }
+      if probe.attempts.is_empty() {
+        eprintln!("No light backend was available for this item.");
+      }
+      std::process::exit(1);
+    };
+    for phrase in cold_read_optional::findings(&answer).map_err(anyhow_exit)? {
+      findings.push(format!("FAIL Waiting on you ({text}): {phrase}"));
+    }
+  }
+  if findings.is_empty() {
+    return Ok(());
+  }
+  for finding in &findings {
+    println!("{finding}");
+  }
+  println!("Nothing was stored.");
+  std::process::exit(3);
 }
 
 fn status_confirm() -> Result<(), CliExit> {

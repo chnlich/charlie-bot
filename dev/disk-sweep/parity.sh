@@ -18,7 +18,8 @@
 #   drift      one of its entries has a ctime later than the comparison start (D4). Not compared.
 #   excluded   it lies under the reference program's own directory. Not compared; the report counts it.
 #   reference-only (the reference selects, the new side keeps):
-#     D1       the new side's kept row names the path as kept by a pending trigger, a cron file or the host config.
+#     D1       the new side's kept row names the path as kept by a pending trigger, the host config, a cron
+#              file, a systemd unit or a crontab.
 #     D10      the new side's kept row names the session or run record that resumes the transcript.
 #     D5       a name-matched rebuildable entry with neither pyvenv.cfg nor .git: the narrowed class 3.
 #     D6       its tree holds a socket file, which the new side's socket guard keeps.
@@ -297,7 +298,8 @@ classify_ref_only() {
     record drift "$cls" "$path" 'changed after the comparison started (D4)'
   elif kept_lookup "$cls" "$path"; then
     if [ "$KEPT_GUARD" = reference ]; then
-      record D1 "$cls" "$path" "the new side keeps it: a pending trigger, cron file or host config names it: $KEPT_RECORD"
+      record D1 "$cls" "$path" \
+        "the new side keeps it: a pending trigger, host config, cron file, unit or crontab names it: $KEPT_RECORD"
     else
       record D10 "$cls" "$path" "the new side keeps it: the resume record $KEPT_RECORD names its session"
     fi

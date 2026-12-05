@@ -34,6 +34,8 @@ pub struct SweepRoots {
   pub records_dir: PathBuf,
   /// The profile home. The standing classes' guards read its sessions, pending triggers, host config and cron files.
   pub charliebot_home: PathBuf,
+  /// The host's services the guards read: its systemd units and crontabs.
+  pub host_services: standing::HostServices,
   /// The `disk_sweep:` section: its standing classes, `task_worktrees`, and its `reference_command`, which runs once
   /// per scan.
   pub disk_sweep: DiskSweepConfig,
@@ -47,6 +49,7 @@ impl SweepRoots {
       proc_root: PathBuf::from(proc_identity::PROC_ROOT),
       records_dir: records::dir_in(&cfg.charliebot_home),
       charliebot_home: cfg.charliebot_home.clone(),
+      host_services: standing::host_services(),
       disk_sweep: cfg.section::<DiskSweepConfig>(config::NAME).clone(),
     }
   }
@@ -337,7 +340,12 @@ struct ScanResult {
 
 fn scan(roots: SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -> Result<ScanResult> {
   // First, so a standing class that fails its guards stops the whole run before any worktree is looked at.
-  let inputs = standing::Inputs { now, uid: standing::current_uid(), home: roots.charliebot_home.clone() };
+  let inputs = standing::Inputs {
+    now,
+    uid: standing::current_uid(),
+    home: roots.charliebot_home.clone(),
+    services: roots.host_services.clone(),
+  };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
   let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
   let mut unreadable = HashSet::new();

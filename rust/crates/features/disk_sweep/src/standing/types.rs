@@ -10,13 +10,28 @@ use super::kept::Kept;
 use crate::config::ClassName;
 
 /// What a selection reads besides the config: the time the age lines are measured at, the uid whose `tmp` entries it
-/// admits, and the profile home. The guards read the home's sessions, pending triggers, host config and cron files.
-/// The caller passes the real values; a test passes its own.
+/// admits, the profile home, and the host's services. The guards read the home's sessions, pending triggers, host
+/// config and cron files, and the services' systemd units and crontabs. The caller passes the real values; a test
+/// passes its own.
 #[derive(Clone, Debug)]
 pub struct Inputs {
   pub now: DateTime<Utc>,
   pub uid: u32,
   pub home: PathBuf,
+  pub services: HostServices,
+}
+
+/// The places of the host's services that the reference guard reads: the user's home, the system's configuration
+/// directory and the user's crontab command. A test points each at its own fixture.
+#[derive(Clone, Debug)]
+pub struct HostServices {
+  /// The user's home: what `%h` in a unit file, and `~/`, `$HOME` and `${HOME}` in a crontab, name. The user's units
+  /// are read from under it.
+  pub user_home: PathBuf,
+  /// The system's configuration directory, `/etc` on a host. The system's units and crontabs are read from under it.
+  pub etc_dir: PathBuf,
+  /// The shell command that prints the user's crontab. It runs with `LC_ALL=C`.
+  pub crontab_command: String,
 }
 
 /// A path that a class admits and whose guards, age line and proof keep.

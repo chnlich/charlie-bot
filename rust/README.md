@@ -193,7 +193,7 @@ rust/
 - `diag` — the write-only client timing telemetry route
 - `diff_view` — the `/diff` page and the `/api/git` routes it calls
 - `discord` — the Discord gateway service, internal routes and thread reply verbs
-- `disk_sweep` — the daily handler and its delete stage, the `task_worktrees` cleanup and its safety checks, the `disk_sweep:` config section, the standing classes that section's `classes` names (`standing/`: selection, guards, and the per-path delete; the `transcripts` class keeps each transcript a session resumes and each path a pending trigger, a cron file or the host config names), the per-path records, and the read-only `disk-sweep list` verb
+- `disk_sweep` — the daily handler and its delete stage, the `task_worktrees` cleanup and its safety checks, the `disk_sweep:` config section, the standing classes that section's `classes` names (`standing/`: selection, guards, and the per-path delete; the reference guard keeps each path a pending trigger, the host config, a cron file, a systemd unit or a crontab names, and the `transcripts` class keeps each transcript a session resumes), the per-path records, and the read-only `disk-sweep list` verb
 - `drafts` — the approval card of a message or publication in the operator's name, and the operator-only send route
 - `explain` — the explain button's routes and their background generation
 - `failure_triage` — the failure-triage scan: failed runs and error logs grouped by signature, judged in code and by one model one-shot

@@ -11,7 +11,7 @@ use crate::config::ClassName;
 pub enum Guard {
   /// A session or run record names the transcript's resume id.
   Resume,
-  /// A pending trigger, a cron file or the host config names the path.
+  /// A pending trigger, the host config, a cron file, a systemd unit or a crontab names the path.
   Reference,
 }
 

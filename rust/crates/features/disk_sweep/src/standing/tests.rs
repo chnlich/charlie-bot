@@ -14,7 +14,8 @@ use tempfile::{TempDir, tempdir};
 use super::deadline::{Deadline, StepClock};
 use super::records::{PathOutcome, PathResult};
 use super::{
-  ApplyContext, Candidate, ClassSelection, Guard, Inputs, apply, current_uid, select as select_with_deadline,
+  ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply, current_uid,
+  select as select_with_deadline,
 };
 use crate::config::{ClassName, DiskSweepConfig};
 
@@ -29,9 +30,15 @@ fn fixed_inputs() -> Inputs {
   inputs_at(Path::new(EMPTY_HOME))
 }
 
-/// The inputs of a selection whose profile home is `home`.
+/// The crontab command of a user with no crontab, as `crontab -l` reports it.
+const NO_CRONTAB: &str = "echo 'no crontab for test' >&2; exit 1";
+
+/// The inputs of a selection whose profile home is `home`. The user's home is `home` too and `/etc` is
+/// `home/etc`, so no unit file or system crontab exists for the guards to read, and the user has no crontab.
 fn inputs_at(home: &Path) -> Inputs {
-  Inputs { now: fixed_now(), uid: current_uid(), home: home.to_path_buf() }
+  let services =
+    HostServices { user_home: home.to_path_buf(), etc_dir: home.join("etc"), crontab_command: NO_CRONTAB.to_string() };
+  Inputs { now: fixed_now(), uid: current_uid(), home: home.to_path_buf(), services }
 }
 
 /// A deadline that never passes in these tests.
@@ -911,6 +918,10 @@ fn transcripts_section(roots: &[PathBuf]) -> DiskSweepConfig {
 /// A step that breaks one record of a fixture home, named by the home directory it receives.
 type Break = fn(&Path);
 
+/// A step that writes one unreadable host file under the user's home or `/etc`, given as its two paths, and returns the
+/// crontab command the host then uses.
+type HostBreak = fn(&Path, &Path) -> String;
+
 /// A codex rollout file named by `id` under `sessions`, last changed `days` days before the fixed clock.
 fn codex_rollout(sessions: &Path, id: &str, days: i64) -> PathBuf {
   let directory = sessions.join("2026").join("11").join("01");
@@ -1164,4 +1175,150 @@ fn test_paths_named_by_a_pending_trigger_a_cron_prompt_or_a_login_command_are_ke
   ];
   kept_expected.sort();
   assert_eq!(kept_rows(&selections, ClassName::ScriptsDirs), kept_expected);
+}
+
+/// The `scripts` directory of the user home `user`, with one tree five days old for each of `names`.
+fn scripts_with_old_trees(user: &Path, names: &[&str]) -> PathBuf {
+  let scripts = user.join("scripts");
+  for name in names {
+    set_tree_mtime(&make_tree(&scripts.join(name)), days_before_now(5));
+  }
+  scripts
+}
+
+/// The inputs of a host whose user's home is `user`, whose `/etc` is `etc`, and whose crontab command is
+/// `crontab_command`. The profile home is `home`.
+fn host_inputs(home: &Path, user: &Path, etc: &Path, crontab_command: String) -> Inputs {
+  let services = HostServices { user_home: user.to_path_buf(), etc_dir: etc.to_path_buf(), crontab_command };
+  Inputs { services, ..inputs_at(home) }
+}
+
+#[test]
+fn test_a_systemd_unit_naming_a_scripts_dir_through_the_home_specifier_keeps_it_and_names_the_unit() {
+  let (base, _root) = temp_root();
+  let user = base.path().join("user");
+  let scripts = scripts_with_old_trees(&user, &["x", "xy"]);
+  let units = user.join(".config/systemd/user");
+  fs::create_dir_all(&units).unwrap();
+  let unit = units.join("aigw-forwarder.service");
+  fs::write(&unit, "[Service]\nExecStart=%h/scripts/x/run.py\n").unwrap();
+
+  let inputs = host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("xy")]);
+  assert_eq!(kept_rows(&selections, ClassName::ScriptsDirs), vec![(scripts.join("x"), Guard::Reference, unit)]);
+}
+
+#[test]
+fn test_drop_ins_wants_links_and_system_units_keep_the_paths_they_name_and_other_files_do_not() {
+  let (base, _root) = temp_root();
+  let user = base.path().join("user");
+  let etc = base.path().join("etc");
+  let scripts = scripts_with_old_trees(&user, &["b", "c", "d", "e", "g"]);
+  let units = user.join(".config/systemd/user");
+  // A `.conf` drop-in under `<unit>.d` is read. A file in the unit directory that is no unit file is not.
+  fs::create_dir_all(units.join("b.service.d")).unwrap();
+  fs::write(units.join("b.service.d/override.conf"), "[Service]\nWorkingDirectory=%h/scripts/b\n").unwrap();
+  fs::write(units.join("c.service"), "[Service]\nExecStart=%h/scripts/c/run\n").unwrap();
+  fs::write(units.join("notes.txt"), "%h/scripts/e\n").unwrap();
+  // A `*.wants` link is read as the unit it points to, here a unit outside every unit directory.
+  let linked = base.path().join("lib").join("g.service");
+  fs::create_dir_all(linked.parent().unwrap()).unwrap();
+  fs::write(&linked, "[Service]\nExecStart=%h/scripts/g/run\n").unwrap();
+  fs::create_dir_all(units.join("default.target.wants")).unwrap();
+  let wants = units.join("default.target.wants/g.service");
+  symlink(&linked, &wants).unwrap();
+  // A unit in the system directory is read from `/etc/systemd/system`.
+  fs::create_dir_all(etc.join("systemd/system")).unwrap();
+  let system_unit = etc.join("systemd/system/d.service");
+  fs::write(&system_unit, "[Service]\nExecStart=%h/scripts/d/x.sh\n").unwrap();
+
+  let inputs = host_inputs(&base.path().join("home"), &user, &etc, NO_CRONTAB.to_string());
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("e")]);
+  assert_eq!(
+    kept_rows(&selections, ClassName::ScriptsDirs),
+    vec![
+      (scripts.join("b"), Guard::Reference, units.join("b.service.d/override.conf")),
+      (scripts.join("c"), Guard::Reference, units.join("c.service")),
+      (scripts.join("d"), Guard::Reference, system_unit),
+      (scripts.join("g"), Guard::Reference, wants),
+    ]
+  );
+}
+
+#[test]
+fn test_the_user_crontab_and_the_system_crontabs_keep_the_paths_they_name_through_the_home() {
+  let (base, _root) = temp_root();
+  let user = base.path().join("user");
+  let etc = base.path().join("etc");
+  let scripts = scripts_with_old_trees(&user, &["f", "g", "h", "y"]);
+  // The user's crontab comes from its command, here a file's text: `$HOME` names the user's home.
+  let crontab = base.path().join("crontab.txt");
+  fs::write(&crontab, "0 3 * * * $HOME/scripts/y/job.sh\n").unwrap();
+  let command = format!("cat '{}'", crontab.display());
+  fs::create_dir_all(etc.join("cron.d")).unwrap();
+  let system_crontab = etc.join("crontab");
+  fs::write(&system_crontab, "0 4 * * * root ${HOME}/scripts/f/run.sh\n").unwrap();
+  let cron_file = etc.join("cron.d/g-job");
+  fs::write(&cron_file, "*/5 * * * * root ~/scripts/g/tick.sh\n").unwrap();
+
+  let inputs = host_inputs(&base.path().join("home"), &user, &etc, command.clone());
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("h")]);
+  assert_eq!(
+    kept_rows(&selections, ClassName::ScriptsDirs),
+    vec![
+      (scripts.join("f"), Guard::Reference, system_crontab),
+      (scripts.join("g"), Guard::Reference, cron_file),
+      (scripts.join("y"), Guard::Reference, PathBuf::from(command)),
+    ]
+  );
+}
+
+#[test]
+fn test_an_unreadable_unit_or_crontab_fails_the_run_and_missing_ones_name_nothing() {
+  // With no unit directory, no `/etc/cron.d` and no `/etc/crontab`, and a user with no crontab, nothing is named.
+  let (base, _root) = temp_root();
+  let user = base.path().join("user");
+  let scripts = scripts_with_old_trees(&user, &["old"]);
+  let inputs = host_inputs(&base.path().join("home"), &user, &base.path().join("etc"), NO_CRONTAB.to_string());
+  let selections = select(&section_for("scripts_dirs", &[&scripts], 72), inputs).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![scripts.join("old")]);
+
+  let breaks: [(&str, HostBreak); 5] = [
+    ("a unit file that is a dangling link", |user: &Path, _etc: &Path| {
+      let units = user.join(".config/systemd/user");
+      fs::create_dir_all(&units).unwrap();
+      symlink(units.join("missing.service"), units.join("broken.service")).unwrap();
+      NO_CRONTAB.to_string()
+    }),
+    ("a unit file that is not text", |user: &Path, _etc: &Path| {
+      let units = user.join(".config/systemd/user");
+      fs::create_dir_all(&units).unwrap();
+      fs::write(units.join("bad.service"), [0xff, 0xfe]).unwrap();
+      NO_CRONTAB.to_string()
+    }),
+    ("a system drop-in that is not text", |_user: &Path, etc: &Path| {
+      let dropin = etc.join("systemd/system/x.service.d");
+      fs::create_dir_all(&dropin).unwrap();
+      fs::write(dropin.join("a.conf"), [0xff]).unwrap();
+      NO_CRONTAB.to_string()
+    }),
+    ("a cron.d file that is not text", |_user: &Path, etc: &Path| {
+      fs::create_dir_all(etc.join("cron.d")).unwrap();
+      fs::write(etc.join("cron.d/bad"), [0xff]).unwrap();
+      NO_CRONTAB.to_string()
+    }),
+    ("a crontab command that fails", |_user: &Path, _etc: &Path| "echo boom >&2; exit 2".to_string()),
+  ];
+  for (name, break_read) in breaks {
+    let (base, _root) = temp_root();
+    let user = base.path().join("user");
+    let etc = base.path().join("etc");
+    let scripts = scripts_with_old_trees(&user, &["old"]);
+    let crontab_command = break_read(&user, &etc);
+    let inputs = host_inputs(&base.path().join("home"), &user, &etc, crontab_command);
+    assert!(select(&section_for("scripts_dirs", &[&scripts], 72), inputs).is_err(), "{name} fails the run");
+  }
 }

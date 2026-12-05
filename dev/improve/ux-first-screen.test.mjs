@@ -8,10 +8,12 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { relayNewerEvent } from './ux-first-screen.mjs';
 import { judge } from './ux-first-screen-judge.mjs';
 
 const QUIET_MS = 3000;
@@ -107,4 +109,52 @@ test('a line that hides after the first newer frame cannot return for a later al
   assert.equal(verdict.verdict, 'finding');
   assert.equal(verdict.allowed_insert_ms, null);
   assert.ok(verdict.reasons.some((reason) => reason.includes('left before the one-step insert')));
+});
+
+// A fake session server: the runs it holds come back newest first, four to a page, with next_cursor for the rest. The
+// relay appends its run, which has no start time, so it sorts after every started run. The page size is below the
+// recorder's limit, so a reader must follow next_cursor to see the relayed run.
+async function fakeSessionServer(startedRuns, relayedRun) {
+  const runs = [...startedRuns];
+  const server = http.createServer((request, response) => {
+    const send = (status, body) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    };
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method === 'POST' && url.pathname === '/api/internal/session-message') {
+      request.resume();
+      request.on('end', () => {
+        runs.push(relayedRun);
+        send(200, { status: 'accepted' });
+      });
+      return;
+    }
+    if (request.method === 'GET' && /\/api\/sessions\/[^/]+\/runs$/.test(url.pathname)) {
+      const start = Number(url.searchParams.get('cursor') ?? 0);
+      const size = Math.min(Number(url.searchParams.get('limit')), 4);
+      const next = start + size < runs.length ? String(start + size) : null;
+      send(200, { items: runs.slice(start, start + size), next_cursor: next });
+      return;
+    }
+    send(404, { detail: 'not in the fake server' });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
+}
+
+test('the relay wait sees a queued run that never started, on a later page, and names it', async () => {
+  const startedRuns = Array.from({ length: 5 }, (_, index) => ({
+    id: `started-${index}`,
+    state: 'finished',
+    started_at: `2026-12-05T00:0${index}:00.000000Z`,
+  }));
+  const relayedRun = { id: 'relayed-queued-run', state: 'queued', started_at: null };
+  const { server, baseUrl } = await fakeSessionServer(startedRuns, relayedRun);
+  try {
+    const ctx = { baseUrl, key: 'test-key', sessionId: 'viewed-session', senderSession: 'sender-session' };
+    await assert.rejects(relayNewerEvent(ctx, 0), (error) => error.message.includes('relayed-queued-run (queued)'));
+  } finally {
+    server.close();
+  }
 });

@@ -259,13 +259,26 @@ async function eventCount(ctx) {
   return boot.event_count;
 }
 
+// Every run of the viewed session, read through each page. The newest-first order puts a run with no start time (a
+// queued run that never launched) after every started run, so a page of the newest runs can leave it out.
 async function runsOf(ctx) {
-  const page = await getJson(ctx, `/api/sessions/${encodeURIComponent(ctx.sessionId)}/runs?order=desc&limit=5`);
-  return page.items;
+  const runs = [];
+  let cursor = null;
+  for (;;) {
+    const cursorParam = cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`;
+    const page = await getJson(
+      ctx,
+      `/api/sessions/${encodeURIComponent(ctx.sessionId)}/runs?order=desc&limit=500${cursorParam}`,
+    );
+    runs.push(...page.items);
+    if (page.next_cursor === null) return runs;
+    cursor = page.next_cursor;
+  }
 }
 
-// Relays one message from the sender session into the viewed session, then waits for the runs the relay starts.
-async function relayNewerEvent(ctx) {
+// Relays one message from the sender session into the viewed session, then waits for the runs the relay starts. A run
+// still in flight at WAIT_MS fails the check and is named in the error.
+export async function relayNewerEvent(ctx, waitMs) {
   const knownRuns = new Set((await runsOf(ctx)).map((run) => run.id));
   const response = await fetch(new URL(SESSION_MESSAGE_PATH, ctx.baseUrl), {
     method: 'POST',
@@ -280,11 +293,16 @@ async function relayNewerEvent(ctx) {
     }),
   });
   if (!response.ok) throw new Error(`the relay answered ${response.status}: ${await response.text()}`);
-  await pollUntil(
-    async () => (await runsOf(ctx)).every((run) => knownRuns.has(run.id) || !IN_FLIGHT.has(run.state)),
-    RUN_WAIT_MS,
-    `the run that the relay started did not finish within ${RUN_WAIT_MS} ms`,
-  );
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const inFlight = (await runsOf(ctx)).filter((run) => !knownRuns.has(run.id) && IN_FLIGHT.has(run.state));
+    if (inFlight.length === 0) return;
+    if (Date.now() >= deadline) {
+      const named = inFlight.map((run) => `${run.id} (${run.state})`).join(', ');
+      throw new Error(`the run that the relay started did not finish within ${waitMs} ms: ${named}`);
+    }
+    await sleep(POLL_MS);
+  }
 }
 
 // Opens the view on a fresh profile at SIZE, so the page's service worker stores its copy of the first screen.
@@ -336,7 +354,7 @@ async function checkSize(ctx, size) {
   try {
     await storeCopy(ctx, size, profile);
     const before = await eventCount(ctx);
-    await relayNewerEvent(ctx);
+    await relayNewerEvent(ctx, RUN_WAIT_MS);
     const after = await eventCount(ctx);
     if (after <= before) {
       throw new Error(`the relay left the server at ${after} events, not above the copy's ${before}`);

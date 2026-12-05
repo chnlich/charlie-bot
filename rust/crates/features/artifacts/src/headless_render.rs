@@ -626,6 +626,14 @@ fn end_orphaned_renderer(profile: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
+/// Tests for the renderer close. The hook they set runs once, between the scan of a profile's renderer processes and
+/// the kill of their matches.
+#[cfg(test)]
+mod close_tests;
+
+#[cfg(test)]
+use close_tests::run_test_after_scan;
+
 fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
   let deadline = Instant::now() + HEADLESS_TEARDOWN_WAIT;
   let mut crashpad_pids: HashMap<u32, u64> = HashMap::new();
@@ -634,6 +642,8 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
     let by_pid: HashMap<u32, &ProcessRecord> = scan.records.iter().map(|process| (process.pid, process)).collect();
     let matching: Vec<&ProcessRecord> =
       scan.records.iter().filter(|process| process_uses_renderer_profile(process, profile)).collect();
+    #[cfg(test)]
+    run_test_after_scan(profile);
     for process in &matching {
       for cpid in crashpad_handler_pids(&process.argv) {
         if !crashpad_pids.contains_key(&cpid)
@@ -686,13 +696,17 @@ fn reread_before_kill(process: &ProcessRecord, profile: &Path) -> anyhow::Result
   }
 }
 
+/// Signals `process` only while it still names `profile`. Its start tick matched the scan, so a process that no longer
+/// names the profile changed its argv in place, as an exec or a title rewrite does. That process is not this renderer:
+/// it is left alone and logged.
 fn kill_renderer_process(process: &ProcessRecord, profile: &Path) -> anyhow::Result<()> {
   let Some(current) = reread_before_kill(process, profile)? else { return Ok(()) };
   if current.start_time != process.start_time {
     return Err(anyhow!("process {} changed while ending renderer profile {}", process.pid, profile.display()));
   }
   if !process_uses_renderer_profile(&current, profile) {
-    return Err(anyhow!("process {} no longer names renderer profile {}", process.pid, profile.display()));
+    tracing::info!(pid = process.pid, path = %profile.display(), "headless_renderer_kill_skipped_profile_unnamed");
+    return Ok(());
   }
   send_sigkill(process.pid)
 }
@@ -1010,7 +1024,7 @@ mod tests {
   }
 
   /// The record of a process that the test expects to read: `None` once it has exited, and a refused field fails.
-  fn read_record(pid: u32) -> Option<ProcessRecord> {
+  pub(super) fn read_record(pid: u32) -> Option<ProcessRecord> {
     match read_process_record(pid).expect("the process reads") {
       ProcessRead::Record(process) => Some(process),
       ProcessRead::Gone => None,

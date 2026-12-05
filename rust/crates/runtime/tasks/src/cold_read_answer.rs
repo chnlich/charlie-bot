@@ -1,15 +1,16 @@
 //! The numbered answer format of the cold-read probes.
 //!
 //! A cold-read answer numbers each reading of its question: `(1)`, `1.`, `（1）` or `1、`. A numbered line starts a
-//! reading, and a line without a number joins the reading before it. The reply check and the Now check both parse
-//! their answers here, so the format has one owner.
+//! reading, and a line without a number joins the reading before it. A one-question read is the exception: its answer
+//! may leave the number off, and its unnumbered lines are the reading of that one question. The reply check, the Now
+//! check and the optional-item check all parse their answers here, so the format has one owner.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
 /// Each numbered line is a reading of its question. A question may repeat its numbered line: every reading that gives a
 /// finding is reported as its own finding, and readings that all say none report nothing. A none reading beside a
 /// finding reading for the same question conflicts, so the answer is refused. An answer that leaves a question without
-/// a reading is refused too.
+/// a reading is refused too, except that a one-question answer's unnumbered lines are its reading.
 pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
   let mut readings: Vec<Vec<String>> = vec![Vec::new(); question_count];
   let mut active = None;
@@ -30,6 +31,10 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
       let text = &mut readings[index][reading];
       text.push('\n');
       text.push_str(trimmed);
+    } else if question_count == 1 && !trimmed.is_empty() {
+      // Here `active` is `None`: the first unnumbered line opens the reading of the only question.
+      readings[0].push(trimmed.to_string());
+      active = Some((0, 0));
     }
   }
   anyhow::ensure!(
@@ -138,6 +143,25 @@ mod tests {
     assert!(findings("(1) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("(1) none\n(2) none", REPLY_QUESTION_COUNT).is_err());
     assert!(findings("No findings.", REPLY_QUESTION_COUNT).is_err());
+  }
+
+  #[test]
+  fn findings_parser_refuses_an_unnumbered_answer_to_a_multi_question_read() {
+    assert!(findings("None.", NOW_QUESTION_COUNT).is_err());
+    assert!(findings("None.\n(2) none.", NOW_QUESTION_COUNT).is_err());
+    assert!(findings("None.", REPLY_QUESTION_COUNT).is_err());
+  }
+
+  #[test]
+  fn one_question_answer_takes_its_unnumbered_lines_as_the_reading() {
+    assert_eq!(parse_questions("None. Nothing here is optional.", 1).unwrap(), vec![Vec::<String>::new()]);
+    assert_eq!(parse_questions("None.\nThe text says nothing about options.", 1).unwrap(), vec![Vec::<String>::new()]);
+    assert_eq!(
+      parse_questions("The review is optional.", 1).unwrap(),
+      vec![vec!["The review is optional".to_string()]]
+    );
+    assert_eq!(parse_questions("(1) none", 1).unwrap(), vec![Vec::<String>::new()]);
+    assert!(parse_questions("None.\n(1) The review is optional.", 1).is_err());
   }
 
   #[test]

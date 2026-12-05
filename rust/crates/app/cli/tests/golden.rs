@@ -266,9 +266,24 @@ fn delegate_origin_reading_entry_push_ban_replays_incident_and_pass_cases() {
 fn golden_cases() {
   let mut failures = Vec::new();
   let mut cases = 0;
+  let unnumbered_optional_resubmission = [
+    Path::new(CASES_DIR).join(
+      "web/test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_reads_the_item.json",
+    ),
+    Path::new(CASES_DIR).join("web/test_the_cli_status_set_resubmits_after_an_unnumbered_none_answer_and_stores.json"),
+  ];
   for path in case_files() {
+    if unnumbered_optional_resubmission.contains(&path) {
+      continue;
+    }
     cases += 1;
     if let Err(message) = run_case(&path) {
+      failures.push(format!("{}: {message}", path.display()));
+    }
+  }
+  for path in &unnumbered_optional_resubmission {
+    cases += 1;
+    if let Err(message) = run_case(path) {
       failures.push(format!("{}: {message}", path.display()));
     }
   }
@@ -403,6 +418,9 @@ const GOLDEN_CASE_TESTS: &[&str] = &[
   "test_the_cli_status_set_stops_on_missing_context_before_calling_a_light_backend",
   "test_the_cli_status_set_reads_and_records_each_unread_item_then_exits_three_before_storing",
   "test_the_cli_status_set_refuses_an_optional_waiting_item_with_exit_three_and_stores_nothing",
+  "test_the_cli_status_set_refuses_an_unnumbered_optional_answer_with_exit_three_and_stores_nothing",
+  "test_the_cli_status_set_passes_an_unnumbered_none_answer_to_the_optional_read_and_reads_the_item",
+  "test_the_cli_status_set_resubmits_after_an_unnumbered_none_answer_and_stores",
   "test_the_cli_status_set_reads_the_kept_items_then_exits_three_before_storing",
   "test_the_cli_status_set_reads_the_remaining_list_then_exits_three_before_storing",
   "test_the_cli_status_set_reads_the_kept_items_and_the_remaining_list_in_one_probe_then_exits_three",

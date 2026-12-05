@@ -88,4 +88,15 @@ mod tests {
       ["proceeds by default without waiting for a reply"]
     );
   }
+
+  #[test]
+  fn an_unnumbered_answer_is_the_answer_to_the_one_question() {
+    assert!(
+      findings("None. Neither the text nor the context says the review is optional; keep is recommended.")
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(findings("The review is optional.").unwrap(), ["The review is optional"]);
+    assert_eq!(findings("不回复即照做").unwrap(), ["不回复即照做"]);
+  }
 }

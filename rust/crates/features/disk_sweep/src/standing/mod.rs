@@ -44,7 +44,7 @@ use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
 use roots::{children_of, expanded};
 use types::ClassScan;
-pub use types::{Candidate, ClassSelection, Inputs};
+pub use types::{Candidate, ClassSelection, HostServices, Inputs};
 
 /// The selection of every enabled standing class. `expired` is set when the run deadline passed during the scan: the
 /// classes then hold what was scanned before the stop, and the caller removes nothing.
@@ -58,6 +58,15 @@ pub struct Selection {
 pub fn protected_paths(config: &DiskSweepConfig) -> Result<Vec<PathBuf>> {
   let protected = config.protected.as_ref().context("disk_sweep.protected is missing: a configured class needs it")?;
   Ok(protected.iter().map(|path| paths::realpath(&expanded(path))).collect())
+}
+
+/// The services of this host: the process's user home, `/etc`, and the user's crontab from `crontab -l`.
+pub fn host_services() -> HostServices {
+  HostServices {
+    user_home: PathBuf::from(paths::expanduser("~")),
+    etc_dir: PathBuf::from("/etc"),
+    crontab_command: references::USER_CRONTAB_COMMAND.to_string(),
+  }
 }
 
 /// The selection of every enabled standing class in `config`. A class that is not listed, or is listed with
@@ -89,7 +98,7 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
   }
   // The guards read their records once, before any class selects, so an unreadable record stops the run before any path
   // is looked at.
-  let records = GuardRecords::load(&inputs.home)?;
+  let records = GuardRecords::load(&inputs)?;
   let mut classes = Vec::new();
   let mut expired = false;
   for (class, settings) in enabled {

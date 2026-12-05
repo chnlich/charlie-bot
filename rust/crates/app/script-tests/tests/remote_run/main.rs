@@ -510,7 +510,8 @@ fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
     return None;
   }
   let mut entries = Vec::new();
-  for entry in status.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+  let records = status.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty());
+  for entry in records {
     assert!(entry.len() >= 4 && entry[2] == b' ', "Git returned a malformed tree entry: {entry:?}");
     let code = &entry[..2];
     let path = &entry[3..];

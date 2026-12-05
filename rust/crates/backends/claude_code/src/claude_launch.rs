@@ -254,6 +254,10 @@ pub fn headless_claude_env(run_kind: RunKind, source: &Env) -> Env {
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(), "1".to_string()),
     ("BASH_DEFAULT_TIMEOUT_MS".to_string(), "900000".to_string()),
     ("BASH_MAX_TIMEOUT_MS".to_string(), "900000".to_string()),
+    // Claude Code's own request limit, in ms: it sits above the 540 s per-request timeout that the aigw options ask
+    // the gateway for (`x-litellm-timeout`), so the gateway's answer or 408 arrives before Claude Code gives up.
+    // Streamed calls keep the 600 s that Claude Code already applies to them.
+    ("API_TIMEOUT_MS".to_string(), "600000".to_string()),
     ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL".to_string(), "1".to_string()),
     (AUTO_COMPACT_WINDOW_ENV.to_string(), declared_window_by_run_kind(run_kind).to_string()),
   ]);

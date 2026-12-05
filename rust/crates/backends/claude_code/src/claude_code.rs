@@ -1377,6 +1377,7 @@ mod tests {
     assert_eq!(result["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
     assert_eq!(result["BASH_DEFAULT_TIMEOUT_MS"], "900000");
     assert_eq!(result["BASH_MAX_TIMEOUT_MS"], "900000");
+    assert_eq!(result["API_TIMEOUT_MS"], "600000");
     assert_eq!(result["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"], "1");
     assert_eq!(result[claude_launch::AUTO_COMPACT_WINDOW_ENV], "300000");
     assert_eq!(result["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "0.7");

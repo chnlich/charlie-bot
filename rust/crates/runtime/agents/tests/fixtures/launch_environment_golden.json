@@ -17,6 +17,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CHARLIEBOT_SESSION_ID": "parent-session",
         "CLAUDECODE": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
@@ -45,6 +46,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CHARLIEBOT_SESSION_ID": "parent-session",
         "CLAUDECODE": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
@@ -211,6 +213,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CHARLIEBOT_SESSION_ID": "current-session",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
@@ -241,6 +244,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CHARLIEBOT_SESSION_ID": "current-session",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
@@ -321,6 +325,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -349,6 +354,7 @@
       "child_env": {
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
+        "API_TIMEOUT_MS": "600000",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "433000",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",

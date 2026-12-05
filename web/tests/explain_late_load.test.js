@@ -10,7 +10,7 @@ const {readPackageStatic, runIconModule} = require('./read_static');
 
 const EXPLAIN_JS = readPackageStatic('features', 'explain', 'explain.js');
 
-function load({readyState = 'complete', sessionId = 'sid-1'} = {}) {
+function load({readyState = 'complete', sessionId = 'sid-1', statuses = {}, button = null} = {}) {
   const inserted = [];
   const repainted = [];
   const statusFetches = [];
@@ -37,14 +37,16 @@ function load({readyState = 'complete', sessionId = 'sid-1'} = {}) {
       addEventListener() {},
       querySelector: () => null,
       // The rendered round group is what a parsed document holds; a parsing one holds only its button groups' absence.
-      querySelectorAll: (selector) => (readyState !== 'loading' && selector === '.round-buttons[data-round-event-index]'
-        ? [group] : []),
+      querySelectorAll: (selector) => {
+        if (selector === '.explain-toggle[data-explain-state]') return button ? [button] : [];
+        return readyState !== 'loading' && selector === '.round-buttons[data-round-event-index]' ? [group] : [];
+      },
     },
     registerWsMessageHandler: (type, handler) => { wsHandlers.set(type, handler); },
     viewRequestSignal: () => undefined,
     fetch: async (url) => {
       statusFetches.push(url);
-      return {ok: true, json: async () => ({})};
+      return {ok: true, json: async () => statuses};
     },
     console: {error: () => {}},
     SESSION_ID: sessionId,
@@ -75,6 +77,47 @@ test('a module that lands while the document still parses leaves both to the pag
   assert.equal(inserted.length, 0);
   assert.equal(repainted.length, 0);
   assert.equal(statusFetches.length, 0);
+});
+
+// A round's explain button as the page holds it: every write to it is recorded.
+function explainButton(state, group, writes) {
+  return {
+    dataset: new Proxy({explainState: state}, {
+      set(target, key, value) {
+        writes.push(`dataset.${key}`);
+        target[key] = value;
+        return true;
+      },
+    }),
+    classList: {
+      add: () => writes.push('classList.add'),
+      remove: () => writes.push('classList.remove'),
+    },
+    set innerHTML(_html) {
+      writes.push('innerHTML');
+    },
+    closest: () => group,
+  };
+}
+
+// The module's status load runs on its own fetch; the test lets that fetch's answer land.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a status load that repeats a round state writes no node of that round', async () => {
+  const writes = [];
+  const group = {dataset: {roundEventIndex: '7'}, querySelector: () => null, insertAdjacentHTML() {}};
+  load({button: explainButton('none', group, writes), statuses: {}});
+  await settle();
+  assert.deepEqual(writes, []);
+});
+
+test('a status load that changes a round state paints that round', async () => {
+  const writes = [];
+  const group = {dataset: {roundEventIndex: '7'}, querySelector: () => null, insertAdjacentHTML() {}};
+  const button = explainButton('none', group, writes);
+  load({button, statuses: {7: {state: 'ready'}}});
+  await settle();
+  assert.equal(button.dataset.explainState, 'ready');
 });
 
 test('a state outside the state table throws instead of painting a fallback', () => {

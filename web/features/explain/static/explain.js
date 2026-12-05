@@ -49,7 +49,10 @@ function explainButtonState(eventIndex) {
   return status ? status.state : 'none';
 }
 
+// A button whose state is unchanged is not written: a status load repaints every round, and a write to a round's
+// button replaces that button's markup and so rewrites the round's node.
 function applyExplainButtonVisual(btn, state) {
+  if (btn.dataset.explainState === state) return;
   const visual = explainStateVisual(state);
   btn.dataset.explainState = state;
   btn.classList.remove('text-slate-500', 'text-amber-400', 'text-red-400');

@@ -97,9 +97,11 @@ const HOUSE_TIMEZONE: Tz = chrono_tz::America::Los_Angeles;
 /// The notice a lost summon's thread receives.
 const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server restarted and was not handled. Mention me \
   again if you still need an answer.";
-/// The notice a thread receives when neither its round nor its nudge round replied.
-pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention; the details are in the session log. \
-  Mention me again for a thread answer.";
+/// The notice a thread receives when neither its round nor its nudge round replied. The check cannot tell
+/// whether an answer is still in flight, so the text hedges: it asks for a re-mention only when no answer comes.
+/// It does not point to the session log, which a thread reader may be unable to open.
+pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an answer is still being prepared, it \
+  will be posted in this thread; otherwise mention me again for a thread answer.";
 static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
 static SESSION_LOCKS: LazyLock<StdMutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
   LazyLock::new(|| StdMutex::new(HashMap::new()));

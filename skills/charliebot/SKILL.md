@@ -72,7 +72,6 @@ Only a release switch or the rollback in README.md (Quick start) moves the check
 Base each new delegation on `origin/<branch>`, because the local branch can lag origin. To read another revision, use `git show <rev>:<path>` or a worktree of your own.
 
 Before relying on local ancestry to verify a landed commit, check whether the clone is shallow.
-Before deploying through the runtime checkout, pause scheduled jobs that read repo content through it.
 
 **Skill-doc update timing**: only promote a finding to a SKILL.md after the underlying debug is fully resolved. Tentative observations (e.g. "per-channel score looks ~1.34× baseline, pending 7-fold confirmation") belong in `$CHARLIEBOT_HOME/LESSONS.md` or the session transcript, not in a skill. Skills are confirmed conventions readers can act on without re-deriving.
 

@@ -4,8 +4,10 @@
 //! unset. It starts every run with a connectivity check; a Tailscale login link exits 86, other failures and the
 //! time limit exit 87. The exit 86 stop text names the `/host-auth` page. After the check, the command's exit code
 //! comes back unchanged, 255 included. Owner records identify the caller host and local root. A tree whose current
-//! record names a gone root is removed at once; every other tree, including one with a path-only legacy record or
-//! no record, follows the age rule. The age is the last-use record, or the content age of a tree that has none.
+//! record names a gone root, or a live root of a closed task, takes the gone-root removal unless an untracked or
+//! uncommitted entry has no identical copy in the local root; a kept tree is logged with its reason. The checked entry
+//! listing must still match when the sweep removes the tree. Every other tree, including one with a path-only legacy
+//! record or no record, follows the age rule. The age is the last-use record, or the content age of a tree that has none.
 //! Every removal checks the tree lock, the cwd, exe, open fds and command lines of live processes, and Git dirt when
 //! the tree has `.git`. A pre-sync replacement checks the tree lock and process references. Neither stops a process. For
 //! commands, the runner uses a short TMPDIR on the `/dev/shm` tmpfs, stops descendants on exit or signal, and
@@ -14,8 +16,9 @@
 //! starts with `-`, except a lone `--dry-run`, exits 2. Both stop before the config read, the sync, the sweep and ssh.
 
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -61,6 +64,9 @@ case "$last" in
     # A tree that vanishes after the sweep listed it: the state a concurrent run's removal leaves.
     if [[ -n "${FAKE_VANISH_TREE:-}" ]]; then
       rm -rf -- "$FAKE_VANISH_TREE"
+    fi
+    if [[ -n "${FAKE_CHANGE_TREE:-}" ]]; then
+      printf 'written after the precheck\n' >"$FAKE_CHANGE_TREE/raced.txt"
     fi
     [[ -n "${FAKE_BUILD_HOME:-}" ]] || exit 0
     HOME="$FAKE_BUILD_HOME" eval "$last"
@@ -480,7 +486,58 @@ fn install_sweep_tree(sandbox: &Sandbox, name: &str, record: &str) -> (PathBuf, 
   (tree, remote_exec_env(sandbox))
 }
 
+fn sha256_digest(bytes: &[u8]) -> String {
+  let mut child =
+    Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start sha256sum");
+  child.stdin.take().expect("sha256sum stdin").write_all(bytes).expect("write sha256sum input");
+  let output = child.wait_with_output().expect("wait for sha256sum");
+  assert!(output.status.success(), "sha256sum failed: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout)
+    .expect("sha256sum output is UTF-8")
+    .split_whitespace()
+    .next()
+    .expect("sha256sum digest")
+    .to_string()
+}
+
+fn tree_entry_listing_digest(tree: &Path) -> Option<String> {
+  let status = Command::new("git")
+    .current_dir(tree)
+    .args(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"])
+    .output()
+    .expect("run git status for the tree listing");
+  if !status.status.success() {
+    return None;
+  }
+  let mut entries = Vec::new();
+  for entry in status.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+    assert!(entry.len() >= 4 && entry[2] == b' ', "Git returned a malformed tree entry: {entry:?}");
+    let code = &entry[..2];
+    let path = &entry[3..];
+    if code.contains(&b'D') {
+      continue;
+    }
+    let relative = Path::new(std::ffi::OsStr::from_bytes(path));
+    let file = tree.join(relative);
+    let metadata = fs::symlink_metadata(&file);
+    let path_b64 = base64::engine::general_purpose::STANDARD.encode(path);
+    if metadata.as_ref().map_or(true, |metadata| metadata.file_type().is_symlink() || !metadata.is_file()) {
+      entries.push(format!("U - {path_b64}"));
+    } else {
+      let bytes = fs::read(&file).expect("read the tree entry for its digest");
+      entries.push(format!("H {} {path_b64}", sha256_digest(&bytes)));
+    }
+  }
+  entries.push("C - ".to_string());
+  Some(sha256_digest(entries.join("\n").as_bytes()))
+}
+
 fn sweep_tree(env: &Env, tree: &Path, root_state: &str, retention_days: &str, dry_run: bool) -> harness::Run {
+  let listing_digest = if root_state == "gone" {
+    tree_entry_listing_digest(tree).unwrap_or_else(|| "-".to_string())
+  } else {
+    "-".to_string()
+  };
   let mut command = Command::new("perl");
   command
     .arg(remote_exec_pl())
@@ -489,7 +546,8 @@ fn sweep_tree(env: &Env, tree: &Path, root_state: &str, retention_days: &str, dr
     .arg(tree)
     .arg(root_state)
     .arg(retention_days)
-    .arg(if dry_run { "1" } else { "0" });
+    .arg(if dry_run { "1" } else { "0" })
+    .arg(listing_digest);
   command.env_clear();
   command.envs(env);
   harness::run(&mut command)
@@ -555,8 +613,10 @@ fn a_same_name_tree_whose_recorded_directory_is_gone_is_removed_and_the_run_succ
   install_cli(&sandbox);
   let project = project(&sandbox);
   let base = install_fake_build_home(&sandbox);
-  std::fs::create_dir_all(base.join("trees/project")).expect("the stale tree");
-  std::fs::write(base.join("trees/project/leftover.txt"), "stale\n").expect("the stale tree file");
+  let stale_tree = base.join("trees/project");
+  std::fs::create_dir_all(&stale_tree).expect("the stale tree");
+  std::fs::write(stale_tree.join("leftover.txt"), "stale\n").expect("the stale tree file");
+  make_git_repo(&stale_tree);
   let gone_owner = sandbox.root().join("gone-owner/src");
   std::fs::write(base.join("tree-owners/project"), owner_record("host-a", &gone_owner))
     .expect("the stale owner record");
@@ -735,6 +795,281 @@ fn a_dirty_old_tree_is_reported_and_kept() {
   assert_eq!(run.stdout.trim(), "kept-dirty", "{}", run.describe());
   assert!(tree.exists(), "the dirty tree was removed: {}", run.describe());
   assert!(tree.parent().unwrap().parent().unwrap().join("tree-owners/dirty-tree").exists());
+}
+
+/// A `charliebot` stand-in for the closure tests: `closed-task-roots` prints the file named by `FAKE_CLOSED_ROOTS`, and
+/// every other subcommand runs the built CLI.
+fn install_cli_with_closed_roots(sandbox: &Sandbox) {
+  let cli = harness::built_binary("charliebot");
+  sandbox.stub(
+    "charliebot",
+    &format!(
+      "if [[ \"${{1:-}}\" == closed-task-roots ]]; then\n  cat -- \"${{FAKE_CLOSED_ROOTS:?}}\"\n  exit\nfi\nexec \"{}\" \"$@\"\n",
+      cli.display()
+    ),
+  );
+}
+
+/// Writes the closed task roots that the stub CLI prints, one per line.
+fn write_closed_roots(sandbox: &Sandbox, roots: &[&Path]) -> PathBuf {
+  let path = sandbox.root().join("closed-roots.txt");
+  let text: String = roots.iter().map(|root| format!("{}\n", root.display())).collect();
+  fs::write(&path, text).expect("write the closed roots");
+  path
+}
+
+/// The environment of a closure test: the fake build home, with the stub CLI reading `closed_roots`.
+fn closed_roots_env(sandbox: &Sandbox, closed_roots: &Path) -> Env {
+  let mut env = fake_build_home_env(sandbox);
+  env.insert("FAKE_CLOSED_ROOTS".to_string(), closed_roots.display().to_string());
+  env
+}
+
+/// A build-host tree `name` whose current owner record names `root`, with a last-use record of `last_use`.
+fn install_build_tree(base: &Path, name: &str, root: &Path, last_use: u64) -> PathBuf {
+  let tree = base.join("trees").join(name);
+  fs::create_dir_all(&tree).expect("the tree");
+  fs::write(tree.join("leftover.txt"), "stale\n").expect("the tree file");
+  fs::write(base.join("tree-owners").join(name), owner_record("host-a", root)).expect("the owner record");
+  fs::create_dir_all(base.join("tree-last-use")).expect("the last-use directory");
+  fs::write(base.join("tree-last-use").join(name), format!("{last_use}\n")).expect("the last-use record");
+  tree
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_tree_is_removed_at_its_next_run_even_when_it_is_young() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("sweep: removed build host tree closed-task because its task is closed"),
+    "{}",
+    run.describe()
+  );
+  assert!(!tree.join("leftover.txt").exists(), "the closed task's tree survived: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_open_task_tree_is_kept_by_the_sweep() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let open_root = sandbox.dir("open-worktree");
+  let tree = install_build_tree(&base, "open-task", &open_root, now_epoch());
+  make_git_repo(&tree);
+  let closed_roots = write_closed_roots(&sandbox, &[]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!run.stderr.contains("removed build host tree open-task"), "{}", run.describe());
+  assert!(tree.join("leftover.txt").exists(), "the open task's tree was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  fs::write(tree.join("only-here.txt"), "build output\n").expect("the untracked file");
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("sweep: kept build host tree closed-task because its task is closed")
+      && run.stderr.contains("exist nowhere else: only-here.txt"),
+    "{}",
+    run.describe()
+  );
+  assert!(tree.join("only-here.txt").exists(), "the untracked file was removed: {}", run.describe());
+  assert!(tree.join("leftover.txt").exists(), "the closed task's tree was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_gone_root_tree_with_a_file_that_exists_nowhere_else_is_kept_and_logged() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let gone_root = sandbox.root().join("gone-worktree");
+  let tree = install_build_tree(&base, "gone-task", &gone_root, now_epoch());
+  make_git_repo(&tree);
+  fs::write(tree.join("only-here.txt"), "build output\n").expect("the unique remote file");
+  let closed_roots = write_closed_roots(&sandbox, &[]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stderr.contains("its recorded local directory is gone")
+      && run.stderr.contains("exist nowhere else: only-here.txt"),
+    "{}",
+    run.describe()
+  );
+  assert!(tree.join("only-here.txt").exists(), "the unique remote file was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_missing_closed_task_tree_drops_its_owner_record() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  fs::write(base.join("tree-owners/missing-tree"), owner_record("host-a", &closed_root))
+    .expect("the stale owner record");
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!base.join("tree-owners/missing-tree").exists(), "the stale owner record survived: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_untracked_file_with_an_identical_local_copy_lets_the_tree_go() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  fs::write(closed_root.join("shared.txt"), "same output\n").expect("the local copy");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  fs::write(tree.join("shared.txt"), "same output\n").expect("the untracked copy");
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!tree.join("leftover.txt").exists(), "the closed task's tree survived: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_untracked_file_that_differs_from_the_local_copy_keeps_the_tree() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  fs::write(closed_root.join("shared.txt"), "local version\n").expect("the local copy");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  fs::write(tree.join("shared.txt"), "build output\n").expect("the differing untracked file");
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("exist nowhere else: shared.txt"), "{}", run.describe());
+  assert!(tree.join("shared.txt").exists(), "the differing file was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_read_of_the_closed_roots_stops_the_run_before_any_removal() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  let missing_roots = sandbox.root().join("no-closed-roots.txt");
+
+  let run = run_runner(&closed_roots_env(&sandbox, &missing_roots), &project, &["echo", "remote"]);
+
+  assert_ne!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("cannot read the closed task roots"), "{}", run.describe());
+  assert!(!ssh_log(&sandbox).contains("--sweep-tree"), "the sweep ran: {}", ssh_log(&sandbox));
+  assert!(tree.join("leftover.txt").exists(), "the tree was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_dry_run_reports_a_closed_task_tree_without_deleting_it() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+
+  let run = run_runner(&closed_roots_env(&sandbox, &closed_roots), &project, &["--dry-run"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("dry-run: selected build host tree closed-task because its task is closed"),
+    "{}",
+    run.describe()
+  );
+  assert!(tree.join("leftover.txt").exists(), "the dry run deleted the tree: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_closed_task_tree_changed_after_its_safety_check_is_kept() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let closed_root = sandbox.dir("closed-worktree");
+  let tree = install_build_tree(&base, "closed-task", &closed_root, now_epoch());
+  make_git_repo(&tree);
+  let closed_roots = write_closed_roots(&sandbox, &[&closed_root]);
+  let mut env = closed_roots_env(&sandbox, &closed_roots);
+  env.insert("FAKE_CHANGE_TREE".to_string(), tree.display().to_string());
+
+  let run = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("changed after the safety check"), "{}", run.describe());
+  assert!(tree.join("raced.txt").exists(), "the changed tree was removed: {}", run.describe());
 }
 
 #[test]
@@ -1102,6 +1437,8 @@ fn a_dry_run_and_a_real_sweep_select_the_same_trees() {
 
   let (gone_clean, env) = install_sweep_tree(&sandbox, "gone-clean", &owner_record("host-a", &gone_root));
   let (gone_locked, _) = install_sweep_tree(&sandbox, "gone-locked", &owner_record("host-a", &gone_root));
+  make_git_repo(&gone_clean);
+  make_git_repo(&gone_locked);
   let _lock = hold_tree_activity_lock(&gone_locked);
   let (aged_clean, _) = install_sweep_tree(&sandbox, "aged-clean", &owner_record("host-a", &live_root));
   write_last_use(&sandbox, "aged-clean", 0);
@@ -1327,6 +1664,8 @@ fn a_tree_removed_after_the_listing_drops_its_record_and_the_run_succeeds() {
   let base = install_fake_build_home(&sandbox);
   let vanishing = base.join("trees/vanishing-tree");
   std::fs::create_dir_all(&vanishing).expect("the vanishing tree");
+  std::fs::write(vanishing.join("leftover.txt"), "stale\n").expect("the vanishing tree file");
+  make_git_repo(&vanishing);
   let gone_owner = sandbox.root().join("gone-owner");
   std::fs::write(base.join("tree-owners/vanishing-tree"), owner_record("host-a", &gone_owner))
     .expect("the stale owner record");

@@ -19,10 +19,11 @@ use charliebot_cli_common::json_out;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 41] = [
+const COMMANDS: [&str; 42] = [
   "artifact",
   "backend",
   "backup",
+  "closed-task-roots",
   "compaction-context",
   "config",
   "delegate",
@@ -122,6 +123,7 @@ fn run_subcommand(
     "artifact" => charliebot_artifacts::cli::artifact::main(args, host),
     "backend" => commands::backend::main(args, host),
     "backup" => commands::backup::main(args, host),
+    "closed-task-roots" => commands::closed_task_roots::main(args),
     "compaction-context" => commands::compaction_context::main(args),
     "config" => commands::config::main(args),
     "delegate" => commands::delegate::main(args),

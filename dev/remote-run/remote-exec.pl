@@ -28,11 +28,12 @@ use warnings;
 
 use Fcntl qw(:flock O_RDWR O_WRONLY O_CREAT O_TRUNC O_APPEND);
 use Cwd qw(abs_path);
+use Digest::SHA qw(sha256_hex);
 use Errno qw(EACCES EINTR ENOENT ESRCH EWOULDBLOCK EAGAIN);
 use File::Path qw(rmtree remove_tree);
 use File::Find qw(find);
 use IO::Poll qw(POLLERR POLLHUP POLLNVAL POLLOUT);
-use MIME::Base64 qw(decode_base64);
+use MIME::Base64 qw(decode_base64 encode_base64);
 use POSIX qw(uname strftime WNOHANG);
 use Time::HiRes qw(time clock_gettime CLOCK_MONOTONIC);
 
@@ -382,6 +383,45 @@ sub tree_is_dirty {
   return $status ne '';
 }
 
+# The caller compares an immediate-removal candidate with its local root. Rebuild that listing's digest under the owner
+# lock before removal, so an entry added or changed between the two ssh calls keeps the tree.
+sub tree_entry_listing_digest {
+  my ($tree) = @_;
+  fail(2, "cannot check the closed tree listing without a Git repository in $tree")
+    unless -e "$tree/.git" || -l "$tree/.git";
+  local $ENV{GIT_OPTIONAL_LOCKS} = 0;
+  open my $git, '-|', 'git', '-C', $tree, 'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'
+    or fail(2, "cannot list closed-tree entries in $tree: $!");
+  binmode $git;
+  local $/ = "\0";
+  my @entries;
+  while (my $entry = <$git>) {
+    chop $entry;
+    fail(2, "Git returned a malformed closed-tree entry for $tree")
+      unless length($entry) >= 4 && substr($entry, 2, 1) eq ' ';
+    my $code = substr($entry, 0, 2);
+    my $path = substr($entry, 3);
+    next if $code =~ /D/;
+    my $encoded_path = encode_base64($path, '');
+    if (-l "$tree/$path" || (-e "$tree/$path" && !-f "$tree/$path")) {
+      push @entries, "U - $encoded_path";
+      next;
+    }
+    my $sha = Digest::SHA->new(256);
+    if (open my $file, '<', "$tree/$path") {
+      binmode $file;
+      $sha->addfile($file);
+      close $file or fail(2, "cannot close closed-tree entry $tree/$path: $!");
+      push @entries, 'H ' . $sha->hexdigest . " $encoded_path";
+    } else {
+      push @entries, "U - $encoded_path";
+    }
+  }
+  close $git or fail(2, "Git status failed in closed build host tree $tree: $!");
+  push @entries, 'C - ';
+  return sha256_hex(join "\n", @entries);
+}
+
 # The mode-0700 base prevents another unprivileged uid from entering a tree. Scan visible processes for references to it.
 sub process_uses_tree {
   my ($tree, $ignored_cmdline_pids) = @_;
@@ -559,17 +599,19 @@ sub remove_tree_and_record {
   forget_tree_records($name, $owner_path);
 }
 
-# One owner record's sweep, decided under the owner lock. A tree whose current owner record names a local root that is
-# gone is removed at once. Every other tree is removed once its last use is older than the retention age: a tree with a
-# live root, a legacy record, or no record. Each removal passes the activity lock and the process check first, and this
-# sweep never stops a process. A missing tree drops its record whatever the root state, because no tree is then shared.
+# One owner record's sweep, decided under the owner lock. A current gone-root tree is removed at once only when its
+# checked entry-list digest still matches; every other tree is removed once its last use is older than the retention
+# age. Each removal passes the activity-lock and process checks, and this sweep never stops a process. A missing tree
+# drops its record whatever the root state, because no tree is then shared.
 sub sweep_build_tree {
-  my ($caller_host, $requested_tree, $root_state, $retention_days, $dry_run) = @_;
+  my ($caller_host, $requested_tree, $root_state, $retention_days, $dry_run, $listing_digest) = @_;
   fail(2, "the recorded local directory must be live or gone: $root_state") unless $root_state =~ /\A(?:live|gone)\z/;
   fail(2, "tree retention age must be a positive whole number of days: $retention_days")
     unless $retention_days =~ /\A[1-9][0-9]*\z/;
   $dry_run = 0 unless defined $dry_run;
   fail(2, "dry-run must be 0 or 1: $dry_run") unless $dry_run =~ /\A[01]\z/;
+  fail(2, 'tree listing digest must be a SHA-256 digest or -')
+    unless defined($listing_digest) && $listing_digest =~ /\A(?:[0-9a-f]{64}|-)\z/;
   my ($name, $base_uid) = tree_request($caller_host, $requested_tree);
   my $lock = lock_tree_owners();
   my $owner_path = "$base/tree-owners/$name";
@@ -593,6 +635,8 @@ sub sweep_build_tree {
   if ($owner_format eq 'current' && $root_state eq 'gone') {
     my $process = process_uses_tree($tree, $ignored_cmdline_pids);
     return "kept-in-use:$process->{pid}:$process->{kind}" if defined $process;
+    fail(2, 'a gone-root sweep requires a checked tree listing digest') if $listing_digest eq '-';
+    return 'kept-changed' if tree_entry_listing_digest($tree) ne $listing_digest;
     if ($dry_run) {
       my (undef, $bytes) = tree_metrics($tree);
       return "would-remove-gone:$bytes";
@@ -883,8 +927,9 @@ sub main {
     return 0;
   }
   if (@ARGV && $ARGV[0] eq '--sweep-tree') {
-    fail(2, 'usage: remote-exec --sweep-tree <caller host> <tree path> <live|gone> <retention days> <dry-run 0|1>')
-      unless @ARGV == 6;
+    my $usage = 'usage: remote-exec --sweep-tree <caller host> <tree path> <live|gone> '
+      . '<retention days> <dry-run 0|1> <tree listing sha256|->';
+    fail(2, $usage) unless @ARGV == 7;
     shift @ARGV;
     install_signal_handlers();
     $base = resolve_base();

@@ -53,7 +53,7 @@ that belongs to one machine. The runner reads the CharlieBot `config.yaml` on ea
 | `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on the build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
-| `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A positive whole number; the dry run uses the same setting. |
+| `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
 | `server.public_url` | the CharlieBot `config.yaml`, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
 
 Preview the sweep without running a project command:
@@ -88,12 +88,19 @@ executes the copy named for its own checkout's content hash.
 ## What one run does
 
 1. The connectivity check: `ssh <host> true`, limited to 60 seconds. See "Exit codes".
-2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, and
-   rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
+2. Preflights: the build host has node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum,
+   mktemp, and rustc; a project with `pyproject.toml` has a matching CPython patch release on the build host.
 3. The sweep: current-format records are considered only when their caller hostname matches this machine.
-   A tree whose current record names a local root that is gone is removed at once, as before. Every other tree
+   A tree whose current record names a local root that is gone takes the gone-root removal at once. Every other tree
    is removed once its last use is `REMOTE_RUN_TREE_RETENTION_DAYS` days old: a tree whose local root is live, a
    path-only legacy record (which proves no owner, so it never takes the gone-root removal), or no record at all.
+   A tree whose current record names a live local root that `charliebot closed-task-roots` lists takes the same
+   gone-root removal at once, without waiting for its age. A root is listed when every session that ran in it is
+   closed, by the store's task state. Both immediate-removal cases keep a tree with any untracked or uncommitted entry
+   that has no identical copy in the local root, matched by content hash; a gone root cannot supply a matching copy.
+   An uncheckable entry or a change to the listing before removal also keeps the tree. The sweep logs each kept tree and
+   its reason. Git-ignored entries are not checked, so they go with the tree. A failed read of the closed roots stops
+   the run before any removal, dry runs included.
    A tree's last use is the epoch second in its `tree-last-use` record. The sync writes that record at its claim,
    and a run writes it at its start and its end. A tree without the record takes its newest entry's modification
    time once, and a real sweep saves that time as the record, so later sweeps read the record and do not walk the

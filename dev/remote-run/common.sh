@@ -278,14 +278,14 @@ remote_run_stream() {
 remote_run_toolchain_preflight() {
   local status base
   base=$(remote_run_base_path)
-  if remote_run_capture "set -e; base=\"$base\"; export CARGO_HOME=\"\$base/cargo\" RUSTUP_HOME=\"\$base/rustup\" UV_PYTHON_INSTALL_DIR=\"\$base/python\" UV_CACHE_DIR=\"\$base/cache/uv\" PATH=\"\$base/node/bin:\$base/bin:\$base/cargo/bin:\$HOME/.local/bin:\$PATH\"; for tool in node npm cargo rustc rsync git flock nice perl; do command -v \"\$tool\" >/dev/null || { echo \"missing build host tool: \$tool\" >&2; exit 2; }; done; test -x \"\$base/node/bin/node\"; test -x \"\$base/bin/uv\"; test -x \"\$base/cargo/bin/rustc\"; test -d \"\$base/rustup/toolchains\"; test -d \"\$base/python\"; test -d \"\$base/slots\""; then
+  if remote_run_capture "set -e; base=\"$base\"; export CARGO_HOME=\"\$base/cargo\" RUSTUP_HOME=\"\$base/rustup\" UV_PYTHON_INSTALL_DIR=\"\$base/python\" UV_CACHE_DIR=\"\$base/cache/uv\" PATH=\"\$base/node/bin:\$base/bin:\$base/cargo/bin:\$HOME/.local/bin:\$PATH\"; for tool in node npm cargo rustc rsync git flock nice perl base64 sha256sum mktemp; do command -v \"\$tool\" >/dev/null || { echo \"missing build host tool: \$tool\" >&2; exit 2; }; done; test -x \"\$base/node/bin/node\"; test -x \"\$base/bin/uv\"; test -x \"\$base/cargo/bin/rustc\"; test -d \"\$base/rustup/toolchains\"; test -d \"\$base/python\"; test -d \"\$base/slots\""; then
     :
   else
     status=$?
     if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
       return "$status"
     fi
-    printf 'preflight: the build host needs node, npm, cargo, uv, rsync, git, flock, nice, perl, and rustc; run setup.sh\n' >&2
+    printf 'preflight: the build host needs node, npm, cargo, uv, rsync, git, flock, nice, perl, base64, sha256sum, mktemp, and rustc; run setup.sh\n' >&2
     if [[ -n "$REMOTE_RUN_OUTPUT" ]]; then
       printf '%s\n' "$REMOTE_RUN_OUTPUT" >&2
     fi
@@ -446,10 +446,18 @@ else printf "__NO_LOCAL_ROOT_RECORD__"; fi' \
 # The root state is live or gone: whether the caller host still has the recorded local directory. remote-exec.pl applies
 # the gone rule only to a current record, so a tree without a record passes live and gets the age rule alone.
 remote_run_sweep_tree_command() {
-  local caller_host=$1 tree_path=$2 root_state=$3 retention_days=$4 dry_run=$5
-  printf 'REMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --sweep-tree "%s" "%s" "%s" "%s" "%s"' \
+  local caller_host=$1 tree_path=$2 root_state=$3 retention_days=$4 dry_run=$5 listing_digest=$6
+  if [[ "$root_state" == gone && "$listing_digest" != '-' && ! "$listing_digest" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'sweep: an immediate removal needs a SHA-256 tree listing digest\n' >&2
+    return 2
+  fi
+  if [[ "$root_state" == live && "$listing_digest" != '-' ]]; then
+    printf 'sweep: a live-root age check cannot carry an immediate-removal digest\n' >&2
+    return 2
+  fi
+  printf 'REMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --sweep-tree "%s" "%s" "%s" "%s" "%s" "%s"' \
     "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" "$REMOTE_RUN_EXEC_NAME" \
-    "$caller_host" "$tree_path" "$root_state" "$retention_days" "$dry_run"
+    "$caller_host" "$tree_path" "$root_state" "$retention_days" "$dry_run" "$listing_digest"
 }
 
 # The local root travels base64-encoded, so no path character reaches the remote shell's quoting.

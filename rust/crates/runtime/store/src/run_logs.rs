@@ -25,11 +25,15 @@ pub const AGENT_STDOUT_LOG_NAME: &str = "agent.stdout.log";
 /// The suffix of a compressed run log: `events.jsonl` is stored as `events.jsonl.zst`.
 pub const COMPRESSED_SUFFIX: &str = ".zst";
 
+/// The `subtype` of a Claude Code thinking-token progress record. [`is_thinking_tokens_event`] tests it, and the store's
+/// chat-event fold and the usage fold match the same string.
+pub const THINKING_TOKENS_SUBTYPE: &str = "thinking_tokens";
+
 /// Whether `event` is a Claude Code thinking-token progress event. A run log's JSON and the store's parsed chat events
 /// answer alike, so the For-you scan, the run-log writers and the manager event callback share this test.
 pub fn is_thinking_tokens_event<E: EventFields>(event: &E) -> bool {
   event.field("type").and_then(EventFields::as_str_field) == Some(SYSTEM)
-    && event.field("subtype").and_then(EventFields::as_str_field) == Some("thinking_tokens")
+    && event.field("subtype").and_then(EventFields::as_str_field) == Some(THINKING_TOKENS_SUBTYPE)
 }
 
 /// Whether `line` is a valid JSON event line recognized by [`is_thinking_tokens_event`]. Malformed lines return false.

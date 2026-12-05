@@ -1,8 +1,0 @@
-  {#- The cron module registers Edit schedule… and Add schedule… in session-row Settings menus, draws schedule badges
-      and lines, shows bound task details read-only in Task & context, and opens the read-only error view for broken
-      tasks. Its standalone dialog edits Schedule, Timezone and Enabled, or deletes a task while keeping its session.
-      Nothing here is needed for the first screen: the page fetches the module after its document. The module
-      repaints the rows already painted when it lands. -#}
-  <script>
-    loadPageScripts('cron', ['/static/features/cron/cron.js']);
-  </script>

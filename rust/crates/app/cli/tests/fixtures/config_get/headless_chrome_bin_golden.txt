@@ -1,5 +1,0 @@
-# Expected `charliebot config get headless_chrome_bin` output.
-# Base commit: f2b57d3f8
-# The home is config.yaml beside this file; every value in it is synthetic.
-#
-/opt/synthetic/chrome

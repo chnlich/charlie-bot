@@ -36,6 +36,9 @@
 #   - the cron task file of that parent session, for prompt_file;
 #   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
 #     merge outside the round;
+#   - the disk sweep section of host config, `charliebot config get disk_sweep`: the age line of the improve_evidence
+#     class, which the evidence copy reads through evidence-age.sh; a read that fails or does not parse stops the launch
+#     before any copy;
 #   - the origin URL of this launcher's checkout, which the runner clones from;
 #   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL;
 #   - the round's prompt, read once from standard input: its `### Settled items` section, when it holds one, goes with
@@ -154,6 +157,7 @@ source "$SCRIPT_DIR/live-sessions.sh"
 source "$SCRIPT_DIR/github-repo.sh"
 source "$SCRIPT_DIR/round-merge.sh"
 source "$SCRIPT_DIR/settled-items.sh"
+source "$SCRIPT_DIR/evidence-age.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -232,9 +236,12 @@ resolve_round_merge() {
 # The host lists its tree first, and only the entries that the local copy lacks transfer: an absent
 # directory, a file whose local copy is absent or of another size, and any other kind of entry.
 # A copy that the bound stops therefore leaves the local tree closer, and the next copy transfers
-# only what is still missing; a tree that is already complete costs one listing. Each ssh call of the copy runs
-# again when it exits 255 (EVIDENCE_SSH_ATTEMPTS, EVIDENCE_SSH_PAUSE_SECONDS); a remote command's other failure
-# keeps its one attempt.
+# only what is still missing; a tree that is already complete costs one listing. A round past the age line of the
+# improve_evidence class (evidence-age.sh) transfers nothing and stays as it is on this host: the disk sweep deletes
+# such a round here at its age line, so a copy would bring back what the sweep deletes. The age is one find of the
+# improve host's evidence tree, taken per round over the whole tree, so a round is past the line only when all of it
+# is. With no age line, every round copies as before. Each ssh call of the copy runs again when it exits 255
+# (EVIDENCE_SSH_ATTEMPTS, EVIDENCE_SSH_PAUSE_SECONDS); a remote command's other failure keeps its one attempt.
 copy_evidence() {
   local limit=$1
   local local_evidence="$HOME_DIR/improve/$direction/evidence"
@@ -246,8 +253,9 @@ copy_evidence() {
   set +e
   timeout --kill-after=5 "$limit" bash -c '
     set -euo pipefail
-    # The ssh attempts and the pause between them, from the launcher. retry_transport reads them.
-    ssh_attempts=$7 ssh_pause=$8
+    # The ssh attempts and the pause between them, from the launcher. retry_transport reads them. The age module, the
+    # round ages file and the age line come from the launcher too; an empty age line means no class deletes evidence.
+    ssh_attempts=$7 ssh_pause=$8 age_module=$9 ages_list=${10} age_hours=${11}
     # Run the command, then run it again while it exits 255, which ssh uses when its own transport fails, up to
     # ssh_attempts attempts in all. Any other status ends the call at once, so a remote command keeps one attempt.
     retry_transport() {
@@ -264,6 +272,13 @@ copy_evidence() {
     list_remote() {
       ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
         "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%y\0%s\0%P\0\"; fi" >"$3"
+    }
+    # The remote round ages: $1 is the host, $2 the remote evidence and $3 the file that receives the ages. Each entry
+    # is its modification time, a space and its path relative to the root, NUL-terminated
+    # (filter_rounds_within_line reads them).
+    list_round_ages() {
+      ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
+        "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%T@ %P\0\"; fi" >"$3"
     }
     # The transfer of the names in $4 from the remote evidence $2 into the local evidence $3. The status is the one
     # of ssh when ssh failed: tar fails on the cut stream of a dropped ssh, and the pipeline status would name tar.
@@ -282,7 +297,20 @@ copy_evidence() {
     while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
       if [[ $kind == f ]]; then sizes["$name"]=$size; fi
     done <"$4"
+    # With an age line, the ages come first, and the listing loses the entries of the rounds past the line before the
+    # transfer list is built. No line leaves the listing whole.
+    if [[ -n $age_hours ]]; then
+      source "$age_module"
+      now=$(date +"%s %N")
+      read -r now_seconds now_nanoseconds <<<"$now"
+      cutoff_seconds=$(( now_seconds - age_hours * 3600 ))
+      retry_transport list_round_ages "$1" "$2" "$ages_list"
+    fi
     retry_transport list_remote "$1" "$2" "$5"
+    if [[ -n $age_hours ]]; then
+      filter_rounds_within_line "$ages_list" "$5" "$cutoff_seconds" "$now_nanoseconds" >"$5.kept"
+      mv -f -- "$5.kept" "$5"
+    fi
     : >"$6"
     while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
       if [[ $kind == d ]]; then
@@ -298,7 +326,8 @@ copy_evidence() {
     fi
   ' copy "$REMOTE_HOST" "$remote_evidence" "$local_evidence" \
         "$work/local.list" "$work/remote.list" "$work/transfer.list" \
-        "$EVIDENCE_SSH_ATTEMPTS" "$EVIDENCE_SSH_PAUSE_SECONDS" 3>&-
+        "$EVIDENCE_SSH_ATTEMPTS" "$EVIDENCE_SSH_PAUSE_SECONDS" "$SCRIPT_DIR/evidence-age.sh" "$work/ages.list" \
+        "$evidence_age_hours" 3>&-
   status=$?
   set -e
   rm -rf -- "$work"
@@ -646,6 +675,9 @@ cleanup_payload() {
 trap cleanup_payload EXIT
 # A TERM ends the launch with status 143 through the exit trap, which names the step.
 trap 'exit 143' TERM
+# The age line of the improve_evidence class, read before the first copy. A read that fails or does not parse stops the
+# launch here, and no copy starts.
+read_evidence_age_hours "$failure_dir/disk-sweep.stderr"
 # The round's prompt is read once, here, from this launcher's standard input, and step 5 sends its bytes to the
 # agent with the skill roots mapped. Its settled items section goes with the launch when the prompt holds one
 # (settled-items.sh).

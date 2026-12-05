@@ -5,6 +5,7 @@
 //!
 //! The tests that assert a bound on time measure it: the approval preflight must finish inside five seconds.
 
+mod evidence_age;
 mod side_binary;
 mod world;
 
@@ -2491,6 +2492,177 @@ fn a_partly_copied_evidence_directory_completes_on_the_next_copy() {
 fn status_change_time(path: &std::path::Path) -> (i64, i64) {
   let metadata = fs::metadata(path).expect("the local evidence's metadata");
   (metadata.ctime(), metadata.ctime_nsec())
+}
+
+/// The `improve_evidence` section that `charliebot config get disk_sweep` prints once the class is written, with its
+/// age line at 168 hours and its enabled switch as given.
+fn improve_evidence_section(enabled: bool) -> String {
+  json!({"classes": {"improve_evidence": {
+    "roots": ["~/improve/perf/evidence"],
+    "unchanged_hours": 168,
+    "enabled": enabled,
+  }}})
+  .to_string()
+}
+
+/// Set the modification time of every entry under `root`, and of `root` itself, to `when`.
+fn age_tree(root: &Path, when: std::time::SystemTime) {
+  if root.is_dir() {
+    for entry in fs::read_dir(root).expect("the tree to age") {
+      age_tree(&entry.expect("a tree entry").path(), when);
+    }
+  }
+  fs::File::open(root).expect("the entry to age").set_modified(when).expect("the aged modification time");
+}
+
+/// The remote evidence directory of round `stamp`.
+fn remote_round(world: &World, stamp: &str) -> PathBuf {
+  world.remote_home.join("improve").join(DIRECTION).join("evidence").join(stamp)
+}
+
+/// Write a remote round of ten days ago, with one file: the age line of 168 hours covers it.
+fn write_old_round(world: &World) {
+  let round = remote_round(world, "20261101T090000Z");
+  fs::create_dir_all(&round).expect("the old round's evidence directory");
+  fs::write(round.join("measure.txt"), "measurement\n").expect("the old round's evidence");
+  age_tree(&round, days_ago(10));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_evidence_round_past_the_age_line_stays_absent_after_the_copy() {
+  let world = World::new();
+  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  write_old_round(&world);
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    !world.local_evidence().join("20261101T090000Z").exists(),
+    "a round past the age line was copied back:\n{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_interrupted_copy_inside_the_age_line_completes_on_the_next_launch() {
+  let world = World::new();
+  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  let remote = remote_round(&world, "20261101T090000Z");
+  fs::create_dir_all(&remote).expect("the recent round's evidence directory");
+  let files = [("complete.txt", "complete\n"), ("partial.txt", "partial evidence\n"), ("missing.txt", "missing\n")];
+  for (name, contents) in files {
+    fs::write(remote.join(name), contents).expect("the recent round's evidence");
+  }
+  age_tree(&remote, days_ago(3));
+  // The state a stopped copy leaves: one file complete, one truncated, one absent.
+  let local = world.local_evidence().join("20261101T090000Z");
+  fs::create_dir_all(&local).expect("the partly copied directory");
+  fs::write(local.join("complete.txt"), "complete\n").expect("the complete file");
+  fs::write(local.join("partial.txt"), "part").expect("the truncated file");
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for (name, contents) in files {
+    assert_eq!(
+      fs::read_to_string(local.join(name)).unwrap_or_else(|error| panic!("{name}: {error}")),
+      contents,
+      "the next launch did not complete {name}:\n{}",
+      run.describe()
+    );
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failing_disk_sweep_read_stops_the_launch_before_any_copy() {
+  let world = World::new();
+  fs::remove_file(&world.disk_sweep_answer).expect("the disk_sweep section to remove");
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(stderr(&run).contains("disk_sweep"), "the failure does not name the read:\n{}", run.describe());
+  assert_eq!(evidence_listing_calls(&world), 0, "the launch listed evidence:\n{}", world.ssh_arguments());
+  assert!(!world.local_evidence().exists(), "the launch copied evidence:\n{}", run.describe());
+  assert!(!world.claude_ran(), "the launch started the round:\n{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unparsable_disk_sweep_section_stops_the_launch_before_any_copy() {
+  let sections = [
+    "not json at all".to_string(),
+    json!({"classes": {"improve_evidence": {"unchanged_hours": "a week"}}}).to_string(),
+  ];
+  for section in sections {
+    let world = World::new();
+    world.write_disk_sweep_answer(&section);
+
+    let run = world.run(&world.env());
+
+    assert_eq!(run.code, 1, "{section}:\n{}", run.describe());
+    assert!(
+      stderr(&run).contains("disk_sweep"),
+      "{section}: the failure does not name the section:\n{}",
+      run.describe()
+    );
+    assert_eq!(evidence_listing_calls(&world), 0, "{section}: the launch listed evidence:\n{}", world.ssh_arguments());
+    assert!(!world.local_evidence().exists(), "{section}: the launch copied evidence:\n{}", run.describe());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_absent_improve_evidence_class_copies_every_round_as_today() {
+  let world = World::new();
+  world.write_disk_sweep_answer("{}");
+  write_old_round(&world);
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
+  assert_eq!(fs::read_to_string(&copied).expect("the old round arrived"), "measurement\n", "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_disabled_improve_evidence_class_copies_every_round_as_today() {
+  let world = World::new();
+  world.write_disk_sweep_answer(&improve_evidence_section(false));
+  write_old_round(&world);
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
+  assert_eq!(fs::read_to_string(&copied).expect("the old round arrived"), "measurement\n", "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
+  let world = World::new();
+  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  let round = remote_round(&world, "20261101T090000Z");
+  fs::create_dir_all(&round).expect("the round's evidence directory");
+  fs::write(round.join("old.txt"), "old\n").expect("the round's old file");
+  fs::write(round.join("fresh.txt"), "fresh\n").expect("the round's fresh file");
+  age_tree(&round, days_ago(10));
+  // A file rewritten in place renews that file, not the directory that holds it.
+  set_change_time(&round.join("fresh.txt"), std::time::SystemTime::now());
+
+  let run = world.run(&world.env());
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let copied = world.local_evidence().join("20261101T090000Z");
+  for name in ["old.txt", "fresh.txt"] {
+    assert!(copied.join(name).is_file(), "{name} did not arrive with its round:\n{}", run.describe());
+  }
 }
 
 #[test]

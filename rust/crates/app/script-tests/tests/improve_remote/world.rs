@@ -443,13 +443,22 @@ fn sha256_file(path: &Path) -> String {
 /// The launching host's `charliebot`: `backend resolve --call improve_review` prints the answer that FAKE_RESOLVE_ANSWER
 /// names. Without that file the call class is unset, and the command fails as the CLI fails for an unset key.
 /// `release-helper endpoint-option` prints FAKE_PROBE_ANSWER, the endpoint member of `backends.calls.probe`, which the
-/// launch ships. The live server is FAKE_LIVE_TREE_DIR: `session tree --include-archived` prints its roots.json, or
+/// launch ships. `config get disk_sweep` prints FAKE_DISK_SWEEP_ANSWER, and its absence makes the read fail. The live
+/// server is FAKE_LIVE_TREE_DIR: `session tree --include-archived` prints its roots.json, or
 /// children-<parent>.json for a `--root`, and a directory that is missing stands for a server that cannot be reached.
-const RESOLVE_CHARLIEBOT: &str = r#"# Fake charliebot on the launching host: answer the review resolve, the probe endpoint and the live server from their
-# fixtures, or refuse as an unset call class.
+const RESOLVE_CHARLIEBOT: &str = r#"# Fake charliebot on the launching host: answer the review resolve, the probe endpoint, the disk sweep section and the
+# live server from their fixtures, or refuse as an unset call class.
 if [[ ${1-} == release-helper && ${2-} == endpoint-option ]]; then
   cat -- "$FAKE_PROBE_ANSWER"
   exit 0
+fi
+if [[ ${1-} == config && ${2-} == get && ${3-} == disk_sweep ]]; then
+  if [[ -r $FAKE_DISK_SWEEP_ANSWER ]]; then
+    cat -- "$FAKE_DISK_SWEEP_ANSWER"
+    exit 0
+  fi
+  printf 'config get: the disk_sweep section cannot be read\n' >&2
+  exit 1
 fi
 if [[ ${1-} == backend && ${2-} == resolve && ${3-} == --call && ${4-} == improve_review ]]; then
   if [[ -r $FAKE_RESOLVE_ANSWER ]]; then
@@ -874,6 +883,8 @@ pub struct World {
   pub resolve_answer: PathBuf,
   /// The answer that the launching host's fake `backend resolve --call probe` prints.
   pub probe_answer: PathBuf,
+  /// The section that the launching host's fake `config get disk_sweep` prints. The file's absence makes the read fail.
+  pub disk_sweep_answer: PathBuf,
   /// The launching host's fake live server: the pages of its task tree.
   pub live_tree: PathBuf,
   /// Where the fake claude copies the probe answer that its round's environment names, inside the round's boundary.
@@ -956,6 +967,7 @@ impl World {
       "live-sessions.sh",
       "settled-items.sh",
       "skill-reads.sh",
+      "evidence-age.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));
     }
@@ -1095,6 +1107,7 @@ impl World {
       review_env: evidence.join("review-env.txt"),
       resolve_answer: sandbox.root().join("resolve-answer.json"),
       probe_answer: sandbox.root().join("probe-answer.json"),
+      disk_sweep_answer: sandbox.root().join("disk-sweep-answer.json"),
       live_tree: sandbox.dir("live-tree"),
       claude_probe: evidence.join("claude-probe.json"),
       codex_env: sandbox.root().join("codex-env.txt"),
@@ -1130,9 +1143,16 @@ impl World {
     world.publish_member_cli("codex", LOCAL_CODEX_VERSION, LOCAL_CODEX_LINE);
     world.write_review_answer(GATEWAY_REVIEW_TYPE, 0);
     fs::write(&world.probe_answer, SYNTHETIC_PROBE_ANSWER).expect("the probe answer");
+    // The disk sweep section of a host that has no improve_evidence class yet: the launch copies as it always has.
+    world.write_disk_sweep_answer(r#"{"classes": {}}"#);
     // The live server of a launch starts with no active session: its tree is empty.
     fs::write(world.live_tree.join("roots.json"), r#"{"items": [], "next_cursor": null}"#).expect("the live roots");
     world
+  }
+
+  /// Write the section that `charliebot config get disk_sweep` prints, as the launching host's config holds it.
+  pub fn write_disk_sweep_answer(&self, section: &str) {
+    fs::write(&self.disk_sweep_answer, section).expect("the disk_sweep section");
   }
 
   /// Write the answer that `backends.calls.improve_review` resolves to, for a review option of `option_type`, as the server
@@ -1347,6 +1367,7 @@ impl World {
     env.insert("IMPROVE_TOKEN_MIN_SECONDS".to_string(), TOKEN_MIN_SECONDS.to_string());
     env.insert("FAKE_RESOLVE_ANSWER".to_string(), self.resolve_answer.display().to_string());
     env.insert("FAKE_PROBE_ANSWER".to_string(), self.probe_answer.display().to_string());
+    env.insert("FAKE_DISK_SWEEP_ANSWER".to_string(), self.disk_sweep_answer.display().to_string());
     env.insert("FAKE_LIVE_TREE_DIR".to_string(), self.live_tree.display().to_string());
     env.insert("FAKE_CLAUDE_PROBE".to_string(), self.claude_probe.display().to_string());
     env.insert("FAKE_REVIEW_ARGV".to_string(), self.review_argv.display().to_string());

@@ -13,7 +13,7 @@ use axum::response::Response;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, validation};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::paths;
 use charliebot_registry::{FeatureContext, Registry};
@@ -134,7 +134,7 @@ async fn list_branches(State(state): State<Arc<GitState>>, Query(query): Query<P
   let mut branches = vec!["HEAD"];
   for line in lines.iter() {
     let name = line.trim();
-    if name.is_empty() || name == "origin" || name == "HEAD" {
+    if name.is_empty() || name == REMOTE_NAME || name == "HEAD" {
       continue;
     }
     if seen.insert(name) {

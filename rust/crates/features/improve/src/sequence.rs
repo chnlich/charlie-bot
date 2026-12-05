@@ -1018,7 +1018,7 @@ async fn loop_close_verdict(
   let landing = match base_to_land {
     Some(base) => git::git_rev_parse(Path::new(&state.repo_path), &state.work_branch).await.map(|commit| {
       json!({
-        "branch": format!("origin/{base}"),
+        "branch": charliebot_core::git::remote_ref(base),
         "commit": commit,
         (REPO_PATH_FIELD): state.repo_path,
       })

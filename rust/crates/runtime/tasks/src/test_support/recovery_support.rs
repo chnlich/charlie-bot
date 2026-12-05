@@ -7,6 +7,7 @@ use super::process_guard;
 pub use super::synthetic_outputs::task_spec_markdown;
 use super::synthetic_outputs::write_synthetic_conclusion;
 
+use charliebot_core::git::{REMOTE_NAME, remote_ref};
 pub use charliebot_core::test_support::LogCapture;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -986,8 +987,8 @@ impl SyntheticRepo {
     std::fs::write(repo.join("README.md"), "synthetic repository\n")?;
     run_git(&repo, &["add", "README.md"])?;
     run_git(&repo, &["commit", "-m", "synthetic seed"])?;
-    run_git(&repo, &["remote", "add", "origin", origin.to_str().context("origin path is UTF-8")?])?;
-    run_git(&repo, &["push", "-u", "origin", "main"])?;
+    run_git(&repo, &["remote", "add", REMOTE_NAME, origin.to_str().context("origin path is UTF-8")?])?;
+    run_git(&repo, &["push", "-u", REMOTE_NAME, "main"])?;
     Ok(SyntheticRepo { _dir: dir, repo, origin })
   }
 
@@ -998,14 +999,14 @@ impl SyntheticRepo {
     }
     run_git(
       &self.repo,
-      &worktree_add_new_branch_args(branch, path.to_str().context("worktree path is UTF-8")?, "origin/main"),
+      &worktree_add_new_branch_args(branch, path.to_str().context("worktree path is UTF-8")?, &remote_ref("main")),
     )?;
     Ok(())
   }
 
   /// Push the current worktree's branch tip to the published `main` ref.
   pub fn publish_worktree(&self, path: &Path) -> anyhow::Result<()> {
-    run_git(path, &["push", "origin", "HEAD:main"])?;
+    run_git(path, &["push", REMOTE_NAME, "HEAD:main"])?;
     Ok(())
   }
 }
@@ -1519,7 +1520,7 @@ pub fn init_repo_with_origin(dir: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
   std::fs::write(repo.join("seed.txt"), "seed\n")?;
   synthetic_git(&repo, &["add", "."])?;
   synthetic_git(&repo, &["commit", "-q", "-m", "seed"])?;
-  synthetic_git(&repo, &["push", "-q", "origin", "main"])?;
+  synthetic_git(&repo, &["push", "-q", REMOTE_NAME, "main"])?;
   Ok((repo, origin))
 }
 

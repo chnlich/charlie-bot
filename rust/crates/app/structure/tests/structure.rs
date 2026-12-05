@@ -1819,6 +1819,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_logs::THINKING_TOKENS_SUBTYPE`.",
   },
+  OwnerRow {
+    name: "origin",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::REMOTE_NAME`, the remote that the clones fetch from and push to.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

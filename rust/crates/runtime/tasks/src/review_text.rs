@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use anyhow::bail;
+use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_store::metadata::TaskSpec;
 
 const ROLE_TEXT: &str = "## Code Review\n\
@@ -104,12 +105,12 @@ pub fn review_numbered_steps(branch_name: &str, wt_path: &str, base_branch: &str
 
 /// The branch name on origin that a run's recorded base names: `origin/<b>` names `<b>` (`review_published_branch`).
 pub fn review_published_branch(base_branch: &str) -> &str {
-  base_branch.strip_prefix("origin/").unwrap_or(base_branch)
+  strip_remote_ref(base_branch).unwrap_or(base_branch)
 }
 
 /// The origin ref that step 13's push lands on, which the landing check fetches before judging (`review_landing_target`).
 pub fn review_landing_target(base_branch: &str) -> String {
-  format!("origin/{}", review_published_branch(base_branch))
+  remote_ref(review_published_branch(base_branch))
 }
 
 /// The spec a review judges the work against: the task record's goal. A task with an empty goal has nothing to judge

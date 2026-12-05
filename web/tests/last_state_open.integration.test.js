@@ -106,6 +106,11 @@ function markOf(h) {
   return {shown: !mark.classList.contains('hidden'), state: mark.getAttribute('data-freshness') ?? null};
 }
 
+// The message list, which carries the catch-up completion marker.
+function messagesOf(h) {
+  return h.elements.get('messages');
+}
+
 // The catch-up line under the message list: shown while the open's shown list is incomplete.
 function lineShown(h) {
   return !h.elements.get('catch-up-line').classList.contains('hidden');
@@ -264,6 +269,7 @@ test('a stored copy whose catch-up ends before the line delay never shows the ca
   assert.equal(lineShown(h), false, 'the line never enters the layout, so it never leaves');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the mark still waits on the list refresh');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the completion marker shows the catch-up ended');
 });
 
 test('a stored copy shows the catch-up line once its catch-up runs past the delay, until the shown list is complete', async () => {
@@ -279,6 +285,20 @@ test('a stored copy shows the catch-up line once its catch-up runs past the dela
   h.context.onSocketCatchupComplete(6);
   assert.equal(lineShown(h), false, 'the line leaves when the replay ends');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the completion marker shows the catch-up ended');
+});
+
+test('a catch-up marks its list running until it ends, and a later open clears the previous mark', async () => {
+  const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+  assert.notEqual(messagesOf(h).getAttribute('data-catch-up'), 'done', 'a running catch-up carries no done mark');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done');
+
+  await openFromCopy(h, page, 'session-a', bootstrapPayload('session-a', 0, false));
+  assert.notEqual(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the next open starts without the previous done mark');
 });
 
 test('a stored copy pins a reader the engine keeps at the bottom once its first screen is in the list', async () => {
@@ -359,6 +379,7 @@ test('a first-screen refetch the server refuses keeps the copy and its mark, and
   assert.equal(lineShown(h), false, 'no answer is pending for the line to wait on');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the socket\'s frames render as they arrive from here on');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the copy stays marked as not current');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the refused refetch ends the catch-up');
 });
 
 test('a switch away from an open still catching up drops its line and its held frames', async () => {

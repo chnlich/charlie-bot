@@ -57,6 +57,14 @@ function setNotCurrent(on) {
   else mark.removeAttribute('data-freshness');
 }
 
+// The completion marker: #messages carries data-catch-up="done" once its open's catch-up has ended and none while one
+// runs. The kit's first-screen judge reads it as the completion signal when the line never shows.
+function setCatchUpMarker(done) {
+  const container = document.getElementById('messages');
+  if (done) container.setAttribute('data-catch-up', 'done');
+  else container.removeAttribute('data-catch-up');
+}
+
 // The catch-up line sits under the message list while the shown list is incomplete. The list's height changes with
 // the line, so a reader at the bottom stays there when the line leaves or returns.
 function setCatchUpLine(on) {
@@ -124,6 +132,7 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     readDot,
   };
   setNotCurrent(copyBytes !== null || listPending);
+  setCatchUpMarker(false);
   scheduleCatchUpLine(catchUp);
   pinOpenToBottom();
   beginFrameHold();
@@ -194,6 +203,7 @@ function shownListComplete(open) {
   const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
   clearCatchUpLineTimer();
   document.getElementById('catch-up-line').classList.add('hidden');
+  setCatchUpMarker(true);
   endFrameHold();
   if (wasAtBottom) scrollToBottom();
   finishCatchUp(open);
@@ -228,6 +238,7 @@ function refetchFailed(open) {
   if (catchUp !== open) return;
   clearCatchUpLineTimer();
   setCatchUpLine(false);
+  setCatchUpMarker(true);
   endFrameHold();
 }
 

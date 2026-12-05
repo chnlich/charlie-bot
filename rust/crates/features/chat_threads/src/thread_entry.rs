@@ -946,7 +946,7 @@ pub async fn audit_failed_turn(
         session_id,
         event_types::AGENT_MESSAGE,
         &text,
-        "agent",
+        charliebot_store::control_events::ACTOR_AGENT,
         json!({
           (event_types::REQUEST_ID): format!("{}-nudge:{summon_id}", platform.name),
           (event_types::FROM_SESSION): session_id,
@@ -1374,7 +1374,7 @@ pub async fn accept_summon(
       session_id,
       event_types::AGENT_MESSAGE,
       &content,
-      "agent",
+      charliebot_store::control_events::ACTOR_AGENT,
       json!({
         (event_types::REQUEST_ID): request_id,
         (event_types::FROM_SESSION): session_id,
@@ -1501,7 +1501,7 @@ pub(crate) fn spawn_master_wake(
         summary: &content,
         input_id: Some(&input_id),
         event_type: event_types::AGENT_MESSAGE,
-        actor: "agent",
+        actor: charliebot_store::control_events::ACTOR_AGENT,
         from_session: Some(&session_id),
         from_session_name: Some(&from_session_name),
         pull_back: true,

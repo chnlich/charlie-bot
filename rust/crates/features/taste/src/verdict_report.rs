@@ -2,10 +2,12 @@
 //! Each verdict line has four `|`-separated fields: the verdict, the claim (which starts with the decision's fork tag),
 //! the anchor (its category and matching `T<id>`s), and the evidence (prose). The parser splits a line at its first
 //! three pipes only, so any later `|` stays inside the evidence. Only the anchor carries a category, so prose in the
-//! evidence never changes it. The trailer is the report's last `RESULT:` line; prose after it is a trailing note and is
-//! ignored, but a verdict line after it is refused. The parser checks that the trailer's counts agree with the verdict
-//! lines, and that no taste finding hides under a clean trailer. A report that fails a check is unusable, and the gate
-//! refuses the page it judges.
+//! evidence never changes it. Leading prose before the first verdict line is a preamble and is ignored when it has no
+//! `|`. Every other non-verdict line is refused: a line with a `|` that is not a verdict, even before the first verdict
+//! line, and a prose line after the first verdict line and before the trailer. The trailer is the report's last
+//! `RESULT:` line; prose after it is a trailing note and is ignored, but a verdict line after it is refused. The parser
+//! checks that the trailer's counts agree with the verdict lines, and that no taste finding hides under a clean trailer.
+//! A report that fails a check is unusable, and the gate refuses the page it judges.
 
 use std::sync::LazyLock;
 
@@ -86,8 +88,14 @@ pub fn parse(text: &str) -> Result<Vec<Line>, String> {
   let (body, trailer_counts) = split_trailer(&lines)?;
   let mut verdicts = Vec::new();
   for line in body {
-    let verdict =
-      verdict_of(line).ok_or_else(|| format!("a non-verdict line appears before the RESULT: trailer: {line}"))?;
+    let Some(verdict) = verdict_of(line) else {
+      // Before the first verdict, a line without `|` is preamble prose. Any other non-verdict line is a cut or corrupt
+      // verdict block, so it is refused.
+      if verdicts.is_empty() && !line.contains('|') {
+        continue;
+      }
+      return Err(format!("a non-verdict line appears before the RESULT: trailer: {line}"));
+    };
     let fields: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
     if fields.len() != 4 {
       return Err(format!("a verdict line does not have four fields: {line}"));
@@ -310,9 +318,9 @@ mod tests {
 
   #[test]
   fn a_report_with_no_verdict_line_is_refused() {
-    assert!(parse("prose only\nRESULT: clean").unwrap_err().contains("non-verdict line"));
+    assert!(parse("Summary of the check.\nRESULT: clean").unwrap_err().contains("no verdict line"));
     assert!(parse("RESULT: clean").unwrap_err().contains("no verdict line"));
-    assert!(!is_complete("prose only\nRESULT: clean"));
+    assert!(!is_complete("Summary of the check.\nRESULT: clean"));
   }
 
   #[test]
@@ -326,9 +334,66 @@ mod tests {
   }
 
   #[test]
-  fn prose_lines_before_the_trailer_are_refused() {
+  fn leading_prose_before_the_first_verdict_is_ignored() {
     let report = format!("Summary of the check.\n{CONFIRMED}\nRESULT: clean");
+    assert_eq!(parse(&report).expect("the preamble is ignored").len(), 1);
+    assert!(is_complete(&report));
+  }
+
+  #[test]
+  fn a_multi_line_preamble_before_the_first_verdict_is_ignored() {
+    let report = format!(
+      "## Taste check\n\
+       Open decisions: 1. Forks 1, 2, 3 and 5 carry `p.resolved`, so they are out of scope.\n\
+       \n\
+       {CONFIRMED}\nRESULT: clean"
+    );
+    assert_eq!(parse(&report).expect("the preamble is ignored").len(), 1);
+  }
+
+  #[test]
+  fn a_fork_summary_line_before_the_verdicts_is_ignored() {
+    let lines = parse(&twenty_six_fork_report()).expect("the summary line is a preamble");
+    assert_eq!(lines.len(), 26);
+    assert_eq!(lines.iter().filter(|line| line.is_mismatch()).count(), 13);
+  }
+
+  #[test]
+  fn a_piped_non_verdict_line_before_the_first_verdict_is_refused() {
+    let misspelled = format!("confirm | [F1] title | uncovered none | rationale\n{CONFIRMED}\nRESULT: clean");
+    assert!(parse(&misspelled).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+    let header = format!("| verdict | claim | anchor | evidence |\n{CONFIRMED}\nRESULT: clean");
+    assert!(parse(&header).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+  }
+
+  #[test]
+  fn prose_between_verdict_lines_is_refused() {
+    let report = format!("{CONFIRMED}\nSummary of the check.\n{CONFIRMED}\nRESULT: clean");
     assert!(parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+  }
+
+  #[test]
+  fn prose_between_the_last_verdict_and_the_trailer_is_refused() {
+    let report = format!("{CONFIRMED}\nSummary of the check.\nRESULT: clean");
+    assert!(parse(&report).unwrap_err().contains("non-verdict line appears before the RESULT: trailer"));
+  }
+
+  /// A report shaped like a live 26-fork report: a summary line that names `[F1]`..`[F26]` and has no pipe, a blank
+  /// line, 26 verdict lines with 13 mismatches, then the counted trailer.
+  fn twenty_six_fork_report() -> String {
+    let tags: Vec<String> = (1..=26).map(|n| format!("[F{n}]")).collect();
+    let summary = format!("{}: all 26 open forks are checked. Domains read in full: approval-flow.", tags.join(" "));
+    let verdicts = (1..=26).map(|n| {
+      if n % 2 == 0 {
+        format!("mismatch | [F{n}] Claim {n} | omitted-taste; T{n} | a precedent applies")
+      } else {
+        format!("confirmed | [F{n}] Claim {n} | uncovered; none | no active precedent matches")
+      }
+    });
+    let mut lines = vec![summary, String::new()];
+    lines.extend(verdicts);
+    lines.push("RESULT: 13 mismatches (0 approval)".to_owned());
+    lines.join("\n")
   }
 
   #[test]

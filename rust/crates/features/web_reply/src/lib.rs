@@ -18,6 +18,7 @@ pub mod route_paths;
 mod sidebar;
 pub mod status;
 mod status_record;
+mod taste_delivery;
 mod turn_contribution;
 
 pub use entry::register;

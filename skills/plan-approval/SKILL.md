@@ -110,9 +110,7 @@ follow their direction file).
 - The plan registry, the plan verify round, and plan approval start with the plan
   that follows the page.
 - External system writes follow the master prompt's External System Writes rule.
-- Before sharing, the page passes the mechanical assertions with
-  `--genre understanding`, and it takes the Source Check of the file-server skill. Its cold read runs after sharing,
-  with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
+- Before sharing, the understanding page passes its mechanical assertions, completes the Source Check of the file-server skill, and completes the Taste Check of the file-server skill when it holds an open decision. Its cold read runs after sharing, with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
 - The plan carries the understanding page's file path as a header meta chip;
   section 1 states the goal in its own words.
 - Page layers follow the canonical first-draft contract in `prompts/master.md` under
@@ -195,9 +193,7 @@ follow their direction file).
 
 ## Verify
 
-- Draft and assert the plan, register it with `charliebot plan present`, complete one Improve round, then verify and
-  cold-read it in the same turn. Finish the revision under the rules below, then approve it with
-  `charliebot plan approve` and send the user its link.
+- A plan reaches the user only after it passes its mechanical assertions, is registered in the plan registry, completes one Improve round, passes verify and cold read (plus the Taste Check of the file-server skill when it holds an open decision) started in the same turn, folds the findings under the rules below, and receives plan approval.
 - Verify is a read-only repo-less delegation on a registered plan. It checks fidelity, scope (the ruler in
   prompts/verify.md), and adequacy (whether an accurate, implemented design entails the outcome section 1 claims).
 - A verify task's Source Files section names the lineage's first version and, when a new lineage replaces an old

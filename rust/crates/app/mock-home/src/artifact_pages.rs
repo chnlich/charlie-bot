@@ -45,6 +45,7 @@ mod tests {
   use anyhow::Result;
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
+  use charliebot_registry::Registry;
   use charliebot_user_text_checks::UserTextChecksConfig;
   use serde_json::Value;
 
@@ -64,6 +65,13 @@ mod tests {
     ("understanding", "<title>CharlieBot Plan Template</title>"),
   ];
 
+  /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
+  fn checks_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.register_package("features.taste", charliebot_taste::register).expect("the taste package registers");
+    registry
+  }
+
   /// A file name of `genre` at the longest title in use (`LONGEST_TITLE_CHARS` characters).
   fn longest_name(genre: &str) -> String {
     let suffix = "_v1.html";
@@ -78,6 +86,7 @@ mod tests {
   fn each_genre_page_carries_its_template_marker_and_passes_the_artifact_checks() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let registry = checks_registry();
     for (genre, marker) in MARKERS {
       let name = longest_name(genre);
       let html = page(genre, &name, "session-check", Language::Mixed).unwrap();
@@ -95,6 +104,7 @@ mod tests {
           UserTextChecksConfig::default(),
           dir.path().to_path_buf(),
           None,
+          &registry,
         ))
         .unwrap();
       let failures: Vec<String> = outcomes

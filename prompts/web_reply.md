@@ -117,7 +117,7 @@ Remaining lists the open milestones between the session and its Goal, so the use
 - Then run `charliebot artifact wrap --genre waiting --output artifacts/waiting_<slug>.html <fragment>`.
   The command adds the head and style of the decision-page template.
 - On that page, show the options as one `div.fork` block whose option lines sit outside every folded block.
-- The page takes the Source Check of the `file-server` skill.
+- The page completes the Source Check of the `file-server` skill and, when it holds an open decision, its Taste Check in the same turn before status submission.
 - The status set refuses a failing page before any cold read starts (the Cold-Read Gate in the `file-server` skill).
 - When the user acts on another page, such as a login page, link that page from the item's page.
   The item's page then holds the context, and the user reaches the action from it.

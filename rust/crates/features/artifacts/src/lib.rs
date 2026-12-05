@@ -5,6 +5,7 @@
 mod api;
 pub mod artifact_check;
 mod artifact_view;
+mod assertion_run;
 pub mod cli;
 mod entry;
 mod headless_render;
@@ -15,6 +16,7 @@ mod plan_verbs;
 pub mod plans;
 mod sequence_diff;
 mod sidebar;
+mod taste_gate;
 #[cfg(test)]
 mod test_support;
 

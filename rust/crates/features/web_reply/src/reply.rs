@@ -30,6 +30,7 @@ use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
+use crate::taste_delivery::refuse_unchecked_taste;
 
 /// The web reply rules file under `prompts/`.
 pub const RULES_FILE: &str = "web_reply.md";
@@ -452,6 +453,7 @@ pub async fn post_web_reply_with_identity(
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
+  refuse_unchecked_taste(features, &config.charliebot_home, session_id, text)?;
   let checks = UserTextChecks::new(
     config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
     &config.charliebot_home,

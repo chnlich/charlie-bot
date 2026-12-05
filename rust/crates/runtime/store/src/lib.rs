@@ -48,6 +48,7 @@ mod run_record;
 pub mod run_records;
 mod session_events;
 pub mod session_fork;
+pub mod session_history;
 pub mod sidebar_state;
 mod store;
 mod stored_walk;

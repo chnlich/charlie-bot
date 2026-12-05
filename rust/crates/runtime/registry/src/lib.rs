@@ -35,6 +35,7 @@ mod startup_stop;
 pub mod startup_timing;
 pub mod store_hooks;
 pub mod task_errors;
+pub mod taste_hooks;
 pub mod templating;
 pub mod thread_origin;
 pub mod turn;

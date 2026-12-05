@@ -42,5 +42,8 @@
   <script>{% include 'js/sidebar/session-menus.js' %}</script>
   <script>{% include 'js/chat/input.js' %}</script>
   <script>{% include 'js/websocket-handlers.js' %}</script>
-  <script>{% include 'js/app.js' %}</script>
+  {#- The page's feature scripts load before app.js starts the first render: a round group the first render builds
+      carries the buttons the features register, and a feature that loaded after it would add its button to rounds
+      already on the page, rewriting their nodes during the catch-up of a stored first screen. #}
   {% for part in page_parts('scripts') %}{% include part %}{% endfor %}
+  <script>{% include 'js/app.js' %}</script>

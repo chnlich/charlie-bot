@@ -34,7 +34,9 @@ impl Store {
     if let Some(value) = self.visit_lines_containing(&live_path, live_end, needle, &mut visit)? {
       return Ok(Some(value));
     }
-    for archive in self.archive_paths(session_id)?.iter().rev() {
+    let archives = self.archive_paths(session_id)?;
+    let newest_first = archives.iter().rev();
+    for archive in newest_first {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

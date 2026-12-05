@@ -676,3 +676,25 @@ async fn a_channel_place_that_moves_keeps_its_threads_read_points_and_the_waitin
     .await
     .expect("the moved thread passes once the round takes the waiting message");
 }
+
+#[tokio::test]
+async fn a_stored_thread_reply_is_found_under_the_slack_thread_key() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  plain_session(&home, "s-key").await;
+  listen_thread(&home, "s-key", OLD_ROOT, None).await;
+  turn::gate_step(Arc::clone(&home.features)).await.expect("the listener turn gate registers");
+  let ts = recent_ts(1);
+  let post = json!({
+    "type": "message", "subtype": "bot_message", "team": TEAM, "channel": CHANNEL, "thread_ts": OLD_ROOT,
+    "bot_id": "B_KEY", "ts": ts, "text": "a stored thread reply",
+  });
+  let landed = handle_message(&post, &home.features, Arc::clone(&api.client)).await.unwrap();
+  assert_eq!(landed.as_deref(), Some("s-key"));
+
+  // The stored block names the thread by `thread_ts`, the key the Slack listener reads the thread by.
+  let event = arrival::stored_arrival(&home.features, &SLACK, "s-key", &ts)
+    .expect("the chat log reads")
+    .expect("the message is stored");
+  assert_eq!(reply::stored_message_id(&SLACK, &event, OLD_ROOT).as_deref(), Some(ts.as_str()));
+}

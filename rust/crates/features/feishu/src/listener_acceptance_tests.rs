@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use charliebot_chat_threads::listener::arrival::home_of;
 use charliebot_chat_threads::listener::attach::attach;
 use charliebot_chat_threads::listener::own_post;
+use charliebot_chat_threads::listener::reply::stored_message_id;
 use charliebot_chat_threads::listener::turn;
 use charliebot_chat_threads::thread_base::ThreadAdapter;
 use charliebot_chat_threads::thread_entry::follow_wake_label;
@@ -430,4 +431,20 @@ async fn a_feishu_link_attaches_its_group_and_a_malformed_link_is_refused_by_nam
       .expect_err("a malformed link is refused");
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
   assert!(refused.to_string().contains("the Feishu link names no chat"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_stored_topic_message_is_found_under_the_feishu_thread_key() {
+  let home = Home::new();
+  let stub = empty_stub().await;
+  listen_topic(&home, "s-key", ROOT, Some(OLD_COMPOSITE)).await;
+  let id = "om_synthetic_key";
+  let create_time = recent_millis(40);
+  let payload = person(MEMBER, message(id, &create_time, Some((ROOT, TOPIC_THREAD)), "a stored topic reply", false));
+  assert_eq!(route(&home, &stub, &payload).await.as_deref(), Some("s-key"));
+
+  // The stored block names the topic by `root_id`, the key the Feishu listener reads the thread by. Its message id is
+  // the composite of the create time and the Feishu message id, as the listener stores it.
+  let event = stored_event(&home, "s-key", "a stored topic reply");
+  assert_eq!(stored_message_id(&FEISHU, &event, ROOT), Some(format!("{create_time}-{id}")));
 }

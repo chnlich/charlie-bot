@@ -226,11 +226,12 @@ fn newest_stored_in_thread(
 }
 
 /// The message id a stored event carries for the thread `thread_id`, from its platform block: an arrival names it by
-/// `message_id`, a summon by its mention key.
-fn stored_message_id<E: ThreadEventData>(platform: &ThreadPlatform, event: &E, thread_id: &str) -> Option<String> {
+/// `message_id`, a summon by its mention key. The block names its thread under the key the platform's listener reads
+/// the thread by (`ListenerPlace::thread_of`), so the lookup holds for every platform.
+pub fn stored_message_id<E: ThreadEventData>(platform: &ThreadPlatform, event: &E, thread_id: &str) -> Option<String> {
   let event = event.event_value();
   let block = event.get(platform.name)?;
-  if block.get("thread_ts").and_then(Value::as_str) != Some(thread_id) {
+  if (platform.listener.thread_of)(block).as_deref() != Some(thread_id) {
     return None;
   }
   block.get("message_id").or_else(|| block.get(platform.mention_key)).and_then(Value::as_str).map(str::to_string)

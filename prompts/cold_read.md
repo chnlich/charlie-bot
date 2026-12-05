@@ -42,6 +42,10 @@ Answer questions (1) and (2) from the request text and context alone: the linked
 The request then gets each option from what the page shows at open.
 (7) Which links carry the evidence?
 (8) Which facts does the user need to answer the request, and where does each appear in the request text, context or linked page? For a needed fact that appears nowhere, write `NOT STATED: [fact]`; write `none` when every needed fact appears.
+<!-- section: ask_optional_system_prompt -->
+You are a careful cold reader. Answer from the request text and context alone.
+<!-- section: ask_optional -->
+(1) Read only the request text and context below. Quote verbatim any phrase stating that the user's reply or review is optional, or that work proceeds by default without waiting for a reply. Write none when no such phrase appears.
 <!-- section: reply_system_prompt -->
 You are a careful cold reader. Read the message for the user cold.
 <!-- section: reply_questions -->

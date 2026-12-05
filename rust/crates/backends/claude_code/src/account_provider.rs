@@ -112,7 +112,11 @@ impl AccountProvider for ClaudeAccounts {
         {
           Some(window) => {
             window.utilization = streamed.utilization;
-            window.resets_at = streamed.resets_at;
+            // The event states a reset for the window it names; another window keeps the panel's reset, so a near-full
+            // window is not read as healthy for want of a reset.
+            if streamed.resets_at.is_some() {
+              window.resets_at = streamed.resets_at;
+            }
           }
           None => windows.push(streamed.clone()),
         }
@@ -279,6 +283,55 @@ mod tests {
     );
     let error = provider.read_usage(&cfg, fable, "ghost", now).unwrap_err();
     assert!(error.to_string().contains("not in accounts.claude"), "{error}");
+  }
+
+  #[test]
+  fn a_streamed_window_that_states_no_reset_keeps_the_panels_reset() {
+    let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cfg = config(&accounts_yaml(main.path(), ext.path()));
+    let (provider, state) = provider();
+    let now = at("2026-12-04T10:05:00Z");
+    let five_hour_reset = at("2026-12-04T12:00:00Z");
+    claude_accounts::observe_usage_panel(
+      &state,
+      "main",
+      &json!({
+        "fetched_at": "2026-12-04T10:00:00Z",
+        "windows": [
+          {"utilization": 95.0, "window_minutes": 300, "resets_at": "2026-12-04T12:00:00Z"},
+          {"utilization": 40.0, "window_minutes": 10080, "resets_at": "2026-12-04T13:00:00Z"},
+        ]
+      }),
+    );
+    // The newer event names the weekly window's reset, so its five-hour window states no reset of its own.
+    claude_accounts::observe_rate_limit(
+      &state,
+      "main",
+      &json!({
+        "rateLimitType": "seven_day",
+        "resetsAt": at("2026-12-04T13:00:00Z").into_inner().unix_timestamp() as f64,
+        "unifiedWindows": {
+          "five_hour": {"utilization": 0.95},
+          "seven_day": {"utilization": 0.40}
+        }
+      }),
+      Some(now),
+    );
+
+    let fable = cfg.get_backend_option("fable").unwrap();
+    let reading = provider.read_usage(&cfg, fable, "main", now).unwrap().unwrap();
+    let five_hour = reading.windows.iter().find(|window| window.window_minutes == Some(300)).unwrap();
+    assert_eq!(five_hour.utilization, 0.95);
+    assert_eq!(
+      five_hour.resets_at,
+      Some(five_hour_reset),
+      "the panel's reset survives a streamed window that states none"
+    );
+    assert_eq!(
+      charliebot_agents::slot_scoring::headroom(Some(&reading), 0.0).tier(now),
+      Tier::NearFull,
+      "a near-full five-hour window stays near full"
+    );
   }
 
   #[test]

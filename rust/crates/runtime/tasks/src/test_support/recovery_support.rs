@@ -7,7 +7,7 @@ use super::process_guard;
 pub use super::synthetic_outputs::task_spec_markdown;
 use super::synthetic_outputs::write_synthetic_conclusion;
 
-use charliebot_core::git::REMOTE_NAME;
+use charliebot_core::git::{REMOTE_NAME, remote_ref};
 pub use charliebot_core::test_support::LogCapture;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -999,7 +999,7 @@ impl SyntheticRepo {
     }
     run_git(
       &self.repo,
-      &worktree_add_new_branch_args(branch, path.to_str().context("worktree path is UTF-8")?, "origin/main"),
+      &worktree_add_new_branch_args(branch, path.to_str().context("worktree path is UTF-8")?, &remote_ref("main")),
     )?;
     Ok(())
   }

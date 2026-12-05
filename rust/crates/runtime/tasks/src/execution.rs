@@ -25,6 +25,7 @@ use charliebot_core::cgroup::system_cgroup_base_dir;
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::git::remote_ref;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::{RUN_TOKEN_ENV, RunTokenClaims, sign_run_token};
 use charliebot_core::text_repr;
@@ -1515,7 +1516,7 @@ impl TaskExecutionAdapter {
         Some(base_branch) => (base_branch, None),
         None => {
           let (default_branch, remote_tip) = git::git_remote_default_branch_and_tip(repo_path).await?;
-          (format!("origin/{default_branch}"), remote_tip)
+          (remote_ref(&default_branch), remote_tip)
         }
       };
     let branch_name = run.branch_name.clone().unwrap_or_else(|| {

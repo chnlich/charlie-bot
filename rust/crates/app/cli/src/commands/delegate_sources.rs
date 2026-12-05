@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, remote_url_key};
 
 use super::task_spec_headings::{is_heading, is_next_heading};
 
@@ -42,7 +42,7 @@ fn repository(dir: &Path) -> Result<Option<Repository>, CliExit> {
   let common_dir = PathBuf::from(output_text(&common.stdout)?)
     .canonicalize()
     .map_err(|error| CliExit::error(format!("resolve git common directory: {error}")))?;
-  let origin = git(&root, &["config", "--get", "remote.origin.url"])?;
+  let origin = git(&root, &["config", "--get", remote_url_key().as_str()])?;
   let origin = match origin.status.code() {
     Some(0) => Some(normalize_origin(output_text(&origin.stdout)?)),
     Some(1) => None,

@@ -19,6 +19,7 @@
 
 use std::path::Path;
 
+use charliebot_core::git::remote_ref;
 use serde_json::Value;
 
 use super::history;
@@ -41,7 +42,7 @@ struct Squash {
 /// The squash the head takes, or `None` when it keeps its history: a branch of one commit, or a branch with a merge
 /// whose base has not moved.
 async fn squash_of(worktree: &Path, published: &str) -> anyhow::Result<Option<Squash>> {
-  let base_ref = format!("origin/{published}");
+  let base_ref = remote_ref(published);
   let commits = commits_ahead(worktree, published).await?;
   if history::has_merge(worktree, &base_ref).await? {
     if history::holds_base_tip(worktree, &base_ref).await? {
@@ -141,7 +142,7 @@ async fn merged_tree(worktree: &Path, base_ref: &str) -> anyhow::Result<String> 
 /// squash has one, else the head's tree. A merged tree also moves the worktree and its index to that tree, so the
 /// session's checkout matches the commit the landing pushes.
 async fn write_squash(worktree: &Path, published: &str, squash: &Squash, text: &ResolvedPrText) -> anyhow::Result<()> {
-  let base_ref = format!("origin/{published}");
+  let base_ref = remote_ref(published);
   let commits = &squash.commits;
   let mut paragraphs = vec![text.title.trim().to_string()];
   let body = text.body.trim();

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use charliebot_core::git::{REMOTE_NAME, merge_base_args, output_within};
+use charliebot_core::git::{REMOTE_NAME, merge_base_args, output_within, remote_url_key, strip_remote_ref};
 
 use super::{SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_stdout, repo_from_remote_url, trimmed};
 
@@ -23,7 +23,7 @@ pub async fn git_verify_branch_landed(
   tip: &str,
   creation: &str,
 ) -> Result<String, String> {
-  if let Some(remote_branch) = target.strip_prefix("origin/") {
+  if let Some(remote_branch) = strip_remote_ref(target) {
     // Judge the published tip, not a possibly stale remote-tracking ref.
     let (fetched, fetch_detail) = git_fetch(repo_path, REMOTE_NAME, remote_branch).await;
     if !fetched {
@@ -146,15 +146,16 @@ pub fn remote_url_is_github(url: &str) -> bool {
 /// `insteadOf`-rewritten `get-url`: a rewrite changes where git connects, while the configured URL names the host the
 /// repository lives on.
 pub(crate) async fn origin_repo_info(repo_path: &Path) -> anyhow::Result<(String, bool)> {
+  let key = remote_url_key();
   let (ok, configured, err) = git_stdout(
     repo_path,
-    &["config", "--get-all", "remote.origin.url"],
+    &["config", "--get-all", key.as_str()],
     SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-    "git config remote.origin.url",
+    &format!("git config {key}"),
   )
   .await;
   if !ok {
-    anyhow::bail!("git config remote.origin.url failed in {}: {err}", repo_path.display());
+    anyhow::bail!("git config {key} failed in {}: {err}", repo_path.display());
   }
   let url =
     configured.lines().next().ok_or_else(|| anyhow::anyhow!("origin of {} names no URL", repo_path.display()))?;

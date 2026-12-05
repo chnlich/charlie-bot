@@ -245,7 +245,7 @@ impl UsageFold {
         | "init"
         | "status"
         | "stderr"
-        | "thinking_tokens"
+        | charliebot_store::run_logs::THINKING_TOKENS_SUBTYPE
         | event_types::TASK_NOTIFICATION
         | event_types::TASK_PROGRESS
         | event_types::TASK_STARTED

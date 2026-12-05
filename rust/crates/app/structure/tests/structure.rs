@@ -1804,6 +1804,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::paths::HOME_ENV` for the name in a child's environment map; read this process's home \
            with `process_home`.",
   },
+  OwnerRow {
+    name: "thinking_tokens",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_logs::THINKING_TOKENS_SUBTYPE`.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

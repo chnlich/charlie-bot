@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 
 use charliebot_core::event_types::{self, EventFields};
 
+use crate::run_logs;
+
 /// Whether a record is a legacy session marker with no event type.
 pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
   event.field("type").is_none_or(E::is_null) && event.field("session_id").is_some_and(event_types::is_truthy)
@@ -380,7 +382,7 @@ impl SystemSubtype {
       Some(event_types::COMMAND_PROGRESS) => Self::CommandProgress,
       Some("status") => Self::Status,
       Some(event_types::HANG_DIAGNOSTICS) => Self::HangDiagnostics,
-      Some("thinking_tokens") => Self::ThinkingTokens,
+      Some(run_logs::THINKING_TOKENS_SUBTYPE) => Self::ThinkingTokens,
       Some("stderr") => Self::Stderr,
       Some(event_types::TASK_UPDATED) => Self::TaskUpdated,
       Some(event_types::API_RETRY) => Self::ApiRetry,

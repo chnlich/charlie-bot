@@ -63,7 +63,8 @@ pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutc
   }
   let mut outcomes = Vec::new();
   let mut unreadable = HashSet::new();
-  for (position, item) in planned.iter().enumerate() {
+  let planned_by_position = planned.iter().enumerate();
+  for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
       return stopped_at(&planned[position..], outcomes, unreadable, ctx.deadline.stop_reason());
     }

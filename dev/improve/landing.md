@@ -74,8 +74,9 @@ A round's report names the tool's revision for each scan it cites; the tool's st
 ## The round's browser
 
 The runner resolves the round's browser before the round starts: the Chrome of the Playwright build that
-`remote-runner.sh` pins (`BROWSER_BUILD`) under the runner's own home. It starts that Chrome once under the write
-boundary. A browser that does not start ends the launch with exit 7, and stderr names its path and the error.
+`dev/improve/side-env.sh` pins (`SIDE_ENV_BROWSER_BUILD`) under the runner's own home. It starts that Chrome once
+under the write boundary. A browser that does not start ends the launch with exit 7, and stderr names its path and the
+error.
 The round environment names that browser in each of these variables:
 
 - `IMPROVE_BROWSER`, for a round-written driver and the kit's screenshot driver;
@@ -87,7 +88,7 @@ The round environment names that browser in each of these variables:
 
 A round's browser tools and the repository's browser tests start the browser these variables name. A round-written
 Playwright driver passes `$IMPROVE_BROWSER` as the `executablePath` launch option. Outside a round, each tool keeps its
-own lookup.
+own lookup, except a side that `dev/improve/side-outside-round.sh` runs, which takes the round's browser.
 A round takes no browser from `PATH`, because the system chromium there is a snap wrapper that cannot start under the
 write boundary. No round changes `HOME` to find a browser.
 
@@ -134,7 +135,9 @@ server reads data outside the shared mock home, and it stops the round before an
 
 Each side is one serve trial, run through `dev/improve/trial-side.sh`. Its arguments take the form
 `--serve --seed-home <the shared mock home> <commit> <server binary> -- <driver command>`, as `scripts/release/trial.sh`
-reads them.
+reads them. Outside a round, `dev/improve/side-outside-round.sh` runs one side with the round's side environment, and
+before it takes the bench lock or starts a trial, it checks the inputs, the round host, the round's tools, the browser
+and the probe answer; a failed check exits 2 and starts nothing.
 
 The before and after servers use the same release profile on the same host. One release binary built from `origin/main`
 serves both sides only for a web-page change whose diff touches no file that the server binary embeds at build time: the
@@ -454,12 +457,13 @@ The check covers the final diff, not only the topic's planned files.
 Pick a topic, then run `dev/improve/claim-check.sh <branch> "$IMPROVE_LAUNCH_DIR/inflight-files.txt"` on its committed head before `pr-create`: it names each refused claim, and the round keeps the conflicting paths out of its diff rather than sending past a refusal.
 Each refusal names the claimed path and its claimant, and nothing is sent or merged.
 The list is the launch's snapshot, so a claim made after the launch is not in it.
-A path whose only changes are landed commits is not listed. Every listed path prints as `path<TAB>branch`, naming the branch that carries it, with a third field in two cases: `absent-on-origin-main` when origin/main has no object at the path, and `local-only` when origin does not carry the claim's work on a path origin/main has. A committed `local-only` claim also has a fourth field, the commit's id. Other claims have no third field:
-- uncommitted work, with the branch of its dirty worktree (`local-only`, three fields);
+A path whose only changes are landed commits is not listed. Every listed path prints as `path<TAB>branch`, naming the branch that carries it, with a third field when either of two cases holds: `absent-on-origin-main` when origin/main has no object at the path, and `local-only` when origin does not carry the claim's work. A claim that meets both cases carries both tokens, joined by a comma. A committed `local-only` claim also has a fourth field, the commit's id. Other claims have no third field:
+- uncommitted work, with the branch of its dirty worktree and `local-only` among the tokens of its third field (three fields);
 - an unmerged commit's path, with that commit's branch, which is `local-only` with the commit's id as a fourth field when origin's copy of the branch does not contain the commit the worktree holds;
 - an open pull request's file, with its head branch.
 
-A claim on a path absent from origin/main does not block a topic; the list marks it `absent-on-origin-main`.
+A claim that the list marks `absent-on-origin-main` does not block a topic while origin/main still has no object at its path.
+Once origin/main has the path, the marker is stale: the claim is merge-tested like any other, and `dev/improve/claim-check.sh` names the stale marker on stderr.
 The round names each claim that the check passes, with its branch, and each such absent claim, in its report (Step 9).
 The pull request body carries no such claim.
 
@@ -640,7 +644,8 @@ Keep the body's `## Evidence` section.
 
 Read GitHub's `mergeable` state of the pull request. When GitHub has not computed it yet, read it again.
 
-- When GitHub reports the pull request mergeable, merge the reviewed head without a rebase.
+- When GitHub reports the pull request mergeable, merge the reviewed head without a rebase, unless exit 77 (below)
+  refuses it.
   Mergeable means that the topic still applies to today's `main`, which is the proof that the freshness step's rebase
   gives. GitHub's squash applies the head to the current `main` at merge time.
 - When GitHub reports a conflict with `main`, rebase onto the latest `origin/main`, resolve each conflict, and push the
@@ -692,6 +697,10 @@ A merge's queue entry is ordered by the CI-pass time of its head. While the merg
 Inside a round, the wait runs in a holder job that the round's cgroup keeps alive past the call. The call waits in the foreground for the job's result for at most 780 seconds, below the round's 900-second tool-call limit.
 Exit 76 means the holder still waits at that bound: nothing merged, the entry stays queued, and the round reruns the same pr-merge, which resumes the wait with no second review of an unchanged head.
 Exit 75 means the queue's four-hour bound was reached: the entry was removed, and no merge was sent.
+Exit 77 means origin/main holds a commit that the reviewed head lacks and that changes a file the pull request changes: nothing merged, even when GitHub reads the pull request mergeable (`dev/improve/main-movement.sh`).
+The round then rebases the pull request onto the latest `origin/main` and reviews the rebased head (Step 6); that review counts against the round's two reviews.
+A merge outside a round leaves the pull request open, and Step 2 of the next round adopts it.
+When the main-movement check cannot run, pr-merge exits 2: nothing merged, and stderr names the cause.
 When GitHub reads `OPEN` at the reviewed head, an adoption round retries the merge.
 The report includes GitHub's readback state, because the pull request may have changed while it waited.
 Outside a round the call itself waits in the foreground for at most 780 seconds. Exit 75 at that bound removes the entry, and the caller reruns the merge.

@@ -14,10 +14,12 @@ use walkdir::WalkDir;
 
 use super::{SweepAction, SweepMode, SweepRoots, run_sweep};
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
+use crate::standing::HostServices;
 use crate::standing::deadline::{Deadline, StepClock};
 
 /// The fixture's roots. Its config names the `task_worktrees` class on, so the worktree tests run their class; no
-/// standing class is named.
+/// standing class is named. Its host services are empty under `base`, so the sweep reads no unit or crontab of
+/// the host.
 fn fixture(base: &Path) -> SweepRoots {
   let roots = SweepRoots {
     worktree_root: base.join("worktrees"),
@@ -25,6 +27,11 @@ fn fixture(base: &Path) -> SweepRoots {
     proc_root: base.join("proc"),
     records_dir: base.join("records"),
     charliebot_home: base.to_path_buf(),
+    host_services: HostServices {
+      user_home: base.join("user"),
+      etc_dir: base.join("etc"),
+      crontab_command: "echo 'no crontab for test' >&2; exit 1".to_string(),
+    },
     disk_sweep: DiskSweepConfig {
       classes: [(
         ClassName::TaskWorktrees,

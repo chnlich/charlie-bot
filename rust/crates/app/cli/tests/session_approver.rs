@@ -232,7 +232,8 @@ fn create_sends_the_approver_inside_the_task_object() {
 
   let requests = stub.requests();
   assert_eq!(requests.len(), 2);
-  for (request, approver) in requests.iter().zip(["parent", "user"]) {
+  let request_approvers = requests.iter().zip(["parent", "user"]);
+  for (request, approver) in request_approvers {
     assert_eq!(request.method, "POST");
     assert_eq!(request.body["task_parent_id"], PARENT_ID);
     assert_eq!(request.body["task"], json!({"goal": "deliver the page", "approver": approver}));

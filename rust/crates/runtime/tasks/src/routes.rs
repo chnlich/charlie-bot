@@ -900,7 +900,11 @@ async fn send_message(
       &session_id,
       event_type,
       &request.content,
-      if event_type == charliebot_core::event_types::USER { "user" } else { "agent" },
+      if event_type == charliebot_core::event_types::USER {
+        control_events::ACTOR_USER
+      } else {
+        control_events::ACTOR_AGENT
+      },
       fields,
     )
     .await
@@ -1049,7 +1053,7 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
       &request.target_session_id,
       charliebot_core::event_types::AGENT_MESSAGE,
       &request.content,
-      "agent",
+      control_events::ACTOR_AGENT,
       fields,
     )
     .await

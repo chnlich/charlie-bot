@@ -24,6 +24,7 @@ use charliebot_core::{event_types, parallel_walk, ssh, text_repr};
 use charliebot_registry::caller::{self, CallerIdentity};
 use charliebot_registry::colleague_gate::guard_agent_work;
 use charliebot_registry::context::{FeatureContext, StartupStop};
+use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{
   self, EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus,
@@ -1050,7 +1051,10 @@ impl TriggerManager {
     self.features.store.load_task_meta(&trigger.session_id).await?;
     let dispatcher = charliebot_tasks::dispatch::dispatcher(&self.features)?;
     let fields = json!({ (event_types::INPUT_ID): trigger.id });
-    match dispatcher.admit_input(&trigger.session_id, event_types::SCHEDULED_TRIGGER, message, "system", fields).await {
+    match dispatcher
+      .admit_input(&trigger.session_id, event_types::SCHEDULED_TRIGGER, message, ACTOR_SYSTEM, fields)
+      .await
+    {
       Ok(_) => {}
       Err(StoreError::Archived(_)) => {
         tracing::info!(

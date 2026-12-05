@@ -378,7 +378,8 @@ impl<'a> SlotSelector<'a> {
     let pool = selection_pool_for_id(self.cfg, backend_id)?;
     let mut candidates = Vec::new();
     let mut skipped = Vec::new();
-    for (member, pool_member) in pool.members.iter().enumerate() {
+    let indexed_members = pool.members.iter().enumerate();
+    for (member, pool_member) in indexed_members {
       let option = self.option(&pool_member.backend)?;
       if ctx.same_option.as_ref().is_some_and(|same| same != &option.id) {
         continue;
@@ -519,7 +520,8 @@ fn choose_rotate(
   if count == 0 {
     return None;
   }
-  for member in (0..count).map(|offset| (start + offset) % count) {
+  let rotation = (0..count).map(|offset| (start + offset) % count);
+  for member in rotation {
     let logins = candidates
       .iter()
       .enumerate()

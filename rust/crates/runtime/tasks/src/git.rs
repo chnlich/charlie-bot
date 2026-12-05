@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME};
 use charliebot_core::git::{
   ancestry_args, object_exists_args, worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
@@ -406,7 +406,7 @@ pub async fn git_remote_default_branch_and_tip(
   repo_path: &Path,
 ) -> Result<(String, Option<String>), BaseBranchResolutionError> {
   let (ok, out, err) =
-    git_remote(repo_path, &["-c", "protocol.version=0", "ls-remote", "--symref", "origin"], "git ls-remote").await;
+    git_remote(repo_path, &["-c", "protocol.version=0", "ls-remote", "--symref", REMOTE_NAME], "git ls-remote").await;
   if !ok {
     return Err(BaseBranchResolutionError::new(format!(
       "cannot read origin's default branch in {} via git ls-remote: {err}",
@@ -471,7 +471,7 @@ pub async fn resolve_base_branch(
   // is a caller's own successful ls-remote, which already proves origin configured and
   // reachable, so the get-url probe stays on the self-probing path only.
   let origin_configured = if remote_tip.is_none() {
-    git_stdout(repo_path, &["remote", "get-url", "origin"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git remote get-url")
+    git_stdout(repo_path, &["remote", "get-url", REMOTE_NAME], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git remote get-url")
       .await
       .0
   } else {
@@ -479,9 +479,12 @@ pub async fn resolve_base_branch(
   };
   let mut remote_tip = remote_tip.map(str::to_string);
   if origin_configured && remote_tip.is_none() {
-    let (ok, out, ls_err) =
-      git_remote(repo_path, &["-c", "protocol.version=0", "ls-remote", "origin", &heads_ref(branch)], "git ls-remote")
-        .await;
+    let (ok, out, ls_err) = git_remote(
+      repo_path,
+      &["-c", "protocol.version=0", "ls-remote", REMOTE_NAME, &heads_ref(branch)],
+      "git ls-remote",
+    )
+    .await;
     if !ok {
       return Err(BaseBranchResolutionError::new(format!(
         "cannot reach origin to resolve base branch {}: {ls_err}. \
@@ -500,7 +503,7 @@ pub async fn resolve_base_branch(
   // unless the probe showed the tracking ref already holds exactly the probed tip.
   let local_remote_sha = git_rev_parse_optional(repo_path, &origin_tracking_ref(branch)).await;
   let remote_sha = if Some(&remote_tip) != local_remote_sha.as_ref() {
-    let (fetched, fetch_err) = git_fetch(repo_path, "origin", branch).await;
+    let (fetched, fetch_err) = git_fetch(repo_path, REMOTE_NAME, branch).await;
     if !fetched {
       return Err(BaseBranchResolutionError::new(format!("git fetch origin {branch} failed: {fetch_err}")));
     }
@@ -1052,7 +1055,7 @@ async fn git_fetch(repo_path: &Path, remote: &str, branch: &str) -> (bool, Strin
 
 /// Run `git push origin <branch>`; returns `(success, stderr)`.
 pub async fn git_push_branch(repo_path: &Path, branch: &str) -> (bool, String) {
-  let (ok, _, err) = git_remote(repo_path, &["push", "origin", branch], "git push").await;
+  let (ok, _, err) = git_remote(repo_path, &["push", REMOTE_NAME, branch], "git push").await;
   (ok, err)
 }
 
@@ -1062,7 +1065,7 @@ pub async fn git_push_branch(repo_path: &Path, branch: &str) -> (bool, String) {
 pub async fn git_push_refspec(repo_path: &Path, local_branch: &str, remote_branch: &str) -> (bool, String) {
   let (ok, _, err) = git_remote(
     repo_path,
-    &["push", "origin", &format!("{local_branch}:refs/heads/{remote_branch}")],
+    &["push", REMOTE_NAME, &format!("{local_branch}:refs/heads/{remote_branch}")],
     "git push refspec",
   )
   .await;
@@ -1081,7 +1084,7 @@ pub async fn git_verify_commit_landed(repo_path: &Path, branch: &str, commit: &s
   }
   if let Some(remote_branch) = branch.strip_prefix("origin/") {
     // Judge the published tip, not a possibly stale remote-tracking ref.
-    let (fetched, fetch_detail) = git_fetch(repo_path, "origin", remote_branch).await;
+    let (fetched, fetch_detail) = git_fetch(repo_path, REMOTE_NAME, remote_branch).await;
     if !fetched {
       return (false, format!("could not fetch {branch} in {}: {fetch_detail}", repo_path.display()));
     }

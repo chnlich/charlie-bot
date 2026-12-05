@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use charliebot_core::git::{merge_base_args, output_within};
+use charliebot_core::git::{REMOTE_NAME, merge_base_args, output_within};
 
 use super::{SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_stdout, repo_from_remote_url, trimmed};
 
@@ -25,7 +25,7 @@ pub async fn git_verify_branch_landed(
 ) -> Result<String, String> {
   if let Some(remote_branch) = target.strip_prefix("origin/") {
     // Judge the published tip, not a possibly stale remote-tracking ref.
-    let (fetched, fetch_detail) = git_fetch(repo_path, "origin", remote_branch).await;
+    let (fetched, fetch_detail) = git_fetch(repo_path, REMOTE_NAME, remote_branch).await;
     if !fetched {
       return Err(format!("could not fetch {target} in {}: {fetch_detail}", repo_path.display()));
     }

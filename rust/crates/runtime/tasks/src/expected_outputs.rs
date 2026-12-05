@@ -157,7 +157,7 @@ fn remote_host_prefix(entry: &str) -> Option<&str> {
 pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
-    let fetch = charliebot_core::git::output_async(repo, &["fetch", "origin"]).await?;
+    let fetch = charliebot_core::git::output_async(repo, &["fetch", charliebot_core::git::REMOTE_NAME]).await?;
     if !fetch.status.success() {
       bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
     }
@@ -166,8 +166,11 @@ pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<
   for entry in entries {
     if let Some(reference) = entry.strip_prefix("ref:") {
       let repo = repo.expect("reference repository was checked");
-      let output =
-        charliebot_core::git::output_async(repo, &["ls-remote", "--exit-code", "--refs", "origin", reference]).await?;
+      let output = charliebot_core::git::output_async(
+        repo,
+        &["ls-remote", "--exit-code", "--refs", charliebot_core::git::REMOTE_NAME, reference],
+      )
+      .await?;
       match output.status.code() {
         Some(0)
           if String::from_utf8_lossy(&output.stdout)

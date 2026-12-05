@@ -55,6 +55,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_backend_check::{Hit, Vocabulary, gate};
 use charliebot_core::fsutil;
+use charliebot_core::git::REMOTE_NAME;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::text_repr::string_field;
 use charliebot_registry::Registry;
@@ -1327,7 +1328,7 @@ fn write_queued_record(ctx: &TaskLanding, queued: &str, record: &LandingRecord) 
 async fn remote_main_tip(worktree: &Path, published: &str) -> anyhow::Result<String> {
   let refname = format!("refs/heads/{published}");
   let (ok, out, err) =
-    git::git_stdout(worktree, &["ls-remote", "origin", &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
+    git::git_stdout(worktree, &["ls-remote", REMOTE_NAME, &refname], GIT_READ_TIMEOUT, "git ls-remote").await;
   if !ok {
     anyhow::bail!("git ls-remote origin {refname} failed: {err}");
   }
@@ -1401,7 +1402,8 @@ async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Resul
 }
 
 async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
-  let (ok, _, err) = git::git_stdout(worktree, &["fetch", "origin", published], GIT_WRITE_TIMEOUT, "git fetch").await;
+  let (ok, _, err) =
+    git::git_stdout(worktree, &["fetch", REMOTE_NAME, published], GIT_WRITE_TIMEOUT, "git fetch").await;
   if !ok {
     anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }
@@ -1464,7 +1466,7 @@ enum RebaseStep {
 async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
   let lease = if origin_has_branch(ctx, branch).await? {
     let (fetched, _, fetch_err) =
-      git::git_stdout(&ctx.worktree, &["fetch", "origin", branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
+      git::git_stdout(&ctx.worktree, &["fetch", REMOTE_NAME, branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
     if !fetched {
       anyhow::bail!("git fetch origin {branch} failed: {fetch_err}");
     }
@@ -1473,13 +1475,13 @@ async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()>
     format!("--force-with-lease=refs/heads/{branch}:")
   };
   let refspec = format!("HEAD:refs/heads/{branch}");
-  crate::land_push::push_task_branch(&ctx.worktree, "origin", branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
+  crate::land_push::push_task_branch(&ctx.worktree, REMOTE_NAME, branch, &refspec, &lease, GIT_PUSH_TIMEOUT).await
 }
 
 async fn origin_has_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<bool> {
   let (ok, out, err) = git::git_stdout(
     &ctx.worktree,
-    &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+    &["ls-remote", REMOTE_NAME, &format!("refs/heads/{branch}")],
     GIT_READ_TIMEOUT,
     "git ls-remote",
   )

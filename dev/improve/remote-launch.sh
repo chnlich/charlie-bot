@@ -158,6 +158,7 @@ source "$SCRIPT_DIR/github-repo.sh"
 source "$SCRIPT_DIR/round-merge.sh"
 source "$SCRIPT_DIR/settled-items.sh"
 source "$SCRIPT_DIR/evidence-age.sh"
+source "$SCRIPT_DIR/evidence-copy.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -234,111 +235,6 @@ resolve_round_merge() {
   local list=$SCRIPT_DIR/round-merge-off.txt
   [[ -r $list ]] || fail 7 "the round-merge direction list is missing or unreadable: $list"
   round_merge_switch "$1" "$list"
-}
-
-# Copy the evidence that the previous launch of this direction did not finish copying. A killed
-# launch leaves evidence on the host, and the next launch brings it back before the round starts.
-# The host lists its tree first, and only the entries that the local copy lacks transfer: an absent
-# directory, a file whose local copy is absent or of another size, and any other kind of entry.
-# A copy that the bound stops therefore leaves the local tree closer, and the next copy transfers
-# only what is still missing; a tree that is already complete costs one listing. A round past the age line of the
-# improve_evidence class (evidence-age.sh) transfers nothing and stays as it is on this host: the disk sweep deletes
-# such a round here at its age line, so a copy would bring back what the sweep deletes. The age is one find of the
-# improve host's evidence tree, taken per round over the whole tree, so a round is past the line only when all of it
-# is. With no age line, every round copies as before. Each ssh call of the copy runs again when it exits 255
-# (EVIDENCE_SSH_ATTEMPTS, EVIDENCE_SSH_PAUSE_SECONDS); a remote command's other failure keeps its one attempt.
-copy_evidence() {
-  local limit=$1
-  local local_evidence="$HOME_DIR/improve/$direction/evidence"
-  mkdir -p -- "$local_evidence"
-  local remote_evidence='$HOME/improve/'"$direction"'/evidence'
-  local work
-  work=$(mktemp -d "$TEMP_ROOT/improve-evidence.XXXXXXXX") || fail 1 'cannot make the evidence copy directory'
-  local status=0
-  set +e
-  timeout --kill-after=5 "$limit" bash -c '
-    set -euo pipefail
-    # The ssh attempts and the pause between them, from the launcher. retry_transport reads them. The age module, the
-    # round ages file and the age line come from the launcher too; an empty age line means no class deletes evidence.
-    ssh_attempts=$7 ssh_pause=$8 age_module=$9 ages_list=${10} age_hours=${11}
-    # Run the command, then run it again while it exits 255, which ssh uses when its own transport fails, up to
-    # ssh_attempts attempts in all. Any other status ends the call at once, so a remote command keeps one attempt.
-    retry_transport() {
-      local attempt status=0
-      for (( attempt = 1; ; attempt++ )); do
-        status=0
-        "$@" || status=$?
-        (( status == 255 && attempt < ssh_attempts )) || return "$status"
-        sleep "$ssh_pause"
-      done
-    }
-    # The remote listing: $1 is the host, $2 the remote evidence and $3 the file that receives the listing. Each
-    # attempt truncates that file.
-    list_remote() {
-      ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
-        "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%y\0%s\0%P\0\"; fi" >"$3"
-    }
-    # The remote round ages: $1 is the host, $2 the remote evidence and $3 the file that receives the ages. Each entry
-    # is its modification time, a space and its path relative to the root, NUL-terminated
-    # (filter_rounds_within_line reads them).
-    list_round_ages() {
-      ssh -n -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
-        "if [ -d \"$2\" ]; then find \"$2\" -mindepth 1 -printf \"%T@ %P\0\"; fi" >"$3"
-    }
-    # The transfer of the names in $4 from the remote evidence $2 into the local evidence $3. The status is the one
-    # of ssh when ssh failed: tar fails on the cut stream of a dropped ssh, and the pipeline status would name tar.
-    send_missing() {
-      local statuses
-      ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$1" \
-        "tar -C \"$2\" -cf - --null --no-recursion -T -" <"$4" | tar -C "$3" -xf -
-      statuses=("${PIPESTATUS[@]}")
-      (( statuses[0] == 0 )) || return "${statuses[0]}"
-      return "${statuses[1]}"
-    }
-    # The local tree as kind, size and relative path, each field NUL-terminated, so a name with a
-    # space or a newline stays one field.
-    find "$3" -mindepth 1 -printf "%y\0%s\0%P\0" >"$4"
-    declare -A sizes=()
-    while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
-      if [[ $kind == f ]]; then sizes["$name"]=$size; fi
-    done <"$4"
-    # With an age line, the ages come first, and the listing loses the entries of the rounds past the line before the
-    # transfer list is built. No line leaves the listing whole.
-    if [[ -n $age_hours ]]; then
-      source "$age_module"
-      now=$(date +"%s %N")
-      read -r now_seconds now_nanoseconds <<<"$now"
-      cutoff_seconds=$(( now_seconds - age_hours * 3600 ))
-      retry_transport list_round_ages "$1" "$2" "$ages_list"
-    fi
-    retry_transport list_remote "$1" "$2" "$5"
-    if [[ -n $age_hours ]]; then
-      filter_rounds_within_line "$ages_list" "$5" "$cutoff_seconds" "$now_nanoseconds" >"$5.kept"
-      mv -f -- "$5.kept" "$5"
-    fi
-    : >"$6"
-    while IFS= read -r -d "" kind && IFS= read -r -d "" size && IFS= read -r -d "" name; do
-      if [[ $kind == d ]]; then
-        [[ -d "$3/$name" ]] || printf "%s\0" "$name" >>"$6"
-      elif [[ $kind == f ]]; then
-        [[ ${sizes["$name"]-} == "$size" ]] || printf "%s\0" "$name" >>"$6"
-      else
-        printf "%s\0" "$name" >>"$6"
-      fi
-    done <"$5"
-    if [[ -s $6 ]]; then
-      retry_transport send_missing "$1" "$2" "$3" "$6"
-    fi
-  ' copy "$REMOTE_HOST" "$remote_evidence" "$local_evidence" \
-        "$work/local.list" "$work/remote.list" "$work/transfer.list" \
-        "$EVIDENCE_SSH_ATTEMPTS" "$EVIDENCE_SSH_PAUSE_SECONDS" "$SCRIPT_DIR/evidence-age.sh" "$work/ages.list" \
-        "$evidence_age_hours" 3>&-
-  status=$?
-  set -e
-  rm -rf -- "$work"
-  if (( status != 0 )); then
-    printf '%s the evidence copy stopped (status %s); the next launch copies the rest\n' "$STDERR_PREFIX" "$status" >&2
-  fi
 }
 
 # Whether a bounded host call did not answer: ssh's 255, or timeout's 124 and 137 for a call that ran past its bound.

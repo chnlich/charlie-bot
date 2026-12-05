@@ -1,11 +1,11 @@
 # The age line of the improve_evidence class and the rounds of a remote evidence tree that the line covers.
 #
 # The disk sweep (class 7) deletes a round from this host once the round's whole tree has been unchanged for longer than
-# the class's unchanged_hours. A copy-back of such a round would bring back what the sweep deletes, so remote-launch.sh
-# skips it. The line is read from host config here and kept nowhere else.
+# the class's unchanged_hours. A copy-back of such a round would bring back what the sweep deletes, so the evidence copy
+# (evidence-copy.sh) skips it. The line is read from host config here and kept nowhere else.
 #
 # Sourced, not run: this file defines functions and runs nothing. remote-launch.sh sources it for
-# read_evidence_age_hours, and copy_evidence's bash -c sources it for filter_rounds_within_line, because the copy's
+# read_evidence_age_hours, and the evidence copy's bash -c sources it for filter_rounds_within_line, because the copy's
 # remote calls run in that shell.
 
 # read_evidence_age_hours <stderr file>: set evidence_age_hours to the age line, in hours, of the improve_evidence class

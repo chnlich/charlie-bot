@@ -130,13 +130,13 @@ if [[ ${SSH_FAIL_SEND:-0} == 1 && $remote == *'umask 077; mkdir -p'* ]]; then
   printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
   exit 255
 fi
-if [[ ${SSH_FAIL_EVIDENCE_LISTING:-0} == 1 && $remote == *'-mindepth 1 -printf'* ]]; then
+if [[ ${SSH_FAIL_EVIDENCE_LISTING:-0} == 1 && $remote == *'-printf "%y\0%s'* ]]; then
   printf 'stub ssh: the evidence listing failed\n' >&2
   exit 7
 fi
 # The first SSH_EVIDENCE_LISTING_FAILURES evidence listings, counting this call, fail at the transport with 255.
-if [[ -n ${SSH_EVIDENCE_LISTING_FAILURES:-} && $remote == *'-mindepth 1 -printf'* ]]; then
-  listings=$(grep -cF -- '-mindepth 1 -printf' "$SSH_ARG_LOG")
+if [[ -n ${SSH_EVIDENCE_LISTING_FAILURES:-} && $remote == *'-printf "%y\0%s'* ]]; then
+  listings=$(grep -cF -- '-printf "%y\0%s' "$SSH_ARG_LOG")
   if (( listings <= SSH_EVIDENCE_LISTING_FAILURES )); then
     printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
     exit 255
@@ -969,6 +969,7 @@ impl World {
       "settled-items.sh",
       "skill-reads.sh",
       "evidence-age.sh",
+      "evidence-copy.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));
     }

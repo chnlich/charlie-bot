@@ -110,6 +110,19 @@ fn remove_newest_round_evidence(world: &World) {
   fs::remove_dir_all(&newest).expect("the first round's evidence directory");
 }
 
+/// Removes every round directory of DIRECTION's remote evidence root that is not named in `keep`, so a test keeps the
+/// rounds it fixed and sheds the rounds that its launches made, as `remove_newest_round_evidence` does for the newest.
+fn remove_launch_rounds(world: &World, keep: &[&str]) {
+  let root = world.remote_home.join("improve").join(DIRECTION).join("evidence");
+  for entry in fs::read_dir(&root).expect("the round's evidence root") {
+    let path = entry.expect("an evidence entry").path();
+    let name = path.file_name().expect("an evidence name").to_string_lossy().into_owned();
+    if path.is_dir() && name.starts_with('2') && !keep.contains(&name.as_str()) {
+      fs::remove_dir_all(&path).expect("a launch's round evidence directory");
+    }
+  }
+}
+
 /// The launcher resolves the endpoint member of `backends.calls.probe` on its host and ships the answer with the
 /// launch. A host that runs no server has no other way to resolve it, so the round's environment names that answer, and
 /// the round's agent reads the answer the launcher shipped.
@@ -2371,9 +2384,10 @@ fn a_failed_evidence_copy_reports_the_copys_status_and_the_round_still_starts() 
   assert_eq!(evidence_listing_calls(&world), 2, "a remote failure was retried:\n{}", world.ssh_arguments());
 }
 
-/// The evidence listings that the launcher's ssh calls made, read from the fake ssh's argument log.
+/// The evidence listings that the launcher's ssh calls made, read from the fake ssh's argument log: the root's listing
+/// and each round's listing both print kind, size and a field after them, and nothing else of the launcher prints that.
 fn evidence_listing_calls(world: &World) -> usize {
-  world.ssh_arguments().matches("-mindepth 1 -printf").count()
+  world.ssh_arguments().matches("-printf \"%y\\0%s").count()
 }
 
 /// The evidence transfers that the launcher's ssh calls made, each one a tar stream of the names it sends.
@@ -2401,8 +2415,11 @@ fn an_evidence_copy_whose_ssh_fails_at_the_transport_retries_and_completes() {
   );
   let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
   assert_eq!(fs::read_to_string(&copied).expect("the evidence arrived"), "measurement\n");
-  // The start copy lists three times, the first two failing, and the end copy lists once more.
-  assert_eq!(evidence_listing_calls(&world), 4, "{}", world.ssh_arguments());
+  // The start copy lists the root three times, the first two failing, and then lists the one unsettled round, which
+  // is the newest round at that time and so gets no line. The end copy lists the root once and then each unsettled
+  // round in its own call: the fixture's directory of local-only packs, the launch's own round and the earlier round,
+  // which the end copy settles.
+  assert_eq!(evidence_listing_calls(&world), 8, "{}", world.ssh_arguments());
   // The start copy's first transfer failed before the one that carried the file.
   assert!(evidence_transfer_calls(&world) >= 2, "the failed transfer was not retried:\n{}", world.ssh_arguments());
 }
@@ -2418,7 +2435,10 @@ fn an_evidence_copy_whose_ssh_always_fails_stops_after_three_attempts_with_statu
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(world.claude_ran(), "the failed copy stopped the round itself:\n{}", run.describe());
   assert!(
-    stderr(&run).contains("improve launch: the evidence copy stopped (status 255); the next launch copies the rest"),
+    stderr(&run).contains(
+      "improve launch: the evidence copy stopped (status 255) while listing the evidence root: ssh exited 255; \
+       the next launch copies the rest"
+    ),
     "the stopped copy did not report its status:\n{}",
     run.describe()
   );
@@ -2669,6 +2689,185 @@ fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
   for name in ["old.txt", "fresh.txt"] {
     assert!(copied.join(name).is_file(), "{name} did not arrive with its round:\n{}", run.describe());
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn settled_rounds_cost_no_listing_or_transfer_on_later_launches() {
+  let world = World::new();
+  // Earlier rounds whose local copies already match the host: the first launch settles each without a transfer.
+  let earlier = ["20261101T090000Z", "20261102T090000Z", "20261103T090000Z", "20261104T090000Z", "20261105T090000Z"];
+  for stamp in earlier {
+    let remote = remote_round(&world, stamp);
+    fs::create_dir_all(&remote).expect("an earlier round's evidence directory");
+    fs::write(remote.join("measure.txt"), "measurement\n").expect("an earlier round's evidence");
+    let local = world.local_evidence().join(stamp);
+    fs::create_dir_all(&local).expect("an earlier round's local copy");
+    fs::write(local.join("measure.txt"), "measurement\n").expect("an earlier round's local copy");
+  }
+  let copied: Vec<PathBuf> =
+    earlier.iter().map(|stamp| world.local_evidence().join(stamp).join("measure.txt")).collect();
+  let before: Vec<(i64, i64)> = copied.iter().map(|path| status_change_time(path)).collect();
+
+  let first = world.run(&world.env());
+  assert_eq!(first.code, 0, "{}", first.describe());
+  for (path, time) in copied.iter().zip(&before) {
+    assert_eq!(
+      status_change_time(path),
+      *time,
+      "the first launch transferred {}:\n{}",
+      path.display(),
+      first.describe()
+    );
+  }
+
+  // The second launch names none of the earlier rounds in any call: each is settled, so the copy neither lists nor
+  // transfers it. The first launch's own round goes first, as a launch that starts in a later minute would find it.
+  remove_newest_round_evidence(&world);
+  let calls_before = world.ssh_arguments().len();
+  let second = world.run(&world.env());
+  assert_eq!(second.code, 0, "{}", second.describe());
+  let second_calls = &world.ssh_arguments()[calls_before..];
+  for stamp in earlier {
+    assert!(!second_calls.contains(stamp), "the second launch touched the settled round {stamp}:\n{second_calls}");
+  }
+  for (path, time) in copied.iter().zip(&before) {
+    assert_eq!(status_change_time(path), *time, "the second launch transferred {}", path.display());
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_round_whose_transfer_was_killed_is_caught_up_by_the_next_launch_and_then_settled() {
+  let world = World::new();
+  let stamp = "20261101T090000Z";
+  let remote = remote_round(&world, stamp);
+  fs::create_dir_all(&remote).expect("the earlier round's evidence directory");
+  fs::write(remote.join("measure.txt"), "measurement\n").expect("the earlier round's evidence");
+  fs::write(remote.join("log.txt"), "log\n").expect("the earlier round's log");
+  let local = world.local_evidence().join(stamp);
+
+  // The transfers hang and the copy's bound kills each one: nothing arrives, and no round is settled.
+  let mut hung = world.env();
+  hung.insert("SSH_HANG_TAR".to_string(), "1".to_string());
+  hung.insert("IMPROVE_EVIDENCE_COPY_SECONDS".to_string(), "2".to_string());
+  let killed = world.run(&hung);
+  assert_eq!(killed.code, 0, "{}", killed.describe());
+  assert!(
+    stderr(&killed).contains(
+      "the evidence copy stopped (status 124) while sending round 20261101T090000Z: the copy's 2 s limit ended it"
+    ),
+    "the stopped copy did not name its step and cause:\n{}",
+    killed.describe()
+  );
+  assert!(!local.join("measure.txt").exists(), "a killed transfer delivered a file:\n{}", killed.describe());
+
+  // The next launch lists the round again and transfers what it still lacks.
+  remove_newest_round_evidence(&world);
+  let caught_up = world.run(&world.env());
+  assert_eq!(caught_up.code, 0, "{}", caught_up.describe());
+  assert_eq!(
+    fs::read_to_string(local.join("measure.txt")).expect("the caught-up file"),
+    "measurement\n",
+    "{}",
+    caught_up.describe()
+  );
+  assert_eq!(
+    fs::read_to_string(local.join("log.txt")).expect("the caught-up log"),
+    "log\n",
+    "{}",
+    caught_up.describe()
+  );
+
+  // Once it is caught up, the round is settled: a later launch names it in no call.
+  remove_newest_round_evidence(&world);
+  let calls_before = world.ssh_arguments().len();
+  let settled = world.run(&world.env());
+  assert_eq!(settled.code, 0, "{}", settled.describe());
+  assert!(
+    !world.ssh_arguments()[calls_before..].contains(stamp),
+    "a caught-up round was listed again:\n{}",
+    settled.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_swept_round_is_not_copied_back_by_a_later_launch() {
+  let world = World::new();
+  let stamp = "20261101T090000Z";
+  let remote = remote_round(&world, stamp);
+  fs::create_dir_all(&remote).expect("the earlier round's evidence directory");
+  fs::write(remote.join("measure.txt"), "measurement\n").expect("the earlier round's evidence");
+  let first = world.run(&world.env());
+  assert_eq!(first.code, 0, "{}", first.describe());
+  let local = world.local_evidence().join(stamp);
+  assert!(local.join("measure.txt").is_file(), "the first launch did not copy the round:\n{}", first.describe());
+
+  // The disk sweep removes the local round at its age line; the host keeps its copy.
+  fs::remove_dir_all(&local).expect("the swept round");
+  remove_newest_round_evidence(&world);
+  let calls_before = world.ssh_arguments().len();
+  let second = world.run(&world.env());
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert!(!local.exists(), "the swept round came back:\n{}", second.describe());
+  assert!(
+    !world.ssh_arguments()[calls_before..].contains(stamp),
+    "the second launch listed the swept round:\n{}",
+    second.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_newest_round_is_listed_and_copied_on_every_launch() {
+  let world = World::new();
+  // A round newer than any launch of this world: it stays the newest round, so no copy settles it.
+  let current = "20991231T235959Z";
+  let remote = remote_round(&world, current);
+  fs::create_dir_all(&remote).expect("the current round's evidence directory");
+  fs::write(remote.join("progress.txt"), "first\n").expect("the current round's first progress");
+  let first = world.run(&world.env());
+  assert_eq!(first.code, 0, "{}", first.describe());
+  let local = world.local_evidence().join(current);
+  assert_eq!(fs::read_to_string(local.join("progress.txt")).expect("the current round"), "first\n");
+
+  // The round gains a longer line and a file. The next launch lists it again and copies both.
+  fs::write(remote.join("progress.txt"), "first, then a longer second line\n").expect("the current round's progress");
+  fs::write(remote.join("added.txt"), "added\n").expect("the current round's new file");
+  remove_launch_rounds(&world, &[current]);
+  let second = world.run(&world.env());
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert_eq!(
+    fs::read_to_string(local.join("progress.txt")).expect("the current round's progress"),
+    "first, then a longer second line\n",
+    "the next launch did not copy the current round's change:\n{}",
+    second.describe()
+  );
+  assert!(local.join("added.txt").is_file(), "the next launch did not copy the current round's new file");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_aged_round_is_not_listed_by_later_launches() {
+  let world = World::new();
+  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  write_old_round(&world);
+  let stamp = "20261101T090000Z";
+
+  let first = world.run(&world.env());
+  assert_eq!(first.code, 0, "{}", first.describe());
+  assert!(!world.local_evidence().join(stamp).exists(), "a round past the age line was copied:\n{}", first.describe());
+
+  remove_launch_rounds(&world, &[stamp]);
+  let calls_before = world.ssh_arguments().len();
+  let second = world.run(&world.env());
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert!(
+    !world.ssh_arguments()[calls_before..].contains(stamp),
+    "the second launch listed a round past the age line:\n{}",
+    second.describe()
+  );
 }
 
 #[test]

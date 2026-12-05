@@ -189,6 +189,8 @@
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;
       this.forYouFirstRowReported = false;
+      // True only inside the mount that builds its first window before the paint (mount, useSyncFirstWindow).
+      this.buildWindowNow = false;
       // A worker page's pagination sentinel (holdWorkerSentinel), or null.
       this.workerSentinel = null;
       // Every message entry in server (time) order: a prepended page lands at
@@ -580,8 +582,16 @@
     }
 
     // Returns the DOM node for one segment under the current policy — a READY
-    // fragment or an estimated-height placeholder. Never builds HTML here.
+    // fragment or an estimated-height placeholder. Never builds HTML here, and
+    // only a mount that builds its first window now (buildWindowNow) renders
+    // entries here: its open and flat segments then paint with their nodes, so
+    // no placeholder waits for the idle pass to replace it.
     materialize(seg) {
+      if (this.buildWindowNow && (seg.kind === 'flat' || this.effectiveOpen(seg))) {
+        seg.entries.forEach((entry) => {
+          if (!entry.ready) this.renderAtom(entry, true);
+        });
+      }
       let node;
       if (seg.kind === 'turn') {
         const open = this.effectiveOpen(seg);
@@ -1095,7 +1105,9 @@
       this.entries.push(...messages.map((msg) => this.makeEntry(msg)));
       this.forYouHead = (options.forYouHead || []).map((msg) => this.makeEntry(msg));
       this.onForYouFirstRow = options.onForYouFirstRow || null;
+      this.buildWindowNow = options.useSyncFirstWindow === true;
       this.attach(options);
+      this.buildWindowNow = false;
     }
 
     // Projects the store into the container under the current view. Mount and
@@ -1163,6 +1175,9 @@
         }
       }
       this.reproject('mount');
+      // The window of a first screen built now was sized from estimated heights, which its own nodes replace. Project
+      // once more so the window matches the heights it has, and a later append does not move the window.
+      if (this.buildWindowNow) this.reproject('mount');
       if (pinned && this.container.clientHeight !== 0) this.writeScrollTop(this.container.scrollHeight);
       if (!pinned && anchor) this.renderAnchorSegmentSync(anchor);
       this.scheduleIdle();

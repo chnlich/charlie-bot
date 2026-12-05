@@ -95,12 +95,17 @@ function startFixture(posted) {
     if (pathname === '/api/git/repos') return json(res, [{path: '~/workspace/charlie-bot', label: 'charlie-bot'}]);
     if (pathname === '/api/git/branches') return json(res, ['main', '7abe62829']);
     if (pathname === '/api/git/diff/files') {
+      // The totals sum the mocked files, as the live manifest sums its rows.
+      const files = [{path: FILE_PATH, status: 'M', additions: FILE_LINES, deletions: FILE_LINES, old_path: null}];
       return json(res, {
         base: '7abe62829~1',
         head: '7abe62829',
         mode: 'three-dot',
         head_sha: '7abe62829f0c1d2e3a4b5c6d7e8f901234567890',
-        files: [{path: FILE_PATH, status: 'M', additions: FILE_LINES, deletions: FILE_LINES, old_path: null}],
+        total_files: files.length,
+        total_additions: files.reduce((sum, file) => sum + file.additions, 0),
+        total_deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+        files,
       });
     }
     if (pathname === '/api/git/diff/file') return json(res, {diff});

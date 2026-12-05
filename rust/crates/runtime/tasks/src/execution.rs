@@ -197,6 +197,14 @@ impl TaskExecutionAdapter {
   pub fn launches_let_go_for_test(&self) -> bool {
     self.launches.lock().expect("task execution launch state is not poisoned").let_go
   }
+
+  /// Whether this process still drives a run of `session_id` (`drives_run` over the node's runs). A run's terminal fact
+  /// lands before its after-run chain, which reports to the parent, so a reader of the chain's results waits for false.
+  pub fn drives_a_run_of_for_test(&self, session_id: &str) -> bool {
+    let of_node = |(session, _): &LaunchKey| session == session_id;
+    self.launches.lock().expect("task execution launch state is not poisoned").inflight.iter().any(of_node)
+      || self.recovery.resume_follows.lock().expect("resume follow set is not poisoned").iter().any(of_node)
+  }
 }
 
 impl TaskExecutionAdapter {

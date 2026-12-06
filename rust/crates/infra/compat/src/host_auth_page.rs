@@ -12,3 +12,11 @@ pub const LOGIN_FRAGMENT_PREFIX: &str = "login:";
 pub fn login_row_link(name: &str) -> String {
   format!("{PAGE_PATH}#{LOGIN_FRAGMENT_PREFIX}{name}")
 }
+
+/// The fragment prefix that names one sudo request of the page: `/host-auth#sudo:<id>` opens the request `<id>`.
+pub const SUDO_FRAGMENT_PREFIX: &str = "sudo:";
+
+/// The link to the sudo request `id`.
+pub fn sudo_request_link(id: &str) -> String {
+  format!("{PAGE_PATH}#{SUDO_FRAGMENT_PREFIX}{id}")
+}

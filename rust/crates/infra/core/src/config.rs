@@ -1003,6 +1003,12 @@ pub struct HostAuthConfig {
   /// The Slack user that receives the approval DMs. Required when `enable_slack_dm` is true.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub slack_dm_user: Option<String>,
+  /// The hosts that accept a per-request `sudo` request from an agent. Empty rejects every request.
+  #[serde(default)]
+  pub sudo_hosts: Vec<String>,
+  /// The production hosts whose `sudo` requests must name a change ticket.
+  #[serde(default)]
+  pub sudo_production_hosts: Vec<String>,
 }
 
 /// One profile's parsed `config.yaml`.

@@ -68,6 +68,9 @@ impl Service for HostAuthPoller {
 
 /// One round at once, then one per 60 s wake period. A failed tick is logged and the loop continues.
 async fn poll_loop(stop: StartupStop, features: Arc<FeatureContext>) {
+  if let Err(error) = crate::sudo_api::recover_interrupted(&features).await {
+    tracing::error!(error = format!("{error:#}"), "sudo_request_recovery_failed");
+  }
   poll_loop_with(stop, move || {
     let features = Arc::clone(&features);
     async move { poller_round(&features).await }
@@ -125,6 +128,7 @@ async fn first_round_gate(stop: &StartupStop) -> bool {
 
 /// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, then saves.
 pub async fn poller_round(features: &FeatureContext) -> anyhow::Result<()> {
+  crate::sudo_api::expire_due(features).await?;
   let (state_path, config_path) = host_auth::default_paths()?;
   poller_round_paths(features, &state_path, &config_path).await
 }

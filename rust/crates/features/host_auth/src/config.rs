@@ -173,6 +173,7 @@ browser_logins:
       browser_logins: vec![login("AWS SSO", "https://\\S*")],
       enable_slack_dm: false,
       slack_dm_user: None,
+      ..HostAuthConfig::default()
     };
     assert_eq!(
       validate(&bad_name).expect_err("the name pattern refuses upper case and spaces"),
@@ -182,6 +183,7 @@ browser_logins:
       browser_logins: vec![login("aws-sso", "https://[")],
       enable_slack_dm: false,
       slack_dm_user: None,
+      ..HostAuthConfig::default()
     };
     assert!(
       validate(&bad_pattern).expect_err("the approval-url pattern must compile").contains("is not a valid regular"),
@@ -191,6 +193,7 @@ browser_logins:
       browser_logins: vec![login("aws-sso", "https://\\S*"), login("aws-sso", "https://\\S*")],
       enable_slack_dm: false,
       slack_dm_user: None,
+      ..HostAuthConfig::default()
     };
     assert_eq!(
       validate(&repeated).expect_err("two logins share one name"),
@@ -203,7 +206,13 @@ browser_logins:
     let mut empty = login("aws-sso", "https://\\S*");
     empty.login_command = Vec::new();
     assert!(
-      validate(&HostAuthConfig { browser_logins: vec![empty], enable_slack_dm: false, slack_dm_user: None }).is_err(),
+      validate(&HostAuthConfig {
+        browser_logins: vec![empty],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .is_err(),
       "a login needs a command"
     );
   }
@@ -237,24 +246,39 @@ browser_logins:
     let mut empty_prompt = login("router-host1", "https://\\S*");
     empty_prompt.input_prompt = Some("   ".to_string());
     assert_eq!(
-      validate(&HostAuthConfig { browser_logins: vec![empty_prompt], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("a blank input prompt is refused"),
+      validate(&HostAuthConfig {
+        browser_logins: vec![empty_prompt],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("a blank input prompt is refused"),
       "browser_logins[0].input_prompt: must not be empty when set"
     );
 
     let mut zero_lifetime = login("router-host1", "https://\\S*");
     zero_lifetime.lifetime_sec = Some(0);
     assert_eq!(
-      validate(&HostAuthConfig { browser_logins: vec![zero_lifetime], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("a zero lifetime is refused"),
+      validate(&HostAuthConfig {
+        browser_logins: vec![zero_lifetime],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("a zero lifetime is refused"),
       "browser_logins[0].lifetime_sec: must be greater than 0 when set"
     );
 
     let mut both = login("router-host1", "https://\\S*");
     both.input_prompt = Some("Paste the code".to_string());
     both.lifetime_sec = Some(86400);
-    validate(&HostAuthConfig { browser_logins: vec![both], enable_slack_dm: false, slack_dm_user: None })
-      .expect("a prompt and a positive lifetime validate");
+    validate(&HostAuthConfig {
+      browser_logins: vec![both],
+      enable_slack_dm: false,
+      slack_dm_user: None,
+      ..HostAuthConfig::default()
+    })
+    .expect("a prompt and a positive lifetime validate");
   }
 
   #[test]
@@ -264,17 +288,27 @@ browser_logins:
     let mut second = login("router-host1-again", "https://\\S*");
     second.host = Some("host1".to_string());
     assert_eq!(
-      validate(&HostAuthConfig { browser_logins: vec![first, second], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("two logins name one host"),
+      validate(&HostAuthConfig {
+        browser_logins: vec![first, second],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("two logins name one host"),
       "browser_logins[1].host: host 'host1' is renewed by more than one login"
     );
 
     let mut blank = login("router-host1", "https://\\S*");
     blank.host = Some("  ".to_string());
     assert!(
-      validate(&HostAuthConfig { browser_logins: vec![blank], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("a blank host is refused")
-        .contains("must name an ssh alias")
+      validate(&HostAuthConfig {
+        browser_logins: vec![blank],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("a blank host is refused")
+      .contains("must name an ssh alias")
     );
   }
 
@@ -283,8 +317,13 @@ browser_logins:
     let mut no_pty = login("router-host1", "https://\\S*");
     no_pty.enter_after_pattern = Some("Press Enter after approval".to_string());
     assert_eq!(
-      validate(&HostAuthConfig { browser_logins: vec![no_pty], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("an enter pattern needs use_pty"),
+      validate(&HostAuthConfig {
+        browser_logins: vec![no_pty],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("an enter pattern needs use_pty"),
       "browser_logins[0].enter_after_pattern: needs use_pty, because a pipe has no terminal to write to"
     );
 
@@ -292,17 +331,27 @@ browser_logins:
     bad_enter.use_pty = true;
     bad_enter.enter_after_pattern = Some("Press Enter [".to_string());
     assert!(
-      validate(&HostAuthConfig { browser_logins: vec![bad_enter], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("the enter pattern must compile")
-        .contains("enter_after_pattern: is not a valid regular expression")
+      validate(&HostAuthConfig {
+        browser_logins: vec![bad_enter],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("the enter pattern must compile")
+      .contains("enter_after_pattern: is not a valid regular expression")
     );
 
     let mut bad_code = login("router-host1", "https://\\S*");
     bad_code.user_code_pattern = Some("Code: (".to_string());
     assert!(
-      validate(&HostAuthConfig { browser_logins: vec![bad_code], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("the user-code pattern must compile")
-        .contains("user_code_pattern: is not a valid regular expression")
+      validate(&HostAuthConfig {
+        browser_logins: vec![bad_code],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("the user-code pattern must compile")
+      .contains("user_code_pattern: is not a valid regular expression")
     );
   }
 
@@ -311,17 +360,27 @@ browser_logins:
     let mut no_group = login("router-host1", "https://\\S*");
     no_group.user_code_pattern = Some("Code:\\s*\\S+".to_string());
     assert!(
-      validate(&HostAuthConfig { browser_logins: vec![no_group], enable_slack_dm: false, slack_dm_user: None })
-        .expect_err("a pattern without a capture group holds no user code")
-        .contains("needs a capture group")
+      validate(&HostAuthConfig {
+        browser_logins: vec![no_group],
+        enable_slack_dm: false,
+        slack_dm_user: None,
+        ..HostAuthConfig::default()
+      })
+      .expect_err("a pattern without a capture group holds no user code")
+      .contains("needs a capture group")
     );
 
     let mut pty_login = login("router-host1", "https://\\S*");
     pty_login.use_pty = true;
     pty_login.user_code_pattern = Some("Code:\\s*(\\S+)".to_string());
     pty_login.enter_after_pattern = Some("Press Enter after approval".to_string());
-    validate(&HostAuthConfig { browser_logins: vec![pty_login], enable_slack_dm: false, slack_dm_user: None })
-      .expect("a pty login with both patterns validates");
+    validate(&HostAuthConfig {
+      browser_logins: vec![pty_login],
+      enable_slack_dm: false,
+      slack_dm_user: None,
+      ..HostAuthConfig::default()
+    })
+    .expect("a pty login with both patterns validates");
   }
 
   #[test]
@@ -330,6 +389,7 @@ browser_logins:
       browser_logins: vec![login("aws-sso", "https://\\S*")],
       enable_slack_dm: true,
       slack_dm_user: Some("U_SYNTHETIC".to_string()),
+      ..HostAuthConfig::default()
     };
     let raw = Arc::new(settings) as SectionValue;
     let dumped = dump_section(&raw).expect("the section dumps");
@@ -341,12 +401,21 @@ browser_logins:
 
   #[test]
   fn slack_dm_user_is_required_when_enable_slack_dm_is_true() {
-    let missing_user = HostAuthConfig { browser_logins: Vec::new(), enable_slack_dm: true, slack_dm_user: None };
+    let missing_user = HostAuthConfig {
+      browser_logins: Vec::new(),
+      enable_slack_dm: true,
+      slack_dm_user: None,
+      ..HostAuthConfig::default()
+    };
     let error = validate(&missing_user).expect_err("missing user is refused");
     assert!(error.contains("slack_dm_user"), "error message names slack_dm_user: {error}");
 
-    let empty_user =
-      HostAuthConfig { browser_logins: Vec::new(), enable_slack_dm: true, slack_dm_user: Some("   ".to_string()) };
+    let empty_user = HostAuthConfig {
+      browser_logins: Vec::new(),
+      enable_slack_dm: true,
+      slack_dm_user: Some("   ".to_string()),
+      ..HostAuthConfig::default()
+    };
     let error = validate(&empty_user).expect_err("empty user is refused");
     assert!(error.contains("slack_dm_user"), "error message names slack_dm_user: {error}");
 
@@ -354,10 +423,16 @@ browser_logins:
       browser_logins: Vec::new(),
       enable_slack_dm: true,
       slack_dm_user: Some("U_PLACEHOLDER".to_string()),
+      ..HostAuthConfig::default()
     };
     validate(&valid).expect("valid user is accepted");
 
-    let disabled = HostAuthConfig { browser_logins: Vec::new(), enable_slack_dm: false, slack_dm_user: None };
+    let disabled = HostAuthConfig {
+      browser_logins: Vec::new(),
+      enable_slack_dm: false,
+      slack_dm_user: None,
+      ..HostAuthConfig::default()
+    };
     validate(&disabled).expect("disabled switch needs no user");
   }
 }

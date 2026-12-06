@@ -79,6 +79,42 @@
     td::before { content:attr(data-l); display:block; margin-bottom:2px; color:var(--mut);
       font-size:11.5px; letter-spacing:.4px; text-transform:uppercase }
   }
+  /* The sudo section sits above the host table. Each request is a card: its command in full, its facts, and the
+     operator's password field with the approve and reject controls. */
+  #sudo-requests { margin:0 0 20px }
+  #sudo-requests h2 { font-size:15px; font-weight:620; margin:0 0 10px }
+  .sudo { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:14px 16px; margin:0 0 12px }
+  .sudo[data-status="pending"] { background:rgba(210,153,34,.04); border-left:3px solid var(--warn) }
+  .sudo-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 8px }
+  .sudo-head .host { font-family:var(--mono); font-size:13.5px; font-weight:620 }
+  .badge { font-size:11.5px; font-weight:620; border-radius:6px; padding:2px 8px; border:1px solid var(--bd);
+    color:var(--tx); background:var(--panel2) }
+  .badge.pending { color:var(--warn); border-color:var(--warn) }
+  .badge.running { color:var(--acc); border-color:var(--acc) }
+  .badge.done { color:var(--ok); border-color:var(--ok) }
+  .badge.failed, .badge.interrupted { color:var(--bad); border-color:var(--bad) }
+  .ticket { font-size:11.5px; font-weight:620; border-radius:6px; padding:2px 8px; color:var(--tx);
+    background:rgba(210,153,34,.18); border:1px solid var(--warn) }
+  .sudo pre.cmd { font-family:var(--mono); font-size:12.5px; color:var(--tx); white-space:pre-wrap; word-break:break-all;
+    background:var(--panel2); border:1px solid var(--bd); border-radius:8px; padding:9px 11px; margin:0 0 10px }
+  .facts-list { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0 0 10px; font-size:12.5px }
+  .facts-list dt { color:var(--mut); font-weight:620 }
+  .facts-list dd { margin:0; overflow-wrap:anywhere }
+  form.sudo-approve { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 }
+  form.sudo-approve input { font:inherit; font-size:13px; padding:6px 8px; min-width:22ch; background:var(--panel2);
+    color:var(--tx); border:1px solid var(--bd); border-radius:6px }
+  form.sudo-approve .btn[type="submit"] { background:var(--ok) }
+  form.sudo-approve .btn.secondary { background:var(--bad); color:var(--panel); border:0 }
+  form.sudo-approve .ferr { flex-basis:100%; color:var(--bad); font-size:12px }
+  .sudo .running { font-size:12.5px; color:var(--acc); font-weight:620 }
+  .sudo-empty { color:var(--mut); font-size:12.5px; margin:0 0 12px }
+  details.history { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:0 14px; margin:0 0 12px }
+  details.history summary { cursor:pointer; padding:11px 0; font-size:13px; font-weight:620; color:var(--mut) }
+  details.history[open] summary { border-bottom:1px solid var(--bd); color:var(--tx) }
+  .history-item { border-bottom:1px solid var(--bd); padding:10px 0 }
+  .history-item:last-child { border-bottom:0 }
+  .history-item pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; word-break:break-all;
+    margin:6px 0 0 }
 </style>
 </head>
 <body>
@@ -95,6 +131,16 @@
     <form method="post" action="/api/host-auth/probe" data-probe><button class="btn" type="submit">Probe now</button></form>
   </div>
   <p class="err" id="page-error" hidden></p>
+
+  <section id="sudo-requests" aria-labelledby="sudo-title">
+    <h2 id="sudo-title">Sudo requests</h2>
+    <p class="sudo-empty" id="sudo-empty" hidden>No sudo request is waiting for a decision.</p>
+    <div id="sudo-list"></div>
+    <details class="history" id="sudo-history" hidden>
+      <summary>Recent results (last 24 hours)</summary>
+      <div id="sudo-history-list"></div>
+    </details>
+  </section>
 
   {#- An empty body draws no column head: the head names columns that hold no cell. A phone already
       hides it. -#}
@@ -263,7 +309,177 @@
     const needs = named("needs_user");
     const broken = named("broken");
     const list = (label, names) => `${label} (${names.length}): ${names.length ? names.join(", ") : "none"}.`;
-    setText(document.getElementById("header-line"), `${list("Needs you", needs)} ${list("Broken", broken)}`);
+    const pendingSudo = sudoPending > 0 ? ` Pending sudo (${sudoPending}).` : "";
+    setText(document.getElementById("header-line"), `${list("Needs you", needs)} ${list("Broken", broken)}${pendingSudo}`);
+  }
+
+  // The sudo section. The list is read from the sudo API and drawn here: a request's card is rebuilt only when its
+  // status or fingerprint changes, so a poll never clears a password the operator is typing.
+  const SUDO_LIST_URL = "/api/host-auth/sudo-requests";
+  const SUDO_LABEL = { pending: "Pending", running: "Running", done: "Done", failed: "Failed", rejected: "Rejected",
+    expired: "Expired", interrupted: "Interrupted" };
+  let sudoPending = 0;
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  // An RFC 3339 instant as "YYYY-MM-DD HH:MM UTC". The text is built here, not by the browser locale, so it stays English.
+  function utcStamp(text) {
+    return text ? `${text.slice(0, 10)} ${text.slice(11, 16)} UTC` : "";
+  }
+
+  function factList(pairs) {
+    const list = element("dl", "facts-list");
+    for (const [label, value] of pairs) {
+      list.append(element("dt", "", label), element("dd", "", value));
+    }
+    return list;
+  }
+
+  function sudoCard(record) {
+    const card = element("article", "sudo");
+    card.id = `sudo:${record.id}`;
+    card.dataset.id = record.id;
+    card.dataset.status = record.status;
+    card.dataset.sha = record.sha256;
+    const head = element("div", "sudo-head");
+    head.append(element("span", "host", record.host));
+    head.append(element("span", `badge ${record.status}`, SUDO_LABEL[record.status] ?? record.status));
+    if (record.change_ticket) {
+      head.append(element("span", "ticket", `Change ticket ${record.change_ticket}`));
+    }
+    card.append(head, element("pre", "cmd", record.command));
+    card.append(factList([
+      ["Timeout", `${record.timeout_sec} s`],
+      ["Reason", record.reason],
+      ["Rollback", record.rollback],
+      ["Requested", utcStamp(record.created_at)],
+      ["Expires", utcStamp(record.expires_at)],
+      ["Session", record.session_id],
+    ]));
+    if (record.status === "running") {
+      card.append(element("div", "running", "Running. This card updates when the command ends."));
+    }
+    if (record.status === "pending") {
+      card.append(sudoDecision(record));
+    }
+    return card;
+  }
+
+  // The operator's decision: the password field (never trimmed, cleared on submit), Approve & Run, and Reject.
+  function sudoDecision(record) {
+    const form = element("form", "sudo-approve");
+    form.dataset.approve = record.id;
+    const password = element("input");
+    password.type = "password";
+    password.name = "password";
+    password.autocomplete = "off";
+    password.required = true;
+    password.setAttribute("aria-label", `Password for ${record.host}`);
+    password.placeholder = `Password for ${record.host}`;
+    const approve = element("button", "btn", "Approve & Run");
+    approve.type = "submit";
+    const reject = element("button", "btn secondary", "Reject");
+    reject.type = "button";
+    const error = element("div", "ferr");
+    form.append(password, approve, reject, error);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const secret = password.value;
+      password.value = "";
+      error.textContent = "";
+      request(`${SUDO_LIST_URL}/${record.id}/approve`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: secret, expected_sha256: record.sha256 }),
+      })
+        .then(() => loadSudo())
+        .catch((failure) => {
+          error.textContent = failure.message;
+        });
+    });
+    reject.addEventListener("click", () => {
+      error.textContent = "";
+      request(`${SUDO_LIST_URL}/${record.id}/reject`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+        .then(() => loadSudo())
+        .catch((failure) => {
+          error.textContent = failure.message;
+        });
+    });
+    return form;
+  }
+
+  function historyCard(record) {
+    const item = element("div", "history-item");
+    item.id = `sudo:${record.id}`;
+    item.dataset.id = record.id;
+    item.dataset.status = record.status;
+    item.dataset.sha = record.sha256;
+    const head = element("div", "sudo-head");
+    head.append(element("span", "host", record.host));
+    head.append(element("span", `badge ${record.status}`, SUDO_LABEL[record.status] ?? record.status));
+    item.append(head, factList([
+      ["Exit code", record.exit_code === null ? "none" : String(record.exit_code)],
+      ["Finished", utcStamp(record.finished_at)],
+      ["Command", record.command],
+    ]));
+    if (record.output_summary) {
+      item.append(element("pre", "", record.output_summary));
+    }
+    return item;
+  }
+
+  // Rebuilds only the cards whose status or fingerprint changed, and removes the cards that are gone.
+  function syncCards(container, records, build) {
+    const existing = new Map([...container.children].map((child) => [child.dataset.id, child]));
+    records.forEach((record, index) => {
+      const current = existing.get(record.id);
+      let card = current;
+      if (!current || current.dataset.status !== record.status || current.dataset.sha !== record.sha256) {
+        card = build(record);
+        current?.replaceWith(card);
+      }
+      existing.delete(record.id);
+      if (container.children[index] !== card) {
+        container.insertBefore(card, container.children[index] ?? null);
+      }
+    });
+    for (const stale of existing.values()) {
+      stale.remove();
+    }
+  }
+
+  function renderSudo(records) {
+    const active = records.filter((record) => record.status === "pending" || record.status === "running");
+    const finished = records.filter((record) => record.status !== "pending" && record.status !== "running");
+    sudoPending = active.filter((record) => record.status === "pending").length;
+    syncCards(document.getElementById("sudo-list"), active, sudoCard);
+    syncCards(document.getElementById("sudo-history-list"), finished, historyCard);
+    document.getElementById("sudo-empty").hidden = active.length > 0;
+    document.getElementById("sudo-history").hidden = finished.length === 0;
+    refreshHeader();
+  }
+
+  // Reads the list, and polls again while a command runs. The poll stops when no request is running.
+  function loadSudo() {
+    return request(SUDO_LIST_URL).then((body) => {
+      renderSudo(body.requests);
+      if (body.requests.some((record) => record.status === "running")) {
+        setTimeout(() => loadSudo().catch(fail), POLL_MS);
+      }
+    });
   }
 
   // Refreshes one row from its URL every POLL_MS while the row is busy or the time `until` (a Date.now() value) is ahead.
@@ -388,6 +604,7 @@
   }
   refreshHeader();
   refreshRows(refresh).catch(fail);
+  loadSudo().catch(fail);
 </script>
 </body>
 </html>

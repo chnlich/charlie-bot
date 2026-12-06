@@ -19,6 +19,14 @@
     --down-fg:#f47067; --down-bg:#2d1715; --down-bd:#7d362f;
     --card-bd:#6b6b66;
   }
+  :root { --pend-fg:#7a5a00; --pend-bg:#fff4cf; --pend-bd:#e0c97f }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) { --pend-fg:#f2cc60; --pend-bg:#3d2e00; --pend-bd:#7d5f10 }
+  }
+  :root[data-theme="dark"] { --pend-fg:#f2cc60; --pend-bg:#3d2e00; --pend-bd:#7d5f10 }
+  /* The amber badge counts what the card's page is waiting on; a card with nothing pending carries none. */
+  .pending { display:inline-block; align-self:flex-start; margin-top:8px; font-size:12px; font-weight:600; color:var(--pend-fg);
+    background:var(--pend-bg); border:1px solid var(--pend-bd); border-radius:6px; padding:1px 8px }
   .sub { color:var(--mut); margin:0 0 22px; font-size:13.5px; max-width:82ch }
   .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px }
   /* Section 1 alone carries .page-cards: from 900 px its six page cards fill full rows of three, and the
@@ -70,6 +78,7 @@
     <a class="card" href="{{ d.url }}">
       <span class="head"><span class="nm">{{ d.name }}</span><span class="tgt">{{ d.url }}</span></span>
       <span class="desc">{{ d.description }}</span>
+      {% if d.pending %}<span class="pending">{{ d.pending }} pending</span>{% endif %}
     </a>
     {% endfor %}
   </div>

@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use axum::http::StatusCode;
-use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, login_row_link};
+use charliebot_compat::host_auth_page::{LOGIN_FRAGMENT_PREFIX, PAGE_PATH, SUDO_FRAGMENT_PREFIX, login_row_link};
 use charliebot_registry::FeatureContext;
 use charliebot_registry::host_row::{Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState};
-use charliebot_registry::registry::HostRowCheckFn;
+use charliebot_registry::registry::{HostRowCheckFn, SudoIsPendingFn};
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -65,19 +65,31 @@ pub(crate) fn catalog(features: &FeatureContext) -> Result<Vec<HostLoginRow>, We
   read(features).map_err(WebReplyError::Failed)
 }
 
-/// Whether a stored list holds a Waiting on you item that no click answered and that is not a login item. The sidebar's
-/// mark follows this rule: a login item is a row of the Status panel, so the sidebar counts none.
+/// The sudo request that a link names on the host-auth page: `/host-auth#sudo:<id>` names request `<id>`.
+pub(crate) fn sudo_target_id(link: Option<&str>) -> Option<String> {
+  let (path, fragment) = link_parts(link?)?;
+  if path != PAGE_PATH {
+    return None;
+  }
+  fragment?.strip_prefix(SUDO_FRAGMENT_PREFIX).filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+/// Whether a link names a row of the Status panel: a login row or a sudo request. The sidebar counts neither.
+fn is_panel_row(link: Option<&str>) -> bool {
+  login_target_name(link).is_some() || sudo_target_id(link).is_some()
+}
+
+/// Whether a stored list holds a Waiting on you item that no click answered and that is not a panel row. The sidebar's
+/// mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none.
 pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[String]) -> bool {
-  items
-    .iter()
-    .any(|item| login_target_name(item.link.as_deref()).is_none() && !clicked.contains(&waiting_id::item_id(item)))
+  items.iter().any(|item| !is_panel_row(item.link.as_deref()) && !clicked.contains(&waiting_id::item_id(item)))
 }
 
 /// The login row that a write's link names, checked against the configured rows. A link on the host-auth page must name
 /// a configured row with `#login:<name>`; a bare page link or an unknown name is refused (HTTP 400). A link to any
 /// other path names no login.
 pub(crate) fn parse_login_target(link: Option<&str>, rows: &[HostLoginRow]) -> Result<Option<String>, WebReplyError> {
-  let Some(link) = link.filter(|link| on_login_page(link)) else {
+  let Some(link) = link.filter(|link| on_login_page(link) && sudo_target_id(Some(link)).is_none()) else {
     return Ok(None);
   };
   let Some(name) = login_target_name(Some(link)) else {
@@ -103,6 +115,16 @@ pub(crate) async fn gate_written_items(
   stored: &[WaitingItem],
   items: &[WaitingItem],
 ) -> Result<(), WebReplyError> {
+  // A sudo item waits only while its request holds the operator's decision; a settled request refuses the write.
+  let sudo_ids: Vec<String> = items.iter().filter_map(|item| sudo_target_id(item.link.as_deref())).collect();
+  if !sudo_ids.is_empty() {
+    let is_pending = features.registry.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
+    for id in &sudo_ids {
+      if !is_pending(id).map_err(WebReplyError::Failed)? {
+        return Err(refuse(StatusCode::BAD_REQUEST, format!("sudo request {id:?} is not pending, so it cannot wait")));
+      }
+    }
+  }
   if !items.iter().any(|item| item.link.as_deref().is_some_and(on_login_page)) {
     return Ok(());
   }
@@ -188,11 +210,22 @@ fn answered(rows: &[HostLoginRow], login: &str, since: Option<&str>) -> anyhow::
 }
 
 /// Mark each waiting item of one stored list with the login row it names (`login_target`, or null), and drop a login
-/// item that the catalog answers. Returns the login items that stay, each with its row name.
-fn annotate(rows: &[HostLoginRow], items: &mut Vec<Value>) -> anyhow::Result<Vec<(String, Value)>> {
+/// item that the catalog answers, and a sudo item whose request no longer waits. Returns the login items that stay, each
+/// with its row name.
+fn annotate(
+  rows: &[HostLoginRow],
+  is_pending: SudoIsPendingFn,
+  items: &mut Vec<Value>,
+) -> anyhow::Result<Vec<(String, Value)>> {
   let mut kept = Vec::new();
   let mut stays = Vec::with_capacity(items.len());
   for mut item in items.drain(..) {
+    if let Some(id) = sudo_target_id(item["link"].as_str()) {
+      if is_pending(&id)? {
+        stays.push(item);
+      }
+      continue;
+    }
     let Some(login) = login_target_name(item["link"].as_str()) else {
       stays.push(item);
       continue;
@@ -231,12 +264,14 @@ pub(crate) fn merge(
   derived: &mut [Value],
 ) -> Result<Vec<Value>, WebReplyError> {
   let rows = catalog(features)?;
-  merge_rows(&rows, own, own_id, own_name, descendants, derived)
+  let is_pending = features.registry.sudo_request_readers().map_err(WebReplyError::Failed)?.is_pending;
+  merge_rows(&rows, is_pending, own, own_id, own_name, descendants, derived)
 }
 
-/// `merge` over the login catalog that the caller holds.
+/// `merge` over the login catalog and the sudo reader that the caller holds.
 fn merge_rows(
   rows: &[HostLoginRow],
+  is_pending: SudoIsPendingFn,
   own: Option<&mut Value>,
   own_id: &str,
   own_name: &str,
@@ -247,7 +282,7 @@ fn merge_rows(
   let mut found = Vec::new();
   if let Some(own) = own {
     let items = own[WAITING_FIELD].as_array_mut().expect("a status payload has a waiting list");
-    for (login, item) in annotate(rows, items)? {
+    for (login, item) in annotate(rows, is_pending, items)? {
       let source = Source {
         login,
         kind: SESSION_SOURCE,
@@ -264,7 +299,7 @@ fn merge_rows(
     let name = row["name"].as_str().map(str::to_string);
     names.insert(session_id.clone(), name.clone());
     let items = row[WAITING_FIELD].as_array_mut().expect("a descendant row has a waiting list");
-    for (login, item) in annotate(rows, items)? {
+    for (login, item) in annotate(rows, is_pending, items)? {
       found.push(Source {
         login,
         kind: SESSION_SOURCE,
@@ -335,6 +370,34 @@ mod tests {
     json!({"text": text, "context": null, "link": link, "since": since, "item_id": text, "answered": false})
   }
 
+  fn always_pending(_id: &str) -> anyhow::Result<bool> {
+    Ok(true)
+  }
+
+  fn settled(_id: &str) -> anyhow::Result<bool> {
+    Ok(false)
+  }
+
+  #[test]
+  fn a_sudo_link_names_a_request_and_no_login_row() {
+    let link = Some("/host-auth#sudo:sr_a1b2c3d4e5f6");
+    assert_eq!(sudo_target_id(link).as_deref(), Some("sr_a1b2c3d4e5f6"));
+    assert_eq!(login_target_name(link), None);
+    assert_eq!(sudo_target_id(Some("/host-auth#sudo:")), None);
+    assert_eq!(parse_login_target(link, &[]).expect("a sudo link is not a login row"), None);
+    assert!(is_panel_row(link), "a sudo item is a panel row, so the sidebar counts none");
+  }
+
+  #[test]
+  fn a_sudo_item_stays_only_while_its_request_is_pending() {
+    let link = "/host-auth#sudo:sr_a1b2c3d4e5f6";
+    let mut items = vec![item("approve", Some(link), "2026-12-04T09:10:00+00:00")];
+    annotate(&[], always_pending, &mut items).expect("the item parses");
+    assert_eq!(items.len(), 1);
+    annotate(&[], settled, &mut items).expect("the item parses");
+    assert!(items.is_empty(), "a settled request hides its item");
+  }
+
   #[test]
   fn a_login_link_names_its_row_in_relative_and_absolute_form() {
     for link in ["/host-auth#login:rancher", "https://host.example.internal:18498/host-auth#login:rancher"] {
@@ -402,7 +465,7 @@ mod tests {
       item("okta is newer", Some("/host-auth#login:okta"), "2026-12-04T10:30:00+00:00"),
       item("plain", None, "2026-12-04T09:10:00+00:00"),
     ];
-    let kept = annotate(&rows, &mut items).expect("the stored items parse");
+    let kept = annotate(&rows, always_pending, &mut items).expect("the stored items parse");
     let texts: Vec<&str> = items.iter().map(|item| item["text"].as_str().unwrap()).collect();
     assert_eq!(texts, ["okta is newer", "plain"]);
     assert_eq!(kept.len(), 1);
@@ -425,8 +488,8 @@ mod tests {
       "session_id": "child-a", "text": "Approve the ssh login to rancher on /host-auth",
       "context": null, "link": "/host-auth#login:rancher", "since": "2026-12-04T09:30:00+00:00", "task": "nightly",
     })];
-    let login_rows =
-      merge_rows(&rows, Some(&mut own), "own", "root", &mut descendants, &mut derived).expect("the tree merges");
+    let login_rows = merge_rows(&rows, always_pending, Some(&mut own), "own", "root", &mut descendants, &mut derived)
+      .expect("the tree merges");
     assert_eq!(login_rows.len(), 1, "{login_rows:?}");
     let merged = &login_rows[0];
     assert_eq!(merged["login"], json!("rancher"));
@@ -449,7 +512,8 @@ mod tests {
       "session_id": "child-b", "name": "child B",
       "waiting": [item("Rancher for B", Some("/host-auth#login:rancher"), "2026-12-04T09:20:00+00:00")],
     })];
-    let login_rows = merge_rows(&rows, None, "own", "root", &mut descendants, &mut []).expect("the tree merges");
+    let login_rows =
+      merge_rows(&rows, always_pending, None, "own", "root", &mut descendants, &mut []).expect("the tree merges");
     assert_eq!(login_rows[0]["own_item"], Value::Null);
     assert_eq!(login_rows[0]["sources"][0]["session_id"], json!("child-b"));
   }

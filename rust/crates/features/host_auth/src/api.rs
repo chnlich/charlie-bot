@@ -26,6 +26,7 @@ use crate::readback_task;
 use crate::redirect::{see_other, see_other_to, unusable_link};
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::rows;
+use crate::sudo_api;
 use crate::timestamps;
 
 #[cfg(not(test))]
@@ -44,6 +45,7 @@ pub fn routes(features: &Arc<FeatureContext>) -> Router {
     .route(LOGIN_START_PATH, post_only(browser_login_start))
     .route(LOGIN_INPUT_PATH, post_only(browser_login_input))
     .with_state(Arc::clone(features))
+    .merge(sudo_api::routes(features))
 }
 
 /// The paths the routes answer, for the trailing-slash redirect: a slashed form of one of them redirects to it.
@@ -51,7 +53,9 @@ pub fn matches(path: &str) -> bool {
   if matches!(path, PAGE_PATH | "/api/host-auth/status" | "/api/host-auth/probe") {
     return true;
   }
-  login_action_name(path, "start").or_else(|| login_action_name(path, "input")).is_some() || row_id_of(path).is_some()
+  login_action_name(path, "start").or_else(|| login_action_name(path, "input")).is_some()
+    || row_id_of(path).is_some()
+    || sudo_api::matches(path)
 }
 
 /// The login name of `/api/host-auth/logins/{name}/<action>`: one non-empty segment, as matchit's parameter captures.

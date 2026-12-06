@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use charliebot_compat::host_auth_page::PAGE_PATH;
 use charliebot_registry::pages::HomeCard;
+use charliebot_registry::registry::SudoRequestReaders;
 use charliebot_registry::{Registry, RegistryError};
 
-use crate::{api, config, poller, process_tree, readback_rule, readback_sandbox, readers};
+use crate::{api, config, poller, process_tree, readback_rule, readback_sandbox, readers, sudo_api};
 
 pub const READBACK_SUPERVISOR_ARG: &str = process_tree::SUPERVISOR_ARG;
 
@@ -26,6 +27,10 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.host_logins(readers::host_logins)?;
   registry.host_probe(readers::probe_alias_now)?;
   registry.host_rows(readers::host_row_readers())?;
+  registry.sudo_requests(SudoRequestReaders {
+    is_pending: sudo_api::is_pending,
+    home_pending_count: sudo_api::home_pending_count,
+  })?;
   registry.home_card(HomeCard {
     name: "Host login authorization",
     url: PAGE_PATH,

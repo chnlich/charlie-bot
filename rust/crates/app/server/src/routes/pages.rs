@@ -721,14 +721,16 @@ async fn home_page(State(state): State<Arc<AppState>>, request: Parts) -> Respon
     "url": "/",
     "description": "The CharlieBot chat and session UI."
   })];
-  destinations.extend(
-    state
-      .features
-      .registry
-      .home_cards()
-      .iter()
-      .map(|card| json!({"name": card.name, "url": card.url, "description": card.description})),
-  );
+  // The host-auth card badges the count of cached rows that need the user and the open sudo requests. It reads no probe.
+  let readers = state.features.registry.sudo_request_readers();
+  let host_auth_pending = match readers.and_then(|readers| (readers.home_pending_count)(&state.features)) {
+    Ok(count) => count,
+    Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
+  };
+  destinations.extend(state.features.registry.home_cards().iter().map(|card| {
+    let pending = if card.url == charliebot_compat::host_auth_page::PAGE_PATH { host_auth_pending } else { 0 };
+    json!({"name": card.name, "url": card.url, "description": card.description, "pending": pending})
+  }));
   render_page(
     state,
     request,
@@ -1121,7 +1123,7 @@ mod tests {
   use tower::ServiceExt;
   use tower::util::BoxCloneSyncService;
 
-  type TestApp = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
+  pub(super) type TestApp = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
 
   fn gunzip(body: &[u8]) -> String {
     let mut decoded = String::new();
@@ -1723,13 +1725,13 @@ mod tests {
   }
 
   /// The access key the composed test app's `credentials.yaml` names.
-  const TEST_ACCESS_KEY: &str = "synthetic-access-key";
+  pub(super) const TEST_ACCESS_KEY: &str = "synthetic-access-key";
 
   /// The name of the session the composed test app's store holds.
   const SYNTHETIC_SESSION_NAME: &str = "synthetic session";
 
   /// A navigation to `path`, carrying the access key as the cookie a browser that unlocked holds when `key` is set.
-  fn page_request(path: &str, key: Option<&str>) -> Request<Body> {
+  pub(super) fn page_request(path: &str, key: Option<&str>) -> Request<Body> {
     let mut request =
       Request::builder().method(Method::GET).uri(path).header(header::ACCEPT, "text/html,application/xhtml+xml");
     if let Some(key) = key {
@@ -1749,7 +1751,7 @@ mod tests {
   }
 
   /// The composed app over a home whose access key is [`TEST_ACCESS_KEY`], with one session in its store.
-  async fn gated_app_with_session(home: &tempfile::TempDir) -> (TestApp, String) {
+  pub(super) async fn gated_app_with_session(home: &tempfile::TempDir) -> (TestApp, String) {
     std::fs::write(home.path().join("credentials.yaml"), format!("charliebot:\n  access_key: {TEST_ACCESS_KEY}\n"))
       .expect("the credentials file");
     std::fs::write(
@@ -1789,7 +1791,7 @@ mod tests {
     })
   }
 
-  async fn body_text(response: Response) -> String {
+  pub(super) async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     String::from_utf8(bytes.to_vec()).expect("the body is UTF-8")
   }
@@ -1868,3 +1870,7 @@ mod tests {
     assert_eq!(response.status(), StatusCode::OK);
   }
 }
+
+#[cfg(test)]
+#[path = "pages_sudo_badge_tests.rs"]
+mod sudo_badge_tests;

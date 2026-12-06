@@ -1,0 +1,287 @@
+//! The per-request `sudo` record: its schema, its limits, and the validation of a create request.
+//!
+//! One record is one command that an agent asks to run as root on one configured host. The record is written once with
+//! `pending` status and moves only through the lifecycle in `sudo_api`. It never holds the password.
+
+use charliebot_core::config::HostAuthConfig;
+use charliebot_core::text_repr::sha256_hex;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+/// How long a pending request waits for the operator's decision, in seconds.
+pub const SUDO_REQUEST_TTL_SEC: u64 = 1800;
+/// The command timeout a request takes when it names none, in seconds.
+pub const SUDO_DEFAULT_TIMEOUT_SEC: u64 = 300;
+/// The longest command timeout a request may name, in seconds.
+pub const SUDO_MAX_TIMEOUT_SEC: u64 = 1800;
+/// The longest command a request may carry, in bytes.
+pub const MAX_COMMAND_BYTES: usize = 16 * 1024;
+/// The longest reason, rollback, or change ticket a request may carry, in bytes.
+pub const MAX_TEXT_BYTES: usize = 2 * 1024;
+/// The longest output summary a finished request keeps, in bytes.
+pub const MAX_SUMMARY_BYTES: usize = 8 * 1024;
+/// The command words that mark a kernel or reboot change, which needs a change ticket on any host.
+const KERNEL_KEYWORDS: [&str; 5] = ["reboot", "shutdown", "kexec", "linux-image", "initramfs"];
+
+/// The lifecycle state of one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+  Pending,
+  Running,
+  Done,
+  Failed,
+  Rejected,
+  Expired,
+  Interrupted,
+}
+
+impl Status {
+  /// Whether the request still awaits or holds the operator's decision or its command.
+  pub fn is_active(self) -> bool {
+    matches!(self, Status::Pending | Status::Running)
+  }
+}
+
+/// One persisted request, the JSON file `<home>/host_auth_requests/<id>.json`. It never holds the password.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SudoRecord {
+  pub id: String,
+  pub session_id: String,
+  pub host: String,
+  pub command: String,
+  pub sha256: String,
+  pub reason: String,
+  pub rollback: String,
+  pub change_ticket: Option<String>,
+  pub timeout_sec: u64,
+  pub status: Status,
+  pub created_at: String,
+  pub expires_at: String,
+  pub decided_at: Option<String>,
+  pub finished_at: Option<String>,
+  pub exit_code: Option<i32>,
+  pub output_summary: Option<String>,
+}
+
+/// The body of a create request. `ttl_sec` is not a field: a request that names it fails to parse.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+  pub session_id: String,
+  pub host: String,
+  pub command: String,
+  pub reason: String,
+  pub rollback: String,
+  #[serde(default)]
+  pub change_ticket: Option<String>,
+  #[serde(default)]
+  pub timeout_sec: Option<u64>,
+}
+
+/// The request id shape: `sr_` and twelve lowercase hex digits. A path segment that fails it names no file.
+pub fn is_valid_id(id: &str) -> bool {
+  id.strip_prefix("sr_").is_some_and(|hex| {
+    hex.len() == 12 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+  })
+}
+
+/// A fresh request id.
+pub fn new_id() -> String {
+  let hex = uuid::Uuid::new_v4().simple().to_string();
+  format!("sr_{}", &hex[..12])
+}
+
+/// The integrity fingerprint of a request: `sha256(host + "\n" + command)`, lowercase hex.
+pub fn fingerprint(host: &str, command: &str) -> String {
+  sha256_hex(&format!("{host}\n{command}"))
+}
+
+/// The RFC 3339 UTC text of an instant, as the records store it.
+pub fn rfc3339(moment: OffsetDateTime) -> String {
+  moment.to_offset(time::UtcOffset::UTC).format(&Rfc3339).expect("an instant formats as RFC 3339")
+}
+
+/// Whether the command names a kernel or reboot change.
+fn is_kernel_change(command: &str) -> bool {
+  let lowered = command.to_ascii_lowercase();
+  KERNEL_KEYWORDS.iter().any(|keyword| lowered.contains(keyword))
+}
+
+/// Builds the pending record of a create request. A refusal is the 400 message that names the first bad field.
+pub fn new_record(
+  request: CreateRequest,
+  settings: &HostAuthConfig,
+  now: OffsetDateTime,
+  id: String,
+) -> Result<SudoRecord, String> {
+  if request.host.trim().is_empty() {
+    return Err("host must not be empty".to_string());
+  }
+  if !settings.sudo_hosts.iter().any(|host| host == &request.host) {
+    return Err(format!("host {:?} is not in host_auth.sudo_hosts; per-request sudo is refused for it", request.host));
+  }
+  check_text("command", &request.command, MAX_COMMAND_BYTES)?;
+  check_text("reason", &request.reason, MAX_TEXT_BYTES)?;
+  check_text("rollback", &request.rollback, MAX_TEXT_BYTES)?;
+  let change_ticket = match request.change_ticket.map(|ticket| ticket.trim().to_string()) {
+    Some(ticket) if !ticket.is_empty() => {
+      check_text("change_ticket", &ticket, MAX_TEXT_BYTES)?;
+      Some(ticket)
+    }
+    Some(_) => return Err("change_ticket must not be empty when set".to_string()),
+    None => None,
+  };
+  let production = settings.sudo_production_hosts.iter().any(|host| host == &request.host);
+  if (production || is_kernel_change(&request.command)) && change_ticket.is_none() {
+    return Err(format!(
+      "a change_ticket is required for {:?}: it is a production host or the command changes the kernel or reboots",
+      request.host
+    ));
+  }
+  let timeout_sec = request.timeout_sec.unwrap_or(SUDO_DEFAULT_TIMEOUT_SEC);
+  if !(1..=SUDO_MAX_TIMEOUT_SEC).contains(&timeout_sec) {
+    return Err(format!("timeout_sec must be between 1 and {SUDO_MAX_TIMEOUT_SEC}, not {timeout_sec}"));
+  }
+  let expires = now + time::Duration::seconds(SUDO_REQUEST_TTL_SEC as i64);
+  Ok(SudoRecord {
+    id,
+    session_id: request.session_id,
+    sha256: fingerprint(&request.host, &request.command),
+    host: request.host,
+    command: request.command,
+    reason: request.reason,
+    rollback: request.rollback,
+    change_ticket,
+    timeout_sec,
+    status: Status::Pending,
+    created_at: rfc3339(now),
+    expires_at: rfc3339(expires),
+    decided_at: None,
+    finished_at: None,
+    exit_code: None,
+    output_summary: None,
+  })
+}
+
+/// A required text field: non-blank, and within its byte cap.
+fn check_text(field: &str, value: &str, cap: usize) -> Result<(), String> {
+  if value.trim().is_empty() {
+    return Err(format!("{field} must not be empty"));
+  }
+  if value.len() > cap {
+    return Err(format!("{field} is {} bytes; the limit is {cap}", value.len()));
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn settings(hosts: &[&str], production: &[&str]) -> HostAuthConfig {
+    HostAuthConfig {
+      sudo_hosts: hosts.iter().map(|host| host.to_string()).collect(),
+      sudo_production_hosts: production.iter().map(|host| host.to_string()).collect(),
+      ..HostAuthConfig::default()
+    }
+  }
+
+  fn request(host: &str, command: &str) -> CreateRequest {
+    CreateRequest {
+      session_id: "s1".to_string(),
+      host: host.to_string(),
+      command: command.to_string(),
+      reason: "check swap".to_string(),
+      rollback: "read only".to_string(),
+      change_ticket: None,
+      timeout_sec: None,
+    }
+  }
+
+  fn now() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a valid instant")
+  }
+
+  #[test]
+  fn an_empty_whitelist_refuses_every_host() {
+    let error = new_record(request("blanc", "swapon --show"), &settings(&[], &[]), now(), new_id()).unwrap_err();
+    assert!(error.contains("sudo_hosts"), "{error}");
+  }
+
+  #[test]
+  fn a_whitelisted_host_records_the_fingerprint_the_ttl_and_the_default_timeout() {
+    let record = new_record(request("blanc", "swapon --show"), &settings(&["blanc"], &[]), now(), new_id()).unwrap();
+    assert_eq!(record.sha256, sha256_hex("blanc\nswapon --show"));
+    assert_eq!(record.timeout_sec, SUDO_DEFAULT_TIMEOUT_SEC);
+    assert_eq!(record.status, Status::Pending);
+    let created = OffsetDateTime::parse(&record.created_at, &Rfc3339).unwrap();
+    let expires = OffsetDateTime::parse(&record.expires_at, &Rfc3339).unwrap();
+    assert_eq!((expires - created).whole_seconds(), 1800);
+  }
+
+  #[test]
+  fn the_timeout_is_checked_at_both_ends_of_its_range() {
+    let mut zero = request("blanc", "true");
+    zero.timeout_sec = Some(0);
+    assert!(new_record(zero, &settings(&["blanc"], &[]), now(), new_id()).is_err());
+    let mut over = request("blanc", "true");
+    over.timeout_sec = Some(SUDO_MAX_TIMEOUT_SEC + 1);
+    assert!(new_record(over, &settings(&["blanc"], &[]), now(), new_id()).is_err());
+    let mut max = request("blanc", "true");
+    max.timeout_sec = Some(SUDO_MAX_TIMEOUT_SEC);
+    assert!(new_record(max, &settings(&["blanc"], &[]), now(), new_id()).is_ok());
+  }
+
+  #[test]
+  fn a_production_host_or_a_kernel_command_needs_a_change_ticket() {
+    let production = settings(&["neptune"], &["neptune"]);
+    assert!(new_record(request("neptune", "true"), &production, now(), new_id()).is_err());
+    let mut with_ticket = request("neptune", "true");
+    with_ticket.change_ticket = Some("CHG-42".to_string());
+    assert_eq!(new_record(with_ticket, &production, now(), new_id()).unwrap().change_ticket.as_deref(), Some("CHG-42"));
+
+    let open = settings(&["blanc"], &[]);
+    assert!(new_record(request("blanc", "sudo reboot"), &open, now(), new_id()).is_err());
+    let mut blank = request("blanc", "update-initramfs -u");
+    blank.change_ticket = Some("   ".to_string());
+    assert!(new_record(blank, &open, now(), new_id()).is_err(), "a blank ticket is no ticket");
+    assert!(new_record(request("blanc", "swapon --show"), &open, now(), new_id()).unwrap().change_ticket.is_none());
+
+    let mut optional_blank = request("blanc", "swapon --show");
+    optional_blank.change_ticket = Some(String::new());
+    assert!(new_record(optional_blank, &open, now(), new_id()).is_err(), "an explicit blank ticket is invalid");
+  }
+
+  #[test]
+  fn an_empty_or_oversized_field_is_refused() {
+    let open = settings(&["blanc"], &[]);
+    assert!(new_record(request("", "true"), &open, now(), new_id()).is_err());
+    assert!(new_record(request("   ", "true"), &open, now(), new_id()).is_err());
+    assert!(new_record(request("blanc", "  "), &open, now(), new_id()).is_err());
+    let long = "x".repeat(MAX_COMMAND_BYTES + 1);
+    assert!(new_record(request("blanc", &long), &open, now(), new_id()).is_err());
+    let mut no_reason = request("blanc", "true");
+    no_reason.reason = String::new();
+    assert!(new_record(no_reason, &open, now(), new_id()).is_err());
+  }
+
+  #[test]
+  fn ids_have_the_sr_twelve_hex_shape_and_nothing_else_passes() {
+    let id = new_id();
+    assert!(is_valid_id(&id), "{id}");
+    assert!(is_valid_id("sr_a1b2c3d4e5f6"));
+    for bad in ["sr_A1B2C3D4E5F6", "sr_a1b2c3d4e5f", "sr_a1b2c3d4e5f60", "../sr_a1b2c3d4e5f6", "x"] {
+      assert!(!is_valid_id(bad), "{bad}");
+    }
+  }
+
+  #[test]
+  fn a_create_body_naming_a_ttl_fails_to_parse() {
+    let parsed: Result<CreateRequest, _> = serde_json::from_str(
+      r#"{"session_id":"s","host":"blanc","command":"true","reason":"r","rollback":"r","ttl_sec":60}"#,
+    );
+    assert!(parsed.is_err());
+  }
+}

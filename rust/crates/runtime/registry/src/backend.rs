@@ -93,6 +93,7 @@ impl Registry {
       host_logins: crate::registry::Ledger::new("host login reader"),
       host_probes: crate::registry::Ledger::new("host probe"),
       host_rows: crate::registry::Ledger::new("host row readers"),
+      sudo_requests: crate::registry::Ledger::new("sudo request readers"),
       bound_rounds: crate::registry::Ledger::new("bound round readers"),
       lost_triggers: crate::registry::Ledger::new("lost trigger owner"),
       bound_next_fire: crate::registry::Ledger::new("bound next fire reader"),

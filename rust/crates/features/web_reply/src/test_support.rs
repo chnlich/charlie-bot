@@ -15,8 +15,8 @@ use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_registry::host_row::{Finding, HostLoginRow, RowState};
-use charliebot_registry::registry::HostRowReaders;
 use charliebot_registry::registry::OpenWaitingRow;
+use charliebot_registry::registry::{HostRowReaders, SudoRequestReaders};
 use charliebot_registry::store_hooks::store_hooks;
 use charliebot_registry::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_registry::{FeatureContext, Registry, RegistryError, StartupState};
@@ -148,7 +148,17 @@ pub fn check_runs(home: &Path) -> Vec<(String, Instant, Instant)> {
 }
 
 fn register_host_rows(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })
+  registry.host_rows(HostRowReaders { rows: read_login_rows, check: check_login_stub })?;
+  registry.sudo_requests(SudoRequestReaders { is_pending: no_sudo_request_waits, home_pending_count: no_home_count })
+}
+
+/// The stub sudo readers: no request is pending and the home card counts none. The web reply tests raise no sudo item.
+fn no_sudo_request_waits(_id: &str) -> anyhow::Result<bool> {
+  Ok(false)
+}
+
+fn no_home_count(_features: &FeatureContext) -> anyhow::Result<usize> {
+  Ok(0)
 }
 
 fn read_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {

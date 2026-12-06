@@ -19,7 +19,7 @@ use charliebot_cli_common::json_out;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 42] = [
+const COMMANDS: [&str; 43] = [
   "artifact",
   "backend",
   "backup",
@@ -37,6 +37,7 @@ const COMMANDS: [&str; 42] = [
   "gc-trash",
   "github",
   "google",
+  "host-auth",
   "improve",
   "kill-check",
   "kill-guard",
@@ -146,6 +147,7 @@ fn run_subcommand(
     "gc-trash" => commands::gc_trash::main(args, host),
     "github" => charliebot_github::cli::main(args),
     "google" => charliebot_google::cli::main(args),
+    "host-auth" => charliebot_host_auth::cli::main(args),
     "improve" => charliebot_improve::cli::improve_main(args),
     "kill-check" => commands::kill_check::main(args),
     "kill-guard" => commands::kill_guard::main(args),

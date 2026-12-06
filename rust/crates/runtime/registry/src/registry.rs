@@ -187,6 +187,8 @@ pub struct Registry {
   pub(crate) host_probes: Ledger<HostProbeFn>,
   /// The one set of host row readers, which `features/host_auth` registers.
   pub(crate) host_rows: Ledger<HostRowReaders>,
+  /// The one set of sudo request readers, which `features/host_auth` registers.
+  pub(crate) sudo_requests: Ledger<SudoRequestReaders>,
   /// The one set of readers that a bound delegate reads a scheduled task through, which `features/cron` registers.
   pub(crate) bound_rounds: Ledger<BoundRoundReaders>,
   /// The one owner of a turn's lost scheduled-trigger inputs, which `features/cron` registers.
@@ -257,6 +259,7 @@ impl Registry {
       host_logins,
       host_probes,
       host_rows,
+      sudo_requests,
       bound_rounds,
       lost_triggers,
       bound_next_fire,
@@ -325,6 +328,7 @@ impl Registry {
     append_ledger_inventory(&mut inventory, host_logins);
     append_ledger_inventory(&mut inventory, host_probes);
     append_ledger_inventory(&mut inventory, host_rows);
+    append_ledger_inventory(&mut inventory, sudo_requests);
     append_ledger_inventory(&mut inventory, bound_rounds);
     append_ledger_inventory(&mut inventory, lost_triggers);
     append_ledger_inventory(&mut inventory, bound_next_fire);
@@ -621,6 +625,17 @@ pub type HostRowCheckFn =
 pub struct HostRowReaders {
   pub rows: HostLoginRowsFn,
   pub check: HostRowCheckFn,
+}
+
+/// The open-decision test of one sudo request, by its id: whether it is pending and its TTL has not run out.
+pub type SudoIsPendingFn = fn(&str) -> anyhow::Result<bool>;
+/// The count on the `/home` host-auth card: the cached rows that need the user and the open sudo requests.
+pub type SudoPendingCountFn = fn(&FeatureContext) -> anyhow::Result<usize>;
+/// The readers that `features/host_auth` registers as one set for the sudo requests.
+#[derive(Clone, Copy)]
+pub struct SudoRequestReaders {
+  pub is_pending: SudoIsPendingFn,
+  pub home_pending_count: SudoPendingCountFn,
 }
 
 /// The kind of a scheduled task, as a bound delegate reads it: a prompt task (its round runs a worker), a `mode: master`

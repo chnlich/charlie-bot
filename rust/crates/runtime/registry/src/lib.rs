@@ -39,6 +39,7 @@ pub mod sidebar;
 mod startup_stop;
 pub mod startup_timing;
 pub mod store_hooks;
+mod sudo_request_ledger;
 pub mod task_errors;
 pub mod taste_hooks;
 mod taste_slots;

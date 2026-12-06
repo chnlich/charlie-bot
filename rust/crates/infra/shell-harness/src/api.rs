@@ -16,6 +16,7 @@ use charliebot_core::systemd::RUN_BINARY;
 use wait_timeout::ChildExt;
 
 use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
+use crate::temp_root::TempRoot;
 
 /// The variables one command sees, all of them: a command built from it runs with exactly these.
 pub type Env = BTreeMap<String, String>;
@@ -30,7 +31,7 @@ pub fn repo_root() -> PathBuf {
 
 /// A temporary root with `bin/`, the stub directory, first on PATH.
 pub struct Sandbox {
-  root: tempfile::TempDir,
+  root: TempRoot,
   bin: PathBuf,
 }
 
@@ -63,7 +64,7 @@ impl Default for Sandbox {
 impl Sandbox {
   /// A new sandbox with an empty stub directory.
   pub fn new() -> Self {
-    let root = tempfile::Builder::new().prefix("charliebot-script-").tempdir().expect("a temporary root");
+    let root = TempRoot::new(tempfile::Builder::new().prefix("charliebot-script-"));
     let bin = root.path().join("bin");
     fs::create_dir(&bin).expect("the stub directory");
     Self { root, bin }
@@ -260,6 +261,7 @@ pub fn memtotal_percent_bytes(percent: u64) -> u64 {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::panic::AssertUnwindSafe;
   use std::sync::mpsc;
   use std::time::Instant;
 
@@ -284,6 +286,56 @@ mod tests {
     let pid = pid_rx.recv().expect("the child's pid");
     assert!(starter.join().is_err(), "the starting thread panicked");
     assert!(ends_within(pid, Duration::from_secs(2)), "pid {pid} outlived the thread that started it");
+  }
+
+  /// A test that panics while a process it started still writes into its sandbox leaves no root behind. The writer is
+  /// killed only after the panic has begun, as a test's teardown kills its processes, so the removal races with its
+  /// writes and must wait for it to end.
+  #[ignore = "integration"]
+  #[test]
+  fn a_panicking_test_removes_its_root_while_a_process_still_writes_into_it() {
+    let mut root = None;
+    let mut writer = None;
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+      let sandbox = Sandbox::new();
+      let path = sandbox.root().to_path_buf();
+      let mut command = Command::new("sh");
+      command
+        .arg("-c")
+        .arg("i=0; while :; do : > \"$0/f$i\"; i=$((i+1)); done")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+      let child = spawn(&mut command);
+      let pid = child.id() as libc::pid_t;
+      writer = Some(child);
+      // The panic must find the writer already writing, so the test waits for its files before it begins.
+      let started = Instant::now();
+      while !path.join("f1000").exists() {
+        assert!(started.elapsed() < Duration::from_secs(10), "the writer made no files in {}", path.display());
+        thread::sleep(Duration::from_millis(1));
+      }
+      root = Some(path);
+      thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        // SAFETY: `pid` names the writer this test started; killing it at the end of the race is the test's purpose.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+      });
+      panic!("the case fails");
+    }));
+    let mut writer = writer.expect("the writer started");
+    writer.wait().expect("reap the writer");
+    let root = root.expect("the sandbox root was recorded");
+    assert!(outcome.is_err(), "the case panicked");
+    let leftover = root.exists();
+    if leftover {
+      // The assertion below fails on this leftover; clearing it here keeps the failing run from leaving it behind.
+      if let Err(error) = fs::remove_dir_all(&root) {
+        eprintln!("removing the leftover {}: {error}", root.display());
+      }
+    }
+    assert!(!leftover, "the panicking case left {} behind", root.display());
   }
 
   /// Whether `pid` exits within `timeout`. A process still running then is killed and reaped, so a failed test

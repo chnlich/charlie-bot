@@ -24,10 +24,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
-use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
 use release_lock::LockHolder;
 use serde_json::json;
-use tempfile::TempDir;
 use world::World;
 
 // ---- preflight refusals: exit 2 and nothing written ----------------------------------------------------------------
@@ -911,7 +910,7 @@ struct ServeWorld {
   release: PathBuf,
   commit: String,
   env: Env,
-  trees: TempDir,
+  trees: TempRoot,
   _live: LiveServer,
 }
 
@@ -921,7 +920,7 @@ impl ServeWorld {
     // The tree root sits directly under the temporary directory, not under the sandbox. A --tree-root trial's Chrome
     // socket path is the root plus 68 bytes, and the sandbox's own name would exceed the limit under the runner's
     // TMPDIR. The socket budget is checked by the test_trial_preflight_* tests.
-    let trees = tempfile::Builder::new().prefix(TREE_ROOT_PREFIX).tempdir().expect("the tree root");
+    let trees = TempRoot::new(tempfile::Builder::new().prefix(TREE_ROOT_PREFIX));
     let repo = sandbox.dir("repo");
     fs::create_dir_all(repo.join("scripts/release")).expect("the script directory");
     copy_trial_scripts(&repo);
@@ -1351,23 +1350,17 @@ fn passed_chrome_socket(run: &Run) -> String {
 /// One round's scope TMPDIR shape: `scope.<8 characters>` under `/tmp/improve-<direction>-tmp`. A random direction
 /// component of the same byte length keeps this test's parent private while preserving the round's path length.
 struct RoundScope {
-  scope: TempDir,
-  _round_dir: TempDir,
+  scope: TempRoot,
+  _round_dir: TempRoot,
 }
 
 impl RoundScope {
   fn new(direction: &str) -> Self {
-    let round_dir = tempfile::Builder::new()
-      .prefix("improve-")
-      .rand_bytes(direction.len())
-      .suffix("-tmp")
-      .tempdir_in("/tmp")
-      .expect("the isolated round's TMPDIR");
-    let scope = tempfile::Builder::new()
-      .prefix("scope.")
-      .rand_bytes(8)
-      .tempdir_in(round_dir.path())
-      .expect("the scope directory");
+    let round_dir = TempRoot::in_dir(
+      tempfile::Builder::new().prefix("improve-").rand_bytes(direction.len()).suffix("-tmp"),
+      Path::new("/tmp"),
+    );
+    let scope = TempRoot::in_dir(tempfile::Builder::new().prefix("scope.").rand_bytes(8), round_dir.path());
     let expected_path = format!("/tmp/improve-{}-tmp/scope.{}", "x".repeat(direction.len()), "x".repeat(8));
     assert_eq!(scope.path().to_str().expect("the round TMPDIR is UTF-8").len(), expected_path.len());
     Self { scope, _round_dir: round_dir }
@@ -1464,7 +1457,7 @@ fn test_trial_preflight_refuses_a_long_tmpdir_and_names_the_chrome_socket() {
 #[ignore = "integration"]
 fn test_trial_preflight_with_tree_root_puts_both_sockets_under_its_temp_root() {
   let world = PreflightWorld::new();
-  let tree_root = tempfile::Builder::new().prefix(TREE_ROOT_PREFIX).tempdir().expect("the tree root");
+  let tree_root = TempRoot::new(tempfile::Builder::new().prefix(TREE_ROOT_PREFIX));
   let root_arg = tree_root.path().display().to_string();
   let temp = tree_root.path().join(format!("trial-{}", &world.commit[..12])).join("tmp");
 

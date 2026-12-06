@@ -106,6 +106,11 @@ launcher, and `sandbox.scope_records()` lists the scopes `systemd-run` started. 
 `crates/app/script-tests/tests/switch_server/` show the full pattern, including the stand-in servers that the release
 roots copy.
 
+Every test removes its temporary roots when it ends, whether it passed, failed or panicked. A root is a `TempRoot`
+(a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. To keep the roots
+of a failed test for inspection, set `KEEP_FAILED_SCRIPT_TEST_ROOTS=1`; it is off by default, so the roots are removed.
+A removal that a still-running process races with retries for up to 10 seconds before it fails the test.
+
 ## Development rules
 
 - **A name that two crates agree on has one owner.** A file or directory name, an environment variable name, an event

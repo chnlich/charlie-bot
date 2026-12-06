@@ -131,6 +131,14 @@ test('the committed mapping selects the structure test when the package registry
   assert.deepEqual(selection.nodeFiles, ['web/tests/frontend_structure.integration.test.js']);
 });
 
+test('the committed mapping selects shell-harness integration tests when the crate changes', () => {
+  const parsed = mapping(readFileSync(COMMITTED_MAPPING, 'utf8'));
+  const selection = selectIntegrationTests(['rust/crates/infra/shell-harness/src/temp_root.rs'], parsed);
+
+  assert.equal(selection.all, false);
+  assert.ok(selection.rustFilter.includes('package(charliebot-shell-harness)'), selection.rustFilter);
+});
+
 test('the committed mapping selects the client-readback test when the readback script changes', () => {
   const parsed = mapping(
     readFileSync(COMMITTED_MAPPING, 'utf8'),

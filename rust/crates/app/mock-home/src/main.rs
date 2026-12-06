@@ -29,8 +29,8 @@ enum Action {
   Generate {
     output: PathBuf,
     /// The data version: the bytes the home holds, which its manifest names. `14` holds no voice recordings, `15` adds
-    /// them to the serve shape, `16` adds the usage ledger, `17` adds its priced calls, and `18` adds the
-    /// artifact-comment bubble and the open sudo request to the serve shape.
+    /// them to the serve shape, `16` adds the usage ledger, `17` adds its priced calls, and `18` adds one synthetic
+    /// serve session with an artifact-comment bubble and an open sudo request.
     #[arg(long, value_enum, default_value_t = DATA_VERSION)]
     data_version: DataVersion,
     /// The number of sessions.

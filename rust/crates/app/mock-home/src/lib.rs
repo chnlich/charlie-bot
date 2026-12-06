@@ -16,7 +16,8 @@
 //! `voice_recordings` adds the voice recording runs of the serve shape, in the layout the voice feature stores.
 //! `usage_ledger` writes the usage ledger that a version 16 home holds, and the priced calls that a version 17 home
 //! adds to it, through the usage feature's own writer. A trial copies the ledger into the last Pacific week.
-//! `bubble_and_pending` adds the artifact-comment bubble and the open sudo request that a version 18 serve home holds.
+//! `bubble_and_pending` adds the synthetic serve session, with its artifact-comment bubble and open sudo request, that
+//! a version 18 serve home holds.
 
 mod artifact_cards;
 mod artifact_pages;

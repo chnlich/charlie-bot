@@ -57,7 +57,7 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   }
   println!(
     "check passed: {} sessions; newest messages of {} sessions match {MANIFEST_NAME}; {} scheduled tasks are bound",
-    manifest.session_count,
+    manifest.sessions.len(),
     checked.len(),
     manifest.cron_tasks.len()
   );
@@ -67,7 +67,8 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
 /// The mismatches between a served session list and the manifest. The trial binds each default task to a session of the
 /// home before its server starts, so the scheduler creates no session and the list holds exactly the manifest's
 /// sessions. Each manifest session that the list lacks and each listed session that the manifest lacks is named, and
-/// the count must match.
+/// the count of the list must match the manifest's session list, which a version 18 home extends past its planned
+/// count.
 fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<String> {
   let manifest_ids: HashSet<&str> = manifest.sessions.iter().map(|session| session.id.as_str()).collect();
   let listed: HashSet<&str> = listed_ids.iter().map(String::as_str).collect();
@@ -82,8 +83,8 @@ fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<S
       failures.push(format!("session {id}: listed by the server, but not in the manifest"));
     }
   }
-  if listed_ids.len() != manifest.session_count {
-    failures.push(format!("session count: manifest {}, server {}", manifest.session_count, listed_ids.len()));
+  if listed_ids.len() != manifest.sessions.len() {
+    failures.push(format!("session count: manifest {}, server {}", manifest.sessions.len(), listed_ids.len()));
   }
   failures
 }

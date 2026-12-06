@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 /// The data version of a home: the bytes it holds, which its manifest names. Version 14 holds no voice recordings;
 /// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`); version 17 adds the
-/// priced calls of the seeded week to that ledger; version 18 adds the artifact-comment bubble and the open sudo
-/// request of one serve session (`bubble_and_pending`).
+/// priced calls of the seeded week to that ledger; version 18 adds one synthetic serve session with the
+/// artifact-comment bubble and an open sudo request (`bubble_and_pending`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, clap::ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]

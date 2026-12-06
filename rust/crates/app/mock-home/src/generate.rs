@@ -45,7 +45,7 @@ pub fn generate(
   data_version: DataVersion,
 ) -> Result<()> {
   task_tree::check_session_count(shape, sessions)?;
-  bubble_and_pending::check_home(data_version, shape, sessions)?;
+  bubble_and_pending::check_home(data_version, shape)?;
   if output.exists() && fs::read_dir(output)?.next().is_some() {
     bail!("output directory is not empty: {}", output.display());
   }

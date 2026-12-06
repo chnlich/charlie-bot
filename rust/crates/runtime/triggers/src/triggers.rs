@@ -3370,7 +3370,7 @@ mod tests {
 
   #[test]
   fn held_session_argv_opens_its_own_connection() {
-    let argv = held_ssh_argv("fake-ssh".to_string())("host3", "sh -c 'true'").expect("the held argv builds");
+    let argv = held_ssh_argv("fake-ssh".to_string())("synthetic-host", "sh -c 'true'").expect("the held argv builds");
     assert_eq!(argv[0], "fake-ssh", "the held argv runs the configured program: {argv:?}");
     assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
     assert!(argv.contains(&"BatchMode=yes".to_string()), "the held ssh never prompts: {argv:?}");

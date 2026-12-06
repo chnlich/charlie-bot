@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use charliebot_core::backend_types;
 use charliebot_registry::backend::{
-  BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
+  BackendLifecycle, BackendTraits, BackendTypeRegistration, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
 };
 use charliebot_registry::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSource};
 use charliebot_registry::{Registry, RegistryError, registration_step};
@@ -77,7 +77,7 @@ pub fn register_with_state(
       on: charliebot_core::metadata_slot::MetadataFile::Session,
       after: Some(charliebot_store::metadata::CC_SESSION_STARTED_AT),
       fields: vec![charliebot_core::metadata_slot::SlotField {
-        name: "claude_account",
+        name: CLAUDE_ACCOUNT_FIELD,
         default: serde_json::Value::Null,
       }],
     },
@@ -109,7 +109,7 @@ pub fn register_with_state(
 
 fn validate_claude_session_fields(values: &mut Map<String, Value>) -> Option<String> {
   values
-    .get("claude_account")
+    .get(CLAUDE_ACCOUNT_FIELD)
     .is_some_and(|value| !value.is_null() && !value.is_string())
-    .then(|| "claude_account must be a string or null".to_string())
+    .then(|| format!("{CLAUDE_ACCOUNT_FIELD} must be a string or null"))
 }

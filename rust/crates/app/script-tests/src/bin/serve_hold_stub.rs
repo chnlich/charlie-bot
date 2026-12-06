@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::paging;
 use serde_json::json;
 
 const CRON_TASKS_REQUEST: &[u8] = b"GET /api/cron/tasks ";
@@ -25,7 +26,7 @@ fn main() {
   println!(
     "2026-11-22 11:31:05.017Z [info     ] server/main.rs:340             server_ready                   ready_in_ms=1500"
   );
-  let run_page = r#"{"items":[],"next_cursor":null}"#;
+  let run_page = json!({"items": [], (paging::NEXT_CURSOR): null}).to_string();
   for stream in listener.incoming() {
     let mut stream = stream.expect("a probe connection");
     let mut request = [0u8; 1024];

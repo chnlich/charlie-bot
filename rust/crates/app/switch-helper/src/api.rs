@@ -12,6 +12,7 @@ use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::config;
 use charliebot_core::event_types;
 use charliebot_core::logline;
+use charliebot_core::paging;
 use charliebot_core::text_repr;
 use charliebot_store::layout;
 use charliebot_store::metadata::{BASE_BRANCH_FIELD, KEEP_WORKTREE_FIELD, REPO_PATH_FIELD, TASK_TYPE_FIELD, TaskType};
@@ -151,7 +152,7 @@ pub fn run_states(args: &[OsString]) -> Result<(), CliExit> {
 
 /// The page's runs as `RUN_ID STATE` lines, refusing a page with a next cursor.
 fn run_state_lines(page: &Value) -> Result<Vec<String>, CliExit> {
-  let cursor = page.get("next_cursor").ok_or_else(|| CliExit::error("the runs page has no next_cursor"))?;
+  let cursor = page.get(paging::NEXT_CURSOR).ok_or_else(|| CliExit::error("the runs page has no next_cursor"))?;
   if !cursor.is_null() {
     return Err(CliExit::error("the session has more than 500 runs"));
   }

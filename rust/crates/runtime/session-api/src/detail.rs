@@ -25,6 +25,7 @@ use charliebot_compat::routing::get_only;
 use charliebot_compat::{responses, static_files};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
+use charliebot_core::paging;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::task_errors::task_http_error;
@@ -738,7 +739,7 @@ async fn session_runs(
     object.insert(event_types::STOP_REQUESTED.to_string(), Value::Bool(node.runs.stop_requested(&run.id, None)));
     items.push(row);
   }
-  responses::fast_json(StatusCode::OK, &json!({"items": items, "next_cursor": page.next_cursor}))
+  responses::fast_json(StatusCode::OK, &json!({"items": items, (paging::NEXT_CURSOR): page.next_cursor}))
 }
 
 async fn pending_task_inputs(

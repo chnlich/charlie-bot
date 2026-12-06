@@ -31,6 +31,7 @@ pub mod ndjson;
 pub mod oauth;
 pub mod os_error;
 pub mod pacific;
+pub mod paging;
 pub mod parallel_walk;
 pub mod paths;
 pub mod posix_path;

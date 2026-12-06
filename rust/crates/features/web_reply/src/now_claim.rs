@@ -9,6 +9,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_cli_common::{json_out, route};
+use charliebot_core::paging;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::TaskProfile;
 use serde::Deserialize;
@@ -86,7 +87,7 @@ fn session_tree(session_id: &str) -> Result<Value, CliExit> {
     items.extend(page.items);
     match page.next_cursor {
       Some(next) => cursor = Some(next),
-      None => return Ok(json!({"items": items, "next_cursor": null})),
+      None => return Ok(json!({"items": items, (paging::NEXT_CURSOR): null})),
     }
   }
 }

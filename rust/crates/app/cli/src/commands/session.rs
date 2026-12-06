@@ -27,6 +27,7 @@ use charliebot_cli_common::response::field;
 use charliebot_cli_common::route;
 use charliebot_core::config;
 use charliebot_core::event_types;
+use charliebot_core::paging;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_session_api::api as session_routes;
@@ -474,7 +475,7 @@ fn cancel(args: &CancelArgs) -> Result<(), CliExit> {
         run_rows.insert(id.to_string(), row);
       }
     }
-    cursor = match field(&page, "next_cursor")? {
+    cursor = match field(&page, paging::NEXT_CURSOR)? {
       Value::Null => break,
       value => Some(text_repr::value_str(value)),
     };

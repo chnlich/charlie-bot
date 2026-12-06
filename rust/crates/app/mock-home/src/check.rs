@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_cli_common::http::ensure_crypto_provider;
 use charliebot_cli_common::route;
+use charliebot_core::paging;
 use charliebot_cron::TASKS_PATH;
 use charliebot_session_api::api as session_routes;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -140,7 +141,7 @@ async fn listed_session_ids(client: &reqwest::Client, base: &str, headers: &Head
         }
         ids.push(id.to_string());
       }
-      match page["next_cursor"].as_str() {
+      match page[paging::NEXT_CURSOR].as_str() {
         Some(next) => cursor = Some(next.to_string()),
         None => break,
       }

@@ -10,6 +10,9 @@ pub use entry::register;
 #[cfg(test)]
 mod entry_tests;
 mod firing;
+mod handler_runs;
+#[cfg(test)]
+mod handler_scheduler_tests;
 mod host_gate;
 mod loader;
 mod rounds;
@@ -17,6 +20,7 @@ mod rounds;
 mod rounds_tests;
 mod schedule;
 mod scheduler;
+mod scheduler_service;
 pub mod seed;
 mod sequence_controller;
 mod session_input;

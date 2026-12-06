@@ -18,6 +18,7 @@ mod in_use;
 mod kept;
 mod keys;
 mod pkg_caches;
+mod priority;
 mod rebuildable;
 pub mod records;
 mod references;

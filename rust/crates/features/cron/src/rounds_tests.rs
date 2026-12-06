@@ -147,7 +147,9 @@ async fn tick(features: &Arc<FeatureContext>) {
 /// Tick the scheduler `minutes` past the start. A task that runs every minute is due at a tick that is at least a
 /// minute after its last fire, so two ticks that run in sequence need minutes that differ by one.
 async fn tick_minutes_after_start(features: &Arc<FeatureContext>, minutes: i64) {
-  CronScheduler::new(Arc::clone(features)).tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
+  let scheduler = CronScheduler::new(Arc::clone(features));
+  scheduler.tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
+  scheduler.wait_for_handlers().await;
 }
 
 /// The trigger inputs that are pending in `session_id`.

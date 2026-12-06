@@ -1,8 +1,8 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
-//! root and protected checks run, so one bad path stops the run with nothing removed. Then, for each path in order, the
-//! run stops at the deadline, rechecks the path, and removes it. A path a process holds, one that holds a socket, and
-//! one that changed after the scan are kept. A failed delete is recorded and the run goes on. A failed guard read stops
-//! the run at that path, and the paths after it are not run.
+//! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
+//! the run stops at the deadline, rechecks each path, and removes it. A path a process holds, one that holds a socket,
+//! and one that changed after the scan are kept. A failed delete is recorded and the run goes on. A failed guard read
+//! stops the run at that path, and the paths after it are not run.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -13,9 +13,9 @@ use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
 use super::deadline::Deadline;
+use super::priority::{self, Planned};
 use super::records::{PathOutcome, PathResult};
-use super::{Candidate, ClassSelection, age, guards};
-use crate::config::ClassName;
+use super::{ClassSelection, age, guards};
 use crate::process::{self, UnreadableProcesses};
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
@@ -35,25 +35,9 @@ pub struct ApplyOutcome {
   pub stopped: Option<String>,
 }
 
-/// A candidate with the age line of its class, which is `None` for a class with no age line.
-struct Planned<'a> {
-  class: ClassName,
-  unchanged_hours: Option<u64>,
-  candidate: &'a Candidate,
-}
-
 /// Removes what `selections` names, in order, and returns one outcome per path.
 pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutcome {
-  let planned: Vec<Planned<'_>> = selections
-    .iter()
-    .flat_map(|selection| {
-      selection.candidates.iter().map(move |candidate| Planned {
-        class: selection.class,
-        unchanged_hours: selection.unchanged_hours,
-        candidate,
-      })
-    })
-    .collect();
+  let planned: Vec<Planned<'_>> = priority::ordered(selections);
   let bad_root = planned
     .iter()
     .find_map(|item| guards::check_entry(&item.candidate.root, &item.candidate.path, ctx.protected).err());

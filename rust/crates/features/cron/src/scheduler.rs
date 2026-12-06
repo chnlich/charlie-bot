@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_backend_check::{Hit, Roots, Vocabulary, gate};
@@ -11,8 +11,6 @@ use charliebot_core::event_types;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::sequence::SequenceExecutor;
-use charliebot_registry::service_names;
-use charliebot_registry::wiring::{Phase, Service, ServiceContext};
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_CRON, LAST_SCHEDULED_RUN, SCHEDULED_TASK, SessionMetadata, SessionStatus,
@@ -20,12 +18,11 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, TaskCaller};
-use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use tokio::task::JoinHandle;
 
 use crate::config::ScheduledTaskConfig;
 use crate::firing::{firing_ref, round_request_id};
+use crate::handler_runs::HandlerRuns;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::steps::SEQUENCE_KIND;
 use crate::task_slots::update_task_slot;
@@ -34,19 +31,36 @@ use crate::{host_gate, loader, rounds, session_input, steps, trigger_retry};
 const TICK_SECONDS: u64 = 60;
 const AUTO_BIND_PREFIX: &str = "scheduled-node:";
 
-/// The shared scheduler runtime installed after recovery finishes. It keeps no per-round state: whether a round is in
-/// flight is read from the persisted runs (`round_in_flight`).
+/// The shared scheduler runtime installed after recovery finishes. It tracks scheduled handler tasks while they run;
+/// whether a prompt round is in flight is read from persisted runs (`round_in_flight`).
 #[derive(Clone)]
 pub struct CronScheduler {
   features: Arc<FeatureContext>,
+  handler_runs: HandlerRuns,
 }
 
 impl CronScheduler {
+  #[cfg(test)]
   pub(super) fn new(features: Arc<FeatureContext>) -> Self {
-    Self { features }
+    Self::with_handler_runs(features, HandlerRuns::default())
   }
 
-  async fn loop_forever(&self) {
+  pub(super) fn with_handler_runs(features: Arc<FeatureContext>, handler_runs: HandlerRuns) -> Self {
+    Self { features, handler_runs }
+  }
+
+  #[cfg(test)]
+  pub(super) fn handler_is_running(&self, name: &str) -> bool {
+    self.handler_runs.is_running(name)
+  }
+
+  /// Waits until no scheduled handler task runs, so a test reads the effects of a fire it just ticked.
+  #[cfg(test)]
+  pub(super) async fn wait_for_handlers(&self) {
+    self.handler_runs.wait_for_idle().await;
+  }
+
+  pub(super) async fn loop_forever(&self) {
     loop {
       tokio::time::sleep(Duration::from_secs(TICK_SECONDS)).await;
       if let Err(error) = self.tick().await {
@@ -60,6 +74,7 @@ impl CronScheduler {
   }
 
   pub(crate) async fn tick_at(&self, now: chrono::DateTime<chrono::Utc>) -> anyhow::Result<()> {
+    self.handler_runs.reap_finished().await?;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
     if snapshot.tasks.is_empty() {
@@ -214,7 +229,7 @@ impl CronScheduler {
   /// The server-start check: the profile's machinery is read once, when the server starts. Each site is logged, and the
   /// report goes to the bound session of each enabled task, because every fire of such a task is refused until the site
   /// is removed. A check that cannot run is logged and reported the same way. The start goes on either way.
-  async fn report_machinery_literals(&self) {
+  pub(super) async fn report_machinery_literals(&self) {
     let message = match self.machinery_report() {
       Ok(Some(message)) => message,
       Ok(None) => return,
@@ -293,6 +308,24 @@ impl CronScheduler {
     self.update_status(&session.id, &task.name, "failed").await
   }
 
+  /// Starts a due handler fire as its own task, so the tick loop does not wait for the handler. Returns `false` when
+  /// the task's previous fire still runs.
+  fn start_scheduled_handler(
+    &self,
+    task: ScheduledTaskConfig,
+    firing: String,
+    cfg: CharlieBotConfig,
+    now: chrono::DateTime<chrono::Utc>,
+  ) -> bool {
+    let name = task.name.clone();
+    let scheduler = self.clone();
+    self.handler_runs.start(task.name.clone(), async move {
+      if let Err(error) = scheduler.execute_task(task, Some(firing), true, cfg, now).await {
+        tracing::error!(task = %name, error = %error, "scheduler_task_error");
+      }
+    })
+  }
+
   async fn maybe_run(
     &self,
     task: &ScheduledTaskConfig,
@@ -336,6 +369,19 @@ impl CronScheduler {
       self.record_skip(&session.id, &task.name, isoformat_text(&now)?, reason).await?;
       return Ok(());
     }
+    if task.handler.is_some() {
+      if !self.start_scheduled_handler(
+        task.clone(),
+        isoformat_text(&due)?,
+        cfg.clone(),
+        now.with_timezone(&chrono::Utc),
+      ) {
+        self
+          .record_skip(&session.id, &task.name, isoformat_text(&now)?, "previous handler still running".to_string())
+          .await?;
+      }
+      return Ok(());
+    }
     self
       .execute_task(task.clone(), Some(isoformat_text(&due)?), true, cfg.clone(), now.with_timezone(&chrono::Utc))
       .await?;
@@ -354,6 +400,9 @@ impl CronScheduler {
   ) -> anyhow::Result<Option<String>> {
     if self.features.store.task_state(&session.id)? != "open" {
       return Ok(Some(rounds::ARCHIVED_BINDING_SKIP.to_string()));
+    }
+    if task.handler.is_some() && self.handler_runs.is_running(&task.name) {
+      return Ok(Some("previous handler still running".to_string()));
     }
     if task.is_prompt()
       && let Some(input) = rounds::trigger_input_in_flight(&self.features, task, &session.id)?
@@ -402,7 +451,7 @@ impl CronScheduler {
     Ok(())
   }
 
-  async fn execute_task(
+  pub(super) async fn execute_task(
     &self,
     mut task: ScheduledTaskConfig,
     firing: Option<String>,
@@ -778,52 +827,6 @@ pub async fn run_task_now(features: &Arc<FeatureContext>, name: &str) -> Result<
   scheduler.run_now(name).await
 }
 
-/// The scheduler lifecycle registration (`service` phase `Ready`).
-#[derive(Default)]
-pub struct SchedulerService {
-  task: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl Service for SchedulerService {
-  fn name(&self) -> &'static str {
-    service_names::SCHEDULER
-  }
-
-  fn phase(&self) -> Phase {
-    Phase::Ready
-  }
-
-  fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      ctx.recovery_done.await;
-      let scheduler = CronScheduler::new(Arc::clone(&ctx.features));
-      ctx.features.startup.insert(scheduler.clone())?;
-      scheduler.report_machinery_literals().await;
-      let run_scheduler = scheduler.clone();
-      let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
-      *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);
-      tracing::info!("scheduler_started");
-      Ok(())
-    })
-  }
-
-  fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let task = { self.task.lock().expect("scheduler task mutex is not poisoned").take() };
-      if let Some(task) = task {
-        task.abort();
-        if let Err(error) = task.await
-          && !error.is_cancelled()
-        {
-          return Err(error.into());
-        }
-      }
-      tracing::info!("scheduler_stopped");
-      Ok(())
-    })
-  }
-}
-
 /// A string key of one task's entry in the session's schedule slots.
 fn task_slot_string(session: &SessionMetadata, task_name: &str, key: &str) -> Option<String> {
   session.extra.get(TASK_SCHEDULE_SLOTS)?.get(task_name)?.get(key).and_then(Value::as_str).map(str::to_string)
@@ -1055,6 +1058,7 @@ mod tests {
     .await;
 
     scheduler.tick_at(clock).await.unwrap();
+    scheduler.handler_runs.wait_for_idle().await;
 
     let meta = features.store.get_session(session_id).await.unwrap().unwrap();
     assert_eq!(task_slot(&meta, "synthetic-handler", LAST_RUN_STATUS), Some(json!("success")));
@@ -1218,6 +1222,7 @@ mod tests {
     for minute in 0..ticks {
       let now = first + chrono::Duration::minutes(minute);
       scheduler.tick_at(now).await.unwrap();
+      scheduler.handler_runs.wait_for_idle().await;
       let tasks = handler_result_tasks(features, session_id);
       fires.extend(tasks[seen..].iter().map(|task| (task.clone(), now)));
       seen = tasks.len();
@@ -2275,6 +2280,7 @@ mod tests {
     let (_path, node) = bound_handler_task(&features, "code-health").await;
     let scheduler = CronScheduler::new(Arc::clone(&features));
     scheduler.tick_at(utc_at(0, 30)).await.unwrap();
+    scheduler.handler_runs.wait_for_idle().await;
 
     // Stuck on-disk signals: a thread record whose status says running with a pid that no longer exists, and
     // node bookkeeping stuck at running. No round is in flight, so the due fire proceeds.
@@ -2297,6 +2303,7 @@ mod tests {
     )
     .await;
     scheduler.tick_at(utc_at(1, 0)).await.unwrap();
+    scheduler.handler_runs.wait_for_idle().await;
     assert_eq!(handler_results(&features, &node.id), 2, "the due fire proceeds past the running disk state");
 
     // A manual run with no round in flight starts and records its handler result.
@@ -2386,7 +2393,9 @@ mod tests {
         "timezone": "UTC", "session_id": node.id, "improve_host": GATED_ALIAS,
       }),
     );
-    CronScheduler::new(Arc::clone(&features)).tick_at(utc_at(0, 30)).await.unwrap();
+    let scheduler = CronScheduler::new(Arc::clone(&features));
+    scheduler.tick_at(utc_at(0, 30)).await.unwrap();
+    scheduler.handler_runs.wait_for_idle().await;
     assert!(skipped_events(&features, &node.id).is_empty());
     assert_eq!(round_count(&features, &node.id), 0, "a prompt fire starts no worker");
     assert_eq!(pending_inputs(&features, &node.id).len(), 1, "the fire reaches the bound session");
@@ -2430,7 +2439,9 @@ mod tests {
         "timezone": "UTC", "session_id": handled.id,
       }),
     );
-    CronScheduler::new(Arc::clone(&features)).tick_at(utc_at(0, 30)).await.unwrap();
+    let scheduler = CronScheduler::new(Arc::clone(&features));
+    scheduler.tick_at(utc_at(0, 30)).await.unwrap();
+    scheduler.wait_for_handlers().await;
     assert_eq!(host_probe_count(&home, GATED_ALIAS), 0, "no task of these names the host");
     assert!(skipped_events(&features, &handled.id).is_empty());
     assert_eq!(handler_results(&features, &handled.id), 1, "the handler runs despite the host's wait");

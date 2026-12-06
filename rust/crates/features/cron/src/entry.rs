@@ -7,6 +7,7 @@ use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::metadata::CRON_SLOT_FIELDS;
 use serde_json::Value;
 
+use crate::scheduler_service::SchedulerService;
 use crate::slot_validation::validate_cron_fields;
 use crate::turn::CronTurnContribution;
 use crate::{api, host_gate, loader, rounds, scheduler, sequence_controller, trigger_retry};
@@ -31,6 +32,6 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
   registry.bound_next_fire(scheduler::sessions_with_next_fire)?;
   let (registry_sender, registry_receiver) = tokio::sync::watch::channel(None);
   registry.service(Arc::new(sequence_controller::BindingContextService::new(registry_sender)))?;
-  registry.service(Arc::new(scheduler::SchedulerService::default()))?;
+  registry.service(Arc::new(SchedulerService::default()))?;
   registry.sequence_controller("cron", Arc::new(sequence_controller::CronSequenceController::new(registry_receiver)))
 }

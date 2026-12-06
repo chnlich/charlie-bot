@@ -4,7 +4,7 @@
 //! match a command line or an environment entry, and the leftover report names each process. The links and files that
 //! the open-path scans read (`cwd`, `root`, `exe`, the `fd` directory and `maps`) are read here as well. The process
 //! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries. The memory file
-//! (`mem`) that the held-call readback opens is read here too.
+//! (`mem`) is opened here too, and the held-call readback reads through the handle that it gets.
 
 use std::fmt;
 use std::fs;

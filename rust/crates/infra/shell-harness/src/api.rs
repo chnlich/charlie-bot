@@ -16,7 +16,7 @@ use charliebot_core::systemd::RUN_BINARY;
 use wait_timeout::ChildExt;
 
 use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
-use crate::temp_root::TempRoot;
+use crate::temp_root::{SANDBOX_ROOT_PREFIX, TempRoot};
 
 /// The variables one command sees, all of them: a command built from it runs with exactly these.
 pub type Env = BTreeMap<String, String>;
@@ -64,7 +64,7 @@ impl Default for Sandbox {
 impl Sandbox {
   /// A new sandbox with an empty stub directory.
   pub fn new() -> Self {
-    let root = TempRoot::new(tempfile::Builder::new().prefix("charliebot-script-"));
+    let root = TempRoot::owned(SANDBOX_ROOT_PREFIX);
     let bin = root.path().join("bin");
     fs::create_dir(&bin).expect("the stub directory");
     Self { root, bin }

@@ -107,8 +107,15 @@ launcher, and `sandbox.scope_records()` lists the scopes `systemd-run` started. 
 roots copy.
 
 Every test removes its temporary roots when it ends, whether it passed, failed or panicked. A root is a `TempRoot`
-(a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. To keep the roots
-of a failed test for inspection, set `KEEP_FAILED_SCRIPT_TEST_ROOTS=1`; it is off by default, so the roots are removed.
+(a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. A sandbox root is
+named `charliebot-script-<pid>.<start tick>.<random>`: the name carries its owner, set by the one call that makes the
+directory. Before any `TempRoot` creates a root, it checks the same parent directory and removes each
+`charliebot-script-*` root whose owner has ended, leaving roots whose owners are alive. A directory of an older name,
+with no owner part, is never removed. A root that cannot be removed or read panics with its path. Roots made with
+`TempRoot::new` or `in_dir` carry no owner, so those roots themselves are not reclaimed after a kill.
+To keep the roots of a failed test for inspection, set `KEEP_FAILED_SCRIPT_TEST_ROOTS=1`; it is off by default, so the
+roots are removed. The keep switch is an environment variable because the test binaries use libtest's default harness,
+which rejects an argument it does not know. A kept root carries a `KEPT_FOR_INSPECTION` marker, so the sweep leaves it.
 A removal that a still-running process races with retries for up to 10 seconds before it fails the test.
 
 ## Development rules

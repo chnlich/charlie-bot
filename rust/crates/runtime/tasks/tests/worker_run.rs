@@ -3217,6 +3217,7 @@ fn refused_traits() -> charliebot_registry::backend::BackendTraits {
     family_prefix: None,
     manual_compact: false,
     compact_hint: None,
+    resume_reloads_instructions: true,
   }
 }
 

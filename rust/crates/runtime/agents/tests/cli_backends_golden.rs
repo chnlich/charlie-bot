@@ -528,6 +528,7 @@ fn anthropic_compatible_registration_matches_traits_and_usage_attribution() {
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     }
   );
   assert!(registration.lifecycle.is_some());

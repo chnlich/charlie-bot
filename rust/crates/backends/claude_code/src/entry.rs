@@ -55,6 +55,7 @@ pub fn register_with_state(
       family_prefix: None,
       manual_compact: true,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     option_model,
     factory: Arc::new(ClaudeCodeFactory),

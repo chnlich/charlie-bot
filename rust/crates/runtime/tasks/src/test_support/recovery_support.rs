@@ -73,6 +73,10 @@ use tower::ServiceExt;
 /// The backend type every synthetic option of these tests uses.
 pub const BACKEND_TYPE: &str = "recovery_script";
 
+/// A scripted backend type whose resumed conversation keeps the instruction text of its first launch
+/// (`BackendTraits::resume_reloads_instructions` is false).
+pub const FIXED_INSTRUCTIONS_BACKEND_TYPE: &str = "recovery_script_fixed_instructions";
+
 /// The option the synthetic nodes are created with.
 pub const BACKEND_ID: &str = "fake";
 
@@ -328,21 +332,24 @@ impl Translate for IdentityTranslate {
 }
 
 fn register_scripted_backend(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
-  registry.backend_type(BackendTypeRegistration {
-    type_name: BACKEND_TYPE,
-    traits: BackendTraits {
-      resume: ResumeStyle::CliFlag,
-      restart_reattach: false,
-      preassigned_session_id: false,
-      family_prefix: None,
-      manual_compact: false,
-      compact_hint: None,
-    },
-    option_model: |_| Ok(()),
-    factory: Arc::new(ScriptFactory),
-    lifecycle: None,
-    translate_fallback: false,
-  })?;
+  for (type_name, resume_reloads_instructions) in [(BACKEND_TYPE, true), (FIXED_INSTRUCTIONS_BACKEND_TYPE, false)] {
+    registry.backend_type(BackendTypeRegistration {
+      type_name,
+      traits: BackendTraits {
+        resume: ResumeStyle::CliFlag,
+        restart_reattach: false,
+        preassigned_session_id: false,
+        family_prefix: None,
+        manual_compact: false,
+        compact_hint: None,
+        resume_reloads_instructions,
+      },
+      option_model: |_| Ok(()),
+      factory: Arc::new(ScriptFactory),
+      lifecycle: None,
+      translate_fallback: false,
+    })?;
+  }
   Ok(())
 }
 

@@ -550,6 +550,10 @@ pub struct BackendTraits {
   pub manual_compact: bool,
   /// The compact button's title on a backend without manual compaction; `None` takes the page's generic title.
   pub compact_hint: Option<&'static str>,
+  /// True when a resumed manager conversation receives the instruction text of the launch that resumes it. A type
+  /// whose resumed conversation holds the text of its first launch sets this false, and a manager turn whose
+  /// instruction text changed then starts a fresh conversation on that type.
+  pub resume_reloads_instructions: bool,
 }
 
 /// Validates one `backends.options[]` entry's type-specific keys.
@@ -2581,6 +2585,7 @@ mod tests {
           family_prefix: None,
           manual_compact: false,
           compact_hint: None,
+          resume_reloads_instructions: true,
         },
         option_model: |_| Ok(()),
         factory: Arc::new(NoBuild),

@@ -16,8 +16,7 @@ use crate::test_support::{create_node, feature_context};
 #[tokio::test]
 async fn a_page_bootstrap_carries_the_live_state_and_rebuilds_when_it_changes() {
   let (_home, features) = feature_context();
-  let meta =
-    crate::test_support::create_node(&features.store, "page-bootstrap-live", None, TaskProfile::Manager).await;
+  let meta = create_node(&features.store, "page-bootstrap-live", None, TaskProfile::Manager).await;
   features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
   let memo = PageBootstrapMemo::default();
   let cfg = features.config.get().expect("the test config loads");

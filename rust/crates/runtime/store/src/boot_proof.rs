@@ -28,6 +28,7 @@ use std::path::Path;
 
 use charliebot_core::home::boot_skip_proof_path;
 use charliebot_core::home::startup_rows;
+use charliebot_core::logging::STORE_LOG_TARGET;
 
 /// The format version of the proof file. A file of another version serves no node. Lifecycle rows joined this version
 /// without a bump: a reader of the earlier form drops them, and a file the earlier form wrote still serves its skip
@@ -135,20 +136,20 @@ impl BootProof {
     let raw = match std::fs::read(&path) {
       Ok(raw) => raw,
       Err(error) if error.kind() == io::ErrorKind::NotFound => {
-        tracing::info!(target: "charliebot_store", path = %path.display(), "boot_proof_absent");
+        tracing::info!(target: STORE_LOG_TARGET, path = %path.display(), "boot_proof_absent");
         return Self::default();
       }
       Err(error) => {
-        tracing::warn!(target: "charliebot_store", path = %path.display(), error = %error, "skip_proof_unreadable");
+        tracing::warn!(target: STORE_LOG_TARGET, path = %path.display(), error = %error, "skip_proof_unreadable");
         return Self::default();
       }
     };
     let Some((proof, dropped)) = parse(&raw) else {
-      tracing::warn!(target: "charliebot_store", path = %path.display(), size = raw.len(), "skip_proof_malformed");
+      tracing::warn!(target: STORE_LOG_TARGET, path = %path.display(), size = raw.len(), "skip_proof_malformed");
       return Self::default();
     };
     if dropped > 0 {
-      tracing::warn!(target: "charliebot_store", path = %path.display(), dropped, "boot_proof_rows_dropped");
+      tracing::warn!(target: STORE_LOG_TARGET, path = %path.display(), dropped, "boot_proof_rows_dropped");
     }
     proof
   }

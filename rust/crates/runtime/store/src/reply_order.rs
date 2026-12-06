@@ -13,6 +13,7 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
 use charliebot_core::event_types::{EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, MASTER_DONE, RUN_FINISHED, RUN_ID};
+use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::event_types::ChatEvent;
 use crate::message_utils::master_done_input_event_ids;
@@ -79,7 +80,7 @@ fn undelivered_receipt_time<E: Borrow<ChatEvent>>(
       ))
     })?;
   tracing::info!(
-    target: "charliebot_store",
+    target: STORE_LOG_TARGET,
     run_id = %run.id,
     input_event_id,
     "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"
@@ -188,7 +189,7 @@ pub fn running_receipt_history(store: &Store, session_id: &str) -> StoreResult<R
             ))
           })?;
           tracing::info!(
-            target: "charliebot_store",
+            target: STORE_LOG_TARGET,
             run_id = %run.id,
             input_event_id,
             "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"

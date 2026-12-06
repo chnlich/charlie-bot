@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::{fsutil, str_methods, text_repr};
 use memchr::{memchr_iter, memchr2, memchr2_iter};
 use serde_json::Value;
@@ -982,7 +983,15 @@ impl Store {
     let bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
     if bytes >= WHOLE_LOG_LOGGED_BYTES {
       let (cached_sessions, cached_events) = self.events_cache_totals();
-      tracing::info!(target: "charliebot_store", path = %path.display(), bytes, elapsed_ms = started.elapsed().as_millis() as u64, cached_sessions, cached_events, "chat_events_file_read");
+      tracing::info!(
+        target: STORE_LOG_TARGET,
+        path = %path.display(),
+        bytes,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        cached_sessions,
+        cached_events,
+        "chat_events_file_read"
+      );
     }
   }
 

@@ -11,6 +11,7 @@
 //! The switch `USE_TREE_INDEX_SINGLE_FLIGHT` turns the foreground sharing off. Each foreground miss then builds on its
 //! own, as before the flight. The background refresh keeps its one-build flight in both states.
 
+use charliebot_core::logging::STORE_LOG_TARGET;
 use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
@@ -182,7 +183,7 @@ impl Store {
         return;
       }
       if let Err(error) = store.publish_built_index(generation, &mut || false) {
-        tracing::warn!(target: "charliebot_store", %error, "tree_index_background_build_failed");
+        tracing::warn!(target: STORE_LOG_TARGET, %error, "tree_index_background_build_failed");
       }
     });
     spawned.is_ok()

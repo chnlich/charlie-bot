@@ -208,7 +208,8 @@ mod tests {
 
     let events = recorded.events();
     assert_eq!(events.len(), 1, "one reading logs one event");
-    for field in READING_FIELDS.iter().chain(ALLOCATOR_FIELDS.iter()) {
+    let fields = READING_FIELDS.iter().chain(ALLOCATOR_FIELDS.iter());
+    for field in fields {
       let value = events[0].get(*field).unwrap_or_else(|| panic!("the reading logs {field}"));
       value.parse::<u64>().unwrap_or_else(|error| panic!("{field} is numeric, got {value}: {error}"));
     }

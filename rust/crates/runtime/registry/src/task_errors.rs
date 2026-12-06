@@ -52,7 +52,10 @@ mod tests {
     assert_json(
       task_http_error(StoreError::Archived("session-a".into())),
       StatusCode::CONFLICT,
-      json!({ "detail": "task session-a is archived" }),
+      json!({ "detail": concat!(
+        "task session-a has ended and is archived; to continue its work, dispatch a new task ",
+        "that carries the commits already on its task branch"
+      ) }),
     )
     .await;
   }

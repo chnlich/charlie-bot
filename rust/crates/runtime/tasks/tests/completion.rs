@@ -521,7 +521,7 @@ async fn automatic_close_finds_an_output_followed_by_an_annotation() {
   fs::write(&path, "X\n").unwrap();
   let target = glob::Pattern::escape(path.to_str().unwrap());
   let goal = format!("Task\n\n## Expected Outputs\n- {target} (first line: X). Extra sentence.\n");
-  charliebot_tasks::expected_outputs::validate(&goal, None).unwrap();
+  charliebot_tasks::expected_outputs::validate(&goal, TaskType::Implement, None).unwrap();
   let task = h
     .create_with_task(
       "annotated-output-child",
@@ -1998,7 +1998,17 @@ async fn user_message_route_restores_the_chain_and_refuses_archived_agent_input(
   let status = response.status();
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   assert_eq!(status, StatusCode::CONFLICT);
-  assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["detail"], format!("task {} is archived", leaf.id));
+  let detail = serde_json::from_slice::<Value>(&body).unwrap()["detail"].as_str().unwrap().to_string();
+  assert_eq!(
+    detail,
+    format!(
+      concat!(
+        "task {} has ended and is archived; to continue its work, dispatch a new task ",
+        "that carries the commits already on its task branch"
+      ),
+      leaf.id
+    )
+  );
   assert!(h.dispatcher.pending_inputs(&leaf.id).unwrap().is_empty());
 
   let user_request = Request::builder()

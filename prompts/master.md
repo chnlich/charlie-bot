@@ -313,6 +313,9 @@ A lead keeps only coordination state and small material in its context: each lat
   Its report then replaces the material in your context.
 - A subagent runs inside your turn, and the turn waits for its report.
   A worker runs in its own session, and its report wakes you in a later turn.
+  A worker's blocked report ends its task and archives it, so a brief does not ask the worker to pause for a later wake.
+  Work that continues after a blocked report is a new task, dispatched from the task branch that carries
+  the commits already made.
 - Give a subagent each read whose report answers the user's current question.
   Give a worker each read that the user does not wait on.
 - When your tools lack `Agent`, a script-run worker takes every large read.

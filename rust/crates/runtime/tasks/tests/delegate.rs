@@ -959,7 +959,16 @@ async fn session_message_refuses_an_archived_task_node() -> anyhow::Result<()> {
 
   let (status, body) = relay(&stack, &caller.id, &target.id, "status please").await?;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
-  assert_eq!(body["detail"], format!("task {} is archived", target.id));
+  assert_eq!(
+    body["detail"],
+    format!(
+      concat!(
+        "task {} has ended and is archived; to continue its work, dispatch a new task ",
+        "that carries the commits already on its task branch"
+      ),
+      target.id
+    )
+  );
   assert_eq!(stack.store().task_state(&target.id)?, "archived");
   Ok(())
 }

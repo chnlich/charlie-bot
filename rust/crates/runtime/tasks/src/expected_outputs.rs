@@ -6,7 +6,7 @@ use anyhow::{Context, anyhow, bail};
 
 use charliebot_store::Store;
 use charliebot_store::StoreResult;
-use charliebot_store::metadata::{SessionMetadata, TaskSpec};
+use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
 use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
@@ -14,8 +14,8 @@ use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceClo
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "an absolute local path or glob, optionally followed by an annotation (a parenthetical then a period, or a sentence ",
-  "ending in a period); ref:refs/<full ref>, optionally annotated the same way; or only - (none)"
+  "an absolute path/glob or repo-less Run-relative path/glob (annotations allowed); ",
+  "ref:refs/<full ref> (annotation allowed); or only - (none)"
 );
 
 fn section_format() -> String {
@@ -24,6 +24,20 @@ fn section_format() -> String {
 
 fn refused_line(text: &str) -> anyhow::Error {
   anyhow!("expected output '{text}' is not an accepted form; each line must be one of: {ACCEPTED_FORMS}")
+}
+
+/// A line that names a commit id. A state that holds only after landing is checked by Acceptance Tests, not here.
+fn commit_id_refused(item: &str) -> anyhow::Error {
+  anyhow!(
+    "expected output '{item}' is not an accepted form: it names a commit id or '='; a state that holds only after \
+     landing belongs in Acceptance Tests; each line must be one of: {ACCEPTED_FORMS}"
+  )
+}
+
+fn has_commit_id_suffix(reference: &str) -> bool {
+  reference
+    .rsplit_once('@')
+    .is_some_and(|(_, suffix)| (7..=64).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight. Dispatch and the
@@ -57,8 +71,8 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
   Ok(Some(entries))
 }
 
-/// Parse one item into an absolute path/glob, a full git ref, or `(none)`. Trailing annotations are not part of the
-/// target the close matches.
+/// Parse one item into a local path/glob, a full git ref, or `(none)`. Trailing annotations are not part of the target
+/// the close matches.
 fn parse_item(item: &str) -> anyhow::Result<String> {
   let item = item.trim();
   let mut target = item;
@@ -78,7 +92,7 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
         && annotation.ends_with('.');
       let candidate = item[..index].trim_end();
       let candidate = candidate.strip_suffix('.').unwrap_or(candidate);
-      if sentence && (candidate.starts_with("ref:") || Path::new(candidate).is_absolute()) {
+      if sentence && (candidate.starts_with("ref:") || Path::new(candidate).is_absolute() || candidate.contains('/')) {
         target = candidate;
         break;
       }
@@ -87,7 +101,12 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
   if target == "(none)" {
     return Ok(target.to_string());
   }
+  // A commit id written after a target (`= <sha>`, `@<sha>`) is refused: the close checks a ref's existence on origin
+  // and never compares its commit, and a path is matched as written.
   if let Some(reference) = target.strip_prefix("ref:") {
+    if reference.contains('=') || has_commit_id_suffix(reference) {
+      bail!(commit_id_refused(item));
+    }
     if !reference.starts_with("refs/") || !charliebot_core::git::ref_name_is_valid(reference)? {
       bail!(refused_line(item));
     }
@@ -98,7 +117,13 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
          result-report path; each line must be one of: {ACCEPTED_FORMS}"
       );
     }
-    if !Path::new(target).is_absolute() {
+    if target.contains('=') {
+      bail!(commit_id_refused(item));
+    }
+    if !Path::new(target).is_absolute() && target.starts_with('~') {
+      bail!(refused_line(item));
+    }
+    if target.chars().any(char::is_whitespace) && !target.contains('/') {
       bail!(refused_line(item));
     }
     glob::Pattern::new(target).with_context(|| format!("invalid expected output glob {target}"))?;
@@ -127,12 +152,28 @@ fn parenthetical_start(item: &str) -> Option<usize> {
   })
 }
 
-/// Require a valid declaration when admitting a new task. `parse` refuses each line that is not an accepted form and
-/// names it; this adds the rule that a git reference needs the task repository it names.
-pub fn validate(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
+/// Require a valid declaration when admitting a new task. Relative paths resolve under the run directory at close, so
+/// only tasks whose working directory is that run directory can declare them.
+pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>) -> anyhow::Result<()> {
   let entries = parse(spec)?.with_context(section_format)?;
   if repo.is_none() && entries.iter().any(|entry| entry.starts_with("ref:")) {
     bail!("expected git references require --repo");
+  }
+  let run_directory_is_working_directory = match task_type {
+    TaskType::Implement | TaskType::QuickEdit | TaskType::ScriptRun | TaskType::Verify | TaskType::ColdRead => {
+      repo.is_none()
+    }
+  };
+  if !run_directory_is_working_directory
+    && let Some(entry) = entries.iter().find(|entry| !entry.starts_with("ref:") && !Path::new(entry).is_absolute())
+  {
+    bail!(
+      "expected output '{entry}' is relative to the run directory, but a {} task with --repo runs from a separate \
+       work location and cannot reach that run-directory target by this relative path; close checks the server-side \
+       run directory. Use an absolute path visible to the close checker, put repository changes in Acceptance Tests, \
+       put reports in the final response and declare '- (none)', or declare a branch as ref:refs/<name>",
+      task_type.as_str()
+    );
   }
   Ok(())
 }
@@ -152,9 +193,8 @@ fn remote_host_prefix(entry: &str) -> Option<&str> {
   bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')).then_some(host)
 }
 
-/// Check each output against the filesystem and, for references, the fetched task repository. `parse` admits only
-/// absolute local paths and globs as files, so each file entry is matched exactly as written.
-pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
+/// Check each output against the run directory and, for references, the fetched task repository.
+pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
     let fetch = charliebot_core::git::output_async(repo, &["fetch", charliebot_core::git::REMOTE_NAME]).await?;
@@ -182,8 +222,13 @@ pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<
         _ => bail!("git ls-remote failed for {reference}: {}", String::from_utf8_lossy(&output.stderr)),
       }
     } else {
+      let pattern = if Path::new(entry).is_absolute() {
+        entry.clone()
+      } else {
+        format!("{}/{}", glob::Pattern::escape(run_dir.to_str().context("run path is not UTF-8")?), entry)
+      };
       let mut found = false;
-      for result in glob::glob(entry)? {
+      for result in glob::glob(&pattern)? {
         if result?.is_file() {
           found = true;
           break;
@@ -410,55 +455,65 @@ async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &Run
   let declaration_missing = parsed.is_none();
   let entries = parsed.unwrap_or_default();
   let repo = declaring.repo_path.as_deref().map(Path::new);
-  Ok(OutputCheck { missing: missing(&entries, repo).await?, declaration_missing })
+  let run_dir = store.run_dir(&meta.id, &declaring.id);
+  Ok(OutputCheck { missing: missing(&entries, &run_dir, repo).await?, declaration_missing })
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
 
+  fn validate_implement(spec: &str, repo: Option<&str>) -> anyhow::Result<()> {
+    validate(spec, TaskType::Implement, repo)
+  }
+
   #[test]
   fn declaration_is_required_and_none_cannot_hide_outputs() {
-    assert!(validate("## Goal\nexample", None).is_err());
-    assert!(validate("## Expected Outputs\n", None).is_err());
-    assert!(validate("## Expected Outputs\n- (none)\n- x", None).is_err());
-    assert!(validate("## Expected Outputs\n- ref:refs/heads/invalid name", None).is_err());
+    assert!(validate_implement("## Goal\nexample", None).is_err());
+    assert!(validate_implement("## Expected Outputs\n", None).is_err());
+    assert!(validate_implement("## Expected Outputs\n- (none)\n- x", None).is_err());
+    assert!(validate_implement("## Expected Outputs\n- ref:refs/heads/invalid name", None).is_err());
     assert!(parse("## Expected Outputs\n- ref:refs/heads/invalid name").is_err());
     assert_eq!(
       parse("## Expected Outputs\n- ref:refs/heads/main").unwrap(),
       Some(vec!["ref:refs/heads/main".to_string()])
     );
-    assert!(validate("## Expected Outputs\n- ref:refs/tags/v1", None).is_err());
-    assert!(validate("## Expected Outputs\n- (none)\n## Expected Outputs\n- x", None).is_err());
+    assert!(validate_implement("## Expected Outputs\n- ref:refs/tags/v1", None).is_err());
+    assert!(validate_implement("## Expected Outputs\n- (none)\n## Expected Outputs\n- x", None).is_err());
     assert_eq!(parse("## Expected Outputs\n- (none)\n").unwrap(), Some(vec![]));
     assert_eq!(parse("old task").unwrap(), None);
   }
 
   #[test]
   fn prose_line_is_refused_at_dispatch_with_its_text_named() {
-    let error = validate("## Expected Outputs\n- The landed commit on origin/main.", None).unwrap_err().to_string();
-    assert!(error.contains("expected output 'The landed commit on origin/main.' is not an accepted form"), "{error}");
+    let error =
+      validate_implement("## Expected Outputs\n- The landed commit is complete.", None).unwrap_err().to_string();
+    assert!(error.contains("expected output 'The landed commit is complete.' is not an accepted form"), "{error}");
     assert!(error.contains(ACCEPTED_FORMS), "{error}");
   }
 
   #[test]
-  fn relative_paths_and_globs_are_refused_with_the_line_named() {
-    for entry in ["artifacts/report.md", "./report.md", "artifacts/*.md"] {
-      let error = validate(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
+  fn relative_paths_without_a_separator_are_refused_as_prose_or_uncheckable_names() {
+    for entry in ["The report is complete.", "report with spaces.md"] {
+      let error = validate_implement(&format!("## Expected Outputs\n- {entry}"), None).unwrap_err().to_string();
       assert!(error.contains(&format!("expected output '{entry}' is not an accepted form")), "{error}");
       assert!(error.contains(ACCEPTED_FORMS), "{error}");
     }
   }
 
   #[test]
-  fn absolute_paths_globs_refs_and_none_are_accepted() {
-    validate("## Expected Outputs\n- /tmp/report.md", None).unwrap();
-    validate("## Expected Outputs\n- /tmp/report with spaces.md", None).unwrap();
-    validate("## Expected Outputs\n- /tmp/report (draft).md", None).unwrap();
-    validate("## Expected Outputs\n- /tmp/loops/*/iter_*.md", None).unwrap();
-    validate("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
-    validate("## Expected Outputs\n- ref:refs/heads/main (commit). Extra sentence.", Some("/synthetic/repo")).unwrap();
-    validate("## Expected Outputs\n- (none)", None).unwrap();
+  fn paths_globs_refs_and_none_are_accepted() {
+    validate_implement("## Expected Outputs\n- /tmp/report.md", None).unwrap();
+    validate_implement("## Expected Outputs\n- /tmp/report with spaces.md", None).unwrap();
+    validate_implement("## Expected Outputs\n- /tmp/report (draft).md", None).unwrap();
+    validate_implement("## Expected Outputs\n- /tmp/loops/*/iter_*.md", None).unwrap();
+    validate_implement("## Expected Outputs\n- artifacts/report with spaces.md", None).unwrap();
+    validate_implement("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
+    validate_implement("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
+    validate_implement("## Expected Outputs\n- ref:refs/heads/feature@team", Some("/synthetic/repo")).unwrap();
+    validate_implement("## Expected Outputs\n- ref:refs/heads/main (commit). Extra sentence.", Some("/synthetic/repo"))
+      .unwrap();
+    validate_implement("## Expected Outputs\n- (none)", None).unwrap();
     assert_eq!(
       parse("## Expected Outputs\n- /tmp/loops/*/iter_*.md (iteration reports). Read by the review.\n").unwrap(),
       Some(vec!["/tmp/loops/*/iter_*.md".to_string()])
@@ -473,15 +528,24 @@ mod tests {
     let target = glob::Pattern::escape(path.to_str().unwrap());
     let spec = format!("## Expected Outputs\n- {target} (first line: X). Extra sentence.\n");
 
-    validate(&spec, None).unwrap();
+    validate_implement(&spec, None).unwrap();
     let parsed = parse(&spec).unwrap().unwrap();
     assert_eq!(parsed.as_slice(), std::slice::from_ref(&target));
-    assert!(missing(&parsed, None).await.unwrap().is_empty());
+    assert!(missing(&parsed, root.path(), None).await.unwrap().is_empty());
 
     for annotation in [" Extra sentence.", ". Extra sentence."] {
       let sentence = format!("## Expected Outputs\n- {target}{annotation}\n");
       assert_eq!(parse(&sentence).unwrap(), Some(vec![target.clone()]));
     }
+
+    let relative_path = root.path().join("artifacts/report.md");
+    std::fs::create_dir_all(relative_path.parent().unwrap()).unwrap();
+    std::fs::write(&relative_path, "X\n").unwrap();
+    let relative_spec = "## Expected Outputs\n- artifacts/report.md First line: X.\n";
+    validate(relative_spec, TaskType::ScriptRun, None).unwrap();
+    let relative_entries = parse(relative_spec).unwrap().unwrap();
+    assert_eq!(relative_entries, ["artifacts/report.md"]);
+    assert!(missing(&relative_entries, root.path(), None).await.unwrap().is_empty());
   }
 
   #[test]
@@ -503,7 +567,8 @@ mod tests {
 
   #[test]
   fn remote_paths_are_refused_with_the_accepted_forms() {
-    let error = validate("## Expected Outputs\n- examplehost:~/scripts/out.txt", None).unwrap_err().to_string();
+    let error =
+      validate_implement("## Expected Outputs\n- examplehost:~/scripts/out.txt", None).unwrap_err().to_string();
     assert!(error.contains("expected output 'examplehost:~/scripts/out.txt' is a remote path"), "{error}");
     assert!(error.contains(ACCEPTED_FORMS), "{error}");
     assert!(parse("## Expected Outputs\n- examplehost:scripts/out.txt").is_err());
@@ -511,6 +576,117 @@ mod tests {
       parse("## Expected Outputs\n- /tmp/examplehost:scripts/out.txt").unwrap(),
       Some(vec!["/tmp/examplehost:scripts/out.txt".to_string()])
     );
+  }
+
+  // TaskType is enumerated at metadata.rs:215-239; route rules pair repo_path and base_branch at routes.rs:282-292.
+  // The worker cwd is its worktree when present and otherwise its run directory (execution.rs:991-1006). For local
+  // repo tasks, execution.rs:1447-1473 prepares the worktree and passes its path into the prompt; the token is in
+  // spawner_prompt.rs:353-367 and the rendered path is in prompts/worker.md:32,64. Remote improve-host tasks prepare no
+  // local worktree and run through the remote launcher (execution.rs:1441-1445; worker.rs:630-637), so their run-dir
+  // relative target also differs from the output location (remote scratch is task_base.md:132-143). Repo-less task
+  // bodies omit repo bindings (execution.rs:1430-1439); cold-read reads the supplied page
+  // (execution.rs:1426-1427,1482-1493). Verify and cold-read are repo-less by routes.rs:282-287. Close matches a
+  // relative entry under the run directory (expected_outputs.rs:224-239). A process receives its cwd, not a write-root
+  // sandbox (worker.rs:736-740); backend CLI flags disable sandbox or permission prompts (agents/cli_base.rs:18-20,
+  // claude_code.rs:95; codex backend.rs:164-174; gemini_cli.rs:38-46; devin_cli.rs:84-90; antigravity_cli.rs:61-65).
+  // The local write boundary and verify's read-only rule are prompt text (worker.md:50-95, prompts/verify.md:2,4); they
+  // do not prohibit dispatching an output.
+  //
+  // task type     --repo  execution location and disclosed path          relative output
+  // implement     yes     local worktree or remote scratch                refused: close uses run dir
+  // implement     no      run dir cwd; task body                           accepted
+  // quick-edit    yes     worktree; path passed in prompt                 refused: close uses run dir
+  // quick-edit    no      run dir cwd; task body                           accepted
+  // script-run    yes     worktree; path passed in prompt                 refused: close uses run dir
+  // script-run    no      run dir cwd; task body                           accepted
+  // verify        yes     invalid by routes.rs:282-287                    n/a
+  // verify        no      run dir cwd; task body; read-only is prompt      accepted
+  // cold-read      yes     invalid by routes.rs:282-287                    n/a
+  // cold-read      no      run dir cwd; page and questions                  accepted
+  //
+  // The task type is exhaustive in validate so a new type gets a reviewed row; repo presence determines whether the
+  // run directory is its cwd. CLI and service dispatch use this validator (delegate.rs:244, routes.rs:398,575).
+
+  #[test]
+  fn replay_23611_home_path_is_refused_and_an_absolute_probe_path_is_accepted() {
+    let error =
+      validate_implement("## Expected Outputs\n- ~/scripts/probe/out.txt", Some("/synthetic/repo")).unwrap_err();
+    assert!(error.to_string().contains("expected output '~/scripts/probe/out.txt' is not an accepted form"), "{error}");
+    validate_implement("## Expected Outputs\n- /synthetic/probe/out.txt", Some("/synthetic/repo")).unwrap();
+  }
+
+  #[test]
+  fn replay_24121_run_relative_script_run_output_is_refused() {
+    let error =
+      validate("## Expected Outputs\n- artifacts/report.md", TaskType::ScriptRun, Some("/synthetic/repo")).unwrap_err();
+    assert!(error.to_string().contains("script-run task with --repo runs from a separate work location"), "{error}");
+    assert!(error.to_string().contains("Acceptance Tests"), "{error}");
+    assert!(error.to_string().contains("final response"), "{error}");
+    assert!(error.to_string().contains("ref:refs/<name>"), "{error}");
+  }
+
+  #[test]
+  fn replay_24368_verify_file_output_is_accepted_as_an_absolute_path() {
+    // verify is repo-less; its read-only rule is prompt text, so no code path refuses a declared file.
+    validate("## Expected Outputs\n- /synthetic/verify/finding.md", TaskType::Verify, None).unwrap();
+  }
+
+  #[test]
+  fn replay_24378_implement_absolute_output_outside_the_worktree_is_accepted() {
+    validate_implement("## Expected Outputs\n- /synthetic/outside-worktree/report.md", Some("/synthetic/repo"))
+      .unwrap();
+  }
+
+  #[test]
+  fn replay_24443_implement_run_relative_artifact_is_refused() {
+    let error = validate_implement("## Expected Outputs\n- artifacts/report.md", Some("/synthetic/repo")).unwrap_err();
+    assert!(error.to_string().contains("implement task with --repo runs from a separate work location"), "{error}");
+  }
+
+  #[test]
+  fn replay_24548_worktree_relative_directory_is_refused() {
+    let error = validate_implement("## Expected Outputs\n- work/report.md", Some("/synthetic/repo")).unwrap_err();
+    assert!(error.to_string().contains("implement task with --repo runs from a separate work location"), "{error}");
+  }
+
+  #[test]
+  fn replay_24243_prose_sentence_is_refused() {
+    let error = validate_implement("## Expected Outputs\n- The landed commit was merged.", None).unwrap_err();
+    assert!(error.to_string().contains("is not an accepted form"), "{error}");
+  }
+
+  #[test]
+  fn replay_24423_commit_id_after_a_target_is_refused() {
+    for line in ["origin/improve/CHN-860 = 2ff0d04", "/synthetic/out.md = 2ff0d04", "ref:refs/heads/x@2ff0d04"] {
+      let error = validate_implement(&format!("## Expected Outputs\n- {line}"), Some("/synthetic/repo")).unwrap_err();
+      assert!(error.to_string().contains("is not an accepted form"), "{line}: {error}");
+    }
+  }
+
+  #[test]
+  fn plain_paths_globs_refs_none_and_annotated_paths_still_pass() {
+    validate("## Expected Outputs\n- artifacts/report.md", TaskType::ScriptRun, None).unwrap();
+    validate_implement("## Expected Outputs\n- /synthetic/out/*.md", None).unwrap();
+    validate_implement("## Expected Outputs\n- ref:refs/heads/main", Some("/synthetic/repo")).unwrap();
+    validate_implement("## Expected Outputs\n- (none)", None).unwrap();
+    assert_eq!(
+      parse("## Expected Outputs\n- /synthetic/out.md (first line: a = b). Extra sentence.").unwrap(),
+      Some(vec!["/synthetic/out.md".to_string()])
+    );
+  }
+
+  #[test]
+  fn all_task_types_accept_relative_outputs_only_when_repo_less() {
+    let spec = "## Expected Outputs\n- artifacts/report.md";
+    for task_type in
+      [TaskType::Implement, TaskType::QuickEdit, TaskType::ScriptRun, TaskType::Verify, TaskType::ColdRead]
+    {
+      validate(spec, task_type, None).unwrap();
+    }
+    for task_type in [TaskType::Implement, TaskType::QuickEdit, TaskType::ScriptRun] {
+      let error = validate(spec, task_type, Some("/synthetic/repo")).unwrap_err();
+      assert!(error.to_string().contains(&format!("{} task with --repo", task_type.as_str())), "{error}");
+    }
   }
 
   #[test]
@@ -526,7 +702,7 @@ mod tests {
     let root = glob::Pattern::escape(dir.path().to_str().unwrap());
     let entries =
       vec![format!("{root}/artifacts/*.txt"), format!("{root}/artifacts/missing*"), format!("{root}/artifacts")];
-    assert_eq!(missing(&entries, None).await.unwrap(), entries[1..]);
+    assert_eq!(missing(&entries, dir.path(), None).await.unwrap(), entries[1..]);
   }
 
   #[tokio::test]
@@ -537,7 +713,20 @@ mod tests {
     std::fs::write(run_dir.join("result.txt"), "evidence").unwrap();
     let present = format!("{}/result.txt", glob::Pattern::escape(run_dir.to_str().unwrap()));
     let absent = format!("{}/absent.txt", glob::Pattern::escape(run_dir.to_str().unwrap()));
-    assert_eq!(missing(&[present, absent.clone()], None).await.unwrap(), [absent]);
+    assert_eq!(missing(&[present, absent.clone()], &run_dir, None).await.unwrap(), [absent]);
+  }
+
+  #[tokio::test]
+  async fn repo_less_script_run_relative_output_resolves_under_its_run_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("run");
+    std::fs::create_dir_all(run_dir.join("artifacts")).unwrap();
+    std::fs::write(run_dir.join("artifacts/report.md"), "report\n").unwrap();
+    let spec = "## Expected Outputs\n- artifacts/report.md";
+
+    validate(spec, TaskType::ScriptRun, None).unwrap();
+    let entries = parse(spec).unwrap().unwrap();
+    assert!(missing(&entries, &run_dir, None).await.unwrap().is_empty());
   }
 
   #[tokio::test]
@@ -562,10 +751,10 @@ mod tests {
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&repo, &["push", "origin", "HEAD:refs/heads/main"]);
     let output = vec!["ref:refs/heads/main".to_string(), "ref:refs/tags/release".to_string()];
-    assert_eq!(missing(&output, Some(&repo)).await.unwrap(), output[1..]);
+    assert_eq!(missing(&output, dir.path(), Some(&repo)).await.unwrap(), output[1..]);
     git(&repo, &["tag", "release"]);
     git(&repo, &["push", "origin", "refs/tags/release"]);
     git(&repo, &["tag", "-d", "release"]);
-    assert!(missing(&output, Some(&repo)).await.unwrap().is_empty());
+    assert!(missing(&output, dir.path(), Some(&repo)).await.unwrap().is_empty());
   }
 }

@@ -173,12 +173,15 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
   };
 
   let accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS;
-  let refused = [("examplehost:~/scripts/out.txt", false), ("rust/src/lib.rs", true), ("artifacts/report.md", false)];
-  for (output_path, with_repo) in refused {
+  let refused = [
+    ("examplehost:~/scripts/out.txt", false, accepted_forms),
+    ("rust/src/lib.rs", true, "cannot reach that run-directory target by this relative path"),
+  ];
+  for (output_path, with_repo, reason) in refused {
     let output = run_delegate(output_path, with_repo);
     assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    for needle in [output_path, accepted_forms] {
+    for needle in [output_path, reason] {
       assert!(stderr.contains(needle), "missing {needle}: {stderr}");
     }
   }

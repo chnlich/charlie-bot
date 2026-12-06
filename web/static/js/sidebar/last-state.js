@@ -198,13 +198,14 @@ function requestFirstScreenRefetch(open) {
 // The shown list is complete: the replay has ended and no refetch is pending. The held frames render in one run,
 // and the catch-up line leaves in the same step. The reader's place is read before the line leaves. The line's
 // removal does not move the scroll itself, so a reader at the bottom is moved once, to the bottom after the insert.
+// The marker is set after the held frames render, so it never names a list that still lacks a replayed event.
 function shownListComplete(open) {
   open.socketPending = false;
   const wasAtBottom = shouldAutoScroll(document.getElementById('messages'));
   clearCatchUpLineTimer();
   document.getElementById('catch-up-line').classList.add('hidden');
-  setCatchUpMarker(true);
   endFrameHold();
+  setCatchUpMarker(true);
   if (wasAtBottom) scrollToBottom();
   finishCatchUp(open);
 }
@@ -238,8 +239,8 @@ function refetchFailed(open) {
   if (catchUp !== open) return;
   clearCatchUpLineTimer();
   setCatchUpLine(false);
-  setCatchUpMarker(true);
   endFrameHold();
+  setCatchUpMarker(true);
 }
 
 // The view is torn down for a switch, a new session or the welcome view (session-view.js). The shown list of the

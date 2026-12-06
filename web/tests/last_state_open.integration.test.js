@@ -40,7 +40,7 @@ function responseHeaders({stored}) {
 // first screen, the list refresh and the socket's catch-up land. The Starred view is the list the refresh reads: it
 // has no workspace badges to answer beside it.
 function buildOpenHarness() {
-  const page = {requests: [], readPosts: [], log: [], paints: []};
+  const page = {requests: [], readPosts: [], log: [], paints: [], markerWhenRendered: []};
   const h = buildSwitchFlowHarness({
     rows: [makeSidebarRow('session-a', 'Alpha'), makeSidebarRow('session-b', 'Beta')],
     scrollHeight: 100,
@@ -66,8 +66,14 @@ function buildOpenHarness() {
         });
       });
     },
-    contextTweaks: (context) => {
+    contextTweaks: (context, harness) => {
       context.TextEncoder = TextEncoder;
+      // The frame hold's render records the completion marker the list carries when the held frames render.
+      const renderHeld = context.endFrameHold;
+      context.endFrameHold = () => {
+        page.markerWhenRendered.push(harness.elements.get('messages').getAttribute('data-catch-up') ?? null);
+        renderHeld();
+      };
       const handlers = new Map();
       context.document.addEventListener = (type, handler) => {
         if (!handlers.has(type)) handlers.set(type, []);
@@ -270,6 +276,21 @@ test('a stored copy whose catch-up ends before the line delay never shows the ca
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the held frames render in the same step');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the mark still waits on the list refresh');
   assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the completion marker shows the catch-up ended');
+});
+
+test('a warm open renders the frames its replay carries before the completion marker is set', async () => {
+  const {h, page} = buildOpenHarness();
+  holdTimers(h);
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  // The copy holds six events. Two more were written before the open: the socket replays them inside the catch-up,
+  // then ends it at a total of eight events.
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1});
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1});
+  h.context.onSocketCatchupComplete(8);
+
+  assert.deepEqual(page.markerWhenRendered, [null], 'the replayed frames render while the marker is still unset');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the marker follows the render');
 });
 
 test('a stored copy shows the catch-up line once its catch-up runs past the delay, until the shown list is complete', async () => {

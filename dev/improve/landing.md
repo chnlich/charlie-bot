@@ -589,7 +589,7 @@ The review is an independent check that the topic is complete and correct.
 The review runs on the backend that `backends.calls.improve_review` selects in the host's `config.yaml`, and the round names no model, option or agent CLI for it.
 `$IMPROVE_KIT_DIR/dev/improve/review-run.sh` is the only way a round starts a review; its header states its arguments.
 Its `start` mode builds the review input through `review-task.sh`, including a rerun, and starts the review as a round job, so the review runs in the round cgroup and outlives the call that starts it.
-Its `wait` mode returns within one tool call's limit: exit 0 when the review wrote a verdict and exited 0, exit 1 when it ended with no verdict or a non-zero status, and exit 3 while the review still runs, when the round calls it again.
+Its `wait` mode returns within one tool call's limit: exit 0 when the review wrote a verdict and exited 0, exit 1 when it ended with no verdict or a non-zero status, or when its job ended with no `review.status` (its ended record is named), and exit 3 while the review still runs, when the round calls it again.
 The line's dispatch note may hold one section headed `### Settled items`, which lists items the line has settled.
 Every review input includes that section verbatim, and the review treats each item as a decision, not a finding.
 When the section is absent, the review input stays unchanged.
@@ -610,9 +610,11 @@ When each review ends, whether it passed or failed, the launcher records it in t
 A later review of the same round leaves those files of each earlier review in place.
 `review.status` and `review-events.ndjson` are the readers' copies of the round's last review: a review's end writes them and a later review's start clears them, so they never show an earlier review.
 The cause names the backend's error line, the signal that stopped the review, an OOM kill, or an empty verdict.
-A review whose job ends before it records its end leaves no record, and the next review of the round takes its order.
+A review whose job ends before it writes `review.status` leaves `review-<n>-ended.txt` instead: its order, head, start and end times, its exit status or signal (`unknown` when the job's keeper ended with the review and wrote no exit status), and the cause.
+The job's `review.log` is kept beside it as `review-<n>-review.log`, so the log survives the next round's start, which empties the scratch directory.
+The review keeps its order, and the next review of the round takes the next number.
 The kept copies stay with the evidence directory after the round, and Step 7 reads the last review's `review-events.ndjson` at the merge.
-A review that fails names its cause in its `review-<n>.status`, and the round quotes `review.status` in its final message.
+A review that fails names its cause in its `review-<n>.status`, or, when it ended with no `review.status`, names its `review-<n>-ended.txt` in `wait`'s stderr. The round quotes that record, or `review.status`, in its final message.
 Each review's scratch directory and its `events.ndjson` stay on disk until the next round's start (Step 1), whether the review passed or failed.
 A failed review's scratch directory is named in the round's final message.
 

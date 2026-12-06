@@ -1,40 +1,49 @@
 #!/usr/bin/env bash
-# Start one improve round's review, and record how each review ends.
+# Start a review for one improve round and record how it ends.
 #
-#   review-run.sh start <scratch directory> <PR number> <evidence directory>
-#   review-run.sh wait <scratch directory> <evidence directory>
+#   review-run.sh start <scratch> <PR> <evidence>
+#   review-run.sh wait <scratch> <evidence>
 #
-# landing.md's Step 6 is the only caller. The scratch directory is the review's working directory, which the round makes
-# under its TMPDIR; the evidence directory is the round's own.
+# landing.md Step 6 is the only caller. The round makes scratch under its
+# TMPDIR; evidence is the round's own directory.
 #
-# start reads the pull request's head sha from the round's repository, and it numbers the review: its order is one more
-# than the reviews that the evidence directory holds a record for. It writes the review's task file, <scratch>/task.md,
-# through review-task.sh. It then starts the run form of this script as a round job (round-job.sh), so the review runs
-# in the round cgroup and no tool call's deadline ends it. It returns once the job has written its pid to
-# <scratch>/review.pid.
+# start reads the PR head and assigns the next order from the records in
+# evidence. It writes <scratch>/task.md through review-task.sh and records the
+# order, head and start time in <scratch>/review.start. It starts the keeper
+# with round-job.sh, so the review runs in the round cgroup. It returns after
+# the review writes its pid to <scratch>/review.pid.
 #
-# The run form runs `charliebot backend run` as its child, in a process group of its own and in the scratch directory.
-# The child's stdout is the verdict, <scratch>/verdict.txt; its stderr is <scratch>/review.err; its event stream is
-# <scratch>/events.ndjson. When the review ends, whether it passed or failed, the run form records it in the evidence
-# directory under the review's order <n>. No later review of the round changes these files:
-#   review-<n>-verdict.txt    the verdict text, kept whether or not the review passed or the verdict is posted
-#   review-<n>-events.ndjson  a copy of events.ndjson, when the run wrote one
-#   review-<n>.status         four lines, written last:
-#     review=<n>              the review's order in the round
-#     head=<sha>              the pull request's head sha that start read
-#     exit_status=<n>         the child's exit status, or 128 plus the signal number when TERM, INT or HUP stopped the
-#                             review
-#     cause=<one line>        `verdict written`, `empty verdict` (exit 0 with no final text), the backend's error line,
-#                             the signal, or the OOM kill that the round cgroup's memory.events counted for the child
-# The readers name review-events.ndjson and review.status. The run form copies the last review's event stream and status
-# to those names, and start clears them before a later review, so they hold the round's last review. A job that ends
-# before it records the end leaves no record, and the next review of the round takes its order.
-# A stop sends its signal to the child's process group, then KILL to what the group still holds after 5 s.
+# The keeper and run form have separate process groups, apart from the call's
+# group. A harness kills the group of a finished tool call, so a job left in
+# that group ends with the call. Both process groups survive that call's end.
+# The run form also survives the keeper's group ending, so it can record
+# review.status.
 #
-# wait returns within one tool call's limit (REVIEW_RUN_WAIT_SECONDS, default 600 s). It prints review.status and
-# exits 0 when the review wrote a verdict and exited 0. It exits 1 when the review ended with no verdict or a non-zero
-# status, and names the cause on stderr; it also exits 1 when the job ended with no review.status. It exits 3 when the
-# review still runs, and the caller calls wait again.
+# The run form starts charliebot backend run in its own process group and in
+# scratch. The child's stdout is verdict.txt, stderr is review.err, and events
+# are events.ndjson. On completion it keeps these files in evidence by order:
+#   review-<n>-verdict.txt    the verdict text
+#   review-<n>-events.ndjson  a copy of events.ndjson, when written
+#   review-<n>.status         order, head, exit status and cause
+# The run form also copies the last event stream and status to
+# review-events.ndjson and review.status. start clears those reader copies
+# before a later review.
+#
+# A run form killed before writing review.status leaves no status record. The
+# keeper records its exit status in <scratch>/job.exit. wait writes
+# review-<n>-ended.txt with the order, head, start and end times, exit status
+# or signal, and cause. It keeps review.log beside the record as
+# review-<n>-review.log, then fails and names the record. If both the keeper
+# and run form end before job.exit is written, the exit status is unknown.
+#
+# A stop signals the child's process group, then sends KILL after 5 s if it
+# still runs.
+#
+# wait returns within REVIEW_RUN_WAIT_SECONDS (600 s by default). It prints
+# review.status and exits 0 when the review wrote a verdict and exited 0. It
+# exits 1 when the review has no verdict, exits non-zero, or has no
+# review.status. It names the cause or ended record on stderr. It exits 3
+# while the review runs, and the caller calls wait again.
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve review:'
@@ -53,6 +62,9 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 self=$script_dir/${BASH_SOURCE[0]##*/}
 # round_repository reads the round's repository. github-repo.sh only defines functions.
 source "$script_dir/github-repo.sh"
+# review-record.sh defines review_order, record_job_exit, record_job_end and
+# utc_now, which write review records.
+source "$script_dir/review-record.sh"
 
 fail() {
   printf '%s %s\n' "$STDERR_PREFIX" "$*" >&2
@@ -62,8 +74,8 @@ fail() {
 usage() {
   printf 'usage: %s start <scratch directory> <PR number> <evidence directory>\n' "${0##*/}" >&2
   printf '       %s wait <scratch directory> <evidence directory>\n' "${0##*/}" >&2
-  printf '       %s run <scratch directory> <evidence directory> <order> <head>   (the round job that start runs)\n' \
-    "${0##*/}" >&2
+  printf '       %s keep <scratch> <evidence> <order> <head>\n' "${0##*/}" >&2
+  printf '       %s run <scratch> <evidence> <order> <head>\n' "${0##*/}" >&2
   exit 2
 }
 
@@ -74,18 +86,6 @@ oom_kills() {
     || fail "cannot read $CHARLIEBOT_SESSION_CGROUP/memory.events, which the review's end is read from"
   [[ $count =~ ^[0-9]+$ ]] || fail "$CHARLIEBOT_SESSION_CGROUP/memory.events holds no oom_kill count"
   printf '%s\n' "$count"
-}
-
-# review_order <evidence directory>: print the order of the next review, one more than the reviews that hold a status
-# record in the evidence directory.
-review_order() {
-  local record count=0
-  for record in "$1"/review-[0-9]*.status; do
-    if [[ -e $record ]]; then
-      count=$(( count + 1 ))
-    fi
-  done
-  printf '%s\n' "$(( count + 1 ))"
 }
 
 # stop_review <signal>: the trap for TERM, INT and HUP. It sends the signal to the child's process group. The group may
@@ -106,7 +106,8 @@ stop_group() {
   kill -KILL -- "-$review_child" 2>/dev/null || true
 }
 
-# run_review <scratch> <evidence> <order> <head>: the round job's form. It runs the review and records how it ended.
+# run_review <scratch> <evidence> <order> <head>: run the review and record
+# how it ended.
 run_review() {
   local scratch=$1 evidence=$2 order=$3 head=$4 child_status=0 exit_status cause oom_before oom_after error_line kept
   kept=$evidence/review-$order
@@ -168,7 +169,23 @@ run_review() {
   mv -f -- "$evidence/review.status.partial" "$evidence/review.status"
 }
 
-# start_review <scratch> <PR> <evidence>: write the task file, and start the run form as a round job.
+# keep_review <scratch> <evidence> <order> <head>: run the review as a child
+# in a separate process group. Record its exit status in job.exit. Give the
+# child INT's default too, so the review stops on INT, TERM and HUP.
+keep_review() {
+  local scratch=$1 evidence=$2 order=$3 head=$4
+  local child_status=0 review_pid
+  set -m
+  env --default-signal=INT "$self" run \
+    "$scratch" "$evidence" "$order" "$head" </dev/null &
+  review_pid=$!
+  set +m
+  wait "$review_pid" || child_status=$?
+  record_job_exit "$scratch" "$child_status"
+}
+
+# start_review <scratch> <PR> <evidence>: write the task and start records,
+# then start the keeper as a round job.
 start_review() {
   local scratch=$1 pr=$2 evidence=$3 repo head order job i
   [[ -d $scratch ]] || fail "the scratch directory is missing: $scratch"
@@ -189,11 +206,19 @@ start_review() {
   order=$(review_order "$evidence")
   rm -f -- "$evidence/review.status" "$evidence/review-events.ndjson"
   "$script_dir/review-task.sh" "$scratch/task.md" "$pr" "$evidence"
-  # env resets INT to its default: a job that a non-interactive shell starts in the background ignores INT, and the
-  # review must end on INT the way it ends on TERM and HUP.
-  "$script_dir/round-job.sh" env --default-signal=INT "$self" run "$scratch" "$evidence" "$order" "$head" \
+  cat >"$scratch/review.start" <<EOF
+order=$order
+head=$head
+started=$(utc_now)
+EOF
+  # Monitor mode gives the keeper its own group, separate from this call.
+  set -m
+  "$script_dir/round-job.sh" env --default-signal=INT "$self" keep \
+    "$scratch" "$evidence" "$order" "$head" \
     </dev/null >"$scratch/review.log" 2>&1 &
   job=$!
+  set +m
+  printf '%s\n' "$job" >"$scratch/keeper.pid"
   for (( i = 0; i < 100; i++ )); do
     if [[ -s $scratch/review.pid ]]; then
       printf 'review started: pid %s\n' "$(<"$scratch/review.pid")"
@@ -207,7 +232,7 @@ start_review() {
 
 # wait_review <scratch> <evidence>: return once the review ends, or once the wait limit passes while it still runs.
 wait_review() {
-  local scratch=$1 evidence=$2 pid exit_status cause deadline
+  local scratch=$1 evidence=$2 pid exit_status cause deadline record
   [[ -r $scratch/review.pid ]] || fail "no review started in $scratch: review.pid is missing"
   pid=$(<"$scratch/review.pid")
   deadline=$(( SECONDS + ${REVIEW_RUN_WAIT_SECONDS:-600} ))
@@ -216,8 +241,9 @@ wait_review() {
       if [[ -e $evidence/review.status ]]; then
         break
       fi
+      record=$(record_job_end "$scratch" "$evidence")
       fail "the review (pid $pid) ended with no review.status in $evidence: its job ended before it recorded the end;" \
-        "see $scratch/review.log"
+        "its ended record is $record"
     fi
     if (( SECONDS >= deadline )); then
       printf 'review still runs: pid %s; call wait again\n' "$pid"
@@ -242,6 +268,10 @@ case ${1-} in
   wait)
     (( $# == 3 )) || usage
     wait_review "$2" "$3"
+    ;;
+  keep)
+    (( $# == 5 )) || usage
+    keep_review "$2" "$3" "$4" "$5"
     ;;
   run)
     (( $# == 5 )) || usage

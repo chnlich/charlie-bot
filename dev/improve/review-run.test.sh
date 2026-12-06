@@ -6,9 +6,10 @@
 # The launcher starts its review as a round job, so the test makes a round cgroup as a round does and runs the launcher
 # under it. The review is a stub `charliebot` that the test puts first on PATH: it records its arguments, working
 # directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha that start
-# reads, from the file GH_HEAD_FILE names. The cases cover each way a review ends, a second review in the same evidence
-# directory, the wait limit, a job that dies with no status, and a start outside a round cgroup. Every directory the
-# test makes is under its own mktemp root, and the round cgroup is removed on exit.
+# reads, from the file GH_HEAD_FILE names. The cases cover each review end, a
+# second review in one evidence directory, the wait limit, an ended record, a
+# keeper group kill, a start-call group kill, and starts outside a round cgroup.
+# Test files stay under mktemp, and the round cgroup is removed on exit.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -89,6 +90,10 @@ case $FAKE_MODE in
     exit 1
     ;;
   empty) ;;
+  slow)
+    sleep 3
+    printf 'Code review: no issues found.\n'
+    ;;
   wait)
     sleep 300 &
     printf '%s\n' "$!" >"$FAKE_GRANDCHILD"
@@ -325,7 +330,7 @@ kill -s TERM "$pid"
 wait_review 1
 [[ $(status_line exit_status) == 143 ]] || die "exit_status is $(status_line exit_status), want 143"
 
-case_name='a job that dies with no status fails the wait by name'
+case_name='a killed job records its signal, times and log in evidence'
 new_case job-killed wait
 start_review
 pid=$(<"$scratch/review.pid")
@@ -335,7 +340,64 @@ status=0
 "$LAUNCHER" wait "$scratch" "$evidence" 2>"$case_dir/killed.err" || status=$?
 (( status == 1 )) || die "wait exited $status, want 1"
 grep -q 'ended with no review.status' "$case_dir/killed.err" || die 'the wait does not name the missing status'
-kill -s KILL -- "-$(<"$FAKE_STUB_PID")" 2>/dev/null || true
+grep -qF "$evidence/review-1-ended.txt" "$case_dir/killed.err" \
+  || die 'wait does not name the ended record'
+[[ ! -e $evidence/review.status ]] || die 'a killed review wrote review.status'
+record_has "$evidence/review-1-ended.txt" 'review=1'
+record_has "$evidence/review-1-ended.txt" "head=$(<"$GH_HEAD_FILE")"
+record_has "$evidence/review-1-ended.txt" 'exit_status=137'
+record_has "$evidence/review-1-ended.txt" 'cause=killed by SIGKILL'
+if ! grep -q '^start=20[0-9][0-9]-' "$evidence/review-1-ended.txt" \
+  || ! grep -q '^end=20[0-9][0-9]-' "$evidence/review-1-ended.txt"; then
+  die "record lacks times: $(<"$evidence/review-1-ended.txt")"
+fi
+[[ -e $evidence/review-1-review.log ]] \
+  || die 'ended record does not keep review.log'
+cp -- "$evidence/review-1-ended.txt" "$case_dir/ended.before"
+
+# A partial status and ended record share an order. The next review takes
+# order 2, and the first record stays unchanged.
+first_stub=$(<"$FAKE_STUB_PID")
+printf 'review=1\n' >"$evidence/review-1.status"
+scratch=$case_dir/scratch-2
+mkdir -p -- "$scratch"
+export FAKE_MODE=verdict
+start_review
+wait_review 0
+record_has "$evidence/review-2.status" 'review=2'
+cmp -s "$case_dir/ended.before" "$evidence/review-1-ended.txt" \
+  || die 'the second review changed the first ended record'
+kill -s KILL -- "-$first_stub" 2>/dev/null || true
+
+case_name='keeper group kill leaves the review to write status'
+new_case keeper-killed slow
+start_review
+keeper=$(<"$scratch/keeper.pid")
+wait_for_file "$FAKE_STUB_PID" || die 'the review did not start its backend'
+kill -s KILL -- "-$keeper"
+wait_review 0
+record_has "$evidence/review-1.status" 'exit_status=0'
+[[ ! -e $evidence/review-1-ended.txt ]] \
+  || die 'a surviving review wrote an ended record'
+
+case_name='the review survives when the start-call group is killed'
+new_case call-group slow
+set -m
+(
+  "$LAUNCHER" start "$scratch" 7 "$evidence" \
+    >"$case_dir/start.out" 2>"$case_dir/start.err"
+) &
+call=$!
+set +m
+if ! wait "$call"; then
+  die "start call failed: $(<"$case_dir/start.err")"
+fi
+kill -s KILL -- "-$call" 2>/dev/null || true
+wait_review 0
+if [[ $(status_line exit_status) != 0 ]] || \
+  [[ $(status_line cause) != 'verdict written' ]]; then
+  die "review.status reads $(<"$evidence/review.status")"
+fi
 
 case_name='a start outside a round cgroup names the variable and starts nothing'
 new_case refused verdict

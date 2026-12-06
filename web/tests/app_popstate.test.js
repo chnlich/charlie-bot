@@ -17,6 +17,7 @@ test('back to the no-session URL renders the no-session view without a full relo
     document: {
       addEventListener: (type, listener) => documentListeners.set(type, listener),
       getElementById: (id) => id === 'messages' ? messages : null,
+      body: {dataset: {}},
     },
     location: {search: '?session=session-a', reload: () => { reloads += 1; }},
     window: null,

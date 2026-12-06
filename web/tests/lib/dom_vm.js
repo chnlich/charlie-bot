@@ -275,7 +275,7 @@ function createDocument({readyState} = {}) {
     querySelector: () => null,
     querySelectorAll: () => [],
     createElement: () => ({style: {}, classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}}),
-    body: {appendChild() {}, style: {}},
+    body: {appendChild() {}, style: {}, dataset: {}},
   };
 }
 

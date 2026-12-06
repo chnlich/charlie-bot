@@ -114,7 +114,7 @@ function dialogHtml() {
 // The page: its header and tab column, in the order index.html places them, then the dialog and its scripts.
 function sessionPageHtml() {
   const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
-  const header = renderJinja(section(INDEX_HTML, '<header class="flex items-center border-b', '</header>'));
+  const header = renderJinja(section(INDEX_HTML, '<header data-session-header class="flex items-center border-b', '</header>'));
   // The page's below_header slot: the usage quota strip is the part that fills it.
   const usageStrip = renderJinja(readPackageStatic('features', 'usage', 'page_below_header.html'));
   const column = renderJinja(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',

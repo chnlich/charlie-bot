@@ -13,7 +13,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { catchUpIdsOf, relayNewerEvent } from './ux-first-screen.mjs';
+import { catchUpIdsOf, readOpenState, relayNewerEvent } from './ux-first-screen.mjs';
 import { judge } from './ux-first-screen-judge.mjs';
 
 const QUIET_MS = 3000;
@@ -38,9 +38,11 @@ const paintIndex = recordedEvents.findIndex((event) => event.kind === 'paint');
 const lineLeave = recordedEvents.find((event) => event.kind === 'line' && !event.shown);
 const leaveRun = lineLeave.run;
 
-const judgeEvents = (events, catchUpIds = []) => judge(
+// The newest event the server held right before the warm open in these timelines: the relayed run's round end, 124.
+const OPEN_LAST_EVENT_INDEX = 124;
+const judgeEvents = (events, catchUpIds = [], lastEventIndex = OPEN_LAST_EVENT_INDEX) => judge(
   { events },
-  { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds },
+  { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds, lastEventIndex },
 );
 const countKind = (verdict, kind) => verdict.changes.filter((change) => change.kind === kind).length;
 const paint = { t: 0, run: 1, kind: 'paint', paint_kind: 'copy' };
@@ -485,4 +487,169 @@ test('an insert whose frame has no geometry keeps the scroll rule', () => {
   const verdict = judgeEvents([...insertWithMarker(), { t: 13, run: 2, kind: 'frame' }]);
   assert.equal(verdict.verdict, 'finding');
   assert.ok(verdict.reasons.includes('the one-step insert had no scroll to the bottom in its render frame'));
+});
+
+// Rule 6: a rewrite's cause. The completion line shows before the first newer change, so the catch-up step is the
+// insert in run 3, which hides the line and scrolls to the bottom in its frame. A rewrite in run 2 comes before that
+// step, and a rewrite in run 3 shares the step's run.
+const causeOf = (eventIndex) => ({ event_index: eventIndex, message_id: null, text_changed: false });
+const messageCause = (messageId) => ({ event_index: null, message_id: messageId, text_changed: false });
+const UNATTRIBUTED_CAUSE = { event_index: null, message_id: null, text_changed: false };
+const rewriteRun = (causes, t, run, { inserted = 0, insertedIds = [] } = {}) => ({
+  t,
+  run,
+  kind: 'list',
+  inserted,
+  inserted_ids: insertedIds,
+  rewritten: causes.length,
+  rewritten_keys: causes.map((_, index) => `id:node-${index}`),
+  rewritten_causes: causes,
+  rewritten_rerender: 0,
+  rewritten_changed: causes.length,
+  outside: [],
+  outside_shown: 0,
+});
+// Paint, the line showing, a run of rewrites with the given causes, then the allowed insert with its line hiding, its
+// bottom scroll and its frame. `insertCauses` are the rewrites that share the insert's run.
+const rewriteAroundInsert = (causes, insertCauses = []) => [
+  paint,
+  { t: 1, run: 1, kind: 'line', shown: true },
+  ...(causes.length > 0 ? [rewriteRun(causes, 5, 2)] : []),
+  rewriteRun(insertCauses, 10, 3, { inserted: 1, insertedIds: ['allowed-insert'] }),
+  { t: 10.5, run: 3, kind: 'line', shown: false },
+  { t: 11, run: 3, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+  { t: 13, run: 3, kind: 'frame' },
+];
+
+// The live-update rule, both ways: a rewrite caused above the open-time id does not count, in a run before the allowed
+// insert and in the insert's own run.
+test('a rewrite caused by an event above the open-time id does not count, before or in the allowed run', () => {
+  const before = judgeEvents(rewriteAroundInsert([causeOf(130)]));
+  assert.equal(before.verdict, 'settled');
+  assert.equal(before.changes_after_paint, 0);
+  const inRun = judgeEvents(rewriteAroundInsert([], [causeOf(130)]));
+  assert.equal(inRun.verdict, 'settled');
+  assert.equal(inRun.allowed_insert_ms, 10);
+});
+
+// The allowed-run exemption, both ways: a pre-open rewrite settles only in the allowed insert's run.
+test('a rewrite caused by a pre-open event settles inside the allowed run', () => {
+  const verdict = judgeEvents(rewriteAroundInsert([], [causeOf(124)]));
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.allowed_insert_ms, 10);
+  assert.equal(verdict.changes_after_paint, 0);
+});
+
+test('the same pre-open rewrite in a run before the allowed insert is a finding', () => {
+  const verdict = judgeEvents(rewriteAroundInsert([causeOf(124)]));
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, 10);
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['rewrite']);
+});
+
+test('a rewrite with no attributable event is a finding in any run', () => {
+  const before = judgeEvents(rewriteAroundInsert([UNATTRIBUTED_CAUSE]));
+  assert.equal(before.verdict, 'finding');
+  assert.deepEqual(before.changes.map((change) => change.kind), ['rewrite']);
+  const inRun = judgeEvents(rewriteAroundInsert([], [UNATTRIBUTED_CAUSE]));
+  assert.equal(inRun.verdict, 'finding');
+  assert.deepEqual(inRun.changes.map((change) => change.kind), ['rewrite']);
+});
+
+test('a text change counts even when its node was caused above the open-time id', () => {
+  const textChange = { event_index: 130, message_id: null, text_changed: true };
+  const verdict = judgeEvents(rewriteAroundInsert([textChange]));
+  assert.equal(verdict.verdict, 'finding');
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['rewrite']);
+});
+
+// A message re-render is attributed by its message id: a message the server held before the open is a pre-open cause,
+// and one it did not hold was written after the open.
+test('a message re-render counts only for a message the server held before the open', () => {
+  const heldRerender = judgeEvents(rewriteAroundInsert([messageCause('held-message-1')]), HELD_IDS);
+  assert.equal(heldRerender.verdict, 'finding');
+  const liveRerender = judgeEvents(rewriteAroundInsert([messageCause('written-after-open')]), HELD_IDS);
+  assert.equal(liveRerender.verdict, 'settled');
+});
+
+// The open waits for the relayed run's round end. A fake session: the events route holds the messages the server wrote,
+// and the relayed run's round end (event 4) is written only once the route has answered `readsBeforeRoundEnd` reads,
+// the way the server writes it after the run leaves its in-flight states. The bootstrap route names the event count.
+// The round marker of the relayed turn, a separator that is not run_end: the page hangs its button group on it.
+const ROUND_MARKER = { id: 'round-end-4', role: 'separator', event_index: 4 };
+const RUN_END_SEPARATOR = { id: 'round-end-4', role: 'separator', kind: 'run_end', event_index: 4 };
+async function fakeRoundEndServer(readsBeforeRoundEnd, roundEnd = ROUND_MARKER) {
+  const written = [
+    { id: 'held-user-0', role: 'user', event_index: 0 },
+    { id: 'held-reply-1', role: 'assistant', event_index: 1 },
+    { id: 'held-user-2', role: 'user', event_index: 2 },
+    { id: 'relay-user-3', role: 'user', event_index: 3 },
+  ];
+  let reads = 0;
+  const server = http.createServer((request, response) => {
+    const send = (body) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    };
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method === 'GET' && /\/api\/sessions\/[^/]+\/bootstrap$/.test(url.pathname)) {
+      send({ event_count: written.length });
+      return;
+    }
+    if (request.method === 'GET' && /\/api\/sessions\/[^/]+\/events$/.test(url.pathname)) {
+      reads += 1;
+      if (reads > readsBeforeRoundEnd && written.length === 4) written.push(roundEnd);
+      send({ messages: [...written], has_more: false, next_before: null });
+      return;
+    }
+    send(404, { detail: 'not in the fake server' });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}`, reads: () => reads };
+}
+
+test('the open reads the server state only after the relayed run writes its round end', async () => {
+  const fake = await fakeRoundEndServer(3);
+  // Keep the production poll loop, but let the fixture advance between reads without three wall-clock sleeps.
+  const setTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) => setTimeout(callback, delay === 250 ? 0 : delay, ...args);
+  try {
+    const ctx = { baseUrl: fake.baseUrl, key: 'test-key', sessionId: 'viewed-session' };
+    const open = await readOpenState(ctx, 3, 5000);
+    assert.equal(open.roundEndIndex, 4);
+    assert.equal(open.lastEventIndex, 4);
+    assert.ok(open.catchUpIds.includes('round-end-4'), 'the open state holds the round end');
+    assert.ok(fake.reads() > 3, 'the wait read the route past the reads before the round end was written');
+  } finally {
+    globalThis.setTimeout = setTimeout;
+    fake.server.close();
+  }
+});
+
+test('an open whose relayed run never writes its round marker fails by name', async () => {
+  const fake = await fakeRoundEndServer(Infinity);
+  try {
+    const ctx = { baseUrl: fake.baseUrl, key: 'test-key', sessionId: 'viewed-session' };
+    await assert.rejects(readOpenState(ctx, 3, 0), (error) => error.message.includes('wrote no round marker'));
+  } finally {
+    fake.server.close();
+  }
+});
+
+// The marker is the separator whose button group the page shows; a run_end separator alone does not end the wait.
+test('an open does not end its wait on a run_end separator, which carries no round group', async () => {
+  const fake = await fakeRoundEndServer(0, RUN_END_SEPARATOR);
+  try {
+    const ctx = { baseUrl: fake.baseUrl, key: 'test-key', sessionId: 'viewed-session' };
+    await assert.rejects(readOpenState(ctx, 3, 0), (error) => error.message.includes('wrote no round marker'));
+  } finally {
+    fake.server.close();
+  }
+});
+
+test('the judge needs the open-time last event index', () => {
+  assert.throws(
+    () => judge({ events: rewriteAroundInsert([]) }, { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds: [] }),
+    /lastEventIndex/,
+  );
 });

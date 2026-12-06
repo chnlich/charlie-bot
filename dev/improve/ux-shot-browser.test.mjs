@@ -218,6 +218,22 @@ const FIRST_SCREEN_FIXTURES = {
   ...MARKER_FIXTURES,
   ...REFETCH_FIXTURES,
   ...FIT_FIXTURES,
+  // Attaches a round-button group, event 124, to row 20 500 ms after the paint, as the For-you projection attaches a
+  // round's button group to the round's last reply. The list gets no other change.
+  '/round-attach': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
+    + `${identifiedRowsOf(1, 20)}</div>`, `setTimeout(() => {
+    document.querySelector('[data-message-id="message-20"]').insertAdjacentHTML('beforeend',
+      '<div class="round-buttons" data-round-event-index="124">Buttons</div>');
+  }, 500);`),
+  // Replaces an existing message node with the same id while adding its round-button group in the new subtree.
+  '/round-replace': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
+    + `${identifiedRowsOf(1, 20)}</div>`, `setTimeout(() => {
+    const previous = document.querySelector('[data-message-id="message-20"]');
+    const replacement = previous.cloneNode(true);
+    replacement.insertAdjacentHTML('beforeend',
+      '<div class="round-buttons" data-round-event-index="124">Buttons</div>');
+    previous.replaceWith(replacement);
+  }, 500);`),
   // Paints once and stays: no change after its first paint.
   '/still': fixturePage(listOf(1, 5)),
   // Gains rows 500 ms after the paint, below the first screen's rows.
@@ -266,11 +282,13 @@ function recordFixture(browser, origin, path) {
   });
 }
 
-// The fixture pages serve no session, so the server holds no message before their open: the bound set is empty.
+// The fixture pages serve no session, so the server holds no message before their open: the bound set is empty, and
+// the newest event it held is index -1, so every event a fixture causes is above it.
 const judgeFixture = (record) => judge(record, {
   quietMs: FIXTURE_QUIET_MS,
   boundMs: FIXTURE_BOUND_MS,
   catchUpIds: [],
+  lastEventIndex: -1,
 });
 
 test('the first-screen recorder passes a page that paints once and stays', { timeout: 120000 }, () =>
@@ -438,9 +456,50 @@ test('the first-screen recorder passes a refetch whose re-rendered rows keep the
   assert.equal(insert.rewritten_rerender, 2);
   assert.equal(insert.rewritten_changed, 0);
   assert.equal(insert.outside_shown, 0);
+  // Each re-rendered row is attributed to its own message id: no round group changed in either.
+  assert.deepEqual(insert.rewritten_causes, [
+    { event_index: null, message_id: 'message-19', text_changed: false },
+    { event_index: null, message_id: 'message-20', text_changed: false },
+  ]);
   const verdict = judgeFixture(record);
   assert.equal(verdict.verdict, 'settled');
   assert.notEqual(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder names the round-button event that caused a rewrite of its reply', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/round-attach');
+  const rewrites = record.events.filter((event) => event.kind === 'list' && event.rewritten > 0);
+  assert.equal(rewrites.length, 1);
+  assert.deepEqual(rewrites[0].rewritten_causes, [{ event_index: 124, message_id: null, text_changed: false }]);
+  const rewriteChanges = (lastEventIndex) => judge(record, {
+    quietMs: FIXTURE_QUIET_MS,
+    boundMs: FIXTURE_BOUND_MS,
+    catchUpIds: [],
+    lastEventIndex,
+  }).changes.filter((change) => change.kind === 'rewrite');
+  // Event 124 is above the open-time id -1: a live update, which does not count.
+  assert.equal(rewriteChanges(-1).length, 0);
+  // Event 124 is held before the open at id 124: its rewrite counts outside the allowed run.
+  assert.equal(rewriteChanges(124).length, 1);
+}));
+
+test('the first-screen recorder attributes a round group inside a replaced message subtree', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/round-replace');
+  const rewrites = record.events.filter((event) => event.kind === 'list' && event.rewritten > 0);
+  assert.equal(rewrites.length, 1);
+  assert.deepEqual(rewrites[0].rewritten_causes, [{ event_index: 124, message_id: null, text_changed: false }]);
+  const rewriteChanges = (lastEventIndex) => judge(record, {
+    quietMs: FIXTURE_QUIET_MS,
+    boundMs: FIXTURE_BOUND_MS,
+    catchUpIds: [],
+    lastEventIndex,
+  }).changes.filter((change) => change.kind === 'rewrite');
+  assert.equal(rewriteChanges(-1).length, 0);
+  assert.equal(rewriteChanges(124).length, 1);
 }));
 
 test('the first-screen recorder flags a refetch whose re-rendered row changed its text', {

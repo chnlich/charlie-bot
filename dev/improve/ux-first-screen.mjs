@@ -11,14 +11,17 @@
 //   2. relay one message from the sender session into the viewed session through the server's own relay route, and wait
 //      for the runs it starts to finish, so the server holds events newer than the copy;
 //   3. open the view again on the same profile at the same size, and record the first screen until the bound.
-// The record names catch_up_ids: the ids of the messages the server holds for the viewed session, read after the
-// relay's runs end, right before the open. judge() (ux-first-screen-judge.mjs) applies the first-screen rule to each
-// record.
+// The round end of the relayed run is written before the open: the open waits for its run_end event, read through the
+// events route (readOpenState). The record names catch_up_ids, the ids of the messages the server holds for the viewed
+// session, and last_event_index, the index of its newest event, both read right before the open. judge()
+// (ux-first-screen-judge.mjs) applies the first-screen rule to each record.
 //
 // The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
 // records the change it makes to the message nodes of the chat list (`#messages`), with the data-message-id of each
 // node it inserts, and for each node it rewrites whether the rewrite re-renders it unchanged (the same data-message-id,
-// text content and box) or changes what shows, not counting a node hidden through the run; and to the list's other
+// text content and box) or changes what shows, not counting a node hidden through the run, and the event that caused
+// it, read from the page: the event index of a round-button group the run added or removed in the node, else the
+// node's data-message-id; and to the list's other
 // elements, the first paint of message content (the stored copy, or the first rendered messages on a network open),
 // each scroll position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of
 // `#freshness-mark`, each set and clear of the catch-up marker on the list (CATCH_UP_MARKER), and, for a run that
@@ -57,6 +60,10 @@ const NEWEST_BEFORE = Number.MAX_SAFE_INTEGER;
 const RELAY_TEXT = 'ux first-screen check: one newer event for the stored copy';
 // The run states that a run in flight holds; a run in any other state has ended.
 const IN_FLIGHT = new Set(['queued', 'running']);
+// The round's marker is a separator whose kind is not run_end: the page hangs the round's button group on it
+// (for-you.js gives no group to a run_end round), so a run_end separator is not the marker.
+const SEPARATOR_ROLE = 'separator';
+const RUN_END_KIND = 'run_end';
 // The catch-up marker: the attribute that the page sets on the chat list when catch-up ends, with the value that means
 // it ended. The recorder reports each set and clear as a catch_up event, and the judge takes the set as the completion
 // signal when #catch-up-line never shows before the first newer frame.
@@ -96,6 +103,8 @@ function recorder(boundMs, marker) {
   const carriesMessage = (el) => el.matches(NODES) || el.querySelector(NODES) !== null;
   // The keys of the rewritten nodes a run event names, for a reader who checks that they are the same nodes.
   const REWRITE_KEYS_KEPT = 5;
+  // A round-button group carries the event index of the round end it belongs to.
+  const ROUND_GROUP = '[data-round-event-index]';
   const at = () => Math.round(performance.now() * 10) / 10;
   const list = () => document.getElementById('messages');
   const line = () => document.getElementById('catch-up-line');
@@ -124,15 +133,33 @@ function recorder(boundMs, marker) {
       box.height,
     ];
   };
+  // The text a message node shows of its own. A round-button group's labels belong to the group, whose attach is an
+  // event of its own, so they are not the node's text.
+  const textOf = (el) => {
+    if (el.querySelector(ROUND_GROUP) === null) return el.textContent;
+    const copy = el.cloneNode(true);
+    for (const group of copy.querySelectorAll(ROUND_GROUP)) group.remove();
+    return copy.textContent;
+  };
   // The state a run keeps of a message node for the next run: the node, its data-message-id, its text, its box and
   // whether it is hidden.
   const stateOf = (el, container) => ({
     el,
     id: el.dataset.messageId,
-    text: el.textContent,
+    text: textOf(el),
     box: boxOf(el, container),
     hidden: isHidden(el),
   });
+  // The event indexes of the round-button groups that a child-list change adds or removes, each named by its group.
+  const groupEvents = (rec) => {
+    const indexes = [];
+    for (const el of [...rec.addedNodes, ...rec.removedNodes]) {
+      if (el.nodeType !== Node.ELEMENT_NODE) continue;
+      const groups = el.matches(ROUND_GROUP) ? [el] : el.querySelectorAll(ROUND_GROUP);
+      for (const group of groups) indexes.push(Number(group.dataset.roundEventIndex));
+    }
+    return indexes;
+  };
   // A re-render keeps the same data-message-id, text content and box geometry.
   const isRerender = (before, after) => before.id !== undefined && before.id === after.id
     && before.text === after.text && before.box.every((value, i) => value === after.box[i]);
@@ -163,6 +190,19 @@ function recorder(boundMs, marker) {
       // element is hidden through the run only when it is a direct child of the list that is hidden now and was hidden
       // after the previous run, or that the run added hidden; any deeper change to an outside element shows.
       const touched = new Set();
+      // The round-button events that a run added or removed in each message node, by the node's key.
+      const causeEvents = new Map();
+      // A list-level replacement can add or remove a whole message subtree. Those mutation records have the list as
+      // their target, so find each group under the changed subtree and attribute it to its nearest message node.
+      const noteGroupEventsInSubtree = (el) => {
+        const groups = el.matches(ROUND_GROUP) ? [el] : el.querySelectorAll(ROUND_GROUP);
+        for (const group of groups) {
+          const node = group.closest(NODES);
+          if (node === null) continue;
+          const key = keyOf(node);
+          causeEvents.set(key, [...(causeEvents.get(key) ?? []), Number(group.dataset.roundEventIndex)]);
+        }
+      };
       const outside = new Map();
       const noteOutside = (el, hiddenThrough) => {
         const name = describe(el);
@@ -176,17 +216,29 @@ function recorder(boundMs, marker) {
         // nodes it adds or removes are the inserts and rewrites that the key comparison below counts.
         if (rec.target === container && rec.type === 'childList') {
           for (const el of rec.addedNodes) {
-            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) noteOutside(el, isHidden(el));
+            if (el.nodeType !== Node.ELEMENT_NODE) continue;
+            if (!carriesMessage(el)) noteOutside(el, isHidden(el));
+            else noteGroupEventsInSubtree(el);
           }
           for (const el of rec.removedNodes) {
-            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) noteOutside(el, hiddenChildren.has(el));
+            if (el.nodeType !== Node.ELEMENT_NODE) continue;
+            if (!carriesMessage(el)) noteOutside(el, hiddenChildren.has(el));
+            else noteGroupEventsInSubtree(el);
           }
           continue;
         }
         const host = rec.target.nodeType === Node.ELEMENT_NODE ? rec.target : rec.target.parentElement;
         const node = host === container ? null : host.closest(NODES);
-        if (node !== null && container.contains(node)) touched.add(keyOf(node));
-        else noteOutside(host, false);
+        if (node !== null && container.contains(node)) {
+          touched.add(keyOf(node));
+          const indexes = rec.type === 'childList' ? groupEvents(rec) : [];
+          if (indexes.length > 0) {
+            const key = keyOf(node);
+            causeEvents.set(key, [...(causeEvents.get(key) ?? []), ...indexes]);
+          }
+        } else {
+          noteOutside(host, false);
+        }
       }
       const containerChanged = outside.size > 0;
       let outsideShown = 0;
@@ -200,12 +252,24 @@ function recorder(boundMs, marker) {
       let rerendered = 0;
       let changed = 0;
       const rewrittenKeys = [];
+      const rewrittenCauses = [];
       const insertedIds = [];
       for (const [key, el] of current) {
         if (known.has(key)) continue;
         inserted += 1;
         if (el.dataset.messageId !== undefined) insertedIds.push(el.dataset.messageId);
       }
+      // The cause of a rewrite, read from the page: the smallest event index of the round-button groups that the run
+      // added or removed in the node, so a node that holds a pre-open event is not taken as live; else the message id
+      // of a node that still shows; else none. A node that is gone counts as a change of its text.
+      const causeOf = (key, before, after) => {
+        const indexes = causeEvents.get(key);
+        return {
+          event_index: indexes === undefined ? null : Math.min(...indexes),
+          message_id: indexes === undefined && after !== undefined && after.id !== undefined ? after.id : null,
+          text_changed: after === undefined || before.text !== after.text,
+        };
+      };
       // A node is rewritten when it is gone, replaced by another element with its key, or touched in this run. It is a
       // re-render when it is still there with the same id, text and box. It changes what shows unless it is hidden
       // through the run: hidden before the run and after it, or gone while hidden.
@@ -214,6 +278,7 @@ function recorder(boundMs, marker) {
         if (after !== undefined && after.el === before.el && !touched.has(key)) continue;
         rewritten += 1;
         if (rewrittenKeys.length < REWRITE_KEYS_KEPT) rewrittenKeys.push(key);
+        rewrittenCauses.push(causeOf(key, before, after));
         if (after !== undefined && isRerender(before, after)) rerendered += 1;
         else if (!before.hidden || (after !== undefined && !after.hidden)) changed += 1;
       }
@@ -249,6 +314,7 @@ function recorder(boundMs, marker) {
           inserted_ids: insertedIds,
           rewritten,
           rewritten_keys: rewrittenKeys,
+          rewritten_causes: rewrittenCauses,
           rewritten_rerender: rerendered,
           rewritten_changed: changed,
           outside: [...outside.keys()].slice(0, REWRITE_KEYS_KEPT),
@@ -426,6 +492,43 @@ export async function relayNewerEvent(ctx, waitMs) {
   }
 }
 
+// The index of the round marker that the relayed run writes: the first separator at or above `firstIndex`, the first
+// index the relay wrote, whose kind is not run_end. Polled through the events route's newest page, since the server
+// writes the round's marker after the run leaves its in-flight states. Fails by name after `waitMs`.
+export async function awaitRoundEnd(ctx, firstIndex, waitMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const page = await getJson(
+      ctx,
+      `/api/sessions/${encodeURIComponent(ctx.sessionId)}/events?before=${NEWEST_BEFORE}&limit=${EVENTS_PAGE_LIMIT}`,
+    );
+    if (!Array.isArray(page.messages)) throw new Error('the session events page names no messages');
+    let roundEnd = null;
+    for (const message of page.messages) {
+      const atOrAbove = Number.isInteger(message.event_index) && message.event_index >= firstIndex;
+      const marker = message.role === SEPARATOR_ROLE && message.kind !== RUN_END_KIND;
+      if (marker && atOrAbove && (roundEnd === null || message.event_index < roundEnd)) {
+        roundEnd = message.event_index;
+      }
+    }
+    if (roundEnd !== null) return roundEnd;
+    if (Date.now() >= deadline) {
+      throw new Error(`the relayed run wrote no round marker at or above event ${firstIndex} within ${waitMs} ms`);
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+// The server's state right before the warm open: the relayed run's round end, the ids of the messages held, and the
+// index of the newest event. The open starts after the round end is written, so the round end is in the open's replay
+// and not a live frame after its subscription.
+export async function readOpenState(ctx, firstIndex, waitMs) {
+  const roundEndIndex = await awaitRoundEnd(ctx, firstIndex, waitMs);
+  const catchUpIds = await catchUpIdsOf(ctx);
+  const lastEventIndex = (await eventCount(ctx)) - 1;
+  return { roundEndIndex, catchUpIds, lastEventIndex };
+}
+
 // Opens the view on a fresh profile at SIZE, so the page's service worker stores its copy of the first screen.
 async function storeCopy(ctx, size, profile) {
   const browser = await launchChromeOnProfile(ctx.binary, profile);
@@ -480,8 +583,9 @@ async function checkSize(ctx, size) {
     if (after <= before) {
       throw new Error(`the relay left the server at ${after} events, not above the copy's ${before}`);
     }
-    // The messages the server holds as the warm open starts. The judge applies them as the catch-up bound.
-    const catchUpIds = await catchUpIdsOf(ctx);
+    // The server's state as the warm open starts. The judge applies the held ids as the catch-up bound, and the
+    // newest event index to attribute each rewrite.
+    const open = await readOpenState(ctx, before, RUN_WAIT_MS);
     const record = await openWarm(ctx, size, profile);
     const paint = record.events.find((event) => event.kind === 'paint');
     if (paint.paint_kind !== 'copy') {
@@ -491,8 +595,15 @@ async function checkSize(ctx, size) {
       size: sizeName(size),
       events_before_relay: before,
       events_after_relay: after,
-      catch_up_ids: catchUpIds,
-      ...judge(record, { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds }),
+      round_end_event_index: open.roundEndIndex,
+      last_event_index: open.lastEventIndex,
+      catch_up_ids: open.catchUpIds,
+      ...judge(record, {
+        quietMs: QUIET_MS,
+        boundMs: BOUND_MS,
+        catchUpIds: open.catchUpIds,
+        lastEventIndex: open.lastEventIndex,
+      }),
       events: record.events,
     };
   } finally {

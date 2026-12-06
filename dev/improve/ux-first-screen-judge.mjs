@@ -9,9 +9,13 @@
 //     `rewritten` counts existing message nodes it removed, replaced or changed (`rewritten_keys` names up to five),
 //     `rewritten_rerender` counts the rewritten nodes that re-render the same data-message-id, text content and box
 //     geometry, and `rewritten_changed` counts the rewritten nodes that change what shows, not counting a node hidden
-//     through the run. `outside` names up to five elements the run changed that are not message nodes: an element added
-//     or removed at the list's top level, or a change to such an element. `outside_shown` counts the names in `outside`
-//     that show through the run. A run that inserts and rewrites is both an insert and a rewrite;
+//     through the run. `rewritten_causes` holds one entry per rewritten node: `event_index`, the smallest event index
+//     of a round-button group that the run added or removed in the node (null when none); `message_id`, the node's
+//     data-message-id when no such group changed and the node still shows (null when none); and `text_changed`,
+//     whether the node's own text changed or the node is gone. `outside` names up to five elements the run changed
+//     that are not message nodes: an element added or removed at the list's top level, or a change to such an element.
+//     `outside_shown` counts the names in `outside` that show through the run. A run that inserts and rewrites is both
+//     an insert and a rewrite;
 //   - frame: the rendering update that paints a run which inserted message nodes. The recorder registers a
 //     requestAnimationFrame callback in that run, and the callback's event is the frame's marker. The event carries the
 //     list's `scroll_top`, `scroll_height` and `client_height` at that update;
@@ -46,8 +50,9 @@
 //      A second scroll in the frame, a scroll outside it, or a scroll more than one CSS px above the bottom is a
 //      finding. One CSS px follows turn-engine.js's existing bottom geometry threshold.
 //   4. When a marker event exists, every other change after the paint and through it is a finding, named with its kind:
-//      an insert outside that run, a rewrite of an existing message node, another list change (including a non-message
-//      element added to the list in the insert's run), or a scroll jump. Later list and scroll changes do not count,
+//      an insert outside that run, a rewrite of an existing message node that counts under rule 6, another list change
+//      (including a non-message element added to the list in the insert's run), or a scroll jump. Later list and scroll
+//      changes do not count,
 //      except an insert after the marker of a message the server held before the warm open (`catchUpIds`). Such an
 //      insert is the finding `marker before catch-up end`, and it names its message ids in `held_after_marker`.
 //      Without a marker event, the existing count continues. A change while the line is hidden is marked `hidden`. A
@@ -56,6 +61,13 @@
 //   5. Settled: the quiet window of quietMs starts when the last change, the completion signal and the mark's clearing
 //      have all happened, and it passes with no change. The mark may clear after the line. A line or mark still shown
 //      at boundMs, or a window that ends after boundMs, is a finding.
+//   6. A rewrite of an existing message node is attributed to the event that caused it, read from the page's ids
+//      (`rewritten_causes`). A cause above the open-time last event index (`lastEventIndex`), or a message id the
+//      server did not hold before the open (`catchUpIds`), is a live update: the rewrite does not count. A cause the
+//      server held before the open counts, except in the run of the allowed insert, where it is part of the catch-up
+//      step. A rewrite with no cause counts in any run, and so does a rewrite whose node's text changed. A list event
+//      without `rewritten_causes` (a recording from before the recorder named the causes) counts its rewrites as
+//      unattributed.
 //
 // Times in the verdict are ms from the first paint, except paint_ms, which is the page's time of the paint.
 
@@ -97,6 +109,31 @@ function listFits(frame) {
     && frame.scroll_height <= frame.client_height;
 }
 
+// The cause of a rewrite that a recording names no cause for: nothing attributes it, so it counts.
+const UNATTRIBUTED = { event_index: null, message_id: null, text_changed: false };
+
+// How many rewrites of a run count (rule 6). A rewrite counts when its text changed or it has no cause. A cause is a
+// live update when its event index is above lastEventIndex, or when its message is one the server did not hold before
+// the open. A live update never counts. A pre-open cause counts unless the run is the allowed insert's run.
+function countedRewrites(event, { allowedRun, lastEventIndex, heldIds }) {
+  const causes = event.rewritten_causes ?? Array.from({ length: event.rewritten }, () => UNATTRIBUTED);
+  if (causes.length !== event.rewritten) {
+    throw new Error(`a run names ${causes.length} rewrite causes for ${event.rewritten} rewritten nodes`);
+  }
+  let counted = 0;
+  for (const cause of causes) {
+    if (cause.text_changed || (cause.event_index === null && cause.message_id === null)) {
+      counted += 1;
+      continue;
+    }
+    const preOpen = cause.event_index !== null
+      ? cause.event_index <= lastEventIndex
+      : heldIds.has(cause.message_id);
+    if (preOpen && !allowedRun) counted += 1;
+  }
+  return counted;
+}
+
 function summarize(changes) {
   const parts = [];
   for (const kind of Object.keys(KIND_LABEL)) {
@@ -106,14 +143,18 @@ function summarize(changes) {
   return parts.join('; ');
 }
 
-// judge(record, { quietMs, boundMs, catchUpIds }) returns the verdict. `catchUpIds` lists the message ids the server
-// held for the viewed session right before the warm open. It throws when the timeline has no paint of content.
-export function judge(record, { quietMs, boundMs, catchUpIds }) {
+// judge(record, { quietMs, boundMs, catchUpIds, lastEventIndex }) returns the verdict. `catchUpIds` lists the message
+// ids the server held for the viewed session right before the warm open, and `lastEventIndex` is the index of its
+// newest event then. It throws when the timeline has no paint of content.
+export function judge(record, { quietMs, boundMs, catchUpIds, lastEventIndex }) {
   const { events } = record;
   const paintIndex = events.findIndex((event) => event.kind === 'paint');
   if (paintIndex === -1) throw new Error('the page painted no first message content');
   if (!Array.isArray(catchUpIds)) {
     throw new Error('judge needs catchUpIds, the message ids the server held before the warm open');
+  }
+  if (!Number.isInteger(lastEventIndex)) {
+    throw new Error('judge needs lastEventIndex, the index of the newest event the server held before the warm open');
   }
   const heldBeforeOpen = new Set(catchUpIds);
   const paint = events[paintIndex];
@@ -220,7 +261,12 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
         }
       }
       if (event.rewritten > 0 && !refetchRun) {
-        changes.push({ at_ms: atMs, kind: 'rewrite', hidden: hiddenNow, keys: event.rewritten_keys });
+        const counted = countedRewrites(event, {
+          allowedRun: allowedInsertEvent === event,
+          lastEventIndex,
+          heldIds: heldBeforeOpen,
+        });
+        if (counted > 0) changes.push({ at_ms: atMs, kind: 'rewrite', hidden: hiddenNow, keys: event.rewritten_keys });
       }
       if (event.outside.length > 0 && !refetchRun) {
         changes.push({ at_ms: atMs, kind: 'list', hidden: hiddenNow, targets: event.outside });

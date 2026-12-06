@@ -64,17 +64,25 @@ before and after) or is hidden through the run, and no element outside the messa
 the run changes nothing the user sees and does not count. No visible change may fall between the step's run and the
 marker. A visible move recorded after that marker event does not count toward the findings below, except an insert,
 after that marker event, of a message whose id is in the catch-up bound. The bound is
-the set of message ids that the server holds for the viewed session once the relay's runs have ended and right before
-the warm open. Such an insert is a finding, named `marker before catch-up end`. A move before the marker event counts.
+the set of message ids that the server holds for the viewed session once the relay's runs have ended, the relayed run's
+round end is written, and right before the warm open; the open-time last event index is the index of the newest event
+then. Such an insert is a finding, named `marker before catch-up end`. A move before the marker event counts.
 The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the
 completion signal by up to 30 s, and a mark that still shows 30 s after the completion signal is a finding.
 
 Every other change after the first paint is a finding, including:
 
-- a rewrite of content on the screen;
+- a rewrite of content on the screen that counts under the attribution rule below;
 - a second scroll;
 - a scroll that stops above the bottom;
 - a hide and return of the catch-up line or the freshness mark.
+
+A rewrite of a message node is attributed to the event that caused it, from the page's ids: a round-button group that a
+run adds or removes names its event (`data-round-event-index`), and a node that re-renders names its message
+(`data-message-id`). A rewrite caused by an event above the open-time last event index, or by a message the server did
+not hold before the warm open, is a live update, and it does not count. A rewrite caused by an event the server held
+before the open counts, except in the run of the one allowed catch-up insert, where it is part of that step. A rewrite
+with no attributable event, and a rewrite that changes a message's text, counts in any run.
 
 The evidence for this kind is the timeline of a session page opened from a warm profile at each required width: a
 profile whose stored copy is present, with the server holding events newer than that copy. The timeline names each

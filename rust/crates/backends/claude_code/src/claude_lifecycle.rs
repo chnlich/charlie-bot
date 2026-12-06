@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_idle_compaction, claude_metadata,
-  claude_relay, login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
+  claude_pinned, claude_relay, login_dirs, master_cc_relay, midturn_delivery, out_of_family_served_models,
 };
 
 pub struct ClaudeCliLifecycle;
@@ -273,31 +273,7 @@ impl ClaudeCodeLifecycle {
     // A run that stays on this host resumes the login that holds its transcript. A keyed round keeps its transcript
     // on the improve host, so it picks its login by the ordinary pool choice and resumes the held id there.
     if !keyed && let Some(session_id) = held {
-      let holder = claude_accounts::newest_transcript_copy(&ctx.cfg, session_id)
-        .map_err(|error| refused(error, MemberFailure::Other, None))?
-        .map(|(account, _path)| account);
-      let Some(holder) = holder else {
-        let labels = claude_accounts::pool(&ctx.cfg)
-          .map_err(|error| refused(error, MemberFailure::Other, None))?
-          .into_iter()
-          .map(|account| account.label)
-          .collect::<Vec<_>>();
-        return Err(LaunchRefused {
-          message: format!(
-            "the held conversation {session_id} has no transcript on any pool login ({})",
-            labels.join(", ")
-          ),
-          failure: MemberFailure::Other,
-          resets_at: None,
-        });
-      };
-      let slot = claude_pool::login_slot(&ctx.option, &holder.label);
-      let handle = claude_pool::reserve(&pool, &ctx.cfg, &slot, &run_key, now)
-        .map_err(|error| refused(error, MemberFailure::Other, None))?;
-      let placement = Placement { account: holder, handle, skipped: Vec::new() };
-      claude_account_session::record_selected_account(ctx, &placement.account.label)
-        .await
-        .map_err(|error| refused(error, MemberFailure::Other, None))?;
+      let placement = claude_pinned::holder_placement(&pool, ctx, session_id).await?;
       return self
         .pooled_launch(ctx, placement, Some(session_id.to_string()), None, 0, HashSet::new())
         .map_err(|error| refused(error, MemberFailure::Other, None));
@@ -363,6 +339,14 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         return self.no_pool.place(ctx).await;
       }
       match ctx.kind {
+        // A resumed turn's survivor already ran on its login: the turn stays there and no login is chosen.
+        LaunchKind::Turn if ctx.resumed => {
+          let pool = self.bound_pool()?;
+          let placement = claude_pinned::resumed_turn_placement(&pool, ctx).await?;
+          self
+            .pooled_launch(ctx, placement, ctx.held_native_id.clone(), None, 0, HashSet::new())
+            .map_err(|error| refused(error, MemberFailure::Other, None))
+        }
         LaunchKind::Turn => {
           let pool = self.bound_pool()?;
           let resume_id = self.pooled_resume_id(ctx).await?;
@@ -622,6 +606,10 @@ mod tests {
     include!("claude_lifecycle/relay_regressions.rs");
   }
 
+  mod resumed_turn_tests {
+    include!("claude_lifecycle/resumed_turn_tests.rs");
+  }
+
   use std::fs;
   use std::path::PathBuf;
   use std::sync::Arc;
@@ -750,6 +738,7 @@ mod tests {
       running_turns,
       run_id: Some("11111111-2222-3333-4444-555555555555".to_string()),
       can_delegate: false,
+      resumed: false,
     }
   }
 

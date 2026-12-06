@@ -12,6 +12,7 @@ pub mod claude_idle_compaction;
 pub mod claude_launch;
 pub mod claude_lifecycle;
 pub mod claude_metadata;
+mod claude_pinned;
 pub mod claude_pool;
 pub mod claude_relay;
 mod claude_streamed_usage;

@@ -96,6 +96,12 @@ pub fn nearest_reset(reading: Option<&AccountUsageReading>, now: UtcDateTime) ->
   reading?.windows.iter().filter_map(|window| window.resets_at).filter(|reset| *reset > now).min()
 }
 
+/// Whether a reading has measured its login: at least one window is stated. A login that no poll or streamed event has
+/// read keeps full headroom by default, and that headroom is not a measurement.
+pub fn measured(reading: Option<&AccountUsageReading>) -> bool {
+  reading.is_some_and(|reading| !reading.windows.is_empty())
+}
+
 /// The login's weekly window: the account-wide one when the reading has it, else any weekly one.
 fn weekly_window(reading: &AccountUsageReading) -> Option<&QuotaWindowReading> {
   let weekly = |window: &&QuotaWindowReading| window.window_minutes == Some(WEEKLY_WINDOW_MINUTES);

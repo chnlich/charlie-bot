@@ -167,10 +167,12 @@ impl LaunchWatchTrait for RelayWatch {
       }
       _ if self.armed && self.reason.is_none() && is_tool_result_event(event) => {
         let moment = claude_accounts::now_or(self.now);
-        let destination = claude_pool::relay_destination_tier(&self.pool, &self.cfg, &self.option, &self.used, moment)
-          .expect("validated Claude logins remain readable during a process");
+        // A warning relay's destination is a login a usage reading has measured, below the line.
+        let destination =
+          claude_pool::relay_destination_tier(&self.pool, &self.cfg, &self.option, &self.used, moment, true)
+            .expect("validated Claude logins remain readable during a process");
         if destination != Some(Tier::Healthy) {
-          // The reservations leave no login over the line: the run holds here instead of relaying.
+          // No measured login is below the line after the reservations: the run holds here instead of relaying.
           if !self.held_logged {
             self.held_logged = true;
             tracing::warn!(
@@ -280,9 +282,9 @@ fn relay_cap(cfg: &CharlieBotConfig, decision: &str) -> anyhow::Result<usize> {
 }
 
 /// The refusal the relay cap produces, or `None` when the cap does not stop this relay. A warning whose turn still has
-/// an unused login strictly below the warning line relays past the cap: each such relay takes a login the turn has not
-/// used, so the relays stay bounded by the pool. Every other decision at the cap refuses the launch. A rejection with no
-/// unused login of any tier marks the option's quota exhausted. A warning or an authentication failure does not.
+/// an unused, measured login strictly below the warning line relays past the cap: each such relay takes a login the turn
+/// has not used, so the relays stay bounded by the pool. Every other decision at the cap refuses the launch. A rejection
+/// with no unused login of any tier marks the option's quota exhausted. A warning or an authentication failure does not.
 pub fn relay_cap_refusal(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
@@ -296,8 +298,9 @@ pub fn relay_cap_refusal(
   if relays < cap {
     return Ok(None);
   }
-  let destination = claude_pool::raw_relay_destination_tier(pool, cfg, option, used, now)?;
-  if decision == RELAY_WARNING && destination == Some(Tier::Healthy) {
+  let warning = decision == RELAY_WARNING;
+  let destination = claude_pool::raw_relay_destination_tier(pool, cfg, option, used, now, warning)?;
+  if warning && destination == Some(Tier::Healthy) {
     return Ok(None);
   }
   let exhausted = decision == RELAY_REJECTED && destination.is_none();
@@ -648,9 +651,8 @@ mod tests {
     assert_eq!(placement.account.label, "fresh");
   }
 
-  /// The relay cap judges raw headroom.
-  /// A login over the line whose headroom is all reserved still relays past the cap.
-  /// A rejected decision there is not a quota fact.
+  /// The relay cap judges raw headroom. A login under the line whose headroom the runs reserve still relays past the cap,
+  /// and a rejected decision there is not a quota fact.
   #[test]
   fn the_relay_cap_judges_raw_headroom_not_reservations() {
     let root = tempfile::tempdir().unwrap();
@@ -676,7 +678,7 @@ mod tests {
       "fresh",
       &json!({
         "fetched_at":"2025-01-01T11:59:00Z",
-        "windows":[{"utilization":50.0,"window_minutes":charliebot_registry::usage::WEEKLY_WINDOW_MINUTES,"resets_at":"2025-01-08T12:00:00Z"}]
+        "windows":[{"utilization":85.0,"window_minutes":charliebot_agents::slot_scoring::FIVE_HOUR_WINDOW_MINUTES,"resets_at":"2025-01-01T16:00:00Z"}]
       }),
     );
     let option = option_of(&fixture);
@@ -701,11 +703,11 @@ mod tests {
         MAX_RELAYS_PER_TURN,
         RELAY_WARNING,
         &HashSet::new(),
-        UtcDateTime::now()
+        now
       )
       .unwrap()
       .is_none(),
-      "raw headroom over the line relays past the cap"
+      "raw headroom under the line relays past the cap"
     );
     let refused = relay_cap_refusal(
       &fixture.pool,
@@ -714,7 +716,7 @@ mod tests {
       MAX_RELAYS_PER_TURN,
       RELAY_REJECTED,
       &HashSet::new(),
-      UtcDateTime::now(),
+      now,
     )
     .unwrap()
     .expect("the cap refuses a rejected relay");

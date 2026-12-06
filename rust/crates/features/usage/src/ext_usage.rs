@@ -168,7 +168,8 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
     };
     panel.record_fetch(account.as_ref(), reading, host.now())?;
     host.broadcast_sidebar(json!({"type": "ext_usage", "providers": panel.annotated(host.now())?})).await?;
-    tracing::info!(providers = ?panel.cache_keys(), "ext_usage_fetched");
+    // `providers` lists every cached key, the pending placeholders of the round included; `fetched` names this account.
+    tracing::info!(fetched = %cache_key(account.as_ref()), providers = ?panel.cache_keys(), "ext_usage_fetched");
     tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
   }
   Ok(())

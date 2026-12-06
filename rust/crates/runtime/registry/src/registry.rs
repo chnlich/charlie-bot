@@ -1051,6 +1051,9 @@ pub struct LaunchContext {
   pub run_id: Option<String>,
   /// Whether the delegation gate allows task delegation on this turn.
   pub can_delegate: bool,
+  /// Whether the launch resumes a manager turn whose process already ran to its end, the survivor of a restart. Such a
+  /// launch continues on the login that process ran on, so the lifecycle does not choose a login for it.
+  pub resumed: bool,
 }
 
 /// The plan for one process of a run: the factory arguments, the conversation to resume, and after a relay the

@@ -467,6 +467,7 @@ fn turn_launch_context(
     running_turns: Some(Arc::new(move || running_tracking.running_turns_except(&running_session_id))),
     run_id: Some(item.task_run.run_id.clone()),
     can_delegate,
+    resumed: false,
   })
 }
 
@@ -1379,8 +1380,10 @@ pub(crate) async fn resume_cc(tracking: Arc<dyn RunTracking>, item: &mut WorkIte
       *callback_cc_session_id.lock().expect("native session id mutex is not poisoned") = Some(native_id.clone());
     }
     if held_native_id.is_some() && silence_error.is_none() {
-      let context =
-        turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?;
+      let context = LaunchContext {
+        resumed: true,
+        ..turn_launch_context(Arc::clone(&tracking), item, option.clone(), cwd.clone(), held_native_id.clone())?
+      };
       let lifecycle = features.registry.lifecycle_for(&option.backend_type)?;
       let env = build_master_env(item);
       let mut survivor = SurvivorProcess {

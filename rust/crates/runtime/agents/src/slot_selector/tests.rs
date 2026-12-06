@@ -687,6 +687,24 @@ fn logins_inside_the_tie_band_go_to_the_heavier_weight() {
 }
 
 #[test]
+fn a_required_measurement_leaves_an_unmeasured_login_out_for_a_measured_one() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["fresh", "main"]);
+  // No reading has measured `fresh`, so its full headroom outranks `main`'s half: the tie goes to the heavier weight.
+  set_reading("haiku", "fresh", reading(&[], None));
+  set_reading("haiku", "main", reading(&[(0.50, Some(300), Some("2026-12-04T08:00:00Z"))], None));
+  let selector = fixture.selector();
+  assert_eq!(chosen(&selector.peek("auto", &fixture.ctx()).unwrap()), Some(sub_slot("haiku", "fresh")));
+
+  let mut ctx = fixture.ctx();
+  ctx.require_measured = true;
+  let selection = selector.peek("auto", &ctx).unwrap();
+  assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+  assert_eq!(selection.skipped[0].slot, sub_slot("haiku", "fresh"));
+  assert_eq!(selection.skipped[0].code, REASON_UNMEASURED);
+}
+
+#[test]
 fn a_near_full_slot_resetting_within_forty_five_minutes_stays_healthy_and_a_missing_reset_is_never_near_full() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main"]);

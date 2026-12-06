@@ -624,6 +624,7 @@ impl Worker {
       // The task thread is bound to its run (`execution.rs` `worker_binding`), so the thread id is the run id.
       run_id: Some(self.thread_id.clone()),
       can_delegate: false,
+      resumed: false,
     })
   }
 

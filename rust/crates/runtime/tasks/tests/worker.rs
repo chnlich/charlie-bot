@@ -918,6 +918,9 @@ async fn test_worker_warning_relays_past_the_cap_with_below_line_destinations() 
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
+  for label in ["a", "b", "c", "d"] {
+    claude_accounts::observe_rate_limit(&state, label, &rate_limit_info("allowed", 0.50), Some(reading_at(0)));
+  }
   let mut scripts: Vec<String> =
     (0..4).map(|_| holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()])).collect();
   scripts.push(exits(&[result()], 0));

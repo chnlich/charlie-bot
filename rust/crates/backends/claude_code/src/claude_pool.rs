@@ -67,13 +67,24 @@ pub struct PlaceRequest<'a> {
   pub same_option: bool,
   /// The tier a warning relay prefers: a login of this tier when one is selectable, else the regular selection.
   pub preferred_tier: Option<Tier>,
+  /// Whether the placement takes only a login that a usage reading has measured. A warning relay sets it.
+  pub require_measured: bool,
   pub now: UtcDateTime,
 }
 
 impl<'a> PlaceRequest<'a> {
   /// A placement of a run that leaves nothing out.
   pub fn new(run_id: &'a str, keyed: bool, now: UtcDateTime) -> Self {
-    Self { run_id, keyed, excluded: Vec::new(), busy: BTreeSet::new(), same_option: false, preferred_tier: None, now }
+    Self {
+      run_id,
+      keyed,
+      excluded: Vec::new(),
+      busy: BTreeSet::new(),
+      same_option: false,
+      preferred_tier: None,
+      require_measured: false,
+      now,
+    }
   }
 }
 
@@ -88,6 +99,7 @@ pub fn place(
   let mut ctx = SelectionContext::new(request.now).with_keyed(request.keyed);
   ctx.excluded_slots = request.excluded.clone();
   ctx.busy = request.busy.clone();
+  ctx.require_measured = request.require_measured;
   if request.same_option {
     ctx.same_option = Some(option.id.clone());
   }
@@ -115,6 +127,7 @@ pub fn place(
       // A used set can leave the placement empty while selectable logins remain. That ends no member availability.
       let mut judged = SelectionContext::new(request.now).with_keyed(request.keyed);
       judged.busy = request.busy.clone();
+      judged.require_measured = request.require_measured;
       judged.same_option = request.same_option.then(|| option.id.clone());
       if selector.peek(&option.id, &judged)?.choice.is_some() {
         return Ok(Err(Exhaustion {
@@ -209,28 +222,31 @@ pub fn record_auth_failure(
 }
 
 /// The best tier among the unused logins of `option` at `now`, with the reservations the runs hold on them. A warning
-/// relay's destination must be strictly below the line after those reservations.
+/// relay's destination must be strictly below the line after those reservations. With `require_measured`, a login that
+/// no usage reading has measured is no destination.
 pub fn relay_destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
   used: &std::collections::HashSet<String>,
   now: UtcDateTime,
+  require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
-  destination_tier(pool, cfg, option, used, now, false)
+  destination_tier(pool, cfg, option, used, now, false, require_measured)
 }
 
 /// The best tier among the unused logins of `option` at `now`, judged on raw headroom: the reservations the runs hold
 /// do not count. The relay cap judges a destination this way, so a login that other runs reserve still counts as a
-/// destination rather than as a quota fact.
+/// destination rather than as a quota fact. `require_measured` as in [`relay_destination_tier`].
 pub fn raw_relay_destination_tier(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
   option: &BackendOption,
   used: &std::collections::HashSet<String>,
   now: UtcDateTime,
+  require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
-  destination_tier(pool, cfg, option, used, now, true)
+  destination_tier(pool, cfg, option, used, now, true, require_measured)
 }
 
 fn destination_tier(
@@ -240,11 +256,13 @@ fn destination_tier(
   used: &std::collections::HashSet<String>,
   now: UtcDateTime,
   ignore_reservations: bool,
+  require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
   let mut ctx = SelectionContext::new(now);
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = used.iter().map(|label| login_slot(option, label)).collect();
   ctx.ignore_reservations = ignore_reservations;
+  ctx.require_measured = require_measured;
   Ok(pool.selector(cfg).peek(&option.id, &ctx)?.choice.map(|choice| choice.tier))
 }
 

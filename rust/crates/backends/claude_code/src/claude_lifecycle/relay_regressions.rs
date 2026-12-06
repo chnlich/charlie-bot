@@ -181,3 +181,87 @@ async fn hard_rejection_relays_walk_every_login_then_refuse_as_quota_on_both_pat
     assert_eq!(refusal.failure, MemberFailure::Quota);
   }
 }
+
+/// A warning relay moves to a login a reading has measured below the line, not to one no reading has measured. The
+/// unmeasured login's full headroom ties the measured login's score, and the tie would otherwise go to it.
+#[tokio::test]
+async fn a_warning_relay_takes_a_measured_healthy_login_over_an_unmeasured_one() {
+  for kind in [LaunchKind::Task, LaunchKind::Turn] {
+    let root = tempfile::tempdir().unwrap();
+    let labels = ["current", "fresh", "measured"];
+    let (fixture, directories) = relay_fixture(root.path(), &labels);
+    let now = UtcDateTime::now();
+    // A week of 50% used resetting in 100 hours scores below the unmeasured login's full week, inside the tie band.
+    observe_usage(&fixture, &["measured"], 0.50, now, UtcDateTime::from(now.into_inner() + Duration::hours(100)));
+    seed_transcript(&directories[0]);
+    let lifecycle = bound(&fixture);
+    let (mut ctx, launch) = current_launch(&lifecycle, &fixture, &directories[0], false);
+    ctx.kind = kind;
+    let reset = UtcDateTime::from(now.into_inner() + Duration::hours(3));
+    let mut watch = lifecycle.watch(&ctx, &launch).expect("the pooled launch has a relay watch");
+
+    assert!(!watch.observe(&warning_event(0.98, reset)));
+    assert!(watch.observe(&tool_result()), "a measured login below the line takes the warning relay");
+    assert!(watch.wants_next(0, ""));
+    let launch = lifecycle.next_launch(&ctx, &launch, Some("synthetic-session")).await.unwrap();
+    assert_eq!(ClaudeCodeLifecycle::pooled_state(&launch).unwrap().account.label, "measured");
+  }
+}
+
+/// With only unmeasured logins besides the current one, a warning holds on the current login: it neither relays onto an
+/// unmeasured login nor passes the relay cap on one.
+#[tokio::test]
+async fn a_warning_holds_when_the_only_other_logins_are_unmeasured() {
+  for kind in [LaunchKind::Task, LaunchKind::Turn] {
+    let root = tempfile::tempdir().unwrap();
+    let labels = ["current", "fresh-1", "fresh-2"];
+    let (fixture, directories) = relay_fixture(root.path(), &labels);
+    let now = UtcDateTime::now();
+    let reset = UtcDateTime::from(now.into_inner() + Duration::hours(3));
+    seed_transcript(&directories[0]);
+    let lifecycle = bound(&fixture);
+    let (mut ctx, launch) = current_launch(&lifecycle, &fixture, &directories[0], false);
+    ctx.kind = kind;
+    let mut watch = lifecycle.watch(&ctx, &launch).expect("the pooled launch has a relay watch");
+
+    assert!(!watch.observe(&warning_event(0.98, reset)));
+    assert!(!watch.observe(&tool_result()), "no measured login is below the line, so the run holds");
+    assert!(!watch.wants_next(0, ""));
+    assert_eq!(ClaudeCodeLifecycle::pooled_state(&launch).unwrap().relays, 0);
+
+    let used = HashSet::from(["current".to_string()]);
+    let refusal = crate::claude_relay::relay_cap_refusal(
+      &fixture.pool,
+      &fixture.cfg,
+      &option_of(&fixture),
+      MAX_RELAYS_PER_TURN,
+      crate::claude_relay::RELAY_WARNING,
+      &used,
+      now,
+    )
+    .unwrap();
+    assert!(refusal.is_some(), "unmeasured logins do not lift the relay cap on a warning");
+  }
+}
+
+/// A hard rejection still relays onto an unmeasured login: the quota fact is the rejection itself, and a fresh login is
+/// the destination the walk needs.
+#[tokio::test]
+async fn a_hard_rejection_relays_onto_an_unmeasured_login() {
+  for kind in [LaunchKind::Task, LaunchKind::Turn] {
+    let root = tempfile::tempdir().unwrap();
+    let (fixture, current) = current_and_fresh(root.path());
+    let directories = [current];
+    seed_transcript(&directories[0]);
+    let lifecycle = bound(&fixture);
+    let (mut ctx, launch) = current_launch(&lifecycle, &fixture, &directories[0], false);
+    ctx.kind = kind;
+    let reset = UtcDateTime::from(UtcDateTime::now().into_inner() + Duration::hours(3));
+    let mut watch = lifecycle.watch(&ctx, &launch).expect("the pooled launch has a relay watch");
+
+    assert!(!watch.observe(&rejection_event(reset)));
+    assert!(watch.wants_next(1, ""));
+    let launch = lifecycle.next_launch(&ctx, &launch, Some("synthetic-session")).await.unwrap();
+    assert_eq!(ClaudeCodeLifecycle::pooled_state(&launch).unwrap().account.label, "fresh");
+  }
+}

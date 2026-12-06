@@ -31,6 +31,9 @@ use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weig
 /// The shortest OAuth token life, in seconds, that a login must have to take a keyed improve round's run.
 pub const KEYED_MIN_TOKEN_TTL_SECONDS: i64 = 14_400;
 
+/// The reason code of a login that no usage reading has measured, when the selection requires a measured login.
+pub const REASON_UNMEASURED: &str = "unmeasured";
+
 /// What one selection reads: the moment, and which slots the caller leaves out or prefers.
 #[derive(Clone, Debug)]
 pub struct SelectionContext {
@@ -46,6 +49,9 @@ pub struct SelectionContext {
   pub min_token_ttl: Option<i64>,
   /// The slots that a running manager turn holds. Among one option's logins, an idle slot ranks first.
   pub busy: BTreeSet<Slot>,
+  /// When set, a login whose usage no reading has measured is left out. A warning relay moves only to a login whose
+  /// headroom a reading has measured, since an unmeasured login's full headroom is a default.
+  pub require_measured: bool,
   /// When set, a login's headroom ignores the reservations that runs hold on it. A relay's cap judges raw headroom.
   pub ignore_reservations: bool,
 }
@@ -60,6 +66,7 @@ impl SelectionContext {
       same_option: None,
       min_token_ttl: None,
       busy: BTreeSet::new(),
+      require_measured: false,
       ignore_reservations: false,
     }
   }
@@ -448,6 +455,9 @@ impl<'a> SlotSelector<'a> {
         let reason = cooldown_text(&entry);
         return Ok(Err(left_out(&slot, &reason, entry.reason.event_reason(), Some(entry.out_until))));
       }
+    }
+    if ctx.require_measured && slot.account_label.is_some() && !slot_scoring::measured(reading.as_ref()) {
+      return Ok(Err(left_out(&slot, "no usage reading yet", REASON_UNMEASURED, None)));
     }
     let reserved = match (&provider, buckets.first()) {
       (Some(provider), Some(bucket)) if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() => {

@@ -287,8 +287,16 @@ pub async fn prepare_relay(
   let run_key = claude_accounts::run_key(ctx);
   let mut excluded = used.iter().map(|label| claude_pool::login_slot(&ctx.option, label)).collect::<Vec<_>>();
   excluded.push(claude_pool::login_slot(&ctx.option, &current.label));
-  let preferred_tier = (reason == claude_relay::RELAY_WARNING).then_some(Tier::Healthy);
-  let request = PlaceRequest { excluded, same_option: true, preferred_tier, ..PlaceRequest::new(&run_key, false, now) };
+  // A warning relay moves only to a login a reading has measured, and prefers one below the line. A rejected relay
+  // takes any unused login, measured or not.
+  let warning = reason == claude_relay::RELAY_WARNING;
+  let request = PlaceRequest {
+    excluded,
+    same_option: true,
+    preferred_tier: warning.then_some(Tier::Healthy),
+    require_measured: warning,
+    ..PlaceRequest::new(&run_key, false, now)
+  };
   let next = match claude_pool::place(pool, &ctx.cfg, &ctx.option, &request)
     .map_err(|error| refusal(error, MemberFailure::Other, None))?
   {
@@ -492,6 +500,7 @@ mod tests {
       running_turns: Some(running_turns),
       run_id: None,
       can_delegate: false,
+      resumed: false,
     }
   }
 

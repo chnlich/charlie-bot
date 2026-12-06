@@ -93,8 +93,8 @@ fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<S
   failures
 }
 
-/// The mismatch between the manifest's `session_count` and the session directories that the home holds. `generate`
-/// counts every session it writes in `session_count`, the version 18 fixture included, so the two counts must be equal.
+/// Whether the manifest's `session_count` equals the session directories counted by `session_dirs_in`. `generate`
+/// includes the version 18 fixture and excludes the task-tree imported chat from both counts.
 fn session_count_field_mismatches(manifest: &Manifest, home_sessions: usize) -> Vec<String> {
   if manifest.session_count == home_sessions {
     return Vec::new();

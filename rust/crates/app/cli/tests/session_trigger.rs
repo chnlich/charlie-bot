@@ -797,7 +797,7 @@ fn test_refused_session_cgroup_write_starts_nothing_and_posts_nothing() {
 
 #[test]
 #[ignore = "integration"]
-fn test_max_wait_past_the_cap_exits_2_and_posts_nothing() {
+fn test_max_wait_past_the_watch_limit_exits_2_and_posts_nothing() {
   let sandbox = Sandbox::new();
   let stub = StubApi::start(Box::new(accept_any));
   sandbox.write_config(stub.port);
@@ -805,13 +805,27 @@ fn test_max_wait_past_the_cap_exits_2_and_posts_nothing() {
   let marker = sandbox.root.path().join("started");
   let command = format!("touch {}", marker.display());
 
-  let run = sandbox.run(&["--session", "s1", "--max-wait", "43200", "--message", "m", "--cmd", &command]);
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "604801", "--message", "m", "--cmd", &command]);
 
   assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
-  assert!(run.stderr.contains("14400"), "stderr names the cap: {}", run.stderr);
+  assert!(run.stderr.contains("604800"), "stderr names the watch limit: {}", run.stderr);
   assert!(stub.bodies().is_empty(), "a refused wait posts nothing");
   assert!(!marker.exists(), "the command never ran");
   assert_eq!(launch_dir_count(&sandbox), 0, "no launch directory is made");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pure_delay_past_its_limit_exits_2_and_posts_nothing() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(Box::new(accept_any));
+  sandbox.write_config(stub.port);
+
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "14401", "--message", "m"]);
+
+  assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
+  assert!(run.stderr.contains("14400"), "stderr names the pure-delay limit: {}", run.stderr);
+  assert!(stub.bodies().is_empty(), "a refused wait posts nothing");
 }
 
 #[test]
@@ -825,6 +839,19 @@ fn test_max_wait_at_the_cap_registers() {
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   assert_eq!(stub.bodies()[0]["delay_seconds"], 14400);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_watch_registers_a_wait_past_the_pure_delay_limit() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(Box::new(accept_any));
+  sandbox.write_config(stub.port);
+
+  let run = sandbox.run(&["--session", "s1", "--max-wait", "604800", "--message", "m", "--watch", "slurm:7"]);
+
+  assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+  assert_eq!(stub.bodies()[0]["delay_seconds"], 604800);
 }
 
 #[test]
@@ -868,7 +895,8 @@ fn test_help_names_the_wait_cap() {
   let run = sandbox.run(&["--help"]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-  assert!(run.stdout.contains("14400"), "--help names the cap: {}", run.stdout);
+  assert!(run.stdout.contains("14400"), "--help names the pure-delay limit: {}", run.stdout);
+  assert!(run.stdout.contains("604800"), "--help names the watch limit: {}", run.stdout);
 }
 
 /// The direction of the round tests, whose kit holds the prompt file `dev/improve/decoupling.md`.

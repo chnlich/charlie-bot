@@ -13,7 +13,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { relayNewerEvent } from './ux-first-screen.mjs';
+import { catchUpIdsOf, relayNewerEvent } from './ux-first-screen.mjs';
 import { judge } from './ux-first-screen-judge.mjs';
 
 const QUIET_MS = 3000;
@@ -38,17 +38,43 @@ const paintIndex = recordedEvents.findIndex((event) => event.kind === 'paint');
 const lineLeave = recordedEvents.find((event) => event.kind === 'line' && !event.shown);
 const leaveRun = lineLeave.run;
 
-const judgeEvents = (events) => judge({ events }, { quietMs: QUIET_MS, boundMs: BOUND_MS });
+const judgeEvents = (events, catchUpIds = []) => judge(
+  { events },
+  { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds },
+);
 const countKind = (verdict, kind) => verdict.changes.filter((change) => change.kind === kind).length;
 const paint = { t: 0, run: 1, kind: 'paint', paint_kind: 'copy' };
 const markerCatchUp = (t = 12, run = 2) => ({ t, run, kind: 'catch_up', done: true });
 const allowedCatchUp = () => [
   paint,
-  { t: 10, run: 2, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+  {
+    t: 10,
+    run: 2,
+    kind: 'list',
+    inserted: 1,
+    rewritten: 0,
+    rewritten_keys: [],
+    outside: [],
+    inserted_ids: ['allowed-insert'],
+  },
   { t: 11, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
   markerCatchUp(),
   { t: 13, run: 2, kind: 'frame' },
 ];
+
+// The message ids the server held for the viewed session right before the warm open. An insert after the catch-up
+// marker of one of them is a message the server already had when the open started, so the marker came too early.
+const HELD_IDS = ['held-message-1', 'held-message-2'];
+const listInsert = (t, run, insertedIds) => ({
+  t,
+  run,
+  kind: 'list',
+  inserted: insertedIds.length,
+  rewritten: 0,
+  rewritten_keys: [],
+  outside: [],
+  inserted_ids: insertedIds,
+});
 
 // The recording predates the recorder's list-level naming: its `outside` entries name #messages for each insert's own
 // list record, so its list changes are not counted here. The rewrites, scroll jumps and inserts it names are unchanged.
@@ -175,6 +201,42 @@ test('the relay wait sees a queued run that never started, on a later page, and 
   }
 });
 
+// A fake events route: the session's messages, oldest first, answered as the server answers a page. `before` names the
+// index that the page ends at, and a page holds at most four messages here, so a reader must follow next_before.
+async function fakeEventsServer(messageIds) {
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (request.method !== 'GET' || !/\/api\/sessions\/[^/]+\/events$/.test(url.pathname)) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    const end = Math.min(Number(url.searchParams.get('before')), messageIds.length);
+    const start = Math.max(0, end - Math.min(Number(url.searchParams.get('limit')), 4));
+    const page = {
+      messages: messageIds.slice(start, end).map((id) => ({ id, role: 'user' })),
+      has_more: start > 0,
+      next_before: start,
+    };
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(page));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
+}
+
+test('the catch-up bound reads every page of the events route, including its oldest messages', async () => {
+  const messageIds = Array.from({ length: 9 }, (_, index) => `message-${index}`);
+  const { server, baseUrl } = await fakeEventsServer(messageIds);
+  try {
+    const ctx = { baseUrl, key: 'test-key', sessionId: 'viewed-session' };
+    const ids = await catchUpIdsOf(ctx);
+    assert.deepEqual([...ids].sort(), [...messageIds].sort());
+  } finally {
+    server.close();
+  }
+});
+
 // The catch-up marker completes an insert only in the insert's own run. Here it is set one run after the insert, so the
 // insert stays a change and the first newer frame has no completion signal.
 test('a catch-up marker set in a run after the insert does not complete it', () => {
@@ -213,31 +275,56 @@ test('a move after the marker does not count when the earlier insert and scroll 
   const events = [
     ...allowedCatchUp(),
     { t: 20, kind: 'scroll', from: 400, to: 350, bottom_gap_px: 50 },
-    { t: 21, run: 3, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+    listInsert(21, 3, ['written-after-open']),
   ];
-  const verdict = judgeEvents(events);
+  const verdict = judgeEvents(events, HELD_IDS);
   assert.equal(verdict.verdict, 'settled');
   assert.equal(verdict.changes_after_paint, 0);
   assert.equal(verdict.allowed_scroll.association, 'same_run');
 });
 
-test('the real round-four 859x826 recording ignores moves after its marker', () => {
-  const events = round4Recording.sizes.find((size) => size.size === '859x826').events;
-  const paintIndex = events.findIndex((event) => event.kind === 'paint');
-  const markerIndex = events.findIndex((event) => event.kind === 'catch_up' && event.done);
-  const paintRun = events[paintIndex].run;
-  const beforeMarker = events.slice(paintIndex + 1, markerIndex);
-  const preMarkerMoves = beforeMarker.filter((event) =>
-    (event.kind === 'list' || event.kind === 'scroll') && (event.kind !== 'scroll' || event.run !== paintRun));
-  const afterMarker = events.slice(markerIndex + 1);
-  const postMarkerMoves = afterMarker.filter((event) => event.kind === 'list' || event.kind === 'scroll');
-  assert.ok(Number.isFinite(events[markerIndex].t));
-  assert.ok(Number.isInteger(events[markerIndex].run));
-  assert.deepEqual(preMarkerMoves, []);
-  assert.ok(postMarkerMoves.length > 0);
-  const verdict = judgeEvents(events);
+test('an insert after the marker of a message the server held before the warm open is a finding', () => {
+  const verdict = judgeEvents([...allowedCatchUp(), listInsert(30, 4, ['held-message-1'])], HELD_IDS);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.reasons.length, 1);
+  assert.ok(verdict.reasons[0].startsWith('marker before catch-up end'));
+  assert.deepEqual(verdict.held_after_marker, [{ at_ms: 30, message_ids: ['held-message-1'] }]);
+});
+
+test('an insert after the marker of a message written after the warm open started stays ignored', () => {
+  const verdict = judgeEvents([...allowedCatchUp(), listInsert(30, 4, ['written-after-open'])], HELD_IDS);
   assert.equal(verdict.verdict, 'settled');
-  assert.equal(verdict.changes_after_paint, 0);
+});
+
+test('an insert after the marker names only the messages the server held before the warm open', () => {
+  const insert = listInsert(30, 4, ['held-message-2', 'written-after-open']);
+  const verdict = judgeEvents([...allowedCatchUp(), insert], HELD_IDS);
+  assert.equal(verdict.verdict, 'finding');
+  assert.deepEqual(verdict.held_after_marker, [{ at_ms: 30, message_ids: ['held-message-2'] }]);
+});
+
+// The real re-record on the 699327acea build. Each size's inserted nodes carry their message ids, every inserted id is
+// in that size's bound set, and no insert follows the marker, so every size settles. The one move after the marker is
+// a scroll, which the judge ignores.
+test('the real round-four recording names each inserted message and settles at every size', () => {
+  for (const size of round4Recording.sizes) {
+    const held = new Set(size.catch_up_ids);
+    const inserts = size.events.filter((event) => event.kind === 'list' && event.inserted > 0);
+    for (const insert of inserts) {
+      assert.equal(
+        insert.inserted_ids.length,
+        insert.inserted,
+        `${size.size}: an inserted node has no data-message-id`,
+      );
+      for (const id of insert.inserted_ids) {
+        assert.ok(held.has(id), `${size.size}: inserted message ${id} is outside the bound set`);
+      }
+    }
+    const verdict = judgeEvents(size.events, size.catch_up_ids);
+    assert.equal(verdict.verdict, 'settled', size.size);
+    assert.equal(verdict.changes_after_paint, 0, size.size);
+    assert.deepEqual(verdict.held_after_marker, [], size.size);
+  }
 });
 
 test('an extra scroll before the marker remains a finding', () => {

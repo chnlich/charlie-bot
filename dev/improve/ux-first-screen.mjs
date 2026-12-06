@@ -11,15 +11,17 @@
 //   2. relay one message from the sender session into the viewed session through the server's own relay route, and wait
 //      for the runs it starts to finish, so the server holds events newer than the copy;
 //   3. open the view again on the same profile at the same size, and record the first screen until the bound.
-// judge() (ux-first-screen-judge.mjs) applies the first-screen rule to each record.
+// The record names catch_up_ids: the ids of the messages the server holds for the viewed session, read after the
+// relay's runs end, right before the open. judge() (ux-first-screen-judge.mjs) applies the first-screen rule to each
+// record.
 //
 // The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
-// records the change it makes to the message nodes of the chat list (`#messages`) and to the list's other elements,
-// the first paint of message content (the stored copy, or the first rendered messages on a network open), each scroll
-// position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of `#freshness-mark`, each set
-// and clear of the catch-up marker on the list (CATCH_UP_MARKER), and, for a run that inserts message nodes, the
-// rendering update that paints it. It keeps recording to the bound, so a change after a quiet window still lands in
-// the timeline.
+// records the change it makes to the message nodes of the chat list (`#messages`), with the data-message-id of each
+// node it inserts, and to the list's other elements, the first paint of message content (the stored copy, or the first
+// rendered messages on a network open), each scroll position and its gap to the list's bottom, each show and hide of
+// `#catch-up-line` and of `#freshness-mark`, each set and clear of the catch-up marker on the list (CATCH_UP_MARKER),
+// and, for a run that inserts message nodes, the rendering update that paints it. It keeps recording to the bound, so a
+// change after a quiet window still lands in the timeline.
 //
 // The output is one JSON file with a record per size. Exit 0: every size settles with no finding. Exit 1: a size is a
 // finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open
@@ -46,6 +48,10 @@ const COPY_WAIT_MS = 30000;
 const RUN_WAIT_MS = 600000;
 const POLL_MS = 250;
 const SESSION_MESSAGE_PATH = '/api/internal/session-message';
+// The events route answers the page that ends at its `before` event index, and a `before` past the history's end names
+// the newest page. It answers at most EVENTS_PAGE_LIMIT messages.
+const EVENTS_PAGE_LIMIT = 200;
+const NEWEST_BEFORE = Number.MAX_SAFE_INTEGER;
 const RELAY_TEXT = 'ux first-screen check: one newer event for the stored copy';
 // The run states that a run in flight holds; a run in any other state has ended.
 const IN_FLIGHT = new Set(['queued', 'running']);
@@ -148,7 +154,12 @@ function recorder(boundMs, marker) {
       let inserted = 0;
       let rewritten = 0;
       const rewrittenKeys = [];
-      for (const key of current.keys()) if (!known.has(key)) inserted += 1;
+      const insertedIds = [];
+      for (const [key, el] of current) {
+        if (known.has(key)) continue;
+        inserted += 1;
+        if (el.dataset.messageId !== undefined) insertedIds.push(el.dataset.messageId);
+      }
       // A node is rewritten when it is gone, replaced by another element with its key, or touched in this run.
       for (const [key, el] of known) {
         if (current.get(key) === el && !touched.has(key)) continue;
@@ -168,6 +179,7 @@ function recorder(boundMs, marker) {
           run,
           kind: 'list',
           inserted,
+          inserted_ids: insertedIds,
           rewritten,
           rewritten_keys: rewrittenKeys,
           outside: [...outside].slice(0, REWRITE_KEYS_KEPT),
@@ -276,6 +288,28 @@ async function eventCount(ctx) {
   return boot.event_count;
 }
 
+// The ids of the messages that the viewed session holds, read page by page through its events route, newest first. A
+// message with no id renders no data-message-id, so no page element can match it, and it is left out.
+export async function catchUpIdsOf(ctx) {
+  const ids = [];
+  let before = NEWEST_BEFORE;
+  for (;;) {
+    const page = await getJson(
+      ctx,
+      `/api/sessions/${encodeURIComponent(ctx.sessionId)}/events?before=${before}&limit=${EVENTS_PAGE_LIMIT}`,
+    );
+    if (!Array.isArray(page.messages) || typeof page.has_more !== 'boolean') {
+      throw new Error('the session events page names no messages or has_more');
+    }
+    for (const message of page.messages) {
+      if (typeof message.id === 'string' && message.id !== '') ids.push(message.id);
+    }
+    if (!page.has_more) return ids;
+    if (!Number.isInteger(page.next_before)) throw new Error('the session events page names no next_before');
+    before = page.next_before;
+  }
+}
+
 // Every run of the viewed session, read through each page. The newest-first order puts a run with no start time (a
 // queued run that never launched) after every started run, so a page of the newest runs can leave it out.
 async function runsOf(ctx) {
@@ -376,6 +410,8 @@ async function checkSize(ctx, size) {
     if (after <= before) {
       throw new Error(`the relay left the server at ${after} events, not above the copy's ${before}`);
     }
+    // The messages the server holds as the warm open starts. The judge applies them as the catch-up bound.
+    const catchUpIds = await catchUpIdsOf(ctx);
     const record = await openWarm(ctx, size, profile);
     const paint = record.events.find((event) => event.kind === 'paint');
     if (paint.paint_kind !== 'copy') {
@@ -385,7 +421,8 @@ async function checkSize(ctx, size) {
       size: sizeName(size),
       events_before_relay: before,
       events_after_relay: after,
-      ...judge(record, { quietMs: QUIET_MS, boundMs: BOUND_MS }),
+      catch_up_ids: catchUpIds,
+      ...judge(record, { quietMs: QUIET_MS, boundMs: BOUND_MS, catchUpIds }),
       events: record.events,
     };
   } finally {

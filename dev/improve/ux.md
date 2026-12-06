@@ -58,7 +58,10 @@ the completion signal.
 
 Completion is the catch-up line leaving, or, when the line does not show before the first newer frame, the page setting
 `data-catch-up="done"` on `#messages`. A visible move recorded after that marker event does not count toward the
-findings below; a move before it does. The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the
+findings below, except an insert, after that marker event, of a message whose id is in the catch-up bound. The bound is
+the set of message ids that the server holds for the viewed session once the relay's runs have ended and right before
+the warm open. Such an insert is a finding, named `marker before catch-up end`. A move before the marker event counts.
+The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the
 completion signal by up to 30 s, and a mark that still shows 30 s after the completion signal is a finding.
 
 Every other change after the first paint is a finding, including:

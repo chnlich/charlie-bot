@@ -1457,6 +1457,7 @@ dependencies = [
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-core",
+ "charliebot-cron",
  "charliebot-inline-js",
  "charliebot-mock-home",
  "charliebot-packages",

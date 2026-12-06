@@ -153,6 +153,7 @@ pub struct Registry {
   pub(crate) template_globals: Ledger<TemplateGlobalRegistration>,
   pub(crate) home_cards: Vec<HomeCard>,
   pub(crate) scheduled_handlers: Ledger<ScheduledHandlerFn>,
+  pub(crate) must_scheduled_handlers: Ledger<()>,
   pub(crate) metadata_slots: Vec<MetadataSlot>,
   pub(crate) metadata_slot_validators: Vec<(&'static str, MetadataFile, MetadataSlotValidator)>,
   pub(crate) turn_contributions: Ledger<Arc<dyn TurnContribution>>,
@@ -235,6 +236,7 @@ impl Registry {
       template_globals,
       home_cards,
       scheduled_handlers,
+      must_scheduled_handlers,
       metadata_slots,
       metadata_slot_validators,
       turn_contributions,
@@ -293,6 +295,7 @@ impl Registry {
       inventory.push(format!("home_cards\t-\t{}", card.name));
     }
     append_ledger_inventory(&mut inventory, scheduled_handlers);
+    append_ledger_inventory(&mut inventory, must_scheduled_handlers);
     for slot in metadata_slots {
       inventory.push(format!("metadata_slots\t-\t{}:{:?}", slot.owner, slot.on));
     }

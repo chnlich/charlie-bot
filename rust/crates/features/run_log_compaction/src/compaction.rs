@@ -1,12 +1,13 @@
 //! The compaction of a finished run's log files to zstd.
 //!
 //! A run whose record holds an end at least [`PLAIN_RETENTION`] old has each of its log files stored as `<name>.zst`.
-//! The handler writes the compressed file without thinking-token progress events. It then decompresses that file and
-//! compares it byte for byte with the plain file after those events are removed. The plain file is removed only when
-//! the two match. A run without a recorded end is left alone, and a second pass finds nothing to do.
+//! The handler writes the compressed file with every byte of the plain file. It then decompresses that file and
+//! compares it byte for byte with the plain file. The plain file is removed only when the two match. A file that fails
+//! is skipped and the other files are still compacted; the pass then fails and names each failed file with its cause. A
+//! run without a recorded end is left alone, and a second pass finds nothing to do.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -59,6 +60,8 @@ pub struct Report {
   pub compacted: usize,
   /// The finished runs that held no plain log file left to compact.
   pub already_compacted: usize,
+  /// Each log file whose compaction failed, as its path and cause. The pass skips such a file and goes on.
+  pub failed: Vec<String>,
 }
 
 impl Report {
@@ -69,9 +72,18 @@ impl Report {
 }
 
 /// The handler's line from compacting the log files of every run whose record ends at least [`PLAIN_RETENTION`]
-/// before `now`.
+/// before `now`. A pass with a failed file returns an error that names each failed file and its cause.
 pub fn compact_finished_runs(sessions_dir: &Path, now: OffsetDateTime) -> anyhow::Result<String> {
-  Ok(compact(sessions_dir, now)?.summary())
+  let report = compact(sessions_dir, now)?;
+  if report.failed.is_empty() {
+    return Ok(report.summary());
+  }
+  bail!(
+    "{}; {} run log files failed and were skipped: {}",
+    report.summary(),
+    report.failed.len(),
+    report.failed.join("; ")
+  );
 }
 
 /// [`compact_finished_runs`] with the counts, for callers that report more than one line.
@@ -94,7 +106,11 @@ pub fn compact(sessions_dir: &Path, now: OffsetDateTime) -> anyhow::Result<Repor
         match compress_file(&plain) {
           Ok(Compaction::Compacted) => report.compacted += 1,
           Ok(Compaction::Skipped) => {}
-          Err(cause) => bail!("compacting {} failed: {cause}", plain.display()),
+          Err(cause) => {
+            let cause = format!("{cause:#}");
+            tracing::error!(path = %plain.display(), error = %cause, "run_log_compaction_file_failed");
+            report.failed.push(format!("{}: {cause}", plain.display()));
+          }
         }
       }
     }
@@ -182,10 +198,9 @@ fn verify_or_remove(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   }
 }
 
-/// The compressed write of `plain` without thinking-token progress events, synced to disk.
+/// The compressed write of every byte of `plain`, synced to disk.
 fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
-  let input = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
-  let mut input = FilteredLines::new(BufReader::new(input));
+  let mut input = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
   let output = File::create(compressed).with_context(|| format!("creating {}", compressed.display()))?;
   let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(output), COMPRESSION_LEVEL)
     .with_context(|| format!("starting the zstd frame for {}", compressed.display()))?;
@@ -197,10 +212,9 @@ fn write_compressed(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
   Ok(())
 }
 
-/// The compressed file's decompressed bytes equal the plain file after thinking-token progress events are removed.
+/// The compressed file's decompressed bytes equal the plain file's bytes.
 fn verify_equal(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
-  let expected_file = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
-  let mut expected = FilteredLines::new(BufReader::new(expected_file));
+  let mut expected = File::open(plain).with_context(|| format!("opening {}", plain.display()))?;
   let decoder = File::open(compressed).with_context(|| format!("opening {}", compressed.display()))?;
   let mut actual = zstd::stream::read::Decoder::new(BufReader::new(decoder))
     .with_context(|| format!("reading the zstd frame of {}", compressed.display()))?;
@@ -217,47 +231,6 @@ fn verify_equal(plain: &Path, compressed: &Path) -> anyhow::Result<()> {
     if expected_len == 0 {
       return Ok(());
     }
-  }
-}
-
-/// A buffered log reader that omits only Claude Code thinking-token progress lines.
-struct FilteredLines<R> {
-  input: R,
-  line: Vec<u8>,
-  offset: usize,
-}
-
-impl<R> FilteredLines<R> {
-  fn new(input: R) -> Self {
-    Self { input, line: Vec::new(), offset: 0 }
-  }
-}
-
-impl<R: BufRead> Read for FilteredLines<R> {
-  fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-    if output.is_empty() {
-      return Ok(0);
-    }
-    loop {
-      if self.offset < self.line.len() {
-        break;
-      }
-      self.line.clear();
-      self.offset = 0;
-      if self.input.read_until(b'\n', &mut self.line)? == 0 {
-        return Ok(0);
-      }
-      let is_thinking_tokens = run_logs::is_thinking_tokens_line(&self.line);
-      if is_thinking_tokens {
-        self.line.clear();
-        continue;
-      }
-      break;
-    }
-    let count = output.len().min(self.line.len() - self.offset);
-    output[..count].copy_from_slice(&self.line[self.offset..self.offset + count]);
-    self.offset += count;
-    Ok(count)
   }
 }
 
@@ -322,7 +295,26 @@ mod tests {
     OffsetDateTime::parse("2026-11-06T12:00:00Z", &time::format_description::well_known::Rfc3339).unwrap()
   }
 
-  /// A session holding one run, with a metadata record that ends at `ended_at` and three log files.
+  /// The three plain log files of the fixture run, with the bytes each holds: the event log, the raw log and a rotated
+  /// raw log. Each holds a thinking-token progress line, which compaction keeps.
+  fn fixture_logs() -> [(String, &'static [u8]); 3] {
+    [
+      (
+        RUN_EVENTS_NAME.to_string(),
+        b"{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":1}\n{ \"type\" : \"result\" }\r\n",
+      ),
+      (
+        RAW_LOG_NAME.to_string(),
+        b"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":2}\n{\"type\":\"assistant\"}\n",
+      ),
+      (
+        format!("{RAW_LOG_NAME}.1"),
+        b"not json \r\n{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":3}\n{\"type\":\"system\",\"subtype\":\"other\"}\n",
+      ),
+    ]
+  }
+
+  /// A session holding one run, with a metadata record that ends at `ended_at` and the fixture's three log files.
   fn session_with_run(root: &Path, run_id: &str, ended_at: Option<&str>) -> PathBuf {
     let session = root.join("session-1");
     let run = layout::runs_dir(&session).join(run_id);
@@ -332,39 +324,24 @@ mod tests {
       record["ended_at"] = json!(ended_at);
     }
     fs::write(run.join(RUN_METADATA_NAME), serde_json::to_string(&record).unwrap()).unwrap();
-    fs::write(
-      run.join(RUN_EVENTS_NAME),
-      b"{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":1}\n{ \"type\" : \"result\" }\r\n",
-    )
-    .unwrap();
-    fs::write(
-      run.join(RAW_LOG_NAME),
-      b"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":2}\n{\"type\":\"assistant\"}\n",
-    )
-    .unwrap();
-    fs::write(
-      run.join(format!("{RAW_LOG_NAME}.1")),
-      b"not json \r\n{\"type\":\"system\",\"subtype\":\"thinking_tokens\",\"estimated_tokens\":3}\n{\"type\":\"system\",\"subtype\":\"other\"}\n",
-    )
-    .unwrap();
+    for (name, bytes) in fixture_logs() {
+      fs::write(run.join(name), bytes).unwrap();
+    }
     run
   }
 
-  fn log_names() -> [String; 3] {
-    [RUN_EVENTS_NAME.to_string(), RAW_LOG_NAME.to_string(), format!("{RAW_LOG_NAME}.1")]
+  fn log_names() -> Vec<String> {
+    fixture_logs().into_iter().map(|(name, _)| name).collect()
   }
 
   #[test]
-  fn a_run_ended_a_day_ago_has_every_log_compressed() {
+  fn a_run_ended_a_day_ago_has_every_log_compressed_byte_for_byte() {
     let dir = tempfile::tempdir().unwrap();
     let run = session_with_run(dir.path(), "run-1", Some("2026-11-05T12:00:00Z"));
     let report = compact(dir.path(), now()).unwrap();
     assert_eq!(report.compacted, 3, "the event log, the raw log and the rotated raw log");
-    for (name, expected) in [
-      (RUN_EVENTS_NAME.to_string(), b"{ \"type\" : \"result\" }\r\n".as_slice()),
-      (RAW_LOG_NAME.to_string(), b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n".as_slice()),
-      (format!("{RAW_LOG_NAME}.1"), b"not json \r\n{\"type\":\"system\",\"subtype\":\"other\"}\n".as_slice()),
-    ] {
+    assert!(report.failed.is_empty());
+    for (name, expected) in fixture_logs() {
       assert!(!run.join(&name).exists(), "{name} is removed once its content is stored compressed");
       let compressed = run.join(format!("{name}{COMPRESSED_SUFFIX}"));
       let bytes = fs::read(&compressed).unwrap_or_else(|error| panic!("{compressed:?}: {error}"));
@@ -401,6 +378,29 @@ mod tests {
   }
 
   #[test]
+  fn a_file_that_fails_is_named_and_the_other_files_are_still_compacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = session_with_run(dir.path(), "run-1", Some("2026-11-05T12:00:00Z"));
+    // A directory where the rotated raw log's compressed sibling belongs makes that one file's write fail.
+    let blocked = run.join(format!("{RAW_LOG_NAME}.1{COMPRESSED_SUFFIX}"));
+    fs::create_dir(&blocked).unwrap();
+
+    let report = compact(dir.path(), now()).unwrap();
+
+    assert_eq!(report.compacted, 2, "the event log and the raw log are compacted");
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    assert!(report.failed[0].contains(&format!("{RAW_LOG_NAME}.1")), "{:?}", report.failed);
+    assert!(report.failed[0].contains("creating"), "the cause is named: {:?}", report.failed);
+    assert!(!run.join(RUN_EVENTS_NAME).exists() && !run.join(RAW_LOG_NAME).exists());
+    assert!(run.join(format!("{RAW_LOG_NAME}.1")).is_file(), "the failed plain file stays");
+
+    let error = compact_finished_runs(dir.path(), now()).expect_err("a failed file fails the pass");
+    let message = error.to_string();
+    assert!(message.contains(&format!("{RAW_LOG_NAME}.1")) && message.contains("creating"), "{message}");
+    assert!(message.contains("1 run log files failed"), "{message}");
+  }
+
+  #[test]
   fn a_mismatch_keeps_the_plain_file_and_removes_the_compressed_one() {
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join(RUN_EVENTS_NAME);
@@ -426,7 +426,7 @@ mod tests {
   }
 
   #[test]
-  fn a_compressed_log_without_thinking_token_lines_passes_the_filtered_match_check() {
+  fn a_compressed_log_missing_a_thinking_token_line_fails_the_full_match() {
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join(RAW_LOG_NAME);
     fs::write(
@@ -437,10 +437,10 @@ mod tests {
     let compressed = run_logs::compressed_path(&plain);
     fs::write(&compressed, zstd::stream::encode_all(b"{\"type\":\"assistant\"}\n".as_slice(), 3).unwrap()).unwrap();
 
-    verify_or_remove(&plain, &compressed).expect("the filtered plain log matches the compressed content");
+    verify_or_remove(&plain, &compressed).expect_err("the stored file lacks a line of the plain file");
 
-    assert!(plain.is_file(), "a successful match check leaves deletion to the compaction caller");
-    assert!(compressed.is_file());
+    assert!(plain.is_file(), "the plain log stays");
+    assert!(!compressed.exists(), "the mismatched compressed file is removed");
   }
 
   #[test]

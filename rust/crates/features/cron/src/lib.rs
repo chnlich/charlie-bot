@@ -15,6 +15,7 @@ mod handler_runs;
 mod handler_scheduler_tests;
 mod host_gate;
 mod loader;
+pub mod must_schedule;
 mod rounds;
 #[cfg(test)]
 mod rounds_tests;

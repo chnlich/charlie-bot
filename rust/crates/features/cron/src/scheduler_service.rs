@@ -6,6 +6,7 @@ use futures_util::future::BoxFuture;
 use tokio::task::JoinHandle;
 
 use crate::handler_runs::HandlerRuns;
+use crate::must_schedule;
 use crate::scheduler::CronScheduler;
 
 /// The scheduler lifecycle registration (`service` phase `Ready`).
@@ -30,6 +31,7 @@ impl Service for SchedulerService {
       let scheduler = CronScheduler::with_handler_runs(Arc::clone(&ctx.features), self.handler_runs.clone());
       ctx.features.startup.insert(scheduler.clone())?;
       scheduler.report_machinery_literals().await;
+      must_schedule::report_at_start(&scheduler, &ctx.features).await;
       let run_scheduler = scheduler.clone();
       let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
       *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);

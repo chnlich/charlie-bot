@@ -21,6 +21,7 @@ bytes.workspace = true
 libmimalloc-sys = { workspace = true, optional = true }
 mimalloc = { workspace = true, optional = true }
 charliebot-compat.workspace = true
+charliebot-cron.workspace = true
 charliebot-agents.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-core.workspace = true

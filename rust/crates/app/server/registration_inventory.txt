@@ -127,6 +127,7 @@ scheduled handler	features.disk_sweep	disk_sweep
 scheduled handler	features.run_log_compaction	run_log_compaction
 scheduled handler	features.usage	usage_ledger
 scheduled handler	features.usage	cool_storage
+must-be-scheduled handler	features.run_log_compaction	run_log_compaction
 metadata_slots	-	model_pool:Session
 metadata_slots	-	session_archive:Session
 metadata_slots	-	backend_pool:Session

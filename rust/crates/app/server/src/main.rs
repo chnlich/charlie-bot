@@ -161,8 +161,12 @@ fn check_config() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
-  match load_inputs(&registry, &repo_root) {
-    Ok(_) => {
+  let checked = load_inputs(&registry, &repo_root).and_then(|parts| {
+    let cfg = parts.config.get().map_err(|error| error.to_string())?;
+    charliebot_cron::must_schedule::check(&registry, &cfg)
+  });
+  match checked {
+    Ok(()) => {
       println!("config ok");
       ExitCode::SUCCESS
     }

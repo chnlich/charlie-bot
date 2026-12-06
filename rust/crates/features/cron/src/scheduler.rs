@@ -266,7 +266,7 @@ impl CronScheduler {
 
   /// Posts `message` to the bound session of each enabled task. A session that cannot be read or written is logged, and
   /// the other sessions still get the message.
-  async fn post_to_bound_sessions(&self, message: &str) {
+  pub(crate) async fn post_to_bound_sessions(&self, message: &str) {
     let sessions = match self.enabled_bound_sessions() {
       Ok(sessions) => sessions,
       Err(error) => {

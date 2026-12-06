@@ -20,6 +20,17 @@ fn prepare_server_bin_dir(root: &Path, with_cli: bool) -> PathBuf {
   directory
 }
 
+/// The cron task that names the `run_log_compaction` handler, disabled as the live home holds it. The config check
+/// requires a cron file to name each handler that a package declares must be scheduled.
+fn write_run_log_compaction_task(home: &Path) {
+  fs::create_dir_all(home.join("config.d/cron.d")).unwrap();
+  fs::write(
+    home.join("config.d/cron.d/run-log-compaction.yaml"),
+    "cron: 43 2 * * *\ntimezone: America/Los_Angeles\nhandler: run_log_compaction\nenabled: false\n",
+  )
+  .unwrap();
+}
+
 fn write_fake_cli(directory: &Path) {
   let cli = directory.join("charliebot");
   fs::write(&cli, "test fixture; this file is not run\n").unwrap();
@@ -83,6 +94,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   )
   .unwrap();
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
 
   let lock_file = OpenOptions::new()
     .read(true)
@@ -173,6 +185,7 @@ fn the_local_work_guard_starts_on_a_home_without_a_runner_section() {
   fs::create_dir_all(&home).unwrap();
   let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
   // The live config's keys: no `remote_run:` section and no guard switch, so the guard runs on its default.
   let backends = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
   fs::write(home.join("config.yaml"), backends).unwrap();
@@ -243,11 +256,28 @@ fn the_live_option_form_passes_check_config_on_this_release() {
   fs::create_dir_all(&home).unwrap();
   let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
   fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
 
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
   assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
   assert_eq!(output.stdout, b"config ok\n");
+}
+
+#[test]
+#[ignore = "integration"]
+fn check_config_refuses_a_home_with_no_cron_task_naming_run_log_compaction() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(&home).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "").unwrap();
+  fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
+
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("`run_log_compaction`"), "the refusal names the handler: {stderr}");
 }
 
 #[test]
@@ -258,6 +288,7 @@ fn a_mapping_pool_member_fails_check_config_through_the_ordinary_member_error() 
   fs::create_dir_all(&home).unwrap();
   let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
   fs::write(
     home.join("config.yaml"),
     "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: \
@@ -303,6 +334,7 @@ fn check_config_accepts_the_visibility_field_and_refuses_a_non_boolean() {
   fs::create_dir_all(&home).unwrap();
   let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
 
   fs::write(home.join("config.yaml"), VISIBILITY_BACKENDS).unwrap();
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
@@ -347,6 +379,7 @@ fn check_config_runs_through_a_release_link_and_takes_the_agent_path_entry_from_
   let home = temporary.path().join("home");
   fs::create_dir_all(&home).unwrap();
   fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
   fs::write(
     home.join("config.yaml"),
     "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n",

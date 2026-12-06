@@ -2240,7 +2240,10 @@ backends:
       .unwrap();
   }
 
-  pub(super) async fn pending_triggers_response(features: &Arc<FeatureContext>, session_id: &str) -> (StatusCode, Value) {
+  pub(super) async fn pending_triggers_response(
+    features: &Arc<FeatureContext>,
+    session_id: &str,
+  ) -> (StatusCode, Value) {
     let response = pending_triggers(State(Arc::clone(features)), AxumPath(session_id.to_string())).await;
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();

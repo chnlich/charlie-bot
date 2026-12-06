@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::*;
 use super::tests::{
   TRIGGER_SESSION_ID, add_trigger_session, bootstrap_body, pending_triggers_response, trigger_record, write_trigger,
 };
+use super::*;
 use crate::test_support::{create_node, feature_context};
 
 /// The page's first screen carries the live state (usage, pending triggers, external usage), and the memo compares

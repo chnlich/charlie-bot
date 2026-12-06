@@ -58,3 +58,21 @@ fn a_plan_with_no_eligible_parent_is_refused() {
   let (_, _, sizes) = session::planned_home(12, 38, Language::Mixed);
   assert!(HomePlan::new(&sizes, 38, Language::Mixed, Shape::TaskTree).is_err(), "seed 38 has no parent");
 }
+
+/// A version 18 serve home counts its fixture session in `session_count`, so the count equals the session directories
+/// the home holds. `reset` then replans the 43 planned sessions from that count, without the fixture. Seed 6 holds the
+/// fixture row at 43 sessions. Generating those sessions takes seconds, over the unit-test gate, so the test is
+/// ignored and runs with `--run-ignored only`.
+#[test]
+#[ignore = "integration"]
+fn the_version_18_home_counts_its_fixture_session_and_resets() {
+  let dir = tempfile::tempdir().expect("a temporary directory");
+  let home = dir.path().join("home");
+  crate::generate::generate(&home, 43, 6, Shape::ServeTaskTree, Language::Mixed, DataVersion::V18)
+    .expect("the version 18 home");
+  let manifest = crate::manifest::Manifest::read(&home).expect("the manifest");
+  assert_eq!(manifest.session_count, 44, "the 43 planned sessions and the fixture");
+  assert_eq!(manifest.sessions.len(), 44, "the manifest lists the fixture");
+  assert_eq!(crate::check::session_dirs_in(&home).expect("the home count"), manifest.session_count);
+  reset(&home, false).expect("the version 18 home resets");
+}

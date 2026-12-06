@@ -1205,7 +1205,7 @@ pub(crate) fn write_home(
   let manifest = Manifest {
     data_version: Some(data_version.as_str().to_string()),
     seed,
-    session_count: sessions,
+    session_count: manifest_sessions.len(),
     event_log_bytes: total,
     sessions: manifest_sessions,
     shape,
@@ -1293,7 +1293,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   if !manifest.shape.is_task_tree() {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state to reset", home.display(), manifest.shape);
   }
-  let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
+  let (_, _, sizes) = session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
@@ -1349,7 +1349,7 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
   if !manifest.shape.is_task_tree() {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state", home.display(), manifest.shape);
   }
-  let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
+  let (_, _, sizes) = session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let kept: Vec<(usize, u64)> = plan
     .sessions

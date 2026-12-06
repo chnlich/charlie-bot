@@ -4,9 +4,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::DataVersion;
 use crate::Language;
 use crate::Shape;
 
@@ -44,6 +46,7 @@ pub struct Manifest {
   #[serde(default)]
   pub data_version: Option<String>,
   pub seed: u64,
+  /// The session directories that the home holds: the planned sessions and the version 18 fixture session.
   pub session_count: usize,
   pub event_log_bytes: u64,
   pub sessions: Vec<ManifestSession>,
@@ -77,6 +80,22 @@ impl Manifest {
     let path = home.join(MANIFEST_NAME);
     let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     serde_json::from_slice(&bytes).with_context(|| format!("{} is not a manifest", path.display()))
+  }
+
+  /// The sessions that `generate` planned: `session_count` less the fixture session that a version 18 home adds beyond
+  /// the plan. A home of version 9 or older names no version and holds no fixture.
+  pub fn planned_count(&self) -> Result<usize> {
+    let fixture = match self.data_version.as_deref() {
+      Some(version) => {
+        let version = DataVersion::from_str(version, false).map_err(anyhow::Error::msg)?;
+        usize::from(version.seeds_bubble_and_pending())
+      }
+      None => 0,
+    };
+    self
+      .session_count
+      .checked_sub(fixture)
+      .with_context(|| format!("the manifest counts {} sessions, fewer than its version's fixture", self.session_count))
   }
 }
 

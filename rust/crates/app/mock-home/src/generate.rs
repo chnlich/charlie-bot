@@ -114,7 +114,7 @@ fn finished_by_another_run(
 ) -> bool {
   Manifest::read(output).is_ok_and(|manifest| {
     manifest.seed == seed
-      && manifest.session_count == sessions
+      && manifest.planned_count().is_ok_and(|planned| planned == sessions)
       && manifest.shape == shape
       && manifest.language == language
       && manifest.data_version.as_deref() == Some(data_version.as_str())

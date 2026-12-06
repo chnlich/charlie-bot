@@ -6,6 +6,7 @@
 //! task route, unbroken and bound to the manifest's session.
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use charliebot_cli_common::route;
 use charliebot_core::paging;
 use charliebot_cron::TASKS_PATH;
 use charliebot_session_api::api as session_routes;
+use charliebot_store::layout;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
@@ -48,7 +50,8 @@ pub fn check(output: &Path, base_url: &str) -> Result<CheckOutcome> {
   let checked = checked_sessions(&manifest);
   let runtime =
     tokio::runtime::Builder::new_current_thread().enable_all().build().context("cannot start the HTTP runtime")?;
-  let failures = runtime.block_on(read_back(&manifest, &checked, base, &headers))?;
+  let mut failures = session_count_field_mismatches(&manifest, session_dirs_in(output)?);
+  failures.extend(runtime.block_on(read_back(&manifest, &checked, base, &headers))?);
   if !failures.is_empty() {
     for failure in &failures {
       eprintln!("MISMATCH {failure}");
@@ -87,6 +90,29 @@ fn session_count_mismatches(manifest: &Manifest, listed_ids: &[String]) -> Vec<S
     failures.push(format!("session count: manifest {}, server {}", manifest.sessions.len(), listed_ids.len()));
   }
   failures
+}
+
+/// The mismatch between the manifest's `session_count` and the session directories that the home holds. `generate`
+/// counts every session it writes in `session_count`, the version 18 fixture included, so the two counts must be equal.
+fn session_count_field_mismatches(manifest: &Manifest, home_sessions: usize) -> Vec<String> {
+  if manifest.session_count == home_sessions {
+    return Vec::new();
+  }
+  vec![format!("session count: manifest {}, home {home_sessions} session directories", manifest.session_count)]
+}
+
+/// The session directories of `home`: each directory that holds a session's `metadata.json`. The cron, worktree and
+/// request directories hold none.
+pub(crate) fn session_dirs_in(home: &Path) -> Result<usize> {
+  let entries = fs::read_dir(home).with_context(|| format!("cannot read {}", home.display()))?;
+  let mut count = 0;
+  for entry in entries {
+    let path = entry.with_context(|| format!("cannot read an entry of {}", home.display()))?.path();
+    if path.is_dir() && layout::metadata_path(&path).is_file() {
+      count += 1;
+    }
+  }
+  Ok(count)
 }
 
 /// The largest session with a newest message, then `PICKED_SESSIONS` of the others, which the manifest seed picks.
@@ -332,5 +358,30 @@ mod tests {
     let checked: Vec<&str> = checked_sessions(&manifest).iter().map(|session| session.id.as_str()).collect();
     assert_eq!(checked[0], "a", "{checked:?}");
     assert!(!checked.contains(&"worker"), "{checked:?}");
+  }
+
+  #[test]
+  fn a_session_count_equal_to_the_home_passes() {
+    assert!(session_count_field_mismatches(&manifest(), 2).is_empty());
+  }
+
+  #[test]
+  fn a_session_count_below_the_home_names_both_counts() {
+    let failures = session_count_field_mismatches(&manifest(), 3);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("manifest 2, home 3"), "{failures:?}");
+  }
+
+  #[test]
+  fn the_home_count_reads_only_directories_that_hold_metadata() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path();
+    for session in ["s1", "s2"] {
+      fs::create_dir_all(home.join(session)).expect("a session directory");
+      fs::write(home.join(session).join("metadata.json"), "{}").expect("a metadata file");
+    }
+    fs::create_dir_all(home.join(".cron.d")).expect("a cron directory");
+    fs::write(home.join("manifest.json"), "{}").expect("a manifest file");
+    assert_eq!(session_dirs_in(home).expect("the home count"), 2);
   }
 }

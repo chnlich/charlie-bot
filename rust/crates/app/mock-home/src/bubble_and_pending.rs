@@ -16,8 +16,9 @@
 //! `scripts/release/trial.sh` has no rule for this directory yet, so a trial that script builds shows no badge.
 //!
 //! The session is written after the planned sessions and listed last in the manifest. The manifest's `session_count`
-//! stays the planned count, so `reset` and `append_growth` replan the same sessions. Only a version 18 serve home gets
-//! the fixture; every other version and shape is written as before.
+//! counts it, as it counts every session directory; `Manifest::planned_count` takes it back out, so `reset` and
+//! `append_growth` replan the same sessions. Only a version 18 serve home gets the fixture; every other version and
+//! shape is written as before.
 
 use std::fs;
 use std::path::Path;

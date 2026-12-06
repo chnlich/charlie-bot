@@ -121,6 +121,7 @@ fn seed_follow_trigger(features: &FeatureContext, session_id: &str, floor: &str)
     fired_at: None,
     watch_targets: Vec::new(),
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&features.store.session_dir(session_id), &trigger).expect("the trigger file writes");
 }

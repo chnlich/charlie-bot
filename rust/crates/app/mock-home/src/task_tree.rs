@@ -1048,6 +1048,7 @@ fn trigger(
     fired_at,
     watch_targets: Vec::new(),
     fire_reason,
+    renewed_at: Vec::new(),
   }
 }
 

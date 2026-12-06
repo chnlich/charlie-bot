@@ -2342,6 +2342,7 @@ fn write_pending_trigger(
     fired_at: None,
     watch_targets: Vec::new(),
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
 }

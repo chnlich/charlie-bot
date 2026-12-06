@@ -4193,6 +4193,7 @@ fn write_target_trigger(stack: &Stack, session_id: &str, status: TriggerStatus) 
     fired_at,
     watch_targets: Vec::new(),
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
 }

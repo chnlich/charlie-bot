@@ -290,6 +290,10 @@ pub struct PendingTrigger {
   /// The fire result or delivery refusal.
   #[serde(default)]
   pub fire_reason: Option<String>,
+  /// The UTC time of each liveness check that renewed the watch instead of waking the session. A trigger that was
+  /// never renewed keeps the key out of its file.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub renewed_at: Vec<UtcDateTime>,
 }
 
 /// The trigger UUID of a record that carries none, as the record's model default does.
@@ -371,6 +375,7 @@ mod tests {
       fired_at: None,
       watch_targets: vec![WatchTarget::LocalPid { pid: 42, exit_file: Some("exit".to_string()), log: None }],
       fire_reason: None,
+      renewed_at: Vec::new(),
     };
     write_trigger(root.path(), &trigger).unwrap();
     let path = trigger_path(root.path(), &trigger.id);

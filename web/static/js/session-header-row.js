@@ -7,7 +7,8 @@
 // styles.css caps the title by that width.
 // Outside the range each node goes back to the place the page's markup gives it. The script keeps no state.
 (() => {
-  const header = document.querySelector('main > header');
+  const header = document.querySelector('main > header[data-session-header]');
+  if (!header) return;
   const title = header.querySelector(':scope > .flex-1.min-w-0');
   const usage = document.getElementById('usage-indicator');
   const backend = document.getElementById('backend-badge');

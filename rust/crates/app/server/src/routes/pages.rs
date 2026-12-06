@@ -479,6 +479,7 @@ fn chat_page(
   let mut meta = None;
   let mut bootstrap = None;
   let mut clear_unread = None;
+  let mut session_not_found = false;
   // A page opened without a session shows the first row's session, as `/?session=<first>` does, so the page answers
   // without a redirect. The shell (`?session=` with an empty value) names no session and embeds no sidebar rows: its
   // list comes from the listing route.
@@ -510,7 +511,7 @@ fn chat_page(
           }
         }
       }
-      Ok(None) => {}
+      Ok(None) => session_not_found = true,
       Err(error) => tracing::error!(session_id, error = %error, "get_session_failed"),
     }
   }
@@ -551,6 +552,7 @@ fn chat_page(
       &hostname,
       encoding,
       shell,
+      session_not_found,
       meta,
       bootstrap,
       Arc::clone(&initial_sessions_json),
@@ -602,6 +604,7 @@ fn index_answer(
   hostname: &str,
   encoding: PageEncoding,
   shell: bool,
+  session_not_found: bool,
   meta: Option<&SessionMetadata>,
   bootstrap: Option<&detail::PageBootstrap>,
   sidebar_text: Arc<String>,
@@ -648,6 +651,7 @@ fn index_answer(
     "for_you_rule": charliebot_store::for_you::page_rule(),
     "active_session": active_session,
     "shell": shell,
+    "session_not_found": session_not_found,
     (PENDING_DRAFT_FIELD): pending_draft,
     (EVENT_COUNT_FIELD): event_count,
     "web_protocol": session_routes::WEB_PROTOCOL,
@@ -1868,12 +1872,28 @@ mod tests {
     assert!(body.contains("INITIAL_SESSIONS"), "the sidebar is embedded");
     assert!(body.contains(&session_id), "the open session is named");
     assert!(body.contains(SYNTHETIC_SESSION_NAME), "the open session's name is shown");
+    assert!(
+      body.contains("data-session-not-found=\"false\"") || body.contains("data-session-not-found=false"),
+      "an open session is not marked missing"
+    );
 
     // The root answers the same page with no redirect: the client names the session in the address bar.
     let response = app.clone().oneshot(page_request("/", Some(TEST_ACCESS_KEY))).await.expect("the root answers");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.headers().get(header::LOCATION).is_none(), "the root names a redirect target");
     assert_eq!(body_text(response).await, body);
+
+    let response = app
+      .clone()
+      .oneshot(page_request("/?session=missing-session", Some(TEST_ACCESS_KEY)))
+      .await
+      .expect("the missing session page answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_text(response).await;
+    assert!(
+      body.contains("data-session-not-found=\"true\"") || body.contains("data-session-not-found=true"),
+      "the page identifies the missing session"
+    );
 
     let response = app
       .oneshot(page_request(&format!("/sessions/{session_id}/events"), Some(TEST_ACCESS_KEY)))

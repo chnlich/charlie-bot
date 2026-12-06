@@ -91,7 +91,7 @@ mod tests {
   #[test]
   fn read_takes_the_manifest_of_every_data_version_the_homes_carry() {
     let dir = tempfile::tempdir().unwrap();
-    let versions: [Option<&str>; 12] = [
+    let versions: [Option<&str>; 13] = [
       None,
       Some("7"),
       Some("8"),
@@ -104,6 +104,7 @@ mod tests {
       Some("15"),
       Some("16"),
       Some("17"),
+      Some("18"),
     ];
     for version in versions {
       let key = version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));

@@ -3,9 +3,14 @@
 
 use crate::DataVersion;
 
-/// The data version. It names the mock home's directory, `~/improve/mock-home/<version>/`, and changes with any change
-/// to the bytes that `generate` writes. Version 17 adds three priced calls to the usage ledger, in the seeded week, so
-/// the ledger's last-week table shows a 9-character and a 10-character amount. Apart from the ledger file and the
+/// The data version of the default `generate`. It names the mock home's directory,
+/// `~/improve/mock-home/<version>/`, and changes with any change to the bytes that `generate` writes. Version 18 is
+/// selectable and is not the default: it adds one artifact-comment bubble and one open sudo request to the serve
+/// session at `bubble_and_pending::BUBBLE_INDEX`. Apart from that session's chat log, the request file, and the manifest's
+/// `data_version` and byte counts, a version 18 home's files equal those of version 17 written at the same output path.
+///
+/// Version 17 adds three priced calls to the usage ledger, in the seeded week, so the ledger's last-week table shows a
+/// 9-character and a 10-character amount. Apart from the ledger file and the
 /// manifest's `data_version`, a version 17 home's files equal those of version 16 written at the same output path.
 /// Version 16 adds the usage ledger at the home's root (`usage_ledger`): synthetic rows in the layout the usage feature
 /// reads, for two sources and three models, one model with no published list price. Apart from the ledger file and the

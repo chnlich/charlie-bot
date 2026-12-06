@@ -209,7 +209,7 @@ fn worker_rows(links: &[String], stamp: &str, rng: &mut Rng, language: Language)
 
 /// Splices `rows` into the log at `offset`, with the log's `text` before and after it, and returns the bytes added. The
 /// log is rewritten through a sibling and swapped in, so every other line keeps its bytes.
-fn splice(log: &Path, text: &[u8], offset: usize, rows: &[u8]) -> Result<u64> {
+pub(crate) fn splice(log: &Path, text: &[u8], offset: usize, rows: &[u8]) -> Result<u64> {
   fsutil::atomic_write_stream(log, |out| -> Result<()> {
     out.write_all(&text[..offset])?;
     out.write_all(rows)?;

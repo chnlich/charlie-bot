@@ -192,7 +192,8 @@ pub(super) async fn checked_reply_findings(
         })
         .count()
     });
-    for event in events.iter().rev() {
+    let newest_first_events = events.iter().rev();
+    for event in newest_first_events {
       let matches = match (run_id.as_deref(), reply_index) {
         (Some(run_id), Some(reply_index)) => {
           event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run_id)

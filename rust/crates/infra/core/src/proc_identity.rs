@@ -3,7 +3,8 @@
 //! `environ` files of a process directory and its short command name (`comm`) are read here too: the process scans
 //! match a command line or an environment entry, and the leftover report names each process. The links and files that
 //! the open-path scans read (`cwd`, `root`, `exe`, the `fd` directory and `maps`) are read here as well. The process
-//! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries.
+//! root is listed here as well, by `list_process_dirs`, so each scan reads the same pid entries. The memory file
+//! (`mem`) is opened here too, and the held-call readback reads through the handle that it gets.
 
 use std::fmt;
 use std::fs;
@@ -89,6 +90,12 @@ pub fn read_environ(pid: u32) -> io::Result<Vec<u8>> {
 /// The executable link of a process.
 pub fn read_process_executable(pid: u32) -> io::Result<PathBuf> {
   fs::read_link(format!("/proc/{pid}/exe"))
+}
+
+/// The memory file of a process, which the held-call readback opens to read a target's arguments. A process that has
+/// ended has no entry, so the open fails with `NotFound`; the caller decides what that absence means.
+pub fn open_memory(pid: u32) -> io::Result<fs::File> {
+  fs::File::open(format!("/proc/{pid}/mem"))
 }
 
 /// The directory entry of a process directory that names its working directory, read with [`read_link_target`].

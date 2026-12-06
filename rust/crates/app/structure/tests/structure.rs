@@ -1609,6 +1609,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::proc_identity::read_fd_targets`.",
   },
   OwnerRow { name: "/proc/{pid}/maps", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::read_maps`." },
+  OwnerRow { name: "/proc/{pid}/mem", owner: "infra/core", hint: "Use `charliebot_core::proc_identity::open_memory`." },
   OwnerRow {
     name: "/proc/self/io",
     owner: "infra/core",

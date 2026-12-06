@@ -28,6 +28,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::event_types;
 use charliebot_core::json_loads;
+use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
 use charliebot_registry::FeatureContext;
 use charliebot_registry::templating::{STATIC_ASSET_VERSION_KEY, Templating};
@@ -358,7 +359,7 @@ fn log_voice_startup(session_id: &str, startup: &VoiceStartup<'_>) {
   };
   let partial_rtt_max_ms = partial_rtt_ms.last().copied();
   tracing::info!(
-    target: "charliebot_voice",
+    target: VOICE_LOG_TARGET,
     session_id,
     backend = %cut_startup_text(startup.backend),
     reached = %cut_startup_text(startup.reached),
@@ -480,7 +481,13 @@ async fn upload_recording(
       return error_response(VoiceRequestError::bad_request(message));
     }
     Err(recording::RecordingError::TranscriptionFailed(message)) => {
-      tracing::error!(session_id, selected_backend = ?upload.backend, error = %message, "voice_transcribe_failed");
+      tracing::error!(
+        target: VOICE_LOG_TARGET,
+        session_id,
+        selected_backend = ?upload.backend,
+        error = %message,
+        "voice_transcribe_failed"
+      );
       let failure_cfg = Arc::clone(&cfg);
       let failure_session_id = session_id.clone();
       let failure_run_id = upload.run_id.clone();
@@ -638,7 +645,7 @@ pub(crate) fn log_voice_transcribed(line: &Transcribed<'_>) {
   let preview: String = line.text.chars().take(80).collect();
   let selected_backend = line.selected_backend.unwrap_or("null");
   tracing::info!(
-    target: "charliebot_voice",
+    target: VOICE_LOG_TARGET,
     session_id = line.session_id,
     audio_path = %line.audio_path.display(),
     audio_bytes_size = line.audio_bytes_size,

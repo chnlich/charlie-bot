@@ -25,6 +25,10 @@ pub const AGENTS_LOG_TARGET: &str = "charliebot_agents";
 /// here changes every trigger-side log line.
 pub const TRIGGERS_LOG_TARGET: &str = "charliebot_triggers";
 
+/// The tracing target of the voice feature's events. The `charliebot_voice` crate logs under it, so one rename here
+/// changes every voice-side log line.
+pub const VOICE_LOG_TARGET: &str = "charliebot_voice";
+
 /// Install the line layer as the process's global subscriber: CharlieBot's own events from INFO, library events (axum,
 /// hyper, tower) from WARN.
 pub fn init() {

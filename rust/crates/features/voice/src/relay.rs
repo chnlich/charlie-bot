@@ -7,6 +7,7 @@ use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
+use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
 use charliebot_registry::{FeatureContext, WebSocketRequest};
 use futures_util::future::BoxFuture;
@@ -248,9 +249,9 @@ async fn record_relay_failure(run: &RelayRun<'_>, reason: &str) {
   match written {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
-      tracing::error!(target: "charliebot_voice", error = %error, "voice_preview_failure_record_failed")
+      tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_failure_record_failed")
     }
-    Err(error) => tracing::error!(target: "charliebot_voice", error = %error, "voice_preview_failure_record_failed"),
+    Err(error) => tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_failure_record_failed"),
   }
 }
 
@@ -300,7 +301,7 @@ async fn stream_preview(context: StreamContext) {
           TranscriptKind::Final => {
             if !queue.ended().await {
               let reason = "backend produced its final before the recording's end frame";
-              tracing::warn!(target: "charliebot_voice", session_id, backend = %backend_id, reason, "voice_preview_failed");
+              tracing::warn!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, reason, "voice_preview_failed");
               record_relay_failure(&run, reason).await;
               send_error_frame(&writer, reason, &session_id, &backend_id).await;
               let _ = event.acknowledged.send(());
@@ -341,7 +342,7 @@ async fn stream_preview(context: StreamContext) {
     Ok(Err(error)) => {
       if !*cancellation.borrow() {
         let reason = error.to_string();
-        tracing::warn!(target: "charliebot_voice", session_id, backend = %backend_id, reason = %reason, "voice_preview_failed");
+        tracing::warn!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, reason = %reason, "voice_preview_failed");
         record_relay_failure(&run, &reason).await;
         send_error_frame(&writer, &reason, &session_id, &backend_id).await;
       }
@@ -349,7 +350,7 @@ async fn stream_preview(context: StreamContext) {
     Err(error) if error.is_cancelled() && *cancellation.borrow() => {}
     Err(error) => {
       let reason = error.to_string();
-      tracing::warn!(target: "charliebot_voice", session_id, backend = %backend_id, reason = %reason, "voice_preview_failed");
+      tracing::warn!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, reason = %reason, "voice_preview_failed");
       record_relay_failure(&run, &reason).await;
       send_error_frame(&writer, &reason, &session_id, &backend_id).await;
     }
@@ -364,7 +365,7 @@ async fn archive_final(writer: &SocketWriter, run: &RelayRun<'_>, event: &Transc
   {
     Ok(()) => Ok(()),
     Err(ArchiveFinalError::Archive(error)) => {
-      tracing::error!(target: "charliebot_voice", session_id = run.session_id, backend = %run.backend_id, "voice_preview_archive_failed");
+      tracing::error!(target: VOICE_LOG_TARGET, session_id = run.session_id, backend = %run.backend_id, "voice_preview_archive_failed");
       record_relay_failure(run, &error).await;
       send_error_frame(writer, "recording archive failed", run.session_id, run.backend_id).await;
       Ok(())
@@ -450,7 +451,7 @@ async fn settle_sealed_socket(
       biased;
       result = streamer_task => {
         if let Err(error) = result {
-          tracing::error!(target: "charliebot_voice", error = %error, "voice_preview_streamer_failed");
+          tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_streamer_failed");
         }
         *streamer = None;
         return;
@@ -482,7 +483,7 @@ async fn log_abandoned(queue: &AudioQueue, session_id: &str, backend_id: &str) {
   let recording_s = queue.recording_seconds().await;
   let waited_s = queue.seconds_since_end().await;
   tracing::info!(
-    target: "charliebot_voice",
+    target: VOICE_LOG_TARGET,
     session_id,
     backend = %backend_id,
     recording_s,
@@ -496,7 +497,7 @@ async fn await_streamer(streamer: Option<JoinHandle<()>>) {
     && let Err(error) = streamer.await
     && !error.is_cancelled()
   {
-    tracing::error!(target: "charliebot_voice", error = %error, "voice_preview_streamer_failed");
+    tracing::error!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_streamer_failed");
   }
 }
 
@@ -508,11 +509,11 @@ async fn await_backend_worker(
   match worker.await {
     Ok(Ok(())) => {}
     Ok(Err(error)) => {
-      tracing::debug!(target: "charliebot_voice", session_id, backend = %backend_id, error = %error, "voice_preview_cancelled_backend_failed")
+      tracing::debug!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, error = %error, "voice_preview_cancelled_backend_failed")
     }
     Err(error) if error.is_cancelled() => {}
     Err(error) => {
-      tracing::error!(target: "charliebot_voice", session_id, backend = %backend_id, error = %error, "voice_preview_backend_task_failed")
+      tracing::error!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, error = %error, "voice_preview_backend_task_failed")
     }
   }
 }
@@ -534,7 +535,7 @@ async fn send_error_frame(writer: &SocketWriter, message: &str, session_id: &str
 async fn close_socket(writer: &SocketWriter) {
   let close = Message::Close(Some(CloseFrame { code: 1000, reason: String::new().into() }));
   if let Err(error) = writer.lock().await.send(close).await {
-    tracing::debug!(target: "charliebot_voice", error = %error, "voice_preview_close_failed");
+    tracing::debug!(target: VOICE_LOG_TARGET, error = %error, "voice_preview_close_failed");
   }
 }
 
@@ -578,7 +579,7 @@ fn preview_end_devices(text: &str) -> Result<Option<Value>, String> {
 }
 
 fn log_socket_lost(session_id: &str, backend_id: &str, reason: &str) {
-  tracing::warn!(target: "charliebot_voice", session_id, backend = %backend_id, reason, "voice_preview_socket_lost");
+  tracing::warn!(target: VOICE_LOG_TARGET, session_id, backend = %backend_id, reason, "voice_preview_socket_lost");
 }
 
 #[cfg(test)]

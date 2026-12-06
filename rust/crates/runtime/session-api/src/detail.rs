@@ -48,6 +48,8 @@ mod bootstrap_payload;
 mod events_file;
 mod events_read;
 mod live_state;
+#[cfg(test)]
+mod live_state_tests;
 mod negotiation;
 
 use bootstrap_body_memo::cached_bootstrap_body;
@@ -1156,7 +1158,7 @@ backends:
     }
   }
 
-  async fn bootstrap_body(features: &Arc<FeatureContext>, session_id: &str, gzip: bool) -> Vec<u8> {
+  pub(super) async fn bootstrap_body(features: &Arc<FeatureContext>, session_id: &str, gzip: bool) -> Vec<u8> {
     let mut request = Request::builder().uri("/bootstrap");
     if gzip {
       request = request.header(header::ACCEPT_ENCODING, "gzip");
@@ -1257,35 +1259,6 @@ backends:
     let payload_after = with_live(build_bootstrap_payload(&features.store, &cfg, &meta).unwrap().value, &live);
     assert_eq!(after.text.as_str(), charliebot_compat::jinja::tojson_text(&payload_after));
     assert_ne!(after.text.as_str(), first.text.as_str(), "a new event rebuilds the text");
-  }
-
-  /// The page's first screen carries the live state (usage, pending triggers, external usage), and the memo compares
-  /// that state by value: a change rebuilds the text, and an unchanged state keeps it.
-  #[tokio::test]
-  async fn a_page_bootstrap_carries_the_live_state_and_rebuilds_when_it_changes() {
-    let (_home, features) = feature_context();
-    let meta =
-      crate::test_support::create_node(&features.store, "page-bootstrap-live", None, TaskProfile::Manager).await;
-    features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
-    let memo = PageBootstrapMemo::default();
-    let cfg = features.config.get().expect("the test config loads");
-    let live = LiveState::new(json!({"context_tokens": 10}), json!([]), json!({"providers": {}}));
-
-    let first = page_bootstrap(&memo, &features.store, &cfg, &meta, &live).unwrap();
-    let carried: Value = serde_json::from_str(first.text.as_str()).unwrap();
-    assert_eq!(carried["usage"], json!({"context_tokens": 10}));
-    assert_eq!(carried["pending_triggers"], json!([]));
-    assert_eq!(carried["ext_usage"], json!({"providers": {}}));
-
-    let same = page_bootstrap(&memo, &features.store, &cfg, &meta, &live).unwrap();
-    assert!(Arc::ptr_eq(&first.text, &same.text), "an unchanged live state keeps the text");
-
-    let moved = LiveState::new(json!({"context_tokens": 11}), json!([{"id": "t1"}]), json!({"providers": {}}));
-    let after = page_bootstrap(&memo, &features.store, &cfg, &meta, &moved).unwrap();
-    assert!(!Arc::ptr_eq(&first.text, &after.text), "a changed live state rebuilds the text");
-    let carried_after: Value = serde_json::from_str(after.text.as_str()).unwrap();
-    assert_eq!(carried_after["usage"], json!({"context_tokens": 11}));
-    assert_eq!(carried_after["pending_triggers"], json!([{"id": "t1"}]));
   }
 
   /// A reader who moves between two sessions and comes back is served the payload the page built before, because one
@@ -2237,16 +2210,16 @@ backends:
     assert_eq!(payload["switchable_backends"], json!(["synthetic-retired-backend", "synthetic-a", "synthetic-b"]));
   }
 
-  const TRIGGER_SESSION_ID: &str = "synthetic-trigger-session";
+  pub(super) const TRIGGER_SESSION_ID: &str = "synthetic-trigger-session";
 
-  fn add_trigger_session(features: &FeatureContext) {
+  pub(super) fn add_trigger_session(features: &FeatureContext) {
     let metadata = SessionMetadata::new(TRIGGER_SESSION_ID, "Synthetic trigger session", TaskProfile::Manager);
     let path = features.store.metadata_path(TRIGGER_SESSION_ID);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, metadata.to_json_string(&features.registry.metadata_slots(), true)).unwrap();
   }
 
-  fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
+  pub(super) fn trigger_record(id: &str, status: TriggerStatus, fire_at: &str, created_at: &str) -> PendingTrigger {
     PendingTrigger {
       id: id.to_string(),
       session_id: TRIGGER_SESSION_ID.to_string(),
@@ -2260,47 +2233,18 @@ backends:
     }
   }
 
-  fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
+  pub(super) fn write_trigger(features: &FeatureContext, trigger: &PendingTrigger) {
     let directory = features.store.session_dir(&trigger.session_id).join("triggers");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join(format!("{}.json", trigger.id)), serde_json::to_vec_pretty(trigger).unwrap())
       .unwrap();
   }
 
-  async fn pending_triggers_response(features: &Arc<FeatureContext>, session_id: &str) -> (StatusCode, Value) {
+  pub(super) async fn pending_triggers_response(features: &Arc<FeatureContext>, session_id: &str) -> (StatusCode, Value) {
     let response = pending_triggers(State(Arc::clone(features)), AxumPath(session_id.to_string())).await;
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap())
-  }
-
-  /// The bootstrap body carries the records `pending-triggers` answers, in the same order, so a first screen paints the
-  /// tray without a second request. A trigger that arrives after the body was built reaches the next body.
-  #[tokio::test]
-  async fn the_bootstrap_body_carries_the_pending_triggers_the_tray_lists() {
-    let (_home, features) = feature_context();
-    add_trigger_session(&features);
-    for trigger in [
-      trigger_record("late", TriggerStatus::Pending, "2026-10-18T12:00:00Z", "2026-10-18T09:30:00Z"),
-      trigger_record("soon", TriggerStatus::Pending, "2026-10-18T10:30:00Z", "2026-10-18T09:00:00Z"),
-      trigger_record("fired", TriggerStatus::Fired, "2026-10-18T10:00:00Z", "2026-10-18T09:20:00Z"),
-    ] {
-      write_trigger(&features, &trigger);
-    }
-    let (_status, listed) = pending_triggers_response(&features, TRIGGER_SESSION_ID).await;
-    let carried: Value = serde_json::from_slice(&bootstrap_body(&features, TRIGGER_SESSION_ID, false).await).unwrap();
-    assert_eq!(carried["pending_triggers"], listed);
-    assert_eq!(carried["pending_triggers"].as_array().map(Vec::len), Some(2));
-    assert!(carried["usage"].is_object(), "the bootstrap body carries the session usage the header row paints");
-    assert_eq!(carried["ext_usage"], json!({"error": "Usage data not yet available"}));
-
-    write_trigger(
-      &features,
-      &trigger_record("next", TriggerStatus::Pending, "2026-10-18T10:45:00Z", "2026-10-18T09:50:00Z"),
-    );
-    let later: Value = serde_json::from_slice(&bootstrap_body(&features, TRIGGER_SESSION_ID, false).await).unwrap();
-    assert_eq!(later["pending_triggers"].as_array().map(Vec::len), Some(3), "a new trigger reaches the next body");
-    assert_eq!(later["pending_triggers"][1]["id"], json!("next"), "the carried list keeps fire order");
   }
 
   #[tokio::test]

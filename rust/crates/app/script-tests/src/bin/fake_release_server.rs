@@ -96,6 +96,8 @@ struct Behavior {
   reaches_ready: bool,
   /// A top-level key that `--check-config` refuses when config.yaml names it. Empty refuses nothing.
   refuses_config_key: String,
+  /// A top-level key required when the server starts. Empty requires none.
+  start_requires_config_key: String,
   /// The probe run's error event, written to its event log as the server writes a launch failure. Empty writes none.
   probe_error: String,
   /// The probe session's assistant_error chat event, written to the session's chat events as the dispatch layer
@@ -178,6 +180,9 @@ fn serve() -> io::Result<()> {
   let home = PathBuf::from(
     env::var_os(CHARLIEBOT_HOME_ENV).ok_or_else(|| io::Error::other(format!("{CHARLIEBOT_HOME_ENV} is not set")))?,
   );
+  if !behavior.start_requires_config_key.is_empty() && !config_names_key(&home, &behavior.start_requires_config_key)? {
+    return Err(io::Error::other("required start config key is missing"));
+  }
   let config = fs::read_to_string(home.join(CONFIG_FILENAME))?;
   let port: u16 = capture(r"(?m)^\s*port:\s*(\d+)", &config)?.parse().map_err(io::Error::other)?;
   let key = capture(r"access_key:\s*(\S+)", &fs::read_to_string(home.join(CREDENTIALS_FILENAME))?)?;

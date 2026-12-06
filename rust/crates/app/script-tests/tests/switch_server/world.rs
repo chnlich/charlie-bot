@@ -183,6 +183,7 @@ impl World {
     copy_repo_file("scripts/switch/prior-record.sh", &scripts.join("switch/prior-record.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/cron-prompts.sh", &scripts.join("switch/cron-prompts.sh"));
+    copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/delegation-removal.sh", &scripts.join("switch/delegation-removal.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
@@ -1543,6 +1544,7 @@ fn behavior_defaults() -> Map<String, Value> {
     "adds_config_key": "",
     "reaches_ready": true,
     "refuses_config_key": "",
+    "start_requires_config_key": "",
     "probe_error": "",
     "probe_chat_error": "",
     "failover_after_clear": "none",

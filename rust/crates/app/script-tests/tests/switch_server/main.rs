@@ -948,6 +948,161 @@ fn test_a_refusal_by_the_target_config_check_changes_nothing() {
   assert_no_temporary_directory_left(&tmp);
 }
 
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_installs_and_restores_on_failure() {
+  let mut world = World::new();
+  let config = world.home.join("config.yaml");
+  let old = format!("{}legacy:\n  enabled: true\n", fs::read_to_string(&config).expect("config"));
+  let target = old.replace("legacy:", "github:");
+  fs::write(&config, &old).expect("old config");
+  let input = world.root().join("target.yaml");
+  fs::write(&input, &target).expect("target config");
+  write_behavior(&world.releases.join(&world.old_sha), &[("refuses_config_key", json!("github"))]);
+  write_behavior(&world.releases.join(&world.new_sha), &[("refuses_config_key", json!("legacy"))]);
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  world.seed_live_run("run-config", Some("claude-opus"));
+  write_behavior(
+    &world.releases.join(&world.new_sha),
+    &[("refuses_config_key", json!("legacy")), ("start_requires_config_key", json!("github")), ("adopt", json!(false))],
+  );
+
+  let run = world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(world.serves_release(&world.old_sha), "{}", world.report(&run));
+  assert_eq!(fs::read_to_string(&config).expect("restored config"), old);
+  let report = world.report(&run);
+  let backup = report
+    .lines()
+    .find_map(|line| line.split_once("config backup: ").map(|(_, path)| path))
+    .expect("backup path in log");
+  assert_eq!(fs::read_to_string(backup).expect("backup"), old);
+  assert!(report.contains("restored config backup:"), "{report}");
+  assert!(report.contains("readback: run run-config was not adopted"), "{report}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_refuses_target_config_without_changes() {
+  let world = World::new();
+  let config = world.home.join("config.yaml");
+  let old = fs::read(&config).expect("old config");
+  let input = world.root().join("target.yaml");
+  fs::write(&input, format!("{}github:\n  enabled: true\n", String::from_utf8(old.clone()).expect("utf8")))
+    .expect("target config");
+  write_behavior(&world.releases.join(&world.new_sha), &[("refuses_config_key", json!("github"))]);
+  let pane = world.start_pane();
+  world.start_server(&pane);
+
+  let run = world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert_eq!(fs::read(&config).expect("unchanged config"), old);
+  world.assert_untouched();
+  assert!(!world.report(&run).contains("config backup:"));
+}
+
+fn switch_from_export(world: &World, input: &Path) -> Run {
+  let scripts = world.root().join("export/scripts");
+  for path in [
+    "switch-server.sh",
+    "systemd-user.sh",
+    "install-slice-units.sh",
+    "live-capture.sh",
+    "release/lock.sh",
+    "release/executor.sh",
+    "switch/prior-record.sh",
+    "switch/live-runs.sh",
+    "switch/cron-prompts.sh",
+    "switch/delegation-removal.sh",
+    "switch/config.sh",
+  ] {
+    let dest = scripts.join(path);
+    fs::create_dir_all(dest.parent().expect("script parent")).expect("export directories");
+    harness::copy_file(&harness::repo_root().join("scripts").join(path), &dest);
+  }
+  let mut env = world.env.clone();
+  env.insert("CHARLIEBOT_REPO_ROOT".to_string(), world.clone.display().to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(scripts.join("switch-server.sh")).args([
+    "rust",
+    &world.new_sha,
+    "--config",
+    input.to_str().expect("input path"),
+  ]);
+  harness::run(&mut command)
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_keeps_target_config_after_success() {
+  let world = World::new();
+  let config = world.home.join("config.yaml");
+  let old = format!("{}legacy:\n  enabled: true\n", fs::read_to_string(&config).expect("config"));
+  let target = old.replace("legacy:", "github:");
+  fs::write(&config, &old).expect("old config");
+  let input = world.root().join("target.yaml");
+  fs::write(&input, &target).expect("target config");
+  write_behavior(&world.releases.join(&world.old_sha), &[("refuses_config_key", json!("github"))]);
+  write_behavior(&world.releases.join(&world.new_sha), &[("refuses_config_key", json!("legacy"))]);
+  let pane = world.start_pane();
+  world.start_server(&pane);
+
+  let run = switch_from_export(&world, &input);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(fs::read_to_string(&config).expect("installed config"), target);
+  assert!(world.serves_release(&world.new_sha), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_restores_the_serving_config_only_when_switch_back_is_refused() {
+  for (serving, code, expected) in [("yes", 5, "new"), ("no", 3, "old")] {
+    let world = World::new();
+    let work = world.sandbox.dir("config-work");
+    let backup = world.home.join("config-backup");
+    let config = world.home.join("config.yaml");
+    fs::write(&backup, "old").expect("backup");
+    fs::write(&config, "new").expect("new config");
+    let script = r#"
+source "$1" rust "$2"
+WORK=$3
+CONFIG_BACKUP=$4
+IS_SERVING=$5
+CONFIG_INSTALLED=1
+OLD_STOPPED=1
+PREV_CURRENT=previous
+PREV_IMPL=previous
+OLD_SHA=$2
+PORT=1
+WANT=target
+config_check() { cmp "$HOME_DIR/config.yaml" "$CONFIG_BACKUP" || exit 90; touch "$WORK/old-config-checked"; echo refused; return 1; }
+new_serving() { [ "$IS_SERVING" = yes ]; }
+back_failed() { exit 3; }
+switch_back forced
+"#;
+    let mut command = harness::command("bash", &world.env);
+    command
+      .args(["-c", script, "bash"])
+      .arg(world.switch_script())
+      .arg(&world.old_sha)
+      .arg(&work)
+      .arg(&backup)
+      .arg(serving);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, code, "{}", world.report(&run));
+    if serving == "yes" {
+      assert!(run.stdout.contains("refused"), "{}", world.report(&run));
+    }
+    assert!(work.join("old-config-checked").exists(), "{}", world.report(&run));
+    assert_eq!(fs::read_to_string(&config).expect("remaining config"), expected);
+    assert_eq!(fs::read_to_string(&backup).expect("unchanged backup"), "old");
+  }
+}
+
 // ---- the old release must accept the home before the new one stops -----------------------------------------------
 
 /// The top-level section the stand-ins append to config.yaml and the old release refuses: a key only the new release

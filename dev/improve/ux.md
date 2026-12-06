@@ -52,12 +52,14 @@ For a control that starts a delayed write, the round also clicks it and leaves t
 A page's first screen changes after its first paint only in one catch-up step. The rule covers a first screen that
 paints from a stored copy as well as one that paints from the network. For a copy, the copy's paint is the first paint.
 
-The catch-up line (`#catch-up-line`) shows from before the first newer frame. The catch-up step is exactly one insert
-of the missed messages and exactly one scroll that ends at the bottom, both in the same render run in which
-`#catch-up-line` leaves.
+Where the catch-up line (`#catch-up-line`) shows, it shows from before the first newer frame. The catch-up step is
+exactly one insert of the missed messages and exactly one scroll that ends at the bottom, both in the same render run as
+the completion signal.
 
-Completion is the catch-up line leaving. The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag
-the line's leaving by up to 30 s, and a mark that still shows 30 s after the line leaves is a finding.
+Completion is the catch-up line leaving, or, when the line does not show before the first newer frame, the page setting
+`data-catch-up="done"` on `#messages`. A visible move recorded after that marker event does not count toward the
+findings below; a move before it does. The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the
+completion signal by up to 30 s, and a mark that still shows 30 s after the completion signal is a finding.
 
 Every other change after the first paint is a finding, including:
 
@@ -68,8 +70,8 @@ Every other change after the first paint is a finding, including:
 
 The evidence for this kind is the timeline of a session page opened from a warm profile at each required width: a
 profile whose stored copy is present, with the server holding events newer than that copy. The timeline names each
-change and when it came, and whether the catch-up line left and the freshness mark, if it showed, cleared. A round that
-reports this kind names the timeline file and the change or the uncleared mark that its verdict gives.
+change and when it came, when the completion signal came, and whether the freshness mark, if it showed, cleared. A round
+that reports this kind names the timeline file and the change or the uncleared mark that its verdict gives.
 
 ## Evidence
 

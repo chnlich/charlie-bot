@@ -16,9 +16,10 @@
 // The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
 // records the change it makes to the message nodes of the chat list (`#messages`) and to the list's other elements,
 // the first paint of message content (the stored copy, or the first rendered messages on a network open), each scroll
-// position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of `#freshness-mark`, and, for
-// a run that inserts message nodes, the rendering update that paints it. It keeps recording to the bound, so a change
-// after a quiet window still lands in the timeline.
+// position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of `#freshness-mark`, each set
+// and clear of the catch-up marker on the list (CATCH_UP_MARKER), and, for a run that inserts message nodes, the
+// rendering update that paints it. It keeps recording to the bound, so a change after a quiet window still lands in
+// the timeline.
 //
 // The output is one JSON file with a record per size. Exit 0: every size settles with no finding. Exit 1: a size is a
 // finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open
@@ -48,6 +49,10 @@ const SESSION_MESSAGE_PATH = '/api/internal/session-message';
 const RELAY_TEXT = 'ux first-screen check: one newer event for the stored copy';
 // The run states that a run in flight holds; a run in any other state has ended.
 const IN_FLIGHT = new Set(['queued', 'running']);
+// The catch-up marker: the attribute that the page sets on the chat list when catch-up ends, with the value that means
+// it ended. The recorder reports each set and clear as a catch_up event, and the judge takes the set as the completion
+// signal when #catch-up-line never shows before the first newer frame.
+export const CATCH_UP_MARKER = { attribute: 'data-catch-up', value: 'done' };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -72,9 +77,9 @@ async function pollUntil(check, timeoutMs, message) {
 // globalThis.__firstScreen holds the record: `events`, in the order the page made them, and `done`, which turns true
 // once BOUND_MS has passed since the first paint of message content. Times are the page's performance.now() in ms.
 //
-// Event kinds (see ux-first-screen-judge.mjs for their meaning): paint, list, frame, scroll, line, mark. A run is one
-// MutationObserver callback, so the events one synchronous script run makes share a `run` id.
-function recorder(boundMs) {
+// Event kinds (see ux-first-screen-judge.mjs for their meaning): paint, list, frame, scroll, line, mark, catch_up.
+// A run is one MutationObserver callback, so the events one synchronous script run makes share a `run` id.
+function recorder(boundMs, marker) {
   const record = { events: [], done: false };
   globalThis.__firstScreen = record;
   // A message node is an element that carries a message id or an event index, at any depth of the chat list. An
@@ -104,6 +109,7 @@ function recorder(boundMs) {
   let paintAt = null;
   let lineShown = false;
   let markShown = false;
+  let catchUpDone = false;
   // The list's scroll position after the last run, so a scroll a run made is not recorded again as a scroll.
   let lastTop = 0;
 
@@ -123,6 +129,8 @@ function recorder(boundMs) {
       const outside = new Set();
       for (const rec of batch) {
         if (!container.contains(rec.target)) continue;
+        // The catch-up marker changes no visible content of the list, so its change is the catch_up event below.
+        if (rec.target === container && rec.type === 'attributes' && rec.attributeName === marker.attribute) continue;
         // A child-list change on the list names it only through the elements that are not message nodes. The message
         // nodes it adds or removes are the inserts and rewrites that the key comparison below counts.
         if (rec.target === container && rec.type === 'childList') {
@@ -193,6 +201,13 @@ function recorder(boundMs) {
       markShown = markNow;
       record.events.push({ t, run, kind: 'mark', shown: markNow });
     }
+    const markerChanged = container !== null && batch.some((rec) => rec.target === container
+      && rec.type === 'attributes' && rec.attributeName === marker.attribute);
+    const catchUpNow = container !== null && container.getAttribute(marker.attribute) === marker.value;
+    if (markerChanged && catchUpNow !== catchUpDone) {
+      catchUpDone = catchUpNow;
+      record.events.push({ t, run, kind: 'catch_up', done: catchUpNow });
+    }
   }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
   // A scroll of the list that no run took: a run already accounts for the position it leaves.
@@ -220,7 +235,9 @@ function recorder(boundMs) {
 
 // Installs the recorder on the page of `send`, to run before the page's first navigation.
 export function installRecorder(send, boundMs) {
-  return send('Page.addScriptToEvaluateOnNewDocument', { source: `(${recorder})(${boundMs});` });
+  return send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(${recorder})(${boundMs}, ${JSON.stringify(CATCH_UP_MARKER)});`,
+  });
 }
 
 // Resolves to the record once the recorder reports it done. A page that paints no message content fails after

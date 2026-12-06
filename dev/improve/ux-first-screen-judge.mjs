@@ -12,18 +12,20 @@
 //     requestAnimationFrame callback in that run, and the callback's event is the frame's marker;
 //   - scroll: a scroll position of the chat list (`from`, `to`, in px) and its distance from the bottom
 //     (`bottom_gap_px`). A scroll a run made carries that run's id; a scroll the page made between runs carries none;
-//   - line and mark: #catch-up-line or #freshness-mark shown or hidden (`shown`).
+//   - line and mark: #catch-up-line or #freshness-mark shown or hidden (`shown`);
+//   - catch_up: the catch-up marker on #messages set (`done` true) or cleared (`done` false). A set ends move counting;
+//     it is the completion signal when the line never shows before the first newer frame.
 // Every event that a run produced carries that run's `run` id. One run is one MutationObserver callback: the
 // mutations of one synchronous script run reach a callback together, so a line that leaves and a list that inserts
 // in the same synchronous run share a run id. Events are in the order the page made them, so an event's position in
 // the timeline is its order of arrival.
 //
-// The rule. ux.md's First screen section still states the older reading, that every change after the paint is a
-// finding; ux.md is frozen until plan D lands, and this module applies the reading that replaces it:
+// The rule. This module applies ux.md's First screen section:
 //   1. The first paint is the first paint of message content. A placeholder before it is not a change.
 //   2. After the paint, exactly one insert is allowed. It is an insert of message nodes that shares its run with the
-//      #catch-up-line leaving, and the line was shown before the first newer message-node change and stayed shown
-//      until that run. A rewrite in that run is still a finding.
+//      completion signal. The signal is #catch-up-line leaving, when the line was shown before the first newer
+//      message-node change and stayed shown until that run. When the line was not shown before that change, the signal
+//      is the catch-up marker being set in that run. A rewrite in that run is still a finding.
 //   3. That insert must also have exactly one scroll to the list's bottom in its frame. The frame is the rendering
 //      update that paints the insert, bounded by the frame event of the insert's run. A scroll belongs to the frame when
 //      the timeline records it after the insert and before that frame event: a scroll the insert's run made, or a
@@ -32,11 +34,13 @@
 //      frame, so no scroll belongs to its insert.
 //      A second scroll in the frame, a scroll outside it, or a scroll more than one CSS px above the bottom is a
 //      finding. One CSS px follows turn-engine.js's existing bottom geometry threshold.
-//   4. Every other change after the paint is a finding, named with its kind: an insert outside that run, a rewrite of
-//      an existing message node, another list change (including a non-message element added to the list in the insert's
-//      run), a scroll jump. A change while the line is hidden is marked `hidden`. A newer frame without the line shown
-//      before it is a finding for the missing completion signal.
-//   5. Settled: the quiet window of quietMs starts when the last change, the line's leaving and the mark's clearing
+//   4. When a marker event exists, every other change after the paint and through it is a finding, named with its kind:
+//      an insert outside that run, a rewrite of an existing message node, another list change (including a non-message
+//      element added to the list in the insert's run), or a scroll jump. Later list and scroll changes do not count.
+//      Without a marker event, the existing count continues. A change while the line is hidden is marked `hidden`. A
+//      newer frame with neither the line shown before it nor the catch-up marker set at or before its run is a finding
+//      for the missing completion signal.
+//   5. Settled: the quiet window of quietMs starts when the last change, the completion signal and the mark's clearing
 //      have all happened, and it passes with no change. The mark may clear after the line. A line or mark still shown
 //      at boundMs, or a window that ends after boundMs, is a finding.
 //
@@ -75,13 +79,23 @@ export function judge(record, { quietMs, boundMs }) {
 
   // The runs that hide the line. An insert in one of them is the allowed insert, if the line showed before it.
   const hideRuns = new Set(events.filter((event) => event.kind === 'line' && !event.shown).map((event) => event.run));
+  // The runs that set the catch-up marker. When the line never showed before the first newer frame, an insert in one of
+  // them is the allowed insert.
+  const markerEvents = events.filter((event) => event.kind === 'catch_up' && event.done);
+  const markerRuns = new Set(markerEvents.map((event) => event.run));
+  const markerIndex = events.findIndex((event) => event.kind === 'catch_up' && event.done);
 
   let lineShown = false;
   let lineSeen = false;
   let firstNewerFrameSeen = false;
   let lineShownBeforeFirstNewerFrame = false;
+  let lineEverShownBeforeFirstNewerFrame = false;
   let lineLeftBeforeAllowedInsert = false;
   let lineLeftAt = null;
+  let markerShown = false;
+  let markerSetByFirstNewerFrame = false;
+  let markerSetBeforeAllowedInsert = false;
+  let markerSetAt = null;
   let markShown = false;
   let markSeen = false;
   let markClearedAt = null;
@@ -93,12 +107,26 @@ export function judge(record, { quietMs, boundMs }) {
 
   events.forEach((event, index) => {
     if (event.kind === 'line') {
-      if (event.shown) lineSeen = true;
-      else {
+      if (event.shown) {
+        lineSeen = true;
+        if (!firstNewerFrameSeen) lineEverShownBeforeFirstNewerFrame = true;
+      } else {
         lineLeftAt = rel(event.t);
-        if (firstNewerFrameSeen && allowedInsertAt === null) lineLeftBeforeAllowedInsert = true;
+        if (firstNewerFrameSeen && allowedInsertAt === null && lineShownBeforeFirstNewerFrame) {
+          lineLeftBeforeAllowedInsert = true;
+        }
       }
       lineShown = event.shown;
+      return;
+    }
+    if (event.kind === 'catch_up') {
+      markerShown = event.done;
+      if (event.done) {
+        markerSetAt = rel(event.t);
+        if (firstNewerFrameSeen && allowedInsertAt === null && !lineShownBeforeFirstNewerFrame) {
+          markerSetBeforeAllowedInsert = true;
+        }
+      }
       return;
     }
     if (event.kind === 'mark') {
@@ -107,6 +135,7 @@ export function judge(record, { quietMs, boundMs }) {
       markShown = event.shown;
       return;
     }
+    if (markerIndex !== -1 && index > markerIndex) return;
     if (index <= paintIndex) return;
     if (event.kind === 'list') {
       // The line's state before this run: its own line transition comes after this event in the timeline.
@@ -116,10 +145,15 @@ export function judge(record, { quietMs, boundMs }) {
       if ((event.inserted > 0 || event.rewritten > 0) && !firstNewerFrameSeen) {
         firstNewerFrameSeen = true;
         lineShownBeforeFirstNewerFrame = shownBeforeRun;
+        markerSetByFirstNewerFrame = !lineEverShownBeforeFirstNewerFrame
+          && (markerShown || markerRuns.has(event.run));
       }
       if (event.inserted > 0) {
-        if (lineShownBeforeFirstNewerFrame && !lineLeftBeforeAllowedInsert && shownBeforeRun
-          && hideRuns.has(event.run) && allowedInsertAt === null) {
+        const lineCompletes = lineShownBeforeFirstNewerFrame && !lineLeftBeforeAllowedInsert && shownBeforeRun
+          && hideRuns.has(event.run);
+        const markerCompletes = !lineEverShownBeforeFirstNewerFrame && !markerSetBeforeAllowedInsert
+          && markerRuns.has(event.run);
+        if ((lineCompletes || markerCompletes) && allowedInsertAt === null) {
           allowedInsertAt = atMs;
           allowedInsertEvent = event;
           allowedInsertIndex = index;
@@ -167,7 +201,9 @@ export function judge(record, { quietMs, boundMs }) {
   changes.sort((left, right) => left.at_ms - right.at_ms);
 
   const lastChangeAt = changes.length > 0 ? changes[changes.length - 1].at_ms : 0;
-  const quietFrom = Math.max(lastChangeAt, allowedScroll?.at_ms ?? 0, lineLeftAt ?? 0, markClearedAt ?? 0);
+  const quietFrom = Math.max(
+    lastChangeAt, allowedScroll?.at_ms ?? 0, lineLeftAt ?? 0, markClearedAt ?? 0, markerSetAt ?? 0,
+  );
   const settledAt = lineShown || markShown ? null : quietFrom + quietMs;
   const settledWithinBound = settledAt !== null && settledAt <= boundMs ? settledAt : null;
 
@@ -175,11 +211,15 @@ export function judge(record, { quietMs, boundMs }) {
   if (changes.length > 0) {
     reasons.push(`the first screen changed ${changes.length} times after its first paint: ${summarize(changes)}`);
   }
-  if (firstNewerFrameSeen && !lineShownBeforeFirstNewerFrame) {
-    reasons.push('missing completion signal: #catch-up-line was not shown before the first newer frame');
+  if (firstNewerFrameSeen && !lineShownBeforeFirstNewerFrame && !markerSetByFirstNewerFrame) {
+    reasons.push('missing completion signal: neither #catch-up-line was shown before the first newer frame nor the '
+      + 'catch-up marker was set at or before it');
   }
   if (lineLeftBeforeAllowedInsert) {
     reasons.push('the completion line left before the one-step insert in its render run');
+  }
+  if (markerSetBeforeAllowedInsert) {
+    reasons.push('the catch-up marker was set before the one-step insert in its render run');
   }
   if (allowedInsertEvent !== null && allowedScroll === null) {
     reasons.push('the one-step insert had no scroll to the bottom in its render frame');
@@ -206,6 +246,7 @@ export function judge(record, { quietMs, boundMs }) {
       association: allowedScroll.event.run === allowedInsertEvent.run ? 'same_run' : 'same_frame',
     },
     completion_line: { seen: lineSeen, shown_at_end: lineShown, left_at_ms: lineLeftAt },
+    completion_marker: { set_at_ms: markerSetAt },
     completion_mark: { seen: markSeen, shown_at_end: markShown, cleared_at_ms: markClearedAt },
     changes,
     verdict: reasons.length === 0 ? 'settled' : 'finding',

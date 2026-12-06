@@ -1,4 +1,4 @@
-// The first-screen verdict on a real recorded timeline. The fixture,
+// The first-screen verdict on real recorded timelines. The fixture,
 // fixtures/ux-first-screen/timeline-c22eda4de2.json, is the timeline that first-screen-side.sh wrote on host3 at
 // origin/main c22eda4de2: the side's output is
 // ~/improve/ux/evidence/20261205T0538Z-firstscreen-scroll-amend/side-output-20261205T054535Z-PaSorO. Each case takes
@@ -27,12 +27,28 @@ const FIXTURE = path.join(
 
 const recorded = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
 const recordedEvents = recorded.sizes.find((size) => size.size === '1536x900').events;
+const ROUND4_FIXTURE = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'ux-first-screen',
+  'round4-long-session-699327acea.json',
+);
+const round4Recording = JSON.parse(fs.readFileSync(ROUND4_FIXTURE, 'utf8'));
 const paintIndex = recordedEvents.findIndex((event) => event.kind === 'paint');
 const lineLeave = recordedEvents.find((event) => event.kind === 'line' && !event.shown);
 const leaveRun = lineLeave.run;
 
 const judgeEvents = (events) => judge({ events }, { quietMs: QUIET_MS, boundMs: BOUND_MS });
 const countKind = (verdict, kind) => verdict.changes.filter((change) => change.kind === kind).length;
+const paint = { t: 0, run: 1, kind: 'paint', paint_kind: 'copy' };
+const markerCatchUp = (t = 12, run = 2) => ({ t, run, kind: 'catch_up', done: true });
+const allowedCatchUp = () => [
+  paint,
+  { t: 10, run: 2, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+  { t: 11, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+  markerCatchUp(),
+  { t: 13, run: 2, kind: 'frame' },
+];
 
 // The recording predates the recorder's list-level naming: its `outside` entries name #messages for each insert's own
 // list record, so its list changes are not counted here. The rewrites, scroll jumps and inserts it names are unchanged.
@@ -157,4 +173,103 @@ test('the relay wait sees a queued run that never started, on a later page, and 
   } finally {
     server.close();
   }
+});
+
+// The catch-up marker completes an insert only in the insert's own run. Here it is set one run after the insert, so the
+// insert stays a change and the first newer frame has no completion signal.
+test('a catch-up marker set in a run after the insert does not complete it', () => {
+  const insert = recordedEvents.find((event, index) => index > paintIndex && event.kind === 'list');
+  const verdict = judgeEvents([
+    ...recordedEvents.slice(0, paintIndex + 1),
+    { ...insert, inserted: 1, rewritten: 0, rewritten_keys: [], outside: [], run: 900 },
+    { t: insert.t + 1, run: 901, kind: 'catch_up', done: true },
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['insert']);
+  assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+});
+
+test('a catch-up marker cannot replace a line that showed before the first newer frame', () => {
+  const paint = recordedEvents[paintIndex];
+  const t = paint.t + 10;
+  const run = 900;
+  const verdict = judgeEvents([
+    paint,
+    { t: t - 2, run: run - 1, kind: 'line', shown: true },
+    { t: t - 1, run: run - 1, kind: 'line', shown: false },
+    { t, run, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+    { t: t + 0.1, run, kind: 'catch_up', done: true },
+    { t: t + 0.2, run, kind: 'scroll', from: 0, to: 10, bottom_gap_px: 0 },
+    { t: t + 0.3, run, kind: 'frame' },
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['insert']);
+  assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+});
+
+test('a move after the marker does not count when the earlier insert and scroll are allowed', () => {
+  const events = [
+    ...allowedCatchUp(),
+    { t: 20, kind: 'scroll', from: 400, to: 350, bottom_gap_px: 50 },
+    { t: 21, run: 3, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+  ];
+  const verdict = judgeEvents(events);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+  assert.equal(verdict.allowed_scroll.association, 'same_run');
+});
+
+test('the real round-four 859x826 recording ignores moves after its marker', () => {
+  const events = round4Recording.sizes.find((size) => size.size === '859x826').events;
+  const paintIndex = events.findIndex((event) => event.kind === 'paint');
+  const markerIndex = events.findIndex((event) => event.kind === 'catch_up' && event.done);
+  const paintRun = events[paintIndex].run;
+  const beforeMarker = events.slice(paintIndex + 1, markerIndex);
+  const preMarkerMoves = beforeMarker.filter((event) =>
+    (event.kind === 'list' || event.kind === 'scroll') && (event.kind !== 'scroll' || event.run !== paintRun));
+  const afterMarker = events.slice(markerIndex + 1);
+  const postMarkerMoves = afterMarker.filter((event) => event.kind === 'list' || event.kind === 'scroll');
+  assert.ok(Number.isFinite(events[markerIndex].t));
+  assert.ok(Number.isInteger(events[markerIndex].run));
+  assert.deepEqual(preMarkerMoves, []);
+  assert.ok(postMarkerMoves.length > 0);
+  const verdict = judgeEvents(events);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+});
+
+test('an extra scroll before the marker remains a finding', () => {
+  const events = allowedCatchUp();
+  events.splice(3, 0, { t: 11.5, run: 2, kind: 'scroll', from: 400, to: 100, bottom_gap_px: 300 });
+  const verdict = judgeEvents(events);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(countKind(verdict, 'scroll'), 1);
+});
+
+test('a newer frame with neither the line nor the marker remains a missing-signal finding', () => {
+  const events = [
+    paint,
+    { t: 10, run: 2, kind: 'list', inserted: 1, rewritten: 0, rewritten_keys: [], outside: [] },
+    { t: 11, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+    { t: 12, run: 2, kind: 'frame' },
+  ];
+  const verdict = judgeEvents(events);
+  assert.equal(verdict.verdict, 'finding');
+  assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+});
+
+test('a bad move before the marker remains a finding when a later move is ignored', () => {
+  const events = [
+    paint,
+    { t: 10, run: 2, kind: 'list', inserted: 1, rewritten: 1, rewritten_keys: ['id:changed'], outside: [] },
+    { t: 11, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+    markerCatchUp(),
+    { t: 13, run: 2, kind: 'frame' },
+    { t: 20, kind: 'scroll', from: 400, to: 350, bottom_gap_px: 50 },
+  ];
+  const verdict = judgeEvents(events);
+  assert.equal(verdict.verdict, 'finding');
+  assert.deepEqual(verdict.changes.map((change) => change.kind), ['rewrite']);
 });

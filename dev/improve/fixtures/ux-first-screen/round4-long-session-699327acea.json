@@ -1,0 +1,931 @@
+{
+  "view": "/?session=0c7b490e-a5da-4707-81be-0a8fe683be20",
+  "quiet_ms": 3000,
+  "bound_ms": 30000,
+  "sizes": [
+    {
+      "size": "1920x955",
+      "events_before_relay": 7941,
+      "events_after_relay": 7943,
+      "paint_ms": 137.4,
+      "paint_kind": "copy",
+      "settled_at_ms": 3096.7,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 66.6
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 96.7
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 42,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 76.5,
+          "run": 78,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 137.4,
+          "run": 81,
+          "kind": "list",
+          "inserted": 20,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 137.4,
+          "run": 81,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 137.4,
+          "run": 81,
+          "kind": "scroll",
+          "from": 0,
+          "to": 1514,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 137.4,
+          "run": 81,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 168.4,
+          "run": 81,
+          "kind": "frame"
+        },
+        {
+          "t": 204,
+          "run": 88,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 234.1,
+          "run": 93,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 2039,
+          "run": 100,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 2039,
+          "run": 100,
+          "kind": "scroll",
+          "from": 1514,
+          "to": 1620,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 2046.4,
+          "run": 100,
+          "kind": "frame"
+        },
+        {
+          "t": 2566.8,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 2566.8,
+          "run": 101,
+          "kind": "scroll",
+          "from": 1620,
+          "to": 1726,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 2580.3,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 2712.8,
+          "kind": "scroll",
+          "from": 1726,
+          "to": 1776,
+          "bottom_gap_px": 0
+        }
+      ]
+    },
+    {
+      "size": "2560x955",
+      "events_before_relay": 7949,
+      "events_after_relay": 7951,
+      "paint_ms": 125.5,
+      "paint_kind": "copy",
+      "settled_at_ms": 3102.6,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 69.6
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 102.6
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 46.2,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 75.8,
+          "run": 78,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 125.5,
+          "run": 80,
+          "kind": "list",
+          "inserted": 21,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 125.5,
+          "run": 80,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 125.5,
+          "run": 80,
+          "kind": "scroll",
+          "from": 0,
+          "to": 1594,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 125.5,
+          "run": 80,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 154.5,
+          "run": 80,
+          "kind": "frame"
+        },
+        {
+          "t": 195.1,
+          "run": 88,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 228.1,
+          "run": 93,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 962.6,
+          "run": 100,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 962.6,
+          "run": 100,
+          "kind": "scroll",
+          "from": 1594,
+          "to": 1700,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 967,
+          "run": 100,
+          "kind": "frame"
+        },
+        {
+          "t": 1430.9,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 1430.9,
+          "run": 101,
+          "kind": "scroll",
+          "from": 1700,
+          "to": 1806,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 1433.6,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 1616.7,
+          "kind": "scroll",
+          "from": 1806,
+          "to": 1856,
+          "bottom_gap_px": 0
+        }
+      ]
+    },
+    {
+      "size": "3840x955",
+      "events_before_relay": 7957,
+      "events_after_relay": 7959,
+      "paint_ms": 152.4,
+      "paint_kind": "copy",
+      "settled_at_ms": 3104.3,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 69.7
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 104.3
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 48.7,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 97.5,
+          "run": 76,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 152.4,
+          "run": 81,
+          "kind": "list",
+          "inserted": 22,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 152.4,
+          "run": 81,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 152.4,
+          "run": 81,
+          "kind": "scroll",
+          "from": 0,
+          "to": 1690,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 152.4,
+          "run": 81,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 181.9,
+          "run": 81,
+          "kind": "frame"
+        },
+        {
+          "t": 222.1,
+          "run": 88,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 256.7,
+          "run": 91,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 909.7,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 909.7,
+          "run": 101,
+          "kind": "scroll",
+          "from": 1690,
+          "to": 1796,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 918.6,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 1372,
+          "run": 102,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 1372,
+          "run": 102,
+          "kind": "scroll",
+          "from": 1796,
+          "to": 1902,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 1396.1,
+          "run": 102,
+          "kind": "frame"
+        },
+        {
+          "t": 1518.3,
+          "kind": "scroll",
+          "from": 1902,
+          "to": 1952,
+          "bottom_gap_px": 0
+        }
+      ]
+    },
+    {
+      "size": "859x826",
+      "events_before_relay": 7965,
+      "events_after_relay": 7967,
+      "paint_ms": 115.1,
+      "paint_kind": "copy",
+      "settled_at_ms": 3098.6,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 98.6
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 98.6
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 29.6,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 61.5,
+          "run": 76,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 115.1,
+          "run": 80,
+          "kind": "list",
+          "inserted": 21,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 115.1,
+          "run": 80,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 115.1,
+          "run": 80,
+          "kind": "scroll",
+          "from": 0,
+          "to": 2099,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 115.1,
+          "run": 80,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 142.1,
+          "run": 80,
+          "kind": "frame"
+        },
+        {
+          "t": 213.7,
+          "run": 90,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 213.7,
+          "run": 90,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 885.4,
+          "run": 100,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 885.4,
+          "run": 100,
+          "kind": "scroll",
+          "from": 2099,
+          "to": 2205,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 887.9,
+          "run": 100,
+          "kind": "frame"
+        },
+        {
+          "t": 1343.6,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 1343.6,
+          "run": 101,
+          "kind": "scroll",
+          "from": 2205,
+          "to": 2327,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 1383.7,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 1487.8,
+          "kind": "scroll",
+          "from": 2327,
+          "to": 2377,
+          "bottom_gap_px": 0
+        }
+      ]
+    },
+    {
+      "size": "954x730",
+      "events_before_relay": 7973,
+      "events_after_relay": 7975,
+      "paint_ms": 170.5,
+      "paint_kind": "copy",
+      "settled_at_ms": 3107.2,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 34.8
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 107.2
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 47.2,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 87.8,
+          "run": 77,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 120.2,
+          "run": 81,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 170.5,
+          "run": 82,
+          "kind": "list",
+          "inserted": 24,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 170.5,
+          "run": 82,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 170.5,
+          "run": 82,
+          "kind": "scroll",
+          "from": 0,
+          "to": 2379,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 172.7,
+          "run": 82,
+          "kind": "frame"
+        },
+        {
+          "t": 205.3,
+          "run": 88,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 277.7,
+          "run": 99,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 905.5,
+          "run": 100,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 905.5,
+          "run": 100,
+          "kind": "scroll",
+          "from": 2379,
+          "to": 2485,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 906.1,
+          "run": 100,
+          "kind": "frame"
+        },
+        {
+          "t": 1347.2,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 1347.2,
+          "run": 101,
+          "kind": "scroll",
+          "from": 2485,
+          "to": 2591,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 1354.5,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 1487.8,
+          "kind": "scroll",
+          "from": 2591,
+          "to": 2641,
+          "bottom_gap_px": 0
+        }
+      ]
+    },
+    {
+      "size": "411x830",
+      "events_before_relay": 7981,
+      "events_after_relay": 7983,
+      "paint_ms": 133.2,
+      "paint_kind": "copy",
+      "settled_at_ms": 3068.1,
+      "changes_after_paint": 0,
+      "allowed_insert_ms": null,
+      "allowed_scroll": null,
+      "completion_line": {
+        "seen": false,
+        "shown_at_end": false,
+        "left_at_ms": null
+      },
+      "completion_marker": {
+        "set_at_ms": 49.9
+      },
+      "completion_mark": {
+        "seen": true,
+        "shown_at_end": false,
+        "cleared_at_ms": 68.1
+      },
+      "changes": [],
+      "verdict": "settled",
+      "reasons": [],
+      "events": [
+        {
+          "t": 46.9,
+          "run": 10,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden"
+          ]
+        },
+        {
+          "t": 79,
+          "run": 78,
+          "kind": "list",
+          "inserted": 0,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4"
+          ]
+        },
+        {
+          "t": 133.2,
+          "run": 81,
+          "kind": "list",
+          "inserted": 23,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": [
+            "div#streaming-msg.hidden",
+            "div#switch-placeholder.px-4",
+            "div.hidden",
+            "div#load-more-sentinel.flex"
+          ]
+        },
+        {
+          "t": 133.2,
+          "run": 81,
+          "kind": "paint",
+          "paint_kind": "copy"
+        },
+        {
+          "t": 133.2,
+          "run": 81,
+          "kind": "scroll",
+          "from": 0,
+          "to": 3179,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 133.2,
+          "run": 81,
+          "kind": "mark",
+          "shown": true
+        },
+        {
+          "t": 156.3,
+          "run": 81,
+          "kind": "frame"
+        },
+        {
+          "t": 183.1,
+          "run": 88,
+          "kind": "catch_up",
+          "done": true
+        },
+        {
+          "t": 201.3,
+          "run": 91,
+          "kind": "mark",
+          "shown": false
+        },
+        {
+          "t": 923.1,
+          "run": 100,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 923.1,
+          "run": 100,
+          "kind": "scroll",
+          "from": 3179,
+          "to": 3349,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 923.6,
+          "run": 100,
+          "kind": "frame"
+        },
+        {
+          "t": 1339.8,
+          "run": 101,
+          "kind": "list",
+          "inserted": 1,
+          "rewritten": 0,
+          "rewritten_keys": [],
+          "outside": []
+        },
+        {
+          "t": 1339.8,
+          "run": 101,
+          "kind": "scroll",
+          "from": 3349,
+          "to": 3519,
+          "bottom_gap_px": 0
+        },
+        {
+          "t": 1340.2,
+          "run": 101,
+          "kind": "frame"
+        },
+        {
+          "t": 1504.6,
+          "kind": "scroll",
+          "from": 3519,
+          "to": 3593,
+          "bottom_gap_px": 0
+        }
+      ]
+    }
+  ]
+}

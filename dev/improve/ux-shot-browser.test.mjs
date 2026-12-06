@@ -13,7 +13,7 @@ import { test } from 'node:test';
 
 import { DESKTOP, TOUCH } from './ux-input-profile-expected.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
-import { cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
+import { CATCH_UP_MARKER, cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
 import { KEY, gatedServer, originOf, pageServer } from './ux-shot-fixture.mjs';
 import { evaluate, launchChrome, launchChromeOnProfile, pinnedBrowser, shootView } from './ux-shot.mjs';
 
@@ -125,8 +125,30 @@ const COMPLETION_FIXTURES = {
   list.scrollTop = list.scrollHeight;`),
 };
 
+// The marker completion fixtures. The line has its `hidden` class from the first paint, so it never shows. 500 ms after
+// the paint, one task inserts rows 21 to 25 and, when `marked`, sets the catch-up marker on the list, as the page does
+// when catch-up ends; the fixture's own script then does the one thing its name says, in that task.
+const NEVER_SHOWN_LINE = '<div id="catch-up-line" class="hidden" style="height:20px">Caught up</div>';
+const markerPage = (marked, after) => fixturePage(`${NEVER_SHOWN_LINE}${COMPLETION_LIST}`, `setTimeout(() => {
+  const list = document.getElementById('messages');
+  list.insertAdjacentHTML('beforeend', ${JSON.stringify(rowsOf(21, 25))});
+  ${marked ? `list.setAttribute('${CATCH_UP_MARKER.attribute}', '${CATCH_UP_MARKER.value}');` : ''}
+  ${after}
+}, 500);`);
+
+const MARKER_FIXTURES = {
+  // Sets the marker and scrolls to the bottom in the insert's task: the marker and the scroll share the insert's run.
+  '/marker-completion-bottom': markerPage(true, 'list.scrollTop = list.scrollHeight;'),
+  // Scrolls to 100 px in a microtask after the marker's MutationObserver callback.
+  '/marker-completion-second-scroll': markerPage(true, `list.scrollTop = list.scrollHeight;
+  Promise.resolve().then(() => { list.scrollTop = 100; });`),
+  // Neither the line nor the marker: the insert and its bottom scroll, with no completion signal.
+  '/completion-neither': markerPage(false, 'list.scrollTop = list.scrollHeight;'),
+};
+
 const FIRST_SCREEN_FIXTURES = {
   ...COMPLETION_FIXTURES,
+  ...MARKER_FIXTURES,
   // Paints once and stays: no change after its first paint.
   '/still': fixturePage(listOf(1, 5)),
   // Gains rows 500 ms after the paint, below the first screen's rows.
@@ -221,6 +243,7 @@ test('the first-screen recorder passes one insert whose bottom scroll lands in t
   assert.equal(verdict.changes_after_paint, 0);
   assert.equal(verdict.allowed_scroll.association, 'same_run');
   assert.equal(verdict.completion_line.left_at_ms, verdict.allowed_insert_ms);
+  assert.ok(!verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
 }));
 
 test('the first-screen recorder flags a bottom scroll that lands in the frame after the insert\'s frame', {
@@ -271,6 +294,50 @@ test('the first-screen recorder flags a non-message element added to the list in
   const listChanges = verdict.changes.filter((change) => change.kind === 'list');
   assert.equal(listChanges.length, 1);
   assert.deepEqual(listChanges[0].targets, ['div#load-more-sentinel.flex']);
+}));
+
+// The catch-up marker is the completion signal when the line never shows. Its set is an event of the insert's run, not
+// a change to the list, so the insert with its bottom scroll passes.
+test('the first-screen recorder passes one insert whose run sets the catch-up marker, with the line never shown', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/marker-completion-bottom');
+  const markerEvent = record.events.find((event) => event.kind === 'catch_up' && event.done);
+  const insertEvent = record.events.find((event) => event.kind === 'list' && event.inserted > 0
+    && event.run === markerEvent.run);
+  assert.ok(Number.isFinite(markerEvent.t));
+  assert.equal(markerEvent.run, insertEvent.run);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+  assert.equal(verdict.completion_line.seen, false);
+  assert.equal(verdict.allowed_scroll.association, 'same_run');
+  assert.equal(verdict.completion_marker.set_at_ms, verdict.allowed_insert_ms);
+  assert.ok(!verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+}));
+
+test('the first-screen recorder ignores a scroll recorded after the marker callback', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/marker-completion-second-scroll');
+  const markerIndex = record.events.findIndex((event) => event.kind === 'catch_up' && event.done);
+  const lateScrollIndex = record.events.findIndex((event, index) => index > markerIndex
+    && event.kind === 'scroll' && event.to === 100);
+  assert.ok(markerIndex >= 0);
+  assert.ok(lateScrollIndex > markerIndex);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.changes_after_paint, 0);
+}));
+
+test('the first-screen recorder flags an insert with neither the line nor the marker', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const verdict = judgeFixture(await recordFixture(browser, origin, '/completion-neither'));
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  assert.equal(verdict.completion_marker.set_at_ms, null);
+  assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
 }));
 
 // A page's stored copy survives two launches only when the launches share one profile and the first one closes

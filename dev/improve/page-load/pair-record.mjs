@@ -16,15 +16,23 @@
 //   devtools_requests           every DevTools request of the navigation, in the order DevTools sent it: request_id,
 //                               url, method, loader_id, start_ms, wall_time_ms, from_disk_cache, from_service_worker,
 //                               end_event ('Network.loadingFinished', 'Network.loadingFailed' or null), end_ms
-//   devtools_netlog_pairs       the pair that the matching gives each DevTools request it pairs: request_id,
+//   devtools_netlog_pairs       the pair that the matching gives each own-loader DevTools request it pairs: request_id,
 //                               netlog_source_id, devtools_start_ms, netlog_begin_ms, raw_delta_ms, candidate_count
-//   unpaired_devtools_requests  each DevTools request the matching does not pair: request_id, url, and reason, the
-//                               matching's own report ('absent', the nearest NetLog request with its differences, or
-//                               the refusal the matching raises for it)
+//   unpaired_devtools_requests  each own-loader DevTools request the matching does not pair: request_id, url, and
+//                               reason, the matching's own report ('absent', the nearest NetLog request with its
+//                               differences, or the refusal the matching raises for it)
+//
+// A DevTools request of another loader is neither a pair nor unpaired: the navigation excludes it. Its one row, an
+// `excluded-loader-request` row, is listed by excludedLoaderRowsOf below.
 //   median_pairs                the equal-count pairs whose raw deltas the clock median is taken over: url, method,
 //                               raw_delta_ms, the document's pair first
 
-import { missReportOf, pairingOf, startDifferenceOf } from './devtools-netlog-correlation.mjs';
+import path from 'node:path';
+
+import {
+  isOwnLoader, excludedRequestsOf, missReportOf, nearestNetlogRequestOf, pairingOf, startDifferenceOf,
+} from './devtools-netlog-correlation.mjs';
+import { endStateOf } from './netlog-page-load-interval.mjs';
 
 const WILL_BE_SENT = 'Network.requestWillBeSent';
 
@@ -101,6 +109,7 @@ export function navigationRecordOf({ netlog, requests, clock, trace }) {
   for (const request of trace.requests) {
     const event = willBeSentOf(trace, request);
     devtoolsRequests.push(devtoolsRequestOf(request, event));
+    if (!isOwnLoader(request, trace)) continue;
     const match = matchOf(request, event, requests, clock);
     if (match.pair === undefined) {
       unpaired.push(match.unpaired);
@@ -117,4 +126,26 @@ export function navigationRecordOf({ netlog, requests, clock, trace }) {
     unpaired_devtools_requests: unpaired,
     median_pairs: clock.pairs.map((pair) => ({ url: pair.href, method: pair.method, raw_delta_ms: pair.rawMs })),
   };
+}
+
+// The side output's rows for the excluded requests of a navigation, one row per request in trace order. A row names its
+// navigation, URL path, request id, loader id suffix (the loader id's last 8 characters) and its NetLog result: the
+// source id and end state of the NetLog request nearest the request's start, or null for both when none lies within the
+// pairing tolerance. A row is neither a count nor a pair.
+export function excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock, trace }) {
+  return excludedRequestsOf(trace).map((request) => {
+    const netlogRequest = nearestNetlogRequestOf(request, requests, clock);
+    return {
+      record: 'excluded-loader-request',
+      page,
+      class: kind,
+      netlog: path.basename(file),
+      navigation: clock.navigation,
+      url_path: new URL(request.href).pathname,
+      request_id: request.requestId,
+      loader_id_suffix: request.loaderId.slice(-8),
+      netlog_source_id: netlogRequest === null ? null : netlogRequest.sourceId,
+      netlog_end_state: netlogRequest === null ? null : endStateOf(netlog, netlogRequest.sourceId),
+    };
+  });
 }

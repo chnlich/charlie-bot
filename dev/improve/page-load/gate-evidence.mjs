@@ -134,13 +134,15 @@ function roundDeep(value) {
   return value;
 }
 
-// Writes the matching-delta file of one side. Its rows come in two records, told apart by `record`. A `load` row is a
+// Writes the matching-delta file of one side. Its rows come in three records, told apart by `record`. A `load` row is a
 // navigation's clock: its median offset, pair count, document excess, the count of requests the equal-count rule
 // excluded, the pairs beyond CLOCK_PAIR_REPORT_MS, and the navigation's DevTools requests and pairs (pair-record.mjs).
 // A `request` row is one counted request of one load: its page, class, netlog, load index, URL, match result, the
 // NetLog begin, the DevTools start, their raw difference, their corrected difference and the navigation offset in ms,
 // the candidate count of the DevTools request's pairing, and the host's 1-minute load average and whether another serve
-// trial runs, as they stood when the load settled. A refused run still writes its `load` rows.
+// trial runs, as they stood when the load settled. An `excluded-loader-request` row is one DevTools request of another
+// loader, listed by pair-record.mjs; it is neither a count nor a pair. A refused run still writes its `load` and
+// excluded-loader rows.
 export function writeMatchingDeltas(outDir, label, rows) {
   const text = `${JSON.stringify({ label, rows: roundDeep(rows) }, null, 2)}\n`;
   fs.writeFileSync(path.join(outDir, matchingDeltasNameOf(label)), text);

@@ -22,9 +22,9 @@
 // matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A clock or
 // request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The matching-deltas file holds
 // each navigation's clock (its median offset and pair count), its DevTools requests and DevTools-NetLog pairs
-// (pair-record.mjs), and each counted request's match. Each row carries `kit_revision`, the caller's
-// IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character lowercase hex commit id refuses before it
-// reads a capture or starts a browser.
+// (pair-record.mjs), each counted request's match, and one row for each DevTools request of another loader. Each row
+// carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character
+// lowercase hex commit id refuses before it reads a capture or starts a browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +36,7 @@ import {
   clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS,
 } from './devtools-netlog-correlation.mjs';
 import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
+import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 import { median, sortedCopy } from './statistics.mjs';
@@ -208,7 +209,8 @@ function clockRefusalOf(clock, where) {
 // The clock check of every navigation of the runs. A navigation's clock offset is the median of its raw start deltas,
 // and its gate refuses when it has fewer than MIN_CLOCK_PAIRS pairs or when |offset| is beyond the tolerance. A refusal
 // names the navigation and its pair count or offset, and it writes that navigation's gate dump as it is found. Each
-// navigation adds its load row to `deltaRows` before the check decides, so a refused run keeps the clocks it measured.
+// navigation adds its load row and its excluded-loader rows to `deltaRows` before the check decides, so a refused run
+// keeps the clocks it measured.
 // A run that cannot be read or compared is named in the stop message and writes no dump, because it is not a clock
 // refusal.
 function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
@@ -239,6 +241,7 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
     for (const clock of clocks) {
       const trace = traces[clock.navigation];
       deltaRows.push(clockRowOf({ page, kind, file, clock, host: trace.host, netlog, requests, trace }));
+      deltaRows.push(...excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock, trace }));
       const where = `${kind} navigation ${clock.navigation} in ${base}`;
       observed.push(`${where}: median ${clock.offsetMs.toFixed(3)} ms over ${clock.pairCount} pairs`);
       const failure = clockRefusalOf(clock, where);
@@ -269,8 +272,8 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
 
 // Reads one page's samples from its recorded runs, each { kind, file, traces, loads }: a cold run and a repeat run read
 // their one load, and a warm run reads its measured loads. The clock check of every run comes first, and it adds each
-// navigation's clock row to `deltaRows`. Each read counted request adds its matching delta and its load's host state to
-// `deltaRows`. The samples return by class.
+// navigation's clock row and excluded-loader rows to `deltaRows`. Each read counted request adds its matching delta and
+// its load's host state to `deltaRows`. The samples return by class.
 export function readPageSamples({ page, label, outDir, counting, runs, deltaRows }) {
   verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows });
   const evidence = { outDir, label, page };

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
+import { clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, excludedRequestsOf } from './devtools-netlog-correlation.mjs';
 import { writeMatchingDeltas } from './gate-evidence.mjs';
 import { readPageSamples } from './pageloads.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
@@ -138,14 +138,16 @@ for (const name of NAMES) {
     const firstWillBeSent = fixture.devtools_events.find((event) => event.method === WILL_BE_SENT);
     assert.equal(record.first_request_wall_time_ms, firstWillBeSent.wall_time * 1000);
 
-    // Each pair is the raw delta of its NetLog begin and DevTools start, and each DevTools request is paired or listed.
+    // Each pair is the raw delta of its NetLog begin and DevTools start, and each DevTools request is paired, listed as
+    // unpaired, or excluded as another loader's request.
     const netlogSources = new Set(fixture.netlog.requests.map((request) => request.sourceId));
     for (const pair of record.devtools_netlog_pairs) {
       assert.equal(pair.raw_delta_ms, pair.netlog_begin_ms - pair.devtools_start_ms,
         `${name}: raw delta of ${pair.request_id}`);
       assert.ok(netlogSources.has(pair.netlog_source_id), `${name}: pair names a netlog source of the fixture`);
     }
-    assert.equal(record.devtools_netlog_pairs.length + record.unpaired_devtools_requests.length,
+    const excluded = excludedRequestsOf(tracesOf(fixture)[fixture.navigation]);
+    assert.equal(record.devtools_netlog_pairs.length + record.unpaired_devtools_requests.length + excluded.length,
       record.devtools_requests.length);
     for (const unpaired of record.unpaired_devtools_requests) {
       assert.ok(typeof unpaired.reason === 'string' && unpaired.reason !== '',

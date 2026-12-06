@@ -12,7 +12,7 @@
 
 import {
   beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
-  missReportOf, pairingOf,
+  missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -97,7 +97,7 @@ const isHtmlAnswer = (request) => request.status === 200 && request.mediaType ==
 
 function requestBelongsToNavigation(request, navigation, correlation) {
   const devtoolsRequests = devtoolsRequestsFor(request, correlation);
-  return devtoolsRequests.length === 0 || devtoolsRequests.some(({ request: devtoolsRequest }) => (
+  return !observedBy(request, correlation) || devtoolsRequests.some(({ request: devtoolsRequest }) => (
     devtoolsRequest.loaderId === '' || devtoolsRequest.loaderId === navigation.loaderId
   ));
 }
@@ -239,7 +239,7 @@ export function readLoadFromNetlog(netlog, {
       cacheOnly.set(href, cached);
       return cached;
     }
-    const unobserved = candidates.find((request) => devtoolsRequestsFor(request, correlation).length === 0);
+    const unobserved = candidates.find((request) => !observedBy(request, correlation));
     if (unobserved !== undefined) {
       return completedNetlogRequest(unobserved, path, load, documentPath);
     }
@@ -344,4 +344,16 @@ function cachedRequestOf(request, path, load, documentPath) {
     filteredBytes: 0,
     fromDevToolsCache: true,
   };
+}
+
+// The end state of one NetLog URL request, for the side output: CANCELLED when its events hold a CANCELLED event,
+// FINISHED when they hold its REQUEST_ALIVE end, and OPEN otherwise.
+export function endStateOf(netlog, sourceId) {
+  const eventType = (name) => constantOf(netlog, 'logEventTypes', name);
+  const sourceType = constantOf(netlog, 'logSourceType', 'URL_REQUEST');
+  const phaseEnd = constantOf(netlog, 'logEventPhase', 'PHASE_END');
+  const events = netlog.events.filter((event) => event.source.id === sourceId && event.source.type === sourceType);
+  if (events.some((event) => event.type === eventType('CANCELLED'))) return 'CANCELLED';
+  if (events.some((event) => event.type === eventType('REQUEST_ALIVE') && event.phase === phaseEnd)) return 'FINISHED';
+  return 'OPEN';
 }

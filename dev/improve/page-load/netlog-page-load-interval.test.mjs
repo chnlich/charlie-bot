@@ -384,6 +384,22 @@ test('a late old-loader request does not shadow the current loader response for 
   assert.equal(value.bytes, 359 + 71);
 });
 
+test('a DevTools request without the navigation loader cannot supply the counted response', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 180, filtered: 359 },
+    { path: '/static/app.js', begin: 120, end: 210, filtered: 40 },
+    { path: '/static/app.js', begin: 130, end: 300, filtered: 300 },
+  ]);
+  const [trace] = devtoolsNavigationsOf(netlog);
+  trace.requests.find((request) => request.href === `${ORIGIN}/static/app.js` && request.startMs === 120).loaderId = '';
+  const value = pageLoadFromNetlog(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+    devtoolsNavigations: [trace],
+  });
+  assert.equal(value.interval_ms, 300 - 100);
+  assert.equal(value.bytes, 359 + 300);
+});
+
 test('a navigation preload 204 as the only candidate has no document and is refused by name', () => {
   const netlog = netlogOf([
     { path: '/', begin: 100, end: 117, status: 204 },
@@ -1195,4 +1211,165 @@ test('the base loads pair only URLs with equal DevTools and NetLog counts, plus 
       assert.ok(!unequal.has(pair.href), `${name}: ${pair.href} has unequal counts but is a pair`);
     }
   }
+});
+
+// The loader scope. A navigation counts only the DevTools requests of its own main-frame loader. Each recorded warm
+// session of the chat page is a fixture of navigations 0 to 2 (fixtures/loader-scope/): its NetLog URL requests in
+// those windows, its DevTools requests with their loader ids, and the page's fetch list. Session identifiers use stable
+// redacted-N placeholders, the port is 8443, and the WebSocket token parameter is removed. The earlier loader's
+// requests that DevTools never ended are the ones named here:
+// record A's navigation 1 holds 303964.48 and its navigation 2 holds 303964.117; record B's navigation 1 holds
+// 158601.51 and 158601.53. The fixtures keep no DevTools response status. A static file that a service worker or the
+// cache answered has a headerless NetLog answer, so the counted list of these tests is the document and the API
+// requests: the static files and the voice prefetch are left out.
+const LOADER_FIXTURES = fileURLToPath(new URL('./fixtures/loader-scope/', import.meta.url));
+const loaderScopeOf = (name) => JSON.parse(fs.readFileSync(path.join(LOADER_FIXTURES, name), 'utf8'));
+const apiCountedOf = (fixture) => fixture.fetch_list.map((item) => item.path)
+  .filter((item) => !item.startsWith('/static/'));
+const explainPathOf = (fixture) => fixture.fetch_list.map((item) => item.path)
+  .find((item) => item.startsWith('/static/features/explain/'));
+
+// Reads the warm loads of one netlog through the driver's sample reader, with its side output's matching deltas in
+// `deltaRows`. A refusal throws; the rows it has written stay in `deltaRows`.
+function readWarmLoads({ origin, documentPath, netlog, navigations }, loads, counted, deltaRows) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loader-scope-test-'));
+  try {
+    const file = path.join(dir, `netlog-${EVIDENCE_LABEL}-${EVIDENCE_PAGE}-warm-0.json`);
+    fs.writeFileSync(file, JSON.stringify(netlog));
+    const traces = navigations.map((navigation) => ({ ...navigation, host: FIXTURE_HOST }));
+    return readPageSamples({
+      page: EVIDENCE_PAGE, label: EVIDENCE_LABEL, outDir: dir,
+      counting: { origin, documentPath, counted, background: [] },
+      runs: [{ kind: 'warm', file, traces, loads }], deltaRows,
+    }).warm;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The side output's rows for requests of an earlier loader, one row each, in the fields the tests compare.
+const oldLoaderRowsOf = (deltaRows) => deltaRows.filter((row) => row.record === 'excluded-loader-request')
+  .map(({
+    navigation, url_path: urlPath, request_id: requestId, loader_id_suffix: loader,
+    netlog_source_id: source, netlog_end_state: end,
+  }) => ({ navigation, urlPath, requestId, loader, source, end }));
+const requestRowOf = (deltaRows, urlPart) => {
+  const rows = deltaRows.filter((row) => row.record === 'request' && row.url.includes(urlPart));
+  assert.equal(rows.length, 1, urlPart);
+  return rows[0];
+};
+
+// The earlier loaders' requests of each recorded session, as the side output names them. Record B's 158601.53 is the
+// status request, and its NetLog answer is source 214; source 217 has no DevTools request, so no row names it.
+const RECORD_A_EARLIER_LOADER = [
+  {
+    navigation: 1, urlPath: '/api/concurrency/now', requestId: '303964.48', loader: 'A094B37C', source: 198,
+    end: 'CANCELLED',
+  },
+  {
+    navigation: 2, urlPath: '/api/concurrency/now', requestId: '303964.117', loader: '3F8F34ED', source: 322,
+    end: 'CANCELLED',
+  },
+];
+const RECORD_B_EARLIER_LOADER = [
+  {
+    navigation: 1, urlPath: '/api/concurrency/now', requestId: '158601.51', loader: '9969C5D6', source: 210,
+    end: 'CANCELLED',
+  },
+  {
+    navigation: 1, urlPath: '/api/sessions/status', requestId: '158601.53', loader: '9969C5D6', source: 214,
+    end: 'CANCELLED',
+  },
+];
+
+test('record B, navigation 1 counts its own loader: the earlier loader\'s two requests stay out of its window', () => {
+  const fixture = loaderScopeOf('record-b-chat-warm.json');
+  const deltaRows = [];
+  const [sample] = readWarmLoads(fixture, [1], apiCountedOf(fixture), deltaRows);
+  // The interval runs from the navigation's start to the status request's final byte. The bytes are the routed
+  // document's 86,031 (a 200 HTML answer that the service worker fetched) and the six API answers' 7,124.
+  assert.equal(sample.interval_ms, 19329);
+  assert.equal(sample.bytes, 93155);
+  // Each API path pairs with its own loader's request, not with 158601.51 or 158601.53.
+  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5444810665.462);
+  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5444813634.22);
+  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_B_EARLIER_LOADER);
+});
+
+test('record A, navigation 1 counts its own loader: 303964.48 of the earlier loader stays out of its window', () => {
+  const fixture = loaderScopeOf('record-a-chat-warm.json');
+  const deltaRows = [];
+  const [sample] = readWarmLoads(fixture, [1], apiCountedOf(fixture), deltaRows);
+  // The bytes are the routed document's 85,983 and the six API answers' 7,124.
+  assert.equal(sample.interval_ms, 14161);
+  assert.equal(sample.bytes, 93107);
+  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5428324120.545);
+  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5428327107.805);
+  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+});
+
+test('record A, navigation 2 counts its own loader: 303964.117, of navigation 1\'s loader, stays out', () => {
+  const fixture = loaderScopeOf('record-a-chat-warm.json');
+  const deltaRows = [];
+  const [sample] = readWarmLoads(fixture, [2], apiCountedOf(fixture), deltaRows);
+  assert.equal(sample.interval_ms, 17132);
+  assert.equal(sample.bytes, 93107);
+  assert.equal(requestRowOf(deltaRows, '/api/concurrency/now').devtools_start_ms, 5428343966.269);
+  assert.equal(requestRowOf(deltaRows, '/api/sessions/status').devtools_start_ms, 5428346932.786);
+  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+});
+
+// Record A's navigation 1 has two explain.js requests of its own loader, 303964.69 and 303964.75, and each lies
+// within 3 ms of two NetLog requests (sources 212 and 215). The two-candidate rule refuses that, and the change leaves
+// the rule as it is. The side output still lists the earlier loader's request, because the rows are written first.
+test('record A, navigation 1: explain.js still refuses by the two-candidate rule, and 303964.48 stays listed', () => {
+  const fixture = loaderScopeOf('record-a-chat-warm.json');
+  const deltaRows = [];
+  assert.throws(
+    () => readWarmLoads(fixture, [1], [...apiCountedOf(fixture), explainPathOf(fixture)], deltaRows),
+    /explain\.js\?v=-8083b0c134bb has 2 candidate netlog requests, and 2 of them pair within 3 ms, not exactly one/,
+  );
+  assert.deepEqual(oldLoaderRowsOf(deltaRows), RECORD_A_EARLIER_LOADER);
+});
+
+test('a counted request of the navigation with no end event refuses the load, and the refusal names it', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 180, filtered: 359 },
+    { path: '/static/app.js', begin: 120, end: 300, filtered: 300 },
+  ]);
+  const [trace] = devtoolsNavigationsOf(netlog);
+  trace.requests.find((request) => request.href === `${ORIGIN}/static/app.js`).endMs = null;
+  assert.throws(() => pageLoadFromNetlog(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: ['/', '/static/app.js'], background: [], load: 0,
+    devtoolsNavigations: [trace],
+  }), (error) => error.gate?.kind === 'match' && error.message.includes('/static/app.js')
+    && error.message.includes('has no end event') && error.message.includes('navigation 0'));
+});
+
+test('an earlier loader\'s request with no NetLog answer is listed with no NetLog result, and is not counted', () => {
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 180, filtered: 359 },
+    { path: '/static/a.js', begin: 120, end: 200, filtered: 40 },
+    { path: '/static/b.js', begin: 130, end: 210, filtered: 50 },
+    { path: '/', begin: 400, end: 480, filtered: 359 },
+    { path: '/static/a.js', begin: 420, end: 500, filtered: 40 },
+    { path: '/static/b.js', begin: 430, end: 510, filtered: 50 },
+  ]);
+  const navigations = devtoolsNavigationsOf(netlog);
+  // An unanswered request of navigation 0's loader, in navigation 1's DevTools trace, with no NetLog request at all.
+  navigations[1].requests.push({
+    requestId: 'stale-api', loaderId: navigations[0].loaderId, href: `${ORIGIN}/api/stale`, method: GET, type: 'XHR',
+    startMs: 450, endMs: null, status: null, fromServiceWorker: false, serviceWorkerResponseSource: null,
+    fromDiskCache: false, fromPrefetchCache: false, servedFromCache: false, finished: false, failed: false,
+  });
+  const deltaRows = [];
+  const [sample] = readWarmLoads({ origin: ORIGIN, documentPath: '/', netlog, navigations }, [1],
+    ['/', '/static/a.js', '/static/b.js'], deltaRows);
+  // Navigation 1 ends with its last counted request at 510 ms, from its start at 400 ms; the stale request adds
+  // nothing.
+  assert.equal(sample.interval_ms, 110);
+  assert.equal(sample.bytes, 359 + 40 + 50);
+  assert.deepEqual(oldLoaderRowsOf(deltaRows), [{
+    navigation: 1, urlPath: '/api/stale', requestId: 'stale-api', loader: 'loader-0', source: null, end: null,
+  }]);
 });

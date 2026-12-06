@@ -5,8 +5,9 @@
 // A DevTools request pairs with a NetLog request through its candidates: the NetLog requests with its URL and its
 // method whose first event starts no earlier than the DevTools start minus the pairing tolerance, and no later than the
 // DevTools end plus the pairing tolerance, with DevTools times corrected by the navigation's clock offset. A candidate
-// also starts before the next navigation starts, when there is a next navigation. A DevTools request with no end event
-// refuses the load. One candidate pairs whatever its corrected difference. Two or more candidates pair only when
+// also starts before the next navigation starts, when there is a next navigation. A DevTools request of its
+// navigation's own loader with no end event refuses the load; a request of another loader is excluded and never pairs
+// (isOwnLoader). One candidate pairs whatever its corrected difference. Two or more candidates pair only when
 // exactly one of them has a corrected difference below the pairing tolerance; any other count refuses the load.
 
 import { median } from './statistics.mjs';
@@ -199,14 +200,14 @@ export function missReportOf(devtoolsRequest, netlogRequests, clock) {
     + `${nearest.correctedMs.toFixed(REPORT_DECIMALS)} ms, outside the candidate window`;
 }
 
-// The DevTools requests that pair with a NetLog request, across all observed navigations, each with its start
-// difference, its navigation's index and the candidate count of its pairing. `correlation` holds the load's NetLog
-// requests, its DevTools navigations and their clocks, where clocks[index] is the clock of devtoolsNavigations[index].
-// Multiple events may describe the same start; callers use the loader ids to decide whether any observation belongs to
-// the navigation.
+// The own-loader DevTools requests that pair with a NetLog request, across all observed navigations, each with its
+// start difference, its navigation's index and the candidate count of its pairing. `correlation` holds the load's
+// NetLog requests, its DevTools navigations and their clocks, where clocks[index] is the clock of
+// devtoolsNavigations[index].
+// A request of another loader is not paired here, so its missing end event cannot refuse the load.
 export function devtoolsRequestsFor(netlogRequest, { netlogRequests, devtoolsNavigations, clocks }) {
   return devtoolsNavigations.flatMap((navigation, navigationIndex) => navigation.requests
-    .filter((request) => request.href === netlogRequest.href)
+    .filter((request) => request.href === netlogRequest.href && isOwnLoader(request, navigation))
     .flatMap((request) => {
       const clock = clocks[navigationIndex];
       const { netlogRequest: paired, candidateCount } = pairingOf(request, netlogRequests, clock);
@@ -215,4 +216,48 @@ export function devtoolsRequestsFor(netlogRequest, { netlogRequests, devtoolsNav
       }
       return [{ request, navigationIndex, candidateCount, ...startDifferenceOf(netlogRequest, request, clock) }];
     }));
+}
+
+// A request is its navigation's own when its loader is the navigation's main-frame loader.
+export function isOwnLoader(request, navigation) {
+  return request.loaderId === navigation.loaderId;
+}
+
+// The requests of a navigation's trace that belong to another loader: an earlier document's requests that DevTools
+// still reports after the next navigation has started. They are excluded from the navigation's window, counting and
+// pairing, and the side output lists each one.
+export function excludedRequestsOf(navigation) {
+  return navigation.requests.filter((request) => !isOwnLoader(request, navigation));
+}
+
+// The NetLog request that an excluded DevTools request started: the NetLog request with its URL and method nearest its
+// start on the navigation's clock, when that lies within the pairing tolerance, and null otherwise. An excluded request
+// has no pairing, so its end event does not bound the search and its absence does not refuse the load.
+export function nearestNetlogRequestOf(devtoolsRequest, netlogRequests, clock) {
+  let nearest = null;
+  for (const request of netlogRequests) {
+    if (request.href !== devtoolsRequest.href || request.method !== devtoolsRequest.method) continue;
+    if (!beginsBeforeNextNavigation(request, clock)) continue;
+    const difference = startDifferenceOf(request, devtoolsRequest, clock);
+    if (!isClose(difference)) continue;
+    if (nearest === null || Math.abs(difference.correctedMs) < Math.abs(nearest.difference.correctedMs)) {
+      nearest = { request, difference };
+    }
+  }
+  return nearest === null ? null : nearest.request;
+}
+
+// The excluded requests, across the traces, whose NetLog request is `netlogRequest`.
+function excludedRequestsObserving(netlogRequest, { netlogRequests, devtoolsNavigations, clocks }) {
+  return devtoolsNavigations.flatMap((navigation, navigationIndex) => excludedRequestsOf(navigation)
+    .filter((request) => request.href === netlogRequest.href
+      && nearestNetlogRequestOf(request, netlogRequests, clocks[navigationIndex]) === netlogRequest));
+}
+
+// Whether a DevTools request of any loader observes the NetLog request: an own pairing, or an excluded request's
+// nearest NetLog request. A NetLog request that no request observes is one a navigation may count without a DevTools
+// request.
+export function observedBy(netlogRequest, correlation) {
+  return devtoolsRequestsFor(netlogRequest, correlation).length > 0
+    || excludedRequestsObserving(netlogRequest, correlation).length > 0;
 }

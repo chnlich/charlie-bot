@@ -37,6 +37,12 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// Claude factory reads, and the thread-metadata field the backend keeps it in.
 pub const CLAUDE_SESSION_ID_FIELD: &str = "claude_session_id";
 
+/// The Claude account of a session. It names the `backend_kwargs` entry that the Claude lifecycle's pooled launch and
+/// the idle-compaction build write with the account's label and config directory, and that the Claude factory reads for
+/// the config directory. It also names the session-metadata field that keeps the account label, which the Claude
+/// lifecycle and the pool selection read.
+pub const CLAUDE_ACCOUNT_FIELD: &str = "claude_account";
+
 /// The lifecycle of a backend type that registered none.
 pub struct DefaultLifecycle;
 

@@ -1,15 +1,15 @@
 //! Accessors for Claude-owned session and thread metadata fields.
 
-use charliebot_registry::backend::CLAUDE_SESSION_ID_FIELD;
+use charliebot_registry::backend::{CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD};
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata};
 use serde_json::Value;
 
 pub fn account_of(meta: &SessionMetadata) -> Option<String> {
-  meta.extra("claude_account").and_then(Value::as_str).map(str::to_string)
+  meta.extra(CLAUDE_ACCOUNT_FIELD).and_then(Value::as_str).map(str::to_string)
 }
 
 pub fn set_account(meta: &mut SessionMetadata, label: Option<&str>) {
-  meta.set_extra("claude_account", label.map_or(Value::Null, |value| Value::String(value.to_string())));
+  meta.set_extra(CLAUDE_ACCOUNT_FIELD, label.map_or(Value::Null, |value| Value::String(value.to_string())));
 }
 
 pub fn session_id_of(thread: &ThreadMetadata) -> Option<String> {

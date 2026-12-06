@@ -11,6 +11,7 @@ use charliebot_core::config::{CharlieBotConfig, PoolBilling, PoolRule};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::Slot;
 use charliebot_core::{event_types, metadata_slot};
+use charliebot_registry::backend::CLAUDE_ACCOUNT_FIELD;
 use charliebot_registry::context::FeatureContext;
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
@@ -211,7 +212,7 @@ pub fn slot_for_session_member(
     Some(provider) => {
       let accounts = provider.accounts_for_option(cfg, option)?;
       let remembered = (provider.provider_id() == "claude")
-        .then(|| meta.extra("claude_account").and_then(Value::as_str))
+        .then(|| meta.extra(CLAUDE_ACCOUNT_FIELD).and_then(Value::as_str))
         .flatten()
         .filter(|label| accounts.iter().any(|account| account.label == *label));
       remembered.map(str::to_string).or_else(|| (accounts.len() == 1).then(|| accounts[0].label.clone()))

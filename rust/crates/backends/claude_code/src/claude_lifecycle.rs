@@ -12,8 +12,8 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_registry::StartupState;
 use charliebot_registry::backend::{
-  BackendLifecycle, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG, IdleArmContext, Launch, LaunchContext,
-  LaunchKind, LaunchRefused, LaunchWatch, MemberFailure, ReattachHold,
+  BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG, IdleArmContext, Launch,
+  LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, MemberFailure, ReattachHold,
 };
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -194,7 +194,7 @@ impl ClaudeCodeLifecycle {
     let Placement { account, handle, .. } = placement;
     let mut backend_kwargs = Self::launch_args(ctx, relays == 0)?;
     backend_kwargs
-      .insert("claude_account".to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
+      .insert(CLAUDE_ACCOUNT_FIELD.to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
     let decision = Arc::new(Mutex::new(None));
     let account_label = account.label.clone();
     used.insert(account_label.clone());
@@ -528,7 +528,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   }
 
   fn account_source(&self) -> &'static str {
-    "claude_account"
+    CLAUDE_ACCOUNT_FIELD
   }
 
   fn account_label(&self, meta: &SessionMetadata) -> Option<String> {

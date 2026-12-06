@@ -6,8 +6,12 @@
 //! SessionStart (matcher compact). Each event adds one tool result's text to the run's counted
 //! total in `sessions/<sid>/data/runs/<run>/read_budget.json`, under an exclusive `flock`, and the
 //! total restarts at zero when compaction fires SessionStart. A result that does not fit the
-//! remaining budget is withheld when it is a successful Bash or Read output: `updatedToolOutput`
+//! remaining budget is withheld when it is a large successful Bash or Read output: `updatedToolOutput`
 //! replaces the text the model reads with the withhold notice, and the result counts nothing. A
+//! small output, of at most `SMALL_OUTPUT_CHARS` characters, passes whole with the budget spent: the
+//! call already ran, and the model needs its verdict or id. It is counted and carries the
+//! small-output notice as `additionalContext`. Small outputs pass until the counted total reaches
+//! `SMALL_OUTPUT_CEILING_CHARS`; past that ceiling every counted Bash or Read output is withheld. A
 //! failure or another tool's output passes whole, is counted, and carries the over-budget notice as
 //! `additionalContext`. Exempt material — whole reads of rule and skill files, child conclusions and
 //! session status, approval objects, the user's decisions, and the outcome of a CharlieBot write command whose call has
@@ -65,6 +69,16 @@ use super::remaining_reminder;
 
 /// The small-material budget of one turn, in characters (Direct Work, `prompts/master.md`).
 pub const BUDGET_CHARS: usize = 16_000;
+
+/// The largest output that passes whole when it does not fit the remaining budget. The withhold notice is itself about
+/// 1,000 characters, so withholding a shorter output saves no context, and Claude Code shows this many characters of
+/// any persisted output as its preview (`PERSISTED_PREVIEW_CHARS`). A push result, a test verdict or an id fits within
+/// it.
+const SMALL_OUTPUT_CHARS: usize = 2_000;
+
+/// The counted total up to which a small output passes with the budget spent: one more budget of small outputs. Small
+/// outputs are counted, so a turn of many small reads stops here.
+const SMALL_OUTPUT_CEILING_CHARS: usize = 2 * BUDGET_CHARS;
 
 /// The state file under the run directory, and the lock that serializes its read-modify-write.
 const STATE_FILE_NAME: &str = "read_budget.json";
@@ -322,18 +336,24 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
       return;
     }
     if state.counted + size > BUDGET_CHARS {
-      if !failure && WITHHOLDABLE_TOOLS.contains(&tool_name) {
+      let withholdable = !failure && WITHHOLDABLE_TOOLS.contains(&tool_name);
+      if withholdable && size > small_output_room(state.counted) {
         state.withheld.push(WithheldOutput {
           tool_use_id: tool_use_id.to_string(),
           tool_name: tool_name.to_string(),
           chars: size,
         });
-        let notice = withhold_notice(size, BUDGET_CHARS.saturating_sub(state.counted), agent_tool, can_delegate);
+        let notice = withhold_notice(size, state.counted, agent_tool, can_delegate);
         decision = Some(withhold_decision(tool_name, response, &notice));
         return;
       }
       state.notices += 1;
-      let notice = over_budget_notice(state.counted + size, agent_tool, can_delegate);
+      let total = state.counted + size;
+      let notice = if withholdable {
+        small_output_notice(total, agent_tool, can_delegate)
+      } else {
+        over_budget_notice(total, agent_tool, can_delegate)
+      };
       decision = Some(notice_decision(hook_event, &notice));
     }
     state.counted += size;
@@ -401,19 +421,54 @@ fn notice_decision(hook_event: &str, notice: &str) -> Value {
   })
 }
 
-fn withhold_notice(size: usize, left: usize, agent_tool: bool, can_delegate: bool) -> String {
+/// The largest output that passes whole with the budget spent, at a counted total: `SMALL_OUTPUT_CHARS`, or what the
+/// ceiling leaves when that is less.
+fn small_output_room(counted: usize) -> usize {
+  SMALL_OUTPUT_CHARS.min(SMALL_OUTPUT_CEILING_CHARS.saturating_sub(counted))
+}
+
+/// The notice that replaces a withheld output. It names the size a rerun must stay within, which is the larger of the
+/// budget left and the small-output room. When both are zero it names no rerun: nothing counted passes.
+fn withhold_notice(size: usize, counted: usize, agent_tool: bool, can_delegate: bool) -> String {
+  let left = BUDGET_CHARS.saturating_sub(counted);
+  let cap = left.max(small_output_room(counted));
+  let reason = if left > 0 {
+    format!(
+      "{size} characters exceed the {left} characters left in this turn's 16,000-character small-material budget \
+      (Direct Work, prompts/master.md)."
+    )
+  } else {
+    format!(
+      "{size} characters, with this turn's 16,000-character small-material budget (Direct Work, prompts/master.md) \
+      spent."
+    )
+  };
+  let part = if cap == 0 {
+    "No further counted output passes this turn: its material has reached the 32,000-character ceiling for small \
+    outputs."
+      .to_string()
+  } else if cap > left {
+    format!(
+      "An output of at most {cap} characters still passes: to read part of it yourself, rerun the read capped within \
+      {cap} characters."
+    )
+  } else {
+    format!("To read part of it yourself, rerun the read capped within {cap} characters.")
+  };
   let handoff = match (agent_tool, can_delegate) {
     (true, true) => {
       "To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`."
     }
     (true, false) => "To read all of it, hand the read to a subagent (the `Agent` tool).",
     (false, true) => "To read all of it, hand the read to a repo-less worker with `--task-type script-run`.",
+    (false, false) if cap == 0 => {
+      "The runtime refuses a worker handoff on this line, so decide from the material already in this turn and the \
+      uncounted reads below."
+    }
     (false, false) => "The runtime refuses a worker handoff on this line, so read large material in capped parts.",
   };
   format!(
-    "Output withheld: {size} characters exceed the {left} characters left in this turn's 16,000-character \
-    small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. \
-    To read part of it yourself, rerun the read capped within {left} characters. {handoff}\n\
+    "Output withheld: {reason} The call already ran; only its output is withheld. {part} {handoff}\n\
     The budget does not count these reads of decision material:\n\
     - a child's conclusion, through `charliebot session conclusion --session <child id>`;\n\
     - the user's words, through `charliebot session dialog --from user`;\n\
@@ -424,8 +479,10 @@ fn withhold_notice(size: usize, left: usize, agent_tool: bool, can_delegate: boo
   )
 }
 
-fn over_budget_notice(total: usize, agent_tool: bool, can_delegate: bool) -> String {
-  let handoff = match (agent_tool, can_delegate) {
+/// The handoff sentence of a notice that rides a passed output, with its leading space. Empty when the line can hand a
+/// read to nobody.
+fn lead_handoff(agent_tool: bool, can_delegate: bool) -> &'static str {
+  match (agent_tool, can_delegate) {
     (true, true) => {
       " When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`."
     }
@@ -436,7 +493,27 @@ fn over_budget_notice(total: usize, agent_tool: bool, can_delegate: bool) -> Str
       " When you act as a lead, hand each further read of large material to a repo-less worker with `--task-type script-run`."
     }
     (false, false) => "",
+  }
+}
+
+/// The notice that rides a small output passed with the budget spent. `total` is the counted total with this output.
+fn small_output_notice(total: usize, agent_tool: bool, can_delegate: bool) -> String {
+  let room = small_output_room(total);
+  let next = if room > 0 {
+    format!("A larger output is withheld, so cap each further read within {room} characters.")
+  } else {
+    "Each further counted output is withheld.".to_string()
   };
+  let handoff = lead_handoff(agent_tool, can_delegate);
+  format!(
+    "This turn's 16,000-character small-material budget (Direct Work, prompts/master.md) is spent: its material totals \
+    {total} characters. This output passed whole because it is within 2,000 characters; such outputs pass until the \
+    total reaches 32,000 characters. {next}{handoff}"
+  )
+}
+
+fn over_budget_notice(total: usize, agent_tool: bool, can_delegate: bool) -> String {
+  let handoff = lead_handoff(agent_tool, can_delegate);
   format!(
     "This turn's material totals {total} characters, over the 16,000-character small-material budget of Direct \
     Work (prompts/master.md). Each later model call re-reads this material. Cap each further read by its form.{handoff}"
@@ -1112,9 +1189,9 @@ mod tests {
     serde_json::from_slice(output).unwrap()
   }
 
-  /// The withheld notice, sized so the tests read the withheld size and the remaining budget back.
-  fn withhold_text(size: usize, left: usize) -> String {
-    withhold_notice(size, left, false, false)
+  /// The withheld notice of an output of `size` characters at a counted total, on a line with no handoff.
+  fn withhold_text(size: usize, counted: usize) -> String {
+    withhold_notice(size, counted, false, false)
   }
 
   #[test]
@@ -1126,7 +1203,7 @@ mod tests {
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert_eq!(replaced["stdout"].as_str().unwrap(), withhold_text(6_001, 6_000));
+    assert_eq!(replaced["stdout"].as_str().unwrap(), withhold_text(6_001, 10_000));
     assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 6001 characters exceed the 6000"));
     assert_eq!(replaced["stderr"].as_str().unwrap(), "");
     assert_eq!(replaced["interrupted"], json!(false));
@@ -1139,20 +1216,111 @@ mod tests {
     assert_eq!(state.notices, 0);
   }
 
+  /// The small-output notice at a counted total that includes the passed output, on a line with no handoff.
+  fn small_text(total: usize) -> String {
+    small_output_notice(total, false, false)
+  }
+
+  /// A small output passes whole with the budget spent: the call already ran, and the model needs its verdict. It is
+  /// counted, and the notice rides it as additional context.
   #[test]
-  fn an_over_budget_bash_output_when_counted_already_exceeds_budget_shows_zero_left() {
+  fn a_small_bash_output_passes_whole_and_counts_with_the_budget_spent() {
+    for (seeded, size) in [(20_000, 500), (BUDGET_CHARS, SMALL_OUTPUT_CHARS), (15_900, 101)] {
+      let home = RunHome::new();
+      home.seed_counted(seeded);
+      let (result, output) = run_event(&home, &bash_event("git push", "x".repeat(size)));
+      result.unwrap();
+      let decision = decision_of(&output);
+      assert!(decision["hookSpecificOutput"].get("updatedToolOutput").is_none(), "{seeded} + {size}");
+      assert_eq!(decision["hookSpecificOutput"]["hookEventName"], json!("PostToolUse"));
+      assert_eq!(decision["hookSpecificOutput"]["additionalContext"].as_str().unwrap(), small_text(seeded + size));
+      let state = home.state();
+      assert_eq!(state.counted, seeded + size);
+      assert!(state.withheld.is_empty());
+      assert_eq!(state.notices, 1);
+    }
+  }
+
+  #[test]
+  fn a_small_read_passes_whole_and_counts_with_the_budget_spent() {
     let home = RunHome::new();
-    home.seed_counted(20_000);
-    let stdout = "x".repeat(500);
-    let (result, output) = run_event(&home, &bash_event("after-prior-over-budget", &stdout));
+    home.seed_counted(BUDGET_CHARS);
+    let (result, output) = run_event(&home, &read_event("/repo/notes/id.txt", &"y".repeat(300)));
     result.unwrap();
     let decision = decision_of(&output);
-    let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert_eq!(replaced["stdout"].as_str().unwrap(), withhold_text(500, 0));
-    assert!(
-      replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 500 characters exceed the 0 characters left")
-    );
+    assert!(decision["hookSpecificOutput"].get("updatedToolOutput").is_none());
+    assert_eq!(decision["hookSpecificOutput"]["additionalContext"].as_str().unwrap(), small_text(BUDGET_CHARS + 300));
+    assert_eq!(home.state().counted, BUDGET_CHARS + 300);
+  }
+
+  /// One character past the small size is withheld with the budget spent, and the notice names a size that passes.
+  #[test]
+  fn an_output_past_the_small_size_is_withheld_with_the_budget_spent() {
+    let home = RunHome::new();
+    home.seed_counted(20_000);
+    let size = SMALL_OUTPUT_CHARS + 1;
+    let (result, output) = run_event(&home, &bash_event("cat big.txt", "x".repeat(size)));
+    result.unwrap();
+    let decision = decision_of(&output);
+    let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
+    assert_eq!(replaced, withhold_text(size, 20_000));
+    assert!(replaced.starts_with(
+      "Output withheld: 2001 characters, with this turn's 16,000-character small-material budget (Direct Work, \
+      prompts/master.md) spent. The call already ran; only its output is withheld. An output of at most 2000 \
+      characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. "
+    ));
+    assert!(!replaced.contains("within 0 characters"));
     assert_eq!(home.state().counted, 20_000);
+    assert_eq!(home.state().withheld[0].chars, size);
+  }
+
+  /// Small outputs are counted, so they stop passing at the ceiling: the last one that passes ends on it, the room
+  /// shrinks to what the ceiling leaves, and past it a small output is withheld by a notice that names no rerun.
+  #[test]
+  fn small_outputs_pass_up_to_the_ceiling_and_are_withheld_past_it() {
+    let home = RunHome::new();
+    home.seed_counted(SMALL_OUTPUT_CEILING_CHARS - 600);
+    let (result, output) = run_event(&home, &bash_event("first", "x".repeat(601)));
+    result.unwrap();
+    let replaced =
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap().to_string();
+    assert!(replaced.contains("An output of at most 600 characters still passes"), "{replaced}");
+
+    let (result, output) = run_event(&home, &bash_event("second", "x".repeat(600)));
+    result.unwrap();
+    let notice = decision_of(&output)["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string();
+    assert!(notice.ends_with("Each further counted output is withheld."), "{notice}");
+    assert_eq!(home.state().counted, SMALL_OUTPUT_CEILING_CHARS);
+
+    let (result, output) = run_event(&home, &bash_event("third", "x"));
+    result.unwrap();
+    let replaced =
+      decision_of(&output)["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap().to_string();
+    assert_eq!(replaced, withhold_text(1, SMALL_OUTPUT_CEILING_CHARS));
+    assert!(replaced.starts_with(
+      "Output withheld: 1 characters, with this turn's 16,000-character small-material budget (Direct Work, \
+      prompts/master.md) spent. The call already ran; only its output is withheld. No further counted output passes \
+      this turn: its material has reached the 32,000-character ceiling for small outputs. The runtime refuses a \
+      worker handoff on this line, so decide from the material already in this turn and the uncounted reads below.\n"
+    ));
+    assert!(!replaced.contains("rerun"));
+    assert_eq!(home.state().counted, SMALL_OUTPUT_CEILING_CHARS);
+    assert_eq!(home.state().withheld.len(), 2);
+  }
+
+  /// The numbers the notices spell out are the constants.
+  #[test]
+  fn the_notices_spell_the_constants() {
+    assert_eq!((BUDGET_CHARS, SMALL_OUTPUT_CHARS, SMALL_OUTPUT_CEILING_CHARS), (16_000, 2_000, 32_000));
+    let notice = small_output_notice(16_500, true, true);
+    assert_eq!(
+      notice,
+      "This turn's 16,000-character small-material budget (Direct Work, prompts/master.md) is spent: its material \
+      totals 16500 characters. This output passed whole because it is within 2,000 characters; such outputs pass \
+      until the total reaches 32,000 characters. A larger output is withheld, so cap each further read within 2000 \
+      characters. When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool) \
+      or to a repo-less worker with `--task-type script-run`."
+    );
   }
 
   #[test]
@@ -1310,7 +1478,7 @@ mod tests {
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert_eq!(replaced["file"]["content"].as_str().unwrap(), withhold_text(20_000, 16_000));
+    assert_eq!(replaced["file"]["content"].as_str().unwrap(), withhold_text(20_000, 0));
     assert_eq!(replaced["file"]["filePath"].as_str().unwrap(), path);
     assert_eq!(home.state().counted, 0);
     assert_eq!(home.state().withheld[0].tool_name, "Read");
@@ -1504,14 +1672,14 @@ mod tests {
     result.unwrap();
     assert!(output.is_empty());
     let counted_after_persist = home.state().counted;
-    // The read-back arrives over budget, so it is withheld like any counted read.
+    // The large read-back arrives over budget, so it is withheld like any counted read.
     home.seed_counted(15_500);
-    let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(1_000)));
+    let (result, output) = run_event(&home, &read_event(saved, &"y".repeat(3_000)));
     result.unwrap();
     let decision = decision_of(&output);
     assert_eq!(
       decision["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"].as_str().unwrap(),
-      withhold_text(1_000, 500)
+      withhold_text(3_000, 15_500)
     );
     assert_eq!(home.state().counted, 15_500);
     // The record of the source call stays.
@@ -1651,13 +1819,13 @@ mod tests {
   #[test]
   fn notice_variants_match_section_4_1_word_for_word() {
     let size = 20_000;
-    let left = 1_000;
+    let counted = 15_000;
     let total = 20_000;
 
     // Variant 1: Neither flag
-    let v1_withhold = withhold_notice(size, left, false, false);
+    let v1_withhold = withhold_notice(size, counted, false, false);
     let expected_v1_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. To read part of it yourself, rerun the read capped within 1000 characters. The runtime refuses a worker handoff on this line, so read large material in capped parts.
+Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. The runtime refuses a worker handoff on this line, so read large material in capped parts.
 The budget does not count these reads of decision material:
 - a child's conclusion, through `charliebot session conclusion --session <child id>`;
 - the user's words, through `charliebot session dialog --from user`;
@@ -1672,9 +1840,9 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert_eq!(v1_over_budget, expected_v1_over_budget);
 
     // Variant 2: Only --can-delegate
-    let v2_withhold = withhold_notice(size, left, false, true);
+    let v2_withhold = withhold_notice(size, counted, false, true);
     let expected_v2_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. To read part of it yourself, rerun the read capped within 1000 characters. To read all of it, hand the read to a repo-less worker with `--task-type script-run`.
+Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. To read all of it, hand the read to a repo-less worker with `--task-type script-run`.
 The budget does not count these reads of decision material:
 - a child's conclusion, through `charliebot session conclusion --session <child id>`;
 - the user's words, through `charliebot session dialog --from user`;
@@ -1689,9 +1857,9 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert_eq!(v2_over_budget, expected_v2_over_budget);
 
     // Variant 3: Both flags (--agent-tool and --can-delegate)
-    let v3_withhold = withhold_notice(size, left, true, true);
+    let v3_withhold = withhold_notice(size, counted, true, true);
     let expected_v3_withhold = "\
-Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. To read part of it yourself, rerun the read capped within 1000 characters. To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`.
+Output withheld: 20000 characters exceed the 1000 characters left in this turn's 16,000-character small-material budget (Direct Work, prompts/master.md). The call already ran; only its output is withheld. An output of at most 2000 characters still passes: to read part of it yourself, rerun the read capped within 2000 characters. To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`.
 The budget does not count these reads of decision material:
 - a child's conclusion, through `charliebot session conclusion --session <child id>`;
 - the user's words, through `charliebot session dialog --from user`;
@@ -1706,7 +1874,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert_eq!(v3_over_budget, expected_v3_over_budget);
 
     // Bonus: Only --agent-tool
-    let v4_withhold = withhold_notice(size, left, true, false);
+    let v4_withhold = withhold_notice(size, counted, true, false);
     assert!(v4_withhold.contains("To read all of it, hand the read to a subagent (the `Agent` tool)."));
     let v4_over_budget = over_budget_notice(total, true, false);
     assert!(
@@ -1925,7 +2093,7 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     res.unwrap();
     let decision = decision_of(&out);
     let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
-    assert_eq!(replaced, withhold_notice(3_433, 2_208, false, true));
+    assert_eq!(replaced, withhold_notice(3_433, 13_792, false, true));
     assert_eq!(home.state().counted, 13_792);
 
     // Read tool with relative artifacts path
@@ -1950,22 +2118,23 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert!(home.state().withheld.is_empty());
   }
 
-  /// A write that shares its call with a read is counted, and withheld with the budget spent.
+  /// A write that shares its call with a read is counted, and a large output of it is withheld with the budget spent.
   #[test]
   fn a_charliebot_write_chained_with_a_read_is_counted_and_withheld() {
     let home = RunHome::new();
     home.seed_counted(BUDGET_CHARS);
     let command = "charliebot web status set --file x; cat big.txt";
-    let (result, output) = run_event(&home, &bash_event(command, "b".repeat(500)));
+    let (result, output) = run_event(&home, &bash_event(command, "b".repeat(3_000)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 500 characters"));
+    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 3000 characters"));
     assert_eq!(home.state().counted, BUDGET_CHARS);
     assert_eq!(home.state().withheld.len(), 1);
   }
 
-  /// A `session dialog` read counts as before: it counts while the budget has room and is withheld once it is spent.
+  /// A `session dialog` read counts as before: it counts while the budget has room, and a large one is withheld once
+  /// the budget is spent.
   #[test]
   fn a_session_dialog_read_stays_counted() {
     let home = RunHome::new();
@@ -1975,11 +2144,11 @@ This turn's material totals 20000 characters, over the 16,000-character small-ma
     assert!(output.is_empty());
     assert_eq!(home.state().counted, 1_000);
     home.seed_counted(BUDGET_CHARS);
-    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(1_000)));
+    let (result, output) = run_event(&home, &bash_event(command, "d".repeat(3_000)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = &decision["hookSpecificOutput"]["updatedToolOutput"];
-    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 1000 characters"));
+    assert!(replaced["stdout"].as_str().unwrap().starts_with("Output withheld: 3000 characters"));
     assert_eq!(home.state().counted, BUDGET_CHARS);
   }
 

@@ -400,7 +400,23 @@ test('a first-screen refetch the server refuses keeps the copy and its mark, and
   assert.equal(lineShown(h), false, 'no answer is pending for the line to wait on');
   assert.deepEqual(h.context.frameHolds, ['begin', 'end'], 'the socket\'s frames render as they arrive from here on');
   assert.deepEqual(markOf(h), {shown: true, state: 'not-current'}, 'the copy stays marked as not current');
-  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the refused refetch ends the catch-up');
+  assert.equal(messagesOf(h).getAttribute('data-catch-up') ?? null, null, 'the marker waits for the replay still running');
+
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the replay\'s end ends the refused catch-up');
+});
+
+test('a first-screen refetch refused after its replay has ended sets the marker at the refusal', async () => {
+  const {h, page} = buildOpenHarness();
+  await openFromCopy(h, page, 'session-b', bootstrapPayload('session-b', 0, false));
+
+  dispatchPage(h, 'charliebot:client-socket-replay', {bytes: 1000000});
+  h.context.onSocketCatchupComplete(6);
+  assert.equal(messagesOf(h).getAttribute('data-catch-up') ?? null, null, 'the refetch still owns the shown list');
+
+  requestsTo(page, '/bootstrap')[1].refuse(404);
+  await flush();
+  assert.equal(messagesOf(h).getAttribute('data-catch-up'), 'done', 'the refusal ends a catch-up whose replay ended');
 });
 
 test('a switch away from an open still catching up drops its line and its held frames', async () => {

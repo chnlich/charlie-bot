@@ -22,6 +22,8 @@
 // - socketPending, listPending: what still has to land before the shown list (socketPending) and the content
 //   (listPending) are current;
 // - refetchRequested: the open has asked for its first-screen refetch, which it asks for once;
+// - replayEnded, refetchFailed: the socket's replay has ended, and the refetch the open asked for was refused. The
+//   marker waits for the replay's end, so a refused refetch never sets it ahead of a replayed event;
 // - readDot: the dot the row showed when the open landed, which the session's read reports once current; null when
 //   the open posts no read.
 
@@ -129,6 +131,8 @@ function beginCatchUp({sessionId, storedPosition, copyBytes, listPending, readDo
     socketPending: true,
     listPending,
     refetchRequested: false,
+    replayEnded: false,
+    refetchFailed: false,
     readDot,
   };
   setNotCurrent(copyBytes !== null || listPending);
@@ -157,6 +161,8 @@ function noteStoredList() {
       socketPending: false,
       listPending: false,
       refetchRequested: false,
+      replayEnded: false,
+      refetchFailed: false,
       readDot: null,
     };
   }
@@ -214,9 +220,11 @@ function shownListComplete(open) {
 function onSocketCatchupComplete(eventTotal) {
   const open = catchUp;
   if (open === null || !open.socketPending || open.sessionId !== SESSION_ID) return;
-  // The refetch the open sent answers for the shown list, so this replay's end does not decide it.
-  if (open.refetchRequested) return;
-  if (open.copyBytes !== null && open.storedPosition > eventTotal) {
+  open.replayEnded = true;
+  // The refetch the open sent answers for the shown list, so this replay's end does not decide it, unless the
+  // refetch was refused: then the copy stays shown and this replay's end decides it.
+  if (open.refetchRequested && !open.refetchFailed) return;
+  if (!open.refetchRequested && open.copyBytes !== null && open.storedPosition > eventTotal) {
     requestFirstScreenRefetch(open);
     return;
   }
@@ -234,13 +242,15 @@ function onSocketReplayBytes(bytes) {
 
 // The first-screen refetch failed with an answer the page does not retry (session-view.js). The copy stays on
 // screen with its mark. No answer is pending that the line could wait for, so the line leaves and the held frames
-// render; the socket's frames then render as they arrive.
+// render. The socket's replay still runs: its frames render as they arrive, and the open ends when that replay has
+// ended, so the marker is never set ahead of a replayed event.
 function refetchFailed(open) {
   if (catchUp !== open) return;
+  open.refetchFailed = true;
   clearCatchUpLineTimer();
   setCatchUpLine(false);
   endFrameHold();
-  setCatchUpMarker(true);
+  if (open.replayEnded) shownListComplete(open);
 }
 
 // The view is torn down for a switch, a new session or the welcome view (session-view.js). The shown list of the

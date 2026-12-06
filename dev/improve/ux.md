@@ -54,11 +54,16 @@ paints from a stored copy as well as one that paints from the network. For a cop
 
 Where the catch-up line (`#catch-up-line`) shows, it shows from before the first newer frame. The catch-up step is
 exactly one insert of the missed messages and exactly one scroll that ends at the bottom, both in the same render run as
-the completion signal.
+the completion signal. When the list cannot scroll in the frame that paints the insert (its scroll height does not exceed
+its client height at that frame), the frame is at the bottom without a scroll, and the step needs none.
 
 Completion is the catch-up line leaving, or, when the line does not show before the first newer frame, the page setting
-`data-catch-up="done"` on `#messages`. A visible move recorded after that marker event does not count toward the
-findings below, except an insert, after that marker event, of a message whose id is in the catch-up bound. The bound is
+`data-catch-up="done"` on `#messages`. The marker may come in the run after the catch-up step's run when that run is a
+refetch run: each rewritten message node in it is a re-render (the same data-message-id, text content and box geometry
+before and after) or is hidden through the run, and no element outside the messages shows in it. A node hidden through
+the run changes nothing the user sees and does not count. No visible change may fall between the step's run and the
+marker. A visible move recorded after that marker event does not count toward the findings below, except an insert,
+after that marker event, of a message whose id is in the catch-up bound. The bound is
 the set of message ids that the server holds for the viewed session once the relay's runs have ended and right before
 the warm open. Such an insert is a finding, named `marker before catch-up end`. A move before the marker event counts.
 The freshness mark (`#freshness-mark`), if it showed, must clear. It may lag the

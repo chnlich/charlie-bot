@@ -360,3 +360,129 @@ test('a bad move before the marker remains a finding when a later move is ignore
   assert.equal(verdict.verdict, 'finding');
   assert.deepEqual(verdict.changes.map((change) => change.kind), ['rewrite']);
 });
+
+// The refetch form. The insert's run re-renders the copy's two nodes in place, with the same id, text and box, and
+// re-creates a hidden holder that stays hidden. The marker follows in the next run, with no visible change between.
+const refetchRun = (overrides = {}) => ({
+  t: 10,
+  run: 2,
+  kind: 'list',
+  inserted: 2,
+  inserted_ids: ['pre-open-1', 'pre-open-2'],
+  rewritten: 3,
+  rewritten_keys: ['id:copy-1', 'id:copy-2', 'index:7'],
+  rewritten_rerender: 2,
+  rewritten_changed: 0,
+  outside: ['div.hidden'],
+  outside_shown: 0,
+  ...overrides,
+});
+const refetchFrame = [
+  { t: 11, run: 2, kind: 'scroll', from: 0, to: 400, bottom_gap_px: 0 },
+  { t: 13, run: 2, kind: 'frame' },
+];
+const refetchMarker = (t = 12, run = 3) => ({ t, run, kind: 'catch_up', done: true });
+
+test('a refetch run of re-renders and hidden churn settles when the marker follows in the next run', () => {
+  const verdict = judgeEvents([paint, refetchRun(), ...refetchFrame, refetchMarker()]);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.allowed_insert_ms, 10);
+  assert.equal(verdict.changes_after_paint, 0);
+});
+
+// One re-render whose text changed, or whose box moved, is a rewrite that the recorder counts as changed.
+test('a refetch run with one re-render that changed what shows is a finding', () => {
+  const verdict = judgeEvents([
+    paint,
+    refetchRun({ rewritten_rerender: 1, rewritten_changed: 1 }),
+    ...refetchFrame,
+    refetchMarker(),
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  const kinds = verdict.changes.map((change) => change.kind);
+  assert.ok(kinds.includes('insert'));
+  assert.ok(kinds.includes('rewrite'));
+});
+
+test('a refetch run that shows an element outside the messages is a finding', () => {
+  const verdict = judgeEvents([
+    paint,
+    refetchRun({ outside: ['div#load-more-sentinel.flex'], outside_shown: 1 }),
+    ...refetchFrame,
+    refetchMarker(),
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  assert.ok(verdict.changes.some((change) => change.kind === 'list'));
+});
+
+test('a visible scroll between the refetch run and its marker is a finding', () => {
+  const verdict = judgeEvents([
+    paint,
+    refetchRun(),
+    ...refetchFrame,
+    { t: 14, kind: 'scroll', from: 400, to: 380, bottom_gap_px: 20 },
+    refetchMarker(),
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+});
+
+test('a visible insert in the run before the marker is a finding even when the refetch run is clean', () => {
+  const verdict = judgeEvents([
+    paint,
+    refetchRun(),
+    ...refetchFrame,
+    listInsert(12, 3, ['written-after-open']),
+    refetchMarker(13, 4),
+  ]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+});
+
+test('a marker after the next run does not complete the refetch', () => {
+  const verdict = judgeEvents([paint, refetchRun(), ...refetchFrame, refetchMarker(12, 4)]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+});
+
+test('a refetch run whose marker never comes is a missing-signal finding', () => {
+  const verdict = judgeEvents([paint, refetchRun(), ...refetchFrame]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+  assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+});
+
+// Rule 3 for a list that cannot scroll. The insert's frame records the list's geometry: a list whose scroll height
+// equals its client height is at the bottom without a scroll, and a list that can scroll still needs its bottom scroll.
+const frameWithGeometry = (scrollHeight, clientHeight) => ({
+  t: 13,
+  run: 2,
+  kind: 'frame',
+  scroll_top: 0,
+  scroll_height: scrollHeight,
+  client_height: clientHeight,
+});
+const insertWithMarker = () => [paint, listInsert(10, 2, ['allowed-insert']), markerCatchUp()];
+
+test('an insert whose frame shows a list that cannot scroll settles without a scroll', () => {
+  const verdict = judgeEvents([...insertWithMarker(), frameWithGeometry(730, 730)]);
+  assert.equal(verdict.verdict, 'settled');
+  assert.equal(verdict.allowed_insert_ms, 10);
+  assert.equal(verdict.allowed_scroll, null);
+  assert.equal(verdict.changes_after_paint, 0);
+});
+
+test('an insert whose frame shows a list that can scroll still needs its bottom scroll', () => {
+  const verdict = judgeEvents([...insertWithMarker(), frameWithGeometry(900, 730)]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, 10);
+  assert.ok(verdict.reasons.includes('the one-step insert had no scroll to the bottom in its render frame'));
+});
+
+test('an insert whose frame has no geometry keeps the scroll rule', () => {
+  const verdict = judgeEvents([...insertWithMarker(), { t: 13, run: 2, kind: 'frame' }]);
+  assert.equal(verdict.verdict, 'finding');
+  assert.ok(verdict.reasons.includes('the one-step insert had no scroll to the bottom in its render frame'));
+});

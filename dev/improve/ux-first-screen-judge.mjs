@@ -7,11 +7,14 @@
 //   - list: a run that changed the chat list. `inserted` counts message nodes it added, `inserted_ids` names the
 //     data-message-id of each added node that has one (an added node without one counts only in `inserted`),
 //     `rewritten` counts existing message nodes it removed, replaced or changed (`rewritten_keys` names up to five),
-//     and `outside` names up to five elements the run changed that are not message nodes: an element added or removed
-//     at the list's top level, or a change to such an element. A run that inserts and rewrites is both an insert and a
-//     rewrite;
+//     `rewritten_rerender` counts the rewritten nodes that re-render the same data-message-id, text content and box
+//     geometry, and `rewritten_changed` counts the rewritten nodes that change what shows, not counting a node hidden
+//     through the run. `outside` names up to five elements the run changed that are not message nodes: an element added
+//     or removed at the list's top level, or a change to such an element. `outside_shown` counts the names in `outside`
+//     that show through the run. A run that inserts and rewrites is both an insert and a rewrite;
 //   - frame: the rendering update that paints a run which inserted message nodes. The recorder registers a
-//     requestAnimationFrame callback in that run, and the callback's event is the frame's marker;
+//     requestAnimationFrame callback in that run, and the callback's event is the frame's marker. The event carries the
+//     list's `scroll_top`, `scroll_height` and `client_height` at that update;
 //   - scroll: a scroll position of the chat list (`from`, `to`, in px) and its distance from the bottom
 //     (`bottom_gap_px`). A scroll a run made carries that run's id; a scroll the page made between runs carries none;
 //   - line and mark: #catch-up-line or #freshness-mark shown or hidden (`shown`);
@@ -24,16 +27,22 @@
 //
 // The rule. This module applies ux.md's First screen section:
 //   1. The first paint is the first paint of message content. A placeholder before it is not a change.
-//   2. After the paint, exactly one insert is allowed. It is an insert of message nodes that shares its run with the
-//      completion signal. The signal is #catch-up-line leaving, when the line was shown before the first newer
+//   2. After the paint, exactly one insert is allowed. It is an insert of message nodes whose signal is in its run or
+//      in the next run. The signal is #catch-up-line leaving, when the line was shown before the first newer
 //      message-node change and stayed shown until that run. When the line was not shown before that change, the signal
-//      is the catch-up marker being set in that run. A rewrite in that run is still a finding.
-//   3. That insert must also have exactly one scroll to the list's bottom in its frame. The frame is the rendering
-//      update that paints the insert, bounded by the frame event of the insert's run. A scroll belongs to the frame when
-//      the timeline records it after the insert and before that frame event: a scroll the insert's run made, or a
-//      scroll event that the rendering update dispatches before the frame's callbacks run. A scroll recorded after the
-//      frame event takes effect in a later frame, so the user sees it as a jump. A run without a frame event has no
-//      frame, so no scroll belongs to its insert.
+//      is the catch-up marker being set in that run, or in the next run when the refetch form holds: the insert's run
+//      changes only re-renders and hidden nodes (`rewritten_changed` and `outside_shown` are 0), the marker is set in
+//      the next run, and no visible change lies between the two runs. Between them the events may be only the insert's
+//      frame and the scroll that lands in it. A rewrite in that run is still a finding, except a re-render the refetch
+//      form allows.
+//   3. That insert must also have exactly one scroll to the list's bottom in its frame, unless the list cannot scroll
+//      at that frame: a frame whose recorded scroll height does not exceed its client height is at the bottom without a
+//      scroll. The frame is the rendering update that paints the insert, bounded by the frame event of the insert's
+//      run. A scroll belongs to the frame when the timeline records it after the insert and before that frame event: a
+//      scroll the insert's run made, or a scroll event that the rendering update dispatches before the frame's callbacks
+//      run. A scroll recorded after the frame event takes effect in a later frame, so the user sees it as a jump. A run
+//      without a frame event has no frame, so no scroll belongs to its insert, and no frame fits. A frame without the
+//      geometry fields (a recording from before the recorder kept them) never fits.
 //      A second scroll in the frame, a scroll outside it, or a scroll more than one CSS px above the bottom is a
 //      finding. One CSS px follows turn-engine.js's existing bottom geometry threshold.
 //   4. When a marker event exists, every other change after the paint and through it is a finding, named with its kind:
@@ -62,6 +71,30 @@ const BOTTOM_GAP_PX = 1;
 
 function listAt(changes) {
   return changes.map((change) => change.at_ms).join(', ');
+}
+
+// Whether the insert at `index` is the refetch form of the allowed insert: its run changes only re-renders and hidden
+// nodes, and the catch-up marker at `markerIndex` is set in the next run with no visible change between the two. The
+// events between them may be only frame events and the scrolls that land in the insert's frame.
+function refetchMarkerFollows(events, index, markerIndex) {
+  const insert = events[index];
+  if (markerIndex <= index || events[markerIndex].run !== insert.run + 1) return false;
+  if (insert.rewritten_changed !== 0 || insert.outside_shown !== 0) return false;
+  const frameIndex = events.findIndex((event) => event.kind === 'frame' && event.run === insert.run);
+  for (let between = index + 1; between < markerIndex; between += 1) {
+    const event = events[between];
+    if (event.kind === 'frame') continue;
+    if (event.kind === 'scroll' && between < frameIndex) continue;
+    return false;
+  }
+  return true;
+}
+
+// Whether the list cannot scroll at a frame event: its recorded scroll height does not exceed its client height. A frame
+// without the geometry fields never fits.
+function listFits(frame) {
+  return Number.isFinite(frame.scroll_height) && Number.isFinite(frame.client_height)
+    && frame.scroll_height <= frame.client_height;
 }
 
 function summarize(changes) {
@@ -111,6 +144,8 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
   let allowedInsertAt = null;
   let allowedInsertEvent = null;
   let allowedInsertIndex = -1;
+  // Whether the allowed insert completes in the next run, the refetch form.
+  let refetchCompletes = false;
   const scrolls = [];
   const changes = [];
   // The post-marker inserts that hold a message the server held before the warm open.
@@ -165,23 +200,29 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
         markerSetByFirstNewerFrame = !lineEverShownBeforeFirstNewerFrame
           && (markerShown || markerRuns.has(event.run));
       }
+      // Whether this run is the refetch form of the allowed insert, whose re-renders and hidden nodes are not changes.
+      let refetchRun = false;
       if (event.inserted > 0) {
         const lineCompletes = lineShownBeforeFirstNewerFrame && !lineLeftBeforeAllowedInsert && shownBeforeRun
           && hideRuns.has(event.run);
         const markerCompletes = !lineEverShownBeforeFirstNewerFrame && !markerSetBeforeAllowedInsert
           && markerRuns.has(event.run);
-        if ((lineCompletes || markerCompletes) && allowedInsertAt === null) {
+        const nextRunCompletes = !lineEverShownBeforeFirstNewerFrame && !lineCompletes && !markerCompletes
+          && allowedInsertAt === null && refetchMarkerFollows(events, index, markerIndex);
+        if ((lineCompletes || markerCompletes || nextRunCompletes) && allowedInsertAt === null) {
           allowedInsertAt = atMs;
           allowedInsertEvent = event;
           allowedInsertIndex = index;
+          refetchRun = nextRunCompletes;
+          refetchCompletes = nextRunCompletes;
         } else {
           changes.push({ at_ms: atMs, kind: 'insert', hidden: hiddenNow, inserted: event.inserted });
         }
       }
-      if (event.rewritten > 0) {
+      if (event.rewritten > 0 && !refetchRun) {
         changes.push({ at_ms: atMs, kind: 'rewrite', hidden: hiddenNow, keys: event.rewritten_keys });
       }
-      if (event.outside.length > 0) {
+      if (event.outside.length > 0 && !refetchRun) {
         changes.push({ at_ms: atMs, kind: 'list', hidden: hiddenNow, targets: event.outside });
       }
       return;
@@ -201,14 +242,16 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
   });
 
   // The insert's frame lies between the insert and the frame event of its run. A run with no frame event never
-  // painted, so no scroll belongs to its frame.
+  // painted, so no scroll belongs to its frame, and its frame does not fit.
   let allowedScroll = null;
+  let frameFits = false;
   if (allowedInsertEvent !== null) {
     const frameIndex = events.findIndex((event) => event.kind === 'frame' && event.run === allowedInsertEvent.run);
     const inFrame = frameIndex === -1
       ? []
       : scrolls.filter(({ index }) => index > allowedInsertIndex && index < frameIndex);
     allowedScroll = inFrame.find(({ event }) => Math.abs(event.bottom_gap_px) <= BOTTOM_GAP_PX) ?? null;
+    frameFits = frameIndex !== -1 && listFits(events[frameIndex]);
   }
   for (const scroll of scrolls) {
     if (scroll === allowedScroll) continue;
@@ -228,7 +271,7 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
   if (changes.length > 0) {
     reasons.push(`the first screen changed ${changes.length} times after its first paint: ${summarize(changes)}`);
   }
-  if (firstNewerFrameSeen && !lineShownBeforeFirstNewerFrame && !markerSetByFirstNewerFrame) {
+  if (firstNewerFrameSeen && !lineShownBeforeFirstNewerFrame && !markerSetByFirstNewerFrame && !refetchCompletes) {
     reasons.push('missing completion signal: neither #catch-up-line was shown before the first newer frame nor the '
       + 'catch-up marker was set at or before it');
   }
@@ -242,7 +285,7 @@ export function judge(record, { quietMs, boundMs, catchUpIds }) {
     reasons.push(`marker before catch-up end: ${heldAfterMarker.length} inserts after the catch-up marker held `
       + `messages that the server had before the warm open (at ${listAt(heldAfterMarker)} ms)`);
   }
-  if (allowedInsertEvent !== null && allowedScroll === null) {
+  if (allowedInsertEvent !== null && allowedScroll === null && !frameFits) {
     reasons.push('the one-step insert had no scroll to the bottom in its render frame');
   }
   const hidden = changes.filter((change) => change.hidden);

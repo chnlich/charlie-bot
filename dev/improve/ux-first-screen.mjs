@@ -17,11 +17,13 @@
 //
 // The recorder runs in the page before its first script. Its MutationObserver takes one run per callback. Each run
 // records the change it makes to the message nodes of the chat list (`#messages`), with the data-message-id of each
-// node it inserts, and to the list's other elements, the first paint of message content (the stored copy, or the first
-// rendered messages on a network open), each scroll position and its gap to the list's bottom, each show and hide of
-// `#catch-up-line` and of `#freshness-mark`, each set and clear of the catch-up marker on the list (CATCH_UP_MARKER),
-// and, for a run that inserts message nodes, the rendering update that paints it. It keeps recording to the bound, so a
-// change after a quiet window still lands in the timeline.
+// node it inserts, and for each node it rewrites whether the rewrite re-renders it unchanged (the same data-message-id,
+// text content and box) or changes what shows, not counting a node hidden through the run; and to the list's other
+// elements, the first paint of message content (the stored copy, or the first rendered messages on a network open),
+// each scroll position and its gap to the list's bottom, each show and hide of `#catch-up-line` and of
+// `#freshness-mark`, each set and clear of the catch-up marker on the list (CATCH_UP_MARKER), and, for a run that
+// inserts message nodes, the rendering update that paints it with the list's scroll position and its scroll and client
+// heights. It keeps recording to the bound, so a change after a quiet window still lands in the timeline.
 //
 // The output is one JSON file with a record per size. Exit 0: every size settles with no finding. Exit 1: a size is a
 // finding. Exit 2: the check could not run (usage, a page that is not the app, a copy that was not stored, a warm open
@@ -109,9 +111,36 @@ function recorder(boundMs, marker) {
   // A short name for an element outside every message node: its tag, id and first class.
   const describe = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}`
     + `${el.classList.length > 0 ? `.${el.classList[0]}` : ''}`;
+  // `.hidden` is display: none on the page, so a node inside a hidden element is hidden too.
+  const isHidden = (el) => el.closest('.hidden') !== null;
+  // A box in the list's content coordinates, so a scroll of the list alone moves no box.
+  const boxOf = (el, container) => {
+    const box = el.getBoundingClientRect();
+    const frame = container.getBoundingClientRect();
+    return [
+      box.left - frame.left + container.scrollLeft,
+      box.top - frame.top + container.scrollTop,
+      box.width,
+      box.height,
+    ];
+  };
+  // The state a run keeps of a message node for the next run: the node, its data-message-id, its text, its box and
+  // whether it is hidden.
+  const stateOf = (el, container) => ({
+    el,
+    id: el.dataset.messageId,
+    text: el.textContent,
+    box: boxOf(el, container),
+    hidden: isHidden(el),
+  });
+  // A re-render keeps the same data-message-id, text content and box geometry.
+  const isRerender = (before, after) => before.id !== undefined && before.id === after.id
+    && before.text === after.text && before.box.every((value, i) => value === after.box[i]);
   let run = 0;
-  // The message nodes the list held after the previous run, by key.
+  // The message nodes the list held after the previous run, by key, each with the state stateOf gives it.
   let known = new Map();
+  // The direct children of the list that hold no message node and are hidden, after the previous run.
+  let hiddenChildren = new Set();
   let paintAt = null;
   let lineShown = false;
   let markShown = false;
@@ -130,9 +159,15 @@ function recorder(boundMs, marker) {
         if (!current.has(key)) current.set(key, el);
       }
       // A key whose node a record touches (a node or a part of it changed) is a rewrite. A change outside every node
-      // is a list change.
+      // is a list change. `outside` maps each name to whether an element of that name shows through the run. An outside
+      // element is hidden through the run only when it is a direct child of the list that is hidden now and was hidden
+      // after the previous run, or that the run added hidden; any deeper change to an outside element shows.
       const touched = new Set();
-      const outside = new Set();
+      const outside = new Map();
+      const noteOutside = (el, hiddenThrough) => {
+        const name = describe(el);
+        outside.set(name, outside.get(name) === true || !hiddenThrough);
+      };
       for (const rec of batch) {
         if (!container.contains(rec.target)) continue;
         // The catch-up marker changes no visible content of the list, so its change is the catch_up event below.
@@ -140,19 +175,30 @@ function recorder(boundMs, marker) {
         // A child-list change on the list names it only through the elements that are not message nodes. The message
         // nodes it adds or removes are the inserts and rewrites that the key comparison below counts.
         if (rec.target === container && rec.type === 'childList') {
-          for (const el of [...rec.addedNodes, ...rec.removedNodes]) {
-            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) outside.add(describe(el));
+          for (const el of rec.addedNodes) {
+            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) noteOutside(el, isHidden(el));
+          }
+          for (const el of rec.removedNodes) {
+            if (el.nodeType === Node.ELEMENT_NODE && !carriesMessage(el)) noteOutside(el, hiddenChildren.has(el));
           }
           continue;
         }
         const host = rec.target.nodeType === Node.ELEMENT_NODE ? rec.target : rec.target.parentElement;
         const node = host === container ? null : host.closest(NODES);
         if (node !== null && container.contains(node)) touched.add(keyOf(node));
-        else outside.add(describe(host));
+        else noteOutside(host, false);
       }
       const containerChanged = outside.size > 0;
+      let outsideShown = 0;
+      for (const shown of outside.values()) {
+        if (shown) outsideShown += 1;
+      }
+      const next = new Map();
+      for (const [key, el] of current) next.set(key, stateOf(el, container));
       let inserted = 0;
       let rewritten = 0;
+      let rerendered = 0;
+      let changed = 0;
       const rewrittenKeys = [];
       const insertedIds = [];
       for (const [key, el] of current) {
@@ -160,18 +206,39 @@ function recorder(boundMs, marker) {
         inserted += 1;
         if (el.dataset.messageId !== undefined) insertedIds.push(el.dataset.messageId);
       }
-      // A node is rewritten when it is gone, replaced by another element with its key, or touched in this run.
-      for (const [key, el] of known) {
-        if (current.get(key) === el && !touched.has(key)) continue;
+      // A node is rewritten when it is gone, replaced by another element with its key, or touched in this run. It is a
+      // re-render when it is still there with the same id, text and box. It changes what shows unless it is hidden
+      // through the run: hidden before the run and after it, or gone while hidden.
+      for (const [key, before] of known) {
+        const after = next.get(key);
+        if (after !== undefined && after.el === before.el && !touched.has(key)) continue;
         rewritten += 1;
         if (rewrittenKeys.length < REWRITE_KEYS_KEPT) rewrittenKeys.push(key);
+        if (after !== undefined && isRerender(before, after)) rerendered += 1;
+        else if (!before.hidden || (after !== undefined && !after.hidden)) changed += 1;
       }
-      known = current;
+      known = next;
+      hiddenChildren = new Set();
+      for (const child of container.children) {
+        if (!carriesMessage(child) && isHidden(child)) hiddenChildren.add(child);
+      }
       if (inserted > 0) {
         // The next rendering update runs the callback before it paints this run. A scroll that reaches the list before
-        // the callback runs is in the frame that paints the run; the judge reads that order from the timeline.
+        // the callback runs is in the frame that paints the run; the judge reads that order from the timeline. The frame
+        // carries the list's scroll position and its scroll and client heights at that update, which the judge reads
+        // for a list that cannot scroll.
         const frameRun = run;
-        requestAnimationFrame(() => record.events.push({ t: at(), run: frameRun, kind: 'frame' }));
+        requestAnimationFrame(() => {
+          const shown = list();
+          record.events.push({
+            t: at(),
+            run: frameRun,
+            kind: 'frame',
+            scroll_top: shown.scrollTop,
+            scroll_height: shown.scrollHeight,
+            client_height: shown.clientHeight,
+          });
+        });
       }
       if (inserted > 0 || rewritten > 0 || containerChanged) {
         record.events.push({
@@ -182,7 +249,10 @@ function recorder(boundMs, marker) {
           inserted_ids: insertedIds,
           rewritten,
           rewritten_keys: rewrittenKeys,
-          outside: [...outside].slice(0, REWRITE_KEYS_KEPT),
+          rewritten_rerender: rerendered,
+          rewritten_changed: changed,
+          outside: [...outside.keys()].slice(0, REWRITE_KEYS_KEPT),
+          outside_shown: outsideShown,
         });
       }
       if (paintAt === null && current.size > 0) {

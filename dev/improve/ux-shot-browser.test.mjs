@@ -83,6 +83,16 @@ function rowsOf(from, to) {
   }).join('');
 }
 
+function identifiedRowsOf(from, to, hiddenIndex = null) {
+  let rows = '';
+  for (let eventIndex = from; eventIndex <= to; eventIndex += 1) {
+    const hidden = eventIndex === hiddenIndex ? ' class="hidden" style="display:none"' : '';
+    rows += `<div${hidden} data-message-id="message-${eventIndex}" data-event-index="${eventIndex}" style="height:40px">`
+      + `row ${eventIndex}</div>`;
+  }
+  return rows;
+}
+
 // A chat list of rows FROM to TO in a 200 px viewport.
 function listOf(from, to) {
   return `<div id="messages" style="height:200px;overflow:auto">${rowsOf(from, to)}</div>`;
@@ -144,11 +154,70 @@ const MARKER_FIXTURES = {
   Promise.resolve().then(() => { list.scrollTop = 100; });`),
   // Neither the line nor the marker: the insert and its bottom scroll, with no completion signal.
   '/completion-neither': markerPage(false, 'list.scrollTop = list.scrollHeight;'),
+  // The marker and the insert, with no bottom scroll: the list can scroll, so its frame needs one.
+  '/marker-no-scroll': markerPage(true, ''),
+};
+
+// The refetch fixtures. The line has its `hidden` class from the first paint. The list holds rows 1 to 20 and a hidden
+// holder at its end. 500 ms after the paint, one task refetches as the designed refetch does: it re-renders rows 19 and
+// 20 in place (`rerender` runs for each row, with `index` and `fresh` in scope), re-creates the holder, inserts rows 21
+// to 25 and scrolls to the bottom. The next task sets the catch-up marker, so the marker follows in the next run.
+const refetchPage = (rerender, rows = identifiedRowsOf(1, 20)) => fixturePage(
+  `${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">${rows}`
+    + '<div class="hidden">For you</div></div>',
+  `setTimeout(() => {
+  const list = document.getElementById('messages');
+  for (const index of [19, 20]) {
+    const row = list.querySelector('[data-event-index="' + index + '"]');
+    const fresh = row.cloneNode(true);
+    ${rerender}
+    row.replaceWith(fresh);
+  }
+  list.querySelector('.hidden').remove();
+  list.insertAdjacentHTML('beforeend', '<div class="hidden">For you</div>');
+  list.insertAdjacentHTML('beforeend', ${JSON.stringify(rowsOf(21, 25))});
+  list.scrollTop = list.scrollHeight;
+  setTimeout(() => list.setAttribute('${CATCH_UP_MARKER.attribute}', '${CATCH_UP_MARKER.value}'), 0);
+}, 500);`,
+);
+
+const REFETCH_FIXTURES = {
+  // Re-renders both rows with the same text and box, as new nodes.
+  '/refetch-rerender': refetchPage(''),
+  // Re-renders row 20 with other text.
+  '/refetch-text-change': refetchPage("if (index === 20) fresh.textContent = 'row 20 edited';"),
+  // Re-renders row 20 at a taller box.
+  '/refetch-box-move': refetchPage("if (index === 20) fresh.style.height = '60px';"),
+  '/refetch-id-change': refetchPage("if (index === 20) fresh.dataset.messageId = 'changed';"),
+  '/refetch-no-id': refetchPage('', rowsOf(1, 20)),
+  '/refetch-hidden-change': refetchPage(
+    "if (index === 20) fresh.textContent = 'hidden row changed';",
+    identifiedRowsOf(1, 20, 20),
+  ),
+  '/refetch-subpixel-move': refetchPage("if (index === 20) fresh.style.transform = 'translateY(0.04px)';"),
+  // Re-renders row 20 with 41 trailing spaces and a 4 px taller box, as the copy's row grows on the page.
+  '/refetch-whitespace': refetchPage(
+    "if (index === 20) { fresh.textContent += ' '.repeat(41); fresh.style.height = '44px'; }",
+  ),
+};
+
+// The fitting fixtures. The list holds rows 1 to 3 in a 200 px viewport, so it cannot scroll. 500 ms after the paint,
+// one task inserts rows 4 and 5, which fills the viewport exactly, and sets the catch-up marker in the same run. The
+// insert's frame shows a list whose scroll height equals its client height.
+const FITTING_LIST = `<div id="messages" style="height:200px;overflow:auto">${rowsOf(1, 3)}</div>`;
+const FIT_FIXTURES = {
+  '/marker-fits': fixturePage(`${NEVER_SHOWN_LINE}${FITTING_LIST}`, `setTimeout(() => {
+  const list = document.getElementById('messages');
+  list.insertAdjacentHTML('beforeend', ${JSON.stringify(rowsOf(4, 5))});
+  list.setAttribute('${CATCH_UP_MARKER.attribute}', '${CATCH_UP_MARKER.value}');
+}, 500);`),
 };
 
 const FIRST_SCREEN_FIXTURES = {
   ...COMPLETION_FIXTURES,
   ...MARKER_FIXTURES,
+  ...REFETCH_FIXTURES,
+  ...FIT_FIXTURES,
   // Paints once and stays: no change after its first paint.
   '/still': fixturePage(listOf(1, 5)),
   // Gains rows 500 ms after the paint, below the first screen's rows.
@@ -343,6 +412,146 @@ test('the first-screen recorder flags an insert with neither the line nor the ma
   assert.equal(verdict.allowed_insert_ms, null);
   assert.equal(verdict.completion_marker.set_at_ms, null);
   assert.ok(verdict.reasons.some((reason) => reason.startsWith('missing completion signal')));
+}));
+
+// The refetch form. The insert's run re-renders the copy's rows, and the recorder counts each re-render by its id, text
+// and box. A re-render that keeps all three is not a change; one that changes the text, or moves the box, is.
+// The insert of a record: the first list event after the paint that inserts message nodes.
+const insertAfterPaint = (record) => {
+  let afterPaint = false;
+  for (const event of record.events) {
+    if (event.kind === 'paint') {
+      afterPaint = true;
+      continue;
+    }
+    if (afterPaint && event.kind === 'list' && event.inserted > 0) return event;
+  }
+  throw new Error('record has no insert after its first paint');
+};
+
+test('the first-screen recorder passes a refetch whose re-rendered rows keep their text and box', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-rerender');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten, 2);
+  assert.equal(insert.rewritten_rerender, 2);
+  assert.equal(insert.rewritten_changed, 0);
+  assert.equal(insert.outside_shown, 0);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder flags a refetch whose re-rendered row changed its text', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-text-change');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_rerender, 1);
+  assert.equal(insert.rewritten_changed, 1);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder flags a refetch whose re-rendered row moved its box', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-box-move');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_rerender, 1);
+  assert.equal(insert.rewritten_changed, 1);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder flags a refetch whose re-rendered row changed its id', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-id-change');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_changed, 1);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder flags a refetch whose rewritten rows have no message ids', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-no-id');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_rerender, 0);
+  assert.equal(insert.rewritten_changed, 2);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder ignores a rewritten row that stays hidden through the refetch', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-hidden-change');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten, 2);
+  assert.equal(insert.rewritten_rerender, 1);
+  assert.equal(insert.rewritten_changed, 0);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+}));
+
+test('the first-screen recorder flags a re-render that moves its box by less than one tenth of a pixel', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-subpixel-move');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_changed, 1);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+test('the first-screen recorder flags a refetch whose re-rendered row grows with trailing whitespace', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/refetch-whitespace');
+  const insert = insertAfterPaint(record);
+  assert.equal(insert.rewritten_rerender, 1);
+  assert.equal(insert.rewritten_changed, 1);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.equal(verdict.allowed_insert_ms, null);
+}));
+
+// The recorder's frame carries the list's geometry, and a list that fits its viewport settles without a bottom scroll.
+test('the first-screen recorder passes an insert whose frame shows a list that fits its viewport', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/marker-fits');
+  const insert = insertAfterPaint(record);
+  const frame = record.events.find((event) => event.kind === 'frame' && event.run === insert.run);
+  assert.equal(frame.scroll_top, 0);
+  assert.equal(frame.scroll_height, 200);
+  assert.equal(frame.client_height, 200);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'settled');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+  assert.equal(verdict.allowed_scroll, null);
+}));
+
+test('the first-screen recorder flags an insert whose list can scroll and gets no bottom scroll', {
+  timeout: 120000,
+}, () => withFixturePages(async (browser, origin) => {
+  const record = await recordFixture(browser, origin, '/marker-no-scroll');
+  const insert = insertAfterPaint(record);
+  const frame = record.events.find((event) => event.kind === 'frame' && event.run === insert.run);
+  assert.ok(frame.scroll_height > frame.client_height);
+  const verdict = judgeFixture(record);
+  assert.equal(verdict.verdict, 'finding');
+  assert.notEqual(verdict.allowed_insert_ms, null);
+  assert.ok(verdict.reasons.includes('the one-step insert had no scroll to the bottom in its render frame'));
 }));
 
 // A page's stored copy survives two launches only when the launches share one profile and the first one closes

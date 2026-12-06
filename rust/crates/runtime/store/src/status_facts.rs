@@ -1,11 +1,17 @@
 //! Exact task facts for status reads, backed by recovery's seal or a persisted checkpoint. A cold archived session
 //! without either gets one fact scan on its first status read; later reads use the checkpoint.
+//!
+//! A read folds the history that its identity names, and no append made after it. The identity is read under the
+//! session lock that every append holds, so a warm read folds the cached list it captured under that lock, and a cold
+//! read reads the log's first `size` bytes. An append during the read therefore leaves the read's facts as they were.
+//! The read fails only when the log was replaced or shortened, or its archive changed.
 
 use std::sync::Arc;
 
 use crate::event_types::FileIdentity;
 use crate::events::LiveHistory;
 use crate::fact_checkpoint::ArchiveMark;
+use crate::lock::lock;
 use crate::task_tree_state::{NodeFacts, NodeFactsKey};
 use crate::{Store, StoreError, StoreResult};
 
@@ -28,14 +34,10 @@ impl Store {
     if archive_marks.as_ref().is_some_and(Vec::is_empty) {
       return Err(StoreError::new(format!("{session_id}: archive_offset has no archive files")));
     }
-    let history = self.live_history(session_id)?;
-    let identity = match &history {
-      LiveHistory::Cached { .. } => FileIdentity::read(&self.chat_events_path(session_id))?,
-      LiveHistory::Cold(identity) => *identity,
-    };
+    let (history, identity) = self.status_history(session_id)?;
 
     let cached = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").get(session_id).cloned();
-    if let Some(entry) = cached
+    let facts = if let Some(entry) = cached
       && entry.archived == archived
       && match (&history, entry.key) {
         (
@@ -49,49 +51,84 @@ impl Store {
         }
         (_, NodeFactsKey::File(cached_identity)) => identity == Some(cached_identity),
         _ => false,
+      } {
+      entry.facts
+    } else {
+      self.fold_status_history(session_id, &history, identity, archived)?
+    };
+    #[cfg(test)]
+    pause_status_read(self);
+    self.ensure_status_history_unchanged(session_id, identity, archived, archive_marks.as_deref())?;
+    Ok(facts)
+  }
+
+  /// The live history a status read folds and the log identity it names. Both are read under the session lock that
+  /// every append holds, so the identity's size is the size of the log that holds exactly the events of that history.
+  fn status_history(&self, session_id: &str) -> StoreResult<(LiveHistory, Option<FileIdentity>)> {
+    let cache_entry = self.events_cache_entry(session_id);
+    let cache = lock(&cache_entry, "session event cache mutex");
+    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
+    let history = match cache.as_ref() {
+      Some(cached) => LiveHistory::Cached {
+        generation: cached.generation,
+        identity: Arc::clone(&cached.identity),
+        events: Arc::clone(&cached.events),
+      },
+      None => LiveHistory::Cold(identity),
+    };
+    Ok((history, identity))
+  }
+
+  /// The facts of a history that the memo does not answer, folded from the history the read captured.
+  fn fold_status_history(
+    &self,
+    session_id: &str,
+    history: &LiveHistory,
+    identity: Option<FileIdentity>,
+    archived: usize,
+  ) -> StoreResult<Arc<NodeFacts>> {
+    match (history, identity) {
+      (LiveHistory::Cached { generation, identity: list_identity, events }, _) if archived == 0 => {
+        let facts = self.node_facts_of(session_id, *generation, Arc::clone(list_identity), events, &mut || false)?;
+        Ok(facts.expect("the no-stop fold completes"))
       }
-    {
-      self.ensure_status_history_unchanged(session_id, identity, archived, archive_marks.as_deref())?;
-      return Ok(entry.facts);
+      (_, None) if archived == 0 => self.node_facts(session_id),
+      (_, None) => Err(StoreError::new(format!(
+        "{session_id}: history changed during the status fact read or its archive does not cover archive_offset"
+      ))),
+      (_, Some(identity)) => self.log_status_facts(session_id, identity, archived),
     }
+  }
 
-    if archived == 0 {
-      let facts = self.node_facts(session_id)?;
-      self.ensure_status_history_unchanged(session_id, identity, archived, None)?;
+  /// The facts of the live log's first `identity.size()` bytes: a checkpoint's facts and the bytes past its offset, or
+  /// else one scan of those bytes that writes the checkpoint for them.
+  fn log_status_facts(&self, session_id: &str, identity: FileIdentity, archived: usize) -> StoreResult<Arc<NodeFacts>> {
+    if let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, &mut || false)? {
       return Ok(facts);
     }
-
-    if let Some(identity) = identity
-      && let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, &mut || false)?
-    {
-      self.ensure_status_history_unchanged(session_id, Some(identity), archived, archive_marks.as_deref())?;
-      return Ok(facts);
-    }
-
-    let Some(scanned) = self.scan_live_facts(session_id)? else {
+    let Some(scanned) = self.scan_live_facts_through(session_id, identity)? else {
       return Err(StoreError::new(format!(
         "{session_id}: history changed during the status fact read or its archive does not cover archive_offset"
       )));
     };
-    if !scanned.checkpoint_persisted() {
+    // With an archive, a read without the checkpoint would parse the archive again, so the read fails rather than
+    // answer. A live-only log folds in one scan, so its unwritten checkpoint costs the next read that scan.
+    if archived > 0 && !scanned.checkpoint_persisted() {
       return Err(StoreError::new(format!(
         "{session_id}: could not persist fact checkpoint at {}",
         self.fact_checkpoint_path(session_id).display()
       )));
     }
-    let (scanned_identity, scanned_archived) = scanned.snapshot_key();
-    if identity != Some(scanned_identity) || scanned_archived != archived {
+    let (_, scanned_archived) = scanned.snapshot_key();
+    if scanned_archived != archived {
       return Err(StoreError::new(format!("{session_id}: history changed during the status fact read")));
     }
-    self.ensure_status_history_unchanged(
-      session_id,
-      Some(scanned_identity),
-      scanned_archived,
-      archive_marks.as_deref(),
-    )?;
     Ok(scanned.facts())
   }
 
+  /// Fail the read when the history it folded changed in a way an append cannot make: the log was replaced or
+  /// shortened, or the archive changed. An append only extends the log, so the read's facts stay exact for the history
+  /// it captured.
   fn ensure_status_history_unchanged(
     &self,
     session_id: &str,
@@ -105,7 +142,7 @@ impl Store {
       Some(expected) => self.archive_marks(session_id)?.as_slice() != expected,
       None => false,
     };
-    if current_identity != identity || current_archived != archived || archives_changed {
+    if !FileIdentity::keeps_prefix_of(current_identity, identity) || current_archived != archived || archives_changed {
       return Err(StoreError::new(format!("{session_id}: history changed during the status fact read")));
     }
     Ok(())
@@ -168,12 +205,64 @@ impl Store {
   }
 }
 
+// The action a test installed for the next status read on its thread. It runs once, between that read's fold and its
+// unchanged-check, and receives the store the read runs on.
+#[cfg(test)]
+type StatusReadPause = Box<dyn FnOnce(&Store)>;
+
+#[cfg(test)]
+thread_local! {
+  static STATUS_READ_PAUSE: std::cell::RefCell<Option<StatusReadPause>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the action a test installed for this status read, if one is installed.
+#[cfg(test)]
+fn pause_status_read(store: &Store) {
+  if let Some(action) = STATUS_READ_PAUSE.with(|slot| slot.borrow_mut().take()) {
+    action(store);
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use std::future::Future;
+  use std::sync::Arc;
+  use std::task::{Context, Poll, Waker};
 
+  use charliebot_core::fsutil;
+  use serde_json::{Value, json};
+
+  use super::STATUS_READ_PAUSE;
+  use crate::Store;
+  use crate::fact_checkpoint::FactCheckpoint;
+  use crate::fact_scan::checkpoint_line;
   use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{append, create_node, make_store};
+
+  /// Installs `action` to run between the next status read's fold and its unchanged-check, on this thread.
+  fn pause_next_status_read(action: impl FnOnce(&Store) + 'static) {
+    STATUS_READ_PAUSE.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
+  }
+
+  /// Appends one event through the store's append path. The append has no await point that pends, so one poll finishes
+  /// it.
+  fn append_now(store: &Store, session_id: &str, event: Value) {
+    let mut appending = std::pin::pin!(store.append_chat_event(session_id, event));
+    let Poll::Ready(result) = appending.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+      panic!("a chat append finishes on its first poll");
+    };
+    result.unwrap();
+  }
+
+  /// One status read with an append between its fold and its unchanged-check. The read answers `before`, the next read
+  /// and the full fold answer `after`.
+  fn read_across_an_append(store: &Store, session_id: &str, event: Value, before: &str, after: &str) {
+    let appended_to = session_id.to_string();
+    pause_next_status_read(move |current| append_now(current, &appended_to, event));
+    assert_eq!(store.status_task_state(session_id).unwrap(), before, "the read answers the history it captured");
+    assert_eq!(store.status_task_state(session_id).unwrap(), after, "the next read includes the append");
+    assert_eq!(store.task_state(session_id).unwrap(), after);
+  }
 
   #[tokio::test]
   async fn status_facts_match_the_full_fold_across_lifecycle_transitions_and_archive_rotation() {
@@ -219,11 +308,9 @@ mod tests {
     assert_eq!(store.status_clicked(&node.id).unwrap(), store.facts_of(&node.id).unwrap().clicked);
   }
 
-  #[tokio::test]
-  async fn status_facts_checkpoint_an_unsealed_archive_once() {
-    let home = tempfile::tempdir().unwrap();
-    let store = make_store(home.path());
-    let session_id = "status-facts-unsealed-archive";
+  /// Writes an unsealed archived session: three archived events, the last one closing the task, and one live event. Its
+  /// `archive_offset` covers the archived events, and no checkpoint or seal exists yet.
+  fn write_unsealed_archive_fixture(store: &Store, session_id: &str) {
     let session_dir = store.session_dir(session_id);
     let data_dir = session_dir.join("data");
     let archive_dir = data_dir.join("archives");
@@ -246,6 +333,14 @@ mod tests {
       "{\"id\": \"live-chat\", \"type\": \"assistant\", \"content\": \"recent\"}\n",
     )
     .unwrap();
+  }
+
+  #[tokio::test]
+  async fn status_facts_checkpoint_an_unsealed_archive_once() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let session_id = "status-facts-unsealed-archive";
+    write_unsealed_archive_fixture(&store, session_id);
     let checkpoint_path = store.fact_checkpoint_path(session_id);
     assert!(!checkpoint_path.exists(), "the fixture has no pre-existing checkpoint");
 
@@ -283,5 +378,112 @@ mod tests {
     let full_error = store.task_state(&node.id).unwrap_err().to_string();
 
     assert_eq!(status_error, full_error);
+  }
+
+  /// A status read answers the history it captured. An append that lands between its fold and its unchanged-check is
+  /// left out of that answer, and the next read includes it. The warm read, the scanned cold read and the checkpointed
+  /// cold read each hold this, and a checkpoint written during a read covers only the bytes that read folded.
+  #[tokio::test]
+  async fn an_append_during_a_status_read_is_left_out_of_its_facts() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "status-read-append", None, TaskProfile::Manager).await;
+    let session_id = node.id.clone();
+
+    // Warm: the cached list is the history the read folds.
+    store.load_chat_events_shared_sync(&session_id).unwrap();
+    read_across_an_append(
+      &store,
+      &session_id,
+      json!({"id": "closed-warm", "type": "task_closed", "outcome": "cancelled"}),
+      "open",
+      "cancelled",
+    );
+
+    // Cold and unscanned: the read scans the log prefix, and the checkpoint it writes covers only that prefix.
+    drop(store);
+    let store = make_store(home.path());
+    let checkpoint_path = store.fact_checkpoint_path(&session_id);
+    assert!(!checkpoint_path.exists(), "the cold read starts with no checkpoint");
+    let prefix = std::fs::metadata(store.chat_events_path(&session_id)).unwrap().len();
+    read_across_an_append(&store, &session_id, json!({"id": "reopened", "type": "task_reopened"}), "cancelled", "open");
+    let bytes = Arc::new(fsutil::read_or_map_file(&checkpoint_path).unwrap().expect("the scan writes a checkpoint"));
+    let checkpoint = FactCheckpoint::parse(&bytes, checkpoint_line).expect("the checkpoint parses");
+    assert_eq!(checkpoint.checkpoint.offset, prefix, "the checkpoint covers the bytes the read folded, not the append");
+
+    // Cold and checkpointed: the checkpoint covers the bytes before the last append, and the read folds the tail.
+    drop(store);
+    let store = make_store(home.path());
+    read_across_an_append(
+      &store,
+      &session_id,
+      json!({"id": "closed-cold", "type": "task_closed", "outcome": "failed"}),
+      "open",
+      "failed",
+    );
+  }
+
+  /// An archived session holds the same rule. Its warm read folds the archive and the live prefix it captured, and the
+  /// checkpoint that read writes covers only that prefix. A later checkpointed read crosses an append and skips the archive.
+  #[tokio::test]
+  async fn an_append_during_an_archived_status_read_is_left_out_of_its_facts() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let session_id = "status-read-archived-append";
+    write_unsealed_archive_fixture(&store, session_id);
+
+    store.load_chat_events_shared_sync(session_id).unwrap();
+    read_across_an_append(&store, session_id, json!({"id": "reopened", "type": "task_reopened"}), "completed", "open");
+
+    drop(store);
+    let store = make_store(home.path());
+    let archive_reads = store.event_read_caches.lock().unwrap().archive_file_reads;
+    read_across_an_append(
+      &store,
+      session_id,
+      json!({"id": "closed-cold", "type": "task_closed", "outcome": "failed"}),
+      "open",
+      "failed",
+    );
+    assert_eq!(
+      store.event_read_caches.lock().unwrap().archive_file_reads,
+      archive_reads,
+      "the checkpointed read crosses the append without parsing the archive"
+    );
+  }
+
+  /// A status read whose live log is truncated or replaced during the read still fails with the history-changed error.
+  #[tokio::test]
+  async fn a_status_read_fails_when_its_log_is_truncated_or_replaced_during_the_read() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "status-read-replaced", None, TaskProfile::Manager).await;
+    append(&store, &node.id, json!({"id": "closed", "type": "task_closed", "outcome": "cancelled"})).await;
+    let session_id = node.id.clone();
+    let log = store.chat_events_path(&session_id);
+
+    // Warm: the log shrinks under the read's identity.
+    store.load_chat_events_shared_sync(&session_id).unwrap();
+    let truncated = log.clone();
+    pause_next_status_read(move |_| {
+      let bytes = std::fs::read(&truncated).unwrap();
+      std::fs::write(&truncated, &bytes[..bytes.len() / 2]).unwrap();
+    });
+    let error = store.status_task_state(&session_id).unwrap_err().to_string();
+    assert!(error.contains("history changed"), "{error}");
+
+    // Cold and scanned: a replacement has a new inode, so it fails the read even when it is longer.
+    drop(store);
+    let store = make_store(home.path());
+    let replaced = log.clone();
+    pause_next_status_read(move |_| {
+      let mut replacement = std::fs::read(&replaced).unwrap();
+      replacement.extend_from_slice(b"{\"id\": \"appended\", \"type\": \"task_reopened\"}\n");
+      let staged = replaced.with_extension("replacement");
+      std::fs::write(&staged, replacement).unwrap();
+      std::fs::rename(&staged, &replaced).unwrap();
+    });
+    let error = store.status_task_state(&session_id).unwrap_err().to_string();
+    assert!(error.contains("history changed"), "{error}");
   }
 }

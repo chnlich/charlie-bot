@@ -178,20 +178,28 @@ struct FoldedNodeFacts {
 
 impl Store {
   /// Scan and fold a session's history outside its session lock: its archived events, then its live log. `None` when
-  /// the archive does not hold `archive_offset` events, the session has no live log, or the log or the archive offset
-  /// changed during the scan. The node's reads then load the log themselves.
+  /// the archive does not hold `archive_offset` events, the session has no live log, or the log was replaced or
+  /// shortened, or the archive offset changed, during the scan. The node's reads then load the log themselves.
+  pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
+    let Some(identity) = FileIdentity::read(&self.chat_events_path(session_id))? else { return Ok(None) };
+    self.scan_live_facts_through(session_id, identity)
+  }
+
+  /// The scan of the log prefix that `identity` names, so an append after the identity was read is left out. The
+  /// `None` cases are those of [`Store::scan_live_facts`].
   ///
   /// A checkpoint that still covers the log's prefix answers the scan from the facts it holds and the bytes past its
   /// offset. The scan then reads the folded state and the appended tail, instead of the history the state covers. A
   /// checkpoint that does not cover this log leaves the full scan to run, as a missing one does. A tail of an eighth of
   /// the covered offset or more also takes the full scan. That full scan rewrites the checkpoint. So a steady state of
   /// small appends keeps one checkpoint read per cold scan, and the next full fold amortizes the write.
-  pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
+  pub(crate) fn scan_live_facts_through(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+  ) -> StoreResult<Option<ScannedLiveFacts>> {
     let archived = self.read_archive_offset(session_id)?;
     let path = self.chat_events_path(session_id);
-    let Some(identity) = FileIdentity::read(&path)? else {
-      return Ok(None);
-    };
     let archive_marks = self.archive_marks(session_id)?;
     if let Some(scanned) = self.scan_from_checkpoint(session_id, &path, identity, archived, archive_marks.clone())? {
       let appended = scanned.read_bytes;
@@ -204,10 +212,12 @@ impl Store {
     };
     let started = Instant::now();
     let mapped = read_log(&path)?;
-    let file: &[u8] = mapped.as_deref().unwrap_or(&[]);
+    let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
+      return Ok(None);
+    };
     let events: Vec<SharedChatEvent> = ndjson::split_lines_of(file, &scan_line).into_iter().map(Arc::new).collect();
     log_large_scan(&path, identity.size(), file.len() as u64, 0, started);
-    if FileIdentity::read(&path)? != Some(identity)
+    if !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
       || self.read_archive_offset(session_id)? != archived
       || self.archive_marks(session_id)? != archive_marks
     {
@@ -266,8 +276,10 @@ impl Store {
     };
     let started = Instant::now();
     let mapped = read_log(path)?;
-    let file: &[u8] = mapped.as_deref().unwrap_or(&[]);
-    if file.len() as u64 != identity.size() || !parsed.checkpoint.covers(file, archived, &archive_marks) {
+    let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
+      return Ok(None);
+    };
+    if !parsed.checkpoint.covers(file, archived, &archive_marks) {
       return Ok(None);
     }
     let offset = parsed.checkpoint.offset as usize;
@@ -275,7 +287,7 @@ impl Store {
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
     let checkpoint_bytes = bytes.len() as u64;
     log_large_scan(path, identity.size(), (file.len() - offset) as u64, checkpoint_bytes, started);
-    if FileIdentity::read(path)? != Some(identity)
+    if !FileIdentity::keeps_prefix_of(FileIdentity::read(path)?, Some(identity))
       || self.read_archive_offset(session_id)? != archived
       || self.archive_marks(session_id)? != archive_marks
     {
@@ -440,8 +452,9 @@ impl Store {
   }
 
   /// A node's facts from its checkpoint, for a reader whose event cache is cold: the checkpoint's facts folded with the
-  /// bytes past its offset, with no whole-log load. `None` when no checkpoint covers this log, which leaves the
-  /// caller's fold to load the log. The folded facts are memoized under the log identity, as a seal is.
+  /// bytes past its offset, up to the log prefix that `identity` names, with no whole-log load. `None` when no
+  /// checkpoint covers that prefix, which leaves the caller's fold to load the log. The folded facts are memoized under
+  /// the identity, as a seal is.
   pub(crate) fn checkpoint_facts_until(
     &self,
     session_id: &str,
@@ -464,17 +477,20 @@ impl Store {
       return Ok(None);
     };
     let marks = self.archive_marks(session_id)?;
-    let Some(mapped) = read_log(&path)? else {
+    let mapped = read_log(&path)?;
+    let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
       return Ok(None);
     };
-    let file: &[u8] = &mapped;
-    if file.len() as u64 != identity.size() || !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
+    if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
       return Ok(None);
     }
     let offset = parsed.checkpoint.offset as usize;
     let tail: Vec<SharedChatEvent> =
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
-    if should_stop() || FileIdentity::read(&path)? != Some(identity) || self.archive_marks(session_id)? != marks {
+    if should_stop()
+      || !FileIdentity::keeps_prefix_of(FileIdentity::read(&path)?, Some(identity))
+      || self.archive_marks(session_id)? != marks
+    {
       return Ok(None);
     }
     let covered = parsed.checkpoint.covered + tail.len();

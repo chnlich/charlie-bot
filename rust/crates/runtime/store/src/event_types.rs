@@ -35,6 +35,23 @@ impl FileIdentity {
     self.size
   }
 
+  /// The first `size` bytes of `bytes`, read after this identity was taken: the log's bytes at this identity, since an
+  /// append only extends the log. `None` when the log holds fewer, which means it was truncated since.
+  pub(crate) fn prefix_of<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+    bytes.get(..self.size as usize)
+  }
+
+  /// Whether the log now at `current` still holds the bytes that `captured` names. An append grows the file and keeps
+  /// them. A rotation publishes a new inode, and a truncation shortens the file. The live log is only appended to or
+  /// replaced whole, so a truncate-and-regrow in place does not occur.
+  pub(crate) fn keeps_prefix_of(current: Option<Self>, captured: Option<Self>) -> bool {
+    match (current, captured) {
+      (None, None) => true,
+      (Some(current), Some(captured)) => current.inode == captured.inode && current.size >= captured.size,
+      _ => false,
+    }
+  }
+
   /// The identity of the file at `path`, or None when no file is there.
   pub(crate) fn read(path: &Path) -> StoreResult<Option<Self>> {
     use std::os::unix::fs::MetadataExt;

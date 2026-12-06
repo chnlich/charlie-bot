@@ -18,7 +18,9 @@ use charliebot_core::text_repr;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
-use charliebot_store::run_records::{RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata};
+use charliebot_store::run_records::{
+  RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
+};
 use serde_json::Value;
 
 use crate::common::{USAGE, exact, failed, metadata_read_failure, read_config};
@@ -151,7 +153,7 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
   let recorded = layout::runs_dir(&session).join(&run_id).join(RUN_METADATA_NAME).is_file();
-  let failed_run = recorded && run_outcome(&session, &run_id)? == "failed";
+  let failed_run = recorded && run_outcome(&session, &run_id)? == RunOutcomeKind::Failed.as_str();
   let successor =
     if failed_run && quota_rejected(&session, &run_id)? { successor_run(&session, &run_id)? } else { None };
   match successor {

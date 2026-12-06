@@ -20,7 +20,7 @@ use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, HostBoot, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF,
   OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF, RUN_EVENTS_NAME, RUN_METADATA_NAME,
-  RunDisplayState, RunKind, RunRecord, STARTED_AT_FIELD,
+  RunDisplayState, RunKind, RunOutcomeKind, RunRecord, STARTED_AT_FIELD,
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult, path_error};
 use charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME;
@@ -366,7 +366,7 @@ fn delivery_event(
   let delivered = run_records
     .iter()
     .rev()
-    .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == "success"))
+    .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str()))
     .unwrap_or_else(|| run_records.last().expect("run records are non-empty"));
   Ok(Some(json!({
     "type": event_types::RUN_DELIVERY,
@@ -505,7 +505,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
       let delivered = run_records
         .iter()
         .rev()
-        .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == "success"))
+        .find(|run| outcomes.get(&run.id).is_some_and(|outcome| outcome == RunOutcomeKind::Success.as_str()))
         .unwrap_or(last);
       json!({
         (event_types::RUN_ID): delivered.id,

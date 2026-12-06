@@ -31,7 +31,7 @@ use charliebot_store::metadata::{
   BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
 };
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
 use charliebot_store::{CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller, control_events};
 use charliebot_tasks::completion::{RUN_REF_PREFIX, SequenceCloseOutcome};
 use charliebot_tasks::execution::TaskExecutionAdapter;
@@ -485,7 +485,7 @@ async fn run_loop(
       tree.read_run_sync(spec.child_id, &run.id)?.context("the iteration run disappeared after its launch settled")?;
     progress.completed_iterations = iteration;
 
-    if outcome != "success" {
+    if outcome != RunOutcomeKind::Success.as_str() {
       let (blocker_reason, failed_summary) = iteration_blocker(tree, spec.child_id, &run.id, iteration, &outcome)?;
       let quota_failure = adapter.take_quota_failure(spec.child_id, &run.id);
       if let Some(pool_id) = state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some()) {
@@ -950,8 +950,11 @@ async fn loop_close_verdict(
     }
   }
   let iteration_count = terminal.len();
-  let successful_ids: Vec<String> =
-    terminal.iter().filter(|(_, outcome)| outcome == "success").map(|(run, _)| run.id.clone()).collect();
+  let successful_ids: Vec<String> = terminal
+    .iter()
+    .filter(|(_, outcome)| outcome == RunOutcomeKind::Success.as_str())
+    .map(|(run, _)| run.id.clone())
+    .collect();
   // The blocked iteration the controller recorded. A failed state the controller never stamped falls back to the
   // quota-blocked iteration that the records still prove.
   let mut blocked_iter: Option<(i64, String)> = None;
@@ -960,7 +963,7 @@ async fn loop_close_verdict(
       blocked_iter = Some((state.blocked_iteration.unwrap_or(0), reason.clone()));
     } else {
       for (run, outcome) in &terminal {
-        if outcome == "success" {
+        if outcome == RunOutcomeKind::Success.as_str() {
           continue;
         }
         let position = run.sequence_ref.as_ref().map_or(0, |seq| seq.position);

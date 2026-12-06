@@ -3069,7 +3069,7 @@ fn fold_task_facts_from(
           }
           facts.run_outcomes.insert(run_id.to_string(), outcome.clone());
           facts.run_finish_positions.entry(run_id.to_string()).or_insert(position);
-          if outcome == "success"
+          if outcome == RunOutcomeKind::Success.as_str()
             && let Some(input_ids) = event.get(event_types::INPUT_EVENT_IDS).and_then(CompactValue::as_array)
           {
             facts.confirmed_input_ids.extend(input_ids.iter().filter_map(CompactValue::as_str).map(str::to_string));

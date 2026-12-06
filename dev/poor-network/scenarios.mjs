@@ -94,38 +94,40 @@ export async function withLink(ctx, label, tabNames, body, initScript = null, { 
   const proxy = new ShapingProxy({ target: { host: '127.0.0.1', port: ctx.frontPort } });
   const proxyPort = await proxy.start();
   const profile = `${ctx.runDir}/profile-${label}-${randomTag()}`;
-  const browser = await launchBrowser({
-    binary: chromeBinary(),
-    proxyPort,
-    userDataDir: profile,
-    logPath: `${ctx.runDir}/chrome.log`,
-    trustedSpki: ctx.trustedSpki,
-    netLogPath,
-  });
-  ctx.chromeVersion = browser.version;
-  try {
-    const tabs = new Tabs({
-      browser, assets: ctx.assets, accessKey: ctx.api.accessKey, origin: ctx.origin, cdn: 'local',
+  // The proxy's listening socket keeps the process alive, so the proxy stops on every path, a failed launch included.
+  return withCleanup(async () => {
+    const browser = await launchBrowser({
+      binary: chromeBinary(),
+      proxyPort,
+      userDataDir: profile,
+      logPath: `${ctx.runDir}/chrome.log`,
+      trustedSpki: ctx.trustedSpki,
+      netLogPath,
     });
-    const opened = [];
-    for (const [index, name] of tabNames.entries()) {
-      // The first tab is the one the scenario shows. The others open in the background, so showing the first needs
-      // no visibility change to reach them.
-      opened.push(await tabs.open(name, index === 0 ? initScript : null, { background: index > 0 }));
+    ctx.chromeVersion = browser.version;
+    try {
+      const tabs = new Tabs({
+        browser, assets: ctx.assets, accessKey: ctx.api.accessKey, origin: ctx.origin, cdn: 'local',
+      });
+      const opened = [];
+      for (const [index, name] of tabNames.entries()) {
+        // The first tab is the one the scenario shows. The others open in the background, so showing the first needs
+        // no visibility change to reach them.
+        opened.push(await tabs.open(name, index === 0 ? initScript : null, { background: index > 0 }));
+      }
+      return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
+    } finally {
+      // Chrome closes its network log on a shutdown it runs itself. The SIGTERM that close() sends left the log cut
+      // short (the network log test in scenarios.test.mjs parses it back), so a browser that keeps a log shuts down
+      // through the DevTools Browser.close.
+      if (netLogPath === null) {
+        await browser.close();
+      } else {
+        await browser.shutdown();
+      }
+      fs.rmSync(profile, { recursive: true, force: true });
     }
-    return await body({ proxy, tabs, tab: opened[0], hidden: opened.slice(1) });
-  } finally {
-    // Chrome closes its network log on a shutdown it runs itself. The SIGTERM that close() sends left the log cut short
-    // (the network log test in scenarios.test.mjs parses it back), so a browser that keeps a log shuts down through
-    // the DevTools Browser.close.
-    if (netLogPath === null) {
-      await browser.close();
-    } else {
-      await browser.shutdown();
-    }
-    await proxy.stop();
-    fs.rmSync(profile, { recursive: true, force: true });
-  }
+  }, () => proxy.stop());
 }
 
 // The probe answers: the server's time for one message, measured on the direct path, not through the link. The floor

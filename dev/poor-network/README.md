@@ -110,8 +110,10 @@ tools); starred, threads and the open cells have no metric here, so they are mea
 The after side is R with the change applied. The reply text the bench sends is the fixed fixture `reply-fixture.txt`,
 so a change to the repository docs cannot change what the bench sends; the fixture's bytes are part of the tree key.
 
-Chrome comes from `POOR_NETWORK_CHROME`, or else the newest `~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome`.
-The trial replaces `HOME`, so the discovery happens in `run.sh`.
+Chrome comes from `POOR_NETWORK_CHROME` when it is set, used as given; a path that is not an executable file stops the
+run. When unset, the bench browser is used: the Playwright Chromium build `chromium-1248` under `~/.cache/ms-playwright`.
+`chrome-binary.mjs` holds this rule; `run.sh`, the tests and the bench all call it.
+The trial replaces `HOME`, so `run.sh` resolves the binary before the trial starts.
 The trial points `TMPDIR` into its tree, and Chrome's process-singleton socket path is short, so `run.sh` passes the
 caller's own `TMPDIR` to Chrome as `POOR_NETWORK_CHROME_TMPDIR`.
 

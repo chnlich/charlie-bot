@@ -12,8 +12,8 @@ import { chromeBinary } from './chrome.mjs';
 import { heldBlackoutBody, heldNetLogPath, statusPollCounts, traceInWindow, withLink } from './scenarios.mjs';
 import { Tab } from './tabs.mjs';
 
-// The suite drives the Chrome that POOR_NETWORK_CHROME names. The check runs at load: withLink starts a proxy before it
-// launches Chrome, so a missing binary raised inside a test would leave that proxy open and the run would never end.
+// The suite drives the Chrome that chrome-binary.mjs resolves. The check runs at load, so a missing Chrome exits here,
+// before any test starts a server.
 chromeBinary();
 
 // A tab whose status polls are the given records, oldest first: `{url, status (200 or 304 as the page sees it),

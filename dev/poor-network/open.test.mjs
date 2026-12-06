@@ -19,8 +19,8 @@ import { LIVE_CPU_TAIL, OPEN } from './profile.mjs';
 import { assertSameTargetAsBefore, expectedTargetsFrom, newestRowMessage, targetIdentity } from './newest-row.mjs';
 import { Tabs, waitFor } from './tabs.mjs';
 
-// The suite drives the Chrome that POOR_NETWORK_CHROME names. The check runs at load, so a run without one exits here,
-// before any test starts a server.
+// The suite drives the Chrome that chrome-binary.mjs resolves: POOR_NETWORK_CHROME when it is set, else the bench
+// browser. The check runs at load, so a missing Chrome exits here, before any test starts a server.
 chromeBinary();
 
 const DOC_URL = 'https://localhost:8443/?session=open';

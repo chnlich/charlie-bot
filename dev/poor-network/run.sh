@@ -205,6 +205,9 @@ if ((detach)); then
   detached_env=()
   [[ -z ${CARGO_HOME:-} ]] || detached_env+=(--setenv="CARGO_HOME=$CARGO_HOME")
   [[ -z ${RUSTUP_HOME:-} ]] || detached_env+=(--setenv="RUSTUP_HOME=$RUSTUP_HOME")
+  if [[ ${POOR_NETWORK_CHROME+x} ]]; then
+    detached_env+=(--setenv="POOR_NETWORK_CHROME=$POOR_NETWORK_CHROME")
+  fi
   # The remote runner's TMPDIR belongs to the SSH command. Carry a caller's scratch path into the detached run only
   # when it is inside HOME, where the task keeps its durable files.
   if [[ -n ${TMPDIR:-} && $TMPDIR == "$HOME/"* ]]; then
@@ -231,18 +234,14 @@ if ((detach)); then
   systemd-run --user --unit="pn-$run_id" --collect --working-directory="$tree" \
     --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
     "${detached_env[@]}" \
-    ${POOR_NETWORK_CHROME:+--setenv=POOR_NETWORK_CHROME="$POOR_NETWORK_CHROME"} \
     bash -c "exec bash '$BENCH_DIR/run.sh' ${forwarded[*]@Q} > '$log' 2>&1" >/dev/null
   printf 'started transient unit pn-%s; log: %s\n' "$run_id" "$log"
   exit 0
 fi
 
-# The Chrome the bench drives. The trial replaces HOME for its own tree, so the discovery happens here.
-chrome=${POOR_NETWORK_CHROME:-}
-if [[ -z $chrome ]]; then
-  chrome=$(ls -1 "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1 || true)
-fi
-[[ -n $chrome && -x $chrome ]] || die 2 "no Chrome binary: set POOR_NETWORK_CHROME to one"
+# The Chrome the bench drives. chrome-binary.mjs holds the rule for it, and the tests use the same rule. The trial
+# replaces HOME for its own tree, so the discovery happens here.
+chrome=$(node "$BENCH_DIR/chrome-binary-path.mjs") || exit $?
 export POOR_NETWORK_CHROME=$chrome
 chrome_version=$("$chrome" --version 2>/dev/null | head -1)
 [[ -n $chrome_version ]] || die 2 "$chrome --version printed nothing"

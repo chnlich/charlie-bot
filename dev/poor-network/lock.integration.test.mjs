@@ -705,7 +705,7 @@ test('run.sh --side after with --before-run passes stored targets and enforces s
     fs.chmodSync(path.join(pnDir, 'run.sh'), 0o755);
     for (const file of [
       'lock.sh', 'build-side.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs', 'profile.mjs',
-      'reply-text.mjs',
+      'reply-text.mjs', 'chrome-binary.mjs', 'chrome-binary-path.mjs',
     ]) {
       fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
     }
@@ -893,6 +893,10 @@ if (( built == 0 )); then
 fi
 `,
   'systemd-run': `#!/usr/bin/env bash
+if [[ -n \${SYSTEMD_ARGS_LOG:-} ]]; then
+  printf '%s\n' "$@" > "$SYSTEMD_ARGS_LOG"
+  exit 0
+fi
 # Runs the trial script that run.sh names, with the arguments after it.
 while (($#)) && [[ $1 != */trial.sh ]]; do shift; done
 exec "$@"
@@ -933,7 +937,7 @@ function seedRunFixture(dir) {
   fs.copyFileSync(RUN, path.join(pnDir, 'run.sh'));
   for (const file of [
     'lock.sh', 'build-side.sh', 'side-commit.sh', 'side-root.sh', 'harness-identity.mjs', 'before-store.mjs', 'report.mjs',
-    'profile.mjs', 'reply.mjs', 'reply-fixture.txt', 'reply-text.mjs',
+    'profile.mjs', 'reply.mjs', 'reply-fixture.txt', 'reply-text.mjs', 'chrome-binary.mjs', 'chrome-binary-path.mjs',
   ]) {
     fs.copyFileSync(path.join(BENCH_DIR, file), path.join(pnDir, file));
   }
@@ -984,6 +988,23 @@ function seedRunFixture(dir) {
     }),
   };
 }
+
+test('run.sh --detach forwards an explicitly empty POOR_NETWORK_CHROME', () => {
+  const dir = scratch('pn-detach-chrome-');
+  try {
+    const fixture = seedRunFixture(dir);
+    const argsLog = path.join(dir, 'systemd-run-args.txt');
+    const result = spawnSync('bash', [...fixture.runArgs, '--detach'], {
+      env: fixture.env({ POOR_NETWORK_CHROME: '', SYSTEMD_ARGS_LOG: argsLog }),
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    const args = fs.readFileSync(argsLog, 'utf8').trimEnd().split('\n');
+    assert.ok(args.includes('--setenv=POOR_NETWORK_CHROME='), args.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // The record of one sha256 line, as run.sh writes it: the hash and the path it names.
 function recordLine(file) {

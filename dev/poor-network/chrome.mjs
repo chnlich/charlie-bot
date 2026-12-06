@@ -3,23 +3,13 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
+import { chromeBinary } from './chrome-binary.mjs';
 import { trackLive } from './live.mjs';
 
-// The Chrome binary the bench drives, named by POOR_NETWORK_CHROME. run.sh resolves it before the trial starts, because
-// the trial replaces HOME for its own tree. The report prints the path, so a run names its browser.
-export function chromeBinary() {
-  const binary = process.env.POOR_NETWORK_CHROME;
-  if (!binary) {
-    throw new Error('POOR_NETWORK_CHROME must name a Chrome binary');
-  }
-  if (!fs.existsSync(binary)) {
-    throw new Error(`POOR_NETWORK_CHROME names a missing file: ${binary}`);
-  }
-  return binary;
-}
+// The Chrome binary the bench drives. The rule is in chrome-binary.mjs; run.sh resolves the same binary before the
+// trial starts, because the trial replaces HOME for its own tree.
+export { chromeBinary };
 
 const CHROME_FLAGS = [
   '--headless=new',

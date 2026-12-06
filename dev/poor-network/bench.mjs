@@ -324,7 +324,7 @@ function buildSide({
     finishedAt,
     status,
     error,
-    chrome: { binary: process.env.POOR_NETWORK_CHROME, version: chromeVersion },
+    chrome: { binary: chromeBinary(), version: chromeVersion },
     link: LINK,
     targets: TARGETS,
     taskTreeLoad: TASK_TREE_LOAD,

@@ -1,6 +1,7 @@
-// The Chrome-needing suites stop at load when POOR_NETWORK_CHROME is unset: each run exits non-zero within a minute and
-// its error names the variable. The browser teardown tests run a fake DevTools pipe in child processes. Each test is an
-// integration test because each run is a child process, which takes longer than the unit-test time gate allows.
+// The Chrome-needing suites stop at load when no Chrome resolves: POOR_NETWORK_CHROME is unset and the home holds no
+// bench browser. Each run exits non-zero within a minute and its error names the variable. The browser teardown tests
+// run a fake DevTools pipe in child processes. Each test is an integration test because each run is a child process,
+// which takes longer than the unit-test time gate allows.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -15,11 +16,11 @@ const BOUND_MS = 60_000;
 const ORIGIN = 'https://front.test';
 
 for (const suite of ['open.test.mjs', 'scenarios.test.mjs']) {
-  test(`${suite} stops at load without POOR_NETWORK_CHROME, exits non-zero within a minute and names it`, () => {
-    // PATH is an empty directory, so no Chrome is found on it either.
+  test(`${suite} stops at load with no Chrome to resolve, exits non-zero within a minute and names it`, () => {
+    // PATH and HOME are empty directories: no Chrome on PATH, and no bench browser in the Playwright cache under HOME.
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-no-chrome-'));
     try {
-      const env = { ...process.env, PATH: empty };
+      const env = { ...process.env, PATH: empty, HOME: empty };
       delete env.POOR_NETWORK_CHROME;
       const started = Date.now();
       const run = spawnSync(process.execPath, [path.join(HERE, suite)], { env, encoding: 'utf8', timeout: BOUND_MS });
@@ -33,6 +34,150 @@ for (const suite of ['open.test.mjs', 'scenarios.test.mjs']) {
     }
   });
 }
+
+// The Chrome that run.sh and chromeBinary() resolve. The fake home's Playwright cache holds the bench's build and a
+// newer one, so a rule that takes the newest build picks the other one.
+const BENCH_BINARY = path.join('.cache', 'ms-playwright', 'chromium-1248', 'chrome-linux-arm64', 'chrome');
+const NEWER_BINARY = path.join('.cache', 'ms-playwright', 'chromium-1300', 'chrome-linux', 'chrome');
+
+// Writes an executable stub at `relative` under `root` and returns its path.
+function writeStub(root, relative, body = '#!/bin/sh\nexit 0\n') {
+  const file = path.join(root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body, { mode: 0o755 });
+  return file;
+}
+
+// The environment of a child run: this process's, with HOME as given and POOR_NETWORK_CHROME only when a case names
+// one. node's own directory comes first on PATH, so run.sh finds the node that runs the test.
+function childEnv({ home, chrome }) {
+  const env = { ...process.env, HOME: home, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` };
+  delete env.POOR_NETWORK_CHROME;
+  delete env.NODE_TEST_CONTEXT;
+  if (chrome !== undefined) {
+    env.POOR_NETWORK_CHROME = chrome;
+  }
+  return env;
+}
+
+// run.sh's own run, which stops once it has resolved the Chrome. Its arguments pass every check before the resolution,
+// and a Chrome that prints no version makes it die at the version check, with the binary's path in the message.
+function runShUntilChrome(env) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-resolve-'));
+  try {
+    return spawnSync('bash', [
+      path.join(HERE, 'run.sh'), '--side', 'after', '--out-dir', path.join(work, 'out'),
+      '--build-dir', path.join(work, 'build'),
+    ], { env, encoding: 'utf8', timeout: BOUND_MS });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// chromeBinary() in a child process, which prints the path it resolves.
+function resolveInNode(env) {
+  const chromeUrl = pathToFileURL(path.join(HERE, 'chrome.mjs')).href;
+  return spawnSync(process.execPath, [
+    '--input-type=module', '-e',
+    `import { chromeBinary } from ${JSON.stringify(chromeUrl)}; process.stdout.write(chromeBinary());`,
+  ], { env, encoding: 'utf8', timeout: BOUND_MS });
+}
+
+test('run.sh resolves the bench browser, chromium-1248, when POOR_NETWORK_CHROME is unset', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-home-'));
+  try {
+    const bench = writeStub(home, BENCH_BINARY);
+    writeStub(home, NEWER_BINARY);
+    const run = runShUntilChrome(childEnv({ home }));
+    assert.equal(run.status, 2, run.stderr);
+    assert.ok(run.stderr.includes(`${bench} --version printed nothing`), run.stderr);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('chromeBinary() resolves the bench browser, chromium-1248, when POOR_NETWORK_CHROME is unset', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-home-'));
+  try {
+    const bench = writeStub(home, BENCH_BINARY);
+    writeStub(home, NEWER_BINARY);
+    const run = resolveInNode(childEnv({ home }));
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, bench);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an explicit POOR_NETWORK_CHROME that names no file stops run.sh and chromeBinary() with no fallback', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-home-'));
+  try {
+    const bench = writeStub(home, BENCH_BINARY);
+    const missing = path.join(home, 'no-such-chrome');
+    const shell = runShUntilChrome(childEnv({ home, chrome: missing }));
+    assert.equal(shell.status, 2, shell.stderr);
+    assert.match(shell.stderr, /POOR_NETWORK_CHROME/);
+    assert.ok(!shell.stderr.includes(bench), shell.stderr);
+    const node = resolveInNode(childEnv({ home, chrome: missing }));
+    assert.notEqual(node.status, 0, node.stdout);
+    assert.match(node.stderr, /POOR_NETWORK_CHROME/);
+    assert.equal(node.stdout, '');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an empty POOR_NETWORK_CHROME is explicit and stops run.sh and chromeBinary() with no fallback', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-home-'));
+  try {
+    const bench = writeStub(home, BENCH_BINARY);
+    const env = childEnv({ home, chrome: '' });
+    const shell = runShUntilChrome(env);
+    assert.equal(shell.status, 2, shell.stderr);
+    assert.match(shell.stderr, /POOR_NETWORK_CHROME/);
+    assert.ok(!shell.stderr.includes(bench), shell.stderr);
+    const node = resolveInNode(env);
+    assert.notEqual(node.status, 0, node.stdout);
+    assert.match(node.stderr, /POOR_NETWORK_CHROME/);
+    assert.equal(node.stdout, '');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an explicit POOR_NETWORK_CHROME is used as given by run.sh and chromeBinary(), not the bench browser', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-home-'));
+  try {
+    writeStub(home, BENCH_BINARY);
+    const explicit = writeStub(home, path.join('my-chrome', 'chrome'));
+    const shell = runShUntilChrome(childEnv({ home, chrome: explicit }));
+    assert.equal(shell.status, 2, shell.stderr);
+    assert.ok(shell.stderr.includes(`${explicit} --version printed nothing`), shell.stderr);
+    const node = resolveInNode(childEnv({ home, chrome: explicit }));
+    assert.equal(node.status, 0, node.stderr);
+    assert.equal(node.stdout, explicit);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('scenarios.test.mjs exits non-zero by itself after a test fails with its proxy started', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-exit-'));
+  try {
+    // This Chrome exits at once, so the browser fails inside withLink's test, after withLink has started its proxy.
+    // The error text is the browser's pipe error or the launch's exit error, whichever the event order reports first,
+    // so the test checks that an error is printed, not which one.
+    const chrome = writeStub(dir, 'exits-at-once', '#!/bin/sh\nexit 1\n');
+    const run = spawnSync(process.execPath, [path.join(HERE, 'scenarios.test.mjs')], {
+      env: childEnv({ home: process.env.HOME, chrome }), encoding: 'utf8', timeout: BOUND_MS,
+    });
+    assert.equal(run.signal, null, `scenarios.test.mjs was still running at the ${BOUND_MS} ms bound`);
+    assert.notEqual(run.status, 0, run.stdout);
+    assert.match(run.stdout + run.stderr, /error/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // The bench side of a run: a Tabs with one call still pending when the side ends. The call is the worker's
 // Network.enable ('teardown', 'pipe-closes') or the constructor's Target.setDiscoverTargets ('discover-pending').

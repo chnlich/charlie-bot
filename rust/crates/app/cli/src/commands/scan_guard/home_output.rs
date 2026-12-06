@@ -45,7 +45,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
 
 fn check_file(path: &str, cwd: Option<&str>, home: &str) -> Result<Option<String>, String> {
   if path.starts_with(['/', '~', '$']) {
-    return check_path(path, home);
+    return check_path(path, home, false);
   }
   let cwd = cwd.ok_or_else(|| "file hook input must include a string cwd for a relative path".to_string())?;
   let absolute = Path::new(cwd).join(path);
@@ -58,48 +58,83 @@ fn check_file(path: &str, cwd: Option<&str>, home: &str) -> Result<Option<String
       component => normalized.push(component.as_os_str()),
     }
   }
-  check_path(&normalized.to_string_lossy(), home)
+  check_path(&normalized.to_string_lossy(), home, false)
 }
 
 fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, String> {
   if !is_shell {
-    return check_path(input, home);
+    return check_path(input, home, false);
   }
   let prefix = format!(r"(?:~|\$HOME|\$\{{HOME\}}|{})/", regex::escape(home.trim_end_matches('/')));
   let pattern = Regex::new(&prefix).map_err(|error| format!("invalid home path pattern: {error}"))?;
+  let punctuation =
+    Regex::new(r"[\p{P}&&[^\x00-\x7F]]").map_err(|error| format!("invalid punctuation pattern: {error}"))?;
   for found in pattern.find_iter(input) {
     let previous = input[..found.start()].chars().next_back();
     if let Some(previous) = previous
       && !previous.is_whitespace()
       && !"=:'\"`([{;|&<>".contains(previous)
+      && !punctuation.is_match(&previous.to_string())
     {
       continue;
     }
-    let quote = previous.filter(|character| *character == '\'' || *character == '"');
+    let mut quote = previous.filter(|character| *character == '\'' || *character == '"');
+    let mut quoted = quote.is_some();
     let mut path = found.as_str().to_string();
+    let mut first_segment = true;
+    let mut dynamic_segment = false;
     let mut characters = input[found.end()..].chars();
     while let Some(character) = characters.next() {
-      if quote == Some(character)
-        || (quote.is_none() && (character.is_whitespace() || ";'\"`|&<>()".contains(character)))
-      {
+      if punctuation.is_match(&character.to_string()) {
+        break;
+      }
+      if let Some(current_quote) = quote {
+        if character == current_quote {
+          quote = None;
+          continue;
+        }
+      } else if character == '\'' || character == '"' {
+        quote = Some(character);
+        quoted = true;
+        continue;
+      } else if character.is_whitespace() || ";`|&<>()".contains(character) {
         break;
       }
       if character == '\\' && quote != Some('\'') {
         if let Some(escaped) = characters.next() {
           path.push(escaped);
+          if escaped == '/' {
+            first_segment = false;
+          }
         }
       } else {
+        let variable =
+          character == '$' && quote != Some('\'') && characters.clone().next().is_some_and(is_shell_expansion_start);
+        let wildcard = quote.is_none() && matches!(character, '*' | '?' | '[');
+        if first_segment && (variable || wildcard) {
+          dynamic_segment = true;
+        }
+        if character == '/' {
+          first_segment = false;
+        }
         path.push(character);
       }
     }
-    if let Some(reason) = check_path(&path, home)? {
+    let first_word = if quoted { path.split_whitespace().next().unwrap_or(&path) } else { &path };
+    let reason = check_path(first_word, home, dynamic_segment)?;
+    let reason = if reason.is_some() && quoted && !dynamic_segment { check_path(&path, home, false)? } else { reason };
+    if let Some(reason) = reason {
       return Ok(Some(reason));
     }
   }
   Ok(None)
 }
 
-fn check_path(path: &str, home: &str) -> Result<Option<String>, String> {
+fn is_shell_expansion_start(character: char) -> bool {
+  character.is_ascii_alphanumeric() || "_{(*@#?$!-".contains(character)
+}
+
+fn check_path(path: &str, home: &str, dynamic_segment: bool) -> Result<Option<String>, String> {
   let absolute = format!("{}/", home.trim_end_matches('/'));
   let Some(rest) =
     ["~/", "$HOME/", "${HOME}/", absolute.as_str()].into_iter().find_map(|prefix| path.strip_prefix(prefix))
@@ -107,7 +142,7 @@ fn check_path(path: &str, home: &str) -> Result<Option<String>, String> {
     return Ok(None);
   };
   let first = rest.split_once('/').map_or(rest, |(first, _)| first);
-  if first.is_empty() || first.starts_with('.') {
+  if first.is_empty() || first.starts_with('.') || dynamic_segment {
     return Ok(None);
   }
   let target = Path::new(home).join(first);
@@ -202,5 +237,54 @@ mod tests {
     ] {
       assert!(check(input, home, shell).unwrap().is_none(), "{input}");
     }
+  }
+
+  #[test]
+  fn shell_paths_end_at_fullwidth_punctuation_and_whitespace() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().to_str().unwrap();
+    for name in ["tools", "scripts"] {
+      std::fs::create_dir(Path::new(home).join(name)).unwrap();
+    }
+    let command = "cat <<'EOF'\n「~/tools）与「~/.local/opt/charliebot/releases」；~/scripts」\nEOF";
+    assert!(check(command, home, true).unwrap().is_none());
+    for punctuation in ['）', '」', '「', '；', '，', '。', '、', '“', '”'] {
+      for command in [
+        format!("echo ~/tools{punctuation}~/new-entry"),
+        format!("echo ~/new-entry{punctuation}~/tools"),
+        format!("echo ~/new-entry{punctuation}suffix"),
+      ] {
+        assert!(check(&command, home, true).unwrap().is_some(), "{command}");
+      }
+    }
+    for command in ["ls ~/new-entry next", "ls \"~/new-entry next\"", "ls ~/new-entry\u{3000}next"] {
+      assert!(check(command, home, true).unwrap().is_some(), "{command}");
+    }
+  }
+
+  #[test]
+  fn shell_dynamic_home_entries_pass_but_literal_entries_remain_checked() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().to_str().unwrap();
+    for command in [
+      "for p in tools scripts; do du -sh ~/$p; done",
+      "cat <<'EOF'\nfor p in tools scripts; do du -sh ~/$p; done\nEOF",
+      "mkdir ~/$x",
+      "ls ~/${name}",
+      "ls ~/$(printf name)",
+      "ls ~/prefix$name",
+      "ls \"~/new-entry $p\"",
+      "ls ~/new-entry\"$p\"",
+      "ls ~/*",
+      "ls ~/prefix?",
+      "ls ~/[abc]",
+    ] {
+      assert!(check(command, home, true).unwrap().is_none(), "{command}");
+    }
+    for command in ["du -sh ~/new-entry", "ls ~/new-entry ~/$p", "ls \"~/new-entry \\$p\"", "ls '~/$p'", "ls '~/[abc]'"]
+    {
+      assert!(check(command, home, true).unwrap().is_some(), "{command}");
+    }
+    assert!(check("~/$p", home, false).unwrap().is_some());
   }
 }

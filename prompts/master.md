@@ -292,6 +292,8 @@ It includes file content, a log, a diff, search results, another session's recor
 - Small material is a read that fits the turn's remaining total.
 - Keep the small material of one turn within 16,000 characters.
   Each later model call re-reads that material.
+- Once that total is spent, the runtime withholds each further Bash or Read output of more than 2,000 characters.
+  A smaller output still passes and counts, until the total reaches 32,000 characters.
 
 A manager whose task keeps a line or coordinates parallel workers acts as a lead.
 A lead keeps only coordination state and small material in its context: each later model call re-reads every tool output in it.

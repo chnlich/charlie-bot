@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types::{EventFields, SYSTEM};
 use charliebot_core::fsutil::{self, FileBytes};
-use serde_json::Value;
 
 /// The backend process output of a run, before any rotation suffix.
 pub const RAW_LOG_NAME: &str = "agent.raw.ndjson";
@@ -34,11 +33,6 @@ pub const THINKING_TOKENS_SUBTYPE: &str = "thinking_tokens";
 pub fn is_thinking_tokens_event<E: EventFields>(event: &E) -> bool {
   event.field("type").and_then(EventFields::as_str_field) == Some(SYSTEM)
     && event.field("subtype").and_then(EventFields::as_str_field) == Some(THINKING_TOKENS_SUBTYPE)
-}
-
-/// Whether `line` is a valid JSON event line recognized by [`is_thinking_tokens_event`]. Malformed lines return false.
-pub fn is_thinking_tokens_line(line: &[u8]) -> bool {
-  serde_json::from_slice::<Value>(line).is_ok_and(|event| is_thinking_tokens_event(&event))
 }
 
 /// One of the log files a run directory holds.
@@ -268,8 +262,6 @@ mod tests {
   #[test]
   fn recognizes_only_system_thinking_token_events() {
     assert!(is_thinking_tokens_event(&serde_json::json!({"type": "system", "subtype": "thinking_tokens"})));
-    assert!(is_thinking_tokens_line(br#"{"type":"system","subtype":"thinking_tokens"}"#));
-    assert!(!is_thinking_tokens_line(b"not json"));
     for event in [
       serde_json::json!({"type": "assistant", "subtype": "thinking_tokens"}),
       serde_json::json!({"type": "system", "subtype": "other"}),

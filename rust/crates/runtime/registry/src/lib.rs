@@ -26,6 +26,7 @@ pub mod listener;
 pub mod lost_turn;
 pub mod member_failure;
 pub mod midturn_delivery;
+mod must_schedule;
 pub mod option_model;
 pub mod pages;
 pub mod registry;

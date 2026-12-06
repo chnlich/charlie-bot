@@ -798,6 +798,35 @@ fn test_the_deadline_stops_at_a_path_boundary_and_records_the_rest_as_not_run() 
 }
 
 #[test]
+fn test_deadline_order_attempts_the_largest_candidates_first() {
+  let (base, root) = temp_root();
+  let small = root.join("small");
+  let medium = root.join("medium");
+  let large = root.join("large");
+  for (path, bytes) in [(&small, 1_024), (&medium, 8_192), (&large, 32_768)] {
+    fs::write(path, vec![b'x'; bytes]).unwrap();
+    set_mtime(path, days_before_now(5));
+  }
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(2));
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![
+      (large.clone(), PathResult::Deleted),
+      (medium.clone(), PathResult::NotRun),
+      (small.clone(), PathResult::NotRun),
+    ]
+  );
+  assert_eq!(outcome.stopped.as_deref(), Some("run deadline of 2 s exceeded"));
+  assert!(!large.exists() && medium.is_file() && small.is_file());
+}
+
+#[test]
 fn test_a_symlink_under_its_root_pointing_outside_is_removed_as_a_link_and_its_target_stays() {
   let (base, root) = temp_root();
   let outside = base.path().join("outside");

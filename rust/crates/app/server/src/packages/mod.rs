@@ -150,6 +150,12 @@ mod tests {
   }
 
   #[test]
+  fn run_log_compaction_is_the_one_handler_declared_must_be_scheduled() {
+    let registry = registry().expect("the listed packages register");
+    assert_eq!(registry.must_scheduled_handler_names().collect::<Vec<_>>(), ["run_log_compaction"]);
+  }
+
+  #[test]
   #[ignore = "integration"]
   fn registration_inventory_matches_the_committed_file() {
     let registry = registry().expect("the listed packages register");

@@ -4791,7 +4791,13 @@ pub(crate) mod tests {
     // archived parent: the 409 detail is this sentence alone.
     let error = StoreError::archived("node-a");
 
-    assert_eq!(error.to_string(), "task node-a is archived");
+    assert_eq!(
+      error.to_string(),
+      concat!(
+        "task node-a has ended and is archived; to continue its work, dispatch a new task ",
+        "that carries the commits already on its task branch"
+      )
+    );
     assert_eq!(error.status_code(), Some(409));
     assert_eq!(error.blockers(), None);
   }

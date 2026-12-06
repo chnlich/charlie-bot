@@ -8,9 +8,11 @@ use futures_util::FutureExt;
 
 use crate::compaction;
 
-/// The registration of the `run_log_compaction` cron handler.
+/// The registration of the `run_log_compaction` cron handler. Without a cron task that names it, finished runs' logs
+/// grow without bound, so the cron config check requires one.
 pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.scheduled_handler("run_log_compaction", run_handler)
+  registry.scheduled_handler("run_log_compaction", run_handler)?;
+  registry.must_be_scheduled("run_log_compaction")
 }
 
 fn run_handler(context: Arc<FeatureContext>) -> futures_util::future::BoxFuture<'static, anyhow::Result<String>> {

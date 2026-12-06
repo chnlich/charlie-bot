@@ -4,10 +4,12 @@
 // A timeline is { events }. Each event carries `t`, the page's performance.now() in ms, and `kind`:
 //   - paint: the first run in which the chat list (#messages) holds a message node. `paint_kind` is 'copy' when the
 //     not-current mark shows in that run (the page marks a stored copy with it), otherwise 'network';
-//   - list: a run that changed the chat list. `inserted` counts message nodes it added, `rewritten` counts existing
-//     message nodes it removed, replaced or changed (`rewritten_keys` names up to five), and `outside` names up to five
-//     elements the run changed that are not message nodes: an element added or removed at the list's top level, or a
-//     change to such an element. A run that inserts and rewrites is both an insert and a rewrite;
+//   - list: a run that changed the chat list. `inserted` counts message nodes it added, `inserted_ids` names the
+//     data-message-id of each added node that has one (an added node without one counts only in `inserted`),
+//     `rewritten` counts existing message nodes it removed, replaced or changed (`rewritten_keys` names up to five),
+//     and `outside` names up to five elements the run changed that are not message nodes: an element added or removed
+//     at the list's top level, or a change to such an element. A run that inserts and rewrites is both an insert and a
+//     rewrite;
 //   - frame: the rendering update that paints a run which inserted message nodes. The recorder registers a
 //     requestAnimationFrame callback in that run, and the callback's event is the frame's marker;
 //   - scroll: a scroll position of the chat list (`from`, `to`, in px) and its distance from the bottom
@@ -36,7 +38,9 @@
 //      finding. One CSS px follows turn-engine.js's existing bottom geometry threshold.
 //   4. When a marker event exists, every other change after the paint and through it is a finding, named with its kind:
 //      an insert outside that run, a rewrite of an existing message node, another list change (including a non-message
-//      element added to the list in the insert's run), or a scroll jump. Later list and scroll changes do not count.
+//      element added to the list in the insert's run), or a scroll jump. Later list and scroll changes do not count,
+//      except an insert after the marker of a message the server held before the warm open (`catchUpIds`). Such an
+//      insert is the finding `marker before catch-up end`, and it names its message ids in `held_after_marker`.
 //      Without a marker event, the existing count continues. A change while the line is hidden is marked `hidden`. A
 //      newer frame with neither the line shown before it nor the catch-up marker set at or before its run is a finding
 //      for the missing completion signal.
@@ -69,11 +73,16 @@ function summarize(changes) {
   return parts.join('; ');
 }
 
-// judge(record, { quietMs, boundMs }) returns the verdict. It throws when the timeline has no paint of content.
-export function judge(record, { quietMs, boundMs }) {
+// judge(record, { quietMs, boundMs, catchUpIds }) returns the verdict. `catchUpIds` lists the message ids the server
+// held for the viewed session right before the warm open. It throws when the timeline has no paint of content.
+export function judge(record, { quietMs, boundMs, catchUpIds }) {
   const { events } = record;
   const paintIndex = events.findIndex((event) => event.kind === 'paint');
   if (paintIndex === -1) throw new Error('the page painted no first message content');
+  if (!Array.isArray(catchUpIds)) {
+    throw new Error('judge needs catchUpIds, the message ids the server held before the warm open');
+  }
+  const heldBeforeOpen = new Set(catchUpIds);
   const paint = events[paintIndex];
   const rel = (t) => Math.round((t - paint.t) * 10) / 10;
 
@@ -104,6 +113,8 @@ export function judge(record, { quietMs, boundMs }) {
   let allowedInsertIndex = -1;
   const scrolls = [];
   const changes = [];
+  // The post-marker inserts that hold a message the server held before the warm open.
+  const heldAfterMarker = [];
 
   events.forEach((event, index) => {
     if (event.kind === 'line') {
@@ -135,7 +146,13 @@ export function judge(record, { quietMs, boundMs }) {
       markShown = event.shown;
       return;
     }
-    if (markerIndex !== -1 && index > markerIndex) return;
+    if (markerIndex !== -1 && index > markerIndex) {
+      if (event.kind === 'list' && index > paintIndex) {
+        const heldIds = event.inserted_ids.filter((id) => heldBeforeOpen.has(id));
+        if (heldIds.length > 0) heldAfterMarker.push({ at_ms: rel(event.t), message_ids: heldIds });
+      }
+      return;
+    }
     if (index <= paintIndex) return;
     if (event.kind === 'list') {
       // The line's state before this run: its own line transition comes after this event in the timeline.
@@ -221,6 +238,10 @@ export function judge(record, { quietMs, boundMs }) {
   if (markerSetBeforeAllowedInsert) {
     reasons.push('the catch-up marker was set before the one-step insert in its render run');
   }
+  if (heldAfterMarker.length > 0) {
+    reasons.push(`marker before catch-up end: ${heldAfterMarker.length} inserts after the catch-up marker held `
+      + `messages that the server had before the warm open (at ${listAt(heldAfterMarker)} ms)`);
+  }
   if (allowedInsertEvent !== null && allowedScroll === null) {
     reasons.push('the one-step insert had no scroll to the bottom in its render frame');
   }
@@ -248,6 +269,7 @@ export function judge(record, { quietMs, boundMs }) {
     completion_line: { seen: lineSeen, shown_at_end: lineShown, left_at_ms: lineLeftAt },
     completion_marker: { set_at_ms: markerSetAt },
     completion_mark: { seen: markSeen, shown_at_end: markShown, cleared_at_ms: markClearedAt },
+    held_after_marker: heldAfterMarker,
     changes,
     verdict: reasons.length === 0 ? 'settled' : 'finding',
     reasons,

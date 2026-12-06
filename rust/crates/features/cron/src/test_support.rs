@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::backend_pool::insert_owners;
@@ -25,6 +25,9 @@ use charliebot_tasks::test_support::recovery_support::rotation_pools;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
+
+static SLOW_HANDLER_STARTED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static SLOW_HANDLER_RELEASE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
 /// The id of the priority pool that the Auto-style tests of this crate name.
 pub const AUTO_POOL_ID: &str = "auto";
@@ -238,7 +241,31 @@ pub fn repo_root() -> PathBuf {
 }
 
 fn register_test_handler(registry: &mut Registry) -> Result<(), RegistryError> {
-  registry.scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("synthetic result".to_string()) }))
+  registry
+    .scheduled_handler("synthetic_handler", |_features| Box::pin(async { Ok("synthetic result".to_string()) }))?;
+  registry.scheduled_handler("slow_synthetic_handler", slow_synthetic_handler)?;
+  registry.scheduled_handler("waiting_synthetic_handler", waiting_synthetic_handler)
+}
+
+fn slow_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notify_one();
+    SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notified().await;
+    Ok("slow synthetic result".to_string())
+  })
+}
+
+/// Releases the held `slow_synthetic_handler` fire, whose result the test has already inspected. A fire released before
+/// it waits keeps a permit, so the call order between the test and the handler does not matter.
+pub(crate) fn release_slow_handler() {
+  SLOW_HANDLER_RELEASE.get_or_init(tokio::sync::Notify::new).notify_one();
+}
+
+fn waiting_synthetic_handler(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async {
+    SLOW_HANDLER_STARTED.get_or_init(tokio::sync::Notify::new).notified().await;
+    Ok("waiting synthetic result".to_string())
+  })
 }
 
 /// The goal of a task whose rounds stay running until the test ends them. The synthetic backend holds a launch that

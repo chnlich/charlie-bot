@@ -197,7 +197,12 @@ function recordFixture(browser, origin, path) {
   });
 }
 
-const judgeFixture = (record) => judge(record, { quietMs: FIXTURE_QUIET_MS, boundMs: FIXTURE_BOUND_MS });
+// The fixture pages serve no session, so the server holds no message before their open: the bound set is empty.
+const judgeFixture = (record) => judge(record, {
+  quietMs: FIXTURE_QUIET_MS,
+  boundMs: FIXTURE_BOUND_MS,
+  catchUpIds: [],
+});
 
 test('the first-screen recorder passes a page that paints once and stays', { timeout: 120000 }, () =>
   withFixturePages(async (browser, origin) => {

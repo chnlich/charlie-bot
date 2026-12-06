@@ -95,7 +95,11 @@ impl fmt::Display for StoreError {
       | Self::Invalid(message)
       | Self::Forbidden(message)
       | Self::LaunchStopped(message) => f.write_str(message),
-      Self::Archived(session_id) => write!(f, "task {session_id} is archived"),
+      Self::Archived(session_id) => write!(
+        f,
+        "task {session_id} has ended and is archived; to continue its work, dispatch a new task that carries the \
+         commits already on its task branch"
+      ),
       Self::Conflict(blockers) => f.write_str(&blockers.join("; ")),
     }
   }

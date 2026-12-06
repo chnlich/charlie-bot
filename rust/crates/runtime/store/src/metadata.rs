@@ -237,6 +237,13 @@ impl TaskType {
       Self::ColdRead => "cold-read",
     }
   }
+
+  /// The task type named by a delegate CLI choice, or `None` for an unknown name.
+  pub fn from_name(name: &str) -> Option<Self> {
+    [Self::Implement, Self::QuickEdit, Self::ScriptRun, Self::Verify, Self::ColdRead]
+      .into_iter()
+      .find(|task_type| task_type.as_str() == name)
+  }
 }
 
 /// Who approves a task and takes over its delivery, persisted in `TaskSpec`. `User` holds a manager's self-archive

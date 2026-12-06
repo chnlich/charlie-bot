@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 
-import { CdpConnection } from './chrome.mjs';
+import { BrowserTeardownError, CdpConnection } from './chrome.mjs';
 
 test('closing the connection rejects the pending call and destroys both pipe streams', async () => {
   const readable = new PassThrough();
@@ -13,7 +13,7 @@ test('closing the connection rejects the pending call and destroys both pipe str
   const connection = new CdpConnection(writable, readable);
   const pending = connection.send('Browser.getVersion');
   connection.close();
-  await assert.rejects(pending, /DevTools pipe was closed/);
+  await assert.rejects(pending, BrowserTeardownError);
   assert.equal(writable.destroyed, true);
   assert.equal(readable.destroyed, true);
 });

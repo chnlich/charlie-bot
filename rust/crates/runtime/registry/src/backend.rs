@@ -66,6 +66,7 @@ impl Registry {
       template_globals: crate::registry::Ledger::new("template global"),
       home_cards: Vec::new(),
       scheduled_handlers: crate::registry::Ledger::new("scheduled handler"),
+      must_scheduled_handlers: crate::registry::Ledger::new("must-be-scheduled handler"),
       metadata_slots: Vec::new(),
       metadata_slot_validators: Vec::new(),
       turn_contributions: crate::registry::Ledger::new("turn contribution"),

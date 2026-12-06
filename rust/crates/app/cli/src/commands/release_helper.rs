@@ -29,6 +29,7 @@ use charliebot_core::config;
 use charliebot_core::credentials;
 use charliebot_core::event_types;
 use charliebot_core::logline::{self, Row};
+use charliebot_core::paging;
 use charliebot_core::proc_identity;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::{self, JsonStyle};
@@ -267,7 +268,7 @@ fn run_page_fields(value: &Value) -> Result<(bool, String), String> {
   let active = items.iter().any(|item| {
     run_records::RunDisplayState::parse(&run_state(item)).is_some_and(run_records::RunDisplayState::is_live)
   });
-  Ok((active, or_default(value.get("next_cursor"))))
+  Ok((active, or_default(value.get(paging::NEXT_CURSOR))))
 }
 
 fn run_page(args: &[String]) -> Result<i32, String> {

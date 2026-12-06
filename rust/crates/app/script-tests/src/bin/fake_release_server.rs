@@ -28,6 +28,7 @@ use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::logging;
 use charliebot_core::logline;
+use charliebot_core::paging;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_core::timefmt;
 use charliebot_session_api::api as session_routes;
@@ -435,7 +436,7 @@ impl Server {
     if newest_first {
       items.reverse();
     }
-    (200, json!({"items": items, "next_cursor": null}))
+    (200, json!({"items": items, (paging::NEXT_CURSOR): null}))
   }
 
   fn bootstrap(&self) -> Value {
@@ -524,7 +525,7 @@ impl Server {
       return Ok((200, json!({(event_types::RUN_ID): TASK_RUN, (event_types::STOP_REQUESTED): true, "outcome": null})));
     }
     if method == "GET" && path == route::fill(session_routes::SESSION_RUNS_PATH, &[PARENT_SESSION]) {
-      return Ok((200, json!({"items": [], "next_cursor": null})));
+      return Ok((200, json!({"items": [], (paging::NEXT_CURSOR): null})));
     }
     if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PARENT_SESSION]) {
       return Ok((200, json!({"archived": [PARENT_SESSION]})));
@@ -557,7 +558,7 @@ impl Server {
         _ => {}
       }
     }
-    (200, json!({"items": items, "next_cursor": null}))
+    (200, json!({"items": items, (paging::NEXT_CURSOR): null}))
   }
 
   /// The task's run record. A created worktree is a real worktree of the repository, as the server makes one. A task

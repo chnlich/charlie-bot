@@ -1850,6 +1850,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::hooks::ADDITIONAL_CONTEXT_FIELD`, the key of the context a hook answer adds.",
   },
+  OwnerRow {
+    name: "next_cursor",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paging::NEXT_CURSOR`, the key of a paged list response's next-page cursor.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

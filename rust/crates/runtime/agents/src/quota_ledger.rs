@@ -79,12 +79,6 @@ impl CooldownReason {
 /// selectable for other rounds, and only the switch's own event names the reason.
 pub const REASON_TOKEN_SHORT: &str = "token_short";
 
-/// Whether `reason`, an event's reason text, is one the ledger records.
-pub fn is_recorded_reason(reason: &str) -> bool {
-  [QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_TIMEOUT, QUOTA_REASON_ITERATION_FAILURE]
-    .contains(&reason)
-}
-
 /// Why the slot a switch left is out, as the switch note states it.
 pub fn switch_cause(reason: &str) -> &'static str {
   match reason {

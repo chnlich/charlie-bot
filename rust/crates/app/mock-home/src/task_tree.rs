@@ -1293,7 +1293,8 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   if !manifest.shape.is_task_tree() {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state to reset", home.display(), manifest.shape);
   }
-  let (_, _, sizes) = session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
+  let planned_count = manifest.planned_count()?;
+  let (_, _, sizes) = session::planned_home(planned_count, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
@@ -1330,7 +1331,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   write_marker_seed(home, &plan)?;
   println!(
     "reset {} sessions in {}: marker {}, {restored_worktrees} worktrees restored",
-    manifest.session_count,
+    planned_count,
     home.display(),
     utc(marker_time()).to_isoformat_text()
   );

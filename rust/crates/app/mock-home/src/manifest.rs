@@ -4,11 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::DataVersion;
 use crate::Language;
 use crate::Shape;
 
@@ -82,13 +80,14 @@ impl Manifest {
     serde_json::from_slice(&bytes).with_context(|| format!("{} is not a manifest", path.display()))
   }
 
-  /// The sessions that `generate` planned: `session_count` less the fixture session that a version 18 home adds beyond
-  /// the plan. A home of version 9 or older names no version and holds no fixture.
+  /// The sessions that `generate` planned: `session_count` less the fixture session that version 18 or later adds
+  /// beyond the plan. A home of version 9 or older names no version and holds no fixture.
   pub fn planned_count(&self) -> Result<usize> {
     let fixture = match self.data_version.as_deref() {
       Some(version) => {
-        let version = DataVersion::from_str(version, false).map_err(anyhow::Error::msg)?;
-        usize::from(version.seeds_bubble_and_pending())
+        let version_number =
+          version.parse::<u32>().with_context(|| format!("manifest data version {version:?} is not numeric"))?;
+        usize::from(version_number >= 18)
       }
       None => 0,
     };
@@ -127,10 +126,13 @@ mod tests {
     ];
     for version in versions {
       let key = version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));
-      let manifest = format!("{{{key}\"seed\": 1, \"session_count\": 0, \"event_log_bytes\": 0, \"sessions\": []}}");
+      let fixture = usize::from(version == Some("18"));
+      let manifest =
+        format!("{{{key}\"seed\": 1, \"session_count\": {fixture}, \"event_log_bytes\": 0, \"sessions\": []}}");
       fs::write(dir.path().join(MANIFEST_NAME), manifest).unwrap();
       let read = Manifest::read(dir.path()).unwrap();
       assert_eq!(read.data_version.as_deref(), version);
+      assert_eq!(read.planned_count().unwrap(), 0, "version {version:?}");
     }
   }
 }

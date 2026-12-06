@@ -42,6 +42,7 @@ shutdown and re-attachment into server lifespan.
 - `review::ReviewerBackendSelection`
 - `task_sessions::create_retry`
 - `session_anchors::manager_context_reset_note` and `manager_switch_reset_note`
+- `session_anchors::manager_instructions_changed_note`
 - `session_anchors::worker_switch_reset_note` and `backend_switch_reset_reason`
 - `execution::LaunchSettlement`
 - `execution::TaskExecutionAdapter` and `TaskExecutionAdapter::new`
@@ -282,6 +283,7 @@ the validated checkout root held in typed startup state.
 - `prompts::PromptBlock`
 - `PromptSnapshot::instructions_text`, `char_count`, `prompt_hash`, `to_json_dict`, `from_json_dict`
 - `prompts::assemble_snapshot`
+- `prompts::snapshot_change` and `SnapshotChange`
 - `prompts::build_segments`, `prompts::RuleInputs`
 - `prompts::ChainLink { session_id, subtree_ref }`
 - `prompts::OverlayError::class_name`

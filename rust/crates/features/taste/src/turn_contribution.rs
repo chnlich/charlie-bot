@@ -1,8 +1,8 @@
 //! The taste package's turn contribution: the precedent table's index joins every manager and worker run.
 //!
 //! The segment names each domain that holds an active row and carries no count or date, so adding a row to an
-//! existing domain leaves its bytes unchanged. The index enters the hashed prompt blocks, and a changed hash starts a
-//! fresh native conversation for every open manager.
+//! existing domain leaves its bytes unchanged. The index enters the hashed prompt blocks, and a changed hash opens the
+//! next turn of every open manager with an instructions-changed note.
 
 use anyhow::Result;
 use charliebot_core::RepoRoot;

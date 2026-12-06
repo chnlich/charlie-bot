@@ -227,7 +227,9 @@ delegations to those backends, attach the verified patch file so the worker can 
 - Reparenting preserves each moved session's effective prompt word for word. It carries a dropped ancestor subtree rule
   only when the moved task has no own rule; it refuses added rules and dropped rules it cannot carry.
 - The user alone sets the rules that a session reads.
-- A carried rule changes the prompt hash, so each moved manager's next turn starts a fresh native conversation.
+- A carried rule changes the prompt hash. Each moved manager's next turn keeps its native conversation and opens with
+  an `[Instructions changed: ...]` note that names the changed blocks. On Charlie Code, whose resumed conversation keeps
+  its first instruction text, that turn starts a fresh native conversation.
 - Every reparent appends a `task_reparented` fact to the moved task's chat events with the actor (`agent` or `user`) and
   calling session.
 

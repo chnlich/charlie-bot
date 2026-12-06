@@ -1,5 +1,8 @@
-//! A manager's first turn after a context reset: the reset note opens the launch prompt with the reason and the
-//! orientation order, and names no Goal. The session's Goal lines sit at the end of the system prompt the run saves.
+//! A manager's first turn after its managed instructions changed. On a backend that reloads instructions into a
+//! resumed conversation, the turn resumes the held conversation and its launch prompt opens with a note that names the
+//! changed blocks. On a backend that keeps its first instruction text, the turn starts a fresh conversation: the reset
+//! note opens the launch prompt with the reason and the orientation order, and names no Goal. The session's Goal lines
+//! sit at the end of the system prompt the run saves.
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -8,7 +11,9 @@ use charliebot_core::event_types;
 use charliebot_registry::RegisterFn;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::prompts::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
-use charliebot_tasks::test_support::recovery_support::{BACKEND_ID, Stack, result_script, script_option};
+use charliebot_tasks::test_support::recovery_support::{
+  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, Scripts, Stack, result_script,
+};
 use charliebot_web_reply::status::set_status;
 use serde_json::{Value, json};
 
@@ -34,8 +39,7 @@ fn manager_task() -> TaskSpec {
   }
 }
 
-/// Hold a native id recorded under `prompt_hash`, so a turn whose prompt hashes differently starts a fresh native
-/// conversation.
+/// Hold a native id recorded under `prompt_hash`, as a first turn whose backend named its conversation leaves it.
 fn hold_native_anchor(stack: &Stack, session_id: &str, prompt_hash: &str) -> anyhow::Result<()> {
   let mut meta = stack.store().read_metadata_fresh(session_id)?.expect("the manager session is recorded");
   meta.cc_session_id = Some("native-old".to_string());
@@ -83,16 +87,14 @@ fn saved_prompt(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result
   Ok(serde_json::from_str(&fs::read_to_string(path)?)?)
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_changed_own_goal_starts_a_fresh_conversation_whose_reset_note_names_no_goal() -> anyhow::Result<()> {
+/// The two turns of a manager on `backend_type` whose own status Goal changes between them: the scripted launches,
+/// the session id, the second run's id and its launch prompt.
+async fn turns_around_a_goal_change(backend_type: &str) -> anyhow::Result<(Stack, Scripts, String, String, String)> {
+  let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
   let web_reply: (&'static str, RegisterFn) = ("charliebot.web_reply", charliebot_web_reply::register);
-  let stack = Stack::start_with_package(
-    vec![script_option(BACKEND_ID, &result_script("continued"))],
-    vec![BACKEND_ID.to_string()],
-    web_reply,
-  )
-  .await?;
+  let stack =
+    Stack::start_with_package(vec![scripts.option(BACKEND_ID, backend_type)], vec![BACKEND_ID.to_string()], web_reply)
+      .await?;
   stack.write_access_key()?;
   let manager = stack.node("manager", None, TaskProfile::Manager, Some(manager_task())).await?;
   set_status(&stack.features, &manager.id, &json!({"goal": STATUS_GOAL}).to_string())
@@ -108,6 +110,45 @@ async fn a_changed_own_goal_starts_a_fresh_conversation_whose_reset_note_names_n
   hold_native_anchor(&stack, &manager.id, &first_hash)?;
   let (run_id, prompt) = run_turn(&stack, &manager.id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
+  let saved = saved_prompt(&stack, &manager.id, &run_id)?;
+  assert_ne!(saved["prompt_hash"], json!(first_hash), "the Goal change changes the prompt hash");
+  let blocks = saved["blocks"].as_array().expect("the snapshot lists its blocks");
+  assert_eq!(blocks.last().expect("the snapshot has blocks")["text"], format!("This session's Goal: {REVISED_GOAL}"));
+  let meta = stack.store().read_metadata_fresh(&manager.id)?.expect("the manager session is recorded");
+  assert_eq!(json!(meta.native_prompt_hash), saved["prompt_hash"], "the anchor records the launched hash");
+  Ok((stack, scripts, manager.id, run_id, prompt))
+}
+
+/// The measured case: a manager sets its Goal, which changes its prompt hash, and its next turn keeps the conversation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_changed_own_goal_continues_the_conversation_under_a_note_that_names_the_goal_block() -> anyhow::Result<()> {
+  let (stack, scripts, manager_id, _, prompt) = turns_around_a_goal_change(BACKEND_TYPE).await?;
+
+  let note = "[Instructions changed: this session's managed instructions changed since your previous turn.\n\
+              Changed or new: the Goal block.\n";
+  assert!(prompt.starts_with(note), "{prompt}");
+  assert!(prompt.ends_with("follow the current text.]\n\n[User message]\ncontinue the work"), "{prompt}");
+  assert!(!prompt.contains("Context reset"), "{prompt}");
+
+  let builds = scripts.builds();
+  assert_eq!(builds.len(), 2, "one process per turn");
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-old"], "the second turn resumes the held conversation");
+  let instructions = builds[1].launch.instructions_content.as_deref().expect("the launch carries its instructions");
+  assert!(instructions.ends_with(&format!("This session's Goal: {REVISED_GOAL}")), "the launch delivers the new text");
+  let meta = stack.store().read_metadata_fresh(&manager_id)?.expect("the manager session is recorded");
+  assert_eq!(meta.cc_session_id.as_deref(), Some("native-old"), "the held conversation stays the anchor");
+  Ok(())
+}
+
+/// A backend whose resumed conversation keeps its first instruction text would run the turn under the old rules, so
+/// its changed instructions still start a fresh conversation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_changed_own_goal_starts_a_fresh_conversation_on_a_backend_that_keeps_its_first_instructions()
+-> anyhow::Result<()> {
+  let (_stack, scripts, _, _, prompt) = turns_around_a_goal_change(FIXED_INSTRUCTIONS_BACKEND_TYPE).await?;
+
   assert!(prompt.starts_with("[Context reset: "), "{prompt}");
   let positions = [
     prompt.find("managed instructions or sources changed"),
@@ -119,9 +160,7 @@ async fn a_changed_own_goal_starts_a_fresh_conversation_whose_reset_note_names_n
     !prompt.contains(STATUS_GOAL) && !prompt.contains(REVISED_GOAL) && !prompt.contains(TASK_GOAL),
     "the reset note names no goal: {prompt}"
   );
-
-  let saved = saved_prompt(&stack, &manager.id, &run_id)?;
-  let blocks = saved["blocks"].as_array().expect("the snapshot lists its blocks");
-  assert_eq!(blocks.last().expect("the snapshot has blocks")["text"], format!("This session's Goal: {REVISED_GOAL}"));
+  let builds = scripts.builds();
+  assert!(!builds[1].launch.extra_flags.iter().any(|flag| flag == "--resume"), "{:?}", builds[1].launch.extra_flags);
   Ok(())
 }

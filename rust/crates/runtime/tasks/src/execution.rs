@@ -63,7 +63,7 @@ use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, 
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
 use crate::no_work;
-use crate::prompts::{self, PromptSnapshot, TaskPromptError};
+use crate::prompts::{self, PromptSnapshot, SnapshotChange, TaskPromptError};
 use crate::refused_turn;
 use crate::review;
 use crate::review_text;
@@ -763,13 +763,20 @@ impl TaskExecutionAdapter {
       .get_session(session_id)
       .await?
       .ok_or_else(|| anyhow!("session {session_id} disappeared after sequence wake duties"))?;
+    let prompt_hash = snapshot.prompt_hash();
+    let reloads_instructions = self
+      .features
+      .registry
+      .backend_type_of(&option.backend_type)
+      .is_some_and(|registration| registration.traits.resume_reloads_instructions);
     let fresh_native = !native_continuation_matches(
       wake_meta.cc_session_id.as_deref(),
       wake_meta.native_prompt_hash.as_deref(),
       wake_meta.native_backend.as_deref(),
       wake_meta.native_model.as_deref(),
-      &snapshot.prompt_hash(),
+      &prompt_hash,
       option,
+      reloads_instructions,
     );
     let mut prompt = content;
     if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)? {
@@ -783,11 +790,13 @@ impl TaskExecutionAdapter {
     } else if let Some(note) = self.turn_start_note(&wake_meta, run).await? {
       prompt = format!("{note}\n\n{prompt}");
     } else if fresh_native && wake_meta.cc_session_id.is_some() {
-      let reason = match wake_meta.native_backend.as_deref().filter(|backend| !backend.is_empty() && *backend != option.id) {
-        Some(previous) => session_anchors::backend_switch_reset_reason(previous, &option.id),
-        None => "this task's managed instructions or sources changed since the previous turn, so this turn starts a fresh native conversation".to_string(),
-      };
+      let reason = manager_reset_reason(&wake_meta, option);
       prompt = format!("{}\n\n{prompt}", session_anchors::manager_context_reset_note(&wake_meta.id, &reason));
+    } else if !fresh_native && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash) {
+      // The conversation continues under changed instructions, so the turn's input names the change.
+      let change = self.instructions_change(&wake_meta, run_id, snapshot);
+      let note = session_anchors::manager_instructions_changed_note(&change.changed, &change.removed);
+      prompt = format!("{note}\n\n{prompt}");
     }
     self.persist_launch_text(session_id, run_id, &prompt)?;
     tracing::info!(
@@ -796,7 +805,7 @@ impl TaskExecutionAdapter {
       run_id,
       backend = %option.id,
       inputs = run.input_event_ids.len(),
-      prompt_hash = %snapshot.prompt_hash().chars().take(12).collect::<String>(),
+      prompt_hash = %prompt_hash.chars().take(12).collect::<String>(),
       fresh_native,
       "manager_turn_launching"
     );
@@ -805,7 +814,7 @@ impl TaskExecutionAdapter {
     let callbacks = self.turn_callbacks();
     let spawn_features = Arc::clone(&self.features);
     let spawn_meta = meta.clone();
-    let spawn_snapshot_hash = snapshot.prompt_hash();
+    let spawn_snapshot_hash = prompt_hash;
     let spawn_backend = option.id.clone();
     let spawn_model = option.model.clone();
     let spawn_session = session_id.to_string();
@@ -828,7 +837,7 @@ impl TaskExecutionAdapter {
             &prompt_hash,
             &backend,
             Some(&model),
-            !native_anchor_matches(&meta, &prompt_hash, &backend, &model),
+            !native_anchor_matches(&meta, &prompt_hash, &backend, &model, reloads_instructions),
           )
           .await?;
         Ok(())
@@ -1245,6 +1254,9 @@ impl TaskExecutionAdapter {
       previous.model.as_deref(),
       &snapshot.prompt_hash(),
       option,
+      // A worker's instructions reach some backends through a channel that a resumed conversation does not reload
+      // (Codex takes them as a `--profile`), so a changed prompt hash starts a worker's follow-up run fresh.
+      false,
     ) {
       previous.native_session_id.clone()
     } else {
@@ -2906,6 +2918,35 @@ impl TaskExecutionAdapter {
     }
   }
 
+  /// The blocks that differ between the snapshot of the session's previous launched manager turn and `snapshot`. The
+  /// change names no block when that earlier snapshot is missing, unreadable, or not the one the held conversation
+  /// recorded; the turn still launches and its note then names no block.
+  fn instructions_change(&self, meta: &SessionMetadata, run_id: &str, snapshot: &PromptSnapshot) -> SnapshotChange {
+    let previous = || -> anyhow::Result<Option<PromptSnapshot>> {
+      let Some(run) = previous_launched_manager_run(&self.features, &meta.id, run_id)? else { return Ok(None) };
+      let Some(path) = run.prompt_snapshot_ref else { return Ok(None) };
+      let text = fs::read_to_string(&path).with_context(|| format!("reading prompt snapshot {path}"))?;
+      let data: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
+      Ok(Some(PromptSnapshot::from_json_dict(&data)?))
+    };
+    match previous() {
+      Ok(Some(previous)) if meta.native_prompt_hash.as_deref() == Some(previous.prompt_hash().as_str()) => {
+        prompts::snapshot_change(&previous, snapshot)
+      }
+      Ok(_) => SnapshotChange::default(),
+      Err(error) => {
+        tracing::warn!(
+          target: "charliebot_tasks",
+          session_id = %meta.id,
+          run_id,
+          error = %format!("{error:#}"),
+          "previous_prompt_snapshot_unreadable"
+        );
+        SnapshotChange::default()
+      }
+    }
+  }
+
   fn persist_launch_text(&self, session_id: &str, run_id: &str, prompt: &str) -> StoreResult<()> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
     fsutil::atomic_write_text(&path, prompt).map_err(|error| charliebot_store::path_error(&path, error))
@@ -3293,7 +3334,9 @@ pub async fn apply_sequence_wake_duties(
   }
 }
 
-/// Whether the manager anchor can continue under this snapshot and backend.
+/// Whether a held native conversation can continue under this snapshot and backend. The backend and the model must
+/// match the recorded ones. The prompt hash must match too, unless `reloads_instructions` says the resumed
+/// conversation receives this launch's instruction text (`BackendTraits::resume_reloads_instructions`).
 pub fn native_continuation_matches(
   held_id: Option<&str>,
   recorded_hash: Option<&str>,
@@ -3301,11 +3344,25 @@ pub fn native_continuation_matches(
   recorded_model: Option<&str>,
   prompt_hash: &str,
   option: &BackendOption,
+  reloads_instructions: bool,
 ) -> bool {
   held_id.is_some()
-    && recorded_hash == Some(prompt_hash)
+    && (reloads_instructions || recorded_hash == Some(prompt_hash))
     && recorded_backend == Some(option.id.as_str())
     && recorded_model == Some(option.model.as_str())
+}
+
+/// Why a manager turn that holds a native conversation starts a fresh one: the backend changed, the model changed, or
+/// the instructions changed on a backend whose resumed conversation keeps its first instruction text.
+fn manager_reset_reason(meta: &SessionMetadata, option: &BackendOption) -> String {
+  let recorded_backend = meta.native_backend.as_deref().filter(|backend| !backend.is_empty());
+  if let Some(previous) = recorded_backend.filter(|backend| *backend != option.id) {
+    return session_anchors::backend_switch_reset_reason(previous, &option.id);
+  }
+  match meta.native_model.as_deref().filter(|model| !model.is_empty() && *model != option.model) {
+    Some(previous) => session_anchors::model_switch_reset_reason(previous, &option.model),
+    None => session_anchors::INSTRUCTIONS_RESET_REASON.to_string(),
+  }
 }
 
 /// Whether an error or one of its sources reports ENOSPC or EDQUOT. The store flattens filesystem errors into its
@@ -3520,7 +3577,13 @@ pub(crate) fn canonical_task_spec_text(
     .map_err(|error| StoreError::new(format!("serializing task spec: {error}")))
 }
 
-fn native_anchor_matches(meta: &SessionMetadata, prompt_hash: &str, backend: &str, model: &str) -> bool {
+fn native_anchor_matches(
+  meta: &SessionMetadata,
+  prompt_hash: &str,
+  backend: &str,
+  model: &str,
+  reloads_instructions: bool,
+) -> bool {
   native_continuation_matches(
     meta.cc_session_id.as_deref(),
     meta.native_prompt_hash.as_deref(),
@@ -3537,6 +3600,7 @@ fn native_anchor_matches(meta: &SessionMetadata, prompt_hash: &str, backend: &st
       type_fields: Default::default(),
       visible: true,
     },
+    reloads_instructions,
   )
 }
 
@@ -3619,8 +3683,10 @@ mod tests {
     assert!(free_disk_gib(&root.path().join("missing").join("child")).unwrap() > 0.0);
   }
 
+  /// A backend that reloads instructions into a resumed conversation continues under a changed prompt hash; one that
+  /// does not starts fresh. A missing anchor, another backend or another model starts fresh on both.
   #[test]
-  fn manager_native_continuation_requires_anchor_snapshot_backend_and_model_match() {
+  fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     let option = BackendOption {
       id: "synthetic-backend".to_string(),
       label: "Synthetic backend".to_string(),
@@ -3631,30 +3697,20 @@ mod tests {
       type_fields: Default::default(),
       visible: true,
     };
-    assert!(native_continuation_matches(
-      Some("native-session"),
-      Some("snapshot-hash"),
-      Some("synthetic-backend"),
-      Some("synthetic-model"),
-      "snapshot-hash",
-      &option,
-    ));
-    assert!(!native_continuation_matches(
-      None,
-      Some("snapshot-hash"),
-      Some("synthetic-backend"),
-      Some("synthetic-model"),
-      "snapshot-hash",
-      &option,
-    ));
-    assert!(!native_continuation_matches(
-      Some("native-session"),
-      Some("old-hash"),
-      Some("synthetic-backend"),
-      Some("synthetic-model"),
-      "snapshot-hash",
-      &option,
-    ));
+    let matches = |held: Option<&str>, hash: &str, backend: &str, model: &str, reloads: bool| {
+      native_continuation_matches(held, Some(hash), Some(backend), Some(model), "snapshot-hash", &option, reloads)
+    };
+    let (held, backend, model) = (Some("native-session"), "synthetic-backend", "synthetic-model");
+    for reloads in [false, true] {
+      assert!(matches(held, "snapshot-hash", backend, model, reloads));
+      assert!(!matches(None, "snapshot-hash", backend, model, reloads));
+      assert!(!matches(held, "snapshot-hash", "other-backend", model, reloads));
+      assert!(!matches(held, "snapshot-hash", backend, "other-model", reloads));
+    }
+    assert!(matches(held, "old-hash", backend, model, true));
+    assert!(!matches(held, "old-hash", backend, model, false));
+    assert!(native_continuation_matches(held, None, Some(backend), Some(model), "snapshot-hash", &option, true));
+    assert!(!native_continuation_matches(held, None, Some(backend), Some(model), "snapshot-hash", &option, false));
   }
 
   #[tokio::test]

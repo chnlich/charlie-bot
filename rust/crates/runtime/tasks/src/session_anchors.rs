@@ -21,6 +21,32 @@ pub fn backend_switch_reset_reason(native_backend: &str, option_id: &str) -> Str
   format!("this session switched from backend {native_backend} to {option_id}, which starts its own conversation")
 }
 
+/// The reset reason when a model change on the same backend forces the fresh conversation.
+pub fn model_switch_reset_reason(native_model: &str, model: &str) -> String {
+  format!("this session switched from model {native_model} to {model}, which starts its own conversation")
+}
+
+/// The reset reason when the instructions changed on a backend whose resumed conversation keeps the instruction text
+/// of its first launch (`BackendTraits::resume_reloads_instructions` is false).
+pub const INSTRUCTIONS_RESET_REASON: &str = "this task's managed instructions or sources changed since the previous \
+                                             turn, so this turn starts a fresh native conversation";
+
+/// The manager note of a turn that continues its native conversation under changed managed instructions. `changed`
+/// and `removed` name the blocks (`prompts::snapshot_change`); the note names none when both are empty.
+pub fn manager_instructions_changed_note(changed: &[String], removed: &[String]) -> String {
+  let mut lines =
+    vec!["[Instructions changed: this session's managed instructions changed since your previous turn.".to_string()];
+  if !changed.is_empty() {
+    lines.push(format!("Changed or new: {}.", changed.join(", ")));
+  }
+  if !removed.is_empty() {
+    lines.push(format!("Removed: {}.", removed.join(", ")));
+  }
+  lines.push("This conversation continues, and your instructions now hold the current text.".to_string());
+  lines.push("Where it differs from the text you read in earlier turns, follow the current text.]".to_string());
+  lines.join("\n")
+}
+
 /// The manager note that opens a fresh native conversation in `session_id`'s chat log. The session's Goals sit in its
 /// prompt, so the note names none.
 pub fn manager_context_reset_note(session_id: &str, reason: &str) -> String {
@@ -62,8 +88,8 @@ fn manager_reset_note(session_id: &str, reason: &str, history: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::{
-    SESSION_MEMO_NOTE, backend_switch_reset_reason, manager_context_reset_note, manager_switch_reset_note,
-    worker_switch_reset_note,
+    SESSION_MEMO_NOTE, backend_switch_reset_reason, manager_context_reset_note, manager_instructions_changed_note,
+    manager_switch_reset_note, model_switch_reset_reason, worker_switch_reset_note,
   };
 
   const SESSION_ID: &str = "synthetic-session";
@@ -136,6 +162,38 @@ mod tests {
        Then write two or three sentences on where things stand and the conventions in force. When your rules open the \
        reply with a status block, put these sentences after the block. Then respond to what follows. A Slack, Discord, or \
        Feishu thread post carries only the answer that `prompts/thread_reply_format.md` defines.]"
+    );
+  }
+
+  #[test]
+  fn instructions_changed_note_names_the_blocks_and_keeps_the_conversation() {
+    let note = manager_instructions_changed_note(
+      &["`prompts/master.md`".to_string(), "the Goal block".to_string()],
+      &["a subtree rule".to_string()],
+    );
+    assert_eq!(
+      note,
+      "[Instructions changed: this session's managed instructions changed since your previous turn.\n\
+       Changed or new: `prompts/master.md`, the Goal block.\n\
+       Removed: a subtree rule.\n\
+       This conversation continues, and your instructions now hold the current text.\n\
+       Where it differs from the text you read in earlier turns, follow the current text.]"
+    );
+    assert!(!note.contains("Context reset"), "{note}");
+  }
+
+  #[test]
+  fn instructions_changed_note_without_block_names_carries_no_list_line() {
+    let note = manager_instructions_changed_note(&[], &[]);
+    assert_eq!(note.lines().count(), 3, "{note}");
+    assert!(!note.contains("Changed or new") && !note.contains("Removed"), "{note}");
+  }
+
+  #[test]
+  fn model_switch_reason_names_both_models() {
+    assert_eq!(
+      model_switch_reset_reason("synthetic-old", "synthetic-new"),
+      "this session switched from model synthetic-old to synthetic-new, which starts its own conversation"
     );
   }
 

@@ -37,7 +37,7 @@ pub use render::{
   repo_less_review_task_context, review_task_context,
 };
 pub use run_context::{ContextReadError, read_run_context};
-pub use snapshot::{PromptBlock, PromptSnapshot, assemble_snapshot};
+pub use snapshot::{PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change};
 pub use sources::{
   ChainLink, OverlayError, RuleInputs, SessionGoals, build_segments, prompt_task_type, read_local_rule_body,
 };

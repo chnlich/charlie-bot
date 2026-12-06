@@ -1,6 +1,6 @@
 //! The per-path record of an apply run. Each run that considers a path writes one line for it into `<UTC>.tsv` in the
-//! disk-sweep directory: the class, the bytes its scan measured, the path, and what became of it. The file records what
-//! the run did; the sweep never reads it back.
+//! disk-sweep directory: the class, the bytes its removal freed (zero unless it was deleted), the path, and what became
+//! of it. The file records what the run did; the sweep never reads it back.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -47,11 +47,13 @@ impl PathResult {
   }
 }
 
-/// One path an apply run considered, with the bytes its scan measured for it.
+/// One path an apply run considered: its listed bytes, the bytes its removal freed, and what became of it. `freed` is
+/// zero unless the path was deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathOutcome {
   pub class: ClassName,
   pub bytes: u64,
+  pub freed: u64,
   pub path: PathBuf,
   pub result: PathResult,
 }
@@ -70,7 +72,7 @@ pub(crate) fn write(dir: &Path, now: DateTime<Utc>, outcomes: &[PathOutcome]) ->
   for outcome in outcomes {
     let fields = [
       outcome.class.as_str().to_string(),
-      outcome.bytes.to_string(),
+      outcome.freed.to_string(),
       paths::display(&outcome.path),
       outcome.result.record_text(),
     ];

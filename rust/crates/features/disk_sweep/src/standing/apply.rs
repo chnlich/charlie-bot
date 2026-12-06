@@ -16,6 +16,7 @@ use super::deadline::Deadline;
 use super::priority::{self, Planned};
 use super::records::{PathOutcome, PathResult};
 use super::{ClassSelection, age, guards};
+use crate::freed::Ledger;
 use crate::process::{self, UnreadableProcesses};
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
@@ -35,8 +36,17 @@ pub struct ApplyOutcome {
   pub stopped: Option<String>,
 }
 
-/// Removes what `selections` names, in order, and returns one outcome per path.
+/// Removes what `selections` names, in order, using a fresh ledger for this selection.
 pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutcome {
+  apply_with_ledger(selections, ctx, &mut Ledger::default())
+}
+
+/// Removes what `selections` names, in order, and records completed removals in the run's shared `ledger`.
+pub(crate) fn apply_with_ledger(
+  selections: &[ClassSelection],
+  ctx: &ApplyContext<'_>,
+  ledger: &mut Ledger,
+) -> ApplyOutcome {
   let planned: Vec<Planned<'_>> = priority::ordered(selections);
   let bad_root = planned
     .iter()
@@ -51,44 +61,51 @@ pub fn apply(selections: &[ClassSelection], ctx: &ApplyContext<'_>) -> ApplyOutc
     if ctx.deadline.expired() {
       return stopped_at(&planned[position..], outcomes, unreadable, ctx.deadline.stop_reason());
     }
-    match remove(item, ctx, &mut unreadable) {
-      Ok(result) => outcomes.push(outcome(item, result)),
+    match remove(item, ctx, &mut unreadable, ledger) {
+      Ok((result, freed)) => outcomes.push(outcome(item, result, freed)),
       Err(error) => return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}")),
     }
   }
   ApplyOutcome { outcomes, unreadable, stopped: None }
 }
 
-/// Rechecks one path and removes it. An error is a failed guard read, which stops the run; a failed delete is a
-/// `Failed` result instead.
-fn remove(item: &Planned<'_>, ctx: &ApplyContext<'_>, unreadable: &mut UnreadableProcesses) -> Result<PathResult> {
+/// Rechecks one path and removes it, and returns its result with the bytes the removal freed. An error is a failed
+/// guard read, which stops the run; a failed delete is a `Failed` result instead, and frees nothing.
+fn remove(
+  item: &Planned<'_>,
+  ctx: &ApplyContext<'_>,
+  unreadable: &mut UnreadableProcesses,
+  ledger: &mut Ledger,
+) -> Result<(PathResult, u64)> {
   let path = &item.candidate.path;
   guards::check_entry(&item.candidate.root, path, ctx.protected)?;
   let metadata = match fs::symlink_metadata(path) {
     Ok(metadata) => metadata,
-    Err(error) if age::is_gone(&error) => return Ok(PathResult::Gone),
+    Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   };
   let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(path), ctx.proc_root)?;
   unreadable.extend(unreadable_now);
   if used.contains(path) {
-    return Ok(PathResult::Kept("in-use".to_string()));
+    return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
   // The tree scan does not follow links, so a link is aged, and checked for sockets, as the link itself.
   let Some(scan) = age::TreeScan::of(path)? else {
-    return Ok(PathResult::Gone);
+    return Ok((PathResult::Gone, 0));
   };
   if scan.has_socket {
-    return Ok(PathResult::Kept("socket".to_string()));
+    return Ok((PathResult::Kept("socket".to_string()), 0));
   }
   // A class with no age line (`pkg_caches`) has no age to recheck; its process and socket checks still run.
   if item.unchanged_hours.is_some_and(|hours| !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos)) {
-    return Ok(PathResult::Kept("changed".to_string()));
+    return Ok((PathResult::Kept("changed".to_string()), 0));
   }
   let removed = delete(path, &metadata).and_then(|()| prune_empty_parents(&item.candidate.root, path));
   Ok(match removed {
-    Ok(()) => PathResult::Deleted,
-    Err(error) => PathResult::Failed(format!("{error:#}")),
+    // A failure after the delete (the prune of empty parents) records no freed bytes and leaves its links in the
+    // ledger, so a later removal of a shared inode frees less than the disk gained, never more.
+    Ok(()) => (PathResult::Deleted, ledger.remove(&scan.tree)),
+    Err(error) => (PathResult::Failed(format!("{error:#}")), 0),
   })
 }
 
@@ -137,8 +154,8 @@ fn make_dirs_owner_writable(path: &Path) -> Result<()> {
   Ok(())
 }
 
-fn outcome(item: &Planned<'_>, result: PathResult) -> PathOutcome {
-  PathOutcome { class: item.class, bytes: item.candidate.bytes, path: item.candidate.path.clone(), result }
+fn outcome(item: &Planned<'_>, result: PathResult, freed: u64) -> PathOutcome {
+  PathOutcome { class: item.class, bytes: item.candidate.bytes, freed, path: item.candidate.path.clone(), result }
 }
 
 /// The run stops with `reason`: each path in `rest` is recorded as not run after the outcomes already made.
@@ -148,6 +165,6 @@ fn stopped_at(
   unreadable: UnreadableProcesses,
   reason: String,
 ) -> ApplyOutcome {
-  outcomes.extend(rest.iter().map(|item| outcome(item, PathResult::NotRun)));
+  outcomes.extend(rest.iter().map(|item| outcome(item, PathResult::NotRun, 0)));
   ApplyOutcome { outcomes, unreadable, stopped: Some(reason) }
 }

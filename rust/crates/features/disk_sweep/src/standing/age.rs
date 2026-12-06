@@ -1,7 +1,6 @@
 //! The tree scan a candidate passes through, and the age line a tree must cross. A tree's age is the newest
 //! modification time of any entry in it, so one changed file renews the whole tree.
 
-use std::collections::HashSet;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -11,25 +10,28 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use walkdir::{DirEntry, WalkDir};
 
+use crate::freed::TreeInodes;
+
 /// What one walk of a candidate's tree finds. The walk does not follow symbolic links.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct TreeScan {
+pub(crate) struct TreeScan {
   /// The newest modification time of any entry, in nanoseconds since the Unix epoch.
-  pub newest_nanos: i128,
-  /// The allocated bytes of the tree, each inode counted once.
-  pub bytes: u64,
+  pub(crate) newest_nanos: i128,
+  /// The listed bytes of the tree: the allocated blocks of each inode whose every link lies in the tree.
+  pub(crate) bytes: u64,
   /// Whether any entry is a socket, listening or not.
-  pub has_socket: bool,
+  pub(crate) has_socket: bool,
+  /// The tree's inodes, which give the bytes a removal of the tree frees once the run's earlier removals are counted.
+  pub(crate) tree: TreeInodes,
 }
 
 impl TreeScan {
   /// Walks the tree at `path`, or returns `None` when its root vanished before the walk reached it. An entry that
   /// vanishes during the walk is gone and contributes nothing. Any other read failure is an error for the whole run.
-  pub(super) fn of(path: &Path) -> Result<Option<Self>> {
+  pub(crate) fn of(path: &Path) -> Result<Option<Self>> {
     let mut newest: Option<i128> = None;
-    let mut bytes = 0;
     let mut has_socket = false;
-    let mut inodes = HashSet::new();
+    let mut tree = TreeInodes::default();
     for entry in WalkDir::new(path) {
       let entry = match entry {
         Ok(entry) => entry,
@@ -47,11 +49,12 @@ impl TreeScan {
       };
       newest = Some(newest.map_or(mtime_nanos(&metadata), |newest| newest.max(mtime_nanos(&metadata))));
       has_socket |= metadata.file_type().is_socket();
-      if inodes.insert((metadata.dev(), metadata.ino())) {
-        bytes += metadata.blocks() * 512;
-      }
+      tree.record(&metadata);
     }
-    Ok(newest.map(|newest_nanos| TreeScan { newest_nanos, bytes, has_socket }))
+    Ok(newest.map(|newest_nanos| {
+      let bytes = tree.listed_bytes();
+      TreeScan { newest_nanos, bytes, has_socket, tree }
+    }))
   }
 }
 

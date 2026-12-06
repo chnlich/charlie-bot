@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -824,6 +824,123 @@ fn test_deadline_order_attempts_the_largest_candidates_first() {
   );
   assert_eq!(outcome.stopped.as_deref(), Some("run deadline of 2 s exceeded"));
   assert!(!large.exists() && medium.is_file() && small.is_file());
+}
+
+/// The bytes an entry's own inode holds on disk, as the sweep measures them.
+fn blocks_of(path: &Path) -> u64 {
+  fs::symlink_metadata(path).unwrap().blocks() * 512
+}
+
+/// The listed bytes a selection gives `path`.
+fn listed_of(selections: &[ClassSelection], path: &Path) -> u64 {
+  selections.iter().flat_map(|selection| &selection.candidates).find(|candidate| candidate.path == path).unwrap().bytes
+}
+
+/// The freed bytes of the outcome for `path`.
+fn freed_of(outcomes: &[PathOutcome], path: &Path) -> u64 {
+  outcomes.iter().find(|outcome| outcome.path == path).unwrap().freed
+}
+
+/// Hard links that cross the candidates of the freed rule, under `root`. `env` holds `own.bin`, and `pair_a` with its
+/// second link `pair_b`. `shared.bin` in `env` is a link to `outside`, which lies beside the root. `copy1` and `copy2`
+/// hold `x.bin`, which has its second link in the other copy. Every entry is older than the age line.
+struct SharedLinks {
+  env: PathBuf,
+  copy1: PathBuf,
+  copy2: PathBuf,
+  outside: PathBuf,
+}
+
+fn shared_link_tree(base: &Path, root: &Path) -> SharedLinks {
+  let outside = base.join("outside").join("shared.bin");
+  fs::create_dir_all(outside.parent().unwrap()).unwrap();
+  fs::write(&outside, vec![b's'; 1 << 20]).unwrap();
+  let env = root.join("env");
+  fs::create_dir_all(&env).unwrap();
+  fs::hard_link(&outside, env.join("shared.bin")).unwrap();
+  fs::write(env.join("own.bin"), vec![b'o'; 256 << 10]).unwrap();
+  fs::write(env.join("pair_a"), vec![b'p'; 128 << 10]).unwrap();
+  fs::hard_link(env.join("pair_a"), env.join("pair_b")).unwrap();
+  let copy1 = root.join("copy1");
+  let copy2 = root.join("copy2");
+  fs::create_dir_all(&copy1).unwrap();
+  fs::create_dir_all(&copy2).unwrap();
+  fs::write(copy1.join("x.bin"), vec![b'x'; 64 << 10]).unwrap();
+  fs::hard_link(copy1.join("x.bin"), copy2.join("x.bin")).unwrap();
+  for tree in [&env, &copy1, &copy2] {
+    set_tree_mtime(tree, days_before_now(5));
+  }
+  SharedLinks { env, copy1, copy2, outside }
+}
+
+#[test]
+fn test_a_shared_inode_frees_once_on_the_removal_that_drops_its_last_link() {
+  let (base, root) = temp_root();
+  let tree = shared_link_tree(base.path(), &root);
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let own = tree.env.join("own.bin");
+  let pair = tree.env.join("pair_a");
+  let x = tree.copy1.join("x.bin");
+  let x_blocks = blocks_of(&x);
+  assert!(blocks_of(&own) > 0, "the fixture must allocate blocks");
+  // The env candidate's listed bytes leave out shared.bin, whose other link is outside the root. copy1 and copy2 each
+  // list only their directory, because x.bin's second link is in the other candidate.
+  let env_listed = blocks_of(&tree.env) + blocks_of(&own) + blocks_of(&pair);
+  let copy1_blocks = blocks_of(&tree.copy1);
+  let copy2_blocks = blocks_of(&tree.copy2);
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  assert_eq!(listed_of(&selections, &tree.env), env_listed);
+  assert_eq!(listed_of(&selections, &tree.copy1), copy1_blocks);
+  assert_eq!(listed_of(&selections, &tree.copy2), copy2_blocks);
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![
+      (tree.env.clone(), PathResult::Deleted),
+      (tree.copy1.clone(), PathResult::Deleted),
+      (tree.copy2.clone(), PathResult::Deleted),
+    ]
+  );
+  assert_eq!(freed_of(&outcome.outcomes, &tree.env), env_listed);
+  // copy1 is removed first, since equal listed bytes keep path order, so copy2's removal drops x.bin's last link.
+  assert_eq!(freed_of(&outcome.outcomes, &tree.copy1), copy1_blocks);
+  assert_eq!(freed_of(&outcome.outcomes, &tree.copy2), copy2_blocks + x_blocks);
+  assert_eq!(fs::symlink_metadata(&tree.outside).unwrap().nlink(), 1, "the outside link keeps its file");
+}
+
+#[test]
+fn test_a_shared_inode_is_not_freed_while_its_last_link_sits_in_a_row_the_deadline_cuts() {
+  let (base, root) = temp_root();
+  let tree = shared_link_tree(base.path(), &root);
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let env_listed = blocks_of(&tree.env) + blocks_of(&tree.env.join("own.bin")) + blocks_of(&tree.env.join("pair_a"));
+  let copy1_blocks = blocks_of(&tree.copy1);
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  // The clock reads once at the start and once before each path: the budget passes before the third path, copy2.
+  let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(3));
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(outcome.stopped.as_deref(), Some("run deadline of 3 s exceeded"));
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![
+      (tree.env.clone(), PathResult::Deleted),
+      (tree.copy1.clone(), PathResult::Deleted),
+      (tree.copy2.clone(), PathResult::NotRun),
+    ]
+  );
+  assert_eq!(freed_of(&outcome.outcomes, &tree.env), env_listed);
+  // x.bin's other link survives in copy2, which did not run, so x.bin is counted nowhere.
+  assert_eq!(freed_of(&outcome.outcomes, &tree.copy1), copy1_blocks);
+  assert_eq!(freed_of(&outcome.outcomes, &tree.copy2), 0);
+  assert_eq!(fs::symlink_metadata(tree.copy2.join("x.bin")).unwrap().nlink(), 1);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 mod archive;
 pub mod config;
 mod entry;
+mod freed;
 mod git;
 mod process;
 mod references;

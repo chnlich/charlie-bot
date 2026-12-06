@@ -39,7 +39,8 @@ pub struct HostServices {
 pub struct Candidate {
   /// The entry's own path: its root's resolved path, then its name. A symbolic link is named by its link.
   pub path: PathBuf,
-  /// The allocated bytes of the candidate's tree.
+  /// The candidate's listed bytes: the allocated blocks of each inode whose every link lies in its tree. Removing the
+  /// tree alone frees them; a link outside the tree keeps its inode's blocks.
   pub bytes: u64,
   /// The class root the entry was admitted under, resolved. The delete stage rechecks the entry against it.
   pub root: PathBuf,

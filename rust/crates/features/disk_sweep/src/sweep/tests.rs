@@ -1006,7 +1006,7 @@ async fn test_a_failed_standing_delete_reports_the_failure_line_and_the_full_sum
   assert!(bad.is_dir());
 }
 
-/// An apply run records one line per path it considered, the class and the bytes its scan measured, and its summary
+/// An apply run records one line per path it considered, the class and the bytes its removal freed, and its summary
 /// names each class that ran and the record file.
 #[tokio::test]
 async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes() {
@@ -1031,8 +1031,8 @@ async fn test_an_apply_run_records_each_path_it_considered_and_names_its_classes
 
   let file = report.records_file.clone().expect("the run wrote its record file");
   assert_eq!(file, roots.records_dir.join("20260520T000000Z.tsv"));
-  let bytes = report.standing[0].candidates[0].bytes;
-  assert_eq!(fs::read_to_string(&file).unwrap(), format!("tmp\t{bytes}\t{}\tdeleted\n", old.display()));
+  let freed = report.outcomes[0].freed;
+  assert_eq!(fs::read_to_string(&file).unwrap(), format!("tmp\t{freed}\t{}\tdeleted\n", old.display()));
   let summary = report.apply_summary();
   assert!(summary.contains("class\ttmp\tunchanged-24h\tcandidates=1\t"), "{summary}");
   assert!(summary.contains(&format!("records\t{}", file.display())), "{summary}");

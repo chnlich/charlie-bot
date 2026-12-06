@@ -1,5 +1,5 @@
-//! The apply order for standing candidates. Larger allocated trees are attempted first so a deadline reaches the
-//! candidates with the most potential freed space first.
+//! The apply order for standing candidates. Candidates with more listed bytes are attempted first, so a deadline
+//! reaches the candidates that free the most space on their own first.
 
 use std::cmp::Reverse;
 
@@ -13,7 +13,7 @@ pub(super) struct Planned<'a> {
   pub(super) candidate: &'a Candidate,
 }
 
-/// Flattens all classes and orders their candidates by allocated bytes, largest first.
+/// Flattens all classes and orders their candidates by listed bytes, largest first.
 pub(super) fn ordered(selections: &[ClassSelection]) -> Vec<Planned<'_>> {
   let mut planned: Vec<Planned<'_>> = selections
     .iter()

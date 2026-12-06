@@ -1,7 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -14,9 +12,9 @@ use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_obje
 use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord, read_run_record_file};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 use crate::config::{self, ClassName, DiskSweepConfig};
+use crate::freed::{Ledger, TreeInodes};
 use crate::standing::deadline::Deadline;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
@@ -83,6 +81,10 @@ pub enum SweepMode {
 #[derive(Clone, Debug)]
 pub struct SweepRow {
   pub path: PathBuf,
+  /// The row's listed bytes: the allocated blocks of its inodes whose every link lies in the worktree.
+  pub listed_bytes: u64,
+  /// The bytes removing this row frees, counted in the run's ledger. A list run counts every eligible row removed in
+  /// row order; an apply run sets it when the row is deleted.
   pub freed_bytes: u64,
   pub action: SweepAction,
   pub reason: String,
@@ -116,10 +118,11 @@ impl SweepRow {
     Ok(layout::runs_dir(&sessions_root.join(&run.session_id)).join(&run.id).join("worktree-changes.tar"))
   }
 
-  /// Marks the row skipped with `reason`, dropping the bytes it would have freed.
+  /// Marks the row skipped with `reason`, dropping the bytes it would have listed and freed.
   fn mark_skipped(&mut self, reason: &str) {
     self.action = SweepAction::Skip;
     self.reason = reason.to_string();
+    self.listed_bytes = 0;
     self.freed_bytes = 0;
   }
 
@@ -144,7 +147,8 @@ impl SweepRow {
   }
 
   /// The row prepared for the apply pass: its verdict, the archive of a dirty worktree's changes, and the processes
-  /// that hold its path. `Skip` leaves the row unchanged. `RemoveWorktree` names a row to remove.
+  /// that hold its path. `Skip` leaves the row unchanged. `RemoveWorktree` names a row to remove, with the tree the
+  /// removal takes, read before the removal.
   fn prepare_apply(mut self, roots: &SweepRoots) -> (Result<PreparedApply>, process::UnreadableProcesses) {
     let mut unreadable = process::UnreadableProcesses::new();
     let result = (|| -> Result<PreparedApply> {
@@ -163,7 +167,9 @@ impl SweepRow {
           return Ok(PreparedApply::Skip(self));
         }
       }
-      Ok(PreparedApply::RemoveWorktree(self))
+      // A worktree that vanished holds no inode, so its tree frees nothing.
+      let tree = standing::TreeScan::of(&self.path)?.map(|scan| scan.tree).unwrap_or_default();
+      Ok(PreparedApply::RemoveWorktree(self, tree))
     })();
     (result, unreadable)
   }
@@ -273,7 +279,7 @@ impl SweepReport {
   fn apply_total_line(&self) -> String {
     let deleted: Vec<&PathOutcome> =
       self.outcomes.iter().filter(|outcome| outcome.result == PathResult::Deleted).collect();
-    let freed: u64 = deleted.iter().map(|outcome| outcome.bytes).sum();
+    let freed: u64 = deleted.iter().map(|outcome| outcome.freed).sum();
     let skipped = self.outcomes.iter().filter(|outcome| matches!(outcome.result, PathResult::Kept(_))).count();
     format!("total\t{}\t{freed}\t{skipped}\t{}", deleted.len(), self.unreadable.len())
   }
@@ -322,19 +328,24 @@ pub async fn run_sweep(
     .await?;
     let mut outcomes = Vec::new();
     let mut stopped = report.stopped.take();
+    // The run's removals, shared by the standing classes and the worktree rows, so an inode freed by either frees once.
+    let mut ledger = Ledger::default();
     if stopped.is_none() {
       let selections = report.standing.clone();
       // A run with no selected class has nothing to guard, so a config with no class needs no `protected` list.
       let protected = if selections.is_empty() { Vec::new() } else { standing::protected_paths(&roots.disk_sweep)? };
       let proc_root = roots.proc_root.clone();
       let apply_deadline = deadline.clone();
-      let applied = on_blocking(move || {
-        Ok(standing::apply(
+      let (applied, returned) = on_blocking(move || {
+        let applied = standing::apply_with_ledger(
           &selections,
           &standing::ApplyContext { now, protected: &protected, proc_root: &proc_root, deadline: &apply_deadline },
-        ))
+          &mut ledger,
+        );
+        Ok((applied, ledger))
       })
       .await?;
+      ledger = returned;
       unreadable.extend(applied.unreadable);
       outcomes.extend(applied.outcomes);
       stopped = applied.stopped;
@@ -343,7 +354,7 @@ pub async fn run_sweep(
     }
     let rows = std::mem::take(&mut report.rows);
     let (rows, row_outcomes, row_unreadable, stopped) =
-      apply_rows(rows, &roots, &deadline, remove_worktree, stopped).await?;
+      apply_rows(rows, &roots, &deadline, remove_worktree, stopped, &mut ledger).await?;
     report.rows = rows;
     unreadable.extend(row_unreadable);
     outcomes.extend(row_outcomes);
@@ -439,13 +450,13 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
     }
     rows[index].worktree_preflight()?;
   }
-  let eligible =
-    rows.iter().filter(|row| row.action != SweepAction::Skip).map(|row| row.path.clone()).collect::<Vec<_>>();
-  let freed = inode_blocks(&eligible)?;
-  for row in &mut rows {
-    if row.action != SweepAction::Skip {
-      row.freed_bytes = freed.get(&row.path).copied().unwrap_or_default();
-    }
+  // A list run removes each eligible row in row order, so the ledger counts each inode once, on the row whose removal
+  // drops its last link.
+  let mut ledger = Ledger::default();
+  for row in rows.iter_mut().filter(|row| row.action != SweepAction::Skip) {
+    let scan = standing::TreeScan::of(&row.path)?;
+    row.listed_bytes = scan.as_ref().map_or(0, |scan| scan.bytes);
+    row.freed_bytes = scan.map_or(0, |scan| ledger.remove(&scan.tree));
   }
   Ok(WorktreeScan { rows, unreadable, expired: false })
 }
@@ -524,6 +535,7 @@ fn worktree_rows(
     }
     let mut row = SweepRow {
       path: path.clone(),
+      listed_bytes: 0,
       freed_bytes: 0,
       action: SweepAction::Skip,
       reason: String::new(),
@@ -664,14 +676,16 @@ fn choose_owner_run(owners: &BTreeMap<String, Vec<RunRecord>>) -> Option<RunReco
 }
 
 /// Applies the worktree rows in order. A row the scan kept is recorded as kept. A row the run reaches is rechecked for
-/// processes, then archived and removed. Once the run is stopped, each row to remove is recorded as not run.
-/// Returns the rows, one outcome per row, the processes that could not be read, and the stop reason.
+/// processes, then archived and removed, and its removal is counted in `ledger`. Once the run is stopped, each row to
+/// remove is recorded as not run. Returns the rows, one outcome per row, the processes that could not be read, and the
+/// stop reason.
 async fn apply_rows(
   mut rows: Vec<SweepRow>,
   roots: &SweepRoots,
   deadline: &Deadline,
   remove_worktree: WorktreeRemovalFn,
   mut stopped: Option<String>,
+  ledger: &mut Ledger,
 ) -> Result<(Vec<SweepRow>, Vec<PathOutcome>, process::UnreadableProcesses, Option<String>)> {
   let mut outcomes = Vec::new();
   let mut unreadable = process::UnreadableProcesses::new();
@@ -718,10 +732,15 @@ async fn apply_rows(
         let reason = row.reason.clone();
         finish_row(&mut rows, index, &mut outcomes, row, PathResult::Kept(reason));
       }
-      Ok(PreparedApply::RemoveWorktree(row)) => match apply_worktree_removal(&row, roots, remove_worktree).await {
-        Ok(()) => finish_row(&mut rows, index, &mut outcomes, row, PathResult::Deleted),
-        Err(error) => finish_failed_row(&mut rows, index, &mut outcomes, row, error.to_string()),
-      },
+      Ok(PreparedApply::RemoveWorktree(mut row, tree)) => {
+        match apply_worktree_removal(&row, roots, remove_worktree).await {
+          Ok(()) => {
+            row.freed_bytes = ledger.remove(&tree);
+            finish_row(&mut rows, index, &mut outcomes, row, PathResult::Deleted)
+          }
+          Err(error) => finish_failed_row(&mut rows, index, &mut outcomes, row, error.to_string()),
+        }
+      }
       Err(error) => {
         let row = rows[index].clone();
         finish_failed_row(&mut rows, index, &mut outcomes, row, error.to_string());
@@ -749,8 +768,10 @@ fn finish_failed_row(
   finish_row(rows, index, outcomes, row, PathResult::Failed(reason));
 }
 
+/// The outcome of a row. Only a deleted row frees its bytes; every other result frees none.
 fn row_outcome(row: &SweepRow, result: PathResult) -> PathOutcome {
-  PathOutcome { class: ClassName::TaskWorktrees, bytes: row.freed_bytes, path: row.path.clone(), result }
+  let freed = if result == PathResult::Deleted { row.freed_bytes } else { 0 };
+  PathOutcome { class: ClassName::TaskWorktrees, bytes: row.listed_bytes, freed, path: row.path.clone(), result }
 }
 
 /// The outcomes of standing candidates a stopped run never removed.
@@ -761,6 +782,7 @@ fn not_run_standing(selections: &[standing::ClassSelection]) -> Vec<PathOutcome>
       selection.candidates.iter().map(move |candidate| PathOutcome {
         class: selection.class,
         bytes: candidate.bytes,
+        freed: 0,
         path: candidate.path.clone(),
         result: PathResult::NotRun,
       })
@@ -770,7 +792,7 @@ fn not_run_standing(selections: &[standing::ClassSelection]) -> Vec<PathOutcome>
 
 enum PreparedApply {
   Skip(SweepRow),
-  RemoveWorktree(SweepRow),
+  RemoveWorktree(SweepRow, TreeInodes),
 }
 
 async fn apply_worktree_removal(row: &SweepRow, roots: &SweepRoots, remove_worktree: WorktreeRemovalFn) -> Result<()> {
@@ -836,64 +858,6 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     }
   }
   Ok(normalized)
-}
-
-fn inode_blocks(paths: &[PathBuf]) -> Result<HashMap<PathBuf, u64>> {
-  let mut inodes: HashMap<(u64, u64), (u64, u64, u64, PathBuf)> = HashMap::new();
-  for path in paths {
-    collect_inodes(path, path, &mut inodes)?;
-  }
-  let mut freed = HashMap::new();
-  for (links, blocks, seen, first_path) in inodes.values() {
-    if seen >= links || *links == 0 {
-      *freed.entry(first_path.clone()).or_insert(0) += *blocks;
-    }
-  }
-  Ok(freed)
-}
-
-fn collect_inodes(
-  path: &Path,
-  candidate: &Path,
-  inodes: &mut HashMap<(u64, u64), (u64, u64, u64, PathBuf)>,
-) -> Result<()> {
-  for entry in tree_walk(path)? {
-    let entry = entry?;
-    let metadata = entry
-      .metadata()
-      .map_err(walk_error)
-      .with_context(|| format!("inspecting removal candidate {}", entry.path().display()))?;
-    let key = (metadata.dev(), metadata.ino());
-    match inodes.get_mut(&key) {
-      Some(record) => record.2 += 1,
-      None => {
-        inodes.insert(key, (metadata.nlink(), metadata.blocks() * 512, 1, candidate.to_path_buf()));
-      }
-    }
-  }
-  Ok(())
-}
-
-/// A walk over the worktree trees. It yields every entry below `path` in sorted order, and raises inspection errors.
-/// The root is not yielded. Symlinked directories are listed but not descended.
-fn tree_walk(path: &Path) -> Result<impl Iterator<Item = Result<walkdir::DirEntry>>> {
-  let walk = WalkDir::new(path).min_depth(1).sort_by_file_name().into_iter();
-  Ok(walk.map(|entry| entry.map_err(walk_io_error)))
-}
-
-/// The filesystem error behind a walk error: the walk does not follow links, so only the filesystem fails it.
-fn walk_error(error: walkdir::Error) -> io::Error {
-  error.into_io_error().expect("a walk that does not follow links only fails on the filesystem")
-}
-
-/// An entry that cannot be listed stops the walk with its filesystem error.
-fn walk_io_error(error: walkdir::Error) -> anyhow::Error {
-  let path = error.path().map(|path| format!("reading directory {}", path.display()));
-  let error = walk_error(error);
-  match path {
-    Some(path) => anyhow::Error::new(error).context(path),
-    None => anyhow::Error::new(error),
-  }
 }
 
 #[cfg(test)]

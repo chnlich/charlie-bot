@@ -39,6 +39,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use charliebot_core::paths;
 
+pub(crate) use age::TreeScan;
+pub(crate) use apply::apply_with_ledger;
 pub use apply::{ApplyContext, ApplyOutcome, apply};
 pub use in_use::split_in_use;
 

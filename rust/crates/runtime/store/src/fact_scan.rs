@@ -1,5 +1,5 @@
-//! The boot walk's fact scan of a live event log. It gives the node and run facts that a full read and fold of the log
-//! gives, without building the log's chat content.
+//! The recovery and first-status-read fact scan of a live event log. It gives the node and run facts that a full read
+//! and fold of the log gives, without building the log's chat content.
 //!
 //! Chat content is nearly all of a long log's bytes, and the facts fold reads none of it. The scan parses each line
 //! with serde_json's own grammar, so it keeps and drops exactly the lines a full read keeps and drops. A line of a
@@ -93,6 +93,8 @@ pub struct ScannedLiveFacts {
   resume_offset: u64,
   /// What the scan books on the history counters when it is folded.
   booking: FoldBooking,
+  /// Whether the scan has a persisted checkpoint for its history.
+  checkpoint_written: bool,
 }
 
 impl LivePromptChanges {
@@ -138,6 +140,11 @@ impl ScannedLiveFacts {
     self.checkpoint_bytes
   }
 
+  /// Whether this scan can answer a later cold read from the persisted checkpoint.
+  pub(crate) fn checkpoint_persisted(&self) -> bool {
+    self.checkpoint_written
+  }
+
   /// The sessions that the scanned log's close events report to, in log order. A log whose task facts failed to fold
   /// names none: its node's own read meets that error.
   pub fn report_recipients(&self) -> impl Iterator<Item = &str> {
@@ -178,7 +185,7 @@ impl Store {
   /// offset. The scan then reads the folded state and the appended tail, instead of the history the state covers. A
   /// checkpoint that does not cover this log leaves the full scan to run, as a missing one does. A tail of an eighth of
   /// the covered offset or more also takes the full scan. That full scan rewrites the checkpoint. So a steady state of
-  /// small appends keeps one checkpoint read per boot, and the next full fold amortizes the write.
+  /// small appends keeps one checkpoint read per cold scan, and the next full fold amortizes the write.
   pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
     let archived = self.read_archive_offset(session_id)?;
     let path = self.chat_events_path(session_id);
@@ -200,7 +207,10 @@ impl Store {
     let file: &[u8] = mapped.as_deref().unwrap_or(&[]);
     let events: Vec<SharedChatEvent> = ndjson::split_lines_of(file, &scan_line).into_iter().map(Arc::new).collect();
     log_large_scan(&path, identity.size(), file.len() as u64, 0, started);
-    if FileIdentity::read(&path)? != Some(identity) || self.read_archive_offset(session_id)? != archived {
+    if FileIdentity::read(&path)? != Some(identity)
+      || self.read_archive_offset(session_id)? != archived
+      || self.archive_marks(session_id)? != archive_marks
+    {
       return Ok(None);
     }
     let (facts, runs) = fold_scanned_history(session_id, &archive, &events, archived)?;
@@ -216,7 +226,6 @@ impl Store {
       prompt_changes: &prompt_changes,
       kept: &kept,
     });
-    self.leave_checkpoint(session_id, checkpoint);
     Ok(Some(ScannedLiveFacts {
       identity,
       archived,
@@ -228,6 +237,7 @@ impl Store {
       checkpoint_bytes: 0,
       resume_offset: file.len() as u64,
       booking: FoldBooking::Full { events: (archived + events.len()) as u64 },
+      checkpoint_written: self.leave_checkpoint(session_id, checkpoint),
     }))
   }
 
@@ -265,7 +275,10 @@ impl Store {
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
     let checkpoint_bytes = bytes.len() as u64;
     log_large_scan(path, identity.size(), (file.len() - offset) as u64, checkpoint_bytes, started);
-    if FileIdentity::read(path)? != Some(identity) || self.read_archive_offset(session_id)? != archived {
+    if FileIdentity::read(path)? != Some(identity)
+      || self.read_archive_offset(session_id)? != archived
+      || self.archive_marks(session_id)? != archive_marks
+    {
       return Ok(None);
     }
     let covered = parsed.checkpoint.covered + tail.len();
@@ -282,6 +295,7 @@ impl Store {
       checkpoint_bytes,
       resume_offset,
       booking: FoldBooking::Suffix { events: tail.len() as u64 },
+      checkpoint_written: true,
     }))
   }
 
@@ -343,18 +357,20 @@ impl Store {
     }
   }
 
-  /// Write the checkpoint a scan left. A failure is logged rather than failing the scan. The file only makes the next
-  /// boot faster. Its absence costs that boot a full scan and nothing else.
-  fn leave_checkpoint(&self, session_id: &str, checkpoint: Option<CheckpointFile>) {
-    let Some(checkpoint) = checkpoint else { return };
+  /// Write the checkpoint a scan left. A failure is logged rather than failing the scan. The file makes the next cold
+  /// facts read faster. Its absence costs that read a full scan and nothing else.
+  fn leave_checkpoint(&self, session_id: &str, checkpoint: Option<CheckpointFile>) -> bool {
+    let Some(checkpoint) = checkpoint else { return false };
     let path = self.fact_checkpoint_path(session_id);
-    if let Err(error) = checkpoint.write(&path) {
+    let written = checkpoint.write(&path);
+    if let Err(error) = &written {
       tracing::warn!(target: "charliebot_store", session_id, path = %path.display(), error = %error, "fact_checkpoint_write_failed");
     }
+    written.is_ok()
   }
 
   /// The identity of each archive file the session's history folds, in filename order.
-  fn archive_marks(&self, session_id: &str) -> StoreResult<Vec<ArchiveMark>> {
+  pub(crate) fn archive_marks(&self, session_id: &str) -> StoreResult<Vec<ArchiveMark>> {
     let mut marks = Vec::new();
     for path in self.archive_paths(session_id)?.iter() {
       match ArchiveMark::of(path)? {
@@ -374,6 +390,10 @@ impl Store {
     for path in self.archive_paths(session_id)?.iter() {
       if events.len() >= archived {
         break;
+      }
+      #[cfg(test)]
+      {
+        lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
       }
       let scanned = ndjson::read_file_lines_split(path, scan_line)?;
       events.extend(scanned.into_iter().map(Arc::new));
@@ -454,7 +474,7 @@ impl Store {
     let offset = parsed.checkpoint.offset as usize;
     let tail: Vec<SharedChatEvent> =
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
-    if should_stop() || FileIdentity::read(&path)? != Some(identity) {
+    if should_stop() || FileIdentity::read(&path)? != Some(identity) || self.archive_marks(session_id)? != marks {
       return Ok(None);
     }
     let covered = parsed.checkpoint.covered + tail.len();

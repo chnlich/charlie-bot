@@ -1,9 +1,9 @@
-//! The startup-only fact checkpoint of one session's history.
+//! The persistent fact checkpoint of one session's history.
 //!
-//! A boot's fact scan folds a session's archived events and then its live log into the node and run facts. The
-//! checkpoint holds that fold. The fold holds the task facts, the run facts and the newest prompt fact of each scope.
-//! Beside them sit the archive files, the byte offset of the live log they cover, and two digests of the covered
-//! prefix. A later boot reads those facts and folds only the bytes appended past the offset. Its read cost then
+//! A recovery or first-status-read scan folds a session's archived events and then its live log into the node and run
+//! facts. The checkpoint holds that fold. The fold holds the task facts, the run facts and the newest prompt fact of
+//! each scope. Beside them sit the archive files, the byte offset of the live log they cover, and two digests of the
+//! covered prefix. A later cold read reads those facts and folds only the bytes appended past the offset. Its cost then
 //! follows the folded state it proves and the appended tail, not the history the state covers.
 //!
 //! The folded facts do not carry the event index, which is one entry per event and most of the covered history. The
@@ -12,12 +12,11 @@
 //! those two sections only when a reader asks for an event by reference. A membership test costs one binary search and
 //! one line's parse. A fold of the appended tail compares each of its ids against the table without parsing the rest.
 //!
-//! The file is startup-only and is never synced. Every read validates it against its sources before use. The sources
-//! are the archived extent, each archive file's name, size and modification time, and the live log's length (which
-//! must cover the offset). They also include the line boundary at the offset and the SHA-256 of the first and last
-//! [`WINDOW_BYTES`] of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against
-//! another log fails that check, and the boot scans the log whole. That full scan is also the recovery a missing
-//! checkpoint gives, so a torn or stale copy costs a slower boot and nothing else.
+//! The file is never synced. Every read validates it against its sources before use. The sources are the archived
+//! extent, each archive file's name, size and modification time, and the live log's length (which must cover the
+//! offset). They also include the line boundary at the offset and the SHA-256 of the first and last [`WINDOW_BYTES`]
+//! of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against another log fails
+//! that check, and the cold read scans the log whole. That full scan is also the recovery a missing checkpoint gives.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -234,8 +233,8 @@ impl CheckpointFile {
     })
   }
 
-  /// Write the file to `path`. The file is startup-only: a torn or stale copy fails validation and the next boot
-  /// scans the log whole, so the write takes no sync.
+  /// Write the file to `path`. A torn or stale copy fails validation and the next cold read scans the log whole, so the
+  /// write takes no sync.
   pub(crate) fn write(&self, path: &Path) -> StoreResult<()> {
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;

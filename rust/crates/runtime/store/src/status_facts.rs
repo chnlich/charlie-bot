@@ -1,9 +1,11 @@
-//! Exact task facts for status reads, backed by recovery's sealed facts or its persisted checkpoint.
+//! Exact task facts for status reads, backed by recovery's seal or a persisted checkpoint. A cold archived session
+//! without either gets one fact scan on its first status read; later reads use the checkpoint.
 
 use std::sync::Arc;
 
 use crate::event_types::FileIdentity;
 use crate::events::LiveHistory;
+use crate::fact_checkpoint::ArchiveMark;
 use crate::task_tree_state::{NodeFacts, NodeFactsKey};
 use crate::{Store, StoreError, StoreResult};
 
@@ -18,9 +20,14 @@ impl Store {
     Ok(self.status_facts(session_id)?.task()?.clicked.clone())
   }
 
-  /// The exact fact fold from the current memo, a checkpoint, or the live log when no archive exists.
+  /// The exact fact fold from the current memo or checkpoint, scanning an unsealed archive once to create that
+  /// checkpoint.
   fn status_facts(&self, session_id: &str) -> StoreResult<Arc<NodeFacts>> {
     let archived = self.read_archive_offset(session_id)?;
+    let archive_marks = (archived > 0).then(|| self.archive_marks(session_id)).transpose()?;
+    if archive_marks.as_ref().is_some_and(Vec::is_empty) {
+      return Err(StoreError::new(format!("{session_id}: archive_offset has no archive files")));
+    }
     let history = self.live_history(session_id)?;
     let identity = match &history {
       LiveHistory::Cached { .. } => FileIdentity::read(&self.chat_events_path(session_id))?,
@@ -44,26 +51,45 @@ impl Store {
         _ => false,
       }
     {
-      self.ensure_status_history_unchanged(session_id, identity, archived)?;
+      self.ensure_status_history_unchanged(session_id, identity, archived, archive_marks.as_deref())?;
       return Ok(entry.facts);
     }
 
     if archived == 0 {
       let facts = self.node_facts(session_id)?;
-      self.ensure_status_history_unchanged(session_id, identity, archived)?;
+      self.ensure_status_history_unchanged(session_id, identity, archived, None)?;
       return Ok(facts);
     }
 
     if let Some(identity) = identity
       && let Some(facts) = self.checkpoint_facts_until(session_id, identity, archived, &mut || false)?
     {
-      self.ensure_status_history_unchanged(session_id, Some(identity), archived)?;
+      self.ensure_status_history_unchanged(session_id, Some(identity), archived, archive_marks.as_deref())?;
       return Ok(facts);
     }
 
-    Err(StoreError::new(format!(
-      "{session_id}: status facts for {archived} archived events are not sealed by recovery or a valid checkpoint"
-    )))
+    let Some(scanned) = self.scan_live_facts(session_id)? else {
+      return Err(StoreError::new(format!(
+        "{session_id}: history changed during the status fact read or its archive does not cover archive_offset"
+      )));
+    };
+    if !scanned.checkpoint_persisted() {
+      return Err(StoreError::new(format!(
+        "{session_id}: could not persist fact checkpoint at {}",
+        self.fact_checkpoint_path(session_id).display()
+      )));
+    }
+    let (scanned_identity, scanned_archived) = scanned.snapshot_key();
+    if identity != Some(scanned_identity) || scanned_archived != archived {
+      return Err(StoreError::new(format!("{session_id}: history changed during the status fact read")));
+    }
+    self.ensure_status_history_unchanged(
+      session_id,
+      Some(scanned_identity),
+      scanned_archived,
+      archive_marks.as_deref(),
+    )?;
+    Ok(scanned.facts())
   }
 
   fn ensure_status_history_unchanged(
@@ -71,10 +97,15 @@ impl Store {
     session_id: &str,
     identity: Option<FileIdentity>,
     archived: usize,
+    archive_marks: Option<&[ArchiveMark]>,
   ) -> StoreResult<()> {
-    if FileIdentity::read(&self.chat_events_path(session_id))? != identity
-      || self.read_archive_offset(session_id)? != archived
-    {
+    let current_identity = FileIdentity::read(&self.chat_events_path(session_id))?;
+    let current_archived = self.read_archive_offset(session_id)?;
+    let archives_changed = match archive_marks {
+      Some(expected) => self.archive_marks(session_id)?.as_slice() != expected,
+      None => false,
+    };
+    if current_identity != identity || current_archived != archived || archives_changed {
       return Err(StoreError::new(format!("{session_id}: history changed during the status fact read")));
     }
     Ok(())
@@ -141,7 +172,7 @@ impl Store {
 mod tests {
   use serde_json::json;
 
-  use crate::metadata::{TaskProfile, UtcDateTime};
+  use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{append, create_node, make_store};
 
   #[tokio::test]
@@ -189,22 +220,55 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn status_facts_fail_fast_when_archived_history_has_no_sealed_summary() {
+  async fn status_facts_checkpoint_an_unsealed_archive_once() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
-    let node = create_node(&store, "status-facts-unsealed", None, TaskProfile::Manager).await;
-    append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
-    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
-    store.archive_events_before(&node.id, far_future).await.unwrap().unwrap();
+    let session_id = "status-facts-unsealed-archive";
+    let session_dir = store.session_dir(session_id);
+    let data_dir = session_dir.join("data");
+    let archive_dir = data_dir.join("archives");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let mut metadata = SessionMetadata::new(session_id, "archived fixture", TaskProfile::Manager);
+    metadata.archive_offset = 3;
+    std::fs::write(store.metadata_path(session_id), metadata.to_json_string(&[], true)).unwrap();
+    std::fs::write(
+      archive_dir.join("chat_events.2026-W49.jsonl"),
+      concat!(
+        "{\"id\": \"created\", \"type\": \"task_created\", \"actor\": \"user\"}\n",
+        "{\"id\": \"ask\", \"type\": \"user\", \"content\": \"do the work\"}\n",
+        "{\"id\": \"close-1\", \"type\": \"task_closed\", \"request_id\": \"close-1\", ",
+        "\"outcome\": \"completed\"}\n",
+      ),
+    )
+    .unwrap();
+    std::fs::write(
+      store.chat_events_path(session_id),
+      "{\"id\": \"live-chat\", \"type\": \"assistant\", \"content\": \"recent\"}\n",
+    )
+    .unwrap();
+    let checkpoint_path = store.fact_checkpoint_path(session_id);
+    assert!(!checkpoint_path.exists(), "the fixture has no pre-existing checkpoint");
+
+    assert_eq!(store.status_task_state(session_id).unwrap(), "completed");
+    assert!(checkpoint_path.exists(), "the first read persists a checkpoint");
     let archive_reads = store.event_read_caches.lock().unwrap().archive_file_reads;
+    assert_eq!(archive_reads, 1, "the first read scans the archive once");
 
-    let error = store.status_task_state(&node.id).unwrap_err().to_string();
-
-    assert!(error.contains("not sealed by recovery or a valid checkpoint"), "{error}");
+    assert_eq!(store.status_task_state(session_id).unwrap(), "completed");
     assert_eq!(
       store.event_read_caches.lock().unwrap().archive_file_reads,
       archive_reads,
-      "no fallback parses archives"
+      "the second read does not parse archive bytes"
+    );
+
+    drop(store);
+    let reopened = make_store(home.path());
+    let archive_reads = reopened.event_read_caches.lock().unwrap().archive_file_reads;
+    assert_eq!(reopened.status_task_state(session_id).unwrap(), "completed");
+    assert_eq!(
+      reopened.event_read_caches.lock().unwrap().archive_file_reads,
+      archive_reads,
+      "a reopened store answers from the persisted checkpoint without parsing archive bytes"
     );
   }
 

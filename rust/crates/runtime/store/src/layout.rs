@@ -57,7 +57,7 @@ pub fn chat_events_path(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(CHAT_EVENTS_FILE_NAME)
 }
 
-/// The startup-only fact checkpoint of the session's history ([`crate::fact_checkpoint`]).
+/// The persistent fact checkpoint of the session's history ([`crate::fact_checkpoint`]).
 pub fn fact_checkpoint_path(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(FACT_CHECKPOINT_FILE_NAME)
 }

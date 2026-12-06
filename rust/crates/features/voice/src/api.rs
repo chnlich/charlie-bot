@@ -481,7 +481,13 @@ async fn upload_recording(
       return error_response(VoiceRequestError::bad_request(message));
     }
     Err(recording::RecordingError::TranscriptionFailed(message)) => {
-      tracing::error!(session_id, selected_backend = ?upload.backend, error = %message, "voice_transcribe_failed");
+      tracing::error!(
+        target: VOICE_LOG_TARGET,
+        session_id,
+        selected_backend = ?upload.backend,
+        error = %message,
+        "voice_transcribe_failed"
+      );
       let failure_cfg = Arc::clone(&cfg);
       let failure_session_id = session_id.clone();
       let failure_run_id = upload.run_id.clone();

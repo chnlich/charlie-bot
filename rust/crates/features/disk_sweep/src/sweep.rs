@@ -453,7 +453,8 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
   // A list run removes each eligible row in row order, so the ledger counts each inode once, on the row whose removal
   // drops its last link.
   let mut ledger = Ledger::default();
-  for row in rows.iter_mut().filter(|row| row.action != SweepAction::Skip) {
+  let eligible_rows = rows.iter_mut().filter(|row| row.action != SweepAction::Skip);
+  for row in eligible_rows {
     let scan = standing::TreeScan::of(&row.path)?;
     row.listed_bytes = scan.as_ref().map_or(0, |scan| scan.bytes);
     row.freed_bytes = scan.map_or(0, |scan| ledger.remove(&scan.tree));

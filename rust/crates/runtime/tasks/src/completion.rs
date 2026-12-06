@@ -262,7 +262,7 @@ impl TaskCompletion {
         continue;
       };
       claimed.insert(run_id.as_str());
-      if outcomes.get(run_id).and_then(Option::as_deref) != Some("success") {
+      if outcomes.get(run_id).and_then(Option::as_deref) != Some(RunOutcomeKind::Success.as_str()) {
         let bare_exit = if run.exit_code == Some(0) { " (a bare exit code is not evidence)" } else { "" };
         blockers.push(format!("run {run_id} has no successful run_finished fact{bare_exit}"));
       }
@@ -271,9 +271,9 @@ impl TaskCompletion {
       blockers.push("completion evidence names no delivery Run of this task".to_string());
     }
     if evidence.run_ids.is_empty() && !some_run_judged_success {
-      if outcomes.values().any(|outcome| outcome.as_deref() == Some("success")) {
+      if outcomes.values().any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())) {
         blockers.push("completion requires delivery run evidence (run_ids)".to_string());
-      } else if outcomes.values().any(|outcome| outcome.as_deref() == Some("failed")) {
+      } else if outcomes.values().any(|outcome| outcome.as_deref() == Some(RunOutcomeKind::Failed.as_str())) {
         blockers.push(
           "completion requires delivery run evidence (run_ids); failed Runs are not completion evidence".to_string(),
         );
@@ -290,7 +290,7 @@ impl TaskCompletion {
         blockers.push(format!("run {review_id} is not a review Run of task {}", meta.id));
         continue;
       };
-      if facts.run_outcomes.get(review_id).map(String::as_str) != Some("success") {
+      if facts.run_outcomes.get(review_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
         blockers.push(format!("review run {review_id} has no successful run_finished fact"));
         continue;
       }
@@ -311,7 +311,7 @@ impl TaskCompletion {
         records.get(review_id).is_some_and(|run| {
           run.kind == RunKind::Review
             && run.session_id == meta.id
-            && facts.run_outcomes.get(review_id).map(String::as_str) == Some("success")
+            && facts.run_outcomes.get(review_id).map(String::as_str) == Some(RunOutcomeKind::Success.as_str())
             && run.review_of_run_id.as_deref().is_none_or(|run_id| evidence.run_ids.contains(&run_id.to_string()))
         })
       });
@@ -358,7 +358,7 @@ impl TaskCompletion {
     } else if let Some(review_id) = result_ref.strip_prefix(REVIEW_REF_PREFIX) {
       match records.get(review_id) {
         Some(run) if run.kind == RunKind::Review && run.session_id == meta.id => {
-          if facts.run_outcomes.get(review_id).map(String::as_str) != Some("success") {
+          if facts.run_outcomes.get(review_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
             blockers.push(format!("result ref {result_ref} names a review without a successful run_finished fact"));
           }
         }
@@ -1781,7 +1781,9 @@ impl TaskCompletion {
     }
     let facts = self.store().node_facts(session_id)?;
     let task = facts.task()?;
-    if task.task_state != "open" || task.run_outcomes.get(run_id).map(String::as_str) != Some("success") {
+    if task.task_state != "open"
+      || task.run_outcomes.get(run_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str())
+    {
       return Ok(Some(Vec::new()));
     }
     let close_requests = task.close_requests.clone();
@@ -2030,7 +2032,9 @@ impl TaskCompletion {
   async fn finish_successful_run(&self, session_id: &str, run_id: &str, end: RunEnd) -> StoreResult<()> {
     let meta = self.store().load_task_meta(session_id).await?;
     self.recheck_close_requests(session_id, run_id).await?;
-    if self.store().node_facts(session_id)?.task()?.run_outcomes.get(run_id).map(String::as_str) != Some("success") {
+    if self.store().node_facts(session_id)?.task()?.run_outcomes.get(run_id).map(String::as_str)
+      != Some(RunOutcomeKind::Success.as_str())
+    {
       return Ok(());
     }
     let Some(run) = self.store().read_run_sync(session_id, run_id)? else {
@@ -2076,7 +2080,7 @@ impl TaskCompletion {
     }
     let facts = self.store().node_facts(session_id)?;
     let facts = facts.task()?;
-    if facts.run_outcomes.get(run_id).map(String::as_str) != Some("success") {
+    if facts.run_outcomes.get(run_id).map(String::as_str) != Some(RunOutcomeKind::Success.as_str()) {
       return Err(StoreError::conflict(vec![format!(
         "run {run_id} has no successful run_finished fact; failed or interrupted evidence keeps the task open"
       )]));

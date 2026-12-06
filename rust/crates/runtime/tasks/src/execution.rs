@@ -1772,10 +1772,12 @@ impl TaskExecutionAdapter {
         .await;
     }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
-    if task_type == Some(TaskType::ColdRead) && matches!(durable_outcome, "success" | "failed") {
+    if task_type == Some(TaskType::ColdRead)
+      && matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Success | RunOutcomeKind::Failed))
+    {
       return self.after_cold_read_run(meta, run, durable_outcome).await;
     }
-    if durable_outcome == "success" {
+    if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {
         let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
         if completion.pause_delivery(session_id, &run.id, crate::completion::RunEnd::Live).await?.is_some() {
@@ -1796,9 +1798,9 @@ impl TaskExecutionAdapter {
       self.cleanup_worktree_if_delivered(session_id, run).await?;
       return Ok(());
     }
-    if matches!(durable_outcome, "failed" | "interrupted") {
+    if matches!(RunOutcomeKind::parse(durable_outcome), Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)) {
       let mut summary = None;
-      if let Some(failure) = quota_failure.as_ref().filter(|_| durable_outcome == "failed") {
+      if let Some(failure) = quota_failure.as_ref().filter(|_| durable_outcome == RunOutcomeKind::Failed.as_str()) {
         match self.fail_over_quota(meta, run, failure, HandoffSource::WorkerRun { run }, failover_left).await? {
           Failover::Moved => return Ok(()),
           Failover::Exhausted(message) => summary = Some(message),
@@ -1820,13 +1822,13 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
-    if durable_outcome == "success" {
+    if durable_outcome == RunOutcomeKind::Success.as_str() {
       let events_log = store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
       if let Some(answer) = read_worker_summary_file(&events_log).await? {
         return self.complete_cold_read(meta, run, &answer).await;
       }
     }
-    let error = if durable_outcome == "success" {
+    let error = if durable_outcome == RunOutcomeKind::Success.as_str() {
       "empty final answer".to_string()
     } else {
       self.cold_read_attempt_error(session_id, run).await?
@@ -2049,7 +2051,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run.review_of_run_id.as_deref().unwrap_or_default())?
       .ok_or_else(|| anyhow!("review run {} names no recorded work Run", run.id))?;
-    if durable_outcome == "failed" {
+    if durable_outcome == RunOutcomeKind::Failed.as_str() {
       match self.maybe_spawn_review(session_id, &work_run).await? {
         ReviewSpawnOutcome::NoReviewer(reason) => {
           self
@@ -2083,11 +2085,11 @@ impl TaskExecutionAdapter {
       }
       return Ok(());
     }
-    if durable_outcome == "interrupted" {
+    if durable_outcome == RunOutcomeKind::Interrupted.as_str() {
       self.report_failure_to_parent(session_id, run, durable_outcome, None).await?;
       return Ok(());
     }
-    if durable_outcome != "success" {
+    if durable_outcome != RunOutcomeKind::Success.as_str() {
       return Ok(());
     }
     let task_state = self.features.store.task_state(session_id)?;

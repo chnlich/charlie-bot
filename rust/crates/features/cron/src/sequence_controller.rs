@@ -20,7 +20,7 @@ use charliebot_store::metadata::{
   SCHEDULE_ALLOW_FAILURE, SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TASK, SCHEDULE_TIMEZONE,
   SCHEDULED_TASK, SessionMetadata, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunRecord, SequenceRef};
+use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
 use charliebot_tasks::handoff::HandoffSource;
 use chrono::{Datelike, TimeZone, Utc};
@@ -730,7 +730,10 @@ async fn reconcile_bound_firing(
   let Some(last_position) = executed.last().copied() else { return Ok(BoundaryState::Finished) };
   let last_run = &by_position[&last_position];
   let last_outcome = tree.terminal_outcome(&events, &last_run.id);
-  if last_position + 1 < steps.len() && last_outcome.as_deref() == Some("success") && last_run.exit_code == Some(0) {
+  if last_position + 1 < steps.len()
+    && last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())
+    && last_run.exit_code == Some(0)
+  {
     if let Some(conflict) = distinct_backend_conflict(task, tree.config(), &parent.backend)? {
       let summary = format!(
         "Scheduled task '{}' stopped before launching step '{}': {conflict}.",
@@ -770,7 +773,7 @@ async fn reconcile_bound_firing(
     schedule_settle(tree.executor(), leaf_id.to_string(), next.id, prompt);
     return Ok(BoundaryState::Running);
   }
-  if last_outcome.as_deref() == Some("success") && last_position + 1 == steps.len() {
+  if last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str()) && last_position + 1 == steps.len() {
     return finish_successful_chain(tree, leaf_id, parent.id.as_str(), task, firing, steps, &by_position)
       .await
       .map(|()| BoundaryState::Finished);

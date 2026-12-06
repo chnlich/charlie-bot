@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use crate::store::{CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames};
-use crate::{Store, StoreError, StoreResult};
+use crate::{Store, StoreResult};
 
 /// One read-only view of session metadata and the sequence fields derived for its rows.
 #[derive(Clone, Debug)]
@@ -253,14 +253,14 @@ impl Store {
     let entries = match fs::read_dir(root) {
       Ok(entries) => entries,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", root.display()))),
+      Err(error) => return Err(crate::path_error(root, error)),
     };
     #[cfg(test)]
     self.directory_scans.fetch_add(1, Ordering::Relaxed);
     let mut names = Vec::new();
     for entry in entries {
-      let entry = entry.map_err(|error| StoreError::new(format!("{}: {error}", root.display())))?;
-      if !entry.file_type().map_err(|error| StoreError::new(format!("{}: {error}", entry.path().display())))?.is_dir() {
+      let entry = entry.map_err(|error| crate::path_error(root, error))?;
+      if !entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?.is_dir() {
         continue;
       }
       names.push(entry.file_name().to_string_lossy().into_owned());
@@ -424,12 +424,12 @@ impl Store {
     let entries = match fs::read_dir(&root) {
       Ok(entries) => entries,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", root.display()))),
+      Err(error) => return Err(crate::path_error(&root, error)),
     };
     let mut rows = Vec::new();
     for entry in entries {
-      let entry = entry.map_err(|error| StoreError::new(format!("{}: {error}", root.display())))?;
-      if !entry.file_type().map_err(|error| StoreError::new(format!("{}: {error}", entry.path().display())))?.is_dir() {
+      let entry = entry.map_err(|error| crate::path_error(&root, error))?;
+      if !entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?.is_dir() {
         continue;
       }
       let session_id = entry.file_name().to_string_lossy().into_owned();

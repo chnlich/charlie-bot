@@ -9,7 +9,7 @@ use std::path::Path;
 use charliebot_core::memo::BoundedMemo;
 use charliebot_core::timefmt;
 
-use crate::{StoreError, StoreResult};
+use crate::StoreResult;
 
 /// The memo signature shared by the NDJSON, archive, and trigger readers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,7 +28,7 @@ pub(crate) fn file_signature(path: &Path) -> StoreResult<Option<(fs::Metadata, F
   match fs::metadata(path) {
     Ok(metadata) => Ok(Some((metadata.clone(), FileSignature::from_metadata(&metadata)))),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => Err(crate::path_error(path, error)),
   }
 }
 
@@ -37,10 +37,10 @@ pub(crate) fn ends_with_newline(path: &Path, size: u64) -> StoreResult<bool> {
   if size == 0 {
     return Ok(true);
   }
-  let mut file = File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  file.seek(SeekFrom::Start(size - 1)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  let mut file = File::open(path).map_err(|error| crate::path_error(path, error))?;
+  file.seek(SeekFrom::Start(size - 1)).map_err(|error| crate::path_error(path, error))?;
   let mut last = [0u8; 1];
-  file.read_exact(&mut last).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  file.read_exact(&mut last).map_err(|error| crate::path_error(path, error))?;
   Ok(last[0] == b'\n')
 }
 

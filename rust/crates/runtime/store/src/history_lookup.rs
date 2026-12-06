@@ -31,7 +31,7 @@ impl Store {
       .archive_paths(session_id)?
       .iter()
       .map(|path| {
-        let metadata = fs::metadata(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+        let metadata = fs::metadata(path).map_err(|error| crate::path_error(path, error))?;
         Ok(ArchiveIdentity {
           name: path.file_name().expect("an archive path has a file name").to_string_lossy().into_owned(),
           device: metadata.dev(),

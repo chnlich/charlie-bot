@@ -199,7 +199,7 @@ fn lines_of(bytes: &[u8], line: &impl Fn(&[u8], &ParseKeys) -> Option<CompactVal
 /// Read or map one event log through `run_logs`, so a compressed log reads as its decompressed bytes. `None` covers
 /// a missing log and a log with no bytes.
 fn open_log_map(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
-  run_logs::read_bytes(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))
+  run_logs::read_bytes(path).map_err(|error| crate::path_error(path, error))
 }
 
 /// Parse every `\n`-bounded slice plus the final fragment, checking `should_stop` before each parse and once
@@ -241,7 +241,7 @@ pub fn encode_line(value: &Value) -> String {
 /// line is the whole of the file's growth.
 pub(crate) fn append(path: &Path, value: &Value) -> StoreResult<usize> {
   let parent = path.parent().expect("an event-log path has a parent directory");
-  fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;
+  fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
   let line = encode_line(value);
   // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
   // `append_line` names the file in its error.

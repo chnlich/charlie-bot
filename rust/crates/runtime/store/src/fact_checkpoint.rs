@@ -27,6 +27,7 @@ use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::{self, JsonStyle, sha256_bytes_hex};
 use serde_json::{Map, Value, json};
 
+use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
 use crate::metadata::TASK_STATE;
@@ -36,7 +37,6 @@ use crate::task_tree_state::{
   event_id_hash,
 };
 use crate::waiting_item_id::valid_item_id;
-use crate::{StoreError, StoreResult};
 
 /// The format version of the checkpoint file. A file of another version is not read.
 const CHECKPOINT_VERSION: u64 = 5;
@@ -237,7 +237,7 @@ impl CheckpointFile {
   /// write takes no sync.
   pub(crate) fn write(&self, path: &Path) -> StoreResult<()> {
     if let Some(parent) = path.parent() {
-      std::fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;
+      std::fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     }
     fsutil::atomic_write_stream(path, |stream| {
       stream.write_all(self.header.as_bytes())?;
@@ -250,7 +250,7 @@ impl CheckpointFile {
       }
       stream.write_all(self.lines.as_bytes())
     })
-    .map_err(|error: io::Error| StoreError::new(format!("{}: {error}", path.display())))
+    .map_err(|error: io::Error| crate::path_error(path, error))
   }
 }
 

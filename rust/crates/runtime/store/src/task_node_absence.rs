@@ -79,12 +79,12 @@ impl Store {
     let entries = match fs::read_dir(&root) {
       Ok(entries) => entries,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", root.display()))),
+      Err(error) => return Err(crate::path_error(&root, error)),
     };
     for entry in entries {
-      let entry = entry.map_err(|error| StoreError::new(format!("{}: {error}", root.display())))?;
+      let entry = entry.map_err(|error| crate::path_error(&root, error))?;
       let path = entry.path();
-      if entry.file_type().map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?.is_dir() {
+      if entry.file_type().map_err(|error| crate::path_error(&path, error))?.is_dir() {
         return Ok(true);
       }
     }
@@ -102,13 +102,13 @@ fn file_holds_task_event(path: &Path) -> StoreResult<bool> {
   let file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => return Err(crate::path_error(path, error)),
   };
   // A log shorter than a piece has one read, so its buffer is the log's own length. Most logs of a home are a few
   // hundred bytes. Zeroing a piece for each would clear far more than they hold.
   let length = match file.metadata() {
     Ok(metadata) => usize::try_from(metadata.len()).expect("a log's length fits in usize"),
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => return Err(crate::path_error(path, error)),
   };
   let mut piece: Vec<u8> = Vec::new();
   let mut offset = 0usize;
@@ -148,7 +148,7 @@ fn file_holds_task_event(path: &Path) -> StoreResult<bool> {
 /// The bytes of `path` at `offset` into `buffer`, up to the buffer's length.
 fn read_into(file: &File, path: &Path, buffer: &mut [u8], offset: usize) -> StoreResult<usize> {
   let at = u64::try_from(offset).expect("a log's offset fits in u64");
-  file.read_at(buffer, at).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))
+  file.read_at(buffer, at).map_err(|error| crate::path_error(path, error))
 }
 
 /// Whether any `"type"` value names a task boundary or prompt-change event. The value is read as a JSON string, so an

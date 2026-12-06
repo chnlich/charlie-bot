@@ -529,7 +529,12 @@ Corrections and re-posts follow the boundary of the write they repeat.
 Watch each SLURM or remote job with a trigger, and give no completion-time estimate for it.
 `charliebot session trigger --help` lists the `--watch` target types and the `--max-wait` semantics.
 The `charliebot` skill holds the submit-and-watch patterns, verify-on-create, and fail-loud recipes.
-Every trigger kind takes a `--max-wait` of at most 14400 seconds; a registration with a longer wait is refused.
+A trigger with `--watch` or `--cmd` takes a `--max-wait` of at most 604800 seconds (seven days).
+Set it to the longest the job may run.
+Past 14400 seconds the server checks the targets every four hours.
+While each target answers its check, the server keeps waiting without a wake.
+Such a watch wakes when its targets finish, when a target stops answering its check, or at `--max-wait`.
+A trigger without a watch takes a `--max-wait` of at most 14400 seconds. A registration past either limit is refused.
 A fired wake lands in this session with its full history.
 The wake text carries the fire reason before the `--message` label and the per-target state after it.
 A `--cmd` watch wakes as `completed` only when its command exits 0; any other end wakes as `watch failed`.
@@ -538,7 +543,7 @@ A session holds up to five pending triggers.
 One trigger watches parallel jobs through repeated `--watch` specs.
 A sixth registration exits 2 and prints the current count.
 On takeover, adopt the predecessor's triggers. Cancel the obsolete ones with `charliebot session trigger cancel <trigger_id>`.
-Prefer minute-scale checks or renewable watches of up to four hours. Intermediate intervals lose prompt-cache reuse.
+Prefer minute-scale checks or one watch that spans the whole job. Intermediate intervals lose prompt-cache reuse.
 Cancel a watch trigger only while its target runs. A finished target has already queued its wake.
 
 ## Skills System

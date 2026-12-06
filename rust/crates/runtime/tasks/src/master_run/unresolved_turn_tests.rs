@@ -17,7 +17,7 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
     "      label: Alpha\n",
     "      type: cc-claude\n",
     "      model: claude-alpha-1\n",
-    "      billing: subscription\n",
+    "      billing: payg\n",
     "    - id: beta-haiku\n",
     "      label: Beta\n",
     "      type: cc-claude\n",

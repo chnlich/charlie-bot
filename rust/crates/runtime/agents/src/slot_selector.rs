@@ -20,7 +20,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::Registry;
-use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, option_bucket};
+use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
 use charliebot_registry::context::FeatureContext;
 use serde_json::{Value, json};
 
@@ -244,17 +244,22 @@ impl<'a> SlotSelector<'a> {
     self.registry.account_provider_for(&option.backend_type)
   }
 
-  /// The quota buckets that constrain `slot`. Its first bucket is the one a run's reservation holds. The option's own
-  /// bucket comes last and holds every login of the option, so a member-level failure reaches each of them.
+  /// The quota buckets that constrain `slot`. Its first bucket is the one a run's reservation holds. An account-backed
+  /// option never appends its own bucket, so a legacy option bucket cannot hold every login out at once. A provider that
+  /// names no account bucket for the slot keeps its own bucket, which a single-login provider shares by construction.
   pub fn buckets(&self, slot: &Slot) -> anyhow::Result<Vec<QuotaBucketKey>> {
     let option = self.option(&slot.option_id)?;
+    let accounts = self.accounts_for_option(option)?;
+    let account_backed = self.account_backed(option, &accounts);
     let mut buckets = match self.provider_of(option) {
       Some(provider) => provider.quota_buckets(self.cfg, option, slot.account_label.as_deref())?,
       None => Vec::new(),
     };
-    for bucket in option_bucket(option) {
-      if !buckets.contains(&bucket) {
-        buckets.push(bucket);
+    if !account_backed {
+      for bucket in option_bucket(option) {
+        if !buckets.contains(&bucket) {
+          buckets.push(bucket);
+        }
       }
     }
     Ok(buckets)
@@ -316,8 +321,10 @@ impl<'a> SlotSelector<'a> {
     Ok(selection.skipped.iter().filter_map(|skip| skip.recovers_at).min())
   }
 
-  /// Hold one bucket of `slot` out after a failure at `now`. The bucket is the one `scope` names, or the slot's first
-  /// bucket when `scope` is `None`. Errors name the slot when it has no bucket of `scope`.
+  /// Hold one bucket of `slot` out after an upstream failure at `now`. An account-backed option never writes its
+  /// whole-option bucket: a failure without its login holds nothing out, and a login's rejection holds that login. A
+  /// local selection refusal creates no cooldown. An explicit `scope` names an account bucket; otherwise the failure
+  /// reason chooses the account bucket, with the option bucket used only by an option with no login pool.
   pub fn record_failure(
     &self,
     slot: &Slot,
@@ -326,16 +333,43 @@ impl<'a> SlotSelector<'a> {
     detail: &str,
     resets_at: Option<UtcDateTime>,
     now: UtcDateTime,
-  ) -> anyhow::Result<LedgerEntry> {
+  ) -> anyhow::Result<Option<LedgerEntry>> {
+    let option = self.option(&slot.option_id)?;
+    // A refusal of local selection names no upstream rejection, so it holds nothing out.
+    if detail.contains("has no selectable member") || detail.contains("excluded by caller") {
+      return Ok(None);
+    }
+    let accounts = self.accounts_for_option(option)?;
+    let account_backed = self.account_backed(option, &accounts);
+    if let Some(label) = slot.account_label.as_deref()
+      && account_backed
+      && !accounts.iter().any(|account| account.label == label)
+    {
+      return Err(anyhow!("login '{label}' is not an account of option '{}'", slot.option_id));
+    }
+    if account_backed && slot.account_label.is_none() {
+      return Ok(None);
+    }
+    if account_backed
+      && !matches!(reason, CooldownReason::QuotaError | CooldownReason::AccessRefused | CooldownReason::AuthRefused)
+    {
+      return Ok(None);
+    }
+
     let buckets = self.buckets(slot)?;
     let bucket = match scope {
-      None => buckets.first(),
+      None if matches!(reason, CooldownReason::AccessRefused | CooldownReason::AuthRefused) => {
+        buckets.iter().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
+      }
+      None => {
+        buckets.iter().rev().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
+      }
       Some(scope) => buckets
         .iter()
         .find(|bucket| matches!(bucket, QuotaBucketKey::Account { scope: bucket_scope, .. } if bucket_scope == scope)),
     };
     let bucket = bucket.ok_or_else(|| anyhow!("slot {} has no quota bucket for scope {scope:?}", slot_text(slot)))?;
-    self.ledger.record(bucket.clone(), reason, detail, resets_at, now)
+    self.ledger.record(bucket.clone(), reason, detail, resets_at, now).map(Some)
   }
 
   /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names
@@ -364,6 +398,18 @@ impl<'a> SlotSelector<'a> {
       .cfg
       .get_backend_option(option_id)
       .ok_or_else(|| anyhow!("backend '{option_id}' names no backends.options entry"))
+  }
+
+  fn accounts_for_option(&self, option: &BackendOption) -> anyhow::Result<Vec<ProviderAccount>> {
+    match self.provider_of(option) {
+      Some(provider) => provider.accounts_for_option(self.cfg, option),
+      None => Ok(Vec::new()),
+    }
+  }
+
+  /// Whether `option` draws on a login pool: a provider lists its logins, or a subscription option has a login.
+  fn account_backed(&self, option: &BackendOption, accounts: &[ProviderAccount]) -> bool {
+    self.provider_of(option).is_some() && (!accounts.is_empty() || option.billing == Some(PoolBilling::Subscription))
   }
 
   fn billing(&self, option_id: &str) -> Option<PoolBilling> {

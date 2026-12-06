@@ -1433,7 +1433,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_keyed_round_rejected_on_quota_moves_to_the_next_cheap_member() {
+  async fn a_keyed_round_rejected_on_quota_holds_only_its_login() {
     let root = tempfile::tempdir().unwrap();
     let current = root.path().join("current");
     let fresh = root.path().join("fresh");
@@ -1452,21 +1452,13 @@ mod tests {
     };
     assert!(refusal.failure.fails_over(), "the failed round moves to the pool's next member");
 
-    // The failover chain of a failed run holds its member out for the failure's reason, and the pool's next pick
-    // takes the cheap pool's second member.
-    let now = UtcDateTime::now();
-    fixture
-      .pool
-      .record_member_failure(
-        &fixture.cfg,
-        "claude-haiku",
-        charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
-        &refusal.message,
-        refusal.resets_at,
-      )
-      .unwrap();
-    let next = fixture.pool.selector(&fixture.cfg).select("cheap", &SelectionContext::new(now)).unwrap();
-    assert_eq!(next.choice.expect("the cheap pool holds a second member").option.id, "claude-sonnet");
+    // The rejection holds the `current` login out and no whole member: the pool's next pick is the same member on its
+    // other login, so the cheap pool keeps claude-haiku.
+    reject(&fixture, "current", &rate_limit("rejected", 1.0)["rate_limit_info"]);
+    let next = fixture.pool.selector(&fixture.cfg).select("cheap", &SelectionContext::new(UtcDateTime::now())).unwrap();
+    let choice = next.choice.expect("the cheap pool holds the other login");
+    assert_eq!(choice.option.id, "claude-haiku");
+    assert_eq!(choice.slot.account_label.as_deref(), Some("fresh"));
   }
 
   #[tokio::test]

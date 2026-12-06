@@ -50,7 +50,7 @@ pub async fn switch_member(
   let member_slot = Slot { option_id: from.to_string(), account_label: None };
   let failed = model_pool::slot_for_session_member(&selector, &cfg, session, from)?;
   // A member with a login that can still run is not out: the failed login holds its own rejection, so the member keeps
-  // its place and writes no row. A member with no login, or with none left, is recorded out as a whole.
+  // its place. The selector records no option row for an account-backed member.
   let own_login_runs =
     selector.peek(from, &SelectionContext::new(now))?.choice.is_some_and(|choice| choice.slot.account_label.is_some());
   let held = match failure.reason.as_deref() {
@@ -63,7 +63,10 @@ pub async fn switch_member(
         Some(at) => Some(at),
         None => selector.cooling_until(from, &SelectionContext::new(now))?,
       };
-      Some(selector.record_failure(&member_slot, None, reason, &failure.message, resets_at, now)?)
+      selector
+        .record_failure(&member_slot, None, reason, &failure.message, resets_at, now)?
+        .map(|entry| entry.out_until)
+        .or(resets_at)
     }
     _ => None,
   };
@@ -76,9 +79,9 @@ pub async fn switch_member(
     return Ok(MemberSwitch::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(now))?));
   };
   let reason_code = failure.reason.as_deref().unwrap_or(REASON_TOKEN_SHORT);
-  let (recovers_at, recovery) = match &held {
-    Some(entry) => {
-      let recovers_at = format_minutes(entry.out_until);
+  let (recovers_at, recovery) = match held {
+    Some(until) => {
+      let recovers_at = format_minutes(until);
       let recovery = format!(", {} {recovers_at}", switch_recovery_label(reason_code));
       (Some(recovers_at), recovery)
     }

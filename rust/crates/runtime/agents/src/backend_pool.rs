@@ -187,8 +187,8 @@ impl BackendPool {
     )
   }
 
-  /// Hold the option `backend_id` out at its own bucket for a failure `reason` names, until `resets_at` or the default
-  /// cooldown. A reason that no bucket records is an error.
+  /// Record a failure of `backend_id` as a whole option. An account-backed option and a local selection refusal produce
+  /// no row; reasons that the ledger cannot record are errors.
   pub fn record_member_failure(
     &self,
     cfg: &CharlieBotConfig,
@@ -196,7 +196,7 @@ impl BackendPool {
     reason: &str,
     detail: &str,
     resets_at: Option<UtcDateTime>,
-  ) -> anyhow::Result<LedgerEntry> {
+  ) -> anyhow::Result<Option<LedgerEntry>> {
     let reason = CooldownReason::from_event_reason(reason)
       .ok_or_else(|| anyhow::anyhow!("failure reason '{reason}' names no cooldown reason"))?;
     let failed = Slot { option_id: backend_id.to_string(), account_label: None };

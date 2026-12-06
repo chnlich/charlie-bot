@@ -5,7 +5,6 @@
 
 use anyhow::anyhow;
 use charliebot_core::config::PoolBilling;
-use charliebot_core::slot::QuotaBucketKey;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::model_pool;
@@ -23,33 +22,7 @@ pub fn record_slot_failure(
 ) -> anyhow::Result<Option<LedgerEntry>> {
   let reason = CooldownReason::from_event_reason(reason)
     .ok_or_else(|| anyhow!("failure reason '{reason}' names no cooldown reason"))?;
-  let option = selector
-    .config()
-    .get_backend_option(&slot.option_id)
-    .ok_or_else(|| anyhow!("backend '{}' names no backends.options entry", slot.option_id))?;
-  if let Some(provider) = selector.provider_of(option) {
-    let accounts = provider.accounts_for_option(selector.config(), option)?;
-    if !accounts.is_empty() || option.billing == Some(PoolBilling::Subscription) {
-      let Some(label) = slot.account_label.as_deref() else { return Ok(None) };
-      if !accounts.iter().any(|account| account.label == label) {
-        return Err(anyhow!("login '{label}' is not an account of option '{}'", slot.option_id));
-      }
-      if !matches!(reason, CooldownReason::QuotaError | CooldownReason::AccessRefused | CooldownReason::AuthRefused) {
-        return Ok(None);
-      }
-    }
-  }
-  let buckets = selector.buckets(slot)?;
-  let bucket = match reason {
-    CooldownReason::AccessRefused => {
-      buckets.iter().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
-    }
-    _ => {
-      buckets.iter().rev().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
-    }
-  }
-  .ok_or_else(|| anyhow!("slot {} has no quota bucket", slot.option_id))?;
-  selector.ledger().record(bucket.clone(), reason, detail, resets_at, now).map(Some)
+  selector.record_failure(slot, None, reason, detail, resets_at, now)
 }
 
 /// Record `reason` on the slot `session` ran as `backend_id`.

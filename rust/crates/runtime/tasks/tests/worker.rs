@@ -24,7 +24,7 @@ use charliebot_agents::agent_environment::AgentBaseEnvironment;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::cli_base::CliHost;
-use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
+use charliebot_agents::quota_ledger::LedgerEntry;
 use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_anthropic_compatible as anthropic_compatible;
@@ -1069,9 +1069,13 @@ async fn test_worker_relay_does_not_compact_the_task_context() -> anyhow::Result
 // A rejected login moves the run; a row waits until no login can serve the model
 // ---------------------------------------------------------------------------
 
-/// Records a failed run's quota failure the way the execution layer does, for the pooled option, and returns the
-/// option's recovery.
-fn record_failure(setup: &Setup, resets_at: Option<UtcDateTime>, message: &str) -> anyhow::Result<OffsetDateTime> {
+/// Records a failed run's member-level quota failure for the pooled option, and returns the option row it wrote. A
+/// pooled option writes no row at the member level: each login holds its own rejection.
+fn record_failure(
+  setup: &Setup,
+  resets_at: Option<UtcDateTime>,
+  message: &str,
+) -> anyhow::Result<Option<OffsetDateTime>> {
   let pool = setup.features.startup.require::<BackendPool>()?;
   let entry = pool.record_member_failure(
     &setup.cfg,
@@ -1080,7 +1084,14 @@ fn record_failure(setup: &Setup, resets_at: Option<UtcDateTime>, message: &str) 
     message,
     resets_at,
   )?;
-  Ok(entry.out_until.into_inner())
+  Ok(entry.map(|entry| entry.out_until.into_inner()))
+}
+
+/// The instant `option` becomes selectable again from its logins' own rows, or `None` when a slot is selectable now.
+fn pool_recovery(setup: &Setup, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
+  let pool = setup.features.startup.require::<BackendPool>()?;
+  let until = pool.selector(&setup.cfg).cooling_until(option, &SelectionContext::new(UtcDateTime::now()))?;
+  Ok(until.map(|until| until.into_inner()))
 }
 
 /// The ledger entry that holds `option`'s own quota bucket at this instant, if any.
@@ -1101,7 +1112,6 @@ fn login_skipped(setup: &Setup, option: &str, label: &str) -> anyhow::Result<boo
   let selection = pool.selector(&setup.cfg).peek(option, &SelectionContext::new(UtcDateTime::now()))?;
   Ok(selection.skipped.iter().any(|skip| skip.slot.account_label.as_deref() == Some(label)))
 }
-
 /// Holds `label` in the pool's ledger when `info` rejects it on `model`, as the run's relay watch holds a login.
 fn reject_login(setup: &Setup, label: &str, info: &Value, model: Option<&str>) -> anyhow::Result<()> {
   let Some(rejection) = claude_accounts::rejection_of(info, model) else {
@@ -1337,11 +1347,11 @@ async fn test_a_rejection_moves_the_run_to_the_login_with_headroom_and_the_next_
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_all_logins_rejected_writes_the_row_to_the_earliest_reset() -> anyhow::Result<()> {
+async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_model() -> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
-  // ext-1 resets two hours out and main three hours out, so the model's row runs to ext-1's reset, the earliest.
+  // ext-1 resets two hours out and main three hours out, so the logins' rows name ext-1's reset as the earliest.
   let ext_reset = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
   let ext_info = rate_limit_resetting("rejected", 1.0, ext_reset)["rate_limit_info"].clone();
   claude_accounts::observe_rate_limit(&state, "ext-1", &ext_info, None);
@@ -1354,8 +1364,9 @@ async fn test_all_logins_rejected_writes_the_row_to_the_earliest_reset() -> anyh
   let refused = refusal(task_worker.run().await.expect_err("no login is left for the model"));
   let until = record_failure(&setup, refused.resets_at, &refused.message)?;
 
-  assert_eq!(until, OffsetDateTime::from_unix_timestamp(ext_reset)?);
-  assert_eq!(option_out_until(&setup, POOLED)?, Some(until));
+  assert_eq!(until, None, "a pooled option's refusal writes no option row");
+  assert_eq!(option_out_until(&setup, POOLED)?, None);
+  assert_eq!(pool_recovery(&setup, POOLED)?, Some(OffsetDateTime::from_unix_timestamp(ext_reset)?));
   Ok(())
 }
 
@@ -1391,7 +1402,7 @@ async fn test_a_fable_week_rejection_holds_only_its_family() -> anyhow::Result<(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_temporary_529_result_keeps_the_thirty_minute_row() -> anyhow::Result<()> {
+async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
   let state = Arc::new(ClaudeAccountState::new());
@@ -1404,17 +1415,11 @@ async fn test_a_temporary_529_result_keeps_the_thirty_minute_row() -> anyhow::Re
   let quota = error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a quota failure")?;
   assert_eq!(quota.failure(), charliebot_registry::backend::MemberFailure::Quota);
   assert_eq!(scripts.builds().len(), 1, "a temporary failure is not relayed to another login");
+  assert_eq!(quota.account_label(), None, "the overload names no login");
   let until = record_failure(&setup, None, &quota.to_string())?;
-
-  let remaining = until - OffsetDateTime::now_utc();
-  assert!(
-    remaining > TimeDuration::minutes(29) && remaining <= DEFAULT_COOLDOWN,
-    "the row runs for the cooldown, not to a pool reset: {remaining:?}"
-  );
-  assert_eq!(
-    option_entry(&setup, POOLED)?.map(|entry| entry.reason.event_reason().to_string()),
-    Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR.to_string())
-  );
+  assert_eq!(until, None, "a pooled option's failure without a login writes no option row");
+  assert_eq!(option_out_until(&setup, POOLED)?, None);
+  assert_eq!(pool_recovery(&setup, POOLED)?, None, "no login is held out by an overload that names none");
   Ok(())
 }
 
@@ -1530,7 +1535,8 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
   assert_eq!(kept, MemberSwitch::Moved { member: POOLED.to_string() }, "a login with headroom keeps the Claude member");
   assert!(option_out_until(&setup, POOLED)?.is_none(), "a login can still run the model, so it writes no row");
 
-  // Every login is out: the model's row runs to the earliest reset and the group takes its metered member.
+  // Every login is out: the logins' rows name the earliest reset, no option row is written, and the group takes its
+  // metered member.
   let earliest_epoch = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
   let earliest_info = rate_limit_resetting("rejected", 1.0, earliest_epoch)["rate_limit_info"].clone();
   claude_accounts::observe_rate_limit(&state, "ext-1", &earliest_info, None);
@@ -1551,7 +1557,8 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
     "a spent login pool moves to the metered member"
   );
   let earliest = OffsetDateTime::from_unix_timestamp(earliest_epoch)?;
-  assert_eq!(option_out_until(&setup, POOLED)?, Some(earliest), "the row runs to the login pool's earliest reset");
+  assert_eq!(option_out_until(&setup, POOLED)?, None, "a pooled option's refusal writes no option row");
+  assert_eq!(pool_recovery(&setup, POOLED)?, Some(earliest), "the logins' rows name the earliest reset");
   let events = setup.features.store.load_chat_events_sync(&meta.id)?;
   let change = events
     .iter()
@@ -1562,9 +1569,8 @@ async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_met
   assert_eq!(change["set"], GROUP);
   assert_eq!(
     change[charliebot_core::event_types::QUOTA_FAILOVER_RECOVERS_AT],
-    option_out_until(&setup, POOLED)?
-      .map(|at| format_minutes(UtcDateTime::from(at)))
-      .context("the written row states its reset")?
+    format_minutes(UtcDateTime::from(earliest)),
+    "the switch states the logins' earliest reset"
   );
   Ok(())
 }

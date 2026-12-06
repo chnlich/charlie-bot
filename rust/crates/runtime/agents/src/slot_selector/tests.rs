@@ -26,6 +26,9 @@ const SUB_TYPE: &str = "fake-sub";
 /// The option type with no provider. Its options draw on no login.
 const PAYG_TYPE: &str = "fake-payg";
 
+/// The option type whose one login names only the option's own bucket, as antigravity and devin do before a reading.
+const SINGLE_TYPE: &str = "fake-single";
+
 const NOW: &str = "2026-12-04T03:00:00Z";
 
 fn at(text: &str) -> UtcDateTime {
@@ -140,8 +143,48 @@ impl BackendFactory for NoLaunch {
   }
 }
 
+/// A provider with one login that names only its option's own bucket until a reading exists.
+struct SingleLoginFallback;
+
+impl AccountProvider for SingleLoginFallback {
+  fn provider_id(&self) -> &'static str {
+    "single"
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(vec![ProviderAccount { label: "main".to_string(), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    _label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(option_bucket(option))
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+    _label: &str,
+    _now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    Ok(None)
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+    Ok(Env::new())
+  }
+}
+
 fn register_fake(registry: &mut Registry) -> Result<(), RegistryError> {
-  for type_name in [SUB_TYPE, PAYG_TYPE] {
+  for type_name in [SUB_TYPE, PAYG_TYPE, SINGLE_TYPE] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
@@ -158,7 +201,8 @@ fn register_fake(registry: &mut Registry) -> Result<(), RegistryError> {
       translate_fallback: false,
     })?;
   }
-  registry.account_provider(SUB_TYPE, Arc::new(FakeLogins))
+  registry.account_provider(SUB_TYPE, Arc::new(FakeLogins))?;
+  registry.account_provider(SINGLE_TYPE, Arc::new(SingleLoginFallback))
 }
 
 /// A home with the config, an empty ledger and fresh owners, and the registry the fake provider is registered in.
@@ -193,6 +237,15 @@ impl Fixture {
   fn selector(&self) -> SlotSelector<'_> {
     SlotSelector::new(
       &self.cfg,
+      Arc::clone(&self.registry),
+      Arc::clone(&self.ledger),
+      Arc::clone(&self.reservations),
+      Arc::clone(&self.positions),
+    )
+  }
+
+  fn backend_pool(&self) -> crate::backend_pool::BackendPool {
+    crate::backend_pool::BackendPool::new(
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
@@ -331,7 +384,7 @@ fn an_access_refusal_holds_the_entire_account() {
 }
 
 #[test]
-fn a_multi_account_subscription_failure_without_a_failing_login_writes_no_option_bucket() {
+fn a_subscription_failure_without_a_login_writes_no_option_bucket() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main", "ext-1"]);
   let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
@@ -375,6 +428,161 @@ fn a_multi_account_subscription_failure_without_a_failing_login_writes_no_option
   assert!(
     fixture.ledger.active(&QuotaBucketKey::Option { option_id: "haiku".to_string() }, at(NOW)).unwrap().is_none()
   );
+}
+
+#[test]
+fn account_pool_failures_without_a_login_never_write_an_option_bucket() {
+  let fixture = Fixture::new(CLAUDE_OPTIONS);
+  logins("claude-haiku", &["main", "ext-1"]);
+  let selector = fixture.selector();
+  let pool = fixture.backend_pool();
+  let reason = CooldownReason::QuotaError.event_reason();
+  let failed = Slot { option_id: "claude-haiku".to_string(), account_label: None };
+
+  assert!(
+    pool
+      .record_member_failure(&fixture.cfg, "claude-haiku", reason, "upstream quota rejection", None)
+      .unwrap()
+      .is_none()
+  );
+  assert!(
+    selector
+      .record_failure(&failed, None, CooldownReason::QuotaError, "upstream quota rejection", None, at(NOW),)
+      .unwrap()
+      .is_none()
+  );
+
+  let option_bucket = QuotaBucketKey::Option { option_id: "claude-haiku".to_string() };
+  assert!(fixture.ledger.stored(&option_bucket).unwrap().is_none());
+  assert_eq!(chosen(&selector.peek("claude-haiku", &fixture.ctx()).unwrap()), Some(sub_slot("claude-haiku", "main")));
+}
+
+#[test]
+fn a_single_login_option_writes_no_option_bucket_without_its_login() {
+  let fixture = Fixture::new(CLAUDE_OPTIONS);
+  logins("claude-haiku", &["only"]);
+  let selector = fixture.selector();
+  let pool = fixture.backend_pool();
+
+  let entry = pool
+    .record_member_failure(
+      &fixture.cfg,
+      "claude-haiku",
+      CooldownReason::QuotaError.event_reason(),
+      "upstream quota rejection",
+      Some(at("2026-12-04T04:00:00Z")),
+    )
+    .unwrap();
+
+  assert!(entry.is_none(), "a claude option never writes its whole-option bucket");
+  assert!(
+    fixture
+      .ledger
+      .active(&QuotaBucketKey::Option { option_id: "claude-haiku".to_string() }, at(NOW))
+      .unwrap()
+      .is_none()
+  );
+  assert_eq!(chosen(&selector.peek("claude-haiku", &fixture.ctx()).unwrap()), Some(sub_slot("claude-haiku", "only")));
+}
+
+#[test]
+fn a_payg_option_still_writes_its_option_bucket_on_a_quota_failure() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  let selector = fixture.selector();
+  let pool = fixture.backend_pool();
+  let reset = at("2026-12-04T04:00:00Z");
+
+  let entry = pool
+    .record_member_failure(
+      &fixture.cfg,
+      "payg-1",
+      CooldownReason::QuotaError.event_reason(),
+      "upstream quota rejection",
+      Some(reset),
+    )
+    .unwrap()
+    .expect("a payg option has no login pool, so its option bucket records the failure");
+
+  assert_eq!(entry.out_until, reset);
+  assert!(selector.peek("payg-1", &fixture.ctx()).unwrap().choice.is_none());
+}
+
+#[test]
+fn a_single_login_provider_keeps_the_bucket_it_names_for_the_slot() {
+  let fixture = Fixture::new(SINGLE_FALLBACK_OPTION);
+  let selector = fixture.selector();
+  let slot = sub_slot("single-model", "main");
+  let reset = at("2026-12-04T04:00:00Z");
+
+  let entry = selector
+    .record_failure(&slot, None, CooldownReason::QuotaError, "upstream quota rejection", Some(reset), at(NOW))
+    .unwrap()
+    .expect("a provider that names only the option bucket still records it");
+
+  assert_eq!(entry.out_until, reset);
+  assert!(selector.peek("single-model", &fixture.ctx()).unwrap().choice.is_none());
+}
+
+#[test]
+fn a_legacy_option_cooldown_on_disk_does_not_block_account_pool_slots() {
+  let fixture = Fixture::new(CLAUDE_OPTIONS);
+  logins("claude-opus-5", &["main", "ext-1"]);
+  fixture
+    .ledger
+    .record(
+      QuotaBucketKey::Option { option_id: "claude-opus-5".to_string() },
+      CooldownReason::QuotaError,
+      "legacy option-wide cooldown",
+      Some(at("2026-12-04T04:00:00Z")),
+      at(NOW),
+    )
+    .unwrap();
+
+  let ledger = Arc::new(QuotaLedger::open(fixture.home.path()));
+  let selector = SlotSelector::new(
+    &fixture.cfg,
+    Arc::clone(&fixture.registry),
+    ledger,
+    Arc::clone(&fixture.reservations),
+    Arc::clone(&fixture.positions),
+  );
+
+  assert_eq!(chosen(&selector.peek("claude-opus-5", &fixture.ctx()).unwrap()), Some(sub_slot("claude-opus-5", "main")));
+  assert!(
+    !selector
+      .buckets(&sub_slot("claude-opus-5", "main"))
+      .unwrap()
+      .contains(&QuotaBucketKey::Option { option_id: "claude-opus-5".to_string() })
+  );
+}
+
+#[test]
+fn local_selection_refusals_do_not_write_any_ledger_bucket() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  let selector = fixture.selector();
+  let pool = fixture.backend_pool();
+  let reason = CooldownReason::QuotaError.event_reason();
+  let failed = Slot { option_id: "payg-1".to_string(), account_label: None };
+
+  assert!(
+    pool
+      .record_member_failure(
+        &fixture.cfg,
+        "payg-1",
+        reason,
+        "pool 'payg-1' has no selectable member:\n- payg-1: quota_error",
+        None,
+      )
+      .unwrap()
+      .is_none()
+  );
+  assert!(
+    selector
+      .record_failure(&failed, None, CooldownReason::QuotaError, "excluded by caller", None, at(NOW))
+      .unwrap()
+      .is_none()
+  );
+  assert!(!fixture.home.path().join("state/quota_ledger.json").exists());
 }
 
 #[test]
@@ -560,6 +768,20 @@ backends:
       label: Haikus
       rule: priority
       members: [haiku]
+";
+
+const CLAUDE_OPTIONS: &str = "\
+backends:
+  options:
+    - {id: claude-haiku, label: Claude Haiku, type: fake-sub, model: model-haiku, billing: subscription}
+    - {id: claude-opus-5, label: Claude Opus, type: fake-sub, model: model-opus, billing: subscription}
+";
+
+/// One subscription option whose single login's provider names the option's own bucket.
+const SINGLE_FALLBACK_OPTION: &str = "\
+backends:
+  options:
+    - {id: single-model, label: Single, type: fake-single, model: model-single, billing: subscription}
 ";
 
 /// Seven `haiku` logins: `main` and `ext-1` through `ext-6`.

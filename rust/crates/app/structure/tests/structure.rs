@@ -1120,6 +1120,7 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::logging::TRIGGERS_LOG_TARGET`.",
   },
+  OwnerRow { name: "charliebot_voice", owner: "infra/core", hint: "Use `charliebot_core::logging::VOICE_LOG_TARGET`." },
   OwnerRow {
     name: "user_text_checks",
     owner: "runtime/user_text_checks",

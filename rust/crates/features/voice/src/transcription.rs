@@ -5,6 +5,7 @@ use std::time::Duration;
 use base64::Engine;
 use charliebot_compat::ws_client::{self, Message, Options, Sender, WEBSOCKETS_16_DEFAULTS};
 use charliebot_core::credentials::{Credentials, REDACTED};
+use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_registry::wiring::cancel_and_wait;
@@ -880,7 +881,7 @@ async fn close_sender(sender: &Sender, result: Result<(), TranscriptionError>) -
     (Err(error), Ok(())) => Err(error),
     (Ok(()), Err(error)) => Err(error),
     (Err(error), Err(close_error)) => {
-      tracing::debug!(target: "charliebot_voice", error = %close_error, "voice_preview_close_failed");
+      tracing::debug!(target: VOICE_LOG_TARGET, error = %close_error, "voice_preview_close_failed");
       Err(error)
     }
   }

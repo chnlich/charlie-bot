@@ -201,7 +201,8 @@ test('at sm and wider the collapsed row stays one line', async () => {
       'the watch target precedes the message at sm: and wider');
   // The desktop-only spans stay in the markup and show at sm:.
   assert.match(html, /<span class="text-amber-300 font-medium whitespace-nowrap">Next trigger<\/span>/);
-  assert.match(html, /<span class="hidden sm:inline text-slate-500 whitespace-nowrap"><span class="tray-reltime"/);
+  assert.match(html, /<span class="hidden sm:inline text-slate-500 min-w-0 truncate" title="[^"]+">/);
+  assert.match(html, /<span class="tray-reltime"/);
   const watchClass = 'tray-mono text-amber-300 whitespace-nowrap min-w-0 truncate hidden sm:inline';
   assert.ok(html.includes(`<span class="${watchClass}" title="pid 2626907">pid 2626907</span>`), html);
   // "+N more" reads in full, as before.

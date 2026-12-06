@@ -116,7 +116,11 @@
   // basis and the last order. So it always starts a second line of its own,
   // whatever other nodes join the first line (bell, label, time, +N, chevron).
   // The watch target, the relative time and both separators are sm:-only:
-  // line 1 has no room for them, and line 2 belongs to the message.
+  // line 1 has no room for them, and line 2 belongs to the message. From sm:
+  // up the watch target, the relative time and the message may shrink: a long
+  // label truncates, and its full text stays in the title. The bell, the clock,
+  // the +N count and the expand arrow keep their content, so a long label does
+  // not push the arrow out of the card.
   function trayCollapsedHtml() {
     const next = trayTriggers[0];
     const targets = next.watch_targets || [];
@@ -126,7 +130,8 @@
       + bellSvg()
       + '<span class="text-amber-300 font-medium whitespace-nowrap">Next trigger</span>'
       + '<span class="text-slate-200 whitespace-nowrap">' + escapeHtml(clockTimeHM(new Date(next.fire_at))) + '</span>'
-      + '<span class="hidden sm:inline text-slate-500 whitespace-nowrap">' + relTimeSpan(next.fire_at) + '</span>';
+      + '<span class="hidden sm:inline text-slate-500 min-w-0 truncate" title="'
+      + escapeHtmlAttr(relativeFireIn(next.fire_at)) + '">' + relTimeSpan(next.fire_at) + '</span>';
     if (targets.length) {
       html += '<span class="shrink-0 text-slate-600 hidden sm:inline">·</span>'
         + '<span class="tray-mono text-amber-300 whitespace-nowrap min-w-0 truncate hidden sm:inline" title="'

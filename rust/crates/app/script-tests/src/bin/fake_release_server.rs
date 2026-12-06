@@ -11,7 +11,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::net::UnixStream;
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -202,8 +203,8 @@ fn serve() -> io::Result<()> {
       return Err(io::Error::last_os_error());
     }
     TcpListener::from(owned)
-  } else if let Some(path) = env::var_os(LISTENER_HANDOFF_SOCKET_ENV) {
-    let stream = UnixStream::connect(path)?;
+  } else if let Some(name) = env::var_os(LISTENER_HANDOFF_SOCKET_ENV) {
+    let stream = connect_handoff(&name)?;
     TcpListener::from(fd_handoff::receive(&stream)?)
   } else {
     TcpListener::bind(("127.0.0.1", port))?
@@ -227,6 +228,14 @@ fn serve() -> io::Result<()> {
 }
 
 /// The first capture group of `pattern` in `text`.
+/// Connects to the handoff socket that the fixture named: `@name` is an abstract-namespace socket, any other value a path.
+fn connect_handoff(name: &std::ffi::OsStr) -> io::Result<UnixStream> {
+  match name.to_str().and_then(|text| text.strip_prefix('@')) {
+    Some(abstract_name) => UnixStream::connect_addr(&SocketAddr::from_abstract_name(abstract_name)?),
+    None => UnixStream::connect(name),
+  }
+}
+
 fn capture(pattern: &str, text: &str) -> io::Result<String> {
   let regex = Regex::new(pattern).map_err(io::Error::other)?;
   let found = regex.captures(text).ok_or_else(|| io::Error::other(format!("no match for {pattern}")))?;

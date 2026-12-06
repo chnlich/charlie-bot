@@ -490,7 +490,7 @@ fn test_switch_switches_back_when_the_run_makes_no_tool_call_and_names_its_backe
 const GATEWAY_ERROR: &str = "litellm.BadGatewayError: Bad Gateway while calling the model endpoint";
 
 /// One agent failure before its model call, as the slice's refusal names it: the server's own class.
-const SPAWN_ERROR: &str =
+pub(super) const SPAWN_ERROR: &str =
   "master_cc_crashed: session cgroup slice charliebot-agents.slice cannot enable cpu for its children";
 
 /// One usage-quota refusal, as the model service's own error message names it: the model side's class.
@@ -781,9 +781,7 @@ fn test_switch_switches_back_when_the_probe_run_fails_on_the_server_side() {
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_reads_with_the_current_release_when_the_target_lacks_a_read() {
-  // A release built between the switch-helper group and run-first-command still works as a switch's target. Its
-  // binary carries the group but not that read, so the switch reads with the binary of the release current names.
+fn test_switch_refuses_when_the_target_lacks_a_read() {
   let mut world = World::new();
   let band = format!(
     "if [ \"$1\" = switch-helper ] && [ \"$2\" = run-first-command ]; then\n  \
@@ -794,8 +792,7 @@ fn test_switch_reads_with_the_current_release_when_the_target_lacks_a_read() {
 
   let run = switch_to_new_release(&mut world, &[]);
 
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(world.report(&run).contains("SWITCH COMPLETE"), "{}", world.report(&run));
-  assert!(world.serves_release(&world.new_sha), "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(world.serves_release(&world.old_sha), "{}", world.report(&run));
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{}", world.report(&run));
 }

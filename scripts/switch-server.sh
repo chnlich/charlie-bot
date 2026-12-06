@@ -81,19 +81,15 @@
 # release serving, switches nothing back, and exits 7. The captures stay under
 # CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/.
 #
-# The switch back runs the forward path's own steps with the previous release as the target: it stops the new release,
-# moves the clone and `current` back, installs the previous release's slice units, starts it, and reads back every run
-# it recorded before the forward switch. It skips the disk-read gate, which guards a cold start's reads and is the one
-# preflight step a switch back does not need. Before it stops the new release it runs the previous release's
-# --check-config on the restored backup when --config was used, otherwise on the home as it stands; when the previous
-# release refuses the home, the new release keeps serving and the switch exits 5.
+# The switch back is a switch to the previous release, run by that release's own scripts tree: the forward switch
+# restores any --config backup, exports the previous commit's tree and runs its `switch-server.sh rust <previous
+# commit>` (scripts/switch/back-run.sh). That run checks, stops, moves and reads back as any switch does. It skips the
+# disk-read gate, which guards a cold start's reads, and it refuses the home when the previous release's --check-config
+# does, before it stops the new release. The new release then keeps serving on the new config and the switch exits 5.
 #
-# The switch preflight reads the home and run records and gets its API answers through
-# `charliebot switch-helper` (rust/crates/app/switch-helper). The binary is chosen once, when the switch starts: the
-# target release's `charliebot` when it carries the reads the script calls, otherwise the `charliebot` of the release
-# `current` names at that moment. The fallback lets a switch back to a release older than this script work: the
-# release that serves the switch supplies the binary. When neither release has the reads, the preflight exits 2 before
-# it changes anything.
+# The switch preflight reads the home, run records and API answers through the target release's `charliebot
+# switch-helper` (rust/crates/app/switch-helper). A target that lacks its script's reads fails preflight with exit 2.
+# The transient unit exports the target's scripts tree and runs its switch script with the runtime clone as its root.
 # The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
 #
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
@@ -133,10 +129,10 @@
 # CHARLIEBOT_SYSTEMD_USER_DIR replaces the user manager's unit directory the slice units install into.
 #
 # The host release lock: one lock file per host, outside the repository, named once by scripts/release/lock.sh. The
-# lock covers the switch from its preflight to its exit, the switch-back included, so a release and a switch of one
-# host run one at a time. A caller that finds the lock held exits 1 at once and prints the holder's record — script,
-# commit, pid and start time — read from beside the lock; a holder that died left the lock free, because the lock is
-# `flock` on an open descriptor.
+# lock covers the switch from its preflight to its exit, including a switch back. The back run (scripts/switch/back-run.sh)
+# uses the same lock API at a per-run path while the forward run retains the host lock. A caller that finds the host
+# lock held exits 1 at once and prints the holder's record — script, commit, pid and start time — read from beside the
+# lock; a holder that died left the lock free, because the lock is `flock` on an open descriptor.
 #
 # The disk preflight reads files only. It samples the root disk's read rate and waits while the rate stays above the
 # threshold, up to the bound, logging why it waits. A quiet disk proceeds at once. On timeout the switch exits 1 with
@@ -183,8 +179,9 @@ fi
 . "$SCRIPT_DIR/switch/config.sh" || { echo "cannot load $SCRIPT_DIR/switch/config.sh" >&2; exit 1; }
 # The delegation check's removal step, which reads the session's live runs at the moment of removal.
 . "$SCRIPT_DIR/switch/delegation-removal.sh"
-# The slice-unit install this switch calls. switch_forward points this at a copy outside the checkout, because the
-# clone moves to a switch-back target whose checkout may predate the owner.
+# The switch back's hand-off to the previous release's own scripts tree.
+. "$SCRIPT_DIR/switch/back-run.sh"
+# The target scripts tree remains outside the checkout while the clone moves.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
 SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
 HOME_DIR="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
@@ -276,9 +273,7 @@ TARGET_RELEASE="$TARGET_SHA"
 HELPER_BIN=""   # the release's `charliebot`, chosen by helper_binary below
 
 # supports_switch_helper BIN: the binary exists and carries the reads the script calls: the subcommand group,
-# `run-first-command`, `home-helper own-failure` and `home-helper access-key`, the reads a release built between the
-# group and this script lacks. A release that predates `access-key` is never the switch's helper, so a switch back to
-# it reads with the binary of the release `current` names.
+# `run-first-command`, `home-helper own-failure` and `home-helper access-key`.
 # Each read is probed on a home path that does not exist: a binary that has it does not answer the unknown name with
 # the usage exit 2, and one that lacks it does.
 supports_switch_helper() {
@@ -296,20 +291,14 @@ supports_switch_helper() {
   [ "$rc" -ne 2 ]
 }
 
-# helper_binary: choose the binary once, when the switch starts, and exit 2 when neither release has the reads.
+# helper_binary: choose the target's binary once, and exit 2 when it lacks the reads.
 helper_binary() {
   if [ -n "$HELPER_BIN" ]; then return 0; fi
   if supports_switch_helper "$RELEASE_DIR/charliebot"; then
     HELPER_BIN="$RELEASE_DIR/charliebot"
     return 0
   fi
-  local current
-  current="$(readlink "$CURRENT" 2> /dev/null || true)"
-  if [ -n "$current" ] && supports_switch_helper "$RELEASES_DIR/$current/charliebot"; then
-    HELPER_BIN="$RELEASES_DIR/$current/charliebot"
-    return 0
-  fi
-  log "preflight failed: neither release $TARGET_SHA nor the release current names has the switch-helper reads this script calls"
+  log "preflight failed: target release $TARGET_SHA lacks the switch-helper reads this script calls"
   exit 2
 }
 
@@ -1505,31 +1494,22 @@ dry_run_disk() {
 
 # install_slice_units COMMIT: installs COMMIT's slice units through install-slice-units.sh, the one owner of the
 # install. The launcher's preflight compares the running slice with the release's unit files, so the installed copy
-# must be the new server's text before it starts. The copy run_detached keeps outside the checkout is the one called:
-# after the clone moves to an older commit, that commit's checkout may hold no owner.
+# must be the new server's text before it starts. The target tree stays available while the clone moves.
 install_slice_units() {
   "$SLICE_INSTALL" "$REPO_ROOT" "$1"
 }
 
 # weight_controller_check: each switched-on session-weight switch names a controller that must have reached the
 # agents slice by switch time, because the new server writes that controller's weight into every session cgroup and
-# a slice without the controller fails every spawn. The switches are read through the release's `charliebot`
-# switch-helper; a helper older than the switches serves no switch that writes weights, so its usage refusal skips
-# the check. A missing controller stops the switch before the old server does anything.
+# a slice without the controller fails every spawn. The target release's `charliebot switch-helper` reads the switches.
+# A missing controller stops the switch before the old server does anything.
 weight_controller_check() {
-  local slice_dir controllers switches rc
+  local slice_dir controllers switches
   slice_dir="$CGROUP_ROOT/user.slice/user-$(id -u).slice/user@$(id -u).service/charliebot.slice/charliebot-agents.slice"
   controllers="$(cat "$slice_dir/cgroup.controllers" 2> /dev/null)" \
     || fail "cannot read $slice_dir/cgroup.controllers; run scripts/setup.sh"
-  switches="$(helper home-helper switches "$TARGET_HOME")"
-  rc=$?
-  if [ "$rc" -ne 0 ]; then
-    if [ "$rc" -eq 2 ]; then
-      log "the release's charliebot reads no session-weight switches; the weight-controller check does not apply"
-      return 0
-    fi
-    fail "cannot read the session-weight switches from $HOME_DIR"
-  fi
+  switches="$(helper home-helper switches "$TARGET_HOME")" \
+    || fail "cannot read the session-weight switches from $TARGET_HOME"
   local controller switch
   for pair in "cpu enable_session_cpu_weight" "io enable_session_io_weight"; do
     set -- $pair
@@ -1665,12 +1645,16 @@ preflight() {
   fi
   dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all)"
   [ -z "$dirty" ] || fail "runtime clone $REPO_ROOT has local changes: ${dirty//$'\n'/; }"
-  check_prior_switch
+  # A back run continues the forward switch that it reverts, whose runs its own readback adopts: check A reads that
+  # switch's runs as a prior switch's, which the forward switch's failed readback left unaccounted.
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    check_prior_switch
+  fi
 
   PREV_CURRENT="$(readlink "$CURRENT" 2> /dev/null || true)"
   [ -d "$RELEASE_DIR" ] || fail "no release $TARGET_SHA in $RELEASES_DIR"
   (cd "$RELEASE_DIR" && sha256sum -c sha256sums.txt) || fail "$RELEASE_DIR does not match its sha256sums.txt"
-  helper_binary   # exits 2 when neither release carries the subcommand, before anything changes
+  helper_binary   # exits 2 when the target lacks the subcommand, before anything changes
   "$SYSTEMD_USER" --check || fail "the user manager did not answer"
   OLD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
   git -C "$REPO_ROOT" fetch --quiet origin || fail "cannot fetch origin in $REPO_ROOT"
@@ -1693,33 +1677,45 @@ preflight() {
   # server's new_session fallback, whose pool can sit exhausted while the switch reads an empty error and switches back.
   CHECK_BACKEND="$(read_probe_backend)" || fail "$CHECK_BACKEND"
   log "check backend: backends.calls.probe names $CHECK_BACKEND"
-  [ "$(listener_pids | grep -c .)" -eq 1 ] || fail "expected one server listening on port $PORT"
-  LISTENER="$(listener_pids)"
-  OLD_IMPL="$(impl_of_pid "$LISTENER")"
-  PREV_IMPL=$OLD_IMPL   # the release a switch back starts, kept after the forward move renames OLD_IMPL
-  [ "$OLD_IMPL" != unknown ] || fail "pid $LISTENER on port $PORT is not a release binary"
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" = 1 ] && [ -z "$(listener_pids)" ]; then
+    # A back run after the forward switch's new server exited before it took the port. The clone holds the commit that
+    # server ran, so that commit names the implementation whose runs the scan reads.
+    LISTENER=""
+    OLD_IMPL="rust $OLD_SHA"
+  else
+    [ "$(listener_pids | grep -c .)" -eq 1 ] || fail "expected one server listening on port $PORT"
+    LISTENER="$(listener_pids)"
+    OLD_IMPL="$(impl_of_pid "$LISTENER")"
+    [ "$OLD_IMPL" != unknown ] || fail "pid $LISTENER on port $PORT is not a release binary"
+  fi
   scan_home || fail "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || fail "a restart would lose live work: ${BLOCKERS//$'\n'/; }"
-  "$REPO_ROOT/scripts/start-server.sh" --preflight || fail "launcher preflight failed"
+  "$SCRIPT_DIR/start-server.sh" --preflight || fail "launcher preflight failed"
   weight_controller_check
   if [ -z "$PANE" ]; then
     PANE="$(pane_of_pid "$LISTENER")" || fail "no tmux pane runs the server on port $PORT; pass --pane"
   fi
   PANE_PID="$(tm display-message -p -t "$PANE" '#{pane_pid}' 2> /dev/null)" || fail "no tmux pane $PANE"
   WANT="rust $TARGET_RELEASE"
-  lab_mark gate_start
-  wait_for_quiet_disk \
-    || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
-      "the heaviest readers are the lines above"
-  lab_mark gate_end
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    lab_mark gate_start
+    wait_for_quiet_disk \
+      || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
+        "the heaviest readers are the lines above"
+    lab_mark gate_end
+  fi
   # Each release checks its own config and source tree before the old server stops.
   local refusal
   refusal="$(config_check "$RELEASE_DIR/charliebot-server" "$TARGET_SHA" "$TARGET_HOME")" \
     || fail "--check-config of $TARGET_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
   log "config check: rust $TARGET_SHA accepts $HOME_DIR"
-  refusal="$(config_check "$RELEASES_DIR/$PREV_CURRENT/charliebot-server" "$OLD_SHA" "$HOME_DIR")" \
-    || fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
-  log "config check: $OLD_IMPL accepts $HOME_DIR at $OLD_SHA"
+  # A back run's old release is the one it stops only to fail over, so the serving release's check of the home is the
+  # forward switch's check, not the back run's: the forward switch restored the backup this run reads.
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    refusal="$(config_check "$RELEASES_DIR/$PREV_CURRENT/charliebot-server" "$OLD_SHA" "$HOME_DIR")" \
+      || fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+    log "config check: $OLD_IMPL accepts $HOME_DIR at $OLD_SHA"
+  fi
   log "preflight passed: $OLD_IMPL -> $WANT; clone at $OLD_SHA; pane $PANE; port $PORT"
 }
 
@@ -1739,18 +1735,6 @@ back_failed() {
 # back decides from the state the switch left.
 new_serving() {
   listener_is "$WANT" && version_ok
-}
-
-# back_config_refused REFUSAL: the previous release refuses the home, so the switch back cannot start it. While the
-# new release still serves, nothing is stopped and the switch exits 5. Otherwise the port has no server: the switch
-# back exits 3.
-back_config_refused() {
-  log "switch back: $PREV_IMPL --check-config refuses the home: $1"
-  if new_serving; then
-    log "SWITCH CHECK FAILED, NEW RELEASE KEEPS SERVING: $FAILURE; $WANT serves port $PORT"
-    exit 5
-  fi
-  back_failed "$PREV_IMPL --check-config refuses the home: $1"
 }
 
 # keep_new CHECK: the model side failed the check on both attempts. The new release keeps serving and the switch exits
@@ -1800,9 +1784,10 @@ live_capture_stage() {
     "$SCRIPT_DIR/live-capture.sh" --release "$RELEASE_DIR" --name "$(basename "${LOG%.log}")" "$OLD_SHA" "$TARGET_SHA"
 }
 
-# switch_move: the steps from a serving server to the target release at a ready server. Both directions run them: stop
-# the serving server, move the clone and `current`, install the target commit's slice units, start it and wait for
-# server_ready. The target's commit is TARGET_SHA and the release directory it starts from is TARGET_RELEASE.
+# switch_move: the steps from a serving server to the target release at a ready server. The forward switch runs them in
+# this process, and a switch back runs them in its own run (scripts/switch/back-run.sh): stop the serving server, move
+# the clone and `current`, install the target commit's slice units, start it and wait for server_ready. The target's
+# commit is TARGET_SHA and the release directory it starts from is TARGET_RELEASE.
 switch_move() {
   lab_mark stop_start
   stop_serving
@@ -1830,47 +1815,28 @@ die() {
   switch_back "$*"
 }
 
-# switch_back STEP: the failure path. It runs the forward path's own steps to the release `current` named before the
-# switch, at OLD_SHA, and skips the disk-read gate: the gate guards a start's cold reads, and the previous release's
-# start follows the new one's with the page cache warm. The previous release checks the restored backup when one was
-# installed, otherwise the home as it stands. The previous release must adopt the forward scan's recorded runs.
+# switch_back STEP: the failure path. Once the old server has stopped, the forward switch restores any --config backup,
+# and the previous release's scripts tree runs the switch back (switch_back_run). Before the old server stops, nothing
+# changed and the old release keeps serving.
 switch_back() {
-  local step=$* prev=$PREV_CURRENT prev_sha=$OLD_SHA refusal
+  local step=$*
   BACK=1
   FAILURE=$step
   log "switch back: $step"
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" = 1 ]; then
+    back_failed "the switch back's own run failed: $step"
+  fi
   if [ "$OLD_STOPPED" = 0 ]; then
     # The new release never took the port, so the previous one still serves and nothing is switched.
     log "switch back: nothing changed; $OLD_IMPL still serves port $PORT"
     exit 2
   fi
-  [ -n "$prev" ] || back_failed "no release current named before the switch, so there is no release to switch back to"
+  [ -n "$PREV_CURRENT" ] || back_failed "no release current named before the switch, so there is no release to switch back to"
   config_restore || back_failed "could not restore the config backup $CONFIG_BACKUP"
-  refusal="$(config_check "$RELEASES_DIR/$prev/charliebot-server" "$prev_sha" "$HOME_DIR")" || {
-    if new_serving; then
-      config_restore_new || back_failed "could not restore the new release's config after a refusal"
-    fi
-    back_config_refused "${refusal//$'\n'/; }"
-  }
-  log "switch back: $PREV_IMPL accepts $HOME_DIR at $prev_sha"
-  TARGET_SHA=$prev_sha
-  TARGET_RELEASE=$prev
-  RELEASE_DIR="$RELEASES_DIR/$prev"
-  WANT="rust $prev"
-  switch_move
-  record_session_reads "after the switch back is ready" || true
-  serving "$WANT" || back_failed "the previous implementation failed its readback"
-  adopted || back_failed "the previous implementation did not adopt the live runs"
-  log "switched back: $WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
-  exit 2
+  switch_back_run "$OLD_SHA"
 }
 
 switch_forward() {
-  # The clone moves to each install's target first, and a switch-back target may predate the owner in its checkout, so
-  # every install below runs from a copy outside the checkout.
-  cp "$SLICE_INSTALL" "$WORK/install-slice-units.sh" || die "copy the slice-unit install to $WORK"
-  cp "$SYSTEMD_USER" "$WORK/systemd-user.sh" || die "copy the user-manager wrapper to $WORK"
-  SLICE_INSTALL="$WORK/install-slice-units.sh"
   scan_home || die "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || die "live work appeared after the preflight: ${BLOCKERS//$'\n'/; }"
   log "recorded $(wc -l < "$RUNS_FILE") live run(s) in $RUNS_FILE"
@@ -1916,6 +1882,7 @@ fi
 release_executor_check "$CURRENT/charliebot" "$HOME_DIR" || exit 1
 
 if [ -n "$DETACHED_LOG" ]; then
+  [ -L "$SCRIPT_DIR" ] || { echo "switch: detached execution requires the exported target scripts tree" >&2; exit 1; }
   run_detached
 fi
 
@@ -1930,10 +1897,12 @@ ENVIRONMENT_ARGS=()
 while IFS= read -r -d '' entry; do
   ENVIRONMENT_ARGS+=("--setenv=$entry")
 done < <(env -0)
+TARGET_TREE_LAUNCHER="$(cat "$SCRIPT_DIR/switch/target-tree.sh")" || exit 1
 "$SCRIPT_DIR/systemd-user.sh" systemd-run --wait --collect --quiet \
   --unit="charliebot-switch-$(date +%Y%m%d%H%M%S)-$$" --working-directory="$PWD" "${ENVIRONMENT_ARGS[@]}" -- \
   bash -c 'log=$1; shift; exec "$@" >> "$log" 2>&1 < /dev/null' bash "$LOG" \
-  "$SCRIPT_DIR/switch-server.sh" "${ARGS[@]}" --detached "$LOG" >> "$LOG" 2>&1 < /dev/null
+  bash -c "$TARGET_TREE_LAUNCHER" bash "$REPO_ROOT" "$TARGET_SHA" "$LOG" "${ARGS[@]}" \
+  >> "$LOG" 2>&1 < /dev/null
 RC=$?
 tail -n 40 "$LOG"
 exit "$RC"

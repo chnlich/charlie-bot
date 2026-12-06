@@ -9,8 +9,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -163,6 +164,7 @@ impl World {
 
     copy_repo_file("scripts/start-server.sh", &scripts.join("start-server.sh"));
     copy_repo_file("scripts/switch-server.sh", &scripts.join("switch-server.sh"));
+    fs::write(clone.join(".gitignore"), "*.log\n").expect("the ignored switch link");
     copy_repo_file("scripts/install-slice-units.sh", &scripts.join("install-slice-units.sh"));
     copy_repo_file("scripts/systemd-user.sh", &scripts.join("systemd-user.sh"));
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
@@ -180,11 +182,13 @@ impl World {
     // The switch sources its record readers, the prior switch's and the live-run recorder, and the cron prompt gate,
     // from beside itself, as it does the lock.
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");
+    copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
     copy_repo_file("scripts/switch/prior-record.sh", &scripts.join("switch/prior-record.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/cron-prompts.sh", &scripts.join("switch/cron-prompts.sh"));
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/delegation-removal.sh", &scripts.join("switch/delegation-removal.sh"));
+    copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -198,7 +202,7 @@ impl World {
       write_registration(&clone, module, backend_type, enabled, Layout::Pre);
     }
     git(&git_vars, &clone, &["init", "-q", "-b", "main"]);
-    git(&git_vars, &clone, &["add", "scripts", "rust", "prompts", "dev"]);
+    git(&git_vars, &clone, &["add", ".gitignore", "scripts", "rust", "prompts", "dev"]);
     git(&git_vars, &clone, &["commit", "-q", "-m", "fake runtime clone"]);
     let pre_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
 
@@ -236,9 +240,16 @@ impl World {
     git(&git_vars, &clone, &["commit", "-q", "-m", "new release"]);
     let new_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
 
-    // A later build whose checkout predates the slice-unit install owner. A switch back to it must still install its
-    // units, because the owner is gone from that checkout once the clone moves.
-    fs::remove_file(clone.join("scripts/install-slice-units.sh")).expect("the install owner to remove");
+    // This target has its own older installer name. Its switch must use the installer in the target tree.
+    fs::rename(clone.join("scripts/install-slice-units.sh"), clone.join("scripts/legacy-install-slice-units.sh"))
+      .expect("the target's installer");
+    let target_switch = clone.join("scripts/switch-server.sh");
+    let script = fs::read_to_string(&target_switch).expect("the target switch");
+    fs::write(
+      &target_switch,
+      script.replace("$SCRIPT_DIR/install-slice-units.sh", "$SCRIPT_DIR/legacy-install-slice-units.sh"),
+    )
+    .expect("the target switch's installer name");
     git(&git_vars, &clone, &["add", "scripts"]);
     git(&git_vars, &clone, &["commit", "-q", "-m", "a build before the slice-unit install owner"]);
     let no_owner_sha = git(&git_vars, &clone, &["rev-parse", "HEAD"]);
@@ -249,7 +260,15 @@ impl World {
     git(&git_vars, sandbox.root(), &["clone", "-q", "--bare", clone_text.as_str(), origin_text.as_str()]);
     git(&git_vars, &clone, &["remote", "add", "origin", origin_text.as_str()]);
     git(&git_vars, &clone, &["checkout", "-q", old_sha.as_str()]);
-    for sha in [old_sha.as_str(), pre_sha.as_str(), rust_sha.as_str(), new_sha.as_str(), no_owner_sha.as_str()] {
+    let step_sha = step_target_sha();
+    for sha in [
+      old_sha.as_str(),
+      pre_sha.as_str(),
+      rust_sha.as_str(),
+      new_sha.as_str(),
+      no_owner_sha.as_str(),
+      step_sha.as_str(),
+    ] {
       install_release(&releases, sha);
     }
     symlink(&old_sha, releases.join("current")).expect("the current release");
@@ -286,7 +305,12 @@ impl World {
     env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
     // A long TMPDIR puts the sandbox's private TMUX_TMPDIR past the 108-byte unix socket path limit.
-    env.insert("TMUX_TMPDIR".to_string(), "/tmp".to_string());
+    let tmux_tmpdir = match std::env::var("TMUX_TMPDIR") {
+      Ok(path) => path,
+      Err(std::env::VarError::NotPresent) => "/tmp".to_string(),
+      Err(error) => panic!("TMUX_TMPDIR is not valid UTF-8: {error}"),
+    };
+    env.insert("TMUX_TMPDIR".to_string(), tmux_tmpdir);
     let socket = format!("switch-test-{}", &Uuid::new_v4().simple().to_string()[..8]);
     env.insert("CHARLIEBOT_TMUX_SOCKET".to_string(), socket.clone());
     env.insert("CHARLIEBOT_SWITCH_STOP_WAIT_S".to_string(), "3".to_string());
@@ -1125,10 +1149,14 @@ preflight
   /// Types the clone's launcher into the pane, as the operator does, and waits for its server_ready line.
   pub fn start_server(&self, pane: &str) {
     let handoff = self.take_port_listener().map(|listener| {
-      let socket = self.sandbox.dir("listener-handoff").join("listener.sock");
-      let server = UnixListener::bind(&socket).expect("the server listener handoff socket");
+      // The handoff socket is in Linux's abstract namespace, so it names no file. A unix socket path holds 107 bytes,
+      // and the sandbox root under a checkout's TMPDIR, the path this socket would sit in, is longer than that.
+      let name =
+        format!("charliebot-handoff-{}", self.sandbox.root().file_name().unwrap_or_default().to_string_lossy());
+      let address = SocketAddr::from_abstract_name(&name).expect("the handoff socket name");
+      let server = UnixListener::bind_addr(&address).expect("the server listener handoff socket");
       server.set_nonblocking(true).expect("the handoff socket is nonblocking");
-      (listener, socket, server)
+      (listener, format!("@{name}"), server)
     });
     let command = if let Some((_, socket, _)) = &handoff {
       format!(
@@ -1138,7 +1166,7 @@ preflight
         quote(&self.home),
         quote(&self.releases),
         quote(&self.logs),
-        quote(socket),
+        quote(Path::new(socket)),
       )
     } else {
       format!(
@@ -1150,7 +1178,7 @@ preflight
       )
     };
     self.tmux(&["send-keys", "-t", pane, command.as_str(), "Enter"]);
-    if let Some((listener, socket, handoff)) = handoff {
+    if let Some((listener, _, handoff)) = handoff {
       let mut connection = None;
       wait_until(
         || match handoff.accept() {
@@ -1165,7 +1193,6 @@ preflight
       );
       let connection = connection.expect("the server's listener handoff connection");
       fd_handoff::send(&connection, listener.as_fd()).expect("send the held server listener");
-      fs::remove_file(socket).expect("remove the server listener handoff socket");
     }
     wait_until(|| self.latest_log().contains("server_ready"), Duration::from_secs(30));
     let pids = self.listener_pids();

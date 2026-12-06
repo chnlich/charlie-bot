@@ -5,6 +5,7 @@
 //! probe-turn tests, and `delegation` the delegation-check tests and the switch back they drive.
 
 mod cleanup;
+mod cross_version;
 mod delegation;
 mod disk;
 mod live;
@@ -1018,6 +1019,8 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/cron-prompts.sh",
     "switch/delegation-removal.sh",
     "switch/config.sh",
+    "switch/back-run.sh",
+    "switch/target-tree.sh",
   ] {
     let dest = scripts.join(path);
     fs::create_dir_all(dest.parent().expect("script parent")).expect("export directories");
@@ -1067,11 +1070,23 @@ fn test_switch_with_config_restores_the_serving_config_only_when_switch_back_is_
     let config = world.home.join("config.yaml");
     fs::write(&backup, "old").expect("backup");
     fs::write(&config, "new").expect("new config");
+    // The back run is the previous release's own switch, which this stub stands in for: it checks that the backup is
+    // the home's config, then refuses it like a previous release whose --check-config rejects the home.
+    let stub = world.sandbox.dir("back-run-stub");
+    fs::create_dir_all(stub.join("switch")).expect("the back run stub");
+    fs::write(
+      stub.join("switch/target-tree.sh"),
+      "cmp \"$HOME_DIR/config.yaml\" \"$CONFIG_BACKUP\" || exit 90\ntouch \"$WORK/old-config-checked\"\necho refused\nexit 1\n",
+    )
+    .expect("the back run stub");
     let script = r#"
 source "$1" rust "$2"
 WORK=$3
 CONFIG_BACKUP=$4
 IS_SERVING=$5
+SCRIPT_DIR=$6
+export WORK CONFIG_BACKUP HOME_DIR
+LOG=$WORK/switch.log
 CONFIG_INSTALLED=1
 OLD_STOPPED=1
 PREV_CURRENT=previous
@@ -1079,7 +1094,6 @@ PREV_IMPL=previous
 OLD_SHA=$2
 PORT=1
 WANT=target
-config_check() { cmp "$HOME_DIR/config.yaml" "$CONFIG_BACKUP" || exit 90; touch "$WORK/old-config-checked"; echo refused; return 1; }
 new_serving() { [ "$IS_SERVING" = yes ]; }
 back_failed() { exit 3; }
 switch_back forced
@@ -1091,7 +1105,8 @@ switch_back forced
       .arg(&world.old_sha)
       .arg(&work)
       .arg(&backup)
-      .arg(serving);
+      .arg(serving)
+      .arg(&stub);
     let run = harness::run(&mut command);
     assert_eq!(run.code, code, "{}", world.report(&run));
     if serving == "yes" {
@@ -1158,7 +1173,8 @@ fn test_switch_back_keeps_the_serving_new_release_when_the_old_release_rejects_t
   assert_eq!(run.code, 5, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(
-    report.contains("--check-config refuses the home: charliebot-server: unknown config key(s) 'github'"),
+    report.contains(&format!("--check-config of {} rejects the home", world.old_sha))
+      && report.contains("unknown config key(s) 'github'"),
     "{report}"
   );
   assert!(
@@ -1193,18 +1209,38 @@ fn test_switch_back_exits_3_without_starting_the_old_release_when_the_old_releas
 
   let run = world.switch(&["rust", &new_sha]);
 
+  // The switch back is the old release's own switch: its preflight refuses the home before it starts anything.
   assert_eq!(run.code, 3, "{}", world.report(&run));
+  let report = world.report(&run);
   assert!(
-    world.report(&run).contains(&format!(
-      "SWITCH BACK FAILED: rust {} --check-config refuses the home: charliebot-server: unknown config key(s) 'github'",
-      world.old_sha
-    )),
-    "{}",
-    world.report(&run)
+    report.contains(&format!("preflight failed: --check-config of {} rejects the home", world.old_sha))
+      && report.contains("unknown config key(s) 'github'"),
+    "{report}"
   );
+  assert!(report.contains("SWITCH BACK FAILED: the switch back of rust "), "{report}");
   // One launch for the server the test started and one for the new release. The switch back started nothing.
   world.assert_server_scope_records(2);
   assert!(world.listener_pids().is_empty(), "a server still listens on port {}", world.port);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_ready() {
+  // The new server exits before it takes the port, so the switch back starts from an empty port: the previous
+  // release's own switch runs that start.
+  let world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_sha = world.new_sha.clone();
+  write_behavior(&world.releases.join(&new_sha), &[("reaches_ready", json!(false))]);
+
+  let run = world.switch(&["rust", &new_sha]);
+
+  let report = world.report(&run);
+  assert_eq!(run.code, 2, "{report}");
+  assert!(report.contains("switch back: the new server did not reach server_ready"), "{report}");
+  assert!(report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)), "{report}");
+  world.assert_untouched();
 }
 
 // ---- preflight: the session-weight controllers ------------------------------------------------------
@@ -1254,7 +1290,7 @@ fn test_preflight_passes_a_missing_controller_when_its_switch_is_off() {
 
 #[test]
 #[ignore = "integration"]
-fn test_preflight_skips_the_weight_controller_check_for_a_helper_without_the_switches() {
+fn test_preflight_refuses_a_helper_without_the_weight_switches() {
   let world = World::new();
   // The target release's helper serves switch-helper but predates the switches read: every other subcommand still
   // reaches the real helper.
@@ -1275,8 +1311,8 @@ exec {} "$@"
 
   let run = world.stubbed_preflight(&format!("rust {}", world.old_sha), "rust", &world.rust_sha);
 
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(run.stdout.contains("reads no session-weight switches"), "{}", world.report(&run));
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("cannot read the session-weight switches"), "{}", world.report(&run));
 }
 
 /// The branch a worker checks out in the runtime clone, which the switch must refuse.
@@ -1906,7 +1942,7 @@ fn cmdline_contains(pid: u32, needle: &str) -> bool {
   }
 }
 
-// ---- the helper binary: the target release's `charliebot`, else the current release's ------------------------------
+// ---- the helper binary: the target release's `charliebot` ----------------------------------------------------------
 
 /// A release's `charliebot` that records each switch-helper call at `marker` and then runs the built stand-in.
 fn logging_charliebot(marker: &Path) -> String {
@@ -1915,7 +1951,7 @@ fn logging_charliebot(marker: &Path) -> String {
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_lacks_it() {
+fn test_switch_helper_binary_refuses_when_the_target_lacks_it() {
   let world = World::new();
   replace_charliebot(&world.releases.join(&world.new_sha), "exit 2\n");
   let marker = world.root().join("helper-calls.log");
@@ -1923,18 +1959,13 @@ fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_l
 
   let run = world.stubbed_preflight(&format!("rust {}", world.rust_sha), "rust", &world.new_sha);
 
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let calls = fs::read_to_string(&marker).expect("the helper calls");
-  assert!(calls.contains("switch-helper home-helper config"), "{calls}");
-  assert!(calls.contains("switch-helper home-helper access-key"), "{calls}");
-  assert!(calls.contains("switch-helper home-helper scan"), "{calls}");
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(!marker.exists(), "the current release must not supply the helper");
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_predates_access_key() {
-  // A release built before the access-key read serves every other read. A switch back to it reads the access key with
-  // the binary of the release `current` names, which carries the read.
+fn test_switch_helper_binary_refuses_when_the_target_lacks_access_key() {
   let world = World::new();
   let band = format!(
     "if [ \"$2\" = home-helper ] && [ \"$3\" = access-key ]; then\n  echo 'unknown switch helper' >&2\n  exit 2\nfi\n\
@@ -1947,9 +1978,8 @@ fn test_switch_helper_binary_falls_back_to_the_current_release_when_the_target_p
 
   let run = world.stubbed_preflight(&format!("rust {}", world.rust_sha), "rust", &world.new_sha);
 
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let calls = fs::read_to_string(&marker).expect("the helper calls");
-  assert!(calls.contains("switch-helper home-helper access-key"), "{calls}");
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(!marker.exists(), "the current release must not supply the helper");
 }
 
 #[test]
@@ -1970,7 +2000,7 @@ fn test_switch_helper_binary_uses_the_target_release_when_it_has_the_subcommand(
 
 #[test]
 #[ignore = "integration"]
-fn test_preflight_exits_2_when_neither_release_has_switch_helper() {
+fn test_preflight_exits_2_when_the_target_has_no_switch_helper() {
   let world = World::new();
   replace_charliebot(&world.releases.join(&world.rust_sha), "exit 2\n");
   replace_charliebot(&world.releases.join(&world.old_sha), "exit 2\n");
@@ -1984,7 +2014,7 @@ fn test_preflight_exits_2_when_neither_release_has_switch_helper() {
   assert_eq!(readlink_opt(&world.releases.join("current")), current_before, "{}", world.report(&run));
   assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), world.old_sha, "{}", world.report(&run));
   assert_eq!(world.home_snapshot(), home_before, "{}", world.report(&run));
-  assert!(world.report(&run).contains("neither release"), "{}", world.report(&run));
+  assert!(world.report(&run).contains("lacks the switch-helper"), "{}", world.report(&run));
 }
 
 // ---- the switch on a real pane --------------------------------------------------------------------------------------

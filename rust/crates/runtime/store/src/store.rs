@@ -595,7 +595,7 @@ impl Store {
     let handle = match fs::File::open(&dir) {
       Ok(handle) => handle,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", dir.display()))),
+      Err(error) => return Err(crate::path_error(&dir, error)),
     };
     Ok(Some(Arc::clone(self.sessions_dir.get_or_init(|| Arc::new(handle)))))
   }
@@ -781,7 +781,7 @@ impl Store {
     match crate::metadata::read_session_metadata(path) {
       Ok(Some(meta)) => Ok(Some(meta)),
       Ok(None) => Ok(None),
-      Err(MetadataReadError::Io(error)) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+      Err(MetadataReadError::Io(error)) => Err(crate::path_error(path, error)),
       Err(MetadataReadError::Json(error)) => Err(StoreError::new(error)),
     }
   }
@@ -811,10 +811,9 @@ impl Store {
     }
     let path = self.metadata_path(&meta.id);
     let parent = path.parent().expect("metadata file path has a parent");
-    fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;
+    fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     let serialized = meta.to_json_string(&self.slots, true);
-    fsutil::atomic_write_text(&path, &serialized)
-      .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    fsutil::atomic_write_text(&path, &serialized).map_err(|error| crate::path_error(&path, error))?;
     let parsed = Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
     let signature = stat_signature(&path);
     self
@@ -1225,8 +1224,8 @@ impl Store {
     let remove_dir = session_dir.clone();
     tokio::task::spawn_blocking(move || fs::remove_dir_all(&remove_dir))
       .await
-      .map_err(|error| StoreError::new(format!("{}: {error}", session_dir.display())))?
-      .map_err(|error| StoreError::new(format!("{}: {error}", session_dir.display())))?;
+      .map_err(|error| crate::path_error(&session_dir, error))?
+      .map_err(|error| crate::path_error(&session_dir, error))?;
     let base_dir = charliebot_core::cgroup::session_cgroup_base_dir();
     // The browsers end before the cleanup: it removes only an empty cgroup.
     let sweep_session = session_id.to_string();

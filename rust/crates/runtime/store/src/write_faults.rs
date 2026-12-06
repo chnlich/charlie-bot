@@ -14,7 +14,7 @@ use serde_json::Value;
 
 pub use crate::write_fault_types::{Hit, WriteFault};
 use crate::write_fault_types::{Target, Write};
-use crate::{RunRecord, Store, StoreError, StoreResult};
+use crate::{RunRecord, Store, StoreResult, path_error};
 
 /// Fail the first `times` chat-event appends whose `type` is `event_type` and whose session is in `session_ids`,
 /// with `errno`. Every other append writes through.
@@ -54,7 +54,7 @@ impl Store {
 /// The error a failed write reports, shaped as the store's I/O errors are: the path, then the OS error.
 fn injected(errno: Option<i32>, path: &Path) -> StoreResult<()> {
   match errno {
-    Some(errno) => Err(StoreError::new(format!("{}: {}", path.display(), io::Error::from_raw_os_error(errno)))),
+    Some(errno) => Err(path_error(path, io::Error::from_raw_os_error(errno))),
     None => Ok(()),
   }
 }

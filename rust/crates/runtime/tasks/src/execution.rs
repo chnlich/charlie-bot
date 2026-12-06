@@ -2906,7 +2906,7 @@ impl TaskExecutionAdapter {
 
   fn persist_launch_text(&self, session_id: &str, run_id: &str, prompt: &str) -> StoreResult<()> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
-    fsutil::atomic_write_text(&path, prompt).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))
+    fsutil::atomic_write_text(&path, prompt).map_err(|error| charliebot_store::path_error(&path, error))
   }
 
   async fn record_launch_withheld(&self, meta: &SessionMetadata, run: &RunRecord, reason: &str) -> StoreResult<()> {

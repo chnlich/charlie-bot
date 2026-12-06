@@ -177,7 +177,7 @@ impl Store {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-        Err(error) => return Err(StoreError::new(format!("{}: {error}", archive.display()))),
+        Err(error) => return Err(crate::path_error(archive, error)),
       };
       self.history_fact_walk_archives.fetch_add(1, Ordering::Relaxed);
       let (value, bytes) = visit_file_facts_between(archive, 0, len, types, &mut visit)?;
@@ -716,20 +716,18 @@ impl Store {
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
         return Ok((Arc::new(Vec::new()), checkpoint_line));
       }
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
+      Err(error) => return Err(crate::path_error(&path, error)),
     };
     let mut reader = std::io::BufReader::new(file);
-    reader
-      .seek(SeekFrom::Start(checkpoint_byte))
-      .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    reader.seek(SeekFrom::Start(checkpoint_byte)).map_err(|error| crate::path_error(&path, error))?;
     let mut lines = Vec::with_capacity(end.saturating_sub(first_line).min(1024));
     let mut line = Vec::new();
     let mut bytes_read = 0;
     let mut line_index = checkpoint_line;
     while line_index < end {
       line.clear();
-      let read = std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
-        .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+      let read =
+        std::io::BufRead::read_until(&mut reader, b'\n', &mut line).map_err(|error| crate::path_error(&path, error))?;
       if read == 0 {
         break;
       }
@@ -847,7 +845,7 @@ impl Store {
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
         return Ok(LineIndex { count: 0, checkpoints: vec![(0, 0)] });
       }
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
+      Err(error) => return Err(crate::path_error(path, error)),
     };
     let ranges = if signature.size >= PARALLEL_COUNT_MIN_BYTES {
       let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
@@ -1007,7 +1005,7 @@ impl Store {
     let raw = match fs::read(&live_path) {
       Ok(raw) => raw,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", live_path.display()))),
+      Err(error) => return Err(crate::path_error(&live_path, error)),
     };
     let text = std::str::from_utf8(&raw).map_err(|error| {
       StoreError::new(format!("{}: invalid UTF-8 at byte {}", live_path.display(), error.valid_up_to()))
@@ -1040,18 +1038,18 @@ impl Store {
     let date = cutoff.into_inner().date();
     let (iso_year, iso_week, _) = date.to_iso_week_date();
     let archive_dir = live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
-    fs::create_dir_all(&archive_dir).map_err(|error| StoreError::new(format!("{}: {error}", archive_dir.display())))?;
+    fs::create_dir_all(&archive_dir).map_err(|error| crate::path_error(&archive_dir, error))?;
     let archive_path = archive_dir.join(format!("chat_events.{iso_year}-W{iso_week:02}.jsonl"));
     let mut archive = OpenOptions::new()
       .create(true)
       .append(true)
       .open(&archive_path)
-      .map_err(|error| StoreError::new(format!("{}: {error}", archive_path.display())))?;
+      .map_err(|error| crate::path_error(&archive_path, error))?;
     for line in &archived_raw {
       archive
         .write_all(line.as_bytes())
         .and_then(|()| archive.write_all(b"\n"))
-        .map_err(|error| StoreError::new(format!("{}: {error}", archive_path.display())))?;
+        .map_err(|error| crate::path_error(&archive_path, error))?;
     }
     drop(archive);
     let mut replacement = String::new();
@@ -1059,8 +1057,8 @@ impl Store {
       replacement.push_str(line);
       replacement.push('\n');
     }
-    let rewritten = fsutil::atomic_write_text(&live_path, &replacement)
-      .map_err(|error| StoreError::new(format!("{}: {error}", live_path.display())));
+    let rewritten =
+      fsutil::atomic_write_text(&live_path, &replacement).map_err(|error| crate::path_error(&live_path, error));
     // The count moves after every attempt: a rewrite whose later step fails can still have replaced the log.
     self.note_history_change();
     rewritten?;
@@ -1102,7 +1100,7 @@ impl Store {
     let metadata = match fs::metadata(&dir) {
       Ok(metadata) => metadata,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", dir.display()))),
+      Err(error) => return Err(crate::path_error(&dir, error)),
     };
     let signature = FileSignature::from_metadata(&metadata);
     if let Some(paths) = lock(&self.event_read_caches, "event read cache mutex").archive_paths.fresh(&dir, signature) {
@@ -1111,11 +1109,11 @@ impl Store {
     let entries = match fs::read_dir(&dir) {
       Ok(entries) => entries,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::new(Vec::new())),
-      Err(error) => return Err(StoreError::new(format!("{}: {error}", dir.display()))),
+      Err(error) => return Err(crate::path_error(&dir, error)),
     };
     let mut paths = Vec::new();
     for entry in entries {
-      let entry = entry.map_err(|error| StoreError::new(format!("{}: {error}", dir.display())))?;
+      let entry = entry.map_err(|error| crate::path_error(&dir, error))?;
       if is_chat_events_archive(&entry.file_name().to_string_lossy()) {
         paths.push(entry.path());
       }
@@ -1214,7 +1212,7 @@ fn count_lines_in_ranges(file: &fs::File, len: u64, ranges: usize, path: &Path) 
   let mut bytes_read = 0usize;
   let mut checkpoints = vec![(0, 0)];
   for scan in counts {
-    let scan = scan.map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    let scan = scan.map_err(|error| crate::path_error(path, error))?;
     let numbered_checkpoints = scan.checkpoints.iter().enumerate();
     for (k, byte) in numbered_checkpoints {
       checkpoints.push((total + k * LINE_INDEX_STRIDE + 1, *byte));
@@ -1276,9 +1274,7 @@ fn count_lines_in_one_read(file: &fs::File, len: u64, path: &Path) -> StoreResul
     let remaining = len - u64::try_from(bytes_read).expect("a read length fits u64");
     let want = usize::try_from(remaining.min(COUNT_CHUNK_BYTES as u64)).expect("a chunk length fits usize");
     let offset = u64::try_from(bytes_read).expect("a read length fits u64");
-    let read = file
-      .read_at(&mut chunk[..want], offset)
-      .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    let read = file.read_at(&mut chunk[..want], offset).map_err(|error| crate::path_error(path, error))?;
     if read == 0 {
       break;
     }
@@ -1306,8 +1302,7 @@ fn last_byte_of(file: &fs::File, len: u64, path: &Path) -> StoreResult<Option<u8
     return Ok(None);
   }
   let mut byte = [0u8; 1];
-  let read =
-    file.read_at(&mut byte, len - 1).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  let read = file.read_at(&mut byte, len - 1).map_err(|error| crate::path_error(path, error))?;
   Ok((read == 1).then_some(byte[0]))
 }
 
@@ -1335,7 +1330,7 @@ pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<fsutil::FileByte
   match fsutil::read_or_map_file(path) {
     Ok(map) => Ok(map),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => Err(crate::path_error(path, error)),
   }
 }
 
@@ -1515,12 +1510,10 @@ fn read_ndjson_tail_physical_lines(
   if file_size <= TAIL_WINDOW_SIZE as u64 {
     return Ok(None);
   }
-  let mut file = fs::File::open(path).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
-  file
-    .seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64))
-    .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  let mut file = fs::File::open(path).map_err(|error| crate::path_error(path, error))?;
+  file.seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64)).map_err(|error| crate::path_error(path, error))?;
   let mut window = Vec::with_capacity(TAIL_WINDOW_SIZE);
-  file.read_to_end(&mut window).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  file.read_to_end(&mut window).map_err(|error| crate::path_error(path, error))?;
   let mut lines: Vec<&[u8]> = window.split(|byte| *byte == b'\n').skip(1).collect();
   if window.ends_with(b"\n") {
     lines.pop();
@@ -1543,7 +1536,7 @@ fn read_ndjson_tail_lines(path: &Path, take: usize) -> StoreResult<(Vec<Vec<u8>>
 
 /// `read_ndjson_tail_lines` with its first step given, so a test can cross every step boundary in a small log.
 fn read_ndjson_tail_lines_from_step(path: &Path, take: usize, first_step: usize) -> StoreResult<(Vec<Vec<u8>>, usize)> {
-  let io_error = |error: std::io::Error| StoreError::new(format!("{}: {error}", path.display()));
+  let io_error = |error: std::io::Error| crate::path_error(path, error);
   let mut file = fs::File::open(path).map_err(io_error)?;
   // The end is the file's length when the read opens it. A rewrite replaces the log by rename, so this handle keeps
   // reading the one file that its end names.
@@ -1591,7 +1584,7 @@ fn read_live_range_suffix(path: &Path, start: usize, size: usize) -> std::io::Re
 /// `\n` and `\r` never occur inside a UTF-8 multibyte sequence, so the byte-boundary split yields the same
 /// segments a per-character walk would. The file still must decode strictly, and the error keeps its path.
 fn parse_universal_newline_lines(path: &Path, bytes: &[u8]) -> StoreResult<Vec<Option<Arc<ChatEvent>>>> {
-  std::str::from_utf8(bytes).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+  std::str::from_utf8(bytes).map_err(|error| crate::path_error(path, error))?;
   let mut lines = Vec::new();
   let mut start = 0;
   let mut pos = 0;
@@ -1613,7 +1606,7 @@ fn parse_text_lines(path: &Path, lines: Vec<Vec<u8>>) -> StoreResult<Vec<ParsedL
   lines
     .into_iter()
     .map(|line| {
-      let text = String::from_utf8(line).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+      let text = String::from_utf8(line).map_err(|error| crate::path_error(path, error))?;
       Ok(ndjson::parse_line_compact(text.as_bytes()).map(Arc::new))
     })
     .collect()
@@ -1651,9 +1644,9 @@ fn walk_tail_line_texts(path: &Path, size: usize, count: usize) -> StoreResult<O
     }
     let step = TAIL_WINDOW_SIZE.min(pos);
     pos -= step;
-    file.seek(SeekFrom::Start(pos as u64)).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    file.seek(SeekFrom::Start(pos as u64)).map_err(|error| crate::path_error(path, error))?;
     let mut chunk = vec![0; step];
-    file.read_exact(&mut chunk).map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+    file.read_exact(&mut chunk).map_err(|error| crate::path_error(path, error))?;
     bound += memchr2_iter(b'\n', b'\r', &chunk).count();
     accumulated += step;
     parts.push(chunk);

@@ -13,7 +13,7 @@ use memchr::memmem;
 
 use crate::events::{ChatEvent, FileIdentity, ReverseFactLines, open_fact_file};
 use crate::lock::lock;
-use crate::{Store, StoreError, StoreResult, ndjson};
+use crate::{Store, StoreResult, ndjson};
 
 impl Store {
   /// Visit the session's stored events newest first, until `visit` returns a value, and return that value. The live log
@@ -40,7 +40,7 @@ impl Store {
       let len = match fs::metadata(archive) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-        Err(error) => return Err(StoreError::new(format!("{}: {error}", archive.display()))),
+        Err(error) => return Err(crate::path_error(archive, error)),
       };
       if let Some(value) = self.visit_lines_containing(archive, len, needle, &mut visit)? {
         return Ok(Some(value));

@@ -11,8 +11,8 @@ use nix::errno::Errno;
 use nix::fcntl::AtFlags;
 use nix::sys::stat::fstatat;
 
+use crate::StoreResult;
 use crate::compact::CompactValue;
-use crate::{StoreError, StoreResult};
 
 /// One parsed chat-log event: the compact interned-key form of its JSON.
 pub type ChatEvent = CompactValue;
@@ -62,7 +62,7 @@ impl FileIdentity {
         mtime_ns: timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()),
       })),
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-      Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+      Err(error) => Err(crate::path_error(path, error)),
     }
   }
 
@@ -79,7 +79,7 @@ impl FileIdentity {
         mtime_ns: timefmt::file_time_ns(stat.st_mtime, stat.st_mtime_nsec),
       })),
       Err(Errno::ENOENT) => Ok(None),
-      Err(error) => Err(StoreError::new(format!("{}: {error}", relative.to_string_lossy()))),
+      Err(error) => Err(crate::path_error(Path::new(relative.to_string_lossy().as_ref()), error)),
     }
   }
 }

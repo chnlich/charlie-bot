@@ -542,7 +542,7 @@ fn read_log(path: &Path) -> StoreResult<Option<fsutil::FileBytes>> {
   match fsutil::read_or_map_file(path) {
     Ok(bytes) => Ok(bytes),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(crate::StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => Err(crate::path_error(path, error)),
   }
 }
 

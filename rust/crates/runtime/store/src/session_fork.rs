@@ -294,8 +294,7 @@ impl Store {
     );
     meta.created_by_event = Some(EventRef { session_id: meta.id.clone(), event_id: Some(created_event_id) });
     let session_dir = self.session_dir(&meta.id);
-    fs::create_dir_all(layout::data_dir(&session_dir))
-      .map_err(|error| StoreError::new(format!("{}: {error}", session_dir.display())))?;
+    fs::create_dir_all(layout::data_dir(&session_dir)).map_err(|error| crate::path_error(&session_dir, error))?;
 
     let clone_event = json!({
       "type": event_types::CLONE_START,
@@ -327,7 +326,7 @@ impl Store {
     let archive_take = self.read_archive_offset(parent_id)?.min(end);
     let live_take = end - archive_take;
     let parent = path.parent().expect("a chat log path has a parent directory");
-    fs::create_dir_all(parent).map_err(|error| StoreError::new(format!("{}: {error}", parent.display())))?;
+    fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
 
     fsutil::atomic_write_stream(path, |out: &mut BufWriter<File>| -> StoreResult<()> {
       let mut raw_left = archive_take;
@@ -372,7 +371,7 @@ impl Store {
 fn copy_reference_file(out: &mut impl Write, source: &Path, take: usize) -> StoreResult<(usize, usize)> {
   let map = match fsutil::read_or_map_file(source) {
     Ok(map) => map,
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", source.display()))),
+    Err(error) => return Err(crate::path_error(source, error)),
   };
   let Some(map) = map else { return Ok((0, 0)) };
   let bytes: &[u8] = &map;

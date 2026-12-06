@@ -249,7 +249,7 @@ pub fn find_in_log<T>(path: &Path, find: impl FnMut(&Value) -> Option<T>) -> Sto
   let file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
+    Err(error) => return Err(crate::path_error(path, error)),
   };
   find_in_lines(BufReader::new(file), path, find)
 }

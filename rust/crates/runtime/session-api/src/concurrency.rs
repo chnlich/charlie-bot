@@ -29,7 +29,7 @@ use charliebot_compat::routing::get_only;
 use charliebot_registry::{FeatureContext, Registry};
 use charliebot_store::metadata::{HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
-use charliebot_store::{SharedSubtreeRoots, Store, StoreError, StoreResult};
+use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
 
@@ -470,12 +470,11 @@ fn scan_records(memo: &mut Option<RecordsMemo>, store: &Store) -> StoreResult<Re
 fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTime>> {
   match fs::metadata(sessions_dir) {
     Ok(metadata) => {
-      let modified =
-        metadata.modified().map_err(|error| StoreError::new(format!("{}: {error}", sessions_dir.display())))?;
+      let modified = metadata.modified().map_err(|error| charliebot_store::path_error(sessions_dir, error))?;
       Ok(Some(modified))
     }
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(StoreError::new(format!("{}: {error}", sessions_dir.display()))),
+    Err(error) => Err(charliebot_store::path_error(sessions_dir, error)),
   }
 }
 

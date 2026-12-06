@@ -13,7 +13,7 @@ use std::path::Path;
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use serde_json::Value;
 
-use crate::{StoreError, StoreResult};
+use crate::StoreResult;
 
 /// The sessions the cron task files under `home` bind: the `session_id` of each file that names one.
 pub(crate) fn bound_sessions(home: &Path) -> StoreResult<HashSet<String>> {
@@ -22,11 +22,11 @@ pub(crate) fn bound_sessions(home: &Path) -> StoreResult<HashSet<String>> {
     Ok(entries) => entries,
     // A home with no cron directory binds no session.
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
-    Err(error) => return Err(StoreError::new(format!("{}: {error}", directory.display()))),
+    Err(error) => return Err(crate::path_error(&directory, error)),
   };
   let mut bound = HashSet::new();
   for entry in entries {
-    let path = entry.map_err(|error| StoreError::new(format!("{}: {error}", directory.display())))?.path();
+    let path = entry.map_err(|error| crate::path_error(&directory, error))?.path();
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     if !name.ends_with(".yaml") || name.starts_with('.') {
       continue;

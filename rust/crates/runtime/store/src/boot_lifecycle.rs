@@ -34,7 +34,7 @@ use crate::lock::lock;
 use crate::read_memos::ends_with_newline;
 use crate::task_tree::{LIFECYCLE_STATE_TYPES, lifecycle_state_of};
 use crate::task_tree_state::TaskState;
-use crate::{Store, StoreError, StoreResult};
+use crate::{Store, StoreResult};
 
 /// A history file modified this recently before a walk is not recorded (2 s, past the coarse clock's tick).
 const RACY_MTIME_SLACK_NS: i128 = 2_000_000_000;
@@ -257,7 +257,7 @@ impl Store {
     match std::fs::metadata(&path) {
       Ok(metadata) => Ok(metadata.is_file()),
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-      Err(error) => Err(StoreError::new(format!("{}: {error}", path.display()))),
+      Err(error) => Err(crate::path_error(&path, error)),
     }
   }
 

@@ -109,7 +109,9 @@ pub fn option_bucket(option: &BackendOption) -> Vec<QuotaBucketKey> {
 
 /// Normalize a source's panel windows, sampled at `sampled`, as read at `now`.
 ///
-/// A window whose reset has passed by `now` is dropped. `scope_of` names the scope of each remaining window.
+/// A window whose reset has passed by `now` is dropped. A window with a null or absent utilization is dropped too: the
+/// source has no reading for it, as Claude reports a five-hour window that no request has opened. `scope_of` names the
+/// scope of each remaining window.
 pub fn quota_windows(
   windows: &[Value],
   sampled: UtcDateTime,
@@ -119,6 +121,11 @@ pub fn quota_windows(
   windows
     .iter()
     .filter(|window| !panel_window_expired(window, sampled, now))
+    .filter(|window| {
+      window
+        .as_object()
+        .is_none_or(|object| object.get(PANEL_UTILIZATION).is_some_and(|utilization| !utilization.is_null()))
+    })
     .map(|window| {
       let object = window.as_object().ok_or_else(|| anyhow!("a quota panel window is not an object"))?;
       let utilization = object
@@ -214,5 +221,25 @@ mod tests {
 
     let fixed_calendar_month = [json!({"utilization": 50.0, "window_name": "1mo", "window_minutes": 43200})];
     assert!(quota_windows(&fixed_calendar_month, sampled, now, |_| "*".to_string()).is_err());
+
+    let text_utilization = [json!({"utilization": "50", "window_minutes": 300})];
+    assert!(quota_windows(&text_utilization, sampled, now, |_| "*".to_string()).is_err());
+  }
+
+  #[test]
+  fn a_window_without_a_utilization_reading_is_dropped() {
+    // Claude answers `five_hour: null` for a login that no request has used in the current five hours; the panel
+    // stores that window with a null utilization and an empty reset.
+    let sampled = at("2026-12-06T08:59:30Z");
+    let now = at("2026-12-06T09:00:00Z");
+    let windows = [
+      json!({"window_minutes": 300, "utilization": null, "resets_at": null}),
+      json!({"window_minutes": 300, "resets_at": ""}),
+      json!({"window_minutes": 10080, "utilization": 42.0, "resets_at": "2026-12-07T00:59:59.903000+00:00"}),
+    ];
+    let normalized = quota_windows(&windows, sampled, now, |_| "*".to_string()).unwrap();
+    assert_eq!(normalized.len(), 1);
+    assert_eq!(normalized[0].window_minutes, Some(10080));
+    assert!((normalized[0].utilization - 0.42).abs() < 1e-12);
   }
 }

@@ -792,7 +792,8 @@ fn the_ten_slot_worked_case_takes_the_first_payg_slot_and_records_no_exhaustion_
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", SEVEN_LOGINS);
   // Every login but `ext-2` is short of the keyed round's token life. `ext-2` is held out in the ledger.
-  for label in SEVEN_LOGINS.iter().filter(|label| **label != "ext-2") {
+  let short_logins = SEVEN_LOGINS.iter().filter(|label| **label != "ext-2");
+  for label in short_logins {
     set_reading("haiku", label, reading(&[(0.10, Some(300), Some("2026-12-04T08:00:00Z"))], Some(3_600)));
   }
   fixture.record_out("ext-2", "*", CooldownReason::QuotaError, Some("2026-12-04T04:39:00Z"));

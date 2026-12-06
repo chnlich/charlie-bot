@@ -1220,6 +1220,12 @@ pub(crate) fn write_home(
 /// omits it so a serve trial starts without a recovery failure.
 const IMPORTED_CHAT_ID: &str = "6f0c3b8e-2d9a-4e71-8b5c-1a7e9d4f0b26";
 
+/// Whether `session_dir` is the imported chat. `generate` writes it beside the manifest's sessions and counts it in no
+/// `session_count`.
+pub(crate) fn is_imported_chat(session_dir: &Path) -> bool {
+  session_dir.ends_with(IMPORTED_CHAT_ID)
+}
+
 fn write_imported_chat(staging: &Path, shape: Shape) -> Result<()> {
   if shape != Shape::TaskTree {
     return Ok(());

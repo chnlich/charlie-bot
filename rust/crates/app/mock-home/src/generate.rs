@@ -91,8 +91,9 @@ pub fn generate(
     }
     return Err(error).with_context(|| format!("cannot move the home into {}", output.display()));
   }
+  let session_count = Manifest::read(output)?.session_count;
   let gib = total as f64 / (1u64 << 30) as f64;
-  println!("generated {sessions} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
+  println!("generated {session_count} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
   Ok(())
 }
 

@@ -44,7 +44,8 @@ pub struct Manifest {
   #[serde(default)]
   pub data_version: Option<String>,
   pub seed: u64,
-  /// The session directories that the home holds: the planned sessions and the version 18 fixture session.
+  /// The planned sessions and the version 18 fixture session. The task-tree shape's imported chat is a session
+  /// directory that the count leaves out.
   pub session_count: usize,
   pub event_log_bytes: u64,
   pub sessions: Vec<ManifestSession>,
@@ -102,6 +103,8 @@ impl Manifest {
 mod tests {
   use std::fs;
 
+  use serde_json::json;
+
   use super::*;
 
   /// `Manifest::read` takes the manifest of every home version that the bench still reads: a version 9 or older home
@@ -133,6 +136,21 @@ mod tests {
       let read = Manifest::read(dir.path()).unwrap();
       assert_eq!(read.data_version.as_deref(), version);
       assert_eq!(read.planned_count().unwrap(), 0, "version {version:?}");
+    }
+  }
+
+  /// Versions 10 to 13 hold no fixture, so `planned_count` returns a nonzero `session_count` unchanged. The subtraction
+  /// applies only from version 18.
+  #[test]
+  fn planned_count_keeps_a_nonzero_session_count_for_versions_10_to_13() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in ["10", "11", "12", "13"] {
+      let manifest = json!({
+        "data_version": version, "seed": 1, "session_count": 1234, "event_log_bytes": 0, "sessions": []
+      });
+      fs::write(dir.path().join(MANIFEST_NAME), manifest.to_string()).unwrap();
+      let read = Manifest::read(dir.path()).unwrap();
+      assert_eq!(read.planned_count().unwrap(), 1234, "version {version}");
     }
   }
 }

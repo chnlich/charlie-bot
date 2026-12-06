@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession};
 use crate::rng::Rng;
+use crate::task_tree::is_imported_chat;
 
 /// The `before` cursor of the newest page. The server clamps it to the session's message count.
 const NEWEST_PAGE_BEFORE: u64 = (1 << 31) - 1;
@@ -101,14 +102,15 @@ fn session_count_field_mismatches(manifest: &Manifest, home_sessions: usize) -> 
   vec![format!("session count: manifest {}, home {home_sessions} session directories", manifest.session_count)]
 }
 
-/// The session directories of `home`: each directory that holds a session's `metadata.json`. The cron, worktree and
-/// request directories hold none.
+/// The session directories of `home` that the manifest counts: each directory that holds a session's `metadata.json`,
+/// except the imported chat of the task-tree shape, which `generate` writes beside the manifest's sessions and does not
+/// count. The cron, worktree and request directories hold none.
 pub(crate) fn session_dirs_in(home: &Path) -> Result<usize> {
   let entries = fs::read_dir(home).with_context(|| format!("cannot read {}", home.display()))?;
   let mut count = 0;
   for entry in entries {
     let path = entry.with_context(|| format!("cannot read an entry of {}", home.display()))?.path();
-    if path.is_dir() && layout::metadata_path(&path).is_file() {
+    if path.is_dir() && layout::metadata_path(&path).is_file() && !is_imported_chat(&path) {
       count += 1;
     }
   }
@@ -383,5 +385,23 @@ mod tests {
     fs::create_dir_all(home.join(".cron.d")).expect("a cron directory");
     fs::write(home.join("manifest.json"), "{}").expect("a manifest file");
     assert_eq!(session_dirs_in(home).expect("the home count"), 2);
+  }
+
+  #[test]
+  fn a_task_tree_home_with_its_imported_chat_passes_the_session_count() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    crate::generate::generate(&home, 12, 1, Shape::TaskTree, Language::Mixed, crate::DATA_VERSION)
+      .expect("the task-tree home");
+    let manifest = Manifest::read(&home).expect("the manifest");
+    let unlisted = fs::read_dir(&home)
+      .expect("the home")
+      .map(|entry| entry.expect("an entry").path())
+      .filter(|path| path.is_dir() && layout::metadata_path(path).is_file())
+      .filter(|path| !manifest.sessions.iter().any(|session| path.ends_with(&session.id)))
+      .count();
+    assert_eq!(unlisted, 1, "the imported chat is the one session directory that the manifest does not list");
+    let failures = session_count_field_mismatches(&manifest, session_dirs_in(&home).expect("the home count"));
+    assert!(failures.is_empty(), "{failures:?}");
   }
 }

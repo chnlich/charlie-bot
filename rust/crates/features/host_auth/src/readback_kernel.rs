@@ -11,6 +11,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
+use charliebot_core::proc_identity;
+
 /// The Landlock ABI that restricts TCP bind. ABI 4 added the network rules.
 pub const LANDLOCK_NET_ABI: i64 = 4;
 
@@ -210,7 +212,7 @@ const PAGE: u64 = 4096;
 
 impl TargetMemory {
   pub fn open(pid: u32) -> io::Result<Self> {
-    Ok(TargetMemory { file: File::open(format!("/proc/{pid}/mem"))? })
+    Ok(TargetMemory { file: proc_identity::open_memory(pid)? })
   }
 
   fn read(&self, address: u64, buffer: &mut [u8]) -> io::Result<()> {

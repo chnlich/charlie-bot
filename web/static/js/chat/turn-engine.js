@@ -73,21 +73,15 @@
     );
   }
 
-  // Makes a container's children `children`, in order. A node that stays keeps its place in the DOM: the nodes that
-  // leave are removed first, and each arriving node goes in before the node that follows it. A list that only grows
-  // at its end therefore writes only its arrivals, and a list that is already in order writes nothing.
+  // Makes a container's children `children`, in order. A node that stays keeps its DOM place: a list that only grows
+  // at its end writes only its arrivals, and a list already in order writes nothing.
   function setChildren(container, children) {
     const wanted = new Set(children);
-    Array.from(container.childNodes).forEach((node) => {
-      if (!wanted.has(node)) container.removeChild(node);
-    });
+    Array.from(container.childNodes).forEach((node) => { if (!wanted.has(node)) container.removeChild(node); });
     let next = container.firstChild;
     children.forEach((child) => {
-      if (child === next) {
-        next = next.nextSibling;
-        return;
-      }
-      container.insertBefore(child, next);
+      if (child === next) next = next.nextSibling;
+      else container.insertBefore(child, next);
     });
   }
 
@@ -591,15 +585,12 @@
     }
 
     // Returns the DOM node for one segment under the current policy — a READY
-    // fragment or an estimated-height placeholder. Never builds HTML here, and
-    // only a mount that builds its first window now (buildWindowNow) renders
-    // entries here: its open and flat segments then paint with their nodes, so
-    // no placeholder waits for the idle pass to replace it.
+    // fragment or an estimated-height placeholder. Never builds HTML here. A
+    // mount that builds its first window now (buildWindowNow) renders the
+    // open and flat segments' entries here, so no placeholder waits for idle.
     materialize(seg) {
       if (this.buildWindowNow && (seg.kind === 'flat' || this.effectiveOpen(seg))) {
-        seg.entries.forEach((entry) => {
-          if (!entry.ready) this.renderAtom(entry, true);
-        });
+        seg.entries.forEach((entry) => { if (!entry.ready) this.renderAtom(entry, true); });
       }
       let node;
       if (seg.kind === 'turn') {
@@ -1184,8 +1175,7 @@
         }
       }
       this.reproject('mount');
-      // The window of a first screen built now was sized from estimated heights, which its own nodes replace. Project
-      // once more so the window matches the heights it has, and a later append does not move the window.
+      // A first screen built now was sized from estimated heights: project again so the window matches its nodes.
       if (this.buildWindowNow) this.reproject('mount');
       if (pinned && this.container.clientHeight !== 0) this.writeScrollTop(this.container.scrollHeight);
       if (!pinned && anchor) this.renderAnchorSegmentSync(anchor);
@@ -1366,9 +1356,8 @@
 
     // Hangs the round's button group on the reply bubble's time row. The
     // attach recomputes from the reply and the round-end event on every
-    // projection. The group is built and repainted from the current rating and
-    // Explain state, off the page. The page's group stays when its markup is the
-    // same, so a projection that changes no round writes no node of the reply.
+    // projection. The group is rebuilt from the current rating and Explain state;
+    // the page's group stays when its markup is the same.
     attachRoundButtons(entry, roundEnd) {
       if (!entry.node) return;
       const timeRow = entry.node.querySelector('.bubble-time-row');

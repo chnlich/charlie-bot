@@ -25,7 +25,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::backend_pool::insert_owners;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::quota_ledger::LedgerEntry;
-use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_agents::test_final_stdout;
 use charliebot_anthropic_compatible as anthropic_compatible;
 use charliebot_charlie_code as charlie_code;
@@ -35,8 +35,6 @@ use charliebot_claude_code::claude_accounts::{self, ClaudeAccountState};
 use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_claude_code::claude_metadata;
 use charliebot_claude_code::claude_pool;
-use charliebot_claude_code::claude_relay;
-use charliebot_claude_code::event_types as claude_events;
 use charliebot_claude_code::login_dirs;
 use charliebot_codex as codex;
 use charliebot_codex::CodexHost;
@@ -53,21 +51,14 @@ use charliebot_registry::backend::{
   LaunchWatch, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_registry::context::{FeatureContext, StartupState};
-use charliebot_registry::sequence::QuotaFailure;
 use charliebot_registry::store_hooks::store_hooks;
-use charliebot_store::metadata::{
-  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, ThreadMetadata, UtcDateTime,
-};
-use charliebot_store::run_records::{RAW_LOG_NAME, RunRecord};
-use charliebot_store::{ChatEvent, CreateTask, Store, TaskCaller};
-use charliebot_tasks::auto_switch::{self, MemberSwitch};
-use charliebot_tasks::handoff::HandoffSource;
-use charliebot_tasks::master_queue::MasterQueue;
-use charliebot_tasks::master_state::{MasterResumeRecord, MasterResumeRequest, TaskRunBinding};
+use charliebot_store::Store;
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskSpec, ThreadMetadata, UtcDateTime};
+use charliebot_store::run_records::RAW_LOG_NAME;
 use charliebot_tasks::worker::{self, QuotaExhaustedError, SpawnedFn, Worker, WorkerSpec};
 use futures_util::future::BoxFuture;
 use process_guard::ProcessGroupGuard;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use serde_yaml::Value as YamlValue;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use {charliebot_antigravity as antigravity, charliebot_gemini as gemini};
@@ -83,11 +74,10 @@ const HOLD_SECONDS: u32 = 30;
 // Scripted backends
 // ---------------------------------------------------------------------------
 
-/// One build of a scripted backend: the launch it was given, and the prompt its process was sent.
+/// One build of a scripted backend: the launch it was given.
 #[derive(Clone)]
 struct Build {
   args: LaunchArgs,
-  prompt: Arc<Mutex<Option<String>>>,
 }
 
 /// The scripted processes of one test: the script each build takes, and what each build recorded.
@@ -141,7 +131,7 @@ impl BackendFactory for ScriptFactory {
       .get(token)
       .cloned()
       .with_context(|| format!("no scripts registered for token {token}"))?;
-    Ok(Box::new(ScriptBackend { run, launch, prompt: Arc::new(Mutex::new(None)) }))
+    Ok(Box::new(ScriptBackend { run, launch }))
   }
 }
 
@@ -150,7 +140,6 @@ impl BackendFactory for ScriptFactory {
 struct ScriptBackend {
   run: Arc<ScriptRun>,
   launch: LaunchArgs,
-  prompt: Arc<Mutex<Option<String>>>,
 }
 
 impl AgentBackend for ScriptBackend {
@@ -162,16 +151,10 @@ impl AgentBackend for ScriptBackend {
     Ok(())
   }
 
-  fn build_command(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
+  fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
     let script = self.run.scripts.lock().expect("scripts mutex is not poisoned").pop_front();
     let script = script.context("the scripted backend ran out of scripts")?;
-    self
-      .run
-      .builds
-      .lock()
-      .expect("builds mutex is not poisoned")
-      .push(Build { args: self.launch.clone(), prompt: Arc::clone(&self.prompt) });
-    *self.prompt.lock().expect("prompt mutex is not poisoned") = Some(prompt.to_string());
+    self.run.builds.lock().expect("builds mutex is not poisoned").push(Build { args: self.launch.clone() });
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script])
   }
 
@@ -357,18 +340,6 @@ fn overloaded_result() -> Value {
   json!({"type": ET::RESULT, "is_error": true, "api_error_status": 529, "result": "Internal server error"})
 }
 
-/// A reading taken at `minutes` before the fixed instant 2026-09-06 20:00 UTC, the instant the relay tests observe.
-fn reading_at(minutes_before: u32) -> UtcDateTime {
-  let minutes = match minutes_before {
-    0 => "00",
-    5 => "55",
-    30 => "30",
-    _ => panic!("the relay tests read at 0, 5 and 30 minutes before the fixed instant"),
-  };
-  let hour = if minutes_before == 0 { "20" } else { "19" };
-  UtcDateTime::parse(&format!("2026-09-06T{hour}:{minutes}:00+00:00")).expect("the fixed reading instant parses")
-}
-
 // ---------------------------------------------------------------------------
 // Directories and configuration
 // ---------------------------------------------------------------------------
@@ -471,12 +442,33 @@ fn config_text(root: &Root, labels: &[&str], options: &[String]) -> anyhow::Resu
   Ok(text)
 }
 
-/// The option id of the pooled Fable backend, which draws from every login of `accounts.claude`.
+/// The id of the pooled Fable backend: the pool over one single-login cc-claude option per login of `accounts.claude`.
 const POOLED: &str = "claude-fable-5";
 
-/// The pooled relay option's configuration over `labels`, with its scripted token.
+/// The id of the single-login option of the pool `POOLED` that runs on `label`.
+fn pooled_member(label: &str) -> String {
+  format!("{POOLED}-{label}")
+}
+
+/// The pooled relay backend's configuration over `labels`, with its scripted token: each login is one cc-claude option
+/// that names it, and the pool `POOLED` chooses among them.
 fn pooled_config(root: &Root, labels: &[&str], token: &str) -> anyhow::Result<String> {
-  config_text(root, labels, &[option_yaml(POOLED, "cc-claude", Some(token))])
+  let members: Vec<String> = labels.iter().map(|label| pooled_member(label)).collect();
+  let options: Vec<String> = labels
+    .iter()
+    .zip(&members)
+    .map(|(label, member)| {
+      format!(
+        "    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: test-model\n      account: {label}\n      {TOKEN_FIELD}: {token}\n"
+      )
+    })
+    .collect();
+  let mut text = config_text(root, labels, &options)?;
+  text.push_str(&format!(
+    "  pools:\n    - {{id: {POOLED}, label: {POOLED}, rule: rotate, members: [{}]}}\n",
+    members.join(", ")
+  ));
+  Ok(text)
 }
 
 // ---------------------------------------------------------------------------
@@ -575,15 +567,17 @@ impl Setup {
     })
   }
 
+  /// The option a run on `id` runs on: the option `id` names, or for a pool, the member the pool selects now.
   fn option(&self, id: &str) -> anyhow::Result<BackendOption> {
-    self
-      .cfg
-      .backends
-      .options
-      .iter()
-      .find(|option| option.id == id)
-      .cloned()
-      .with_context(|| format!("the configuration has no backend option {id}"))
+    if let Some(option) = self.cfg.backends.options.iter().find(|option| option.id == id) {
+      return Ok(option.clone());
+    }
+    let selector = SlotSelector::from_features(&self.features, &self.cfg)?;
+    let choice = selector
+      .select(id, &SelectionContext::new(UtcDateTime::now()))?
+      .choice
+      .with_context(|| format!("the pool {id} selects no member"))?;
+    Ok(choice.option)
   }
 
   fn worker(&self, spec: WorkerSpec) -> anyhow::Result<Worker> {
@@ -609,14 +603,6 @@ fn read_events(path: &Path) -> anyhow::Result<Vec<Value>> {
   text.lines().filter(|line| !line.trim().is_empty()).map(|line| Ok(serde_json::from_str(line)?)).collect()
 }
 
-fn account_label(build: &Build) -> Option<&str> {
-  build.args.backend_kwargs.get("claude_account")?.get("label")?.as_str()
-}
-
-fn account_dir(build: &Build) -> Option<&str> {
-  build.args.backend_kwargs.get("claude_account")?.get("config_dir")?.as_str()
-}
-
 fn refusal(error: anyhow::Error) -> LaunchRefused {
   error.downcast::<LaunchRefused>().expect("the run ends in a launch refusal")
 }
@@ -624,40 +610,6 @@ fn refusal(error: anyhow::Error) -> LaunchRefused {
 // ---------------------------------------------------------------------------
 // The Worker's relay loop
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_relays_a_rejected_run_onto_another_account() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  let source = make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![
-    exits(&[assistant_text("working"), rate_limit("rejected", 1.0)], 1),
-    exits(&[assistant_text("done"), result()], 0),
-  ]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let builds = scripts.builds();
-  assert_eq!(account_dir(&builds[1]), Some(root.claude("ext-1").display().to_string().as_str()));
-  assert_eq!(builds[1].args.extra_flags, ["--resume", CC_ID]);
-  assert!(builds[1].args.backend_kwargs.get("claude_session_id").is_none());
-  assert_eq!(builds[0].args.backend_kwargs.get("claude_session_id"), Some(&json!(CC_ID)));
-  assert_eq!(
-    builds[1].prompt.lock().expect("prompt mutex is not poisoned").clone(),
-    Some(claude_relay::CONTINUATION_PROMPT.to_string())
-  );
-  let relayed = root.claude("ext-1").join("projects").join("slug").join(format!("{CC_ID}.jsonl"));
-  assert!(relayed.exists(), "the transcript is copied to the relay account from {}", source.display());
-  assert_eq!((account_label(&builds[1]), task_worker.account_relays()), (Some("ext-1"), 1));
-  let logged = read_events(&root.events_log())?;
-  assert_eq!(logged.iter().filter(|event| event["type"] == ET::ASSISTANT).count(), 2);
-  assert!(logged.iter().any(|event| event["type"] == ET::RATE_LIMIT_EVENT));
-  Ok(())
-}
 
 /// A rejected process that ends with a clean result is not relayed at exit 0: one process runs, the exit code comes back
 /// as returned, and the log holds no error.
@@ -738,87 +690,6 @@ async fn test_worker_exhaustion_names_the_option() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// Every login of a four-login pool rejects on quota. The run tries each login once: one build per login, and a relay
-/// from each login but the first. The relay that finds no untried login ends the run as a quota failure with the
-/// earliest reset.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_stops_after_the_relay_limit() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new((0..4).map(|_| exits(&[rate_limit("rejected", 1.0)], 1)).collect());
-  let config = pooled_config(&root, &["main", "a", "b", "c"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  let error = refusal(task_worker.run().await.expect_err("the run is refused"));
-
-  assert!(error.message.contains(POOLED), "{}", error.message);
-  assert_eq!(
-    error.failure,
-    charliebot_registry::backend::MemberFailure::Quota,
-    "every login is rejected, so the pool is exhausted once each login has been tried"
-  );
-  assert!(error.resets_at.is_some(), "the exhausted pool names the earliest reset its rejections stated");
-  assert_eq!(scripts.builds().len(), 4, "one build per login of the pool");
-  assert_eq!(task_worker.account_relays(), 3, "a relay to each login after the first");
-  Ok(())
-}
-
-/// Four logins reject on quota and the fifth serves. The old cap of three relays refused the fourth relay; the cap is
-/// the pool's login count, so the run reaches the fifth login and completes there.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_relays_past_three_rejections_to_the_fifth_login_that_serves() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let mut scripts: Vec<String> = (0..4).map(|_| exits(&[rate_limit("rejected", 1.0)], 1)).collect();
-  scripts.push(exits(&[assistant_text("done"), result()], 0));
-  let scripts = Scripts::new(scripts);
-  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let labels: Vec<_> = scripts.builds().iter().map(|build| account_label(build).map(str::to_string)).collect();
-  let expected: Vec<_> = ["main", "a", "b", "c", "d"].iter().map(|label| Some(label.to_string())).collect();
-  assert_eq!(labels, expected);
-  assert_eq!(task_worker.account_relays(), 4);
-  Ok(())
-}
-
-/// A single-model session whose logins all reject on quota ends with the reset time its logins stated. `ext-1` rejects
-/// until two hours out and `main` until three, so the run ends at the two-hour reset. No other model takes the run: the
-/// session has one option, and its builds stay on it.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_single_model_session_with_every_login_rejected_ends_at_the_earliest_reset() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let ext_reset = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
-  let scripts = Scripts::new(vec![
-    exits(&[rate_limit("rejected", 1.0)], 1),
-    exits(&[rate_limit_resetting("rejected", 1.0, ext_reset)], 1),
-  ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  let error = refusal(task_worker.run().await.expect_err("no login is left for the session"));
-
-  assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Quota);
-  assert_eq!(error.resets_at.map(|reset| reset.into_inner().unix_timestamp()), Some(ext_reset));
-  assert!(error.message.contains(POOLED), "{}", error.message);
-  let labels: Vec<_> = scripts.builds().iter().map(|build| account_label(build).map(str::to_string)).collect();
-  assert_eq!(labels, [Some("main".to_string()), Some("ext-1".to_string())]);
-  assert_eq!(task_worker.account_relays(), 1);
-  Ok(())
-}
-
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_worker_stays_armed_without_a_below_line_account_and_completes() -> anyhow::Result<()> {
@@ -850,121 +721,10 @@ async fn test_worker_stays_armed_without_a_below_line_account_and_completes() ->
   Ok(())
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_warning_relay_lands_strictly_below_the_line_in_the_tie_band() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // ext-1 sits below the line (headroom 0.11); ext-2 sits at the line (headroom 0.095) with the older reading.
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.89), Some(reading_at(5)));
-  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.905), Some(reading_at(30)));
-  let scripts =
-    Scripts::new(vec![holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()]), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let builds = scripts.builds();
-  assert_eq!((account_label(&builds[1]), task_worker.account_relays()), (Some("ext-1"), 1));
-  Ok(())
-}
-
 //
 // The reading of the target is raised between the gate and the move. Here a subscriber on
 // the thread channel raises it when the safe point's `user` frame is broadcast. The watch has already observed that
 // event (the gate), and the move reads the pool only after the process has exited.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_falls_back_to_the_regular_select_when_the_below_line_target_vanishes() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // ext-1 is the gate's below-line destination; ext-2 already sits at the line.
-  claude_accounts::observe_rate_limit(&state, "ext-1", &rate_limit_info("allowed", 0.85), Some(reading_at(0)));
-  claude_accounts::observe_rate_limit(&state, "ext-2", &rate_limit_info("allowed", 0.92), Some(reading_at(0)));
-  let scripts =
-    Scripts::new(vec![holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()]), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1", "ext-2"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let mut frames = setup.features.store.subscribe("t1");
-  let raised_state = Arc::clone(&state);
-  let raise = tokio::spawn(async move {
-    while let Some(frame) = frames.recv().await {
-      let frame: Value = serde_json::from_str(&frame)?;
-      if frame["type"] == ET::USER {
-        claude_accounts::observe_rate_limit(&raised_state, "ext-1", &rate_limit_info("allowed_warning", 0.95), None);
-        return anyhow::Ok(true);
-      }
-    }
-    anyhow::Ok(false)
-  });
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  assert!(raise.await??, "the safe point's frame reached the subscriber");
-  // The below-line move finds no account, so the regular select lands ext-2, at the line, over ext-1's 0.95.
-  let builds = scripts.builds();
-  assert_eq!((account_label(&builds[1]), task_worker.account_relays()), (Some("ext-2"), 1));
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_warning_relays_past_the_cap_with_below_line_destinations() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  for label in ["a", "b", "c", "d"] {
-    claude_accounts::observe_rate_limit(&state, label, &rate_limit_info("allowed", 0.50), Some(reading_at(0)));
-  }
-  let mut scripts: Vec<String> =
-    (0..4).map(|_| holds(&[rate_limit("allowed_warning", 0.92), user_tool_result()])).collect();
-  scripts.push(exits(&[result()], 0));
-  let scripts = Scripts::new(scripts);
-  let config = pooled_config(&root, &["main", "a", "b", "c", "d"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let labels: Vec<_> = scripts.builds().iter().map(|build| account_label(build).map(str::to_string)).collect();
-  let expected: Vec<_> = ["main", "a", "b", "c", "d"].iter().map(|label| Some(label.to_string())).collect();
-  assert_eq!(labels, expected);
-  assert_eq!(task_worker.account_relays(), claude_relay::MAX_RELAYS_PER_TURN + 1);
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_relay_limit_names_the_model_and_its_recovery() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let failed = "Failed to authenticate. Please run /login";
-  let scripts = Scripts::new((0..4).map(|_| exits(&[lost_login(failed)], 1)).collect());
-  let config = pooled_config(&root, &["main", "a", "b", "c"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  let error = refusal(task_worker.run().await.expect_err("the run is refused"));
-
-  let message = error.message.clone();
-  assert_eq!(error.failure, charliebot_registry::backend::MemberFailure::Other);
-  // The run ends on a lost login, so the refusal names the login that was lost last and its reason.
-  assert!(
-    message.starts_with("account=c reason=auth_failed: Claude account relay limit reached (3 relays in one run; "),
-    "{message}"
-  );
-  assert!(message.ends_with("this run did not complete."), "{message}");
-  assert!(message.contains(POOLED), "{message}");
-  assert_eq!(scripts.builds().len(), 1 + claude_relay::MAX_RELAYS_PER_TURN);
-  Ok(())
-}
-
 /// A run whose login is lost with no other login to relay to ends refused, and the refusal names the account and the
 /// reason. The run's end writes this message as its error text, so the run record says why the run ended.
 #[tokio::test]
@@ -984,87 +744,9 @@ async fn test_worker_login_failure_with_no_other_login_refuses_naming_the_accoun
   Ok(())
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_login_failure_marks_the_account_and_notifies_the_session() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts =
-    Scripts::new(vec![exits(&[lost_login("Failed to authenticate. Please run /login")], 1), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let notices: Arc<Mutex<Vec<Value>>> = Arc::default();
-  let mut task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-  let sink = Arc::clone(&notices);
-  task_worker.set_on_session_event(Arc::new(move |notice: Value| {
-    sink.lock().expect("notices mutex is not poisoned").push(notice);
-    Box::pin(async { Ok(()) })
-  }));
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let main = setup.cfg.accounts.claude[0].clone();
-  assert!(login_skipped(&setup, POOLED, &main.label)?);
-  let notices = notices.lock().expect("notices mutex is not poisoned").clone();
-  let notice = notices.first().context("the session hears of the login failure")?;
-  assert_eq!(notice["type"], claude_events::CLAUDE_ACCOUNT_LOGIN_REQUIRED);
-  assert_eq!((notice["account"].as_str(), notice["reason"].as_str()), (Some("main"), Some("auth_failed")));
-  assert!(
-    read_events(&root.events_log())?.iter().any(|event| event["type"] == claude_events::CLAUDE_ACCOUNT_LOGIN_REQUIRED)
-  );
-  assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"));
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_login_refusal_result_relays_to_the_next_login() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let failed = "Failed to authenticate. API Error: 401 Not allowed to access model due to tags configuration.";
-  let refused = json!({"type": ET::RESULT, "subtype": "error", "is_error": true, "result": failed});
-  let scripts = Scripts::new(vec![exits(&[lost_login(failed), refused], 1), exits(&[result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0, "the login relay runs the turn on the next login");
-
-  assert_eq!(scripts.builds().len(), 2);
-  assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"));
-  let main = setup.cfg.accounts.claude[0].clone();
-  assert!(login_skipped(&setup, POOLED, &main.label)?);
-  Ok(())
-}
-
 //
 // There is no spy on `compact_with_sonnet`, so the test checks the event log instead: a run whose
 // prompt crosses the compaction thresholds persists no compaction event.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_worker_relay_does_not_compact_the_task_context() -> anyhow::Result<()> {
-  for prompt_tokens in [150_000_i64, 20_000] {
-    let root = Root::new()?;
-    make_transcript(&root.claude("main"), CC_ID)?;
-    let state = Arc::new(ClaudeAccountState::new());
-    let mut big = assistant_text("big");
-    big["message"]["usage"] = json!({"input_tokens": 10, "cache_read_input_tokens": prompt_tokens - 10});
-    let scripts = Scripts::new(vec![exits(&[big, rate_limit("rejected", 1.0)], 1), exits(&[result()], 0)]);
-    let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-    let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-    let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-    assert_eq!(task_worker.run().await?, 0);
-
-    let compaction = [ET::CONTEXT_COMPACTED, ET::CONTEXT_COMPACT_FAILED];
-    let logged = read_events(&root.events_log())?;
-    assert!(logged.iter().all(|event| !compaction.contains(&event["type"].as_str().unwrap_or_default())));
-  }
-  Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // A rejected login moves the run; a row waits until no login can serve the model
 // ---------------------------------------------------------------------------
@@ -1079,7 +761,7 @@ fn record_failure(
   let pool = setup.features.startup.require::<BackendPool>()?;
   let entry = pool.record_member_failure(
     &setup.cfg,
-    POOLED,
+    &pooled_member("main"),
     charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR,
     message,
     resets_at,
@@ -1106,77 +788,16 @@ fn option_out_until(setup: &Setup, option: &str) -> anyhow::Result<Option<Offset
   Ok(option_entry(setup, option)?.map(|entry| entry.out_until.into_inner()))
 }
 
-/// Whether the pool's selection leaves `label` out of `option` at this instant.
-fn login_skipped(setup: &Setup, option: &str, label: &str) -> anyhow::Result<bool> {
-  let pool = setup.features.startup.require::<BackendPool>()?;
-  let selection = pool.selector(&setup.cfg).peek(option, &SelectionContext::new(UtcDateTime::now()))?;
-  Ok(selection.skipped.iter().any(|skip| skip.slot.account_label.as_deref() == Some(label)))
-}
 /// Holds `label` in the pool's ledger when `info` rejects it on `model`, as the run's relay watch holds a login.
 fn reject_login(setup: &Setup, label: &str, info: &Value, model: Option<&str>) -> anyhow::Result<()> {
   let Some(rejection) = claude_accounts::rejection_of(info, model) else {
     return Ok(());
   };
   let pool = setup.features.startup.require::<BackendPool>()?;
+  let member = pooled_member(label);
   let option =
-    setup.cfg.backends.options.iter().find(|option| option.id == POOLED).context("the pooled option is configured")?;
+    setup.cfg.backends.options.iter().find(|option| option.id == member).context("the login's member is configured")?;
   claude_pool::record_rejection(&pool, &setup.cfg, option, label, &rejection, "rejected", UtcDateTime::now())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_new_worker_run_rejected_on_main_moves_to_ext1_and_writes_no_row() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![
-    exits(&[assistant_text("working"), rate_limit("rejected", 1.0), rejected_result()], 1),
-    exits(&[assistant_text("done"), result()], 0),
-  ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  assert_eq!(task_worker.run().await?, 0);
-
-  let builds = scripts.builds();
-  assert_eq!((account_label(&builds[0]), account_label(&builds[1])), (Some("main"), Some("ext-1")));
-  assert_eq!(task_worker.account_relays(), 1);
-  assert!(option_out_until(&setup, POOLED)?.is_none(), "a login with headroom is left, so the model writes no row");
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_resumed_worker_run_rejected_on_main_relays_to_ext1_and_completes() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // Resume builds the backend for the stream translator and for the exit scan, and neither builds launch. The relay's
-  // process is the only launch, so it takes the only script.
-  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  // The held process wrote its rejection to the raw log and exited, so the follow reads the log to its end.
-  let data = root.data_dir();
-  fs::create_dir_all(&data)?;
-  let mut raw = String::new();
-  for event in [assistant_text("working"), rate_limit("rejected", 1.0), rejected_result()] {
-    raw.push_str(&format!("{}\n", serde_json::to_string(&event)?));
-  }
-  fs::write(data.join(RAW_LOG_NAME), raw)?;
-  let mut spec = setup.spec(&root, Some(POOLED), Some(CC_ID))?;
-  spec.held_native_id = Some(CC_ID.to_string());
-  spec.thread.started_at = Some(UtcDateTime::now());
-  let task_worker = setup.worker(spec)?;
-
-  assert_eq!(task_worker.resume(Arc::new(|| false)).await?, 0);
-
-  let builds = scripts.builds();
-  assert_eq!(builds.len(), 1);
-  assert_eq!(account_label(&builds[0]), Some("ext-1"));
-  assert_eq!(task_worker.account_relays(), 1);
-  Ok(())
 }
 
 /// Re-attaches a run to its live process, which wrote `events` to its raw log and exited, so the follow reads the log
@@ -1320,33 +941,6 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn test_a_rejection_moves_the_run_to_the_login_with_headroom_and_the_next_run_starts_there() -> anyhow::Result<()>
-{
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![
-    exits(&[assistant_text("working"), rate_limit("rejected", 1.0), rejected_result()], 1),
-    exits(&[assistant_text("done"), result()], 0),
-    exits(&[assistant_text("next"), result()], 0),
-  ]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let first = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-  assert_eq!(first.run().await?, 0);
-
-  let next = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-  assert_eq!(next.run().await?, 0);
-
-  let builds = scripts.builds();
-  let labels: Vec<_> = builds.iter().map(account_label).collect();
-  assert_eq!(labels, [Some("main"), Some("ext-1"), Some("ext-1")]);
-  assert_eq!(next.account_relays(), 0, "the next run starts on the login with headroom, so it never relays");
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
 async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_model() -> anyhow::Result<()> {
   let root = Root::new()?;
   make_transcript(&root.claude("main"), CC_ID)?;
@@ -1365,38 +959,8 @@ async fn test_all_logins_rejected_writes_no_option_row_and_the_logins_hold_the_m
   let until = record_failure(&setup, refused.resets_at, &refused.message)?;
 
   assert_eq!(until, None, "a pooled option's refusal writes no option row");
-  assert_eq!(option_out_until(&setup, POOLED)?, None);
+  assert_eq!(option_out_until(&setup, &pooled_member("main"))?, None);
   assert_eq!(pool_recovery(&setup, POOLED)?, Some(OffsetDateTime::from_unix_timestamp(ext_reset)?));
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_fable_week_rejection_holds_only_its_family() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // A rejection below the whole window (0.95) holds the model's family only: the fable option moves, the opus one does not.
-  let scripts = Scripts::new(vec![
-    exits(&[assistant_text("working"), rate_limit("rejected", 0.95), rejected_result()], 1),
-    exits(&[assistant_text("done"), result()], 0),
-    exits(&[assistant_text("opus"), result()], 0),
-  ]);
-  let token = scripts.token.as_str();
-  let options = [
-    option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(token)),
-    option_yaml_with_model("opus-option", "cc-claude", "claude-opus-5", Some(token)),
-  ];
-  let config = config_text(&root, &["main", "ext-1"], &options)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  let fable = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-  assert_eq!(fable.run().await?, 0);
-  let opus = setup.worker(setup.spec(&root, Some("opus-option"), Some(CC_ID))?)?;
-  assert_eq!(opus.run().await?, 0);
-
-  assert_eq!(account_label(&scripts.builds()[1]), Some("ext-1"), "the fable run moved to the other login");
-  assert!(login_skipped(&setup, POOLED, "main")?);
-  assert!(!login_skipped(&setup, "opus-option", "main")?);
   Ok(())
 }
 
@@ -1418,7 +982,7 @@ async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()
   assert_eq!(quota.account_label(), None, "the overload names no login");
   let until = record_failure(&setup, None, &quota.to_string())?;
   assert_eq!(until, None, "a pooled option's failure without a login writes no option row");
-  assert_eq!(option_out_until(&setup, POOLED)?, None);
+  assert_eq!(option_out_until(&setup, &pooled_member("main"))?, None);
   assert_eq!(pool_recovery(&setup, POOLED)?, None, "no login is held out by an overload that names none");
   Ok(())
 }
@@ -1427,291 +991,9 @@ async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()
 // A model group's Claude member: a login with headroom keeps it, a spent login pool moves it
 // ---------------------------------------------------------------------------
 
-/// The model group the item-6 test switches over: the Claude subscription member first, the metered member second.
-const GROUP: &str = "group";
-/// The metered member of [`GROUP`], which no login pool backs.
-const METERED: &str = "metered";
-
-/// The config text of a test with a model group under `backends.pools`.
-fn config_text_with_group(
-  root: &Root,
-  labels: &[&str],
-  group: (&str, &[&str]),
-  options: &[String],
-) -> anyhow::Result<String> {
-  let mut text = config_text(root, labels, options)?;
-  let (id, members) = group;
-  text.push_str(&format!(
-    "  pools:\n    - id: {id}\n      label: {id}\n      rule: priority\n      members: [{}]\n",
-    members.join(", ")
-  ));
-  Ok(text)
-}
-
-/// A setup whose model group holds the pooled Claude member (logins `main` and `ext-1`) and its metered member, with
-/// the session and the run that a group switch reads. The pooled option runs the processes `scripts` holds.
-async fn group_fixture(
-  root: &Root,
-  state: &Arc<ClaudeAccountState>,
-  scripts: &Scripts,
-) -> anyhow::Result<(Setup, SessionMetadata, RunRecord)> {
-  // A priority pool reads each member's billing from its option.
-  let options = [
-    format!(
-      "{}      billing: subscription\n",
-      option_yaml_with_model(POOLED, "cc-claude", "claude-fable-5", Some(&scripts.token))
-    ),
-    format!(
-      "{}      billing: payg\n",
-      option_yaml_with_model(METERED, "worker_script", "metered-model", Some(&scripts.token))
-    ),
-  ];
-  let config = config_text_with_group(root, &["main", "ext-1"], (GROUP, &[POOLED, METERED]), &options)?;
-  let mut registry = scripted_registry(state)?;
-  // The pool_member session slot, which the server registers at startup: a pool switch writes it.
-  registry.register_package("features.model_pool", charliebot_agents::model_pool::register)?;
-  let setup = Setup::new(root, registry, &config)?;
-  let session = setup
-    .features
-    .store
-    .create_task(
-      CreateTask {
-        request_id: "model-group-switch".to_string(),
-        task_parent_id: None,
-        profile: TaskProfile::Worker,
-        task: Some(TaskSpec {
-          goal: "synthetic group switch".to_string(),
-          repo_path: None,
-          base_branch: None,
-          task_type: Some(TaskType::Implement),
-          keep_worktree: false,
-          cold_read: None,
-          approver: TaskApprover::User,
-          improve_host: None,
-        }),
-        name: Some("Model group switch".to_string()),
-        backend: Some(GROUP.to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::System,
-      Map::new(),
-    )
-    .await?;
-  let meta = setup.features.store.load_meta(&session.id).await?.context("the session metadata loads")?;
-  let run: RunRecord = serde_json::from_value(json!({"id": "group-run", "session_id": session.id, "backend": POOLED}))?;
-  Ok((setup, meta, run))
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_model_group_keeps_claude_while_a_login_can_run_and_takes_the_metered_member_when_none_can()
--> anyhow::Result<()> {
-  let root = Root::new()?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // No process runs in this test: the group's selection and the row are its subject.
-  let scripts = Scripts::new(Vec::new());
-  let (setup, meta, run) = group_fixture(&root, &state, &scripts).await?;
-  let failure = QuotaFailure {
-    resets_at: None,
-    message: "You've hit your 5-hour limit".to_string(),
-    reason: Some(charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR.to_string()),
-    account_label: None,
-  };
-
-  // One login is rejected and the other still has headroom: the group keeps its Claude member and writes no row.
-  claude_accounts::observe_rate_limit(&state, "main", &rate_limit_info("rejected", 1.0), None);
-  reject_login(&setup, "main", &rate_limit_info("rejected", 1.0), Some("claude-fable-5"))?;
-  let kept = auto_switch::switch_member(
-    &setup.features,
-    GROUP,
-    &meta,
-    HandoffSource::WorkerRun { run: &run },
-    POOLED,
-    &failure,
-    &[],
-  )
-  .await?;
-  assert_eq!(kept, MemberSwitch::Moved { member: POOLED.to_string() }, "a login with headroom keeps the Claude member");
-  assert!(option_out_until(&setup, POOLED)?.is_none(), "a login can still run the model, so it writes no row");
-
-  // Every login is out: the logins' rows name the earliest reset, no option row is written, and the group takes its
-  // metered member.
-  let earliest_epoch = (OffsetDateTime::now_utc() + TimeDuration::hours(2)).unix_timestamp();
-  let earliest_info = rate_limit_resetting("rejected", 1.0, earliest_epoch)["rate_limit_info"].clone();
-  claude_accounts::observe_rate_limit(&state, "ext-1", &earliest_info, None);
-  reject_login(&setup, "ext-1", &earliest_info, Some("claude-fable-5"))?;
-  let moved = auto_switch::switch_member(
-    &setup.features,
-    GROUP,
-    &meta,
-    HandoffSource::WorkerRun { run: &run },
-    POOLED,
-    &failure,
-    &[],
-  )
-  .await?;
-  assert_eq!(
-    moved,
-    MemberSwitch::Moved { member: METERED.to_string() },
-    "a spent login pool moves to the metered member"
-  );
-  let earliest = OffsetDateTime::from_unix_timestamp(earliest_epoch)?;
-  assert_eq!(option_out_until(&setup, POOLED)?, None, "a pooled option's refusal writes no option row");
-  assert_eq!(pool_recovery(&setup, POOLED)?, Some(earliest), "the logins' rows name the earliest reset");
-  let events = setup.features.store.load_chat_events_sync(&meta.id)?;
-  let change = events
-    .iter()
-    .map(ChatEvent::to_value)
-    .find(|event| event["type"] == charliebot_core::event_types::QUOTA_FAILOVER && event["to"] == METERED)
-    .context("the switch records its member change")?;
-  assert_eq!(change["from"], POOLED);
-  assert_eq!(change["set"], GROUP);
-  assert_eq!(
-    change[charliebot_core::event_types::QUOTA_FAILOVER_RECOVERS_AT],
-    format_minutes(UtcDateTime::from(earliest)),
-    "the switch states the logins' earliest reset"
-  );
-  Ok(())
-}
-
-/// Every login of a model group's Claude member rejects on quota in one run. The run tries each login once and refuses
-/// with the quota failure; the group then moves the run to its metered member.
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_every_login_rejected_in_a_model_group_moves_to_the_metered_member() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  let scripts = Scripts::new(vec![exits(&[rate_limit("rejected", 1.0)], 1), exits(&[rate_limit("rejected", 1.0)], 1)]);
-  let (setup, meta, run) = group_fixture(&root, &state, &scripts).await?;
-  let task_worker = setup.worker(setup.spec(&root, Some(POOLED), Some(CC_ID))?)?;
-
-  let refused = refusal(task_worker.run().await.expect_err("every login is rejected"));
-
-  assert_eq!(refused.failure, charliebot_registry::backend::MemberFailure::Quota);
-  assert_eq!(scripts.builds().len(), 2, "each login of the pool is tried once");
-  let failure = QuotaFailure {
-    resets_at: refused.resets_at,
-    message: refused.message.clone(),
-    reason: refused.failure.availability_reason().map(str::to_string),
-    account_label: None,
-  };
-  let moved = auto_switch::switch_member(
-    &setup.features,
-    GROUP,
-    &meta,
-    HandoffSource::WorkerRun { run: &run },
-    POOLED,
-    &failure,
-    &[],
-  )
-  .await?;
-  assert_eq!(
-    moved,
-    MemberSwitch::Moved { member: METERED.to_string() },
-    "the spent login pool moves to the metered member"
-  );
-  Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // A re-attached manager turn rejected on one login continues on another
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn test_a_reattached_manager_turn_rejected_on_main_relays_to_ext1_and_completes() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  make_transcript(&root.claude("main"), CC_ID)?;
-  let state = Arc::new(ClaudeAccountState::new());
-  // The resume builds a translator for the follow and one for the exit scan, and neither launches. The relayed turn
-  // is the only launch, so it takes the only script.
-  let scripts = Scripts::new(vec![exits(&[assistant_text("done"), result()], 0)]);
-  let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
-  let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  // A manager turn's launch reads the session usage the server inserts at startup.
-  setup.features.startup.insert(charliebot_usage::SessionUsage::new(
-    Arc::clone(&setup.features.config),
-    Arc::clone(&setup.features.store),
-    Arc::clone(&setup.features.registry),
-  ))?;
-  let pool = setup.features.startup.require::<BackendPool>()?;
-  let queue = Arc::new(MasterQueue::new(pool));
-
-  let session = setup
-    .features
-    .store
-    .create_task(
-      CreateTask {
-        request_id: "manager-reattach-relay".to_string(),
-        task_parent_id: None,
-        profile: TaskProfile::Manager,
-        task: None,
-        name: Some("Manager re-attach relay".to_string()),
-        backend: Some(POOLED.to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::System,
-      Map::new(),
-    )
-    .await?;
-  // A first turn cut before its finish persists no conversation id: the re-attach recovers it from the run's log.
-  let meta = setup.features.store.load_meta(&session.id).await?.context("the session metadata loads")?;
-  // The held process wrote its init and rejection to the raw log and exited, so the follow reads the log to its end.
-  let run_id = "manager-reattach-run";
-  let transport_dir = setup.cfg.sessions_dir().join(&session.id).join("runs").join(run_id);
-  fs::create_dir_all(&transport_dir)?;
-  let raw_log = transport_dir.join(RAW_LOG_NAME);
-  let init = json!({"type": "system", "subtype": "init", "session_id": CC_ID});
-  let mut raw = String::new();
-  for event in [init, assistant_text("working"), rate_limit("rejected", 1.0), rejected_result()] {
-    raw.push_str(&format!("{}\n", serde_json::to_string(&event)?));
-  }
-  fs::write(&raw_log, raw)?;
-  let callbacks = queue.session_callbacks(Arc::clone(&setup.features), Arc::new(|_| Ok((false, String::new()))));
-  let receiver = queue
-    .enqueue_master_resume(MasterResumeRequest {
-      cfg: Arc::new(setup.cfg.clone()),
-      session_meta: meta,
-      record: MasterResumeRecord {
-        pid: None,
-        pid_start: None,
-        started_at: UtcDateTime::now(),
-        raw_log,
-        native_session_id: None,
-        user_event_ids: Vec::new(),
-      },
-      callbacks,
-      is_alive: Arc::new(|| false),
-      task_run: TaskRunBinding {
-        session_id: session.id.clone(),
-        run_id: run_id.to_string(),
-        transport_dir,
-        fresh_native_context: false,
-      },
-      on_task_spawn: Arc::new(|_pid, _pid_start| Box::pin(async { Ok(()) })),
-      on_task_finish: Arc::new(|_native_id, _exit_code, _extras, _done_event, _run_error| {
-        Box::pin(async { Ok(false) })
-      }),
-      extra_env: None,
-      backend_option: setup
-        .cfg
-        .get_backend_option(POOLED)
-        .cloned()
-        .context("the pooled backend option is configured")?,
-    })
-    .await?;
-  receiver.await.context("the resume consumer closed the turn result")??;
-  queue.shutdown().await?;
-
-  let builds = scripts.builds();
-  assert_eq!(builds.len(), 1);
-  assert_eq!(account_label(&builds[0]), Some("ext-1"), "the rejected turn relays to the login with headroom");
-  assert_eq!(&builds[0].args.extra_flags[..2], ["--resume", CC_ID], "the relay continues the same conversation");
-  Ok(())
-}
 
 // ---------------------------------------------------------------------------
 // The build contract

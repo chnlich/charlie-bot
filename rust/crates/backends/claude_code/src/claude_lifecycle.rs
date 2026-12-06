@@ -1,4 +1,4 @@
-//! Process placement and account relay lifecycle for Claude CLI backends.
+//! Process placement and login outcome lifecycle for Claude CLI backends.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::any::Any;
@@ -270,14 +270,6 @@ impl ClaudeCodeLifecycle {
     let held = ctx.held_native_id.as_deref().filter(|value| !value.is_empty());
     let now = claude_accounts::now_or(None);
     let run_key = claude_accounts::run_key(ctx);
-    // A run that stays on this host resumes the login that holds its transcript. A keyed round keeps its transcript
-    // on the improve host, so it picks its login by the ordinary pool choice and resumes the held id there.
-    if !keyed && let Some(session_id) = held {
-      let placement = claude_pinned::holder_placement(&pool, ctx, session_id).await?;
-      return self
-        .pooled_launch(ctx, placement, Some(session_id.to_string()), None, 0, HashSet::new())
-        .map_err(|error| refused(error, MemberFailure::Other, None));
-    }
     let request = PlaceRequest::new(&run_key, keyed, now);
     let placement = match claude_pool::place(&pool, &ctx.cfg, &ctx.option, &request)
       .map_err(|error| refused(error, MemberFailure::Other, None))?
@@ -290,6 +282,15 @@ impl ClaudeCodeLifecycle {
         );
       }
     };
+    // A run that stays on this host continues its conversation on the login it is placed on. The transcript moves
+    // there from the login that holds it. A keyed round keeps its transcript on the improve host, so it resumes the
+    // held id where it is placed.
+    if !keyed && let Some(session_id) = held {
+      let holder = claude_pinned::transcript_holder(&ctx.cfg, session_id)?;
+      if holder.label != placement.account.label {
+        master_cc_relay::move_transcript_to_login(ctx, session_id, &holder, &placement.account).await?;
+      }
+    }
     claude_account_session::record_selected_account(ctx, &placement.account.label)
       .await
       .map_err(|error| refused(error, MemberFailure::Other, None))?;
@@ -339,7 +340,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
         return self.no_pool.place(ctx).await;
       }
       match ctx.kind {
-        // A resumed turn's survivor already ran on its login: the turn stays there and no login is chosen.
+        // A resumed survivor continues on the login its option names; placement moves its transcript there if needed.
         LaunchKind::Turn if ctx.resumed => {
           let pool = self.bound_pool()?;
           let placement = claude_pinned::resumed_turn_placement(&pool, ctx).await?;
@@ -623,9 +624,8 @@ mod tests {
   use super::*;
   use crate::account_provider::account_bucket;
   use crate::claude_pool::{self, Placement};
-  use crate::test_support::{PoolFixture, accounts_yaml, pool_fixture};
+  use crate::test_support::{PoolFixture, pool_fixture};
   use crate::{ClaudeCodeBackend, event_types, turn_contribution};
-  use charliebot_agents::slot_selector::SelectionContext;
 
   fn disabled_cgroup() -> charliebot_agents::transport::cgroup::SessionCgroupConfig {
     charliebot_agents::transport::cgroup::SessionCgroupConfig::disabled()
@@ -743,7 +743,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn placement_adopts_a_split_newest_transcript_before_account_selection() {
+  async fn a_turn_runs_on_its_option_login_and_moves_the_newest_transcript_there() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let account_a = root.path().join("account-a");
@@ -754,18 +754,19 @@ mod tests {
     let cfg = Arc::clone(&fixture.cfg);
     let transcript_a = account_a.join("projects/cwd/session-id.jsonl");
     let transcript_b = account_b.join("projects/cwd/session-id.jsonl");
-    fs::create_dir_all(transcript_a.parent().unwrap()).unwrap();
-    fs::write(&transcript_a, "old lineage row\n").unwrap();
-    fs::create_dir_all(transcript_b.parent().unwrap()).unwrap();
-    fs::write(&transcript_b, "new fork row\n").unwrap();
+    let older = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let newer = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    write_copy(&transcript_a, "old lineage row\n", older);
+    write_copy(&transcript_b, "new fork row\n", newer);
     let last_request = charliebot_store::metadata::UtcDateTime::now();
     let running_turns: RunningTurnsFn = Arc::new(Vec::new);
-    let mut ctx = context(cfg, LaunchKind::Turn, Some("a"), Some("session-id"), Some(running_turns));
+    let mut ctx = context(cfg, LaunchKind::Turn, None, Some("session-id"), Some(running_turns));
     ctx.context_state = Arc::new(move || Box::pin(async move { Ok((None, Some(last_request))) }));
     let lifecycle = bound(&fixture);
     let launch = lifecycle.place(&ctx).await.unwrap();
-    assert_eq!(launch.account_label.as_deref(), Some("b"));
-    assert_eq!(claude_metadata::account_of(&ctx.session_meta.lock().unwrap()).as_deref(), Some("b"));
+    assert_eq!(launch.account_label.as_deref(), Some("a"));
+    assert_eq!(claude_metadata::account_of(&ctx.session_meta.lock().unwrap()).as_deref(), Some("a"));
+    assert_eq!(fs::read_to_string(&transcript_a).unwrap(), "new fork row\n");
   }
 
   fn write_copy(path: &Path, text: &str, modified: std::time::SystemTime) {
@@ -788,15 +789,18 @@ mod tests {
     (fixture, account_a, account_b)
   }
 
-  /// A held task resumes on the login whose copy is newest, not on the first login in pool order that holds a copy.
+  /// A held task runs on its option's login. The conversation's newest copy is on login "b", so the transcript moves to
+  /// "a" and the run resumes it there.
   #[tokio::test]
-  async fn a_held_task_resumes_on_the_login_with_the_newest_copy() {
+  async fn a_held_task_runs_on_its_option_login_and_moves_the_newest_transcript_there() {
     let root = tempfile::tempdir().unwrap();
-    let (fixture, _account_a, _account_b) = split_copies(root.path());
+    let (fixture, account_a, _account_b) = split_copies(root.path());
     let cfg = Arc::clone(&fixture.cfg);
     let ctx = context(cfg, LaunchKind::Task, None, Some("session-id"), None);
     let launch = bound(&fixture).place(&ctx).await.unwrap();
-    assert_eq!(launch.account_label.as_deref(), Some("b"));
+    assert_eq!(launch.account_label.as_deref(), Some("a"));
+    assert_eq!(launch.resume_id.as_deref(), Some("session-id"));
+    assert_eq!(fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(), "new fork row\n");
   }
 
   /// The turn resume's holder lookup takes the newest copy too, and records that login on the session.
@@ -834,7 +838,8 @@ mod tests {
       .unwrap();
     let ctx = context(cfg, LaunchKind::Task, None, Some("session-id"), None);
     let launch = bound(&fixture).place(&ctx).await.unwrap();
-    assert_eq!(launch.account_label.as_deref(), Some("b"));
+    assert_eq!(launch.account_label.as_deref(), Some("a"));
+    assert_eq!(fs::read_to_string(account_a.join("projects/cwd/session-id.jsonl")).unwrap(), "first row\nsecond row\n");
   }
 
   #[test]
@@ -991,48 +996,6 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_keyed_task_held_out_by_short_logins_and_a_spent_quota_names_both_causes() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let short_a = root.path().join("short-a");
-    let short_b = root.path().join("short-b");
-    let quota = root.path().join("quota");
-    let now = UtcDateTime::now().into_inner().unix_timestamp();
-    // Each short login's token lives one hour, short of the round's four.
-    let short_expiry = now + 3600;
-    token_credentials(&short_a, short_expiry * 1000);
-    token_credentials(&short_b, short_expiry * 1000);
-    long_lived_credentials(&quota);
-    let fixture = owners(&home, &[("short-a", &short_a), ("short-b", &short_b), ("quota", &quota)]);
-    let cfg = Arc::clone(&fixture.cfg);
-    // The quota login is out until two hours from now. Short-b is also out until three hours from now, but token life
-    // excludes it, so its quota reset must not reach the refusal.
-    let quota_reset = now + 7200;
-    let short_b_reset = now + 10800;
-    reject(&fixture, "quota", &rejection(quota_reset));
-    reject(&fixture, "short-b", &rejection(short_b_reset));
-    let lifecycle = bound(&fixture);
-
-    let refusal = match lifecycle.place(&keyed_task_context(cfg)).await {
-      Err(refusal) => refusal,
-      Ok(_) => panic!("the task started without a login that has enough token life"),
-    };
-
-    assert_eq!(refusal.failure, MemberFailure::Quota);
-    assert_eq!(refusal.resets_at.map(|at| at.into_inner().unix_timestamp()), Some(quota_reset));
-    assert!(refusal.failure.fails_over(), "the pool moves the round to its next member");
-    assert!(refusal.message.contains("short-a") && refusal.message.contains("short-b"), "{}", refusal.message);
-    assert!(refusal.message.contains("access-token life"), "the refusal does not name token life: {}", refusal.message);
-    assert!(refusal.message.contains(&clock_of(short_expiry)), "the refusal does not state the token's expiry");
-    assert!(refusal.message.contains(&clock_of(quota_reset)), "the refusal does not state the quota reset");
-    assert!(
-      !refusal.message.contains(&clock_of(short_b_reset)),
-      "a login excluded for token life states a quota reset: {}",
-      refusal.message
-    );
-  }
-
-  #[tokio::test]
   async fn a_keyed_task_with_only_short_logins_stays_token_short_when_a_short_login_also_hit_quota() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
@@ -1130,55 +1093,6 @@ mod tests {
     assert!(launch.account_label.is_some(), "the keyed task picks its login by the ordinary pool choice");
   }
 
-  /// A keyed round's login counts the round's handle, a concurrent pick sees it, and the handle ends with the round.
-  #[tokio::test]
-  async fn a_keyed_rounds_login_counts_a_handle_that_concurrent_picks_see() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let account_a = root.path().join("account-a");
-    let account_b = root.path().join("account-b");
-    long_lived_credentials(&account_a);
-    long_lived_credentials(&account_b);
-    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
-    let now = UtcDateTime::now();
-    for label in ["a", "b"] {
-      claude_accounts::observe_rate_limit(
-        &fixture.state,
-        label,
-        &json!({"unifiedWindows": {"five_hour": {"utilization": 0.20}}}),
-        Some(now),
-      );
-    }
-    let cfg = Arc::clone(&fixture.cfg);
-    let lifecycle = bound(&fixture);
-    let mut keyed = context(cfg.clone(), LaunchKind::Task, None, None, None);
-    keyed.session_meta.lock().unwrap().task = Some(TaskSpec {
-      goal: String::new(),
-      repo_path: None,
-      base_branch: None,
-      task_type: None,
-      keep_worktree: false,
-      cold_read: None,
-      approver: TaskApprover::User,
-      improve_host: Some("remote-test-host".to_string()),
-    });
-    keyed.run_id = Some("keyed-run".to_string());
-
-    let launch = lifecycle.place(&keyed).await.unwrap();
-    assert_eq!(launch.account_label.as_deref(), Some("a"));
-    assert!(reserved_share(&fixture, "a") > 0.0, "the keyed round's login holds its handle");
-
-    // A concurrent pick sees the handle: "b"'s unreserved headroom outranks "a"'s, where the tie band would have
-    // kept the pool order on "a".
-    let mut plain = context(cfg, LaunchKind::Task, None, None, None);
-    plain.run_id = Some("plain-run".to_string());
-    let plain_launch = lifecycle.place(&plain).await.unwrap();
-    assert_eq!(plain_launch.account_label.as_deref(), Some("b"));
-
-    drop((launch, plain_launch));
-    assert_eq!(reserved_share(&fixture, "a"), 0.0, "the handle ends with the round");
-  }
-
   /// A task that returns to the login holding its transcript registers a handle there.
   #[tokio::test]
   async fn a_task_returning_to_its_transcript_holder_holds_a_handle() {
@@ -1236,12 +1150,6 @@ mod tests {
     (owners(&root.join("home"), &[("current", &current), ("fresh", &fresh)]), current)
   }
 
-  /// A fixture whose priority pool `cheap` holds two Claude members, `claude-haiku` then `claude-sonnet`, over `accounts`.
-  fn cheap_owners(home: &Path, accounts: &[(&str, &Path)]) -> PoolFixture {
-    let options = "backends:\n  options:\n    - id: claude-haiku\n      label: Haiku\n      type: cc-claude\n      model: claude-haiku-5-5\n      billing: subscription\n    - id: claude-sonnet\n      label: Sonnet\n      type: cc-claude\n      model: claude-sonnet-5-5\n      billing: subscription\n  pools:\n    - {id: cheap, label: Cheap, rule: priority, members: [claude-haiku, claude-sonnet]}\n";
-    pool_fixture(home, &format!("{options}{}", accounts_yaml(accounts))).unwrap()
-  }
-
   /// The launch of the pool's `current` login from a task context, keyed to an improve host when `keyed` is set.
   fn current_launch(
     lifecycle: &ClaudeCodeLifecycle,
@@ -1297,35 +1205,6 @@ mod tests {
     })
   }
 
-  fn clean_result() -> Value {
-    json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"})
-  }
-
-  /// After a run ends cleanly on a login that rejected a request, the pool's next real pick skips that login: its
-  /// headroom is zero until the reset. The run ends with no refusal, so no member is recorded out.
-  #[tokio::test]
-  async fn a_new_pick_after_a_clean_end_skips_the_login_that_rejected() {
-    let root = tempfile::tempdir().unwrap();
-    let (fixture, _current) = current_and_fresh(root.path());
-    let lifecycle = bound(&fixture);
-    let cfg = Arc::clone(&fixture.cfg);
-    let first = context(cfg.clone(), LaunchKind::Task, None, None, None);
-    let launch = lifecycle.place(&first).await.unwrap();
-    assert_eq!(launch.account_label.as_deref(), Some("current"));
-    assert_eq!(claude_metadata::account_of(&first.session_meta.lock().unwrap()).as_deref(), Some("current"));
-
-    let mut watch = lifecycle.watch(&first, &launch).expect("a pooled launch carries a watch");
-    assert!(!watch.observe(&rate_limit("rejected", 1.0)));
-    assert!(!watch.observe(&clean_result()));
-    assert!(!watch.wants_next(0, ""), "the clean end is not relayed");
-
-    let mut next = context(cfg, LaunchKind::Task, None, None, None);
-    next.run_id = Some("next-run".to_string());
-    let next_launch = lifecycle.place(&next).await.expect("the pool still has a login with headroom");
-    assert_eq!(next_launch.account_label.as_deref(), Some("fresh"));
-    assert_eq!(claude_metadata::account_of(&next.session_meta.lock().unwrap()).as_deref(), Some("fresh"));
-  }
-
   #[tokio::test]
   async fn a_keyed_round_at_the_warning_line_is_not_relayed() {
     let root = tempfile::tempdir().unwrap();
@@ -1350,35 +1229,15 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_unkeyed_round_at_the_warning_line_still_relays() {
+  async fn a_warning_relay_stays_on_its_login_when_its_option_has_no_other_login() {
     let root = tempfile::tempdir().unwrap();
     let (fixture, current) = current_and_fresh(root.path());
-    let state = Arc::clone(&fixture.state);
-    claude_accounts::observe_rate_limit(
-      &state,
-      "fresh",
-      &json!({"unifiedWindows": {"five_hour": {"utilization": 0.20}}}),
-      None,
-    );
     let lifecycle = bound(&fixture);
     let (ctx, launch) = current_launch(&lifecycle, &fixture, &current, false);
     let mut watch = lifecycle.watch(&ctx, &launch).expect("a pooled launch has a watch");
 
     assert!(!watch.observe(&rate_limit("allowed_warning", 0.97)));
-    assert!(watch.observe(&tool_result()), "the unkeyed round stops at its next tool result to relay");
-  }
-
-  #[tokio::test]
-  async fn a_warning_relay_stays_on_its_login_when_no_other_login_is_selectable() {
-    let root = tempfile::tempdir().unwrap();
-    let (fixture, current) = current_and_fresh(root.path());
-    refuse_auth(&fixture, "fresh", UtcDateTime::now());
-    let lifecycle = bound(&fixture);
-    let (ctx, launch) = current_launch(&lifecycle, &fixture, &current, false);
-    let mut watch = lifecycle.watch(&ctx, &launch).expect("a pooled launch has a watch");
-
-    assert!(!watch.observe(&rate_limit("allowed_warning", 0.97)));
-    assert!(!watch.observe(&tool_result()), "the only other login is held out by the ledger");
+    assert!(!watch.observe(&tool_result()), "a warning relay has no other login of the option to move to");
     assert!(!watch.wants_next(1, ""));
   }
 
@@ -1430,35 +1289,6 @@ mod tests {
         .is_none(),
       "the forwarded copy failed, not the local login, so the login holds no cooldown"
     );
-  }
-
-  #[tokio::test]
-  async fn a_keyed_round_rejected_on_quota_holds_only_its_login() {
-    let root = tempfile::tempdir().unwrap();
-    let current = root.path().join("current");
-    let fresh = root.path().join("fresh");
-    account_credentials(&current);
-    account_credentials(&fresh);
-    let fixture = cheap_owners(&root.path().join("home"), &[("current", &current), ("fresh", &fresh)]);
-    let lifecycle = bound(&fixture);
-    let (ctx, launch) = current_launch(&lifecycle, &fixture, &current, true);
-    let mut watch = lifecycle.watch(&ctx, &launch).expect("a pooled launch has a watch");
-
-    assert!(!watch.observe(&rate_limit("rejected", 1.0)));
-    assert!(watch.wants_next(1, ""));
-    let refusal = match lifecycle.next_launch(&ctx, &launch, None).await {
-      Err(refusal) => refusal,
-      Ok(_) => panic!("the keyed round relayed after its login was rejected on quota"),
-    };
-    assert!(refusal.failure.fails_over(), "the failed round moves to the pool's next member");
-
-    // The rejection holds the `current` login out and no whole member: the pool's next pick is the same member on its
-    // other login, so the cheap pool keeps claude-haiku.
-    reject(&fixture, "current", &rate_limit("rejected", 1.0)["rate_limit_info"]);
-    let next = fixture.pool.selector(&fixture.cfg).select("cheap", &SelectionContext::new(UtcDateTime::now())).unwrap();
-    let choice = next.choice.expect("the cheap pool holds the other login");
-    assert_eq!(choice.option.id, "claude-haiku");
-    assert_eq!(choice.slot.account_label.as_deref(), Some("fresh"));
   }
 
   #[tokio::test]
@@ -1661,7 +1491,6 @@ mod tests {
     let cfg = Arc::clone(&fixture.cfg);
     let failed = UtcDateTime::now();
     refuse_auth(&fixture, "a", failed);
-    refuse_auth(&fixture, "b", failed);
     let lifecycle = bound(&fixture);
     let ctx = context(cfg, LaunchKind::Task, None, None, None);
 

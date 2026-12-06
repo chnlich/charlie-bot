@@ -35,6 +35,7 @@ mod tests {
       label: "Fable"
       type: cc-claude
       model: model
+      account: "primary"
   pools:
     - id: auto
       label: "Automatic"

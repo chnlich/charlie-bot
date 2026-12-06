@@ -24,17 +24,14 @@ use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
 use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_claude_code::ClaudeAccounts;
 use charliebot_claude_code::claude_accounts::ClaudeAccountState;
-use charliebot_claude_code::claude_lifecycle::ClaudeCodeLifecycle;
-use charliebot_claude_code::login_dirs;
 use charliebot_core::config::{
-  BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
+  BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_registry::Registry;
-use charliebot_registry::backend::{AgentBackend, BackendTraits, LaunchArgs, ResumeStyle};
+use charliebot_registry::backend::{AgentBackend, LaunchArgs};
 use charliebot_registry::caller::CallerIdentity;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcome, RunOutcomeKind, RunRecord};
@@ -4159,193 +4156,8 @@ async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_e
   settle_node(&run.stack, &run.worker_id).await
 }
 
-/// The `cheap` pool and the two members it holds: a subscription member and a pay-as-you-go one.
-const CHEAP_POOL_ID: &str = "cheap";
-const CHEAP_SUBSCRIPTION_MEMBER: &str = "claude-haiku";
-const CHEAP_PAYG_MEMBER: &str = "codex-gpt-luna";
-
-/// The concrete subscription model the router routes a child to. It is outside the pool.
-const ROUTED_MODEL: &str = "claude-fable-5-2";
-
 thread_local! {
   static ROUTED_CLAUDE_STATE: RefCell<Option<Arc<ClaudeAccountState>>> = const { RefCell::new(None) };
-}
-
-fn register_routed_claude_package(registry: &mut Registry) -> Result<(), charliebot_registry::RegistryError> {
-  let state = ROUTED_CLAUDE_STATE
-    .with(|cell| cell.borrow_mut().take())
-    .expect("test sets ROUTED_CLAUDE_STATE before registering");
-  let traits = BackendTraits {
-    resume: ResumeStyle::CliFlag,
-    restart_reattach: true,
-    preassigned_session_id: true,
-    family_prefix: None,
-    manual_compact: true,
-    compact_hint: None,
-  };
-  let lifecycle: Arc<dyn charliebot_registry::backend::BackendLifecycle> =
-    Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
-  registry.backend_type(scripted_type("cc-claude", traits, Some(lifecycle)))?;
-  registry.account_provider("cc-claude", Arc::new(ClaudeAccounts::new(state)))
-}
-
-/// Acceptance A4: a routed Claude worker relays through every login of its pool (the relay cap is the login count), then
-/// its run fails with the A1 report. No run launches on another backend, the cheap pool included.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_routed_claude_worker_relays_through_every_login_then_fails() -> anyhow::Result<()> {
-  let state = Arc::new(ClaudeAccountState::new());
-  ROUTED_CLAUDE_STATE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&state)));
-
-  let resets_at = (OffsetDateTime::now_utc() + TimeDuration::hours(3)).unix_timestamp();
-  let rate_limit_rejected = json!({
-    "type": event_types::RATE_LIMIT_EVENT,
-    "rate_limit_info": {
-      "status": "rejected",
-      "rateLimitType": "five_hour",
-      "resetsAt": resets_at,
-      "unifiedWindows": {"five_hour": {"utilization": 1.0}, "seven_day": {"utilization": 0.3}},
-    },
-  });
-  let rejected_result = json!({
-    "type": event_types::RESULT,
-    "is_error": true,
-    "api_error_status": 429,
-    "result": "You've hit your 5-hour limit",
-  });
-  let login_rejected = events_script(&[rate_limit_rejected, rejected_result], 1);
-  let main_rejected = format!(
-    "sid=$(sed -n 's/.*\"native_session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' \"$CHARLIEBOT_HOME/sessions/$CHARLIEBOT_SESSION_ID/data/runs/\"*/* 2>/dev/null | tail -n 1); \
-     if [ -n \"$sid\" ]; then mkdir -p \"$CHARLIEBOT_HOME/claude-main/projects/slug\" && printf '[]' > \"$CHARLIEBOT_HOME/claude-main/projects/slug/$sid.jsonl\"; fi; \
-     {login_rejected}"
-  );
-  let scripts = Scripts::new(vec![main_rejected, login_rejected, result_script("manager noted failure")]);
-  let routed_option = BackendOption {
-    billing: Some(PoolBilling::Subscription),
-    model: "claude-fable-5-2".to_string(),
-    ..scripts.option(ROUTED_MODEL, "cc-claude")
-  };
-  let options = vec![
-    scripts.option(BACKEND_ID, BACKEND_TYPE),
-    routed_option,
-    BackendOption {
-      billing: Some(PoolBilling::Subscription),
-      ..scripts.option(CHEAP_SUBSCRIPTION_MEMBER, BACKEND_TYPE)
-    },
-    BackendOption { billing: Some(PoolBilling::Payg), ..scripts.option(CHEAP_PAYG_MEMBER, BACKEND_TYPE) },
-  ];
-  let stack =
-    Stack::start_with_package(options, Vec::new(), ("test.routed_claude", register_routed_claude_package)).await?;
-  stack.write_access_key()?;
-
-  for label in ["main", "ext-1"] {
-    let dir = stack.home.path().join(format!("claude-{label}"));
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-      dir.join(login_dirs::CREDENTIALS_FILE),
-      json!({"claudeAiOauth": {"accessToken": "token", "refreshToken": "r"}}).to_string(),
-    )?;
-  }
-  let yaml = serde_json::json!({
-    "accounts": {
-      "claude": [
-        {"label": "main", "config_dir": stack.home.path().join("claude-main").display().to_string()},
-        {"label": "ext-1", "config_dir": stack.home.path().join("claude-ext-1").display().to_string()},
-      ]
-    },
-    "backends": {
-      "options": [{
-        "id": ROUTED_MODEL,
-        "label": ROUTED_MODEL,
-        "type": "cc-claude",
-        "model": "claude-fable-5-2",
-      }],
-    }
-  });
-  std::fs::write(stack.home.path().join("config.yaml"), serde_json::to_string_pretty(&yaml)?)?;
-  let loaded = stack.features.registry.load_config(stack.home.path())?;
-  let mut cfg = stack.cfg.as_ref().clone();
-  cfg.sections = loaded.sections;
-  cfg.accounts = loaded.accounts;
-  cfg.backends.pools.push(PoolConfig {
-    id: CHEAP_POOL_ID.to_string(),
-    label: "Cheap".to_string(),
-    rule: PoolRule::Priority,
-    members: [CHEAP_SUBSCRIPTION_MEMBER, CHEAP_PAYG_MEMBER]
-      .map(|backend| PoolMember { backend: backend.to_string() })
-      .to_vec(),
-    visible: true,
-  });
-  cfg.backends.calls = [(CallClass::Worker, CallTarget::Backend(CHEAP_POOL_ID.to_string()))].into_iter().collect();
-  stack.replace_config(cfg)?;
-
-  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = stack
-    .store()
-    .create_task(
-      CreateTask {
-        request_id: "routed-claude-worker".to_string(),
-        task_parent_id: Some(manager.id.clone()),
-        profile: TaskProfile::Worker,
-        task: Some(spec("do the claude work", Some(TaskType::ScriptRun))),
-        name: Some("Synthetic routed worker".to_string()),
-        backend: Some(ROUTED_MODEL.to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::Operator,
-      Map::new(),
-    )
-    .await?;
-  let route =
-    backend_pool::BackendRoute { backends: vec![ROUTED_MODEL.to_string()], reason: "design p=0.9".to_string() };
-  let guard = stack.store().control_lock().await;
-  stack
-    .store()
-    .update_task_slot_fields_locked(
-      &guard,
-      &worker.id,
-      backend_pool::METADATA_OWNER,
-      Map::from_iter([("route".to_string(), json!(route))]),
-    )
-    .await?;
-  drop(guard);
-
-  stack.dispatch.admit_input(&worker.id, event_types::USER, "Relay through every login.", "user", json!({})).await?;
-  let run_id = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
-  assert_eq!(stack.wait_terminal(&worker.id, &run_id).await?, RunOutcomeKind::Failed);
-  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
-  settle_node(&stack, &worker.id).await?;
-  settle_node(&stack, &manager.id).await?;
-
-  let runs = stack.run_records(&worker.id)?;
-  assert_eq!(runs.len(), 1, "the failed run starts no retry: {runs:?}");
-  assert!(runs.iter().all(|run| run.backend.as_deref() == Some(ROUTED_MODEL)), "{runs:?}");
-  let reports = stack.child_reports(&manager.id)?;
-  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
-  let summary = reports[0]["summary"].as_str().unwrap_or_default();
-  assert!(
-    summary.contains("pool 'claude-fable-5-2' has no selectable member:") && summary.contains("recovers at"),
-    "{reports:?}"
-  );
-  let metadata = stack.store().read_metadata_fresh(&worker.id)?.context("the worker session has metadata")?;
-  assert_eq!(metadata.extra("claude_account").and_then(Value::as_str), Some("ext-1"));
-
-  let claude_labels: Vec<String> = scripts
-    .builds()
-    .into_iter()
-    .filter_map(|build| {
-      build
-        .launch
-        .backend_kwargs
-        .get("claude_account")
-        .and_then(|account| account.get("label"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    })
-    .collect();
-  assert_eq!(claude_labels, vec!["main", "ext-1"], "returned run tried both logins before falling back to cheap");
-  Ok(())
 }
 
 /// A task worktree with source and an uncommitted file, and no build directory yet.

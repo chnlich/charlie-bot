@@ -9,9 +9,14 @@ use serde_yaml::{Mapping, Value};
 /// backend launches `claude` too and reads the same field, so both backends import this name.
 pub const EFFORT_KEY: &str = "effort";
 
+/// The `account` key of a `backends.options[]` entry: the one `accounts.claude` login the option runs on. The option
+/// is one account; a pool chooses between accounts by choosing among options.
+pub const ACCOUNT_KEY: &str = "account";
+
 /// The `cc-claude` option's type-specific fields in `CcClaudeBackend`'s declaration order, each with the value the
 /// option model holds when an entry omits it. `charliebot config get backends` renders them.
 pub const SCHEMA: &[OptionField] = &[
+  OptionField::field(ACCOUNT_KEY, OptionFieldDefault::Null),
   OptionField::field(EFFORT_KEY, OptionFieldDefault::Null),
   OptionField::field("fast_mode", OptionFieldDefault::Bool(false)),
 ];
@@ -20,6 +25,7 @@ pub const SCHEMA: &[OptionField] = &[
 pub fn option_model(fields: &Mapping) -> Result<(), String> {
   option_model::validate_field_names(fields, SCHEMA, backend_types::CC_CLAUDE, UnknownOptionFieldStyle::Unknown)?;
   optional_text(fields, EFFORT_KEY)?;
+  optional_text(fields, ACCOUNT_KEY)?;
   fast_mode(fields)?;
   Ok(())
 }
@@ -27,6 +33,11 @@ pub fn option_model(fields: &Mapping) -> Result<(), String> {
 /// The string value of the cc-claude option field `name`, read by the registry's reader under the cc-claude type name.
 pub(crate) fn optional_text(fields: &Mapping, name: &str) -> Result<Option<String>, String> {
   option_model::optional_text(fields, backend_types::CC_CLAUDE, name)
+}
+
+/// The login label the option names, when it names one.
+pub(crate) fn account(fields: &Mapping) -> Result<Option<String>, String> {
+  optional_text(fields, ACCOUNT_KEY)
 }
 
 pub(crate) fn fast_mode(fields: &Mapping) -> Result<bool, String> {

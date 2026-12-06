@@ -64,6 +64,7 @@ pub fn register_with_state(
   registry.option_schema(backend_types::CC_CLAUDE, options::SCHEMA)?;
   registry
     .account_provider(backend_types::CC_CLAUDE, Arc::new(account_provider::ClaudeAccounts::new(Arc::clone(&state))))?;
+  registry.config_check("check_option_accounts", account_provider::check_option_accounts)?;
   registry.config_section(charliebot_core::config::ConfigSection {
     key: "claude_code",
     legacy_keys: &[],

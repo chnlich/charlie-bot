@@ -17,6 +17,10 @@ image and PDF files (`review_non_text_read_rules`): such a Read returns a non-te
 carries text blocks only. The server re-reads
 `config.yaml` for each run, so an edit reaches the next run without a restart.
 
+Each `cc-claude` option names its login with `account: <label>`, one of the labels in `accounts.claude`. The config check
+refuses an option with no `account` while logins are listed, an unknown label (naming the option id and the label), and an
+`account` while no login is listed. An option runs only on its login; a pool of such options chooses between logins.
+
 ## Public API
 
 | Rust item |

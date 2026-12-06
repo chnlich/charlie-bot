@@ -53,6 +53,29 @@ async fn compact_session_transcript(
   .await
 }
 
+/// Moves a conversation's transcript from the login that holds it to the login a run is placed on, so the run resumes
+/// the conversation there. A placed login that already holds a newer copy refuses the move, and that copy is adopted.
+pub async fn move_transcript_to_login(
+  ctx: &LaunchContext,
+  session_id: &str,
+  previous: &charliebot_core::accounts::ClaudeAccount,
+  chosen: &charliebot_core::accounts::ClaudeAccount,
+) -> Result<(), LaunchRefused> {
+  match claude_accounts::move_transcript(session_id, Path::new(&previous.config_dir), Path::new(&chosen.config_dir)) {
+    Ok(_) => Ok(()),
+    Err(error) if claude_accounts::is_newer_transcript_refusal(&error) => {
+      adopt_transcript_holder(ctx, Some(session_id), chosen, Some(&previous.label), GUARD_REFUSED_NEWER_TRANSCRIPT)
+        .await
+        .map_err(|error| refusal(error, MemberFailure::Other, None))
+    }
+    Err(error) => Err(LaunchRefused {
+      message: format!("Claude account switch failed: {error}"),
+      failure: MemberFailure::Other,
+      resets_at: None,
+    }),
+  }
+}
+
 pub async fn adopt_transcript_holder(
   ctx: &LaunchContext,
   session_id: Option<&str>,
@@ -159,20 +182,8 @@ where
     .map_err(|error| refusal(error, MemberFailure::Other, None))?;
   let account_changed = previous.as_ref().is_none_or(|previous| previous.label != chosen.label);
   if account_changed {
-    if let (Some(resume_id), Some(previous)) = (resume_id.filter(|id| !id.is_empty()), previous.as_ref())
-      && let Err(error) =
-        claude_accounts::move_transcript(resume_id, Path::new(&previous.config_dir), Path::new(&chosen.config_dir))
-    {
-      if !claude_accounts::is_newer_transcript_refusal(&error) {
-        return Err(LaunchRefused {
-          message: format!("Claude account switch failed: {error}"),
-          failure: MemberFailure::Other,
-          resets_at: None,
-        });
-      }
-      adopt_transcript_holder(ctx, Some(resume_id), &chosen, Some(&previous.label), GUARD_REFUSED_NEWER_TRANSCRIPT)
-        .await
-        .map_err(|error| refusal(error, MemberFailure::Other, None))?;
+    if let (Some(resume_id), Some(previous)) = (resume_id.filter(|id| !id.is_empty()), previous.as_ref()) {
+      move_transcript_to_login(ctx, resume_id, previous, &chosen).await?;
     }
     if let Some(previous_label) = previous_label.as_deref() {
       let reason = placement
@@ -396,15 +407,10 @@ pub type ClaudeAccountStateRef = Arc<claude_accounts::ClaudeAccountState>;
 
 #[cfg(test)]
 mod tests {
-  use std::sync::atomic::{AtomicUsize, Ordering};
-  use std::time::{Duration, UNIX_EPOCH};
 
-  use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
-  use charliebot_agents::slot_reservation::ReservationHandle;
   use charliebot_registry::backend::{ContextStateFn, EmitFn, RecordAccountFn, RunningTurnsFn};
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::RunKind;
-  use tokio::sync::Barrier;
 
   use crate::login_dirs;
   use crate::test_support::PoolFixture;
@@ -416,60 +422,12 @@ mod tests {
     crate::test_support::pool_fixture(home, &crate::test_support::claude_config(accounts)).unwrap()
   }
 
-  /// The login a turn of `meta` takes, with the turn's cold flag and its reservation, as the turn placement chooses
-  /// them. `None` when no login is selectable.
-  /// Observes a rate-limit event for `label` at `now` in the fixture's state, and holds the login out of the scope a
-  /// rejection names in the pool's ledger.
-  fn observe(fixture: &PoolFixture, label: &str, info: &serde_json::Value, now: UtcDateTime) {
-    claude_accounts::observe_rate_limit(&fixture.state, label, info, Some(now));
-    let option = fixture.cfg.backends.options[0].clone();
-    if let Some(rejection) = claude_accounts::rejection_of(info, Some(&option.model)) {
-      claude_pool::record_rejection(&fixture.pool, &fixture.cfg, &option, label, &rejection, "rejected", now).unwrap();
-    }
-  }
-
-  /// Samples `label`'s usage panel at `now`, its five-hour window at `utilization` (a ratio) resetting at `resets_at`.
-  fn observe_panel(fixture: &PoolFixture, label: &str, utilization: f64, resets_at: UtcDateTime, now: UtcDateTime) {
-    let panel = serde_json::json!({
-      "fetched_at": now.to_str(),
-      "windows": [{"utilization": utilization * 100.0, "window_minutes": 300, "resets_at": resets_at.to_str()}],
-    });
-    claude_accounts::observe_usage_panel(&fixture.state, label, &panel);
-  }
-
   /// Holds `label` out of every model for an authentication refused at `now`, for the default cooldown.
   fn refuse_auth(fixture: &PoolFixture, label: &str, now: UtcDateTime) {
     let option = fixture.cfg.backends.options[0].clone();
     claude_pool::record_auth_failure(&fixture.pool, &fixture.cfg, &option, label, now).unwrap();
   }
 
-  fn choose_turn_account(
-    fixture: &PoolFixture,
-    meta: &SessionMetadata,
-    last_request_at: Option<UtcDateTime>,
-    now: Option<UtcDateTime>,
-    running_turns: &[SessionMetadata],
-    is_resuming: bool,
-    run_id: &str,
-  ) -> anyhow::Result<(Option<charliebot_core::accounts::ClaudeAccount>, bool, Option<Arc<ReservationHandle>>)> {
-    let option = fixture.cfg.backends.options[0].clone();
-    let chosen = claude_pool::choose_turn(
-      &fixture.pool,
-      &fixture.cfg,
-      &fixture.state,
-      &option,
-      meta,
-      last_request_at,
-      is_resuming,
-      running_turns,
-      run_id,
-      claude_accounts::now_or(now),
-    )?;
-    Ok(match chosen {
-      Ok((placement, cold)) => (Some(placement.account), cold, Some(placement.handle)),
-      Err(_) => (None, false, None),
-    })
-  }
   fn context(
     cfg: Arc<charliebot_core::config::CharlieBotConfig>,
     session_id: &str,
@@ -514,10 +472,6 @@ mod tests {
       .unwrap();
   }
 
-  async fn record_hook_entry(arrivals: Arc<AtomicUsize>, seen: Arc<std::sync::Mutex<Vec<usize>>>) {
-    seen.lock().unwrap().push(arrivals.fetch_add(1, Ordering::SeqCst) + 1);
-  }
-
   #[test]
   fn selection_rejects_a_turn_context_without_running_turns() {
     let error = read_running_turns(None).unwrap_err();
@@ -536,223 +490,8 @@ mod tests {
     assert!(claude_accounts::transcript_lineage_split(&old, &newest).unwrap());
   }
 
-  #[test]
-  fn in_place_account_label_is_busy_without_recording_it_first() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let account_a = root.path().join("account-a");
-    let account_b = root.path().join("account-b");
-    account_credentials(&account_a);
-    account_credentials(&account_b);
-    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
-    let mut running = SessionMetadata::new("running", "Running", TaskProfile::Manager);
-    claude_metadata::set_account(&mut running, Some("a"));
-    let running = Arc::new(std::sync::Mutex::new(running));
-    let running_turns = {
-      let running = Arc::clone(&running);
-      Arc::new(move || vec![running.lock().unwrap().clone()]) as RunningTurnsFn
-    };
-    let current = SessionMetadata::new("current", "Current", TaskProfile::Manager);
-
-    let (chosen, _, _) = choose_turn_account(&fixture, &current, None, None, &running_turns(), false, "run").unwrap();
-
-    assert_eq!(chosen.unwrap().label, "b");
-  }
-
-  #[test]
-  fn choose_turn_account_replays_the_2026_10_19_line_bounce() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let labels = ["main", "ext-1", "ext-2", "ext-3", "ext-4", "invite-1"];
-    let directories = labels.map(|label| root.path().join(label));
-    for directory in &directories {
-      account_credentials(directory);
-    }
-    let accounts =
-      labels.iter().zip(&directories).map(|(label, directory)| (*label, directory.as_path())).collect::<Vec<_>>();
-    let fixture = owners(&home, &accounts);
-    let now = UtcDateTime::parse("2026-10-19T23:23:37Z").unwrap();
-    let readings =
-      [("ext-3", 0.07), ("invite-1", 0.23), ("ext-4", 0.47), ("ext-1", 0.73), ("main", 0.96), ("ext-2", 0.90)];
-    let resets_at = UtcDateTime::parse("2026-10-20T02:23:37Z").unwrap();
-    for (label, utilization) in readings {
-      let info = serde_json::json!({"unifiedWindows":{"five_hour":{"utilization":utilization}}});
-      observe(&fixture, label, &info, now);
-      observe_panel(&fixture, label, utilization, resets_at, now);
-    }
-    let running = ["ext-3", "invite-1", "ext-4", "ext-1", "main"]
-      .into_iter()
-      .enumerate()
-      .map(|(index, label)| {
-        let mut holder = SessionMetadata::new(format!("other-{index}"), "Other", TaskProfile::Manager);
-        claude_metadata::set_account(&mut holder, Some(label));
-        holder
-      })
-      .collect::<Vec<_>>();
-    let mut current = SessionMetadata::new("current", "Current", TaskProfile::Manager);
-    claude_metadata::set_account(&mut current, Some("ext-4"));
-    let last_request = UtcDateTime::parse("2026-10-19T23:13:37Z").unwrap();
-
-    let (chosen, cold, _) =
-      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &running, true, "run").unwrap();
-
-    assert_eq!(chosen.map(|account| account.label), Some("ext-3".to_string()));
-    assert!(!cold);
-  }
-
-  /// A turn that opens a fresh conversation picks even though its recorded login is warm and under the line. A turn
-  /// that resumes the conversation keeps the login, and its placement holds a handle.
-  #[test]
-  fn a_fresh_conversation_picks_even_when_the_kept_login_is_warm_and_under_the_line() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let account_a = root.path().join("account-a");
-    let account_b = root.path().join("account-b");
-    account_credentials(&account_a);
-    account_credentials(&account_b);
-    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
-    let now = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
-    // "a" is warm (a request ten minutes ago) and under the line, but six runs hold all of its five-hour headroom.
-    let info =
-      serde_json::json!({"unifiedWindows":{"five_hour":{"utilization":0.70},"seven_day":{"utilization":0.10}}});
-    observe(&fixture, "a", &info, now);
-    let slot = claude_pool::login_slot(&fixture.cfg.backends.options[0], "a");
-    let _holds = (0..6)
-      .map(|index| claude_pool::reserve(&fixture.pool, &fixture.cfg, &slot, &format!("run-{index}"), now).unwrap())
-      .collect::<Vec<_>>();
-    let mut current = SessionMetadata::new("current", "Current", TaskProfile::Manager);
-    claude_metadata::set_account(&mut current, Some("a"));
-    let last_request = UtcDateTime::parse("2025-01-01T11:50:00Z").unwrap();
-
-    let (chosen, cold, _) =
-      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &[], false, "turn-run").unwrap();
-    assert_eq!(chosen.unwrap().label, "b", "a fresh conversation picks even though the kept login qualifies");
-    assert!(!cold);
-
-    let (kept, cold, handle) =
-      choose_turn_account(&fixture, &current, Some(last_request), Some(now), &[], true, "turn-run").unwrap();
-    assert_eq!(kept.unwrap().label, "a", "a resuming turn keeps its login");
-    assert!(!cold);
-    assert!(handle.is_some(), "the kept placement holds a handle");
-  }
-
-  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-  async fn concurrent_placements_choose_distinct_accounts() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let account_a = root.path().join("account-a");
-    let account_b = root.path().join("account-b");
-    account_credentials(&account_a);
-    account_credentials(&account_b);
-    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
-    let cfg = Arc::clone(&fixture.cfg);
-    let state = Arc::clone(&fixture.state);
-    let metadata_a = Arc::new(std::sync::Mutex::new(SessionMetadata::new("turn-a", "A", TaskProfile::Manager)));
-    let metadata_b = Arc::new(std::sync::Mutex::new(SessionMetadata::new("turn-b", "B", TaskProfile::Manager)));
-    let running_a: RunningTurnsFn = {
-      let metadata_b = Arc::clone(&metadata_b);
-      Arc::new(move || vec![metadata_b.lock().unwrap().clone()])
-    };
-    let running_b: RunningTurnsFn = {
-      let metadata_a = Arc::clone(&metadata_a);
-      Arc::new(move || vec![metadata_a.lock().unwrap().clone()])
-    };
-    let mut ctx_a = context(cfg.clone(), "turn-a", None, None, running_a, record_account());
-    let mut ctx_b = context(cfg, "turn-b", None, None, running_b, record_account());
-    ctx_a.session_meta = Arc::clone(&metadata_a);
-    ctx_b.session_meta = Arc::clone(&metadata_b);
-    let arrivals = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(2));
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let pool = Arc::clone(&fixture.pool);
-    let placement_a = {
-      let state = Arc::clone(&state);
-      let pool = Arc::clone(&pool);
-      let arrivals = Arc::clone(&arrivals);
-      let barrier = Arc::clone(&barrier);
-      let seen = Arc::clone(&seen);
-      tokio::spawn(async move {
-        barrier.wait().await;
-        place_turn_with_hook(&state, &pool, &ctx_a, None, None, None, None, record_hook_entry(arrivals, seen))
-          .await
-          .unwrap()
-      })
-    };
-    let placement_b = {
-      let state = Arc::clone(&state);
-      let pool = Arc::clone(&pool);
-      let arrivals = Arc::clone(&arrivals);
-      let barrier = Arc::clone(&barrier);
-      let seen = Arc::clone(&seen);
-      tokio::spawn(async move {
-        barrier.wait().await;
-        place_turn_with_hook(&state, &pool, &ctx_b, None, None, None, None, record_hook_entry(arrivals, seen))
-          .await
-          .unwrap()
-      })
-    };
-    let account_a = placement_a.await.unwrap();
-    let account_b = placement_b.await.unwrap();
-    assert_ne!(account_a.account.label, account_b.account.label);
-    let mut seen = seen.lock().unwrap().clone();
-    seen.sort_unstable();
-    assert_eq!(seen, [1, 2]);
-  }
-
-  #[tokio::test]
-  async fn newer_transcript_refusal_adopts_holder_under_pool_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let account_a = root.path().join("account-a");
-    let account_b = root.path().join("account-b");
-    account_credentials(&account_a);
-    account_credentials(&account_b);
-    let fixture = owners(&home, &[("a", &account_a), ("b", &account_b)]);
-    let cfg = Arc::clone(&fixture.cfg);
-    let state = Arc::clone(&fixture.state);
-    refuse_auth(&fixture, "a", UtcDateTime::now());
-    let source = account_a.join("projects/p/session-id.jsonl");
-    let destination = account_b.join("projects/p/session-id.jsonl");
-    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-    std::fs::write(&source, "same transcript\n").unwrap();
-    std::fs::write(&destination, "same transcript\n").unwrap();
-    std::fs::File::open(&source)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000)))
-      .unwrap();
-    std::fs::File::open(&destination)
-      .unwrap()
-      .set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000)))
-      .unwrap();
-    let account_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let record_account: RecordAccountFn = {
-      let state = Arc::clone(&state);
-      let account_calls = Arc::clone(&account_calls);
-      Arc::new(move |_| {
-        let state = Arc::clone(&state);
-        let account_calls = Arc::clone(&account_calls);
-        Box::pin(async move {
-          account_calls.lock().unwrap().push(state.pool_choice.try_lock().is_err());
-          Ok(())
-        })
-      })
-    };
-    let running_turns: RunningTurnsFn = Arc::new(Vec::new);
-    let ctx = context(cfg, "turn", Some("a"), Some("session-id"), running_turns, record_account);
-    tokio::time::timeout(
-      Duration::from_secs(5),
-      place_turn(&state, &fixture.pool, &ctx, Some("session-id"), None, None, None),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(claude_metadata::account_of(&session_metadata(&ctx)).as_deref(), Some("b"));
-    assert_eq!(*account_calls.lock().unwrap(), [true, false]);
-  }
-
-  /// Every login of the pool under its authentication-failure disable refuses the turn as an access refusal, and the
-  /// refusal names the earliest disable end rather than a quota reset.
+  /// The option's login under its authentication-failure disable refuses the turn as an access refusal, and the
+  /// refusal names that disable's end rather than a quota reset.
   #[tokio::test]
   async fn a_turn_with_no_usable_login_carries_the_refusal_and_the_earliest_recovery() {
     let root = tempfile::tempdir().unwrap();
@@ -766,7 +505,6 @@ mod tests {
     let state = Arc::clone(&fixture.state);
     let first = UtcDateTime::parse("2025-01-01T12:00:00Z").unwrap();
     refuse_auth(&fixture, "a", first);
-    refuse_auth(&fixture, "b", UtcDateTime::parse("2025-01-01T12:05:00Z").unwrap());
     let ctx = context(cfg, "turn", None, None, Arc::new(Vec::new), record_account());
 
     let refused = place_turn(&state, &fixture.pool, &ctx, None, None, None, Some(first))
@@ -775,32 +513,5 @@ mod tests {
 
     assert_eq!(refused.failure, MemberFailure::AccessRefused);
     assert_eq!(refused.resets_at, Some(UtcDateTime::parse("2025-01-01T12:30:00Z").unwrap()));
-  }
-
-  /// A relay whose next login is under its failure disable refuses with the same classification and recovery time.
-  #[tokio::test]
-  async fn a_relay_with_no_usable_login_carries_the_refusal_and_the_earliest_recovery() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let a = root.path().join("a");
-    let b = root.path().join("b");
-    account_credentials(&a);
-    account_credentials(&b);
-    let fixture = owners(&home, &[("a", &a), ("b", &b)]);
-    let cfg = Arc::clone(&fixture.cfg);
-    let state = Arc::clone(&fixture.state);
-    let failed = UtcDateTime::now();
-    refuse_auth(&fixture, "a", failed);
-    refuse_auth(&fixture, "b", failed);
-    let current = claude_accounts::account_by_label(&cfg, Some("a")).unwrap().unwrap();
-    let ctx = context(cfg, "turn", Some("a"), None, Arc::new(Vec::new), record_account());
-
-    let refused =
-      prepare_relay(&fixture.pool, &state, &ctx, &current, Some("session-id"), "quota_error", &HashSet::new(), 0)
-        .await
-        .expect_err("no login can take the relay");
-
-    assert_eq!(refused.failure, MemberFailure::AccessRefused);
-    assert_eq!(refused.resets_at, Some(UtcDateTime::from(failed.into_inner() + DEFAULT_COOLDOWN)));
   }
 }

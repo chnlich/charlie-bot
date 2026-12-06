@@ -1,4 +1,4 @@
-//! The Claude Code logins as account providers. Each login of `accounts.claude` is a slot of every `cc-claude` option.
+//! The Claude Code logins as account providers. Each `cc-claude` option is a slot of the one login it names (`account`).
 //!
 //! A login's usage comes from the observations the pool already keeps: the usage panel's windows and the live
 //! `rate_limit_event` stream. The provider starts no polling of its own.
@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::model_id;
 use charliebot_core::slot::QuotaBucketKey;
@@ -19,7 +20,39 @@ use charliebot_registry::usage::PANEL_SCOPE_LABEL;
 use serde_json::Value;
 
 use crate::claude_accounts::{self, ClaudeAccountState};
-use crate::login_dirs;
+use crate::{login_dirs, options};
+
+/// The config check that pins each `cc-claude` option to one login. With `accounts.claude` listing logins, every
+/// option names one of them; with none listed, no option names one. The error names the option id and the label.
+pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
+  let logins = cfg.accounts.claude.iter().map(|account| account.label.as_str()).collect::<Vec<_>>();
+  for option in cfg.backends.options.iter().filter(|option| option.backend_type == backend_types::CC_CLAUDE) {
+    let label = options::account(&option.type_fields)?;
+    match (label, logins.is_empty()) {
+      (None, false) => {
+        return Err(format!(
+          "backends.options: backend {:?} names no account; a cc-claude option names one of accounts.claude: {}",
+          option.id,
+          logins.join(", ")
+        ));
+      }
+      (Some(label), true) => {
+        return Err(format!(
+          "backends.options: backend {:?} names account {label:?}, but accounts.claude lists no login",
+          option.id
+        ));
+      }
+      (Some(label), false) if !logins.contains(&label.as_str()) => {
+        return Err(format!(
+          "backends.options: backend {:?} names account {label:?}, which accounts.claude does not list",
+          option.id
+        ));
+      }
+      (None, true) | (Some(_), false) => {}
+    }
+  }
+  Ok(())
+}
 
 /// The provider id of the Claude logins: the `provider` part of their quota bucket keys.
 const PROVIDER_ID: &str = "claude";
@@ -57,17 +90,18 @@ impl AccountProvider for ClaudeAccounts {
     PROVIDER_ID
   }
 
+  /// The option's one login, the `account` it names. An option with no login (no `accounts.claude`) lists none.
   fn accounts_for_option(
     &self,
     cfg: &CharlieBotConfig,
-    _option: &BackendOption,
+    option: &BackendOption,
   ) -> anyhow::Result<Vec<ProviderAccount>> {
-    Ok(
-      claude_accounts::pool(cfg)?
-        .into_iter()
-        .map(|account| ProviderAccount { label: account.label, config_dir: Some(PathBuf::from(account.config_dir)) })
-        .collect(),
-    )
+    let Some(label) = options::account(&option.type_fields).map_err(|message| anyhow!(message))? else {
+      return Ok(Vec::new());
+    };
+    let account = claude_accounts::account_by_label(cfg, Some(&label))?
+      .ok_or_else(|| anyhow!("backend {:?} names account {label:?}, which accounts.claude does not list", option.id))?;
+    Ok(vec![ProviderAccount { label, config_dir: Some(PathBuf::from(account.config_dir)) }])
   }
 
   /// A login constrains an option through its account-wide bucket and its model family's bucket. An option with no
@@ -139,9 +173,9 @@ impl AccountProvider for ClaudeAccounts {
     }))
   }
 
-  /// A run moves to another login of the same option without a new process unless it is a fixed-credential run.
-  fn can_hot_relay(&self, _option: &BackendOption, keyed: bool) -> bool {
-    !keyed
+  /// An option names one login, so a run cannot move to another login of that option.
+  fn can_hot_relay(&self, _option: &BackendOption, _keyed: bool) -> bool {
+    false
   }
 
   /// The login's five-hour window takes the herd reservation.
@@ -162,25 +196,32 @@ mod tests {
 
   use charliebot_agents::slot_scoring::Tier;
   use charliebot_agents::slot_selector::SelectionContext;
+  use charliebot_core::config::ConfigError;
   use charliebot_core::slot::Slot;
   use charliebot_registry::Registry;
   use serde_json::json;
 
   use super::*;
 
-  /// A config with a `fable` option (family `fable`) and a `haiku` option, over the given `accounts:` text.
-  fn config(accounts_yaml: &str) -> CharlieBotConfig {
+  /// Loads a config with `options` as its `backends.options` entries and `accounts_yaml` as its `accounts:` section.
+  fn load(options: &str, accounts_yaml: &str) -> Result<CharlieBotConfig, ConfigError> {
     let mut registry = Registry::new();
     registry.register_package("backends.claude_code", crate::register).unwrap();
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(
-      home.path().join("config.yaml"),
-      format!(
-        "backends:\n  options:\n    - {{id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1}}\n    - {{id: haiku, label: Haiku, type: cc-claude, model: claude-haiku-5-5}}\naccounts:\n{accounts_yaml}"
-      ),
-    )
-    .unwrap();
-    registry.load_config(home.path()).unwrap()
+    let accounts = if accounts_yaml.is_empty() { String::new() } else { format!("accounts:\n{accounts_yaml}") };
+    std::fs::write(home.path().join("config.yaml"), format!("backends:\n  options:\n{options}{accounts}")).unwrap();
+    registry.load_config(home.path())
+  }
+
+  /// A `fable` option (family `fable`) on login `main` and a `haiku` option on login `ext-1`.
+  const TWO_OPTIONS: &str = concat!(
+    "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: main}\n",
+    "    - {id: haiku, label: Haiku, type: cc-claude, model: claude-haiku-5-5, account: ext-1}\n",
+  );
+
+  /// A config with `TWO_OPTIONS` over the given `accounts:` text.
+  fn config(accounts_yaml: &str) -> CharlieBotConfig {
+    load(TWO_OPTIONS, accounts_yaml).unwrap()
   }
 
   fn provider() -> (ClaudeAccounts, Arc<ClaudeAccountState>) {
@@ -201,19 +242,72 @@ mod tests {
   }
 
   #[test]
-  fn every_login_of_accounts_claude_expands_under_its_own_config_dir() {
+  fn an_option_expands_to_exactly_the_login_it_names() {
     let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cfg = config(&accounts_yaml(main.path(), ext.path()));
     let (provider, _) = provider();
-    let option = cfg.get_backend_option("fable").unwrap();
-    let accounts = provider.accounts_for_option(&cfg, option).unwrap();
+    let fable = cfg.get_backend_option("fable").unwrap();
     assert_eq!(
-      accounts,
-      [
-        ProviderAccount { label: "main".into(), config_dir: Some(main.path().to_path_buf()) },
-        ProviderAccount { label: "ext-1".into(), config_dir: Some(ext.path().to_path_buf()) },
-      ]
+      provider.accounts_for_option(&cfg, fable).unwrap(),
+      [ProviderAccount { label: "main".into(), config_dir: Some(main.path().to_path_buf()) }]
     );
+    let haiku = cfg.get_backend_option("haiku").unwrap();
+    assert_eq!(
+      provider.accounts_for_option(&cfg, haiku).unwrap(),
+      [ProviderAccount { label: "ext-1".into(), config_dir: Some(ext.path().to_path_buf()) }]
+    );
+  }
+
+  #[test]
+  fn a_cc_claude_option_without_an_account_fails_the_config_check_by_its_id() {
+    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1}\n";
+    let error = load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
+    assert!(error.0.contains("\"fable\"") && error.0.contains("names no account"), "{error}");
+    assert!(error.0.contains("main"), "the message names the logins: {error}");
+  }
+
+  #[test]
+  fn an_account_label_that_accounts_claude_does_not_list_fails_the_config_check_by_its_id() {
+    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: ghost}\n";
+    let error = load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
+    assert!(error.0.contains("\"fable\"") && error.0.contains("\"ghost\""), "{error}");
+  }
+
+  #[test]
+  fn an_account_fails_the_config_check_when_no_login_is_listed() {
+    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, account: main}\n";
+    let error = load(options, "").unwrap_err();
+    assert!(error.0.contains("\"fable\"") && error.0.contains("lists no login"), "{error}");
+  }
+
+  #[test]
+  fn a_cc_claude_option_with_no_login_listed_carries_no_account() {
+    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1}\n";
+    let cfg = load(options, "").unwrap();
+    let (provider, _) = provider();
+    let fable = cfg.get_backend_option("fable").unwrap();
+    assert!(provider.accounts_for_option(&cfg, fable).unwrap().is_empty());
+  }
+
+  #[test]
+  fn a_pool_of_single_login_options_passes_the_config_check() {
+    let config = "backends:
+  pools:
+    - {id: pool, label: Pool, rule: rotate, members: [opt-a, opt-b]}
+  options:
+    - {id: opt-a, label: A, type: cc-claude, model: claude-fable-5-1, account: account-a}
+    - {id: opt-b, label: B, type: cc-claude, model: claude-fable-5-1, account: account-b}
+accounts:
+  claude:
+    - {label: account-a, config_dir: /synthetic/a}
+    - {label: account-b, config_dir: /synthetic/b}
+";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    let mut registry = Registry::new();
+    registry.register_package("backends.claude_code", crate::register).unwrap();
+    let cfg = registry.load_config(home.path()).unwrap();
+    assert_eq!(cfg.backends.pool("pool").unwrap().members.len(), 2);
   }
 
   #[test]
@@ -393,12 +487,12 @@ mod tests {
   }
 
   #[test]
-  fn the_claude_provider_hot_relays_only_unkeyed_runs_and_reserves_its_five_hour_headroom() {
+  fn the_claude_provider_does_not_hot_relay_and_reserves_its_five_hour_headroom() {
     let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cfg = config(&accounts_yaml(main.path(), ext.path()));
     let (provider, _) = provider();
     let fable = cfg.get_backend_option("fable").unwrap();
-    assert!(provider.can_hot_relay(fable, false));
+    assert!(!provider.can_hot_relay(fable, false));
     assert!(!provider.can_hot_relay(fable, true));
     assert!(provider.reserves_five_hour_headroom());
     assert_eq!(provider.provider_id(), "claude");

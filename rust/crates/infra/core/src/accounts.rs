@@ -1,8 +1,8 @@
 //! The `accounts:` config section: the personal-subscription logins that the backends run under.
 //!
-//! `accounts.claude` lists the Claude Code logins, every one of them a slot of each `cc-claude` option, and
-//! `accounts.claude_compaction` holds the master session's compaction thresholds. The loader refuses a list whose
-//! labels or config directories repeat.
+//! `accounts.claude` lists the Claude Code logins. Each `cc-claude` option names the one login it runs on, and a pool of
+//! options chooses between logins. `accounts.claude_compaction` holds the master session's compaction thresholds. The
+//! loader refuses a list whose labels or config directories repeat.
 
 use std::collections::HashSet;
 
@@ -17,7 +17,7 @@ pub const ACCOUNTS_SECTION_KEY: &str = "accounts";
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeAccount {
-  /// The account's name, which a slot of an option names.
+  /// The account's name, which the `account` of a `cc-claude` option names.
   pub label: String,
   /// The account's Claude config directory, `~` expanded. The account can log in while this directory's
   /// `.credentials.json` holds a `claudeAiOauth.accessToken`.
@@ -85,7 +85,7 @@ where
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountsConfig {
-  /// The accounts a host runs Claude Code under. Every `cc-claude` option selects among all of them.
+  /// The accounts a host runs Claude Code under. Each `cc-claude` option names one of them with its `account`.
   #[serde(default)]
   pub claude: Vec<ClaudeAccount>,
   /// The master session's compaction thresholds. A key the host omits takes the struct's default.

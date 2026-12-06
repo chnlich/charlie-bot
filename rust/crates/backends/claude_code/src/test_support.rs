@@ -71,10 +71,12 @@ pub fn accounts_yaml(accounts: &[(&str, &Path)]) -> String {
   format!("accounts:\n  claude:\n{rows}")
 }
 
-/// The `config.yaml` of a Claude home with the one `fable` option and `accounts` as `accounts.claude`.
+/// The `config.yaml` of a Claude home with the one `fable` option and `accounts` as `accounts.claude`. The option names
+/// the first login, which is the only login it can run on.
 pub fn claude_config(accounts: &[(&str, &Path)]) -> String {
+  let account = accounts.first().map(|(label, _)| format!("\n      account: {label}")).unwrap_or_default();
   format!(
-    "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: synthetic-claude\n{}",
+    "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: synthetic-claude{account}\n{}",
     accounts_yaml(accounts)
   )
 }

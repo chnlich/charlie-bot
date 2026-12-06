@@ -709,7 +709,7 @@ mod tests {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let body = if with_login {
-      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: /synthetic/account-a\n"
+      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n      account: acct-a\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: /synthetic/account-a\n"
     } else {
       "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n"
     };

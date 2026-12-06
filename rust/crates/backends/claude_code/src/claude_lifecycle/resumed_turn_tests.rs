@@ -1,5 +1,5 @@
-// A resumed manager turn continues on the login its survivor process ran on: the lifecycle chooses no login for it, and
-// moves no transcript.
+// A resumed manager turn runs on its option's login. Its survivor transcript is copied there when the survivor ran under
+// a different login.
 
 use time::Duration;
 
@@ -18,14 +18,14 @@ fn holds_transcript(directory: &Path, session_id: &str) -> bool {
   directory.join("projects/work").join(format!("{session_id}.jsonl")).exists()
 }
 
-/// Two logins: `survivor`, in overflow with one run's reservation on it, and `fresh`, below the line. Returns the fixture,
-/// the two config directories and the reservation that keeps `survivor` in overflow.
+/// The option names `fresh`; `survivor` holds the transcript and is in overflow with one other run's reservation.
+/// Returns the fixture, both config directories and the reservation that keeps `survivor` in overflow.
 fn survivor_fixture(root: &Path) -> (PoolFixture, PathBuf, PathBuf, Arc<charliebot_agents::slot_reservation::ReservationHandle>) {
   let survivor = root.join("survivor");
   let fresh = root.join("fresh");
   account_credentials(&survivor);
   account_credentials(&fresh);
-  let fixture = owners(&root.join("home"), &[("survivor", &survivor), ("fresh", &fresh)]);
+  let fixture = owners(&root.join("home"), &[("fresh", &fresh), ("survivor", &survivor)]);
   let now = UtcDateTime::now();
   let reset = UtcDateTime::from(now.into_inner() + Duration::hours(3));
   let info = json!({"unifiedWindows": {"five_hour": {"utilization": 0.97}}, "resetsAt": reset.into_inner().unix_timestamp() as f64});
@@ -44,7 +44,7 @@ fn survivor_fixture(root: &Path) -> (PoolFixture, PathBuf, PathBuf, Arc<charlieb
 }
 
 #[tokio::test]
-async fn a_resumed_turn_pins_to_its_survivor_login_and_moves_no_transcript() {
+async fn a_resumed_turn_runs_on_its_option_login_and_copies_the_survivor_transcript() {
   let root = tempfile::tempdir().unwrap();
   let (fixture, survivor, fresh, _hold) = survivor_fixture(root.path());
   write_transcript(&survivor, SESSION);
@@ -54,34 +54,18 @@ async fn a_resumed_turn_pins_to_its_survivor_login_and_moves_no_transcript() {
 
   let launch = lifecycle.place(&ctx).await.unwrap();
 
-  assert_eq!(launch.account_label.as_deref(), Some("survivor"));
-  assert!(holds_transcript(&survivor, SESSION), "the transcript stays where the survivor ran");
-  assert!(!holds_transcript(&fresh, SESSION), "no transcript is moved to the healthy login");
-  assert_eq!(claude_metadata::account_of(&ctx.session_meta.lock().unwrap()).as_deref(), Some("survivor"));
+  assert_eq!(launch.account_label.as_deref(), Some("fresh"));
+  assert!(holds_transcript(&survivor, SESSION), "the source transcript stays on the survivor's login");
+  assert!(holds_transcript(&fresh, SESSION), "a copy goes to the option's login");
+  assert_eq!(claude_metadata::account_of(&ctx.session_meta.lock().unwrap()).as_deref(), Some("fresh"));
   let pooled = ClaudeCodeLifecycle::pooled_state(&launch).unwrap();
-  assert_eq!(pooled.account.label, "survivor");
-  assert!(lifecycle.watch(&ctx, &launch).is_some(), "the relay watch attaches to the pinned login");
+  assert_eq!(pooled.account.label, "fresh");
+  assert!(lifecycle.watch(&ctx, &launch).is_some(), "the lifecycle watch attaches to the option's login");
   let now = UtcDateTime::now();
   let reserved = fixture.pool.reservations().reserved_headroom(&account_bucket("survivor", claude_accounts::ALL_MODELS), now);
-  assert!((reserved - 2.0 * charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN).abs() < 1e-12);
+  assert!((reserved - charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN).abs() < 1e-12);
   let on_fresh = fixture.pool.reservations().reserved_headroom(&account_bucket("fresh", claude_accounts::ALL_MODELS), now);
-  assert_eq!(on_fresh, 0.0, "the resumed run reserves no other login");
-}
-
-#[tokio::test]
-async fn a_turn_that_is_not_resumed_still_chooses_its_login_and_moves_the_transcript() {
-  let root = tempfile::tempdir().unwrap();
-  let (fixture, survivor, fresh, _hold) = survivor_fixture(root.path());
-  write_transcript(&survivor, SESSION);
-  let lifecycle = bound(&fixture);
-  let ctx = context(Arc::clone(&fixture.cfg), LaunchKind::Turn, Some("survivor"), Some(SESSION), Some(Arc::new(Vec::new)));
-  assert!(!ctx.resumed, "a fresh launch context is not a resumed turn");
-
-  let launch = lifecycle.place(&ctx).await.unwrap();
-
-  assert_eq!(launch.account_label.as_deref(), Some("fresh"));
-  // The move copies the transcript to the chosen login; the survivor's copy is retired when the turn ends.
-  assert!(holds_transcript(&fresh, SESSION), "the transcript moved to the chosen login");
+  assert!((on_fresh - charliebot_agents::slot_reservation::RESERVED_HEADROOM_PER_RUN).abs() < 1e-12);
 }
 
 #[tokio::test]

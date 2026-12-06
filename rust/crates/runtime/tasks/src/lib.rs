@@ -9,6 +9,7 @@ mod boot_marker;
 pub mod cold_read;
 pub mod cold_read_answer;
 mod cold_read_format;
+pub mod cold_read_opening;
 pub mod cold_read_optional;
 pub mod cold_read_trim;
 pub mod completion;

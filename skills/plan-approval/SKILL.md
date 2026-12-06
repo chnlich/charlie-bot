@@ -109,7 +109,11 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - External system writes follow the master prompt's External System Writes rule.
 - Before sharing, the understanding page passes its mechanical assertions, completes the Source Check of the file-server skill, and completes the Taste Check of the file-server skill when it holds an open decision. Its cold read runs after sharing, with the originating request as the trigger, per the Cold-Read Gate of the file-server skill.
 - The plan carries the understanding page's file path as a header meta chip;
-  section 1 states the goal in its own words.
+  section 1 states the goal in its own words, and each term in it is explained where it first appears. Terms the user
+  wrote pass.
+  `charliebot plan present` runs the opening check on a new lineage's first version and refuses each term a cold reader
+  cannot explain from section 1. `charliebot web status set` runs the same check on each linked page that is not a plan
+  page.
 - Page layers follow the canonical first-draft contract in `prompts/master.md` under
   "Explaining to the user" → "Length"; each divergence keeps its question, options, and consequences visible, with
   its full rationale in the folded explainer.

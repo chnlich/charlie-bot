@@ -9,8 +9,14 @@
   ],
   "cwd": "home/sessions/abc",
   "files": {
-    "home/config.yaml": "server:\n  port: {port}\n",
-    "home/sessions/abc/": ""
+    "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
+    "home/sessions/abc/": "",
+    "home/sessions/abc/artifacts/plan_01.html": "<section><p>The goal and reason are clear.</p></section>",
+    "repo/prompts/cold_read.md": "{file:prompts/cold_read.md}",
+    "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\nprintf '%s\\n' 'none'\n"
+  },
+  "env": {
+    "PATH": "{root}/bin"
   },
   "responses": [
     {

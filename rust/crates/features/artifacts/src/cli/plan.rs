@@ -22,6 +22,7 @@ use charliebot_store::metadata::BASE_BRANCH_FIELD;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
+use super::plan_opening;
 use crate::api;
 use crate::plan_diff;
 use crate::plans;
@@ -166,6 +167,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     Verb::List => json_out::print_result(&client::get(&route::fill(api::PLANS_PATH, &[session_id.as_str()]), None)?),
     Verb::Diff(args) => json_out::print_result(&build_diff(&session_id, &args, host)?),
     Verb::Present(args) => {
+      plan_opening::gate(host, &session_id, &args.file)?;
       let (title, file) = (args.title.clone(), args.file.clone());
       register(
         &session_id,

@@ -3,5 +3,6 @@
 
 pub mod artifact;
 pub mod plan;
+mod plan_opening;
 pub mod publish;
 mod wrap;

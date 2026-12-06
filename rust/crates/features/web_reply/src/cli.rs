@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cold_read_record;
 use crate::now_claim;
+use crate::opening_gate;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, REPLY_PATH, REPLY_UNREAD_PATH, STATUS_CONFIRM_PATH, STATUS_PATH,
   STATUS_UNREAD_PATH,
@@ -260,6 +261,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   if !unread.is_empty() {
     gate_fork_assertions(host, unread)?;
     gate_optional_items(host, unread)?;
+    opening_gate::gate(host, &session_id, unread)?;
   }
   let mut now_findings = Vec::new();
   let mut now_claims = Vec::new();

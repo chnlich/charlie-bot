@@ -44,6 +44,8 @@ pub const SETTLE_QUESTIONS_SECTION: &str = "settle_questions";
 /// The Remaining prompt pair under `prompts/cold_read.md`.
 pub const REMAINING_SYSTEM_SECTION: &str = "remaining_system_prompt";
 pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
+const OPENING_SYSTEM_SECTION: &str = "opening_system_prompt";
+const OPENING_QUESTIONS_SECTION: &str = "opening_questions";
 /// The question counts of the Now-status and web-reply prompt pairs.
 pub const NOW_QUESTION_COUNT: usize = 2;
 pub const REPLY_QUESTION_COUNT: usize = 3;
@@ -58,6 +60,7 @@ pub const ASK_OPTIONAL: &str = "ask_optional";
 pub const SETTLE: &str = "settle";
 pub const REMAINING: &str = "remaining";
 pub const NOW: &str = "now";
+pub const OPENING: &str = "opening";
 
 /// What a caller does with a cold read's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +87,7 @@ pub struct ColdReadRow {
 }
 
 /// The registry: every command-side cold read, one row each.
-pub const REGISTRY: [ColdReadRow; 7] = [
+pub const REGISTRY: [ColdReadRow; 8] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -125,6 +128,12 @@ pub const REGISTRY: [ColdReadRow; 7] = [
     name: NOW,
     system_section: NOW_SYSTEM_SECTION,
     questions_section: NOW_QUESTIONS_SECTION,
+    refusal: RefusalRule::RefuseOnFindings,
+  },
+  ColdReadRow {
+    name: OPENING,
+    system_section: OPENING_SYSTEM_SECTION,
+    questions_section: OPENING_QUESTIONS_SECTION,
     refusal: RefusalRule::RefuseOnFindings,
   },
 ];
@@ -879,6 +888,7 @@ mod tests {
       (SETTLE, RefusalRule::RequireRecordSinceInput),
       (REMAINING, RefusalRule::RequireRecordSinceInput),
       (NOW, RefusalRule::RefuseOnFindings),
+      (OPENING, RefusalRule::RefuseOnFindings),
     ];
     assert_eq!(REGISTRY.len(), expected.len());
     let expected_and_registered = expected.into_iter().zip(REGISTRY.iter());

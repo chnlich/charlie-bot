@@ -85,3 +85,12 @@ tool call or result is cut in the middle, and the cut is marked with its size. W
 Remaining list, the set that carries the prospective list replaced it. You have no other context. Answer the one
 question below in the session's own language:
 Remaining: does the Remaining list show every milestone change in this turn's events, and does each item name only open work? A milestone change is one of these: a milestone was reached, dropped or handed to another party; work on a milestone stopped; what a milestone waits on changed; a new milestone joined the path to the Goal. An item fails the second test when it states a milestone, or a part of one, as reached, finished, dropped or handed to another party. An item that cites a finished milestone only as the reason its open work waits passes the second test, for example 「上线：等修复（已合入）进入发布」. An item also fails when its only open work is a decision, action or review that a Waiting on you item asks of the user, unless it is the last item, the Goal's completion condition. Answer yes, or no and name each missing change with its event and each item that fails.
+<!-- section: opening_system_prompt -->
+You are a careful cold reader. Judge the page's opening from that opening alone. Use USER WORDS only to recognize terms the user wrote; they pass without a page gloss. USER WORDS do not explain any other term.
+<!-- section: opening_questions -->
+You are reading one page's opening cold. The piped input has the opening's VISIBLE TEXT and a USER WORDS block with
+the latest user-authored message in this session. The reader has no other context. Judge each opening term from the
+VISIBLE TEXT alone, except that a term present in USER WORDS is the user's own and passes. A term the visible text
+explains where it first appears is explained, and it is not listed. List each remaining term the reader cannot explain:
+a coined label, task-specific acronym, internal name, opaque identifier or other unfamiliar term. Write each term,
+quoted verbatim, on its own line and nothing else. Write `none` alone when every term passes.

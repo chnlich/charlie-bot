@@ -66,6 +66,26 @@ pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Ve
   Ok(questions)
 }
 
+/// The terms of a term-list answer: one term per line, or a lone `none` line when no term is listed. Each line is one
+/// term, so a term's continuation line would be a term of its own. A `none` line beside a term conflicts and refuses
+/// the answer, and so does an answer with no line.
+pub fn parse_term_list(answer: &str) -> anyhow::Result<Vec<String>> {
+  let lines: Vec<&str> = answer.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+  anyhow::ensure!(!lines.is_empty(), "term-list answer is empty");
+  let none_count = lines.iter().filter(|line| line.trim_end_matches('.').eq_ignore_ascii_case("none")).count();
+  if none_count == lines.len() {
+    return Ok(Vec::new());
+  }
+  anyhow::ensure!(none_count == 0, "term-list answer conflicts: a none line beside terms; raw answer:\n{answer}");
+  let mut terms = Vec::with_capacity(lines.len());
+  for line in lines {
+    let term = line.trim_start_matches(['-', '•', '*']).trim();
+    anyhow::ensure!(!term.is_empty(), "term-list answer has a bullet with no term; raw answer:\n{answer}");
+    terms.push(term.to_string());
+  }
+  Ok(terms)
+}
+
 fn is_none_verdict(text: &str) -> bool {
   let end = text.find(['.', '!', '?', '。', '！', '？']).unwrap_or(text.len());
   let verdict = text[..end].trim();

@@ -16,8 +16,9 @@
  },
  "files": {
   "home/config.yaml": "server:\n  port: {port}\nbackends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [claude-light]}\n  calls:\n    worker: pool\n    improve: pool\n    verify: pool\n    review: pool\n    cold_read: pool\n    probe: pool\n    autoname: pool\n    triage: pool\n  options:\n    - id: claude-light\n      label: CC Light\n      type: cc-claude\n      model: claude-light-test\n",
-  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' '(1) none' ;;\n  *) printf '%s\\n' 'Keep the file page.' ;;\nesac\n",
-  "linked-page.html": "HOST-SERVED-PAGE-CONTENT",
+  "bin/claude": "#!/bin/sh\nprompt=$(/bin/cat)\ncase \"$prompt\" in\n  *\"USER WORDS\"*) printf '%s\\n' 'none' ;;\n  *\"Quote verbatim any phrase\"*) printf '%s\\n' '(1) none' ;;\n  *) printf '%s\\n' 'Keep the file page.' ;;\nesac\n",
+  "linked-page.html": "<section><p>The linked page explains what changes and why.</p></section>",
+  "repo/prompts/cold_read.md": "{file:prompts/cold_read.md}",
   "status.json": "{\"waiting\": [{\"text\": \"Should we use the file page?\", \"context\": \"The line is ready now. Options are keep or change; keep is recommended.\", \"link\": \"http://localhost:9443/absolute_filepath{root}/linked-page.html\"}, {\"text\": \"Should we use the remote page?\", \"context\": \"The review is open now. Options are merge or wait; wait is recommended.\", \"link\": \"https://code.example/example/project/pull/12\"}]}"
  },
  "responses": [

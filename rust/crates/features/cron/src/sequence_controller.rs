@@ -22,6 +22,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord, SequenceRef};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
+use charliebot_tasks::completion::SequenceCloseOutcome;
 use charliebot_tasks::handoff::HandoffSource;
 use chrono::{Datelike, TimeZone, Utc};
 use futures_util::future::BoxFuture;
@@ -625,7 +626,7 @@ async fn switch_failed_step(
     .await?
   {
     MemberSwitch::Exhausted(message) => {
-      deliver_boundary_report(tree, leaf_id, parent_id, task, &firing, "failed", &message).await?;
+      deliver_boundary_report(tree, leaf_id, parent_id, task, &firing, SequenceCloseOutcome::Failed, &message).await?;
       Ok(Some(BoundaryState::Finished))
     }
     MemberSwitch::Moved { member } => {
@@ -719,9 +720,17 @@ async fn reconcile_bound_firing(
         "Scheduled task '{}' stopped before relaunching step '{}': {conflict}.",
         task.name, steps[position].name
       );
-      return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, "failed", &summary)
-        .await
-        .map(|()| BoundaryState::Finished);
+      return deliver_boundary_report(
+        tree,
+        leaf_id,
+        parent.id.as_str(),
+        task,
+        firing,
+        SequenceCloseOutcome::Failed,
+        &summary,
+      )
+      .await
+      .map(|()| BoundaryState::Finished);
     }
     let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
     schedule_settle(tree.executor(), leaf_id.to_string(), run.id.clone(), prompt);
@@ -740,9 +749,17 @@ async fn reconcile_bound_firing(
         task.name,
         steps[last_position + 1].name
       );
-      return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, "failed", &summary)
-        .await
-        .map(|()| BoundaryState::Finished);
+      return deliver_boundary_report(
+        tree,
+        leaf_id,
+        parent.id.as_str(),
+        task,
+        firing,
+        SequenceCloseOutcome::Failed,
+        &summary,
+      )
+      .await
+      .map(|()| BoundaryState::Finished);
     }
     let position = last_position + 1;
     let backend = step_backend_id(steps[position].backend.as_deref(), &parent.backend);
@@ -752,9 +769,17 @@ async fn reconcile_bound_firing(
       StepMember::Exhausted(message) => {
         let summary =
           format!("Scheduled task '{}' stopped before launching step '{}': {message}", task.name, steps[position].name);
-        return deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, "failed", &summary)
-          .await
-          .map(|()| BoundaryState::Finished);
+        return deliver_boundary_report(
+          tree,
+          leaf_id,
+          parent.id.as_str(),
+          task,
+          firing,
+          SequenceCloseOutcome::Failed,
+          &summary,
+        )
+        .await
+        .map(|()| BoundaryState::Finished);
       }
     };
     let next = register_step_run(
@@ -794,7 +819,7 @@ async fn reconcile_bound_firing(
     last_outcome.as_deref().unwrap_or("None"),
     blocks.join("\n\n")
   );
-  deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, "failed", &summary)
+  deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, SequenceCloseOutcome::Failed, &summary)
     .await
     .map(|()| BoundaryState::Finished)
 }
@@ -842,7 +867,7 @@ async fn finish_successful_chain(
         error,
         blocks.join("\n\n")
       );
-      deliver_boundary_report(tree, leaf_id, parent_id, task, firing, "blocked", &blocked).await
+      deliver_boundary_report(tree, leaf_id, parent_id, task, firing, SequenceCloseOutcome::Blocked, &blocked).await
     }
   }
 }
@@ -853,7 +878,7 @@ async fn deliver_boundary_report(
   recipient: &str,
   task: &ScheduledTaskConfig,
   firing: &str,
-  outcome: &str,
+  outcome: SequenceCloseOutcome,
   summary: &str,
 ) -> anyhow::Result<()> {
   let source = tree.dispatch().report_source_event(leaf_id, "scheduled firing leaf")?;
@@ -866,7 +891,7 @@ async fn deliver_boundary_report(
         &guard,
         leaf_id,
         source,
-        outcome,
+        outcome.as_str(),
         summary,
         Some(&[firing_ref(task, firing)]),
         Some(recipient),
@@ -877,12 +902,12 @@ async fn deliver_boundary_report(
     tree.session_events().announce_appended_event(recipient, &report, epoch).await?;
     tree.dispatch().wake_parent(recipient, report).await?;
   }
-  if outcome == "failed"
+  if outcome == SequenceCloseOutcome::Failed
     && let Some(run_id) = tree.last_ended_run_id(leaf_id)?
   {
-    tree.completion().archive_unsuccessful_worker(leaf_id, &run_id, "failed").await?;
+    tree.completion().archive_unsuccessful_worker(leaf_id, &run_id, SequenceCloseOutcome::Failed.as_str()).await?;
   }
-  tracing::info!(task = %task.name, leaf = leaf_id, firing, outcome, created, "cron_sequence_report_delivered");
+  tracing::info!(task = %task.name, leaf = leaf_id, firing, outcome = outcome.as_str(), created, "cron_sequence_report_delivered");
   Ok(())
 }
 

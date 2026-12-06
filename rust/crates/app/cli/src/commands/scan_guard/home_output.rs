@@ -1,0 +1,206 @@
+//! Refuses new non-hidden home-directory entries named by guarded tool calls.
+
+use std::path::Path;
+
+use charliebot_core::event_types;
+use charliebot_core::paths;
+use regex::Regex;
+use serde_json::Value;
+
+pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
+  let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
+  let is_shell = tool == event_types::SHELL_TOOL;
+  let field = match tool {
+    event_types::SHELL_TOOL | "apply_patch" => "command",
+    event_types::WRITE_TOOL | event_types::EDIT_TOOL | event_types::MULTI_EDIT_TOOL => {
+      event_types::TOOL_INPUT_FILE_PATH
+    }
+    event_types::NOTEBOOK_EDIT_TOOL => "notebook_path",
+    _ => return Ok(None),
+  };
+  let input = event
+    .pointer(&format!("/tool_input/{field}"))
+    .and_then(Value::as_str)
+    .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
+  let home =
+    paths::process_home().ok_or_else(|| "the process home is not set".to_string())?.to_string_lossy().into_owned();
+  if tool == "apply_patch" {
+    let cwd = event
+      .get("cwd")
+      .and_then(Value::as_str)
+      .ok_or_else(|| "apply_patch hook input must include a string cwd".to_string())?;
+    for line in input.lines() {
+      if let Some(path) = ["*** Add File: ", "*** Update File: ", "*** Move to: "]
+        .into_iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        && let Some(reason) = check_file(path, Some(cwd), &home)?
+      {
+        return Ok(Some(reason));
+      }
+    }
+    return Ok(None);
+  }
+  if is_shell { check(input, &home, true) } else { check_file(input, event.get("cwd").and_then(Value::as_str), &home) }
+}
+
+fn check_file(path: &str, cwd: Option<&str>, home: &str) -> Result<Option<String>, String> {
+  if path.starts_with(['/', '~', '$']) {
+    return check_path(path, home);
+  }
+  let cwd = cwd.ok_or_else(|| "file hook input must include a string cwd for a relative path".to_string())?;
+  let absolute = Path::new(cwd).join(path);
+  let mut normalized = std::path::PathBuf::new();
+  for component in absolute.components() {
+    match component {
+      std::path::Component::ParentDir => {
+        normalized.pop();
+      }
+      component => normalized.push(component.as_os_str()),
+    }
+  }
+  check_path(&normalized.to_string_lossy(), home)
+}
+
+fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, String> {
+  if !is_shell {
+    return check_path(input, home);
+  }
+  let prefix = format!(r"(?:~|\$HOME|\$\{{HOME\}}|{})/", regex::escape(home.trim_end_matches('/')));
+  let pattern = Regex::new(&prefix).map_err(|error| format!("invalid home path pattern: {error}"))?;
+  for found in pattern.find_iter(input) {
+    let previous = input[..found.start()].chars().next_back();
+    if let Some(previous) = previous
+      && !previous.is_whitespace()
+      && !"=:'\"`([{;|&<>".contains(previous)
+    {
+      continue;
+    }
+    let quote = previous.filter(|character| *character == '\'' || *character == '"');
+    let mut path = found.as_str().to_string();
+    let mut characters = input[found.end()..].chars();
+    while let Some(character) = characters.next() {
+      if quote == Some(character)
+        || (quote.is_none() && (character.is_whitespace() || ";'\"`|&<>()".contains(character)))
+      {
+        break;
+      }
+      if character == '\\' && quote != Some('\'') {
+        if let Some(escaped) = characters.next() {
+          path.push(escaped);
+        }
+      } else {
+        path.push(character);
+      }
+    }
+    if let Some(reason) = check_path(&path, home)? {
+      return Ok(Some(reason));
+    }
+  }
+  Ok(None)
+}
+
+fn check_path(path: &str, home: &str) -> Result<Option<String>, String> {
+  let absolute = format!("{}/", home.trim_end_matches('/'));
+  let Some(rest) =
+    ["~/", "$HOME/", "${HOME}/", absolute.as_str()].into_iter().find_map(|prefix| path.strip_prefix(prefix))
+  else {
+    return Ok(None);
+  };
+  let first = rest.split_once('/').map_or(rest, |(first, _)| first);
+  if first.is_empty() || first.starts_with('.') {
+    return Ok(None);
+  }
+  let target = Path::new(home).join(first);
+  match target.symlink_metadata() {
+    Ok(_) => Ok(None),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(format!(
+      "Refused home path {path}: put disposable files in /tmp, files kept for a few days in \
+       ~/scripts/<YYYYMMDD>_<slug>/, and long-term files in the session directory."
+    ))),
+    Err(error) => Err(format!("cannot inspect {}: {error}", target.display())),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io::Cursor;
+
+  use super::*;
+  use serde_json::json;
+
+  fn hook(event: Value) -> Option<Value> {
+    let mut output = Vec::new();
+    super::super::run(Cursor::new(event.to_string()), &mut output).unwrap();
+    if output.is_empty() { None } else { Some(serde_json::from_slice(&output).unwrap()) }
+  }
+
+  #[test]
+  fn home_output_refusals_reach_the_hook_decision() {
+    let home = std::env::var("HOME").unwrap();
+    let path = format!("{home}/scratch-r1203/target");
+    if !Path::new(&home).join("scratch-r1203").exists() {
+      let decision = hook(json!({"tool_name": "Bash", "tool_input": {
+        "command": format!("mkdir -p {path}")}, "cwd": home}))
+      .unwrap();
+      let reason = decision["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+      for expected in [path.as_str(), "/tmp", "~/scripts/<YYYYMMDD>_<slug>/", "session directory"] {
+        assert!(reason.contains(expected));
+      }
+    }
+    let filename = format!("~/charliebot-guard-test-{}.md", std::process::id());
+    for (tool, field) in
+      [("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")]
+    {
+      let decision = hook(json!({"tool_name": tool, "tool_input": {(field): filename}})).unwrap();
+      assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+    }
+    let nested_filename = format!("~/charliebot-guard-test-{}/target/file.md", std::process::id());
+    let decision = hook(json!({"tool_name": "Write", "tool_input": {"file_path": nested_filename}})).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+    let existing = format!("{home}/.cache/existing.md");
+    assert!(hook(json!({"tool_name": "Write", "tool_input": {"file_path": existing}})).is_none());
+    let patch = format!("*** Begin Patch\n*** Add File: {filename}\n+test\n*** End Patch");
+    let decision = hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+    let patch = "*** Begin Patch\n*** Add File: newfile.md\n+test\n*** End Patch";
+    assert!(hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).is_some());
+    let patch = format!(
+      "*** Begin Patch\n*** Update File: {home}/.cache/old\n*** Move to: {filename}\n@@\n-a\n+b\n*** End Patch"
+    );
+    assert!(hook(json!({"tool_name": "apply_patch", "tool_input": {"command": patch}, "cwd": home})).is_some());
+  }
+
+  #[test]
+  fn home_paths_follow_lifetime_boundary() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().to_str().unwrap();
+    std::fs::create_dir(Path::new(home).join("scripts")).unwrap();
+    std::fs::create_dir(Path::new(home).join("workspace")).unwrap();
+    std::fs::create_dir(Path::new(home).join("existing folder")).unwrap();
+    for path in [
+      format!("{home}/scratch-r1203/target"),
+      "~/scratch-r1203/target".to_string(),
+      "$HOME/scratch-r1203/target".to_string(),
+      "${HOME}/scratch-r1203/target".to_string(),
+    ] {
+      let reason = check(&format!("mkdir -p {path}"), home, true).unwrap().unwrap();
+      for expected in [path.as_str(), "/tmp", "~/scripts/<YYYYMMDD>_<slug>/", "session directory"] {
+        assert!(reason.contains(expected), "{reason}");
+      }
+    }
+    assert!(check("~/newfile.md", home, false).unwrap().is_some());
+    assert!(check("~/new file.md", home, false).unwrap().is_some());
+    assert!(check("~/scratch-r1203/target/file.md", home, false).unwrap().is_some());
+    for (input, shell) in [
+      ("~/workspace/file.md", false),
+      ("mkdir -p ~/scripts/20261206_x", true),
+      ("ls ~/scripts", true),
+      ("touch ~/.cache/x", true),
+      ("cat /tmp/x > /tmp/y", true),
+      ("ls '$HOME/existing folder'", true),
+      ("ls ~/existing\\ folder", true),
+    ] {
+      assert!(check(input, home, shell).unwrap().is_none(), "{input}");
+    }
+  }
+}

@@ -51,12 +51,12 @@ const MAX_ONE_SHOT_STDERR_BYTES: usize = 4 * 1024;
 /// The scan-guard and kill-guard `PreToolUse` hooks, and the foreground cap that rewrites each Bash command into the call
 /// entry, for a streaming run's Bash calls, given on the command line. The run passes
 /// `--dangerously-bypass-hook-trust` with them, because the hooks are charlie-bot's own commands and the run already
-/// bypasses approvals, so the hooks run without a review stop.
+/// bypasses approvals, so the hooks run without a review stop. The scan guard also checks apply_patch targets.
 fn bash_guard_hook_args() -> [String; 3] {
   [
     "--config".to_string(),
     format!(
-      r#"hooks.PreToolUse=[{{matcher="{}",hooks=[{{type="command",command="charliebot scan-guard"}},{{type="command",command="charliebot kill-guard"}},{{type="command",command="{}"}}]}}]"#,
+      r#"hooks.PreToolUse=[{{matcher="{}",hooks=[{{type="command",command="charliebot scan-guard"}},{{type="command",command="charliebot kill-guard"}},{{type="command",command="{}"}}]}},{{matcher="apply_patch",hooks=[{{type="command",command="charliebot scan-guard"}}]}}]"#,
       event_types::SHELL_TOOL,
       charliebot_agents::foreground::HOOK_COMMAND
     ),

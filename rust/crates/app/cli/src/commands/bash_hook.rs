@@ -1,6 +1,5 @@
-//! The `PreToolUse` hook I/O that the Bash guards share: one hook event on stdin, and one deny decision on stdout
-//! when a guard refuses the event's Bash command. The guards are `wait-guard`, `scan-guard` and `kill-guard`, and
-//! the backends register them under the `PreToolUse` event with matcher `Bash`.
+//! Shared `PreToolUse` hook I/O: one event on stdin and a deny decision on stdout when a guard refuses it.
+//! Bash guards use `run_bash_guard`; guards that also inspect file tools use `run_guard`.
 
 use std::io::{Read, Write};
 
@@ -14,9 +13,27 @@ use serde_json::{Value, json};
 /// the event and its command, and returns the reason to refuse it, or `None` to let it run. A refusal writes the deny
 /// decision that carries the reason.
 pub fn run_bash_guard<R: Read, W: Write>(
-  mut input: R,
+  input: R,
   output: &mut W,
   refuse: impl FnOnce(&Value, &str) -> Result<Option<&'static str>, String>,
+) -> Result<(), CliExit> {
+  run_guard(input, output, |event| {
+    if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {
+      return Ok(None);
+    }
+    let command = event
+      .pointer("/tool_input/command")
+      .and_then(Value::as_str)
+      .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
+    Ok(refuse(event, command)?.map(str::to_string))
+  })
+}
+
+/// Reads one hook event and writes the refusal returned by `refuse` as a deny decision.
+pub fn run_guard<R: Read, W: Write>(
+  mut input: R,
+  output: &mut W,
+  refuse: impl FnOnce(&Value) -> Result<Option<String>, String>,
 ) -> Result<(), CliExit> {
   let mut input_text = String::new();
   input
@@ -24,15 +41,8 @@ pub fn run_bash_guard<R: Read, W: Write>(
     .map_err(|error| CliExit::error(format!("could not read hook input: {error}")))?;
   let event: Value =
     serde_json::from_str(&input_text).map_err(|error| CliExit::error(format!("invalid hook JSON: {error}")))?;
-  if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {
-    return Ok(());
-  }
-  let command = event
-    .pointer("/tool_input/command")
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::error("Bash hook input must include a string tool_input.command"))?;
-  if let Some(reason) = refuse(&event, command).map_err(CliExit::error)? {
-    serde_json::to_writer(&mut *output, &deny_decision(reason))
+  if let Some(reason) = refuse(&event).map_err(CliExit::error)? {
+    serde_json::to_writer(&mut *output, &deny_decision(&reason))
       .map_err(|error| CliExit::error(format!("could not write hook output: {error}")))?;
     output.write_all(b"\n").map_err(|error| CliExit::error(format!("could not write hook output: {error}")))?;
   }

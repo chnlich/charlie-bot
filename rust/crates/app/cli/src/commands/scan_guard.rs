@@ -1,4 +1,4 @@
-//! The `PreToolUse` hook for unbounded scans in Bash commands, for Claude Code and codex.
+//! The `PreToolUse` hook for unbounded scans and new home-directory entries, for Claude Code and Codex.
 //! A refused scan is one of six shell-level forms. One is one process per session directory.
 //! Another is a search from `/`, `/home` or the home directory that neither limits depth nor
 //! prunes the session store. A third is a recursive search of the session store or a parent of
@@ -11,6 +11,7 @@
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
 
+mod home_output;
 mod shell;
 
 use std::ffi::OsString;
@@ -19,6 +20,7 @@ use std::sync::OnceLock;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::SESSIONS_DIR_NAME;
+use charliebot_core::event_types;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
@@ -30,7 +32,7 @@ use regex::{Captures, Regex};
 use serde_json::Value;
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, strip_quotes};
 
-use super::bash_hook::run_bash_guard;
+use super::bash_hook::run_guard;
 
 /// A recursive `grep`: `-r`, `-R` or `--recursive` among its options, alone or grouped with other flags. The
 /// command-word patterns match every `grep` and this checks the flag after the match, so the search patterns stay
@@ -140,7 +142,7 @@ impl ScanForm {
   }
 }
 
-/// Read one hook event and emit a deny decision when its Bash command holds an unbounded scan.
+/// Read one hook event and emit a deny decision for an unbounded scan or a new home-directory entry.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !args.is_empty() {
     return Err(CliExit::usage("scan-guard takes no arguments"));
@@ -149,13 +151,23 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
-  run_bash_guard(input, output, |event, command| {
+  run_guard(input, output, |event| {
+    if let Some(reason) = home_output::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    if event.get(event_types::TOOL_NAME).and_then(Value::as_str) != Some(event_types::SHELL_TOOL) {
+      return Ok(None);
+    }
+    let command = event
+      .pointer("/tool_input/command")
+      .and_then(Value::as_str)
+      .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
     let cwd = event
       .get("cwd")
       .and_then(Value::as_str)
       .ok_or_else(|| "Bash hook input must include a string cwd".to_string())?;
     let forms = scan_forms(command, cwd)?;
-    Ok(forms.first().map(|form| form.reason()))
+    Ok(forms.first().map(|form| form.reason().to_string()))
   })
 }
 

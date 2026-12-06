@@ -911,7 +911,7 @@ mod tests {
           r#"{{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"disableBundledSkills":true,"hooks":{{{}"#,
           r#","PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"charliebot wait-guard"}}"#,
           r#",{{"type":"command","command":"charliebot scan-guard"}}"#,
-          r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}}]}},"fastMode":true}}"#
+          r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}]}},"fastMode":true}}"#
         ),
         worker_session_start_json()
       )
@@ -981,7 +981,9 @@ mod tests {
           {"type": "command", "command": "charliebot kill-guard"},
           {"type": "command", "command": "charliebot foreground-cap"}
         ]
-      }])
+      }, {"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+        {"type": "command", "command": "charliebot scan-guard"}
+      ]}])
     );
     let per_result =
       serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": read_budget_command}]}]);
@@ -1007,7 +1009,9 @@ mod tests {
         {"type": "command", "command": "charliebot kill-guard"},
         {"type": "command", "command": "charliebot foreground-cap"}
       ]
-    }]);
+    }, {"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+      {"type": "command", "command": "charliebot scan-guard"}
+    ]}]);
     for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Review, RunKind::Iteration] {
       let settings =
         claude_launch::headless_claude_settings(run_kind, Some("manager-session"), Some("manager-run"), false, false)
@@ -1021,7 +1025,9 @@ mod tests {
         {"type": "command", "command": "charliebot kill-guard"},
         {"type": "command", "command": "charliebot foreground-cap"}
       ]
-    }]);
+    }, {"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+      {"type": "command", "command": "charliebot scan-guard"}
+    ]}]);
     let settings = claude_launch::headless_claude_settings(
       RunKind::ScheduledStep,
       Some("scheduled-session"),
@@ -1483,7 +1489,7 @@ mod tests {
         r#"{{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"disableBundledSkills":true,"hooks":{{{}"#,
         r#","PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"charliebot wait-guard"}}"#,
         r#",{{"type":"command","command":"charliebot scan-guard"}}"#,
-        r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}}]}}}}"#
+        r#",{{"type":"command","command":"charliebot kill-guard"}},{{"type":"command","command":"charliebot foreground-cap"}}]}},{{"matcher":"Write|Edit|MultiEdit|NotebookEdit","hooks":[{{"type":"command","command":"charliebot scan-guard"}}]}}]}}}}"#
       ),
       worker_session_start_json()
     );

@@ -130,6 +130,13 @@ Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
 
 <!-- section: remote_scratch -->
 ## Remote Scratch
+Place local outputs by their required lifetime:
+- Put disposable files in `/tmp`.
+- Put files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`.
+- Put files kept long term in the session directory.
+
+Do not create entries directly in the home directory. Continue using existing entries there.
+
 Your worktree lives on this host and the remote side mounts nothing from it, so work on a remote host needs a place of
 its own there. That place is one directory per run, named for the task by content:
 

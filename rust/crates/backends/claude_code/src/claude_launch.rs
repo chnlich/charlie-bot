@@ -76,7 +76,7 @@ pub fn compaction_context_hook_settings(session_id: &str, run_id: Option<&str>) 
 }
 
 /// The PreToolUse guards a headless Claude process runs under: wait-guard holds a run to its own tasks, scan-guard
-/// refuses whole-store searches, and kill-guard refuses name-based kills.
+/// refuses unbounded scans and new home entries, and kill-guard refuses name-based kills.
 #[derive(Clone, Copy)]
 struct PreToolUseGuards {
   wait_guard: bool,
@@ -112,10 +112,16 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
   }
   hooks.push(json!({"type": "command", "command": charliebot_agents::foreground::HOOK_COMMAND}));
   let event_hooks = settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
-  event_hooks.as_object_mut().expect("Claude hook settings are an object").insert(
-    PRE_TOOL_USE_HOOK_EVENT.to_string(),
-    json!([{"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks}]),
-  );
+  let mut entries = vec![json!({"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks})];
+  if guards.is_some_and(|guards| guards.scan_guard) {
+    entries.push(json!({"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+      {"type": "command", "command": "charliebot scan-guard"}
+    ]}));
+  }
+  event_hooks
+    .as_object_mut()
+    .expect("Claude hook settings are an object")
+    .insert(PRE_TOOL_USE_HOOK_EVENT.to_string(), json!(entries));
 }
 
 /// The read-budget hook entry: one command that checks this run's counted total on every tool

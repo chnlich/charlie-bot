@@ -332,8 +332,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
-  use crate::generate::generate;
-  use crate::manifest::{ManifestCronTask, ManifestSession};
+  use crate::manifest::ManifestCronTask;
   use crate::task_tree;
   use crate::{DATA_VERSION, DataVersion, Language, Shape};
 
@@ -549,20 +548,71 @@ mod tests {
     }
   }
 
-  /// Generates a home of `shape` with `sessions` sessions at `data_version` and returns what `check` finds on it. With
-  /// `unlisted`, a session directory that the manifest does not list is added beside the sessions.
-  fn check_generated_home(shape: Shape, data_version: DataVersion, sessions: usize, unlisted: bool) -> CheckOutcome {
+  /// The archived match sets that the search shape writes: 200, 200, 200 and 2 for its four queries.
+  const SEARCH_MATCH_SETS: usize = 602;
+
+  /// Writes one session directory whose metadata holds `metadata`. The check reads a directory's metadata and nothing
+  /// else of a session.
+  fn write_metadata(session_dir: &Path, metadata: &Value) {
+    fs::create_dir(session_dir).expect("a session directory");
+    fs::write(layout::metadata_path(session_dir), metadata.to_string()).expect("a metadata file");
+  }
+
+  /// Writes the files that `check` reads for a home of `shape`: a manifest of `listed` sessions, each session's
+  /// directory and metadata, and `match_sets` archived match sets in a search home. The check reads no event log, and
+  /// the manifest carries each session's newest message, so the home writes no log.
+  fn write_check_home(
+    home: &Path,
+    shape: Shape,
+    data_version: DataVersion,
+    listed: usize,
+    match_sets: usize,
+  ) -> Manifest {
+    fs::create_dir(home).expect("the home directory");
+    let sessions: Vec<ManifestSession> = (0..listed)
+      .map(|index| ManifestSession {
+        id: format!("s{index:03}"),
+        event_log_bytes: 1,
+        last_message: Some(format!("newest message {index}")),
+      })
+      .collect();
+    let manifest = Manifest {
+      data_version: Some(data_version.as_str().to_string()),
+      seed: 1,
+      session_count: listed,
+      event_log_bytes: listed as u64,
+      sessions,
+      shape,
+      language: Language::Mixed,
+      cron_tasks: Vec::new(),
+    };
+    for session in &manifest.sessions {
+      write_metadata(&home.join(&session.id), &json!({"name": session.id, "status": "active"}));
+    }
+    for index in 0..match_sets {
+      let metadata = json!({"name": format!("sidebar match {index:03}"), "status": "archived"});
+      write_metadata(&home.join(format!("set{index:03}")), &metadata);
+    }
+    let bytes = serde_json::to_vec(&manifest).expect("the manifest serializes");
+    fs::write(home.join(MANIFEST_NAME), bytes).expect("the manifest file");
+    manifest
+  }
+
+  /// Writes a home of `shape` as `write_check_home` describes it, adds a session directory that the manifest does not
+  /// list when `unlisted`, and returns what `check` finds on it.
+  fn check_home(
+    shape: Shape,
+    data_version: DataVersion,
+    listed: usize,
+    match_sets: usize,
+    unlisted: bool,
+  ) -> CheckOutcome {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    generate(&home, sessions, 1, shape, Language::Mixed, data_version).expect("the home");
+    let manifest = write_check_home(&home, shape, data_version, listed, match_sets);
     if unlisted {
-      let listed = Manifest::read(&home).expect("the manifest").sessions[0].id.clone();
-      let extra = home.join("unlisted-session");
-      fs::create_dir(&extra).expect("the unlisted directory");
-      let listed_metadata = layout::metadata_path(&home.join(listed));
-      fs::copy(listed_metadata, layout::metadata_path(&extra)).expect("the unlisted metadata");
+      write_metadata(&home.join("unlisted-session"), &json!({"name": "unlisted", "status": "active"}));
     }
-    let manifest = Manifest::read(&home).expect("the manifest");
     let server = FakeServer::start(Routes::of(&home, &manifest));
     check(&home, &server.url).expect("the check runs")
   }
@@ -570,21 +620,35 @@ mod tests {
   #[test]
   fn a_search_home_of_30_sessions_passes_the_check() {
     // The search shape adds 602 archived match sets to the 30 listed sessions: 632 session directories in all.
-    let outcome = check_generated_home(Shape::Search, DATA_VERSION, 30, false);
+    let outcome = check_home(Shape::Search, DATA_VERSION, 30, SEARCH_MATCH_SETS, false);
     assert!(matches!(outcome, CheckOutcome::Matches));
   }
 
   #[test]
   fn a_search_home_of_110_sessions_at_version_14_passes_the_check() {
-    // The generator writes versions 14 to 18, so no version 10 home can be generated here. The check reads no version,
-    // so the oldest generated version stands in: 110 listed sessions and 712 session directories.
-    let outcome = check_generated_home(Shape::Search, DataVersion::V14, 110, false);
+    // The generator writes versions 14 to 18, so the oldest of them stands for the home. The check reads no version:
+    // 110 listed sessions and 712 session directories.
+    let outcome = check_home(Shape::Search, DataVersion::V14, 110, SEARCH_MATCH_SETS, false);
     assert!(matches!(outcome, CheckOutcome::Matches));
   }
 
   #[test]
   fn a_default_home_with_an_unlisted_session_directory_fails_the_check() {
-    let outcome = check_generated_home(Shape::Default, DATA_VERSION, 30, true);
+    let outcome = check_home(Shape::Default, DATA_VERSION, 30, 0, true);
     assert!(matches!(outcome, CheckOutcome::Mismatches));
+  }
+
+  /// The generator's own 30-session search home, read back by `check`: the layout that `write_check_home` copies. Its
+  /// event logs take seconds to write, over the unit-test gate, so the test is ignored and runs with
+  /// `--run-ignored only`.
+  #[test]
+  #[ignore = "integration"]
+  fn the_generated_search_home_of_30_sessions_passes_the_check() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    crate::generate::generate(&home, 30, 1, Shape::Search, Language::Mixed, DATA_VERSION).expect("the search home");
+    let manifest = Manifest::read(&home).expect("the manifest");
+    let server = FakeServer::start(Routes::of(&home, &manifest));
+    assert!(matches!(check(&home, &server.url).expect("the check runs"), CheckOutcome::Matches));
   }
 }

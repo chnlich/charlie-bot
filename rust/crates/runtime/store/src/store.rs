@@ -34,6 +34,7 @@ use crate::metadata::{
 };
 use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
+use crate::session_records_gen::SessionRecordsGen;
 use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
@@ -413,8 +414,10 @@ pub struct Store {
   pub(crate) task_state_tail_reads: AtomicU64,
   /// The boot pass's lifecycle verdicts; `None` outside a pass.
   pub(crate) boot_lifecycle: StdMutex<Option<crate::boot_proof::BootLifecyclePass>>,
-  /// The activity memo: each node's verdict keyed by the records generation and the history identity.
+  /// The activity memo: each node's verdict keyed by the node's run-record generation and history identity.
   pub(crate) activity_cache: StdMutex<HashMap<String, CachedActivity>>,
+  /// Each session's run-record generation, the key of its activity verdict.
+  pub(crate) session_records_gen: SessionRecordsGen,
   /// The outcomes memo: each node's run facts keyed by the history identity they were folded from.
   pub(crate) run_facts_by_session: StdMutex<HashMap<String, CachedRunFactsAt>>,
   /// Each boot-scanned node's newest live `prompt_changed` fact of each scope, keyed by the log identity scanned.
@@ -534,6 +537,7 @@ impl Store {
       task_state_tail_reads: AtomicU64::new(0),
       boot_lifecycle: StdMutex::new(None),
       activity_cache: StdMutex::new(HashMap::new()),
+      session_records_gen: SessionRecordsGen::default(),
       run_facts_by_session: StdMutex::new(HashMap::new()),
       sealed_prompt_changes: StdMutex::new(HashMap::new()),
       history_fact_walks: AtomicU64::new(0),
@@ -701,9 +705,13 @@ impl Store {
     self.invalidate_metadata_cache_entry(session_id);
   }
 
+  /// Forget the session's cached metadata and activity after an external write or a deletion. The new generation makes
+  /// any verdict still being derived for the session stale when it is stored.
   pub(crate) fn invalidate_metadata_cache_entry(&self, session_id: &str) {
     self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").remove(session_id);
     self.listings_revision.fetch_add(1, Ordering::AcqRel);
+    self.session_records_gen.bump(session_id);
+    self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
   }
 
   pub(crate) async fn lock_for(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {

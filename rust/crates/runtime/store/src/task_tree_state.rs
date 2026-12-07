@@ -342,12 +342,11 @@ pub(crate) enum NodeStateKey {
   File(FileIdentity),
 }
 
-/// A node's memoized [`TaskTreeActivity`]: the run-record generation and the history identity it was derived at.
-///
-/// The activity memo holds the same key. A verdict that read `/proc` is never stored.
+/// A node's memoized [`TaskTreeActivity`]: the node's own run-record generation and the history identity it was derived
+/// at. A write to another session leaves the entry in place. A verdict that read `/proc` is never stored.
 #[derive(Clone)]
 pub(crate) struct CachedActivity {
-  pub(crate) records_generation: u64,
+  pub(crate) session_records_generation: u64,
   pub(crate) identity: Option<FileIdentity>,
   pub(crate) activity: TaskTreeActivity,
 }

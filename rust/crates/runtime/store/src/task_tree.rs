@@ -322,11 +322,10 @@ impl TaskTreeSnapshot {
 ///
 /// A row reads a node from several places: its own state and activity, its descendants' open and running counts,
 /// and the archive inheritance of its subtree. The pass holds one verdict per node, so an append that lands during
-/// the pass is seen by every read of that node or by none. The records generation is read before the first run
-/// record, because it keys every activity verdict the pass stores.
+/// the pass is seen by every read of that node or by none. Each activity verdict is keyed on its node's own
+/// run-record generation, read before the node's run records.
 pub(crate) struct NodeReads<'a> {
   store: &'a Store,
-  generation: u64,
   identities: HashMap<String, Option<FileIdentity>>,
   states: HashMap<String, TaskState>,
   activities: HashMap<String, TaskTreeActivity>,
@@ -339,7 +338,6 @@ impl<'a> NodeReads<'a> {
   pub(crate) fn new(store: &'a Store) -> Self {
     Self {
       store,
-      generation: store.records_generation(),
       identities: HashMap::new(),
       states: HashMap::new(),
       activities: HashMap::new(),
@@ -403,13 +401,15 @@ impl<'a> NodeReads<'a> {
     }
     self.store.task_tree_activity_calls.fetch_add(1, Ordering::Relaxed);
     let identity = self.identity(session_id)?;
-    let activity = match self.store.memoized_activity(session_id, identity, self.generation) {
+    // The generation is read before the derivation, so a write during it leaves the verdict stale when it is stored.
+    let session_gen = self.store.session_records_generation(session_id);
+    let activity = match self.store.memoized_activity(session_id, identity, session_gen) {
       Some(activity) => activity,
       None => {
         let (activity, read_proc) = self.derive_activity(session_id, identity)?;
         self.proc_dependent |= read_proc;
         if !read_proc {
-          self.store.memoize_activity(session_id, identity, self.generation, activity.clone());
+          self.store.memoize_activity(session_id, identity, session_gen, activity.clone());
         }
         activity
       }
@@ -2139,29 +2139,41 @@ impl Store {
     NodeReads::new(self).activity(session_id)
   }
 
-  /// The memoized activity at `identity` and `generation`, or None when the verdict must be derived.
+  /// The memoized activity at `identity` and the session's run-record generation `session_gen`, or None when the
+  /// verdict must be derived.
   fn memoized_activity(
     &self,
     session_id: &str,
     identity: Option<FileIdentity>,
-    generation: u64,
+    session_gen: u64,
   ) -> Option<TaskTreeActivity> {
     let cache = self.activity_cache.lock().expect("activity cache mutex is not poisoned");
     cache
       .get(session_id)
-      .filter(|cached| cached.records_generation == generation && cached.identity == identity)
+      .filter(|cached| cached.session_records_generation == session_gen && cached.identity == identity)
       .map(|cached| cached.activity.clone())
   }
 
-  fn memoize_activity(
+  /// Store a verdict derived at `session_gen`, unless a write to the session has moved its generation on since. Such a
+  /// verdict would never hit, so it is not stored.
+  pub(crate) fn memoize_activity(
     &self,
     session_id: &str,
     identity: Option<FileIdentity>,
-    generation: u64,
+    session_gen: u64,
     activity: TaskTreeActivity,
   ) {
-    let entry = CachedActivity { records_generation: generation, identity, activity };
-    self.activity_cache.lock().expect("activity cache mutex is not poisoned").insert(session_id.to_string(), entry);
+    let mut cache = self.activity_cache.lock().expect("activity cache mutex is not poisoned");
+    if self.session_records_generation(session_id) != session_gen {
+      return;
+    }
+    let entry = CachedActivity { session_records_generation: session_gen, identity, activity };
+    cache.insert(session_id.to_string(), entry);
+  }
+
+  /// The session's run-record generation, the key of its activity verdict.
+  pub(crate) fn session_records_generation(&self, session_id: &str) -> u64 {
+    self.session_records_gen.get(session_id)
   }
 
   /// The node's run facts at `identity`, folded from a walk over its history and memoized by that identity.

@@ -52,6 +52,9 @@ pub mod run_records;
 mod session_events;
 pub mod session_fork;
 pub mod session_history;
+mod session_records_gen;
+#[cfg(test)]
+mod session_records_gen_tests;
 pub mod sidebar_state;
 mod status_facts;
 mod status_tree;

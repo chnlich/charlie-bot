@@ -1349,6 +1349,7 @@ impl Store {
     let text = run_record_text(run);
     fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
     self.records_generation.fetch_add(1, Ordering::Relaxed);
+    self.session_records_gen.bump(session_id);
     Ok(())
   }
 }

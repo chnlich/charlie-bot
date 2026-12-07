@@ -65,8 +65,10 @@ Quote the refusal on the page and in your final message.
 The next run's land carries these commits, and the user learns why the day did not land.
 
 Step 5: render the PR page.
-Render the page from `~/workspace/charlie-bot/prompts/memory_report_template.html`.
-Copy the template, replace every placeholder, and delete the BLOCK comments.
+Render the page from `~/workspace/charlie-bot/prompts/memory_report_template.html`, a standalone full-document
+template outside the genres supported by `charliebot artifact wrap`.
+Write the filled HTML directly with the file-write tool or a single-quoted heredoc (`cat > file <<'EOF'`).
+Replace every placeholder and delete the BLOCK comments.
 Write the filled prose in Chinese, as the template prescribes.
 The template fixes the page layout and language, so every PR page reads alike.
 The page names every PR commit (`git log <base>..<head>` subjects with their proof lines), today's

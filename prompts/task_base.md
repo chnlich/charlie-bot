@@ -62,8 +62,9 @@ The codebase has a single user. Apply these principles:
   point; a command sequence worth running twice becomes a script, and its preflight asserts
   the mechanisms the task depends on (launcher, credentials, environment).
 - **含反斜杠内容经文件写入工具或带引号 heredoc 落盘**: LaTeX、正则表达式、Windows 路径这类内容
-  用写入工具或 `cat > file <<'EOF'` 写入;页面产物直接交给组装入口点
-  (`charliebot artifact wrap`)。嵌进 `python3 -c` 的字符串字面量会让解释器在写入前静默
+  用写入工具或 `cat > file <<'EOF'` 写入。`plan`、`understanding`、`sitrep`、`debug`、`explain`、
+  `waiting` 页面交给 `charliebot artifact wrap` 组装。该命令支持范围外的独立完整 HTML 模板用文件写入工具
+  或 `cat > file <<'EOF'` 直接写入。嵌进 `python3 -c` 的字符串字面量会让解释器在写入前静默
   改写 \t、\n、\\ 序列。
 - **Waiting releases the process**: a held process delays every message to its session, so run work in the foreground only when it finishes within 15 minutes (or within a 60-second readback after an action such as a push). When a worker run waits on an action that only the user can take, end the run with a blocker report that names the action; the manager that receives the report carries the wait. Every other wait, a CI run or a server restart included, ends the turn through a registered trigger (see `charliebot session trigger --help`), and the trigger wake starts the next turn in the same conversation. When a background job must keep running after its foreground command ends, move it into the session cgroup that CHARLIEBOT_SESSION_CGROUP names; the job stays under the session's memory and process limits.
 - **Lookups stay bounded**: a lookup across the session store or the filesystem returns within

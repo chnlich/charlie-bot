@@ -114,7 +114,8 @@ impl TriggerManager {
       async move { self.ssh_probe_pid(target, trigger_id, SshPurpose::Check, &remote).await }
     });
     let mut slurm_hosts: Vec<(Option<String>, Vec<i64>)> = Vec::new();
-    for job in targets.iter().filter_map(slurm_job) {
+    let slurm_jobs = targets.iter().filter_map(slurm_job);
+    for job in slurm_jobs {
       match slurm_hosts.iter_mut().find(|(host, _)| host == &job.host) {
         Some((_, ids)) => ids.push(job.job_id),
         None => slurm_hosts.push((job.host, vec![job.job_id])),

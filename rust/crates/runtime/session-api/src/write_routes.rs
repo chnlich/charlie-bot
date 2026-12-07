@@ -759,6 +759,8 @@ mod tests {
     let (_home, features) = feature_context();
     let (logs, _subscriber) = capture_logs();
     let node = create_node(&features.store, "switch-node", None, TaskProfile::Manager).await;
+    // The socket's live frames come from the session's open aggregator, which a turn primes before it appends.
+    features.store.prime_aggregator(&node.id).await.unwrap();
     let mut sidebar = features.store.subscribe(SIDEBAR_CHANNEL);
     let mut session = features.store.subscribe(&session_channel(&node.id));
 
@@ -797,6 +799,7 @@ mod tests {
   async fn backend_switch_backfills_the_native_backend_before_auditing() {
     let (_home, features) = feature_context();
     let node = create_node(&features.store, "native-switch-node", None, TaskProfile::Manager).await;
+    features.store.prime_aggregator(&node.id).await.unwrap();
     features.store.persist_cc_session_id(&node.id, "native-conversation", None).await.unwrap();
     let mut session = features.store.subscribe(&session_channel(&node.id));
     let (headers, body) = json_request(json!({"backend": "synthetic-b"}));

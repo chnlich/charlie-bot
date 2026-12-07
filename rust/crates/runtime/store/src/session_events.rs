@@ -17,14 +17,23 @@ use crate::{Store, StoreError, StoreResult};
 const AGGREGATOR_INIT_SLICE_EVENTS: usize = 256;
 
 impl Store {
-  /// Append an event, aggregate its message frames, then broadcast raw side-effect events.
+  /// Append an event. A session with an open aggregator folds the event and broadcasts it; a session without one
+  /// takes the append alone, as [`Store::announce_appended_event`] skips it, and builds no aggregator.
   pub async fn persist_and_broadcast(&self, session_id: &str, event: Value) -> StoreResult<ChatEvent> {
     let _event_guard = self.event_lock(session_id).await;
-    let aggregator = self.get_or_init_aggregator(session_id).await?;
-    let appended = self.append_chat_event(session_id, event).await?;
-    let mut event = appended;
-    self.stamp_event_index(session_id, &mut event)?;
-    self.feed_and_broadcast(session_id, &event, &aggregator).await?;
+    // The init lock keeps a concurrent build from inserting an aggregator between this check and the append. Such a
+    // build would replay a log that lacks the event, and the event would never reach the aggregator.
+    let (event, aggregator) = {
+      let _init_guard = async_lock_for(&self.session_events.init_locks, session_id).lock_owned().await;
+      let aggregator =
+        self.session_events.aggregators.lock().expect("aggregator map mutex is not poisoned").get(session_id).cloned();
+      let mut event = self.append_chat_event(session_id, event).await?;
+      self.stamp_event_index(session_id, &mut event)?;
+      (event, aggregator)
+    };
+    if let Some(aggregator) = aggregator {
+      self.feed_and_broadcast(session_id, &event, &aggregator).await?;
+    }
     Ok(event)
   }
 
@@ -471,6 +480,7 @@ mod tests {
   #[tokio::test]
   async fn persist_broadcast_sends_message_deltas_and_suppresses_replaced_raw_events() {
     let (_home, store) = make_test_store();
+    store.prime_aggregator("synthetic").await.unwrap();
     let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
     // A control fact enters the log without feeding the aggregator, so the fed-event count sits below the
     // event's position. The frame must carry the position, which the catch-up's replay counts from.
@@ -599,6 +609,7 @@ mod tests {
   #[tokio::test]
   async fn compaction_inputs_persist_the_synthesized_event_shapes() {
     let (_home, store) = make_test_store();
+    store.prime_aggregator("synthetic").await.unwrap();
     let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
     assert!(store.handle_compaction_event("synthetic", &json!({"type": "user"})).await.unwrap().is_none());
 
@@ -683,6 +694,7 @@ mod tests {
   async fn persist_user_event_broadcasts_message_delta_only() {
     let (_home, store) = make_test_store();
     write_test_session(&store, "synthetic");
+    store.prime_aggregator("synthetic").await.unwrap();
     let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
     store
       .persist_and_broadcast("synthetic", json!({"type": "user", "content": "hi", "timestamp": "ts"}))
@@ -699,6 +711,7 @@ mod tests {
   async fn persist_handler_result_broadcasts_message_delta_and_raw_event() {
     let (_home, store) = make_test_store();
     write_test_session(&store, "synthetic");
+    store.prime_aggregator("synthetic").await.unwrap();
     let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
     store
       .persist_and_broadcast(
@@ -738,6 +751,7 @@ mod tests {
 
     // A restarted process: a fresh store over the same home, with no live aggregator.
     let restarted = open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
+    restarted.prime_aggregator("synthetic").await.unwrap();
     let mut subscription = restarted.subscribe(&streaming::session_channel("synthetic"));
     restarted
       .persist_and_broadcast("synthetic", json!({"type": "user", "content": "next", "timestamp": "t4"}))
@@ -768,6 +782,53 @@ mod tests {
     store.persist_and_broadcast("synthetic", live).await.unwrap();
     let frames = drain_frames(&mut subscription).await;
     assert!(frames.iter().any(|frame| frame["type"] == "stream"));
+  }
+
+  /// A bulk backend switch appends its audit event to each idle session. An append on a session with no aggregator
+  /// builds none and does not populate the parsed event cache, as `announce_appended_event` skips it.
+  #[tokio::test]
+  async fn persist_on_idle_sessions_builds_no_aggregator_or_event_cache() {
+    let (_home, store) = make_test_store();
+    let sessions: Vec<String> = (0..8).map(|index| format!("idle-{index}")).collect();
+    for session_id in &sessions {
+      write_test_session(&store, session_id);
+      store.append_chat_event(session_id, json!({"type": "user", "content": "seed"})).await.unwrap();
+    }
+    let reads = store.history_work().file_reads;
+
+    for session_id in &sessions {
+      let audit = json!({"type": event_types::BACKEND_SWITCHED, "from": "a", "to": "b"});
+      let event = store.persist_and_broadcast(session_id, audit).await.unwrap();
+      assert_eq!(event["event_index"].as_i64(), Some(1));
+    }
+
+    let counts = store.holder_counts();
+    assert_eq!(counts.aggregators_entries, 0, "an append on an idle session builds no aggregator");
+    assert_eq!(
+      counts.events_cache_sessions, 0,
+      "an append on an idle session does not populate the parsed event cache"
+    );
+    assert_eq!(store.history_work().file_reads, reads, "an append on an idle session loads no parsed live history");
+    for session_id in &sessions {
+      assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 2, "the audit event is in the log");
+    }
+  }
+
+  /// A session with an open aggregator still folds its appended event and broadcasts it to the subscribers.
+  #[tokio::test]
+  async fn subscriber_of_an_open_aggregator_receives_the_backend_switch() {
+    let (_home, store) = make_test_store();
+    seed_session(&store).await;
+    store.prime_aggregator("synthetic").await.unwrap();
+    let mut subscription = store.subscribe(&streaming::session_channel("synthetic"));
+
+    let audit = json!({"type": event_types::BACKEND_SWITCHED, "from": "a", "to": "b"});
+    let event = store.persist_and_broadcast("synthetic", audit).await.unwrap();
+
+    let frames = drain_frames(&mut subscription).await;
+    let frame = frames.iter().find(|frame| frame["type"] == event_types::BACKEND_SWITCHED);
+    let frame = frame.expect("the backend switch reaches the subscriber");
+    assert_eq!(frame["event_index"].as_i64(), event["event_index"].as_i64());
   }
 
   #[tokio::test]

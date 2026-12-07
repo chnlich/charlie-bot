@@ -1159,6 +1159,7 @@ mod tests {
     let queue = Arc::new(MasterQueue::new(test_pool()));
     let callbacks = queue.session_callbacks(Arc::clone(&features), Arc::new(|_| Ok((false, String::new()))));
     let session_id = "thinking-tokens";
+    features.store.prime_aggregator(session_id).await.unwrap();
     let mut socket = features.store.subscribe(&session_channel(session_id));
 
     let user = json!({"type": "user", "content": "think about it"});

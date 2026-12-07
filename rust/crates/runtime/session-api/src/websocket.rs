@@ -1122,6 +1122,7 @@ mod tests {
   async fn a_trigger_turn_reaches_the_socket_as_a_committed_message() {
     let (_home, features) = test_context();
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
+    features.store.prime_aggregator("synthetic").await.unwrap();
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "synthetic", "cursor=999999").await;
     receive_catchup_complete(&mut client).await;
@@ -1309,6 +1310,7 @@ mod tests {
     let (_home, features) = test_context();
     seed_manager_session(&features, "left", 0).await;
     seed_manager_session(&features, "target", 0).await;
+    features.store.prime_aggregator("target").await.unwrap();
     let (address, server) = start_server(Arc::clone(&features)).await;
     let mut client = connect(address, "left", "cursor=999999").await;
     receive_catchup_complete(&mut client).await;
@@ -1441,6 +1443,7 @@ mod tests {
   async fn an_event_appended_while_the_catchup_read_runs_reaches_the_subscription_alone() {
     let (_home, features) = test_context();
     write_session(&features, "synthetic", TaskProfile::Manager, 0);
+    features.store.prime_aggregator("synthetic").await.unwrap();
     let store = Arc::clone(&features.store);
     let load_store = Arc::clone(&store);
     let (mut subscription, loaded) = store

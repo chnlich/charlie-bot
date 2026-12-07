@@ -34,8 +34,9 @@ use crate::{DataVersion, Language, Shape};
 /// minimum before it writes anything (`task_tree::check_session_count`).
 ///
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
-/// sees a partial home. Two runs that finish together yield the same bytes; the one that comes second keeps the first's
-/// home when the manifest matches its seed, session count, shape, language and data version.
+/// sees a partial home. Two builds of the same commit give identical trees, with no id replacement needed; the one that
+/// comes second keeps the first's home when the manifest matches its seed, session count, shape, language and
+/// data version.
 pub fn generate(
   output: &Path,
   sessions: usize,

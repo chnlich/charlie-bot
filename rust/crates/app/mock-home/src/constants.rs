@@ -5,8 +5,8 @@ use crate::DataVersion;
 
 /// The data version of the default `generate`. It names the mock home's directory,
 /// `~/improve/mock-home/<version>/`, and changes with any change to the bytes that `generate` writes. Version 18 is
-/// selectable and is not the default: it adds one synthetic serve session (`bubble_and_pending`), whose id is a random
-/// UUID v4 drawn at build time, with one artifact-comment bubble and one open sudo request. Apart from that session's
+/// selectable and is not the default: it adds one synthetic serve session (`bubble_and_pending`), whose id is a UUID v5
+/// derived from the data version, with one artifact-comment bubble and one open sudo request. Apart from that session's
 /// files, the request file, and the manifest's `data_version`, session list and byte counts, a version 18 home's files
 /// equal those of version 17 written at the same output path.
 ///

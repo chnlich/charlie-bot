@@ -1,8 +1,8 @@
 //! The version 18 fixture of the serve home: one synthetic serve session whose chat holds one artifact-comment bubble,
 //! and one open sudo request for that session, which the home card's badge counts.
 //!
-//! The session's id is a random UUID v4, drawn when the home is built. No other source holds it, and no seeded value
-//! reaches it, so a second build of the same seed gives the fixture session a different id.
+//! The session's id is a UUID v5 derived from the home's data version, a fixed namespace and a fixed role
+//! (`fixture_session_id`). Two builds of the same commit give identical trees, with no id replacement needed.
 //!
 //! The bubble is the message that a comment tray posts: a `[Artifact comments · <path>] (<n>)` header, then one
 //! numbered entry per comment (`buildClickMessage` in `web/static/js/comment_post.js`). It is the session's only chat
@@ -35,6 +35,10 @@ use serde_json::{Value, json};
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
 use crate::{DataVersion, Shape};
 
+/// The namespace of the fixture session's id: a fixed UUID, the same in every build.
+const FIXTURE_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x14fac4e3_c31f_441e_beb6_76b81d573d99);
+/// The role of the fixture session, which its id derives from together with the data version.
+const FIXTURE_ROLE: &str = "bubble-and-pending-session";
 /// The id of the open request: `sr_` and twelve lowercase hex digits, the form `sudo_request::is_valid_id` accepts.
 const REQUEST_ID: &str = "sr_6c1e2a9f0b37";
 /// The expiry of the open request: past the live window, so the request stays open for every trial.
@@ -63,13 +67,20 @@ pub(crate) struct FixtureSession {
   pub event_log_bytes: u64,
 }
 
+/// The fixture session's id for a home of `data_version`: a UUID v5 of the data version and `FIXTURE_ROLE`, in
+/// `FIXTURE_NAMESPACE`.
+fn fixture_session_id(data_version: DataVersion) -> uuid::Uuid {
+  let name = format!("{}/{FIXTURE_ROLE}", data_version.as_str());
+  uuid::Uuid::new_v5(&FIXTURE_NAMESPACE, name.as_bytes())
+}
+
 /// Writes the fixture session and its open request into the staged home, and returns the session. Returns `None` when
-/// `data_version` writes no fixture. The id is generated here, at build time, and printed so the build output names it.
+/// `data_version` writes no fixture. The id, derived from the data version, is printed so the build output names it.
 pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result<Option<FixtureSession>> {
   if !data_version.seeds_bubble_and_pending() {
     return Ok(None);
   }
-  let id = uuid::Uuid::new_v4().to_string();
+  let id = fixture_session_id(data_version).to_string();
   println!("version {} fixture session {id}", data_version.as_str());
   let moment = first_session_time() + TimeDelta::seconds(SESSION_START_SPREAD_SECONDS as i64);
   let stamp = session::stamp(moment);
@@ -165,10 +176,11 @@ pub(crate) fn request_record(session_id: &str, stamp: &str) -> Value {
 mod tests {
   use super::*;
 
-  /// The fixture writes one new session: a random UUID v4 id, one chat line that is the bubble, a manager metadata
-  /// record with no task, and one open request that names the session.
+  /// The fixture writes one new session: a UUID v5 id derived from the data version, one chat line that is the bubble,
+  /// a manager metadata record with no task, and one open request that names the session. A second build of the same
+  /// data version writes the same id.
   #[test]
-  fn the_fixture_is_a_new_v4_session_with_the_bubble_and_an_open_request() {
+  fn the_fixture_is_a_derived_v5_session_with_the_bubble_and_an_open_request() {
     let dir = tempfile::tempdir().unwrap();
     let staging = dir.path().join("home");
     fs::create_dir_all(&staging).unwrap();
@@ -176,7 +188,10 @@ mod tests {
     let fixture = write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
 
     let id = uuid::Uuid::parse_str(&fixture.id).unwrap();
-    assert_eq!(id.get_version(), Some(uuid::Version::Random));
+    assert_eq!(id.get_version(), Some(uuid::Version::Sha1));
+    let again_dir = dir.path().join("again");
+    let again = write_session(DataVersion::V18, &again_dir).unwrap().expect("version 18 writes the fixture");
+    assert_eq!(again.id, fixture.id, "two builds of the same data version give the same fixture id");
     let session_dir = staging.join(&fixture.id);
     let log = fs::read_to_string(layout::chat_events_path(&session_dir)).unwrap();
     assert_eq!(log.len() as u64, fixture.event_log_bytes);

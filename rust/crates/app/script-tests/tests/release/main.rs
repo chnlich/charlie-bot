@@ -1731,6 +1731,114 @@ fn test_trial_serve_stops_with_the_cause_when_the_usage_ledger_copy_fails() {
   assert!(!run.stdout.contains("COMMAND_RAN"), "{}", run.describe());
 }
 
+/// The first line of trial.sh that starts with `prefix`.
+fn trial_line(prefix: &str) -> String {
+  let script = fs::read_to_string(harness::repo_root().join("scripts/release/trial.sh")).expect("the trial script");
+  script
+    .lines()
+    .find(|line| line.starts_with(prefix))
+    .unwrap_or_else(|| panic!("trial.sh has a line starting with {prefix}"))
+    .to_string()
+}
+
+/// The names of the entries of `dir`, sorted.
+fn sorted_names(dir: &Path) -> Vec<String> {
+  let mut names: Vec<String> = fs::read_dir(dir)
+    .expect("the directory")
+    .map(|entry| entry.expect("a directory entry").file_name().into_string().expect("a UTF-8 entry name"))
+    .collect();
+  names.sort();
+  names
+}
+
+/// Runs trial.sh's `copy_seed_sessions` over the seed `seed`, into the trial home `home`. The driver takes the request
+/// directory's name from trial.sh and sets the sessions directory the script builds under the trial home.
+fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
+  let driver = sandbox.root().join("copy-seed-sessions.sh");
+  fs::write(
+    &driver,
+    format!(
+      "{}\n{}copy_seed_sessions\n",
+      trial_line("readonly HOST_AUTH_REQUESTS_DIR_NAME="),
+      trial_function("copy_seed_sessions")
+    ),
+  )
+  .expect("the driver script");
+
+  let mut env = sandbox.env();
+  env.insert("SEED_HOME".to_string(), seed.display().to_string());
+  env.insert("TRIAL_CB_HOME".to_string(), home.display().to_string());
+  env.insert("SESSIONS_DIR".to_string(), home.join("sessions").display().to_string());
+  let mut command = harness::command("bash", &env);
+  command.arg(&driver);
+  harness::run(&mut command)
+}
+
+/// trial.sh names the seed's request directory as the server's DIR_NAME in sudo_store.rs names it. The seed copy finds
+/// the request directory under that name only, so a rename on either side fails this test. It runs in every pull
+/// request's test pass: a change to DIR_NAME alone selects no integration suite.
+#[test]
+fn test_trial_request_dir_name_matches_the_server_constant() {
+  let store = fs::read_to_string(harness::repo_root().join("rust/crates/features/host_auth/src/sudo_store.rs"))
+    .expect("the sudo store source");
+  let server_line =
+    store.lines().find(|line| line.starts_with("pub const DIR_NAME: &str = ")).expect("sudo_store.rs defines DIR_NAME");
+  let server_name = server_line.split('"').nth(1).expect("DIR_NAME is a string literal");
+  let script_line = trial_line("readonly HOST_AUTH_REQUESTS_DIR_NAME=");
+  let script_name = script_line.split('=').nth(1).expect("the script's request directory name");
+
+  assert_eq!(script_name, server_name, "trial.sh and sudo_store.rs name the request directory differently");
+}
+
+/// A seed with two session directories and a request directory. The sessions directory takes the two sessions and not
+/// the request directory; the trial home takes the request directory with its files, byte for byte.
+#[test]
+#[ignore = "integration"]
+fn test_trial_seed_copy_places_the_request_dir_at_the_profile_home_root() {
+  let sandbox = Sandbox::new();
+  let seed = sandbox.dir("seed");
+  let home = sandbox.dir("home/.charliebot");
+  for session in [LIVE_SESSION, SETTLED_SESSION] {
+    let log = seed.join(session).join("data/chat_events.jsonl");
+    fs::create_dir_all(log.parent().expect("the session's data directory")).expect("the session");
+    fs::write(&log, format!("{session}\n")).expect("the session log");
+  }
+  let requests = seed.join("host_auth_requests");
+  fs::create_dir_all(&requests).expect("the request directory");
+  let request_id = "cccccccc-3333-4333-8333-333333333333";
+  fs::write(
+    requests.join(format!("{request_id}.json")),
+    format!("{{\"id\":\"{request_id}\",\"status\":\"pending\"}}\n"),
+  )
+  .expect("the request file");
+
+  let run = run_copy_seed_sessions(&sandbox, &seed, &home);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let sessions = home.join("sessions");
+  assert_eq!(sorted_names(&sessions), [LIVE_SESSION, SETTLED_SESSION], "{}", run.describe());
+  let copied = home.join("host_auth_requests");
+  let request_names = sorted_names(&requests);
+  assert_eq!(sorted_names(&copied), request_names, "{}", run.describe());
+  for name in &request_names {
+    assert_eq!(
+      fs::read(copied.join(name)).expect("the copied request"),
+      fs::read(requests.join(name)).expect("the seed's request"),
+      "{}",
+      run.describe()
+    );
+  }
+  for session in [LIVE_SESSION, SETTLED_SESSION] {
+    let log = Path::new(session).join("data/chat_events.jsonl");
+    assert_eq!(
+      fs::read(sessions.join(&log)).expect("the copied session log"),
+      fs::read(seed.join(&log)).expect("the seed's session log"),
+      "{}",
+      run.describe()
+    );
+  }
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_trial_config_carries_the_live_weight_switches_and_an_absent_one_takes_its_default() {

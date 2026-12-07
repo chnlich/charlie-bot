@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::config::DiscordConfig;
 use crate::discord_client::{DiscordClient, Message, is_thread_kind};
+use crate::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::thread_contract::DISCORD;
 
 /// The message types a listened place takes: a default message and a reply (Discord's `type` 0 and 19).
@@ -68,18 +69,18 @@ async fn origin_of_message(
   if is_thread_kind(channel.kind) {
     let parent = channel.parent_id.context("a Discord thread names no parent channel")?;
     let origin = json!({
-      "guild_id": guild_id,
-      "parent_channel_id": parent,
-      "thread_id": channel_id,
-      "channel_id": channel_id,
+      (GUILD_ID): guild_id,
+      (PARENT_CHANNEL_ID): parent,
+      (THREAD_ID): channel_id,
+      (CHANNEL_ID): channel_id,
     });
     return Ok(origin);
   }
   let origin = json!({
-    "guild_id": guild_id,
-    "parent_channel_id": channel_id,
-    "thread_id": message_id,
-    "channel_id": channel_id,
+    (GUILD_ID): guild_id,
+    (PARENT_CHANNEL_ID): channel_id,
+    (THREAD_ID): message_id,
+    (CHANNEL_ID): channel_id,
   });
   Ok(origin)
 }
@@ -114,7 +115,7 @@ pub async fn accept_gateway_message(
   if !is_new_message(&message) {
     return Ok(None);
   }
-  let channel_id = value.get("channel_id").and_then(Value::as_str).context("the gateway message names no channel")?;
+  let channel_id = value.get(CHANNEL_ID).and_then(Value::as_str).context("the gateway message names no channel")?;
   let origin = origin_of_message(client, guild_id, channel_id, &message.id).await?;
   let config = features.config.get()?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
@@ -213,10 +214,10 @@ async fn catch_up_channel(
   for post in &history {
     if top_point.as_deref().is_none_or(|point| arrival::id_after(&DISCORD, &post.id, point)) && is_new_message(post) {
       let origin = json!({
-        "guild_id": guild_id,
-        "parent_channel_id": channel_id,
-        "thread_id": post.id,
-        "channel_id": channel_id,
+        (GUILD_ID): guild_id,
+        (PARENT_CHANNEL_ID): channel_id,
+        (THREAD_ID): post.id,
+        (CHANNEL_ID): channel_id,
       });
       let eligible = eligible_message(post, allowed_users);
       if backfill::accept_arrival(adapter, features, &origin, &thread_message(post, eligible)).await?.is_some() {
@@ -233,10 +234,10 @@ async fn catch_up_channel(
   threads.extend(arrival::threads_with_taken_replies(file));
   for thread in threads {
     let origin = json!({
-      "guild_id": guild_id,
-      "parent_channel_id": channel_id,
-      "thread_id": thread,
-      "channel_id": thread,
+      (GUILD_ID): guild_id,
+      (PARENT_CHANNEL_ID): channel_id,
+      (THREAD_ID): thread,
+      (CHANNEL_ID): thread,
     });
     // A thread with its own listener is that listener's to catch up; only the channel's own threads catch up here.
     let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {

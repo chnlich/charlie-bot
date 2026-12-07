@@ -13,6 +13,7 @@ mod event_types;
 mod listener_intake;
 mod listener_platform;
 pub mod metadata;
+mod origin_keys;
 mod service;
 pub mod thread_contract;
 mod turn_contribution;

@@ -13,6 +13,7 @@
 
 mod home_output;
 mod shell;
+mod ssh_gpu;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -162,6 +163,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       .pointer("/tool_input/command")
       .and_then(Value::as_str)
       .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
+    if let Some(reason) = ssh_gpu::refusal(command) {
+      return Ok(Some(reason));
+    }
     let cwd = event
       .get("cwd")
       .and_then(Value::as_str)

@@ -91,6 +91,7 @@ config check	features.host_auth	check_readback_commands
 config check	backends.claude_code	check_option_accounts
 config check	backends.claude_code	check_ui_labels
 config section	runtime.tasks	delegate
+config section	runtime.tasks	ssh_gpu_guard
 config section	runtime.tasks	session_archive
 config section	features.user_text_checks	user_text_checks
 config section	features.artifacts	publish

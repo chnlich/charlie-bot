@@ -54,6 +54,7 @@ pub mod session_relay;
 pub mod session_turn;
 pub mod spawner_backends;
 pub mod spawner_prompt;
+pub mod ssh_gpu_guard;
 pub mod task_input_prompt;
 pub mod task_sessions;
 pub mod text_length;

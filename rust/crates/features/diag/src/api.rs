@@ -29,6 +29,7 @@ use http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
+use crate::context_fields::CLIENT_EVENT_LOG_MESSAGE;
 use crate::reload_events;
 use crate::resource_timing_fields::{
   REQUEST_START_FIELD, RESPONSE_END_FIELD, RESPONSE_START_FIELD, TRANSFER_SIZE_FIELD,
@@ -260,7 +261,7 @@ impl ClientEvent<'_> {
       response_end = %LogValue::of_int(integer_field(values, RESPONSE_END_FIELD)),
       transfer_size = %LogValue::of_int(integer_field(values, TRANSFER_SIZE_FIELD)),
       forwarded_for = %self.forwarded_for,
-      "diag_client"
+      message = CLIENT_EVENT_LOG_MESSAGE
     );
   }
 
@@ -274,7 +275,7 @@ impl ClientEvent<'_> {
       retries = %integer_field(values, "retries").expect("a required integer validates to a value"),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
-      "diag_client"
+      message = CLIENT_EVENT_LOG_MESSAGE
     );
   }
 
@@ -293,7 +294,7 @@ impl ClientEvent<'_> {
       return_at = %LogValue::of(optional_text_field_ref(values, "return_at")),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
-      "diag_client"
+      message = CLIENT_EVENT_LOG_MESSAGE
     );
   }
 
@@ -310,7 +311,7 @@ impl ClientEvent<'_> {
       visibility_state = %text_field(values, "visibility_state"),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
-      "diag_client"
+      message = CLIENT_EVENT_LOG_MESSAGE
     );
   }
 }
@@ -516,6 +517,7 @@ mod tests {
   fn a_version_mismatch_logs_its_versions_and_script_path() {
     let event = logged_event(base_body(EventKind::VersionMismatch));
     assert_eq!(field(&event, "kind"), "version_mismatch");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
     assert_eq!(field(&event, "cause"), "feature_version");
     assert_eq!(field(&event, "page_version"), "v1");
     assert_eq!(field(&event, "peer_version"), "v2");
@@ -718,6 +720,7 @@ mod tests {
     event.log(kind);
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 1, "one diag_client event per call");
+    assert_eq!(field(&events[0], "message"), "diag_client");
     events[0].clone()
   }
 
@@ -819,6 +822,8 @@ mod tests {
     assert_eq!(field(&event, "dom_content_loaded_ms"), "34500");
     assert_eq!(field(&event, "transfer_size"), "415115");
     assert_eq!(field(&event, "cause"), "bootstrap_failure");
+    assert_eq!(field(&event, "tab_id"), "tab-test-1");
+    assert_eq!(field(&event, "page_version"), "v1");
     assert_eq!(field(&event, "newest_message_ms"), "1200");
     assert_eq!(field(&event, "current_ms"), "1900");
     assert_eq!(field(&event, "return_ms"), "1500");

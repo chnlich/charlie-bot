@@ -8,6 +8,7 @@ use charliebot_compat::validation::Bound;
 use serde_json::Value;
 
 use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
+use crate::context_fields::{CLIENT_EVENT_LOG_MESSAGE, PAGE_VERSION_FIELD, TAB_ID_FIELD};
 use crate::resource_timing_fields::{
   REQUEST_START_MS_FIELD, RESPONSE_END_MS_FIELD, RESPONSE_START_MS_FIELD, TRANSFER_SIZE_FIELD,
 };
@@ -62,8 +63,8 @@ const PAGE_LOAD_FIELDS: &[Field] = &[
   Field::required("cause", FieldType::Literal(PAGE_LOAD_CAUSES)),
   Field::required("navigation_type", FieldType::NullableLiteral(NAVIGATION_TYPES)),
   Field::required("was_discarded", FieldType::NullableBoolean),
-  Field::required("tab_id", FieldType::String).max_length(MAX_TAB_ID_CHARS),
-  Field::required("page_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
+  Field::required(TAB_ID_FIELD, FieldType::String).max_length(MAX_TAB_ID_CHARS),
+  Field::required(PAGE_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
   Field::required("peer_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
   Field::required("script_path", FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
   Field::required("newest_message_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
@@ -82,9 +83,9 @@ pub(crate) const PAGE_LOAD_BODY: BodyModel = BodyModel::required(PAGE_LOAD_FIELD
 /// The version-mismatch body: a mismatch the page handled without navigating.
 const VERSION_MISMATCH_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&["version_mismatch"])),
-  Field::required("tab_id", FieldType::String).max_length(MAX_TAB_ID_CHARS),
+  Field::required(TAB_ID_FIELD, FieldType::String).max_length(MAX_TAB_ID_CHARS),
   Field::required("cause", FieldType::Literal(VERSION_MISMATCH_CAUSES)),
-  Field::required("page_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
+  Field::required(PAGE_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
   Field::required("peer_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
   Field::required("script_path", FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
   Field::required(CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
@@ -102,8 +103,8 @@ pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_f
     cause = %text_field(values, "cause"),
     navigation_type = %LogValue::of(optional_text_field_ref(values, "navigation_type")),
     was_discarded = %values.get("was_discarded").expect("a required boolean validates to a value"),
-    tab_id = %text_field(values, "tab_id"),
-    page_version = %LogValue::of(optional_text_field_ref(values, "page_version")),
+    tab_id = %text_field(values, TAB_ID_FIELD),
+    page_version = %LogValue::of(optional_text_field_ref(values, PAGE_VERSION_FIELD)),
     peer_version = %LogValue::of(optional_text_field_ref(values, "peer_version")),
     script_path = %LogValue::of(optional_text_field_ref(values, "script_path")),
     newest_message_ms = %LogValue::of_int(integer_field(values, "newest_message_ms")),
@@ -116,7 +117,7 @@ pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_f
     same_origin = %values.get("same_origin").expect("a required list validates to a value"),
     client_ts = %text_field(values, CLIENT_TS),
     forwarded_for = %forwarded_for,
-    "diag_client"
+    message = CLIENT_EVENT_LOG_MESSAGE
   );
 }
 
@@ -124,13 +125,13 @@ pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_f
 pub(crate) fn log_version_mismatch(values: &serde_json::Map<String, Value>, forwarded_for: &str) {
   tracing::info!(
     kind = "version_mismatch",
-    tab_id = %text_field(values, "tab_id"),
+    tab_id = %text_field(values, TAB_ID_FIELD),
     cause = %text_field(values, "cause"),
-    page_version = %LogValue::of(optional_text_field_ref(values, "page_version")),
+    page_version = %LogValue::of(optional_text_field_ref(values, PAGE_VERSION_FIELD)),
     peer_version = %LogValue::of(optional_text_field_ref(values, "peer_version")),
     script_path = %LogValue::of(optional_text_field_ref(values, "script_path")),
     client_ts = %text_field(values, CLIENT_TS),
     forwarded_for = %forwarded_for,
-    "diag_client"
+    message = CLIENT_EVENT_LOG_MESSAGE
   );
 }

@@ -96,6 +96,7 @@ mod tests {
       exit_code: 0,
       continuation_failed: false,
       status: json!({"goal": "a goal", "waiting": []}),
+      status_checked_at: None,
       last_input_provenance: None,
       turn: home.events(session_id),
     }

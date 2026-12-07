@@ -23,6 +23,7 @@ mod reply_shared;
 pub mod route_paths;
 mod sidebar;
 pub mod status;
+pub mod status_age;
 mod status_record;
 mod taste_delivery;
 mod turn_contribution;

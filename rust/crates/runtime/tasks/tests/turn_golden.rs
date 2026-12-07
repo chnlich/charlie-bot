@@ -1097,8 +1097,8 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// The status-reread loop through the real launch path: the input turn stored no set after its message, so the first
-/// miss blocks and its continuation runs as a second process. The second miss passes with the items left as the
+/// The status-reread loop through the real launch path: the status is over a day old and the input turn stored no set
+/// after its message, so the first miss blocks and its continuation runs as a second process. The second miss passes with the items left as the
 /// notice, and the check writes no status: the stored set is the one the session held before the turn.
 #[tokio::test]
 #[ignore = "integration"]
@@ -1127,12 +1127,13 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
     config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), true, &checkout)?;
   let meta = session_meta("turn-hook-status-reread", "web", "fresh");
   save_session_metadata(&features, &registry, &meta)?;
-  // The previous turn stored one Waiting on you item and ended; this turn starts after its master_done.
+  // An earlier turn stored one Waiting on you item and ended; this turn starts after its master_done.
   features
     .store
     .persist_and_broadcast(
       &meta.id,
       json!({"id":"status-before","type":event_types::WEB_STATUS,"web_status_changed":["waiting"],
+             "timestamp":"2026-01-01T00:00:00+00:00",
              event_types::WEB_STATUS:{"waiting":[{"text":"Pick a layout"}]}}),
     )
     .await?;
@@ -1179,6 +1180,100 @@ async fn status_reread_blocks_once_then_passes_with_its_notice_through_run_launc
     1,
     "the check writes no status: only the stored set is in the session"
   );
+  Ok(())
+}
+
+/// One turn through the real launch path of a session that stored a Waiting on you item long ago: `confirmed` adds a
+/// `web status confirm` to the earlier turn, at the time the store stamps, which is now. An agent message wakes the
+/// turn, and the turn runs no status command. Returns the session's events and the count of processes launched.
+async fn turn_after_an_old_status(session_id: &str, confirmed: bool) -> anyhow::Result<(Vec<Value>, usize)> {
+  let temp = tempfile::tempdir()?;
+  let checkout = web_checks_checkout(temp.path())?;
+  let prompt_capture = temp.path().join("backend-prompts.jsonl");
+  let script = scripted_process(
+    &[
+      json!({"type":"system","subtype":"init","session_id":"synthetic-native-session"}),
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"synthetic answer"}]}}),
+      json!({"type":"result","subtype":"success","result":"","usage":{"input_tokens":1,"output_tokens":1}}),
+    ],
+    0,
+    "",
+  )?;
+  let mut option = backend_option(script);
+  option.type_fields.insert(
+    YamlValue::String("prompt_capture".to_string()),
+    YamlValue::String(prompt_capture.to_string_lossy().into_owned()),
+  );
+  let registry = registry();
+  let home = temp.path().join("home");
+  let (cfg, features) =
+    config_with_features_at_checkout(&home, Some(option.clone()), Arc::clone(&registry), true, &checkout)?;
+  let meta = session_meta(session_id, "web", "fresh");
+  save_session_metadata(&features, &registry, &meta)?;
+  let store = &features.store;
+  store
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"status-before","type":event_types::WEB_STATUS,"web_status_changed":["waiting"],
+             "timestamp":"2026-01-01T00:00:00+00:00",
+             event_types::WEB_STATUS:{"waiting":[{"text":"Pick a layout"}]}}),
+    )
+    .await?;
+  if confirmed {
+    store
+      .persist_and_broadcast(&meta.id, json!({"id":"confirm-before","type":event_types::WEB_STATUS_CONFIRMED}))
+      .await?;
+  }
+  store.persist_and_broadcast(&meta.id, json!({"id":"done-before","type":event_types::MASTER_DONE})).await?;
+  let callbacks = callbacks(Arc::clone(&features), Arc::new(Mutex::new(Vec::new())));
+  let queue = features.startup.require::<master_queue::MasterQueue>()?;
+  store
+    .persist_and_broadcast(&meta.id, json!({"id":"wake","type":event_types::AGENT_MESSAGE,"content":"a note"}))
+    .await?;
+  let mut run =
+    charliebot_tasks::test_support::recovery_support::synthetic_run(&meta.id, "run-old-status", RunKind::ManagerTurn);
+  run.input_event_ids.push("wake".to_string());
+  run.started_at = Some(UtcDateTime::now());
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &meta.id, run, None).await?;
+  drop(guard);
+
+  run_turn(queue.clone(), cfg, meta.clone(), callbacks, "wake".to_string(), option).await?;
+  queue.shutdown().await?;
+
+  let launches = std::fs::read_to_string(prompt_capture)?.lines().count();
+  let events = store.load_chat_events_sync(&meta.id)?.iter().map(|event| event.to_value()).collect();
+  Ok((events, launches))
+}
+
+/// A status confirmed within the day owes no status command: a turn that an agent message wakes, and that runs none,
+/// passes both status checks in one process, and no check sends the session a reminder. The same turn without the
+/// confirm reads a status over a day old, so both checks block and their reminders start a continuation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_status_confirmed_within_the_day_ends_the_turn_without_a_status_reminder() -> anyhow::Result<()> {
+  let (events, launches) = turn_after_an_old_status("turn-hook-status-fresh", true).await?;
+  assert_eq!(launches, 1, "a fresh status launches no continuation");
+  let records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
+  assert_eq!(records.len(), 1);
+  for name in ["web-status", "status-reread"] {
+    assert_eq!(entry_result(records[0], name), &json!({"name": name, "result": "pass"}));
+  }
+  let messages = events.iter().filter(|event| event["type"] == event_types::AGENT_MESSAGE).count();
+  assert_eq!(messages, 1, "the waking message is the session's only agent message: {events:?}");
+  assert!(events.iter().all(|event| event["type"] != event_types::WEB_REPLY_NOTICE));
+
+  let (events, launches) = turn_after_an_old_status("turn-hook-status-stale", false).await?;
+  assert_eq!(launches, 2, "a status over a day old blocks, and the block launches one continuation");
+  let records: Vec<&Value> = events.iter().filter(|event| event["type"] == event_types::TURN_HOOKS).collect();
+  for name in ["web-status", "status-reread"] {
+    assert_eq!(entry_result(records[0], name)["result"], "block", "{name}");
+  }
+  let reminders = events
+    .iter()
+    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event[event_types::TURN_HOOKS_ID].is_string())
+    .count();
+  assert_eq!(reminders, 2, "each blocking status check sends its reminder");
   Ok(())
 }
 

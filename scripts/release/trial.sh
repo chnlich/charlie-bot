@@ -62,11 +62,12 @@
 # its owner. The temp root that the trial exports as TMPDIR is <tree>/tmp with --tree-root, and without it the short
 # directory ${TMPDIR:-/tmp}/t-<first 12 hex of the SHA-256 of "<uid> <commit>"> beside the tree; the cleanup removes
 # both. The temp root holds the tmux socket directory too. --seed-home <dir> copies each session directory of <dir>
-# into the trial's sessions directory and its request directory into the profile home, before the server starts. The
-# boot marker <dir>/boot_recovery.json goes to the trial's state directory when present (a task-tree mock home), and the
-# trial keeps its own config.yaml and credentials.yaml. The command runs with IMPROVE_MOCK_HOME set to <dir>, as given.
-# A seed that holds a usage ledger (usage_ledger.sqlite3 at its root) gets a copy moved into the current Pacific weeks,
-# written by the mock-home beside the server binary; the weeks moved go to usage-ledger-weeks in the evidence directory.
+# into the trial's sessions directory, and its dot-prefixed request directory into the profile home, before the server
+# starts. The boot marker <dir>/boot_recovery.json goes to the trial's state directory when present (a task-tree mock
+# home), and the trial keeps its own config.yaml and credentials.yaml. The command runs with IMPROVE_MOCK_HOME set to
+# <dir>, as given. A seed that holds a usage ledger (usage_ledger.sqlite3 at its root) gets a copy moved into the
+# current Pacific weeks, written by the mock-home beside the server binary; the weeks moved go to usage-ledger-weeks in
+# the evidence directory.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
 # Every read of the release under test goes through the charliebot beside <server binary>: its `charliebot
@@ -404,9 +405,10 @@ SERVER_LOGS=()
 readonly AUTH_CONFIG="$TREE/trial-auth.curl"
 readonly CREDENTIALS="$TRIAL_CB_HOME/credentials.yaml"
 readonly SESSIONS_DIR="$TRIAL_CB_HOME/sessions"
-# The name of a seed's request directory. The server reads the requests at the profile home root, so the seed copy
-# places the directory there and not among the sessions. The name mirrors DIR_NAME in
-# rust/crates/features/host_auth/src/sudo_store.rs; a test in the script-tests release suite fails when the two differ.
+# The name of a seed's request directory, without its dot prefix: the seed holds the directory at its root as
+# .<name>. The server reads the requests at the profile home root, so the seed copy places the directory there. The
+# name mirrors DIR_NAME in rust/crates/features/host_auth/src/sudo_store.rs; a test in the script-tests release suite
+# fails when the two differ.
 readonly HOST_AUTH_REQUESTS_DIR_NAME=host_auth_requests
 
 if ! mkdir -m 700 -p "$TRIAL_HOME" "$TRIAL_CB_HOME" "$REPO_ROOT" "$WORKSPACE" "$WORKTREE_ROOT" "$TMUX_ROOT" "$HTTP_ROOT"; then
@@ -996,23 +998,22 @@ http_get() {
   printf '%s' "$status"
 }
 
-# copy_seed_sessions copies each session directory of SEED_HOME into the sessions directory. The seed's request
-# directory goes to the profile home root instead, where the server reads it. A copy, not a link: the server appends to
-# the event logs it serves, and the seed must stay as generated for the next run. A seed's boot marker and skip proof go
-# where the task-tree walk reads them, so the walk compares the copied file times with the seed's marker and serves the
-# seed proof's rows while those times still hold. Its usage ledger, when it holds one, goes last (copy_seed_ledger).
+# copy_seed_sessions copies each session directory of SEED_HOME into the sessions directory: a non-dot directory at the
+# seed root is a session. A dot-prefixed item at the seed root is not a session; it goes to its place in the trial home.
+# The request directory .host_auth_requests goes to the profile home root, where the server reads it. A copy, not a
+# link: the server appends to the event logs it serves, and the seed must stay as generated for the next run. A seed's
+# boot marker and skip proof go where the task-tree walk reads them, so the walk compares the copied file times with the
+# seed's marker and serves the seed proof's rows while those times still hold. Its usage ledger, when it holds one, goes
+# last (copy_seed_ledger).
 copy_seed_sessions() {
   local entry
   mkdir -m 700 -p "$SESSIONS_DIR" || return 1
   for entry in "$SEED_HOME"/*/; do
     [[ -d $entry ]] || continue
-    if [[ ${entry%/} == "$SEED_HOME/$HOST_AUTH_REQUESTS_DIR_NAME" ]]; then
-      continue
-    fi
     cp -a -- "${entry%/}" "$SESSIONS_DIR/" || return 1
   done
-  if [[ -d $SEED_HOME/$HOST_AUTH_REQUESTS_DIR_NAME ]]; then
-    cp -a -- "$SEED_HOME/$HOST_AUTH_REQUESTS_DIR_NAME" "$TRIAL_CB_HOME/$HOST_AUTH_REQUESTS_DIR_NAME" || return 1
+  if [[ -d $SEED_HOME/.$HOST_AUTH_REQUESTS_DIR_NAME ]]; then
+    cp -a -- "$SEED_HOME/.$HOST_AUTH_REQUESTS_DIR_NAME" "$TRIAL_CB_HOME/$HOST_AUTH_REQUESTS_DIR_NAME" || return 1
   fi
   if [[ -d $SEED_HOME/.cron.d ]]; then
     mkdir -m 700 -p "$TRIAL_CB_HOME/config.d/cron.d" || return 1

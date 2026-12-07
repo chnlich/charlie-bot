@@ -1774,9 +1774,9 @@ fn run_copy_seed_sessions(sandbox: &Sandbox, seed: &Path, home: &Path) -> Run {
   harness::run(&mut command)
 }
 
-/// trial.sh names the seed's request directory as the server's DIR_NAME in sudo_store.rs names it. The seed copy finds
-/// the request directory under that name only, so a rename on either side fails this test. It runs in every pull
-/// request's test pass: a change to DIR_NAME alone selects no integration suite.
+/// trial.sh names the seed's request directory as the server's DIR_NAME in sudo_store.rs names it, without the dot the
+/// seed root adds. The seed copy finds the request directory under that name only, so a rename on either side fails
+/// this test. It runs in every pull request's test pass: a change to DIR_NAME alone selects no integration suite.
 #[test]
 fn test_trial_request_dir_name_matches_the_server_constant() {
   let store = fs::read_to_string(harness::repo_root().join("rust/crates/features/host_auth/src/sudo_store.rs"))
@@ -1790,8 +1790,8 @@ fn test_trial_request_dir_name_matches_the_server_constant() {
   assert_eq!(script_name, server_name, "trial.sh and sudo_store.rs name the request directory differently");
 }
 
-/// A seed with two session directories and a request directory. The sessions directory takes the two sessions and not
-/// the request directory; the trial home takes the request directory with its files, byte for byte.
+/// A seed with two session directories and its dot-prefixed request directory `.host_auth_requests`. The sessions
+/// directory takes the two sessions alone, and the trial home takes the request directory's files, byte for byte.
 #[test]
 #[ignore = "integration"]
 fn test_trial_seed_copy_places_the_request_dir_at_the_profile_home_root() {
@@ -1803,7 +1803,7 @@ fn test_trial_seed_copy_places_the_request_dir_at_the_profile_home_root() {
     fs::create_dir_all(log.parent().expect("the session's data directory")).expect("the session");
     fs::write(&log, format!("{session}\n")).expect("the session log");
   }
-  let requests = seed.join("host_auth_requests");
+  let requests = seed.join(".host_auth_requests");
   fs::create_dir_all(&requests).expect("the request directory");
   let request_id = "cccccccc-3333-4333-8333-333333333333";
   fs::write(

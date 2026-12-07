@@ -40,11 +40,11 @@ fn a_compound_with_a_charliebot_write_counts_in_the_rewritten_form() {
   let compounds =
     ["cat a && charliebot web status set --file x.json", "charliebot web status set --file x.json; cat big.txt"];
   for command in compounds {
-    let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(500)));
+    let (result, output) = run_event(&home, &bash_event(call_command(command), "b".repeat(3_000)));
     result.unwrap();
     let decision = decision_of(&output);
     let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
-    assert!(replaced.starts_with("Output withheld: 500 characters"), "{command}");
+    assert!(replaced.starts_with("Output withheld: 3000 characters"), "{command}");
   }
   assert_eq!(home.state().counted, BUDGET_CHARS);
   assert_eq!(home.state().withheld.len(), compounds.len());

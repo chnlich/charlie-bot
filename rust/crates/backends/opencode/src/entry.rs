@@ -53,6 +53,7 @@ pub(crate) fn register_backend_type(
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     option_model: options::option_model,
     factory: Arc::new(OpenCodeFactory::new(host, pool)),

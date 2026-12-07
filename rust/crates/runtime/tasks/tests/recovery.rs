@@ -660,6 +660,7 @@ fn register_reattach_pool(
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     Some(Arc::new(ReattachLifecycle)),
   ))
@@ -849,6 +850,7 @@ fn held_type(type_name: &'static str, factory: HeldFactory) -> BackendTypeRegist
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(factory),
@@ -2340,6 +2342,7 @@ fn write_pending_trigger(
     fired_at: None,
     watch_targets: Vec::new(),
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&stack.store().session_dir(session_id), &trigger)
 }

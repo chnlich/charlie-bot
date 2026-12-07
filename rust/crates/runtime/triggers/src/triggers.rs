@@ -49,6 +49,14 @@ use crate::held_session::{self, HeldEnd, HeldSessions, HeldTarget, PRODUCTION_TI
 use crate::trigger_index::{self, TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
 use crate::trigger_list;
 
+mod renewal_record;
+mod target_labels;
+mod wait_limits;
+mod watch_renewal;
+use renewal_record::{RenewalState, is_not_found};
+use target_labels::{alive_label, log_suffix, probe_error_note, slurm_label};
+pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
+
 /// The maximum number of pending triggers for one session.
 pub const MAX_PENDING_TRIGGERS: usize = 5;
 
@@ -96,6 +104,8 @@ enum SshPurpose {
   Verify,
   /// One interval probe of a pending watch.
   Probe,
+  /// The liveness check that decides whether a watch past its check interval is renewed.
+  Check,
   /// The ssh that reads a finished `--cmd` target's exit file back.
   Readback,
 }
@@ -105,6 +115,7 @@ impl std::fmt::Display for SshPurpose {
     f.write_str(match self {
       Self::Verify => "verify",
       Self::Probe => "probe",
+      Self::Check => "check",
       Self::Readback => "readback",
     })
   }
@@ -188,10 +199,6 @@ pub const DELAY_SECONDS_FIELD: &str = "delay_seconds";
 /// `session trigger` command reads it into its output and its launch record, so neither crate spells the name on its
 /// own.
 pub const TRIGGER_ID_FIELD: &str = "trigger_id";
-
-/// The longest wait, in seconds, that a scheduled-trigger registration accepts, for every trigger kind. The
-/// `session trigger` command checks `--max-wait` against the same limit, so neither crate spells it on its own.
-pub const MAX_TRIGGER_DELAY_SECONDS: i64 = 14_400;
 
 /// The longest `message` a scheduled-trigger registration accepts, counted in characters. The `session trigger`
 /// command checks `--message` against the same limit, so neither crate spells it on its own.
@@ -288,6 +295,8 @@ pub struct TriggerManager {
   ssh_control_dir: Option<PathBuf>,
   timing: Timing,
   held: HeldSessions,
+  /// The check interval of the watches, and the lock every trigger-file write holds.
+  renewal: RenewalState,
 }
 
 #[derive(Clone)]
@@ -330,6 +339,7 @@ impl TriggerManager {
         dormancy_interval: Duration::from_secs(DORMANCY_CHECK_SECONDS),
         noise_max_seconds: REMOTE_PROBE_NOISE_MAX_SECONDS,
       },
+      renewal: RenewalState::new(),
     }
   }
 
@@ -421,6 +431,7 @@ impl TriggerManager {
       fired_at: None,
       watch_targets: targets,
       fire_reason: None,
+      renewed_at: Vec::new(),
     };
     self.save_trigger(&trigger).await.map_err(TriggerCreateError::Failure)?;
     self.start_task(trigger.clone(), false);
@@ -648,7 +659,8 @@ impl TriggerManager {
   async fn save_trigger(&self, trigger: &PendingTrigger) -> anyhow::Result<()> {
     let session_dir = self.features.store.session_dir(&trigger.session_id);
     let trigger = trigger.clone();
-    tokio::task::spawn_blocking(move || trigger_files::write_trigger(&session_dir, &trigger))
+    let renewal = self.renewal.clone();
+    tokio::task::spawn_blocking(move || renewal.write_trigger(&session_dir, &trigger))
       .await
       .expect("trigger publish task completes")
   }
@@ -912,9 +924,9 @@ impl TriggerManager {
     }
   }
 
+  /// One trigger's whole wait. A pure delay sleeps to its deadline, and a watch waits in renewed legs.
   async fn wait_for_trigger(&self, trigger: &PendingTrigger) -> anyhow::Result<WaitOutcome> {
-    let groups = wait_groups(&trigger.watch_targets);
-    if groups.is_empty() {
+    if trigger.watch_targets.is_empty() {
       sleep(remaining_until(trigger.fire_at)).await;
       return Ok(WaitOutcome {
         reason: WaitReason::Timeout,
@@ -924,6 +936,12 @@ impl TriggerManager {
         remote_ends: Vec::new(),
       });
     }
+    self.wait_with_renewals(trigger).await
+  }
+
+  /// One leg of a watch: every wait group runs until `trigger.fire_at`, which is the leg's end.
+  async fn wait_one_leg(&self, trigger: &PendingTrigger) -> anyhow::Result<LegOutcome> {
+    let groups = wait_groups(&trigger.watch_targets);
     // A held job ends the wait on its own: it never starts without an operator, so the wake must not wait for the
     // other groups. The groups run unordered, and the first group that reports a hold abandons the rest.
     let mut waits = FuturesUnordered::new();
@@ -940,6 +958,7 @@ impl TriggerManager {
     let mut still_alive = Vec::new();
     let mut held = Vec::new();
     let mut remote_ends = Vec::new();
+    let mut renewable = Vec::new();
     let mut watch_failed = false;
     while let Some(result) = waits.next().await {
       let group = result?;
@@ -947,6 +966,7 @@ impl TriggerManager {
       still_alive.extend(group.still_alive);
       held.extend(group.held);
       remote_ends.extend(group.remote_ends);
+      renewable.extend(group.renewable);
       watch_failed |= group.watch_failed;
       if !held.is_empty() {
         for label in unsettled_target_labels(&trigger.watch_targets, &finished, &held) {
@@ -954,7 +974,8 @@ impl TriggerManager {
             still_alive.push(label);
           }
         }
-        return Ok(WaitOutcome { reason: WaitReason::Held, finished, held, still_alive, remote_ends });
+        let outcome = WaitOutcome { reason: WaitReason::Held, finished, held, still_alive, remote_ends };
+        return Ok(LegOutcome { outcome, renewable: Vec::new(), watch_failed });
       }
     }
     let reason = match (still_alive.is_empty(), watch_failed) {
@@ -962,7 +983,8 @@ impl TriggerManager {
       (true, true) => WaitReason::WatchFailed,
       (true, false) => WaitReason::Completed,
     };
-    Ok(WaitOutcome { reason, finished, held, still_alive, remote_ends })
+    let outcome = WaitOutcome { reason, finished, held, still_alive, remote_ends };
+    Ok(LegOutcome { outcome, renewable, watch_failed })
   }
 
   async fn watch_dormancy(&self, session_id: &str) -> anyhow::Result<String> {
@@ -1022,9 +1044,7 @@ impl TriggerManager {
     let path = self.trigger_path(&trigger.session_id, &trigger.id);
     let fresh = match self.load_trigger_path(&path).await {
       Ok(fresh) => fresh,
-      Err(error)
-        if error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound) =>
-      {
+      Err(error) if is_not_found(&error) => {
         tracing::warn!(target: TRIGGERS_LOG_TARGET, trigger_id = %trigger.id, "trigger_file_missing_after_sleep");
         return Ok(None);
       }
@@ -1154,15 +1174,16 @@ impl TriggerManager {
         return Err(error).context("pidfd waiter cleanup failed");
       }
     }
-    let still_alive = waiting
+    let renewable = waiting
       .into_iter()
       .flatten()
       .map(|pid| {
         let target = &targets_by_pid[&pid];
-        still_alive_label(&target.pid.to_string(), target.log.as_deref())
+        WatchTarget::LocalPid { pid, exit_file: target.exit_file.clone(), log: target.log.clone() }
       })
-      .collect();
-    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends: Vec::new(), watch_failed })
+      .collect::<Vec<_>>();
+    let still_alive = renewable.iter().map(alive_label).collect();
+    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends: Vec::new(), renewable, watch_failed })
   }
 
   async fn wait_with_remote_probe(
@@ -1270,11 +1291,12 @@ impl TriggerManager {
         }
       }
     }
-    let still_alive = remaining
-      .iter()
-      .map(|(_, _, target)| still_alive_label(&format!("{}:{}", target.host, target.pid), target.log.as_deref()))
-      .collect();
-    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends, watch_failed })
+    let renewable = remaining
+      .into_iter()
+      .map(|(host, pid, target)| WatchTarget::RemotePid { host, pid, exit_file: target.exit_file, log: target.log })
+      .collect::<Vec<_>>();
+    let still_alive = renewable.iter().map(alive_label).collect();
+    Ok(WaitGroupOutcome { finished, still_alive, held: Vec::new(), remote_ends, renewable, watch_failed })
   }
 
   async fn wait_with_sacct(&self, trigger: &PendingTrigger, targets: &[SlurmJob]) -> anyhow::Result<WaitGroupOutcome> {
@@ -1302,6 +1324,7 @@ impl TriggerManager {
       still_alive: Vec::new(),
       held: Vec::new(),
       remote_ends: Vec::new(),
+      renewable: Vec::new(),
       watch_failed: false,
     };
     while let Some(result) = waits.next().await {
@@ -1310,6 +1333,7 @@ impl TriggerManager {
       outcome.still_alive.extend(group.still_alive);
       outcome.held.extend(group.held);
       outcome.remote_ends.extend(group.remote_ends);
+      outcome.renewable.extend(group.renewable);
       if !outcome.held.is_empty() {
         return Ok(outcome);
       }
@@ -1332,6 +1356,7 @@ impl TriggerManager {
         still_alive: remaining.iter().map(|job_id| slurm_label(None, *job_id)).collect(),
         held: Vec::new(),
         remote_ends: Vec::new(),
+        renewable: Vec::new(),
         watch_failed: false,
       });
     }
@@ -1347,6 +1372,7 @@ impl TriggerManager {
       still_alive: Vec::new(),
       held: Vec::new(),
       remote_ends: Vec::new(),
+      renewable: Vec::new(),
       watch_failed: false,
     };
     let mut step = 0;
@@ -1368,7 +1394,7 @@ impl TriggerManager {
                 %error,
                 "slurm_watch_host_unreachable"
               );
-              let note = error.lines().next().unwrap_or_default().chars().take(120).collect::<String>();
+              let note = probe_error_note(error);
               outcome.still_alive = remaining
                 .iter()
                 .map(|job_id| {
@@ -1419,7 +1445,11 @@ impl TriggerManager {
         }
       }
     }
-    outcome.still_alive = remaining.iter().map(|job_id| slurm_label(host, *job_id)).collect();
+    outcome.renewable = remaining
+      .iter()
+      .map(|job_id| WatchTarget::SlurmJob { host: host.map(str::to_string), job_id: *job_id })
+      .collect();
+    outcome.still_alive = outcome.renewable.iter().map(alive_label).collect();
     Ok(outcome)
   }
 
@@ -1554,6 +1584,16 @@ struct WaitGroupOutcome {
   still_alive: Vec<String>,
   held: Vec<String>,
   remote_ends: Vec<RemoteTargetEnd>,
+  /// The still-alive targets a renewed leg can watch, one per label. A group that stopped watching leaves it empty.
+  renewable: Vec<WatchTarget>,
+  watch_failed: bool,
+}
+
+/// One leg's outcome, with the targets a renewal would keep watching and whether a `--cmd` target that settled in
+/// the leg failed its watch.
+struct LegOutcome {
+  outcome: WaitOutcome,
+  renewable: Vec<WatchTarget>,
   watch_failed: bool,
 }
 
@@ -2076,18 +2116,6 @@ fn exit_state_label(pid_label: &str, code: Option<&str>, log: Option<&str>) -> S
   format!("{pid_label}: {state}{}", log_suffix(log))
 }
 
-fn log_suffix(log: Option<&str>) -> String {
-  log.map_or_else(String::new, |log| format!(", log {log}"))
-}
-
-fn still_alive_label(pid_label: &str, log: Option<&str>) -> String {
-  format!("{pid_label}{}", log_suffix(log))
-}
-
-fn slurm_label(host: Option<&str>, job_id: i64) -> String {
-  host.map_or_else(|| format!("slurm:{job_id}"), |host| format!("{host}:slurm:{job_id}"))
-}
-
 /// The still-alive label of one watch target whose group had not answered when a hold ended the wait. The label takes
 /// the same shape the wait itself would report for that target.
 fn target_label(target: &WatchTarget) -> String {
@@ -2394,16 +2422,9 @@ async fn schedule_trigger(State(features): State<Arc<FeatureContext>>, request: 
     Ok(request) => request,
     Err(error) => return responses::internal_error("OverflowError", error.to_string()),
   };
-  if request.delay_seconds > MAX_TRIGGER_DELAY_SECONDS {
-    return responses::json(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      &json!({
-        "detail": format!(
-          "delay_seconds {} exceeds the {MAX_TRIGGER_DELAY_SECONDS} second limit",
-          request.delay_seconds
-        )
-      }),
-    );
+  let watched = request.watch_targets.as_ref().is_some_and(|targets| !targets.is_empty());
+  if let Some(detail) = wait_limits::delay_refusal(request.delay_seconds, watched) {
+    return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({ "detail": detail }));
   }
   if let Some(targets) = &request.watch_targets {
     if targets.is_empty() {
@@ -2578,6 +2599,8 @@ fn remaining_until(deadline: UtcDateTime) -> Duration {
 
 #[cfg(test)]
 mod tests {
+  mod watch_renewal_tests;
+
   use std::os::unix::fs::PermissionsExt;
   use std::sync::Arc;
 
@@ -2605,6 +2628,7 @@ mod tests {
   use time::OffsetDateTime;
   use tower::ServiceExt;
 
+  use super::target_labels::still_alive_label;
   use super::*;
 
   #[test]
@@ -2904,6 +2928,7 @@ mod tests {
       fired_at: None,
       watch_targets: targets,
       fire_reason: None,
+      renewed_at: Vec::new(),
     }
   }
 
@@ -3370,7 +3395,7 @@ mod tests {
 
   #[test]
   fn held_session_argv_opens_its_own_connection() {
-    let argv = held_ssh_argv("fake-ssh".to_string())("host3", "sh -c 'true'").expect("the held argv builds");
+    let argv = held_ssh_argv("fake-ssh".to_string())("synthetic-host", "sh -c 'true'").expect("the held argv builds");
     assert_eq!(argv[0], "fake-ssh", "the held argv runs the configured program: {argv:?}");
     assert!(argv.iter().all(|arg| !arg.contains("Control")), "no ControlMaster option: {argv:?}");
     assert!(argv.contains(&"BatchMode=yes".to_string()), "the held ssh never prompts: {argv:?}");
@@ -4442,29 +4467,6 @@ mod tests {
     let (fired, content) = fire_cmd_watch("0", "synthetic-cmd-exit-0").await;
     assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
     assert!(content.contains("[Scheduled trigger fired | completed]"), "{content}");
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
-  async fn schedule_route_refuses_a_wait_past_the_cap() {
-    let (_home, features) = feature_context();
-    add_session(&features, SESSION_ID);
-    let manager = Arc::new(TriggerManager::new(Arc::clone(&features)));
-    features.startup.insert(Arc::clone(&manager)).expect("insert trigger manager");
-    let response = send(
-      &routes(&features),
-      Method::POST,
-      "/api/internal/schedule-trigger",
-      &format!(
-        r#"{{"session_id":"{SESSION_ID}","delay_seconds":{},"message":"too long"}}"#,
-        MAX_TRIGGER_DELAY_SECONDS + 1
-      ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let detail = response_json(response).await["detail"].as_str().expect("detail text").to_string();
-    assert!(detail.contains(&MAX_TRIGGER_DELAY_SECONDS.to_string()), "{detail}");
-    assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
   }
 
   #[tokio::test]

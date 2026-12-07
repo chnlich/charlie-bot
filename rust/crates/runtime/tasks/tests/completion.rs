@@ -2754,6 +2754,7 @@ fn write_trigger_at(h: &CompletionHarness, session_id: &str, label: &str, create
     fired_at: None,
     watch_targets: Vec::new(),
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&h.base.store.session_dir(session_id), &trigger).unwrap();
 }

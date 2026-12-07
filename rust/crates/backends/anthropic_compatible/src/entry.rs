@@ -26,6 +26,7 @@ pub fn register(registry: &mut Registry) -> Result<(), RegistryError> {
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     option_model: options::option_model,
     factory: Arc::new(factory::AnthropicCompatibleFactory),

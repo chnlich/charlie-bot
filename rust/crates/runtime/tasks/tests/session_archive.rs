@@ -239,6 +239,7 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
     fired_at: None,
     watch_targets: vec![],
     fire_reason: None,
+    renewed_at: Vec::new(),
   };
   trigger_files::write_trigger(&h.features.store.session_dir(&pending_trigger.id), &trigger).unwrap();
 

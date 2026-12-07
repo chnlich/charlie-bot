@@ -196,7 +196,12 @@ pub fn command() -> Command {
           .value_parser(parse_max_wait)
           .overrides_with("max-wait")
           .help(format!(
-            "Max wait in seconds before the trigger fires, at most {} (four hours); a longer wait is refused",
+            "Latest wake, in seconds from now. With --watch or --cmd: at most {} (seven days); set it to the \
+             longest the job may run. Past {} (four hours) the server checks the targets every four hours and keeps \
+             waiting without a wake while they answer; a target that does not answer wakes as a timeout. Without \
+             a watch: at most {}. A longer wait is refused",
+            triggers::MAX_WATCH_WAIT_SECONDS,
+            triggers::MAX_TRIGGER_DELAY_SECONDS,
             triggers::MAX_TRIGGER_DELAY_SECONDS
           )),
       )
@@ -274,6 +279,15 @@ pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {
   }
   if args.cwd.is_some() && args.cmd.is_none() {
     return Err(CliExit::usage("--cwd requires --cmd: it names the started command's working directory"));
+  }
+  // The parser admits the watch limit. A pure delay has the shorter one, which only the whole flag set can tell.
+  let watched = args.cmd.is_some() || args.watch.is_some();
+  if args.max_wait > triggers::max_delay_seconds(watched) {
+    return Err(CliExit::usage(format!(
+      "argument --max-wait: {} exceeds the {} second limit of a trigger without --watch or --cmd",
+      args.max_wait,
+      triggers::MAX_TRIGGER_DELAY_SECONDS
+    )));
   }
   // Before `--cmd` starts anything: a round refuses here, so no command runs that the registration cannot watch.
   base_url::refuse_in_round()?;
@@ -497,14 +511,15 @@ fn response_field<'a>(response: &'a Value, key: &str) -> Result<&'a Value, CliEx
   response.get(key).ok_or_else(|| CliExit::error(format!("the response lacks {key}")))
 }
 
-/// Refuses a wait past the trigger cap here, before `--cmd` starts anything the registration would have to kill.
+/// Refuses a wait past the watch limit here, before `--cmd` starts anything the registration would have to kill.
+/// `run` refuses a pure delay past its shorter limit.
 fn parse_max_wait(text: &str) -> Result<i64, String> {
   let seconds = int_text::int_value(text)
     .ok_or_else(|| format!("argument --max-wait: invalid int value: {}", text_repr::str_repr(text)))?;
-  if seconds > triggers::MAX_TRIGGER_DELAY_SECONDS {
+  if seconds > triggers::MAX_WATCH_WAIT_SECONDS {
     return Err(format!(
       "argument --max-wait: {seconds} exceeds the {} second limit",
-      triggers::MAX_TRIGGER_DELAY_SECONDS
+      triggers::MAX_WATCH_WAIT_SECONDS
     ));
   }
   Ok(seconds)

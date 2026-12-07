@@ -179,6 +179,7 @@ mod tests {
       fired_at: None,
       watch_targets,
       fire_reason: None,
+      renewed_at: Vec::new(),
     };
     fs::write(
       directory.join(format!("{trigger_id}.json")),

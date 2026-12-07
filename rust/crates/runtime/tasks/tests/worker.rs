@@ -197,6 +197,7 @@ fn scripted_type(
       family_prefix: None,
       manual_compact: true,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(ScriptFactory),

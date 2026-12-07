@@ -195,8 +195,10 @@ delegations to those backends, attach the verified patch file so the worker can 
   `charliebot session trigger --cmd '...' --host HOST --cwd DIR --max-wait N --message "..."` starts a command and
   registers a wake.
   `--host` selects its host; `--cwd` names its working directory, and both require `--cmd`. The `--cmd` and `--watch`
-  forms are mutually exclusive. `--max-wait` bounds the wait; it takes at most 14400 seconds, and a longer value
-  exits 2 before anything starts.
+  forms are mutually exclusive. `--max-wait` is the latest wake; with `--cmd` or `--watch` it takes at most 604800
+  seconds (seven days), and a longer value exits 2 before anything starts. Set it to the longest the job may run:
+  past 14400 seconds the server checks the targets every four hours and keeps waiting without a wake while each one
+  answers. Each such check adds its time to `renewed_at` in the trigger file and logs `trigger_renewed`.
   The command starts only after the server accepts the registration: a rejected registration exits 2 and starts nothing,
   and an SSH start failure exits 3 without registration. A failed SSH release after acceptance exits 3 with no command
   run; its accepted trigger then wakes as `watch failed`.
@@ -227,7 +229,9 @@ delegations to those backends, attach the verified patch file so the worker can 
 - Reparenting preserves each moved session's effective prompt word for word. It carries a dropped ancestor subtree rule
   only when the moved task has no own rule; it refuses added rules and dropped rules it cannot carry.
 - The user alone sets the rules that a session reads.
-- A carried rule changes the prompt hash, so each moved manager's next turn starts a fresh native conversation.
+- A carried rule changes the prompt hash. Each moved manager's next turn keeps its native conversation and opens with
+  an `[Instructions changed: ...]` note that names the changed blocks. On Charlie Code, whose resumed conversation keeps
+  its first instruction text, that turn starts a fresh native conversation.
 - Every reparent appends a `task_reparented` fact to the moved task's chat events with the actor (`agent` or `user`) and
   calling session.
 
@@ -454,6 +458,7 @@ The fired message is prefixed with the reason; per-target detail is in the suffi
 - `[Scheduled trigger fired | completed] <msg> (exited: 12345, host:6789; slurm:91038: COMPLETED 0:0)` — all targets finished
 - `[Scheduled trigger fired | watch failed] <msg> (watch failed: 12345: exit 2, log /path)` — a `--cmd` command exited non-zero, or its exit code could not be read
 - `[Scheduled trigger fired | timeout]  <msg> (exited: 12345; still alive: slurm:91039: RUNNING)` — `--max-wait` elapsed
+- `[Scheduled trigger fired | timeout] <msg> (still alive: neptune:6789 (unreachable: ssh timeout after 60.0s))` — a watch longer than four hours reached a four-hour check that the target did not answer, leaving its true state unknown
 - `[Scheduled trigger fired | timeout] <msg> (still alive: neptune:slurm:122111 (unreachable 18m: ssh timeout after 60.0s))` — the remote host stopped answering sacct, leaving the job's true state unknown
 
 `completed` means all targets finished and every `--cmd` exited 0; success/failure of a SLURM job is in the suffix (a SLURM `FAILED 2:0` is a failed job).
@@ -484,7 +489,7 @@ The fired message is prefixed with the reason; per-target detail is in the suffi
 - The server skips a fire that the backend check does not fail and records the skip with its reason. It skips a `prompt_file` fire while an input, or a worker that an earlier fire or a `--bound-task` delegation started, is queued or running. It skips a `steps` fire while a round of the task is in flight. It skips a non-master `prompt_file` fire while the task's host awaits login approval, and any fire while the bound session is archived. A skip wakes no session.
 - When a `prompt_file` task's template cannot be read, the server posts an error to the bound session and records a skip.
 - `charliebot delegate --bound-task <name>` starts a round of a `prompt_file` task without `mode: master`. `--note <text>` is optional and needs a task with a repo. With `--bound-task`, the CLI refuses `--task-spec-file`, `--keep-worktree`, `--repo`, `--base-branch`, `--backend`, `--task-type` and `--request-id`, and `--note` without `--bound-task`. The route answers 400 to `backend`, `task_type`, `keep_worktree`, `repo_path`, `base_branch`, `request_id`, `delegate_invocation` and `cold_read`, to a `mode: master`, `steps` or `handler` task, to a note on a task without a repo, and to a round whose prompt and note both lack `## Expected Outputs`. It answers 404 for an unknown task, 403 when the task's session is not the caller's, and 409 while a round of the same task is in flight (the detail names its worker) or while the host awaits login approval. A 409 starts no worker and writes no child session.
-- A 409 means a round of the task is in flight, and the server starts nothing. To act later, the session registers a delay with `charliebot session trigger --max-wait <seconds> --message <label>` (at most 14400 seconds); `--watch <target>` adds a PID or Slurm job that the round waits for.
+- A 409 means a round of the task is in flight, and the server starts nothing. To act later, the session registers a delay with `charliebot session trigger --max-wait <seconds> --message <label>` (at most 14400 seconds without a watch); `--watch <target>` adds a PID or Slurm job that the round waits for.
 - A non-bound `charliebot delegate` whose request id starts with `cron:` is refused with 400.
 - Run a scheduled task once now with `POST /api/cron/tasks/{name}/run`. An unknown task name answers 404. A `steps` task whose round is still in flight answers 409 and starts nothing. A run whose bound session is archived answers 500 and starts nothing. Both refusals come before the backend check. For a run of a `prompt_file` or `steps` task, the server then checks the bound session's backend. When that backend names no current option or pool id, the run records `failed`, posts the error to that session, queues no input, and answers 202 with the session id and no thread id. Otherwise a run of a `prompt_file` task queues its input behind the current turn and has no busy check, and a run of a `steps` task writes no chat event. A `handler` task uses no backend, so a run of it starts the handler whatever the bound session's backend names.
 

@@ -24,8 +24,8 @@ pub const ROWS_FILENAME: &str = "rows.jsonl";
 const LOCK_FILENAME: &str = "rows.lock";
 
 /// The index header, verbatim. Each line states one rule the reading agent follows. It names no domain, count or
-/// date, so the segment's bytes change only when the set of active domains changes. A changed segment starts a
-/// fresh native conversation for every open manager, because the segment enters the hashed prompt blocks.
+/// date, so the segment's bytes change only when the set of active domains changes. A changed segment opens the next
+/// turn of every open manager with an instructions-changed note, because the segment enters the hashed prompt blocks.
 pub const INDEX_HEADER: &str = "Taste index: the user's choice precedents. Full rows: `charliebot taste query --domain <domain>`.\n\
 Before you recommend an option to the user or make a choice yourself in a listed domain, read that domain's rows.\n\
 Follow a row whose situation matches, and name its id beside the recommendation or in the reply.\n\

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::super::tests::{RunHome, bash_event, decision_of, read_event, run_event};
-use super::super::{BUDGET_CHARS, withhold_notice};
+use super::super::{BUDGET_CHARS, lead_handoff, withhold_notice};
 use super::{SMALL_OUTPUT_CEILING_CHARS, SMALL_OUTPUT_CHARS, small_output_notice};
 
 /// The withheld notice of an output of `size` characters at a counted total, on a line with no handoff.
@@ -11,7 +11,7 @@ fn withhold_text(size: usize, counted: usize) -> String {
 
 /// The small-output notice at a counted total that includes the passed output, on a line with no handoff.
 fn small_text(total: usize) -> String {
-  small_output_notice(total, false, false)
+  small_output_notice(total, "")
 }
 
 /// A small output passes whole with the budget spent: the call already ran, and the model needs its verdict. It is
@@ -105,7 +105,8 @@ fn small_outputs_pass_up_to_the_ceiling_and_are_withheld_past_it() {
 #[test]
 fn the_notices_spell_the_constants() {
   assert_eq!((BUDGET_CHARS, SMALL_OUTPUT_CHARS, SMALL_OUTPUT_CEILING_CHARS), (16_000, 2_000, 32_000));
-  let notice = small_output_notice(16_500, true, true);
+  assert_eq!(SMALL_OUTPUT_CEILING_CHARS, 2 * BUDGET_CHARS);
+  let notice = small_output_notice(16_500, lead_handoff(true, true));
   assert_eq!(
     notice,
     "This turn's 16,000-character small-material budget (Direct Work, prompts/master.md) is spent: its material \

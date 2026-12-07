@@ -342,7 +342,7 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
       state.notices += 1;
       let total = state.counted + size;
       let notice = if withholdable {
-        small_output_notice(total, agent_tool, can_delegate)
+        small_output_notice(total, lead_handoff(agent_tool, can_delegate))
       } else {
         over_budget_notice(total, agent_tool, can_delegate)
       };
@@ -416,7 +416,7 @@ fn notice_decision(hook_event: &str, notice: &str) -> Value {
 /// The notice that replaces a withheld output. It names the size a rerun must stay within, which is the larger of the
 /// budget left and the small-output room. When both are zero it names no rerun: nothing counted passes.
 fn withhold_notice(size: usize, counted: usize, agent_tool: bool, can_delegate: bool) -> String {
-  let WithheldSize { reason, part, cap } = small_output::withheld_size(size, counted);
+  let WithheldSize { reason, part, cap } = small_output::withheld_size(size, counted, BUDGET_CHARS);
   let handoff = match (agent_tool, can_delegate) {
     (true, true) => {
       "To read all of it, hand the read to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`."

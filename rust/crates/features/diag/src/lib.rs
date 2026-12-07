@@ -8,6 +8,7 @@
 
 mod api;
 mod client_event_common;
+mod context_fields;
 mod entry;
 mod guard_start;
 mod reload_events;

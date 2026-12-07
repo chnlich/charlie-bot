@@ -1,5 +1,6 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
+mod manager_continuation;
 mod worker_finalize;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -63,7 +64,7 @@ use crate::master_queue::{MasterQueue, PersistAndBroadcastFn, SessionCallbacks, 
 use crate::master_run;
 use crate::master_state::{MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback};
 use crate::no_work;
-use crate::prompts::{self, PromptSnapshot, SnapshotChange, TaskPromptError};
+use crate::prompts::{self, PromptSnapshot, TaskPromptError};
 use crate::refused_turn;
 use crate::review;
 use crate::review_text;
@@ -790,12 +791,11 @@ impl TaskExecutionAdapter {
     } else if let Some(note) = self.turn_start_note(&wake_meta, run).await? {
       prompt = format!("{note}\n\n{prompt}");
     } else if fresh_native && wake_meta.cc_session_id.is_some() {
-      let reason = manager_reset_reason(&wake_meta, option);
+      let reason = manager_continuation::reset_reason(&wake_meta, option);
       prompt = format!("{}\n\n{prompt}", session_anchors::manager_context_reset_note(&wake_meta.id, &reason));
     } else if !fresh_native && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash) {
       // The conversation continues under changed instructions, so the turn's input names the change.
-      let change = self.instructions_change(&wake_meta, run_id, snapshot);
-      let note = session_anchors::manager_instructions_changed_note(&change.changed, &change.removed);
+      let note = manager_continuation::instructions_changed_note(&self.features, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
     }
     self.persist_launch_text(session_id, run_id, &prompt)?;
@@ -2918,35 +2918,6 @@ impl TaskExecutionAdapter {
     }
   }
 
-  /// The blocks that differ between the snapshot of the session's previous launched manager turn and `snapshot`. The
-  /// change names no block when that earlier snapshot is missing, unreadable, or not the one the held conversation
-  /// recorded; the turn still launches and its note then names no block.
-  fn instructions_change(&self, meta: &SessionMetadata, run_id: &str, snapshot: &PromptSnapshot) -> SnapshotChange {
-    let previous = || -> anyhow::Result<Option<PromptSnapshot>> {
-      let Some(run) = previous_launched_manager_run(&self.features, &meta.id, run_id)? else { return Ok(None) };
-      let Some(path) = run.prompt_snapshot_ref else { return Ok(None) };
-      let text = fs::read_to_string(&path).with_context(|| format!("reading prompt snapshot {path}"))?;
-      let data: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;
-      Ok(Some(PromptSnapshot::from_json_dict(&data)?))
-    };
-    match previous() {
-      Ok(Some(previous)) if meta.native_prompt_hash.as_deref() == Some(previous.prompt_hash().as_str()) => {
-        prompts::snapshot_change(&previous, snapshot)
-      }
-      Ok(_) => SnapshotChange::default(),
-      Err(error) => {
-        tracing::warn!(
-          target: "charliebot_tasks",
-          session_id = %meta.id,
-          run_id,
-          error = %format!("{error:#}"),
-          "previous_prompt_snapshot_unreadable"
-        );
-        SnapshotChange::default()
-      }
-    }
-  }
-
   fn persist_launch_text(&self, session_id: &str, run_id: &str, prompt: &str) -> StoreResult<()> {
     let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
     fsutil::atomic_write_text(&path, prompt).map_err(|error| charliebot_store::path_error(&path, error))
@@ -3350,19 +3321,6 @@ pub fn native_continuation_matches(
     && (reloads_instructions || recorded_hash == Some(prompt_hash))
     && recorded_backend == Some(option.id.as_str())
     && recorded_model == Some(option.model.as_str())
-}
-
-/// Why a manager turn that holds a native conversation starts a fresh one: the backend changed, the model changed, or
-/// the instructions changed on a backend whose resumed conversation keeps its first instruction text.
-fn manager_reset_reason(meta: &SessionMetadata, option: &BackendOption) -> String {
-  let recorded_backend = meta.native_backend.as_deref().filter(|backend| !backend.is_empty());
-  if let Some(previous) = recorded_backend.filter(|backend| *backend != option.id) {
-    return session_anchors::backend_switch_reset_reason(previous, &option.id);
-  }
-  match meta.native_model.as_deref().filter(|model| !model.is_empty() && *model != option.model) {
-    Some(previous) => session_anchors::model_switch_reset_reason(previous, &option.model),
-    None => session_anchors::INSTRUCTIONS_RESET_REASON.to_string(),
-  }
 }
 
 /// Whether an error or one of its sources reports ENOSPC or EDQUOT. The store flattens filesystem errors into its

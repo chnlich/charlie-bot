@@ -795,7 +795,8 @@ impl TaskExecutionAdapter {
       prompt = format!("{}\n\n{prompt}", session_anchors::manager_context_reset_note(&wake_meta.id, &reason));
     } else if !fresh_native && wake_meta.native_prompt_hash.as_deref().is_some_and(|recorded| recorded != prompt_hash) {
       // The conversation continues under changed instructions, so the turn's input names the change.
-      let note = manager_continuation::instructions_changed_note(&self.features, &wake_meta, run_id, snapshot);
+      let previous_run = previous_launched_manager_run(&self.features, &wake_meta.id, run_id);
+      let note = manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
     }
     self.persist_launch_text(session_id, run_id, &prompt)?;

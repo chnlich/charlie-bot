@@ -6,11 +6,11 @@ use std::fs;
 
 use anyhow::Context;
 use charliebot_core::config::BackendOption;
-use charliebot_registry::context::FeatureContext;
+use charliebot_store::StoreResult;
 use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::run_records::RunRecord;
 use serde_json::Value;
 
-use super::previous_launched_manager_run;
 use crate::prompts::{self, PromptSnapshot, SnapshotChange};
 use crate::session_anchors;
 
@@ -28,28 +28,28 @@ pub(super) fn reset_reason(meta: &SessionMetadata, option: &BackendOption) -> St
 }
 
 /// The note that opens a turn which continues its native conversation under changed instructions. It names the blocks
-/// that differ from the previous launched turn's snapshot.
+/// that differ from the snapshot of `previous_run`, the lookup of the session's previous launched manager turn.
 pub(super) fn instructions_changed_note(
-  features: &FeatureContext,
+  previous_run: StoreResult<Option<RunRecord>>,
   meta: &SessionMetadata,
   run_id: &str,
   snapshot: &PromptSnapshot,
 ) -> String {
-  let change = instructions_change(features, meta, run_id, snapshot);
+  let change = instructions_change(previous_run, meta, run_id, snapshot);
   session_anchors::manager_instructions_changed_note(&change.changed, &change.removed)
 }
 
 /// The blocks that differ between the snapshot of the session's previous launched manager turn and `snapshot`. The
-/// change names no block when that earlier snapshot is missing, unreadable, or not the one the held conversation
-/// recorded; the turn still launches and its note then names no block.
+/// change names no block when that turn's lookup failed, or when its snapshot is missing, unreadable, or not the one
+/// the held conversation recorded; the turn still launches and its note then names no block.
 fn instructions_change(
-  features: &FeatureContext,
+  previous_run: StoreResult<Option<RunRecord>>,
   meta: &SessionMetadata,
   run_id: &str,
   snapshot: &PromptSnapshot,
 ) -> SnapshotChange {
   let previous = || -> anyhow::Result<Option<PromptSnapshot>> {
-    let Some(run) = previous_launched_manager_run(features, &meta.id, run_id)? else { return Ok(None) };
+    let Some(run) = previous_run? else { return Ok(None) };
     let Some(path) = run.prompt_snapshot_ref else { return Ok(None) };
     let text = fs::read_to_string(&path).with_context(|| format!("reading prompt snapshot {path}"))?;
     let data: Value = serde_json::from_str(&text).with_context(|| format!("parsing prompt snapshot {path}"))?;

@@ -11,10 +11,9 @@
 //! The badge counts the open requests in the home's request directory (`sudo_api::home_pending_count`). The directory
 //! name is the server's `charliebot_host_auth::DIR_NAME` with a leading dot, because the seed root copies every non-dot
 //! directory as a session. The trial script's rule for the dotted directory is to map it to the trial home's
-//! `$TRIAL_CB_HOME/<DIR_NAME>` (`copy_seed_sessions` in `scripts/release/trial.sh`). That script has no such mapping
-//! yet, so a trial it builds shows no badge. The request is one `pending` record in the server's form (`SudoRecord`).
-//! Its expiry is set past the live window: a request expires `SUDO_REQUEST_TTL_SEC` after its creation, and the poller
-//! then wakes its session (`sudo_api::expire_due`).
+//! `$TRIAL_CB_HOME/<DIR_NAME>` (`copy_seed_sessions` in `scripts/release/trial.sh`). The request is one `pending`
+//! record in the server's form (`SudoRecord`). Its expiry is set past the live window: a request expires
+//! `SUDO_REQUEST_TTL_SEC` after its creation, and the poller then wakes its session (`sudo_api::expire_due`).
 //!
 //! The session is written after the planned sessions and listed last in the manifest. The manifest's `session_count`
 //! counts it, as it counts every session directory; `Manifest::planned_count` takes it back out, so `reset` and

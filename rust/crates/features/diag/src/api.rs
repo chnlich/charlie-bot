@@ -30,6 +30,9 @@ use serde_json::{Map, Value, json};
 
 use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
 use crate::reload_events;
+use crate::resource_timing_fields::{
+  REQUEST_START_FIELD, RESPONSE_END_FIELD, RESPONSE_START_FIELD, TRANSFER_SIZE_FIELD,
+};
 
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
@@ -121,10 +124,10 @@ const SWITCH_FIELDS: &[Field] = &[
   Field::optional("elapsed_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required("error", FieldType::NullableString),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
-  Field::optional("request_start", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("response_start", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("response_end", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::optional("transfer_size", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(REQUEST_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(RESPONSE_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(RESPONSE_END_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::optional(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
 ];
 const SWITCH_BODY: BodyModel = BodyModel::required(SWITCH_FIELDS).forbid_extra();
 
@@ -165,7 +168,7 @@ const SOCKET_BODY: BodyModel = BodyModel::required(SOCKET_FIELDS).forbid_extra()
 /// One traffic row: one endpoint's received bytes and request count over the event's window.
 const TRAFFIC_ENDPOINT_FIELDS: &[Field] = &[
   Field::required("endpoint", FieldType::String).max_length(MAX_ENDPOINT_CHARS),
-  Field::required("transfer_size", FieldType::Integer).ge(Bound::Int(0)),
+  Field::required(TRANSFER_SIZE_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::required("count", FieldType::Integer).ge(Bound::Int(1)),
 ];
 const TRAFFIC_ENDPOINT_BODY: BodyModel = BodyModel::required(TRAFFIC_ENDPOINT_FIELDS).forbid_extra();
@@ -252,10 +255,10 @@ impl ClientEvent<'_> {
       elapsed_ms = %LogValue::of_int(integer_field(values, "elapsed_ms")),
       error = %LogValue::of(error.as_deref()),
       client_ts = %text_field(values, request_body::CLIENT_TS),
-      request_start = %LogValue::of_int(integer_field(values, "request_start")),
-      response_start = %LogValue::of_int(integer_field(values, "response_start")),
-      response_end = %LogValue::of_int(integer_field(values, "response_end")),
-      transfer_size = %LogValue::of_int(integer_field(values, "transfer_size")),
+      request_start = %LogValue::of_int(integer_field(values, REQUEST_START_FIELD)),
+      response_start = %LogValue::of_int(integer_field(values, RESPONSE_START_FIELD)),
+      response_end = %LogValue::of_int(integer_field(values, RESPONSE_END_FIELD)),
+      transfer_size = %LogValue::of_int(integer_field(values, TRANSFER_SIZE_FIELD)),
       forwarded_for = %self.forwarded_for,
       "diag_client"
     );

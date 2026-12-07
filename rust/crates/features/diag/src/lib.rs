@@ -11,6 +11,7 @@ mod client_event_common;
 mod entry;
 mod guard_start;
 mod reload_events;
+mod resource_timing_fields;
 
 pub use entry::register;
 pub use guard_start::GUARD_START_FAILURE_PATH;

@@ -1,0 +1,13 @@
+//! The wire names of the Resource Timing values that the diag events carry: the switch's bootstrap request, the
+//! page-load document and render-blocking rows, and the traffic rows. The browser writes the same names in
+//! `web/features/diag/templates/diag/client-events.js`, a file that no Rust const can reach.
+
+/// The bootstrap request's `requestStart` in ms from the navigation start, in the switch body.
+pub(crate) const REQUEST_START_FIELD: &str = "request_start";
+/// The bootstrap request's `responseStart` in ms from the navigation start, in the switch body.
+pub(crate) const RESPONSE_START_FIELD: &str = "response_start";
+/// The bootstrap request's `responseEnd` in ms from the navigation start, in the switch body.
+pub(crate) const RESPONSE_END_FIELD: &str = "response_end";
+/// A timing entry's `transferSize` in bytes: the bootstrap request in the switch body, the document in the page-load
+/// body, a render-blocking file in its row, and one endpoint's sum over a window in a traffic row.
+pub(crate) const TRANSFER_SIZE_FIELD: &str = "transfer_size";

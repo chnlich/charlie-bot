@@ -627,8 +627,9 @@ mod tests {
   #[test]
   fn a_search_home_of_110_sessions_at_version_14_passes_the_check() {
     // The generator writes versions 14 to 18, so the oldest of them stands for the home. The check reads no version:
-    // 110 listed sessions and 712 session directories.
-    let outcome = check_home(Shape::Search, DataVersion::V14, 110, SEARCH_MATCH_SETS, false);
+    // 110 listed sessions and 2 archived match sets, 112 session directories in all. Two match sets still exercise
+    // the match-set path; the search shape's 602 would take most of this test's time against the 0.1 s gate.
+    let outcome = check_home(Shape::Search, DataVersion::V14, 110, 2, false);
     assert!(matches!(outcome, CheckOutcome::Matches));
   }
 

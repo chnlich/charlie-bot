@@ -21,7 +21,6 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
-use charliebot_tasks::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
@@ -999,63 +998,24 @@ async fn session_message_relay_admits_and_dispatches_a_task_input() -> anyhow::R
   Ok(())
 }
 
-/// An idle message from the target's task parent is admitted with the `idle` key set.
+/// The removed `idle` field is refused with 422 as a field the request model does not name, even from the target's
+/// task parent, and admits nothing.
 #[tokio::test]
 #[ignore = "integration"]
-async fn session_message_idle_from_the_parent_is_admitted_with_the_key() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("status received")]);
+async fn session_message_refuses_the_removed_idle_field() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![]);
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
   let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
 
   let body = json!({"target_session_id": child.id, "content": "keep waiting", "idle": true});
   let (status, response) = relay_as(&stack, Some(&parent.id), body).await?;
-  assert_eq!(status, StatusCode::OK, "{response}");
-  let admitted = admitted_messages(&stack, &child.id)?;
-  assert_eq!(admitted.len(), 1);
-  assert_eq!(admitted[0][event_types::IDLE], json!(true));
-  assert_eq!(admitted[0][event_types::FROM_SESSION], parent.id);
-  settle_runs(&stack, &child.id).await?;
-  Ok(())
-}
-
-/// A message from the parent without the flag is admitted with no `idle` key, so the pending-wake check does not pass
-/// the turn it starts.
-#[tokio::test]
-#[ignore = "integration"]
-async fn session_message_without_the_flag_carries_no_idle_key() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![result_script("take the change")]);
-  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
-  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
-  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
-
-  let (status, response) = relay(&stack, &parent.id, &child.id, "take the change").await?;
-  assert_eq!(status, StatusCode::OK, "{response}");
-  let admitted = admitted_messages(&stack, &child.id)?;
-  assert_eq!(admitted.len(), 1);
-  assert!(admitted[0].get(event_types::IDLE).is_none(), "an unmarked message carries no idle key");
-  settle_runs(&stack, &child.id).await?;
-  Ok(())
-}
-
-/// An idle message from a sender that is not the target's task parent is refused with 422 and admits nothing.
-#[tokio::test]
-#[ignore = "integration"]
-async fn session_message_idle_from_a_sibling_is_refused_with_422() -> anyhow::Result<()> {
-  let scripts = Scripts::new(vec![]);
-  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
-  let parent = node(&stack, "parent", None, TaskProfile::Manager, BACKEND_ID).await?;
-  let child = node(&stack, "child", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
-  let sibling = node(&stack, "sibling", Some(&parent.id), TaskProfile::Manager, BACKEND_ID).await?;
-
-  let body = json!({"target_session_id": child.id, "content": "keep waiting", "idle": true});
-  let (status, response) = relay_as(&stack, Some(&sibling.id), body).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
   assert!(admitted_messages(&stack, &child.id)?.is_empty());
   Ok(())
 }
 
-/// A session message that names no caller is refused with 422, whether or not it marks the message idle.
+/// A session message that names no caller is refused with 422, whether or not it is sent `no_wake`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn session_message_without_a_caller_is_refused_with_422() -> anyhow::Result<()> {
@@ -1066,7 +1026,7 @@ async fn session_message_without_a_caller_is_refused_with_422() -> anyhow::Resul
 
   for body in [
     json!({"target_session_id": child.id, "content": "status please"}),
-    json!({"target_session_id": child.id, "content": "keep waiting", "idle": true}),
+    json!({"target_session_id": child.id, "content": "keep waiting", "no_wake": true}),
   ] {
     let (status, response) = relay_as(&stack, None, body).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
@@ -1095,7 +1055,7 @@ async fn session_message_request_rejects_extra_fields() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// 1000 CJK ideographs weigh exactly the limit, so the relay is accepted and admits one `agent_message`.
+/// 2000 CJK ideographs weigh exactly the limit, so the relay is accepted and admits one `agent_message`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Result<()> {
@@ -1103,7 +1063,7 @@ async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Re
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
-  let content = "一".repeat(1000);
+  let content = "一".repeat(2000);
 
   let (status, body) = relay(&stack, &caller.id, &target.id, &content).await?;
   assert_eq!(status, StatusCode::OK, "{body}");
@@ -1114,7 +1074,7 @@ async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Re
   Ok(())
 }
 
-/// 1001 CJK ideographs weigh 2002, so the relay answers 422 with the measured length and the limit, and the target
+/// 2001 CJK ideographs weigh 4002, so the relay answers 422 with the measured length and the limit, and the target
 /// gains no input.
 #[tokio::test]
 #[ignore = "integration"]
@@ -1124,23 +1084,21 @@ async fn session_message_refuses_a_message_over_the_weighted_limit() -> anyhow::
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
 
-  let (status, body) = relay(&stack, &caller.id, &target.id, &"一".repeat(1001)).await?;
+  let (status, body) = relay(&stack, &caller.id, &target.id, &"一".repeat(2001)).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert_eq!(
     body["detail"],
-    format!(
-      "Message is 2002 weighted characters; the limit is {MAX_AGENT_MESSAGE_WEIGHTED_CHARS}.\n\
-       CJK characters, CJK punctuation, and fullwidth characters count 2.\n\
-       Write the long content to a file. Send a short message with the conclusion,\n\
-       the request, and the file path."
-    )
+    "Message is 4002 weighted characters; the limit is 4000.\n\
+     CJK characters, CJK punctuation, and fullwidth characters count 2.\n\
+     Write the long content to a file. Send a short message with the conclusion,\n\
+     the request, and the file path."
   );
   assert!(admitted_messages(&stack, &target.id)?.is_empty());
   assert!(stack.dispatch.pending_inputs(&target.id)?.is_empty());
   Ok(())
 }
 
-/// 2001 ASCII characters weigh 2001, so the relay answers 422 and writes nothing to the target.
+/// 4001 ASCII characters weigh 4001, so the relay answers 422 and writes nothing to the target.
 #[tokio::test]
 #[ignore = "integration"]
 async fn session_message_refuses_an_over_limit_ascii_message() -> anyhow::Result<()> {
@@ -1149,9 +1107,9 @@ async fn session_message_refuses_an_over_limit_ascii_message() -> anyhow::Result
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
 
-  let (status, body) = relay(&stack, &caller.id, &target.id, &"a".repeat(2001)).await?;
+  let (status, body) = relay(&stack, &caller.id, &target.id, &"a".repeat(4001)).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(text(&body, "detail")?.contains("2001"), "{body}");
+  assert!(text(&body, "detail")?.contains("4001"), "{body}");
   assert!(admitted_messages(&stack, &target.id)?.is_empty());
   Ok(())
 }

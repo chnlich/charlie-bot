@@ -37,8 +37,7 @@
         },
         "body": {
           "target_session_id": "target-id",
-          "content": "relay this",
-          "idle": false
+          "content": "relay this"
         }
       }
     ]

@@ -73,12 +73,10 @@ shutdown and re-attachment into server lifespan.
 - `TaskCompletion::close_sequence_child`
 - `TaskCompletion::recheck_close_requests`
 - `TaskCompletion::evaluate_automatic_completion`
-- `TaskCompletion::after_run_finished` (a live run end)
-- `TaskCompletion::replay_run_finished` (the startup re-drive of a run that ended before the boot; no notice)
+- `TaskCompletion::after_run_finished` (a live run end, and the startup replay of a run that ended before the boot)
 - `TaskCompletion::pause_reason`
-- `TaskCompletion::pause_delivery(session, run, RunEnd)` (every run-end pause. A `RunEnd::Live` end notifies the
-  initiator once per run when the worker holds pending triggers created by that run's end. A `RunEnd::Replay` end
-  decides the same pause and sends no notice.)
+- `TaskCompletion::pause_delivery(session, run)` (every run-end pause: the worker holds a pending trigger or
+  unprocessed input. The pause tells the initiator nothing.)
 - `TaskCompletion::notify_initiator_of_run_error(session, run, error, consumed, closing)` (a child manager's turn that
   ended with an error. The initiator gets one notice with the error text, the run id, the inputs the turn consumed and
   the closing line that says what runs again. Plan 1's live non-quota end passes no consumed inputs and the run-not-rerun
@@ -90,7 +88,6 @@ shutdown and re-attachment into server lifespan.
   after recording availability, whether the run is live or resumed)
 - `refused_turn::notify_resumed_turn` (F: a resumed manager turn that ended on a non-quota upstream error tells its parent
   once; quota ends and pool-member ends are left to the finish recorder)
-- `completion::RunEnd` (`Live` or `Replay`)
 - `RunFinishedCompletion for TaskCompletion`
 - `SequenceCompletion for TaskCompletion`
 - `completion::task_completion`

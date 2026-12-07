@@ -1,6 +1,8 @@
-//! The `status-reread` check answers each JSON sample of a turn: the verdict and the reason's named parts.
+//! The `status-reread` check answers each JSON sample of a turn: the verdict and the reason's named parts. No sample
+//! names a status command before its turn, so the command is due in each.
 
 use charliebot_registry::turn::{CheckResult, TurnInput};
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_web_reply::audit::check_status_reread;
 use serde::Deserialize;
 
@@ -19,7 +21,7 @@ fn each_sample_turn_gets_its_verdict_and_reason() {
     serde_json::from_str(include_str!("fixtures/status_reread_samples.json")).expect("the samples parse");
   assert!(!samples.is_empty());
   for sample in samples {
-    let answer = check_status_reread(&sample.input);
+    let answer = check_status_reread(&sample.input, UtcDateTime::now());
     let (verdict, text) = match &answer {
       CheckResult::Pass => ("pass", ""),
       CheckResult::Block(text) => ("block", text.as_str()),

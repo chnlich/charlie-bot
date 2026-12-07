@@ -11,6 +11,8 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value};
 
+use crate::dispatch::deferred_delivery;
+
 /// The parent's typed task input for a child report: a header naming the task, its provenance and outcome, then the
 /// summary.
 pub fn child_report_text(report: &Value, provenance: Option<&str>) -> String {
@@ -65,7 +67,10 @@ pub fn compose_input_prompt(
           .filter(|name| !name.is_empty())
           .or_else(|| event.get(event_types::FROM_SESSION).and_then(CompactValue::as_str).filter(|id| !id.is_empty()))
           .unwrap_or("unknown");
-        format!("[Message from session {source}] {body}")
+        match deferred_delivery::delivery_note(event) {
+          Some(note) => format!("[Message from session {source}, {note}] {body}"),
+          None => format!("[Message from session {source}] {body}"),
+        }
       }
       event_types::SCHEDULED_TRIGGER => format!("[Scheduled trigger] {body}"),
       event_types::DRAFT_SENT => format!("[Draft sent] {body}"),
@@ -114,6 +119,36 @@ mod tests {
     let (content, _) = compose_input_prompt(&features(&home), &meta, &events, &Map::new()).unwrap();
 
     assert_eq!(content, "[User message]\nfirst\n\n[User message]\nsecond");
+  }
+
+  #[test]
+  fn a_deferred_agent_message_names_its_sender_and_send_time_and_an_ordinary_one_only_its_sender() {
+    let home = tempfile::tempdir().unwrap();
+    let meta = SessionMetadata::new("session", "Web", TaskProfile::Manager);
+    let message = |id: &str, no_wake: bool| {
+      let mut event = json!({
+        "id": id,
+        "type": event_types::AGENT_MESSAGE,
+        "content": "the build is green",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "from_session_name": "Parent",
+      });
+      if no_wake {
+        event[event_types::NO_WAKE] = json!(true);
+      }
+      ChatEvent::from(event)
+    };
+
+    let events = [message("held", true), message("plain", false)];
+    let (content, _) = compose_input_prompt(&features(&home), &meta, &events, &Map::new()).unwrap();
+
+    assert_eq!(
+      content,
+      concat!(
+        "[Message from session Parent, sent --no-wake at 2026-01-01T00:00:00Z] the build is green\n\n",
+        "[Message from session Parent] the build is green"
+      )
+    );
   }
 
   #[test]

@@ -1781,9 +1781,7 @@ impl TaskExecutionAdapter {
     }
 
     if run.kind == RunKind::Review {
-      return self
-        .after_review_run(meta, run, durable_outcome, crate::completion::RunEnd::Live, quota_failure, failover_left)
-        .await;
+      return self.after_review_run(meta, run, durable_outcome, quota_failure, failover_left).await;
     }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     if task_type == Some(TaskType::ColdRead)
@@ -1794,7 +1792,7 @@ impl TaskExecutionAdapter {
     if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {
         let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
-        if completion.pause_delivery(session_id, &run.id, crate::completion::RunEnd::Live).await?.is_some() {
+        if completion.pause_delivery(session_id, &run.id)?.is_some() {
           return Ok(());
         }
         if let ReviewSpawnOutcome::NoReviewer(reason) = self.maybe_spawn_review(session_id, run).await? {
@@ -2055,7 +2053,6 @@ impl TaskExecutionAdapter {
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
-    end: crate::completion::RunEnd,
     quota_failure: Option<QuotaFailure>,
     failover_left: Vec<String>,
   ) -> anyhow::Result<()> {
@@ -2120,7 +2117,7 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
     let completion = self.features.startup.require::<crate::completion::TaskCompletion>()?;
-    if completion.pause_delivery(session_id, &run.id, end).await?.is_some() {
+    if completion.pause_delivery(session_id, &run.id)?.is_some() {
       return Ok(());
     }
     let mut result_refs = vec![format!("run:{}", work_run.id)];

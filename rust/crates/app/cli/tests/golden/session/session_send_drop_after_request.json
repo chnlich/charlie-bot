@@ -33,8 +33,7 @@
         },
         "body": {
           "target_session_id": "target-id",
-          "content": "hi",
-          "idle": false
+          "content": "hi"
         }
       }
     ]

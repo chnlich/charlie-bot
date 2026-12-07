@@ -26,6 +26,7 @@ pub mod router;
 pub mod scan_guard;
 pub mod screenshots;
 pub mod session;
+pub mod session_pending_triggers;
 pub mod session_readback;
 pub mod session_task_object;
 pub mod session_trigger;

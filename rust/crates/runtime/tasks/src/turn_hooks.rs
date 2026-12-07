@@ -122,6 +122,8 @@ struct SessionLog {
   turn: Vec<Value>,
   /// The payload of the session's latest stored status, or null.
   status: Value,
+  /// The time of the newest status set or confirm before the turn (`session_turn::status_checked_before_turn`).
+  status_checked_at: Option<String>,
 }
 
 fn read_log(features: &FeatureContext, session_id: &str) -> anyhow::Result<SessionLog> {
@@ -133,7 +135,8 @@ fn read_log(features: &FeatureContext, session_id: &str) -> anyhow::Result<Sessi
     .and_then(|event| event.get(WEB_STATUS))
     .map_or(Value::Null, charliebot_store::CompactValue::to_value);
   let turn = crate::session_turn::split_turn(features, session_id, loaded.as_slice())?;
-  Ok(SessionLog { turn, status })
+  let status_checked_at = crate::session_turn::status_checked_before_turn(loaded.as_slice());
+  Ok(SessionLog { turn, status, status_checked_at })
 }
 
 /// The index of the turn's last input that the running run received: the last event with a `received_at` stamp.
@@ -295,6 +298,7 @@ pub(crate) async fn checkpoint(
     // Past the pending check, a block in this turn has run its continuation, and this checkpoint judges that run.
     continuation_failed: exit_code != 0 && log.turn.iter().any(is_block_record),
     status: log.status.clone(),
+    status_checked_at: log.status_checked_at.clone(),
     last_input_provenance: last_input_provenance(features, &log.turn).await?,
     turn: log.turn.clone(),
   };
@@ -420,6 +424,7 @@ mod tests {
       exit_code: 0,
       continuation_failed: false,
       status: Value::Null,
+      status_checked_at: None,
       last_input_provenance: None,
       turn,
     }

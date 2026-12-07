@@ -66,6 +66,8 @@ inherited rules above define your task.
   A ready task that waits while a slot is free delays the line by the whole wait.
 - When planned tasks depend on other lines, register one trigger whose command exits when any such dependency lands.
   The landing then wakes you, as the report of your own child does.
+- A worker that pauses on a trigger of its own sends you no notice. Its trigger wakes it, and its report wakes you.
+  `charliebot session pending-triggers --session <child id>` prints what a child waits on now.
 - Summarize the state of all lines only when the user asks for it.
   Then read each child's session status, and answer with a sitrep.
 - When your own completion conditions hold, follow your session's archive mode.
@@ -86,7 +88,9 @@ CJK characters, CJK punctuation, and fullwidth characters count 2; other charact
 
 - Send messages with `charliebot session send <session id> --file <path>`.
   Your final reply stays in your own session.
-- When a child waits for your next message, send each message that keeps it waiting with `--idle`; when a message gives a child work, send it without `--idle`.
+- When the receiver must act or decide now, send the message without a flag; it starts a turn in the receiver.
+- When the message only informs (a status, an acknowledgement, a notice that needs no action before the receiver's next turn), send it with `--no-wake`; it never starts a turn.
+  The receiver reads it at its next turn from any other cause, under `[Message from session <name>, sent --no-wake at <time>]`.
 - A message carries the conclusion, the request, and the paths to long content.
 - Write long content to a file, and put the file path in the message.
 - To relay a report from another session, send its conclusion and its source:
@@ -109,8 +113,7 @@ CJK characters, CJK punctuation, and fullwidth characters count 2; other charact
 - When a message gives you a decision outside your goal, keep your goal.
   Send the decision back to the sender, and continue the work that your goal
   names.
-- When another node's message changes no field of the session status, end the turn with the status command that
-  prompts/web_reply.md requires for it.
+- When another node's message changes no field of the session status, run no status command.
   The user then reads only new facts in the session.
 
 ### Your Subtree

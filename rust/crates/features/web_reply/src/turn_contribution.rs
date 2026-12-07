@@ -17,7 +17,7 @@ use charliebot_registry::FeatureContext;
 use charliebot_registry::turn::{
   CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution, TurnInput,
 };
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::read_text;
 use futures_util::future::BoxFuture;
@@ -106,8 +106,8 @@ impl TurnContribution for WebReplyTurnContribution {
     Box::pin(async move {
       match name {
         audit::WEB_REPLY_ENTRY => audit::check_web_reply(input),
-        audit::WEB_STATUS_ENTRY => Ok(audit::check_web_status(input)),
-        audit::STATUS_REREAD_ENTRY => Ok(audit::check_status_reread(input)),
+        audit::WEB_STATUS_ENTRY => Ok(audit::check_web_status(input, UtcDateTime::now())),
+        audit::STATUS_REREAD_ENTRY => Ok(audit::check_status_reread(input, UtcDateTime::now())),
         pending_wake::PENDING_WAKE_ENTRY => pending_wake::check_pending_wake(features, input).await,
         other => anyhow::bail!("the web contribution answers no turn-end check named {other}"),
       }

@@ -16,7 +16,7 @@
     {
       "status": 422,
       "body": {
-        "detail": "Message is 2002 weighted characters; the limit is 2000.\nCJK characters, CJK punctuation, and fullwidth characters count 2.\nWrite the long content to a file. Send a short message with the conclusion,\nthe request, and the file path."
+        "detail": "Message is 4002 weighted characters; the limit is 4000.\nCJK characters, CJK punctuation, and fullwidth characters count 2.\nWrite the long content to a file. Send a short message with the conclusion,\nthe request, and the file path."
       }
     },
     {
@@ -29,7 +29,7 @@
   ],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"Message is 2002 weighted characters; the limit is 2000.\\nCJK characters, CJK punctuation, and fullwidth characters count 2.\\nWrite the long content to a file. Send a short message with the conclusion,\\nthe request, and the file path.\", \"code\": \"server_error\", \"effect\": \"none\"}\n",
+    "stderr": "{\"error\": \"Message is 4002 weighted characters; the limit is 4000.\\nCJK characters, CJK punctuation, and fullwidth characters count 2.\\nWrite the long content to a file. Send a short message with the conclusion,\\nthe request, and the file path.\", \"code\": \"server_error\", \"effect\": \"none\"}\n",
     "exit": 2,
     "requests": [
       {

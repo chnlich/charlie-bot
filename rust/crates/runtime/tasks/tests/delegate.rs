@@ -21,7 +21,6 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
-use charliebot_tasks::prompts::MAX_AGENT_MESSAGE_WEIGHTED_CHARS;
 use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
@@ -1056,7 +1055,7 @@ async fn session_message_request_rejects_extra_fields() -> anyhow::Result<()> {
   Ok(())
 }
 
-/// 1000 CJK ideographs weigh exactly the limit, so the relay is accepted and admits one `agent_message`.
+/// 2000 CJK ideographs weigh exactly the limit, so the relay is accepted and admits one `agent_message`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Result<()> {
@@ -1064,7 +1063,7 @@ async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Re
   let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
-  let content = "一".repeat(1000);
+  let content = "一".repeat(2000);
 
   let (status, body) = relay(&stack, &caller.id, &target.id, &content).await?;
   assert_eq!(status, StatusCode::OK, "{body}");
@@ -1075,7 +1074,7 @@ async fn session_message_accepts_a_message_at_the_weighted_limit() -> anyhow::Re
   Ok(())
 }
 
-/// 1001 CJK ideographs weigh 2002, so the relay answers 422 with the measured length and the limit, and the target
+/// 2001 CJK ideographs weigh 4002, so the relay answers 422 with the measured length and the limit, and the target
 /// gains no input.
 #[tokio::test]
 #[ignore = "integration"]
@@ -1085,23 +1084,21 @@ async fn session_message_refuses_a_message_over_the_weighted_limit() -> anyhow::
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
 
-  let (status, body) = relay(&stack, &caller.id, &target.id, &"一".repeat(1001)).await?;
+  let (status, body) = relay(&stack, &caller.id, &target.id, &"一".repeat(2001)).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert_eq!(
     body["detail"],
-    format!(
-      "Message is 2002 weighted characters; the limit is {MAX_AGENT_MESSAGE_WEIGHTED_CHARS}.\n\
-       CJK characters, CJK punctuation, and fullwidth characters count 2.\n\
-       Write the long content to a file. Send a short message with the conclusion,\n\
-       the request, and the file path."
-    )
+    "Message is 4002 weighted characters; the limit is 4000.\n\
+     CJK characters, CJK punctuation, and fullwidth characters count 2.\n\
+     Write the long content to a file. Send a short message with the conclusion,\n\
+     the request, and the file path."
   );
   assert!(admitted_messages(&stack, &target.id)?.is_empty());
   assert!(stack.dispatch.pending_inputs(&target.id)?.is_empty());
   Ok(())
 }
 
-/// 2001 ASCII characters weigh 2001, so the relay answers 422 and writes nothing to the target.
+/// 4001 ASCII characters weigh 4001, so the relay answers 422 and writes nothing to the target.
 #[tokio::test]
 #[ignore = "integration"]
 async fn session_message_refuses_an_over_limit_ascii_message() -> anyhow::Result<()> {
@@ -1110,9 +1107,9 @@ async fn session_message_refuses_an_over_limit_ascii_message() -> anyhow::Result
   let caller = node(&stack, "caller", None, TaskProfile::Manager, BACKEND_ID).await?;
   let target = node(&stack, "target", None, TaskProfile::Manager, BACKEND_ID).await?;
 
-  let (status, body) = relay(&stack, &caller.id, &target.id, &"a".repeat(2001)).await?;
+  let (status, body) = relay(&stack, &caller.id, &target.id, &"a".repeat(4001)).await?;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-  assert!(text(&body, "detail")?.contains("2001"), "{body}");
+  assert!(text(&body, "detail")?.contains("4001"), "{body}");
   assert!(admitted_messages(&stack, &target.id)?.is_empty());
   Ok(())
 }

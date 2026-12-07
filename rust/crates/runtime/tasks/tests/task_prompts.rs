@@ -664,7 +664,7 @@ async fn manager_prompt_fills_the_agent_message_limit() {
   let root = harness.node("root", None, TaskProfile::Manager, None, "Root").await;
   let snapshot = harness.snapshot_for(&root.id, "manager_turn").await;
   let joined = snapshot.instructions_text();
-  assert!(joined.contains("`charliebot session send` refuses a message over 2000 weighted characters."));
+  assert!(joined.contains("`charliebot session send` refuses a message over 4000 weighted characters."));
   assert!(!joined.contains("{{agent_message_limit}}"));
 }
 

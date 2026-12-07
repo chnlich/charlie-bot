@@ -12,7 +12,7 @@
 
 import {
   beginsBeforeNextNavigation, clockOffsetsOf, devtoolsRequestsFor, documentRequestOf, gateError, isStatusHref,
-  missReportOf, observedBy, pairingOf,
+  matchGateError, missReportOf, observedBy, pairingOf,
 } from './devtools-netlog-correlation.mjs';
 
 const OK_STATUSES = new Set([200, 304]);
@@ -123,7 +123,8 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
     const { offsetMs } = clocks[index];
     if (Math.abs(offsetMs) > clockToleranceMs) {
       throw gateError(`navigation ${index} of ${documentPath} has a NetLog/DevTools start offset of `
-        + `${offsetMs} ms, beyond ${clockToleranceMs} ms`, { kind: 'clock', navigation: index, href: documentHref });
+        + `${offsetMs} ms, beyond ${clockToleranceMs} ms`,
+      { kind: 'clock', navigation: index, href: documentHref, toleranceMs: clockToleranceMs });
     }
     const issued = routed.filter((request) => request.begin >= navigation.begin
       && beginsBeforeNextNavigation(request, clocks[index])
@@ -200,15 +201,14 @@ export function readLoadFromNetlog(netlog, {
     if (firstStatus === undefined) {
       throw new Error(`navigation ${load} of ${documentPath} has no status request from its main-frame loader`);
     }
-    const { netlogRequest: request } = pairingOf(firstStatus, requests, clock);
+    const { netlogRequest: request } = pairingOf(firstStatus, requests, clock, trace);
     if (request === null) {
-      throw gateError(`navigation ${load} of ${documentPath} has no NetLog match for its first status request `
-        + `by URL, method and start time: ${missReportOf(firstStatus, requests, clock)}`,
-        { kind: 'match', href: firstStatus.href });
+      throw matchGateError(`navigation ${load} of ${documentPath} has no NetLog match for its first status request `
+        + `by URL, method and start time: ${missReportOf(firstStatus, requests, clock)}`, firstStatus.href);
     }
     if (!inLoad(request) || !requestBelongsToNavigation(request, navigations[load], correlation)) {
-      throw gateError(`navigation ${load} of ${documentPath} has a status request outside its navigation`,
-        { kind: 'match', href: request.href });
+      throw matchGateError(`navigation ${load} of ${documentPath} has a status request outside its navigation`,
+        request.href);
     }
     return completedNetlogRequest(request, `/api/sessions/status`, load, documentPath);
   };
@@ -246,8 +246,8 @@ export function readLoadFromNetlog(netlog, {
     if (candidates.length === 0) {
       throw new Error(`navigation ${load} of ${documentPath} has no request for ${path}`);
     }
-    throw gateError(`navigation ${load} of ${documentPath} has no request for ${path} from its main-frame loader`,
-      { kind: 'match', href });
+    throw matchGateError(`navigation ${load} of ${documentPath} has no request for ${path} from its main-frame loader`,
+      href);
   };
   if (document.end === null) {
     throw new Error(`the document of ${documentPath} never ends in the netlog`);
@@ -321,14 +321,14 @@ function completedNetlogRequest(request, path, load, documentPath) {
 function cachedRequestOf(request, path, load, documentPath) {
   const cacheStorage = request.serviceWorkerResponseSource === 'cache-storage';
   if ((!request.fromServiceWorker && !cacheStorage) || !request.finished || request.failed || request.endMs === null) {
-    throw gateError(`navigation ${load} of ${documentPath}: the request for ${path} is absent from the netlog and `
-      + `DevTools did not report a finished Service Worker or Cache Storage response `
+    throw matchGateError(`navigation ${load} of ${documentPath}: the request for ${path} is absent from the netlog `
+      + `and DevTools did not report a finished Service Worker or Cache Storage response `
       + `(requestId=${request.requestId}, loaderId=${request.loaderId}, type=${request.type}, `
       + `status=${request.status}, `
       + `startMs=${request.startMs}, fromServiceWorker=${request.fromServiceWorker}, `
       + `source=${request.serviceWorkerResponseSource}, fromDiskCache=${request.fromDiskCache}, `
       + `fromPrefetchCache=${request.fromPrefetchCache}, servedFromCache=${request.servedFromCache}, `
-      + `finished=${request.finished}, failed=${request.failed})`, { kind: 'match', href: request.href });
+      + `finished=${request.finished}, failed=${request.failed})`, request.href);
   }
   if (!OK_STATUSES.has(request.status)) {
     throw new Error(`navigation ${load} of ${documentPath}: the cached request for ${path} answers `

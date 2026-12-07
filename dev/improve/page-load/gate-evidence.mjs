@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { clockOffsetsOf, clockPairsBeyond, DEVTOOLS_CLOCK_TOLERANCE_MS } from './devtools-netlog-correlation.mjs';
+import { clockOffsetsOf, clockPairsBeyond } from './devtools-netlog-correlation.mjs';
 import { requestsOf } from './netlog-page-load-interval.mjs';
 import { navigationRecordOf } from './pair-record.mjs';
 
@@ -74,8 +74,8 @@ export function clockRowOf({ page, kind, file, clock, host, netlog, requests, tr
   };
 }
 
-// The dump of one refusal. `gate` is the gate's kind and the failing URL; `navigation` is the navigation whose DevTools
-// trace the dump reads.
+// The dump of one refusal. `gate` is the gate's kind, the failing URL and the tolerance the gate applies; `navigation`
+// is the navigation whose DevTools trace the dump reads.
 function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath, navigation, gate, message }) {
   const trace = traces[navigation];
   const requests = requestsOf(netlog);
@@ -90,7 +90,7 @@ function dumpOf({ label, page, kind, file, netlog, traces, origin, documentPath,
     netlog: file,
     navigation,
     href: gate.href,
-    tolerance_ms: DEVTOOLS_CLOCK_TOLERANCE_MS,
+    tolerance_ms: gate.toleranceMs,
     host_loadavg_1m: trace.host.loadavg_1m,
     other_trial_serve_running: trace.host.other_trial_serve_running,
     devtools_network_events: trace.events,

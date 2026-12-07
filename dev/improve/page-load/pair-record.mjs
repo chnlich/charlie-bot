@@ -67,12 +67,12 @@ function devtoolsRequestOf(request, event) {
 }
 
 // The matching's answer for one DevTools request: its pair, or its unpaired reason. The matching raises a gate refusal
-// for a request it cannot pair (no end event, or two candidates with no single close one). The record keeps that
+// for a request it cannot pair (no end event, or candidates that no start-order pairing settles). The record keeps that
 // refusal's message as the reason and raises nothing, so it lists every request the matching saw.
-function matchOf(request, event, requests, clock) {
+function matchOf(request, event, requests, clock, trace) {
   let match;
   try {
-    match = pairingOf(request, requests, clock);
+    match = pairingOf(request, requests, clock, trace);
   } catch (error) {
     if (error.gate === undefined) throw error;
     return {
@@ -110,7 +110,7 @@ export function navigationRecordOf({ netlog, requests, clock, trace }) {
     const event = willBeSentOf(trace, request);
     devtoolsRequests.push(devtoolsRequestOf(request, event));
     if (!isOwnLoader(request, trace)) continue;
-    const match = matchOf(request, event, requests, clock);
+    const match = matchOf(request, event, requests, clock, trace);
     if (match.pair === undefined) {
       unpaired.push(match.unpaired);
     } else {

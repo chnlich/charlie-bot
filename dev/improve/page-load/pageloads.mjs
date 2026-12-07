@@ -258,7 +258,9 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
           origin: counting.origin,
           documentPath: counting.documentPath,
           navigation: clock.navigation,
-          gate: { kind: 'clock', navigation: clock.navigation, href: documentHref },
+          gate: {
+            kind: 'clock', navigation: clock.navigation, href: documentHref, toleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+          },
           message: failure,
         });
       }

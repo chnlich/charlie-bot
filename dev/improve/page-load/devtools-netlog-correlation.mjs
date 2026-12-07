@@ -7,8 +7,10 @@
 // DevTools end plus the pairing tolerance, with DevTools times corrected by the navigation's clock offset. A candidate
 // also starts before the next navigation starts, when there is a next navigation. A DevTools request of its
 // navigation's own loader with no end event refuses the load; a request of another loader is excluded and never pairs
-// (isOwnLoader). One candidate pairs whatever its corrected difference. Two or more candidates pair only when
-// exactly one of them has a corrected difference below the pairing tolerance; any other count refuses the load.
+// (isOwnLoader). One candidate pairs whatever its corrected difference. Two or more candidates pair when exactly one of
+// them has a corrected difference below the pairing tolerance. When none or several are below it, the navigation's
+// DevTools requests with the same URL and method pair with their NetLog candidates in start order, if the counts are
+// equal and every ordered pair is below the pairing tolerance; any other case refuses the load.
 
 import { median } from './statistics.mjs';
 
@@ -33,10 +35,16 @@ const REPORT_DECIMALS = 3;
 export const isStatusHref = (href) => new URL(href).pathname === STATUS_PATH;
 
 // A refusal by a gate, the clock check or the request start matching. The error keeps the message the caller reports
-// and names the gate, so the driver writes its dump for that refusal only: `gate` is { kind: 'clock' | 'match', href },
-// and a clock refusal adds the navigation whose offset failed.
+// and names the gate, so the driver writes its dump for that refusal only: `gate` is { kind: 'clock' | 'match', href,
+// toleranceMs }, where toleranceMs is the tolerance the gate applies, and a clock refusal adds the navigation whose
+// offset failed.
 export function gateError(message, gate) {
   return Object.assign(new Error(message), { gate });
+}
+
+// A refusal by the match gate. The gate applies the pairing tolerance, so its dump records that value.
+export function matchGateError(message, href) {
+  return gateError(message, { kind: 'match', href, toleranceMs: PAIRING_TOLERANCE_MS });
 }
 
 export function documentRequestOf(navigation, documentHref, index) {
@@ -145,8 +153,8 @@ const isClose = (difference) => Math.abs(difference.correctedMs) < PAIRING_TOLER
 // navigation's clock offset. A request with no end event refuses the load, and the refusal names the request.
 function netlogEndOf(devtoolsRequest, clock) {
   if (devtoolsRequest.endMs === null) {
-    throw gateError(`DevTools request ${devtoolsRequest.requestId} for ${devtoolsRequest.href} in navigation `
-      + `${clock.navigation} has no end event`, { kind: 'match', href: devtoolsRequest.href });
+    throw matchGateError(`DevTools request ${devtoolsRequest.requestId} for ${devtoolsRequest.href} in navigation `
+      + `${clock.navigation} has no end event`, devtoolsRequest.href);
   }
   return devtoolsRequest.endMs + clock.offsetMs;
 }
@@ -164,8 +172,9 @@ export function candidatesOf(devtoolsRequest, netlogRequests, clock) {
 }
 
 // The pairing of a DevTools request: the NetLog request it pairs with, or null when it has no candidate, and the number
-// of its candidates. Two or more candidates refuse the load as a match gate unless exactly one of them is close.
-export function pairingOf(devtoolsRequest, netlogRequests, clock) {
+// of its candidates. `trace` is the DevTools trace of the request's navigation, which gives the start-order pairing its
+// group when the close rule cannot decide the request.
+export function pairingOf(devtoolsRequest, netlogRequests, clock, trace) {
   const candidates = candidatesOf(devtoolsRequest, netlogRequests, clock);
   if (candidates.length === 0) {
     return { netlogRequest: null, candidateCount: 0 };
@@ -174,12 +183,45 @@ export function pairingOf(devtoolsRequest, netlogRequests, clock) {
     return { netlogRequest: candidates[0], candidateCount: 1 };
   }
   const close = candidates.filter((request) => isClose(startDifferenceOf(request, devtoolsRequest, clock)));
-  if (close.length !== 1) {
-    throw gateError(`the DevTools request for ${devtoolsRequest.href} has ${candidates.length} candidate netlog `
-      + `requests, and ${close.length} of them pair within ${PAIRING_TOLERANCE_MS} ms, not exactly one`,
-    { kind: 'match', href: devtoolsRequest.href });
+  if (close.length === 1) {
+    return { netlogRequest: close[0], candidateCount: candidates.length };
   }
-  return { netlogRequest: close[0], candidateCount: candidates.length };
+  return {
+    netlogRequest: orderedPairOf(devtoolsRequest, netlogRequests, clock, trace),
+    candidateCount: candidates.length,
+  };
+}
+
+const signedMs = (value) => `${value >= 0 ? '+' : ''}${value.toFixed(REPORT_DECIMALS)} ms`;
+
+// The NetLog request that a DevTools request pairs with in start order, for a request whose candidates the close rule
+// cannot decide. The group is the navigation's own-loader DevTools requests with the request's URL and method, and the
+// NetLog candidates of that group. With equal counts, the k-th DevTools request in start order pairs with the k-th
+// candidate in start order, and each such pair must lie within the pairing tolerance. Any other case refuses the load,
+// and the refusal names the URL, both counts and each corrected delta.
+function orderedPairOf(devtoolsRequest, netlogRequests, clock, trace) {
+  const group = trace.requests.filter((request) => isOwnLoader(request, trace)
+    && request.href === devtoolsRequest.href && request.method === devtoolsRequest.method);
+  const sent = [...group].sort((a, b) => a.startMs - b.startMs);
+  const netlog = [...new Set(group.flatMap((request) => candidatesOf(request, netlogRequests, clock)))]
+    .sort((a, b) => a.begin - b.begin);
+  const where = `${devtoolsRequest.href} ${devtoolsRequest.method} in navigation ${clock.navigation}: `
+    + `${sent.length} DevTools requests and ${netlog.length} netlog candidates`;
+  const tolerance = `The pairing tolerance is ${PAIRING_TOLERANCE_MS} ms.`;
+  const deltaOf = (request, netlogRequest) => `DevTools ${request.requestId} with netlog ${netlogRequest.sourceId} `
+    + signedMs(startDifferenceOf(netlogRequest, request, clock).correctedMs);
+  if (sent.length !== netlog.length) {
+    const deltas = sent.flatMap((request) => netlog.map((netlogRequest) => deltaOf(request, netlogRequest)));
+    throw matchGateError(`${where}, so the counts differ and no pair is made. Corrected deltas: ${deltas.join('; ')}. `
+      + tolerance, devtoolsRequest.href);
+  }
+  const pairs = sent.map((request, index) => ({ request, netlogRequest: netlog[index] }));
+  if (pairs.some(({ request, netlogRequest }) => !isClose(startDifferenceOf(netlogRequest, request, clock)))) {
+    const deltas = pairs.map(({ request, netlogRequest }) => deltaOf(request, netlogRequest));
+    throw matchGateError(`${where}, and in start order a pair lies beyond the pairing tolerance. Corrected deltas in `
+      + `start order: ${deltas.join('; ')}. ${tolerance}`, devtoolsRequest.href);
+  }
+  return pairs.find(({ request }) => request === devtoolsRequest).netlogRequest;
 }
 
 // The report for a DevTools request with no candidate: "absent" when no NetLog request has its URL and method;
@@ -210,7 +252,7 @@ export function devtoolsRequestsFor(netlogRequest, { netlogRequests, devtoolsNav
     .filter((request) => request.href === netlogRequest.href && isOwnLoader(request, navigation))
     .flatMap((request) => {
       const clock = clocks[navigationIndex];
-      const { netlogRequest: paired, candidateCount } = pairingOf(request, netlogRequests, clock);
+      const { netlogRequest: paired, candidateCount } = pairingOf(request, netlogRequests, clock, navigation);
       if (paired !== netlogRequest) {
         return [];
       }

@@ -13,6 +13,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::commands::session_pending_triggers;
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_task_object::create_task_object;
 use crate::commands::session_trigger;
@@ -88,6 +89,8 @@ enum SessionCommand {
   Dialog(DialogArgs),
   /// Print a child session's conclusion text
   Conclusion(ConclusionArgs),
+  /// Print one session's pending triggers as JSON, earliest deadline first: what a child waits on, and until when
+  PendingTriggers(session_pending_triggers::PendingTriggersArgs),
 }
 
 #[derive(Args)]
@@ -280,6 +283,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SessionCommand::Send(args) => send(&args),
     SessionCommand::Dialog(args) => dialog(&args),
     SessionCommand::Conclusion(args) => conclusion(&args),
+    SessionCommand::PendingTriggers(args) => session_pending_triggers::run(&args),
   }
 }
 

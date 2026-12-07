@@ -66,6 +66,8 @@ inherited rules above define your task.
   A ready task that waits while a slot is free delays the line by the whole wait.
 - When planned tasks depend on other lines, register one trigger whose command exits when any such dependency lands.
   The landing then wakes you, as the report of your own child does.
+- A worker that pauses on a trigger of its own sends you no notice. Its trigger wakes it, and its report wakes you.
+  `charliebot session pending-triggers --session <child id>` prints what a child waits on now.
 - Summarize the state of all lines only when the user asks for it.
   Then read each child's session status, and answer with a sitrep.
 - When your own completion conditions hold, follow your session's archive mode.

@@ -22,10 +22,10 @@ use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_US
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord, terminal_outcome};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
-use charliebot_store::{CreateTask, StoreError, StoreResult, TaskCaller};
+use charliebot_store::{CreateTask, StoreError, StoreResult, TaskCaller, layout};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::{
-  CompletionEvidence, LandingEvidence, PendingTriggerCancel, RunEnd, SequenceCloseOutcome, TaskCompletion,
+  CompletionEvidence, LandingEvidence, PendingTriggerCancel, SequenceCloseOutcome, TaskCompletion,
 };
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
 use charliebot_tasks::routes;
@@ -2742,14 +2742,14 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
   );
 }
 
-/// One pending trigger of `session_id`, created at `created_at` and due at `fire_at`.
-fn write_trigger_at(h: &CompletionHarness, session_id: &str, label: &str, created_at: &str, fire_at: &str) {
+/// One pending trigger of `session_id`, created at 09:22:23 and due an hour later.
+fn write_pending_trigger(h: &CompletionHarness, session_id: &str, label: &str) {
   let trigger = PendingTrigger {
     id: trigger_files::fresh_uuid(),
     session_id: session_id.to_string(),
-    fire_at: UtcDateTime::parse(fire_at).unwrap(),
+    fire_at: UtcDateTime::parse("2026-11-19T10:22:23.055346Z").unwrap(),
     message: label.to_string(),
-    created_at: UtcDateTime::parse(created_at).unwrap(),
+    created_at: UtcDateTime::parse("2026-11-19T09:22:23.056056Z").unwrap(),
     status: TriggerStatus::Pending,
     fired_at: None,
     watch_targets: Vec::new(),
@@ -2758,94 +2758,69 @@ fn write_trigger_at(h: &CompletionHarness, session_id: &str, label: &str, create
   trigger_files::write_trigger(&h.base.store.session_dir(session_id), &trigger).unwrap();
 }
 
-/// One pending trigger of `session_id`: created at 09:22:23 and due at 10:22:23, a 3600-second maximum wait.
-fn write_pending_trigger(h: &CompletionHarness, session_id: &str, label: &str) {
-  write_trigger_at(h, session_id, label, "2026-11-19T09:22:23.056056Z", "2026-11-19T10:22:23.055346Z");
-}
-
-/// A successful run of `session_id` whose live finish recorded its end at `ended_at`.
-async fn finish_run_at(h: &CompletionHarness, session_id: &str, run_id: &str, ended_at: &str) {
+/// A successful work run of `session_id` with a report, finished and followed up as a live run end is.
+async fn finish_reported_run(h: &CompletionHarness, session_id: &str, run_id: &str) {
+  let run_dir = h.base.store.run_dir(session_id, run_id);
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("report.md"), "Worker completed.").unwrap();
   register_run(&h.base, session_id, run_id).await;
-  let guard = h.base.store.control_lock().await;
-  let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
-  outcome.ended_at = Some(UtcDateTime::parse(ended_at).unwrap());
-  h.base.store.record_finish_locked(&guard, session_id, run_id, outcome).await.unwrap();
+  h.finish(session_id, run_id, RunOutcomeKind::Success).await;
+  h.completion.after_run_finished(session_id, run_id).await.unwrap();
 }
 
-/// The trigger-pause notices the initiator holds for one run of one worker.
-fn trigger_pause_notices(h: &CompletionHarness, initiator_id: &str, session_id: &str, run_id: &str) -> Vec<Value> {
-  let notice_id = control_events::stable_trigger_pause_notice_id(session_id, run_id);
-  h.base
+/// A worker that ends a run on a trigger of its own sends its parent nothing: the task stays open, the parent gets no
+/// input and no turn, and the wait is readable from the worker's detail. Once the trigger is gone, the worker's next
+/// run delivers its report, and that report starts the parent's turn.
+#[tokio::test]
+async fn pending_trigger_pause_sends_the_parent_nothing_and_the_later_report_wakes_it() {
+  let h = CompletionHarness::new();
+  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let task = TaskSpec { goal: "Worker task.\n\n## Expected Outputs\n- (none)\n".into(), ..TaskSpec::default() };
+  let worker = h.create_with_task("worker", Some(&root.id), TaskProfile::Worker, "Worker", task).await;
+  h.dispatcher.set_executor(Some(Arc::new(ScriptedExecutor::new(
+    Arc::clone(&h.features.store),
+    &h.dispatcher,
+    vec![RunOutcomeKind::Success],
+  ))));
+  write_pending_trigger(&h, &worker.id, "synthetic ci gate");
+
+  finish_reported_run(&h, &worker.id, "run-1").await;
+  assert!(h.completion.pause_delivery(&worker.id, "run-1").unwrap().is_some());
+  assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "open");
+  let inputs = [event_types::AGENT_MESSAGE, event_types::CHILD_REPORT];
+  let received = h.base.store.load_all_facts(&root.id).unwrap();
+  assert!(!received.iter().any(|event| inputs.iter().any(|input| event["type"] == *input)), "{received:?}");
+  assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
+  assert!(h.base.store.list_run_records_sync(&root.id).unwrap().is_empty(), "the pause starts no turn of the parent");
+  assert_eq!(h.base.store.session_detail(&worker.id).unwrap()["pending_trigger_count"], 1);
+
+  fs::remove_dir_all(layout::triggers_dir(&h.base.store.session_dir(&worker.id))).unwrap();
+  finish_reported_run(&h, &worker.id, "run-2").await;
+  assert_eq!(h.base.store.task_state(&worker.id).unwrap(), "completed");
+  let turns = h.base.store.list_run_records_sync(&root.id).unwrap();
+  assert_eq!(turns.len(), 1, "the worker's report starts one turn of the parent");
+  let report = h
+    .base
     .store
-    .load_all_facts(initiator_id)
+    .load_all_facts(&root.id)
     .unwrap()
     .into_iter()
-    .filter(|event| event["type"] == event_types::AGENT_MESSAGE && event["id"] == notice_id)
-    .map(|event| event.to_value())
-    .collect()
+    .find(|event| event["type"] == event_types::CHILD_REPORT)
+    .expect("the parent holds the worker's report");
+  assert_eq!(turns[0].input_event_ids, [report["id"].as_str().unwrap()]);
 }
 
 #[tokio::test]
-async fn pending_trigger_pause_tells_the_initiator_once_per_run() {
+async fn unprocessed_input_pauses_delivery() {
   let h = CompletionHarness::new();
   let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
   let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
-  write_pending_trigger(&h, &worker.id, "moonlite Okta ssh master: approved, or 55-min window ended");
-  finish_run_at(&h, &worker.id, "run-1", "2026-11-19T09:30:00Z").await;
-
-  assert!(h.completion.pause_delivery(&worker.id, "run-1", RunEnd::Live).await.unwrap().is_some());
-  let notices = trigger_pause_notices(&h, &root.id, &worker.id, "run-1");
-  assert_eq!(notices.len(), 1, "one notice for the run's pending trigger");
-  let content = notices[0]["content"].as_str().unwrap();
-  assert!(content.contains("moonlite Okta ssh master: approved, or 55-min window ended"), "{content}");
-  assert!(content.contains("max wait 3600 s"), "{content}");
-
-  // The same run's end, replayed by recovery, decides the pause again and admits no second notice.
-  assert!(h.completion.pause_delivery(&worker.id, "run-1", RunEnd::Replay).await.unwrap().is_some());
-  assert_eq!(trigger_pause_notices(&h, &root.id, &worker.id, "run-1").len(), 1);
-}
-
-#[tokio::test]
-async fn pending_trigger_created_after_the_run_end_is_not_named() {
-  let h = CompletionHarness::new();
-  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
-  write_pending_trigger(&h, &worker.id, "ci gate before the end");
-  write_trigger_at(
-    &h,
-    &worker.id,
-    "ci gate after the end",
-    "2026-11-19T09:45:00.000000Z",
-    "2026-11-19T10:45:00.000000Z",
-  );
-  finish_run_at(&h, &worker.id, "run-1", "2026-11-19T09:30:00Z").await;
-
-  assert!(h.completion.pause_delivery(&worker.id, "run-1", RunEnd::Live).await.unwrap().is_some());
-  let notices = trigger_pause_notices(&h, &root.id, &worker.id, "run-1");
-  assert_eq!(notices.len(), 1, "one notice for the run");
-  let content = notices[0]["content"].as_str().unwrap();
-  assert!(content.contains("ci gate before the end"), "{content}");
-  assert!(!content.contains("ci gate after the end"), "{content}");
-  assert!(content.contains("with 1 pending trigger(s)"), "{content}");
-}
-
-#[tokio::test]
-async fn unprocessed_input_pause_stays_silent() {
-  let h = CompletionHarness::new();
-  let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let worker = h.base.create_task("worker", Some(&root.id), TaskProfile::Worker, "Worker").await;
-  finish_run_at(&h, &worker.id, "run-1", "2026-11-19T09:30:00Z").await;
+  assert!(h.completion.pause_delivery(&worker.id, "run-1").unwrap().is_none(), "nothing pending, no pause");
+  let fields = json!({(event_types::FROM_SESSION): root.id});
   h.dispatcher
-    .admit_input(
-      &worker.id,
-      event_types::AGENT_MESSAGE,
-      "one more tweak",
-      ACTOR_AGENT,
-      json!({(event_types::FROM_SESSION): root.id}),
-    )
+    .admit_input(&worker.id, event_types::AGENT_MESSAGE, "one more tweak", ACTOR_AGENT, fields)
     .await
     .unwrap();
 
-  assert!(h.completion.pause_delivery(&worker.id, "run-1", RunEnd::Live).await.unwrap().is_some());
-  assert!(trigger_pause_notices(&h, &root.id, &worker.id, "run-1").is_empty());
+  assert!(h.completion.pause_delivery(&worker.id, "run-1").unwrap().is_some());
 }

@@ -12,10 +12,9 @@ use charliebot_registry::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
-use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskType};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
-use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{ControlGuard, StoreError, StoreHookFuture, StoreResult, layout};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -58,15 +57,6 @@ pub enum ArchiveAuthority {
   Operator,
   Agent { caller_task_id: String },
   Ttl,
-}
-
-/// How a run's end reaches the completion owner. `Live` is the finish that just recorded the end, the only path that
-/// tells the initiator about the worker's pending triggers. `Replay` is the startup re-drive of a run that ended
-/// before this boot: it decides the same pause and sends no notice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunEnd {
-  Live,
-  Replay,
 }
 
 struct CloseNowRequest<'a> {
@@ -1909,78 +1899,14 @@ impl TaskCompletion {
     Ok(None)
   }
 
-  /// Record a run's delivery pause. A live run end also tells the initiator once for this run when the worker holds
-  /// triggers of its own that were pending and created by that end. A replay decides the same pause and sends no
-  /// notice, whatever triggers the boot finds. A pause on unprocessed input stays silent.
-  pub async fn pause_delivery(&self, session_id: &str, run_id: &str, end: RunEnd) -> StoreResult<Option<String>> {
+  /// Record a run's delivery pause. The pause tells the initiator nothing: a worker that waits on a trigger of its own
+  /// resumes when the trigger fires, and its report reaches the initiator when its task ends.
+  pub fn pause_delivery(&self, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
     let Some(reason) = self.pause_reason(session_id)? else {
       return Ok(None);
     };
     tracing::info!(target: "charliebot_tasks", session_id, run_id, reason, "worker_delivery_paused");
-    if end == RunEnd::Live {
-      let ended_at = self.run_ended_at(session_id, run_id)?;
-      let triggers = self.pending_triggers(session_id, ended_at)?;
-      if !triggers.is_empty() {
-        self.notify_initiator_of_pending_triggers(session_id, run_id, &triggers).await?;
-      }
-    }
     Ok(Some(reason))
-  }
-
-  /// The end time that a run's live finish recorded. A live finish always records one, so its absence is an error.
-  fn run_ended_at(&self, session_id: &str, run_id: &str) -> StoreResult<UtcDateTime> {
-    let run = self
-      .store()
-      .read_run_sync(session_id, run_id)?
-      .ok_or_else(|| StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-    run.ended_at.ok_or_else(|| StoreError::new(format!("run {run_id} has no end time at its live pause")))
-  }
-
-  /// The worker's own triggers that are still pending and were created no later than `ended_at`, earliest fire first.
-  /// A trigger file that does not decode is an error, because the pause would otherwise name a wait the initiator
-  /// never hears about.
-  fn pending_triggers(&self, session_id: &str, ended_at: UtcDateTime) -> StoreResult<Vec<PendingTrigger>> {
-    let triggers_dir = layout::triggers_dir(&self.store().session_dir(session_id));
-    let triggers =
-      trigger_files::read_trigger_files(&triggers_dir).map_err(|error| StoreError::new(format!("{error:#}")))?;
-    let mut pending = triggers
-      .into_iter()
-      .filter(|trigger| trigger.status == TriggerStatus::Pending && trigger.created_at <= ended_at)
-      .collect::<Vec<_>>();
-    pending.sort_by_key(|trigger| trigger.fire_at);
-    Ok(pending)
-  }
-
-  /// Tell the initiator of a worker that the worker's run ended with pending triggers of its own.
-  async fn notify_initiator_of_pending_triggers(
-    &self,
-    session_id: &str,
-    run_id: &str,
-    triggers: &[PendingTrigger],
-  ) -> StoreResult<()> {
-    let notice_id = control_events::stable_trigger_pause_notice_id(session_id, run_id);
-    initiator_notice::notify(
-      &self.features,
-      session_id,
-      &notice_id,
-      |name| {
-        let waits = triggers
-          .iter()
-          .map(|trigger| {
-            let max_wait = (trigger.fire_at.into_inner() - trigger.created_at.into_inner()).as_seconds_f64();
-            format!("- {} (max wait {max_wait:.0} s, fires by {})", trigger.message, trigger.fire_at.to_str())
-          })
-          .collect::<Vec<_>>()
-          .join("\n");
-        format!(
-          "Worker {name} ({session_id}) ended run {run_id} with {} pending trigger(s) of its own. It resumes when each \
-           one fires:\n{waits}\nDecide whether to wait for them or to cancel the task.",
-          triggers.len()
-        )
-      },
-      |_| {},
-    )
-    .await
   }
 
   /// Tell the initiator of a child manager that its turn `run_id` ended with `error`, the error text. `consumed` holds
@@ -2018,18 +1944,9 @@ impl TaskCompletion {
     .await
   }
 
-  /// Apply successful-run close requests and ordinary worker delivery follow-ups for a run's live end.
+  /// Apply successful-run close requests and ordinary worker delivery follow-ups. A run's live end calls it, and so
+  /// does the startup replay of a run that ended before the boot.
   pub async fn after_run_finished(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
-    self.finish_successful_run(session_id, run_id, RunEnd::Live).await
-  }
-
-  /// The follow-ups of [`Self::after_run_finished`] for a run that ended before this boot, as the startup replay
-  /// re-drives them. The pause is decided again from the state at the boot, and no pending-trigger notice is sent.
-  pub async fn replay_run_finished(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
-    self.finish_successful_run(session_id, run_id, RunEnd::Replay).await
-  }
-
-  async fn finish_successful_run(&self, session_id: &str, run_id: &str, end: RunEnd) -> StoreResult<()> {
     let meta = self.store().load_task_meta(session_id).await?;
     self.recheck_close_requests(session_id, run_id).await?;
     if self.store().node_facts(session_id)?.task()?.run_outcomes.get(run_id).map(String::as_str)
@@ -2051,7 +1968,7 @@ impl TaskCompletion {
       tracing::info!(target: "charliebot_tasks", session_id, run_id, "cold_read_delivery_awaits_report");
       return Ok(());
     }
-    if self.pause_delivery(session_id, run_id, end).await?.is_some() {
+    if self.pause_delivery(session_id, run_id)?.is_some() {
       return Ok(());
     }
     match self.evaluate_automatic_completion(session_id, run_id, None, None, None, None).await {

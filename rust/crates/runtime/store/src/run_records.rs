@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::ndjson::trim_horizontal_space;
 use charliebot_core::proc_identity;
@@ -146,7 +147,7 @@ pub fn parse_event_line(raw: &[u8]) -> Option<Value> {
   match charliebot_core::ndjson::parse_line(raw)? {
     Ok(value) => Some(value),
     Err(error) => {
-      tracing::debug!(target: "charliebot_store", error = %error, "run_event_line_not_json");
+      tracing::debug!(target: STORE_LOG_TARGET, error = %error, "run_event_line_not_json");
       None
     }
   }

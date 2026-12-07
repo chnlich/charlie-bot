@@ -28,6 +28,9 @@ pub const TRIGGERS_LOG_TARGET: &str = "charliebot_triggers";
 /// The tracing target of the voice feature's events. The `charliebot_voice` crate logs under it, so one rename here
 /// changes every voice-side log line.
 pub const VOICE_LOG_TARGET: &str = "charliebot_voice";
+/// The tracing target that the store's log lines set. A rename here changes those lines. A store log line without a
+/// `target:` logs under its module path and does not change.
+pub const STORE_LOG_TARGET: &str = "charliebot_store";
 
 /// Install the line layer as the process's global subscriber: CharlieBot's own events from INFO, library events (axum,
 /// hyper, tower) from WARN.

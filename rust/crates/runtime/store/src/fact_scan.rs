@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::logging::STORE_LOG_TARGET;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::compact::{CompactValue, KeySource, ObjectEntry, ParseKeys};
@@ -267,7 +268,12 @@ impl Store {
       Ok(None) => return Ok(None),
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
       Err(error) => {
-        tracing::warn!(target: "charliebot_store", path = %checkpoint_path.display(), error = %error, "fact_checkpoint_unreadable");
+        tracing::warn!(
+          target: STORE_LOG_TARGET,
+          path = %checkpoint_path.display(),
+          error = %error,
+          "fact_checkpoint_unreadable"
+        );
         return Ok(None);
       }
     };
@@ -376,7 +382,13 @@ impl Store {
     let path = self.fact_checkpoint_path(session_id);
     let written = checkpoint.write(&path);
     if let Err(error) = &written {
-      tracing::warn!(target: "charliebot_store", session_id, path = %path.display(), error = %error, "fact_checkpoint_write_failed");
+      tracing::warn!(
+        target: STORE_LOG_TARGET,
+        session_id,
+        path = %path.display(),
+        error = %error,
+        "fact_checkpoint_write_failed"
+      );
     }
     written.is_ok()
   }
@@ -469,7 +481,12 @@ impl Store {
       Ok(None) => return Ok(None),
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
       Err(error) => {
-        tracing::warn!(target: "charliebot_store", path = %checkpoint_path.display(), error = %error, "fact_checkpoint_unreadable");
+        tracing::warn!(
+          target: STORE_LOG_TARGET,
+          path = %checkpoint_path.display(),
+          error = %error,
+          "fact_checkpoint_unreadable"
+        );
         return Ok(None);
       }
     };
@@ -574,7 +591,7 @@ fn fold_checkpoint_and_tail(
 fn log_large_scan(path: &Path, log_bytes: u64, read_bytes: u64, checkpoint_bytes: u64, started: Instant) {
   if log_bytes >= WHOLE_LOG_LOGGED_BYTES {
     tracing::info!(
-      target: "charliebot_store",
+      target: STORE_LOG_TARGET,
       path = %path.display(),
       bytes = read_bytes,
       log_bytes,

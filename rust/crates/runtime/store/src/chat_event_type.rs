@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 
 use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::run_logs;
 
@@ -450,7 +451,7 @@ impl Drop for UnnamedPass {
   fn drop(&mut self) {
     for ((kind, name), counted) in &self.names {
       tracing::error!(
-        target: "charliebot_store",
+        target: STORE_LOG_TARGET,
         fold = self.fold,
         kind = *kind,
         name = name.as_str(),
@@ -465,7 +466,7 @@ impl Drop for UnnamedPass {
 /// Logs a stored type or subtype that no pass counts, with the fold that met it and the record it came from. A caller
 /// that replays many records uses [`UnnamedPass`] instead, which logs each name once per pass.
 pub(crate) fn log_unnamed(fold: &str, kind: &str, name: &str, source: Option<&str>) {
-  tracing::error!(target: "charliebot_store", fold, kind, name, source = ?source, "store_fold_unnamed_type");
+  tracing::error!(target: STORE_LOG_TARGET, fold, kind, name, source = ?source, "store_fold_unnamed_type");
 }
 
 #[cfg(test)]

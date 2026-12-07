@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::timefmt;
 
@@ -129,7 +130,7 @@ impl Store {
       }
     }
     tracing::info!(
-      target: "charliebot_store",
+      target: STORE_LOG_TARGET,
       served = counts.served,
       walked = counts.walked,
       appended = counts.appended,
@@ -171,7 +172,7 @@ impl Store {
       (Some(row), Some(range)) => {
         let (appended_state, examined) = self.lifecycle_state_appended(session_id, &range)?;
         tracing::info!(
-          target: "charliebot_store",
+          target: STORE_LOG_TARGET,
           session_id,
           bytes = examined,
           found = appended_state.is_some(),
@@ -191,7 +192,7 @@ impl Store {
         } else {
           "missing"
         };
-        tracing::info!(target: "charliebot_store", session_id, reason, "boot_lifecycle_walk");
+        tracing::info!(target: STORE_LOG_TARGET, session_id, reason, "boot_lifecycle_walk");
         let (state, examined) = self.lifecycle_state_at(session_id, identity)?;
         self.count_lookup(|counts| {
           counts.walked += 1;

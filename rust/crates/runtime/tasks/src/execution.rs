@@ -1,7 +1,12 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
+mod launch_decision;
+mod launch_types;
 mod manager_continuation;
 mod worker_finalize;
+
+use launch_decision::LaunchDecision;
+pub use launch_types::LaunchSettlement;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
@@ -75,15 +80,6 @@ use crate::spawner_prompt;
 use crate::task_input_prompt::compose_input_prompt;
 use crate::turn_merge;
 use crate::worker::{self, Worker, WorkerSpec};
-
-/// The launch result visible to sequence callers.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LaunchSettlement {
-  /// The durable terminal outcome when the run executed.
-  pub outcome: Option<String>,
-  /// The reason a launch was withheld before a process started.
-  pub withheld: Option<String>,
-}
 
 #[derive(Debug)]
 struct SequenceRunWithoutControllerError {
@@ -440,7 +436,7 @@ impl TaskExecutionAdapter {
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let meta;
     let run;
-    let withheld;
+    let decision;
     {
       let _guard = self.features.store.control_lock().await;
       meta = self.features.store.load_task_meta(session_id).await?;
@@ -461,76 +457,26 @@ impl TaskExecutionAdapter {
           .into(),
         );
       }
-      let facts = self.features.store.node_state(session_id)?;
-      let state = facts.task_state()?;
-      if state != "open" {
-        let reason = format!("task {session_id} is {state}");
-        tracing::info!(
-          target: "charliebot_tasks",
-          session_id,
-          run_id,
-          reason,
-          "{}",
-          event_types::RUN_LAUNCH_WITHHELD
-        );
-        withheld = Some((reason, true));
-      } else if let Some(reason) = self.features.store.closed_ancestor_blocker(session_id)? {
-        tracing::info!(
-          target: "charliebot_tasks",
-          session_id,
-          run_id,
-          reason,
-          "{}",
-          event_types::RUN_LAUNCH_WITHHELD
-        );
-        withheld = Some((reason, true));
-      } else {
-        if facts.runs.terminal_outcome(run_id)?.is_some() {
-          tracing::info!(target: "charliebot_tasks", session_id, run_id, "run_launch_refused_by_facts");
-          return Ok(LaunchSettlement {
-            outcome: Some(
-              facts.runs.terminal_outcome(run_id)?.expect("the terminal fact was checked").as_str().to_string(),
-            ),
-            withheld: None,
-          });
-        }
-        if facts.runs.stop_requested(run_id, None) {
-          let reason = format!("run {run_id} has a durable stop request");
-          tracing::info!(
-            target: "charliebot_tasks",
-            session_id,
-            run_id,
-            reason,
-            "{}",
-            event_types::RUN_LAUNCH_WITHHELD
-          );
-          withheld = Some((reason, false));
-        } else if worker_run {
-          if let Some(reason) = disk_headroom_withhold_reason(cfg.as_ref())? {
-            tracing::info!(
-              target: "charliebot_tasks",
-              session_id,
-              run_id,
-              reason,
-              "{}",
-              event_types::RUN_LAUNCH_WITHHELD
-            );
-            withheld = Some((reason, false));
-          } else {
-            withheld = None;
-          }
-        } else {
-          withheld = None;
-        }
-      }
+      decision = launch_decision::decide_launch(&self.features.store, session_id, run_id, worker_run, || {
+        disk_headroom_withhold_reason(&cfg)
+      });
     }
+    // A failed read or settle leaves the run queued with no fact, so it lands on the run as the launch failure.
+    let withheld = match decision {
+      Ok(LaunchDecision::Settled(settlement)) => return Ok(settlement),
+      Ok(LaunchDecision::Withheld { reason, settle_closed }) => Some((reason, settle_closed)),
+      Ok(LaunchDecision::Launch) => None,
+      Err(error) => {
+        let error = anyhow::Error::from(error);
+        self.land_launch_failure(&meta, &run, &error, "StoreError").await;
+        return Err(error);
+      }
+    };
     if let Some((reason, settle_closed)) = withheld {
-      self.record_launch_withheld(&meta, &run, &reason).await?;
-      if settle_closed {
-        let stop = self.features.store.request_stop(session_id, run_id, &closed_task_stop_request_id(run_id)).await?;
-        if run.pid.is_none() || stop.outcome.is_some() {
-          self.remove_idle_worktree_target(session_id, &run).await;
-        }
+      if let Err(error) = self.settle_withheld_run(&meta, &run, &reason, settle_closed).await {
+        let error = anyhow::Error::from(error);
+        self.land_launch_failure(&meta, &run, &error, "StoreError").await;
+        return Err(error);
       }
       return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("withheld: {reason}")) });
     }
@@ -578,6 +524,26 @@ impl TaskExecutionAdapter {
     }
     let outcome = self.await_terminal(session_id, run_id).await?;
     Ok(LaunchSettlement { outcome: Some(outcome), withheld: None })
+  }
+
+  /// Record a withheld run's reason and, for a closed task, request the run's stop.
+  async fn settle_withheld_run(
+    &self,
+    meta: &SessionMetadata,
+    run: &RunRecord,
+    reason: &str,
+    settle_closed: bool,
+  ) -> StoreResult<()> {
+    let session_id = meta.id.as_str();
+    self.record_launch_withheld(meta, run, reason).await?;
+    if settle_closed {
+      let stop_request = closed_task_stop_request_id(&run.id);
+      let stop = self.features.store.request_stop(session_id, &run.id, &stop_request).await?;
+      if run.pid.is_none() || stop.outcome.is_some() {
+        self.remove_idle_worktree_target(session_id, run).await;
+      }
+    }
+    Ok(())
   }
 
   fn schedule_launch(&self, session_id: String, run_id: String, prompt: Option<String>) {

@@ -185,27 +185,36 @@ impl Store {
 
   /// Put back marks that a merge could not read, so a later read can retry them.
   pub(crate) fn restore_dirty_tree_sessions(&self, sessions: HashSet<String>) {
-    self.task_tree_index.lock().expect("task tree index mutex is not poisoned").dirty_tree_sessions.extend(sessions);
+    let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+    guard.merging_tree_sessions.clear();
+    guard.dirty_tree_sessions.extend(sessions);
   }
 
   fn has_pending_tree_sessions(&self, generation: u64) -> bool {
     let guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-    !guard.dirty_tree_sessions.is_empty() && guard.cached.as_ref().is_some_and(|cached| cached.generation == generation)
+    guard.has_pending_marks() && guard.cached.as_ref().is_some_and(|cached| cached.generation == generation)
   }
 
-  /// Apply the dirty sessions to the cached index until none is pending. The caller leads the flight.
+  /// Apply the pending marks to the cached index until none is pending. The caller leads the flight.
+  ///
+  /// A mark moves from `dirty` to `merging` when the merge takes it, and leaves `merging` in the lock that applies it.
+  /// A reader that finds a mark in either set waits for the flight, so it never serves the snapshot without the session.
   fn merge_dirty_tree_sessions(&self, generation: u64) -> StoreResult<()> {
     loop {
       let dirty = {
         let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
         let slot = &mut *guard;
-        if slot.dirty_tree_sessions.is_empty()
-          || !slot.cached.as_ref().is_some_and(|cached| cached.generation == generation)
-        {
+        if !slot.has_pending_marks() || !slot.cached.as_ref().is_some_and(|cached| cached.generation == generation) {
           return Ok(());
         }
-        std::mem::take(&mut slot.dirty_tree_sessions)
+        // Marks that an earlier merge took and did not apply are taken again with the new ones.
+        let mut taken = std::mem::take(&mut slot.dirty_tree_sessions);
+        taken.extend(std::mem::take(&mut slot.merging_tree_sessions));
+        slot.merging_tree_sessions = taken.clone();
+        taken
       };
+      #[cfg(test)]
+      self.tree_index_flight.run_merge_hook();
       let refreshes = match self.read_session_refreshes(&dirty) {
         Ok(refreshes) => refreshes,
         Err(error) => {
@@ -217,6 +226,7 @@ impl Store {
       let patched = {
         let mut guard = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
         let slot = &mut *guard;
+        slot.merging_tree_sessions.clear();
         let Some(cached) = slot.cached.as_mut().filter(|cached| cached.generation == generation) else {
           return Ok(());
         };
@@ -753,6 +763,58 @@ mod tests {
     assert_eq!(store.task_tree_generation.load(AtomicOrdering::Acquire), generation_before);
     assert!(merged.children.get(&Some(c.id.clone())).is_some_and(|ids| ids.contains(&b.id)), "the mark is merged");
     assert_matches_cold_build(&store, &merged);
+  }
+
+  /// Wait until `condition` holds, failing the test after a bound rather than hanging.
+  fn wait_for(what: &str, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !condition() {
+      assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+      thread::sleep(std::time::Duration::from_millis(1));
+    }
+  }
+
+  /// A read that runs while a merge has taken a session's mark and not yet applied it sees that session. A worker's
+  /// launch reads its ancestry this way while a status poll's merge of the worker's creation is still applying it.
+  #[tokio::test]
+  async fn a_read_during_a_merge_sees_the_session_the_merge_is_applying() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    let parent = create_node(&store, "merge-read-parent", None, TaskProfile::Manager).await;
+    served_index(&store);
+    let child = create_node(&store, "merge-read-child", Some(&parent.id), TaskProfile::Worker).await;
+
+    // The merge holds after taking the child's mark until the test releases it. The hold is bounded, so a failing run
+    // ends its merge thread instead of hanging.
+    let reached = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let hold_reached = Arc::clone(&reached);
+    let hold_released = Arc::clone(&released);
+    store.tree_index_flight.set_merge_hook(move || {
+      hold_reached.store(true, AtomicOrdering::Release);
+      let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+      while !hold_released.load(AtomicOrdering::Acquire) && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(1));
+      }
+    });
+
+    let merge_store = Arc::clone(&store);
+    let merge = thread::spawn(move || merge_store.tree_index_until(&mut || false));
+    wait_for("the merge to take the child's mark", || reached.load(AtomicOrdering::Acquire));
+
+    let read_store = Arc::clone(&store);
+    let child_id = child.id.clone();
+    let read = thread::spawn(move || read_store.closed_ancestor_blocker(&child_id));
+    // The read answers now or waits for the merge to finish. It must not answer from the snapshot without the mark.
+    wait_for("the read to answer or wait for the merge", || {
+      read.is_finished() || store.tree_index_flight.waiters() > 0
+    });
+    released.store(true, AtomicOrdering::Release);
+
+    let blocker = read.join().expect("the read thread does not panic");
+    let merged = merge.join().expect("the merge thread does not panic").unwrap().expect("the merge completes");
+    assert!(merged.metas.contains_key(&child.id), "the merge applies the child's mark");
+    assert_eq!(blocker.expect("a read during a merge sees the session being merged"), None);
   }
 
   #[tokio::test]

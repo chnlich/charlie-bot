@@ -504,10 +504,21 @@ pub(crate) fn within_caller_subtree(index: &TreeIndex, caller_task: &str, sessio
 ///
 /// `dirty` holds sessions a single-session mutation touched since the snapshot's last patch. A reader merges them in
 /// before it returns the snapshot. Cold builds leave these marks in place and merge them after publishing.
+///
+/// `merging` holds the marks a merge has taken from `dirty` and not yet applied. The merge clears it in the same lock
+/// that applies them, so a mark is pending in one of the two sets until the snapshot holds its session.
 #[derive(Default)]
 pub(crate) struct TreeIndexSlot {
   pub(crate) cached: Option<CachedTreeIndex>,
   pub(crate) dirty_tree_sessions: HashSet<String>,
+  pub(crate) merging_tree_sessions: HashSet<String>,
+}
+
+impl TreeIndexSlot {
+  /// Whether a mark is pending: not yet taken by a merge, or taken and not yet applied.
+  pub(crate) fn has_pending_marks(&self) -> bool {
+    !self.dirty_tree_sessions.is_empty() || !self.merging_tree_sessions.is_empty()
+  }
 }
 
 pub(crate) struct CachedTreeIndex {

@@ -42,9 +42,7 @@ impl Store {
       }
       let stale = {
         let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
-        if !slot.dirty_tree_sessions.is_empty()
-          && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation)
-        {
+        if slot.has_pending_marks() && slot.cached.as_ref().is_some_and(|cached| cached.generation == generation) {
           continue;
         }
         match slot.cached.as_ref() {

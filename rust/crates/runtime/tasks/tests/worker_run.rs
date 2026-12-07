@@ -4537,6 +4537,38 @@ async fn a_queued_run_under_a_closed_ancestor_is_withheld_and_stopped() -> anyho
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_queued_worker_run_whose_ancestry_read_fails_settles_as_failed() -> anyhow::Result<()> {
+  let stack = Stack::start(&result_script("unused")).await?;
+  let missing_ancestor = stack.node("ancestry-missing-root", None, TaskProfile::Manager, None).await?;
+  let parent = stack.node("ancestry-readable-parent", Some(&missing_ancestor.id), TaskProfile::Manager, None).await?;
+  let session = stack.node("ancestry-missing-child", Some(&parent.id), TaskProfile::Worker, None).await?;
+  stack.queue_run(&session.id, "queued", RunKind::Work).await?;
+  // The grandparent's metadata leaves the store while the child still names its parent. The launch's ancestry read
+  // answers not found, but the worker's parent remains available to receive the failed-run report.
+  std::fs::remove_file(stack.store().metadata_path(&missing_ancestor.id))?;
+  stack.store().invalidate_cache(&missing_ancestor.id);
+  stack.store().invalidate_tree_index();
+
+  let launch = stack.adapter.execute_run(&session.id, "queued").await;
+
+  assert!(launch.is_err(), "the failed ancestry read fails the launch");
+  let outcome = stack.store().node_state(&session.id)?.runs.terminal_outcome("queued")?;
+  assert_eq!(outcome, Some(RunOutcomeKind::Failed), "the run settles as failed instead of waiting queued");
+  let launch_error = error_text(&stack, &session.id, "queued")?;
+  assert!(launch_error.contains(&missing_ancestor.id), "the failure reason names the missing ancestor: {launch_error}");
+  settle_until(|| Ok(!stack.child_reports(&parent.id)?.is_empty())).await?;
+  let reports = stack.child_reports(&parent.id)?;
+  assert_eq!(reports.len(), 1, "the worker sends one failure report to its parent: {reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed", "{reports:?}");
+  assert!(
+    reports[0]["summary"].as_str().unwrap_or_default().contains(&missing_ancestor.id),
+    "the parent's report carries the failed ancestry read: {reports:?}"
+  );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_dispatch() -> anyhow::Result<()> {
   let stack = Stack::start(&result_script("unused")).await?;
   let root = stack.node("void-closed-root", None, TaskProfile::Manager, None).await?;

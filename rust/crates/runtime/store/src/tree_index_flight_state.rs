@@ -42,6 +42,10 @@ struct IndexBuildFlight {
 #[cfg(test)]
 type LeaderHook = Arc<dyn Fn() -> StoreResult<()> + Send + Sync>;
 
+/// A test hook a merge runs between taking its marks and applying them.
+#[cfg(test)]
+type MergeHook = Arc<dyn Fn() + Send + Sync>;
+
 /// The store's coordinator for the index's cold build.
 pub(crate) struct TreeIndexFlight {
   state: Mutex<IndexBuildFlight>,
@@ -56,6 +60,9 @@ pub(crate) struct TreeIndexFlight {
   /// Runs after a cold build's walk and before its result is published, so a test can land a mark mid-build.
   #[cfg(test)]
   walk_hook: Mutex<Option<LeaderHook>>,
+  /// Runs in a merge after it takes its marks and before it applies them, so a test can read the index mid-merge.
+  #[cfg(test)]
+  merge_hook: Mutex<Option<MergeHook>>,
 }
 
 /// The leader's claim on the build. Dropping it, on a return, an error or an unwind, clears the flight and wakes every
@@ -99,6 +106,8 @@ impl TreeIndexFlight {
       leader_hook: Mutex::new(None),
       #[cfg(test)]
       walk_hook: Mutex::new(None),
+      #[cfg(test)]
+      merge_hook: Mutex::new(None),
     }
   }
 
@@ -153,6 +162,20 @@ impl TreeIndexFlight {
   #[cfg(test)]
   pub(crate) fn set_walk_hook(&self, hook: impl Fn() -> StoreResult<()> + Send + Sync + 'static) {
     *self.walk_hook.lock().expect("walk hook mutex is not poisoned") = Some(Arc::new(hook));
+  }
+
+  /// Run the test hook that runs between a merge's take of its marks and its apply.
+  #[cfg(test)]
+  pub(crate) fn run_merge_hook(&self) {
+    let hook = self.merge_hook.lock().expect("merge hook mutex is not poisoned").clone();
+    if let Some(hook) = hook {
+      hook();
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_merge_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
+    *self.merge_hook.lock().expect("merge hook mutex is not poisoned") = Some(Arc::new(hook));
   }
 
   #[cfg(test)]

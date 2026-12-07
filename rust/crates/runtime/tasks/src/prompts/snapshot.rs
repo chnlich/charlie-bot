@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use charliebot_core::text_repr::{self, JsonStyle, json_dumps, sha256_hex, str_repr, type_name};
+use charliebot_registry::turn::{SCOPE_BASE, SCOPE_GOAL, SCOPE_MEMORY, SCOPE_NODE, SCOPE_SUBTREE, SCOPE_TASTE};
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use serde_json::{Map, Value, json};
 
@@ -147,6 +148,56 @@ pub fn assemble_snapshot(segments: &[RuleSegment]) -> PromptSnapshot {
   PromptSnapshot { blocks }
 }
 
+/// How one snapshot differs from an earlier one, with each block named by its first source ([`block_label`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotChange {
+  /// The blocks whose text the earlier snapshot did not hold: changed blocks and new ones.
+  pub changed: Vec<String>,
+  /// The blocks the earlier snapshot held whose source has no block in the later one.
+  pub removed: Vec<String>,
+}
+
+/// The change from `previous` to `current`. Blocks compare by text, so a block that only gained or lost a source
+/// appears in neither list. Blocks that share a label are named once: a dropped block whose label a current block
+/// still carries counts as a change of that label.
+pub fn snapshot_change(previous: &PromptSnapshot, current: &PromptSnapshot) -> SnapshotChange {
+  let absent_from =
+    |block: &PromptBlock, other: &PromptSnapshot| other.blocks.iter().all(|held| held.text != block.text);
+  let current_labels = current.blocks.iter().map(block_label).collect::<Vec<_>>();
+  let mut change = SnapshotChange::default();
+  for block in current.blocks.iter().filter(|block| absent_from(block, previous)) {
+    push_once(&mut change.changed, block_label(block));
+  }
+  for block in previous.blocks.iter().filter(|block| absent_from(block, current)) {
+    let label = block_label(block);
+    let list = if current_labels.contains(&label) { &mut change.changed } else { &mut change.removed };
+    push_once(list, label);
+  }
+  change
+}
+
+fn push_once(labels: &mut Vec<String>, label: String) {
+  if !labels.contains(&label) {
+    labels.push(label);
+  }
+}
+
+/// The name a changed-instructions note gives a block: the prompt file of a base block, and the kind of any other.
+fn block_label(block: &PromptBlock) -> String {
+  let Some(source) = block.sources.first() else {
+    return "a block with no recorded source".to_string();
+  };
+  match source.scope.as_str() {
+    SCOPE_BASE => format!("`{}`", source.source_ref),
+    SCOPE_MEMORY => "the memory selection".to_string(),
+    SCOPE_TASTE => "the taste index".to_string(),
+    SCOPE_SUBTREE => "a subtree rule".to_string(),
+    SCOPE_NODE => "this session's node rule".to_string(),
+    SCOPE_GOAL => "the Goal block".to_string(),
+    scope => format!("the {scope} block"),
+  }
+}
+
 /// The blocks stored in the snapshot data. A missing key reports the key quoted, and a value of the wrong shape names
 /// its type.
 fn parse_blocks(data: &Value) -> Result<Vec<PromptBlock>, String> {
@@ -237,7 +288,7 @@ fn equals_count(value: &Value, measured: usize) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use charliebot_registry::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_SUBTREE};
+  use charliebot_registry::turn::DELIVERY_FULL;
 
   fn source(scope: &str, source_ref: &str, owner: Option<&str>) -> PromptSource {
     PromptSource {
@@ -249,6 +300,34 @@ mod tests {
 
   fn segment(text: &str, sources: Vec<PromptSource>) -> RuleSegment {
     RuleSegment { text: text.to_string(), sources, delivery: DELIVERY_FULL.to_string() }
+  }
+
+  /// A changed-instructions note names a rewritten prompt file, a new block and a dropped one, and says nothing of a
+  /// block whose text both snapshots hold.
+  #[test]
+  fn snapshot_change_names_the_changed_new_and_removed_blocks() {
+    let previous = assemble_snapshot(&[
+      segment("kept", vec![source(SCOPE_BASE, "prompts/kept.md", None)]),
+      segment("rules v1", vec![source(SCOPE_BASE, "prompts/master.md", None)]),
+      segment("memory one", vec![source(SCOPE_MEMORY, "memory/one.md", None)]),
+      segment("memory two", vec![source(SCOPE_MEMORY, "memory/two.md", None)]),
+      segment("subtree rule", vec![source(SCOPE_SUBTREE, "prompt_bodies/x.md", Some("root"))]),
+      segment("This session's Goal: not set", vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))]),
+    ]);
+    let current = assemble_snapshot(&[
+      segment("kept", vec![source(SCOPE_BASE, "prompts/kept.md", None)]),
+      segment("rules v2", vec![source(SCOPE_BASE, "prompts/master.md", None)]),
+      segment("memory one", vec![source(SCOPE_MEMORY, "memory/one.md", None)]),
+      segment("node rule", vec![source(SCOPE_NODE, "prompt_bodies/y.md", Some("node"))]),
+      segment("This session's Goal: ship", vec![source(SCOPE_GOAL, "metadata.json#web_status.goal", Some("node"))]),
+    ]);
+    let change = snapshot_change(&previous, &current);
+    assert_eq!(
+      change.changed,
+      ["`prompts/master.md`", "this session's node rule", "the Goal block", "the memory selection"]
+    );
+    assert_eq!(change.removed, ["a subtree rule"]);
+    assert_eq!(snapshot_change(&current, &current), SnapshotChange::default());
   }
 
   #[test]

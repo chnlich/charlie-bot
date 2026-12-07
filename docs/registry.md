@@ -190,10 +190,10 @@ receiver is `Registry`, and every method returns `Result<(), RegistryError>` unl
 ### Backend types
 
 - Rust: `backend_type(registration: BackendTypeRegistration)`. The registration holds `type_name`, `traits: BackendTraits`
-  (`resume`, `restart_reattach`, `preassigned_session_id`, `family_prefix`, `manual_compact`, `compact_hint`),
-  `option_model`, `factory: Arc<dyn BackendFactory>`, `lifecycle: Option<Arc<dyn BackendLifecycle>>`, and
-  `translate_fallback`. At most one type holds the translate fallback. A type without a lifecycle runs one process per
-  run.
+  (`resume`, `restart_reattach`, `preassigned_session_id`, `family_prefix`, `manual_compact`, `compact_hint`,
+  `resume_reloads_instructions`), `option_model`, `factory: Arc<dyn BackendFactory>`,
+  `lifecycle: Option<Arc<dyn BackendLifecycle>>`, and `translate_fallback`. At most one type holds the translate
+  fallback. A type without a lifecycle runs one process per run.
 - Example: `registry.backend_type(BackendTypeRegistration { type_name: "codex", traits, option_model, factory, lifecycle: None, translate_fallback: false })?;`
 - `LaunchContext.base_env: Arc<Env>` carries the base agent environment into lifecycle launches and compaction.
 - `LaunchContext.run_kind: RunKind` carries `manager_turn` for a manager launch and the persisted run kind for a worker launch.

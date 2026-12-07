@@ -241,6 +241,7 @@ fn register_spent_quota(registry: &mut Registry) -> Result<(), RegistryError> {
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     Some(Arc::new(SpentQuotaLifecycle)),
   ))

@@ -275,6 +275,7 @@ fn register_scripted(registry: &mut Registry) -> Result<(), RegistryError> {
     family_prefix: None,
     manual_compact: false,
     compact_hint: None,
+    resume_reloads_instructions: true,
   };
   registry.backend_type(BackendTypeRegistration {
     type_name: "scripted",

@@ -36,6 +36,7 @@ pub fn register_with_host(registry: &mut Registry, host: &CodexHost) -> Result<(
       family_prefix: Some("codex"),
       manual_compact: false,
       compact_hint: Some("codex only compacts automatically — tune model_auto_compact_token_limit"),
+      resume_reloads_instructions: true,
     },
     option_model: options::option_model,
     factory: Arc::new(CodexFactory::new(host.clone())),

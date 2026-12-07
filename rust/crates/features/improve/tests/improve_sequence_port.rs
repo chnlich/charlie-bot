@@ -138,6 +138,7 @@ fn register_improve_port(registry: &mut Registry) -> Result<(), charliebot_regis
       family_prefix: None,
       manual_compact: false,
       compact_hint: None,
+      resume_reloads_instructions: true,
     },
     Some(Arc::new(QuotaOnceLifecycle)),
   ))?;

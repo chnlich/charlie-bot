@@ -10,6 +10,7 @@
 //! handler tasks cannot name a host (the loader refuses the key on them), so they probe no host.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_compat::host_auth_page::{PAGE_PATH, login_row_link};
@@ -46,6 +47,14 @@ fn task_host(task: &ScheduledTaskConfig) -> Option<&str> {
   task.improve_host.as_deref()
 }
 
+/// The lifecycle state of `session_id` from the checkpoint-backed status read, which the status subtree also uses. It
+/// runs on the blocking pool, so a read that scans a cold history does not stall the async worker.
+async fn status_state(features: &FeatureContext, session_id: &str) -> anyhow::Result<String> {
+  let store = Arc::clone(&features.store);
+  let session_id = session_id.to_string();
+  Ok(tokio::task::spawn_blocking(move || store.status_task_state(&session_id)).await??)
+}
+
 /// One Waiting on you item per holder session and host that awaits approval, for each enabled task on that host whose bound
 /// session is open.
 async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
@@ -71,7 +80,7 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     let Some(bound) = task.session_id.as_deref() else {
       continue;
     };
-    if features.store.task_state(bound)? != "open" {
+    if status_state(features, bound).await? != "open" {
       continue;
     }
     let Some(login) = logins.iter().find(|login| login.alias == alias).filter(|login| login.awaits_approval) else {
@@ -90,7 +99,7 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
 async fn holder_of(features: &FeatureContext, bound: &str) -> anyhow::Result<String> {
   let meta = features.store.load_meta(bound).await?.with_context(|| format!("bound session {bound} does not exist"))?;
   if let Some(parent_id) = meta.task_parent_id.as_deref()
-    && features.store.task_state(parent_id)? == "open"
+    && status_state(features, parent_id).await? == "open"
   {
     let parent =
       features.store.load_meta(parent_id).await?.with_context(|| format!("task parent {parent_id} does not exist"))?;
@@ -245,5 +254,39 @@ mod tests {
 
     set_host_login(&home, verdict("synthetic-login-host", "ok", "2026-11-19T10:00:00+00:00"));
     assert!(hold_reason(&features, scheduled).await.unwrap().is_none(), "an ok host releases the fire");
+  }
+
+  #[tokio::test]
+  async fn a_host_wait_over_archived_history_reads_no_full_fold() {
+    let (_home, features) = feature_context_with_login_hosts(&["synthetic-login-host"]);
+    let home = features.config.get().unwrap().charliebot_home.clone();
+    let root = manager(&features, "archived-root").await.unwrap();
+    let node = child_manager(&features, &root.id, "archived-node").await.unwrap();
+    for turn in 0..50 {
+      let content = format!("{turn:03} archived turn");
+      features.store.append_chat_event(&node.id, json!({"type": "user", "content": content})).await.unwrap();
+    }
+    let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    features.store.archive_events_before(&node.id, far_future).await.unwrap().unwrap();
+    features.store.append_chat_event(&node.id, json!({"type": "user", "content": "live turn"})).await.unwrap();
+    features.store.invalidate_cache(&node.id);
+    features.store.clear_chat_events_cache(&node.id);
+    write_prompted_task(&home, "archived-task", &task(&node.id, "synthetic-login-host", true));
+    set_host_login(&home, verdict("synthetic-login-host", "needs-interactive-auth", SINCE));
+
+    let before = features.store.history_work();
+    let rows = derived_waiting_rows(&features).await.unwrap();
+    let after = features.store.history_work();
+    assert_eq!(rows.len(), 1, "the host wait still derives its item: {rows:?}");
+    assert_eq!(
+      after.node_state_full_folds, before.node_state_full_folds,
+      "the host gate read the bound session's state through a full fold of its archived history"
+    );
+    assert_eq!(after.full_folds, before.full_folds, "the host gate folded the archived history");
+    assert_eq!(
+      features.store.status_task_state(&node.id).unwrap(),
+      features.store.task_state(&node.id).unwrap(),
+      "the checkpoint-backed state answers what the full fold answers"
+    );
   }
 }

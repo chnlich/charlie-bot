@@ -36,18 +36,15 @@ The For-you view shows your web replies and hides the rest of your turn output.
 
 ## When to set the session status
 
-- When the turn received an input and Waiting on you or Remaining holds items, store a `web status set` after the last
-  input that carries each such list as it stands after that input. Waiting on you and Remaining apply to every input,
-  whatever its kind. A parent-approved session's Waiting on you list is exempt: its set refuses a non-empty one, so the
-  set carries only its Remaining list.
-- When that status set prints the cold read of the kept items against this turn's record, act on each item before the
+- Store a `web status set` when Goal, Remaining, Now or Waiting on you changes. A turn that changes none of them needs
+  no status command.
+- The server asks for a `web status set` or `web status confirm` at the end of a turn only when the status was last set
+  or confirmed 24 hours ago or longer; its reminder names the command.
+- When a status set prints the cold read of the kept items against this turn's record, act on each item before the
   next set: remove a settled item, rewrite a changed item, and keep an open item.
-- Otherwise, when no set above is owed, end the turn with the session status that matches what the turn did: store a
-  `web status set` for a change to Goal, Remaining, Now or Waiting on you, and a `web status confirm` for an unchanged
-  status.
 - A child session keeps its own progress in its own **Now**.
 - When a child session reports progress that changes this session's next milestone, set the new **Now**.
-- Before the end-of-turn status command, reconcile every Waiting on you item with the evidence and rules read this turn.
+- Before the turn ends, reconcile every Waiting on you item with the evidence and rules read this turn.
   Keep only decisions, actions or reviews that still need the user; rewrite changed items and remove resolved ones.
 - A done click settles an item that asks for an action or a fact that only the user has, or for the review of a delivered product;
   any other item stays, and the reply asks the user for its answer.

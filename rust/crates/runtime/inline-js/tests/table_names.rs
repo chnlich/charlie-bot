@@ -18,7 +18,8 @@ fn included_names(dir: &Path, found: &mut BTreeSet<String>) {
       included_names(&path, found);
     } else if matches!(path.extension().and_then(|ext| ext.to_str()), Some("html" | "js")) {
       let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-      for rest in text.split("include '").skip(1) {
+      let after_each_include = text.split("include '").skip(1);
+      for rest in after_each_include {
         let name = rest.split('\'').next().unwrap_or_default();
         if name.ends_with(".js") {
           found.insert(name.to_string());

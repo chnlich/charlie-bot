@@ -728,7 +728,8 @@ mod tests {
     let mut streamed = Vec::new();
     parse_with(source, true, |event| streamed.push(event)).expect("streamed parsing succeeds");
     assert_eq!(streamed.len(), expected.len());
-    for (streamed, collected) in streamed.iter().zip(expected) {
+    let event_pairs = streamed.iter().zip(expected);
+    for (streamed, collected) in event_pairs {
       assert_eq!(streamed.kind, collected.kind);
       assert_eq!(streamed.args, collected.args);
       assert_eq!(streamed.byte_offset, collected.byte_offset);

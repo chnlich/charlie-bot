@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::colleague::sent_by;
 use crate::config::SlackConfig;
 use crate::metadata::STORED_THREAD_TS;
-use crate::slack_client::{SlackClient, THREAD_TS};
+use crate::slack_client::{SlackClient, TEXT, THREAD_TS, USER};
 use crate::thread_contract::SLACK;
 
 /// The reaction that marks a summon as acknowledged.
@@ -121,8 +121,8 @@ impl ThreadAdapter for SlackThreadAdapter {
           .map(|message| -> Result<ThreadMessage> {
             Ok(ThreadMessage {
               id: message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string(),
-              user: message.get("user").and_then(Value::as_str).map(str::to_string),
-              text: message.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+              user: message.get(USER).and_then(Value::as_str).map(str::to_string),
+              text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
               created_at: None,
               metadata: message.get("metadata").cloned(),
               bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
@@ -184,9 +184,9 @@ impl ThreadAdapter for SlackThreadAdapter {
         .iter()
         .map(|message| -> Result<ThreadMessage> {
           let id = message.get("ts").and_then(Value::as_str).context("Slack thread message has no ts")?.to_string();
-          let user = message.get("user").and_then(Value::as_str).map(str::to_string);
+          let user = message.get(USER).and_then(Value::as_str).map(str::to_string);
           let text = message
-            .get("text")
+            .get(TEXT)
             .filter(|value| is_truthy(value))
             .map(charliebot_core::text_repr::value_str)
             .unwrap_or_default();

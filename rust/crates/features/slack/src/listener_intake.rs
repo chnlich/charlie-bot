@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::colleague::{colleague_admitted, notify_handler_failure, sent_by};
 use crate::config::SlackConfig;
 use crate::metadata::STORED_THREAD_TS;
-use crate::slack_client::{SlackClient, THREAD_TS};
+use crate::slack_client::{CHANNEL, SlackClient, TEXT, THREAD_TS, USER};
 use crate::thread_adapter::SlackThreadAdapter;
 use crate::thread_contract::SLACK;
 
@@ -39,8 +39,8 @@ pub(crate) fn is_new_message(event: &Value) -> bool {
 fn thread_message(event: &Value, eligible: bool) -> Result<ThreadMessage, ThreadReplyError> {
   Ok(ThreadMessage {
     id: required_text(event, "ts")?.to_string(),
-    user: event.get("user").and_then(Value::as_str).map(str::to_string),
-    text: event.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+    user: event.get(USER).and_then(Value::as_str).map(str::to_string),
+    text: event.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
     created_at: None,
     metadata: event.get("metadata").cloned(),
     bot_id: event.get("bot_id").and_then(Value::as_str).map(str::to_string),
@@ -50,7 +50,7 @@ fn thread_message(event: &Value, eligible: bool) -> Result<ThreadMessage, Thread
 
 /// The thread origin of a Slack message: its thread's root ts, which is its own ts for a top-level post.
 fn message_origin(event: &Value, team_id: &str) -> Result<Value, ThreadReplyError> {
-  let channel_id = required_text(event, "channel")?;
+  let channel_id = required_text(event, CHANNEL)?;
   let ts = required_text(event, "ts")?;
   let thread = truthy_text(event.get(THREAD_TS)).unwrap_or(ts);
   Ok(json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread}))
@@ -73,7 +73,7 @@ pub(crate) async fn handle_message(
 ) -> Result<Option<String>, ThreadReplyError> {
   let result = accept_message(event, team_id, features, client).await;
   if let Err(error) = &result {
-    let sender = event.get("user").and_then(Value::as_str).unwrap_or("unavailable");
+    let sender = event.get(USER).and_then(Value::as_str).unwrap_or("unavailable");
     notify_handler_failure(features, THREAD_MESSAGE_CHECK, event, sender, error).await;
   }
   result
@@ -110,9 +110,9 @@ async fn accept_message(
     if !eligible {
       return Ok(None);
     }
-    let sender = required_text(event, "user")?;
+    let sender = required_text(event, USER)?;
     if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
-      let channel = required_text(event, "channel")?;
+      let channel = required_text(event, CHANNEL)?;
       let thread = required_text(&origin, STORED_THREAD_TS)?;
       if !colleague_admitted(features, &client, slack_config, channel, thread, sender, Some(&target.session_id)).await {
         return Ok(None);
@@ -132,7 +132,7 @@ async fn accept_message(
 
 /// Whether a Slack message's channel or exact thread has a listener, without needing the workspace id.
 fn place_is_listened_without_team(features: &FeatureContext, event: &Value) -> Result<bool, ThreadReplyError> {
-  let channel_id = required_text(event, "channel")?;
+  let channel_id = required_text(event, CHANNEL)?;
   let ts = required_text(event, "ts")?;
   let thread_ts = truthy_text(event.get(THREAD_TS)).unwrap_or(ts);
   let home = arrival::home_of(features)?;
@@ -169,7 +169,7 @@ pub(crate) async fn handle_mention(
   let roster_sender = if slack_config.allowed_user_ids.iter().any(|id| id == sender) {
     true
   } else if slack_config.colleague_user_ids.iter().any(|id| id == sender) {
-    let channel = required_text(event, "channel")?;
+    let channel = required_text(event, CHANNEL)?;
     let thread = required_text(&origin, STORED_THREAD_TS)?;
     colleague_admitted(features, &client, slack_config, channel, thread, sender, Some(&target.session_id)).await
   } else {

@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::config::{NAME, SlackConfig};
 use crate::metadata::STORED_THREAD_TS;
-use crate::slack_client::{SlackClient, THREAD_TS};
+use crate::slack_client::{CHANNEL, SlackClient, TEXT, THREAD_TS, USER};
 use crate::thread_contract::SLACK;
 
 const MESSAGE_ADMISSION_CHECK: &str = "colleague message admission";
@@ -27,7 +27,7 @@ const FOLLOW_WAKE_CHECK: &str = "follow wake admission";
 pub(crate) fn sent_by(message: &Value, ids: &[String]) -> bool {
   message.get("subtype").is_none_or(|subtype| subtype.is_null() || subtype.as_str().is_some_and(is_reply_subtype))
     && message.get("bot_id").is_none_or(Value::is_null)
-    && message.get("user").and_then(Value::as_str).is_some_and(|user| ids.iter().any(|id| id == user))
+    && message.get(USER).and_then(Value::as_str).is_some_and(|user| ids.iter().any(|id| id == user))
 }
 
 /// Whether a message subtype is one that a human reply in a thread carries.
@@ -82,8 +82,8 @@ async fn admission_reads(client: &SlackClient, config: &SlackConfig, channel: &s
 /// Whether `message` is from an operator or mentions one by `<@id>`.
 fn speaks_to_operator(message: &Value, operators: &[String]) -> bool {
   let from_operator =
-    message.get("user").and_then(Value::as_str).is_some_and(|user| operators.iter().any(|id| id == user));
-  let text = message.get("text").and_then(Value::as_str).unwrap_or_default();
+    message.get(USER).and_then(Value::as_str).is_some_and(|user| operators.iter().any(|id| id == user));
+  let text = message.get(TEXT).and_then(Value::as_str).unwrap_or_default();
   from_operator || operators.iter().any(|id| text.contains(&format!("<@{id}>")))
 }
 
@@ -190,7 +190,7 @@ pub(crate) async fn notify_handler_failure(
   sender: &str,
   error: &impl Display,
 ) {
-  let channel = event.get("channel").and_then(Value::as_str).unwrap_or("unavailable");
+  let channel = event.get(CHANNEL).and_then(Value::as_str).unwrap_or("unavailable");
   let thread_ts = event
     .get(THREAD_TS)
     .and_then(Value::as_str)
@@ -239,7 +239,7 @@ async fn follow_wake_admitted(features: &FeatureContext, client: &SlackClient, s
   let Some(colleague) = unread_colleague else {
     return Ok(true);
   };
-  let sender = colleague.get("user").and_then(Value::as_str).context("the colleague message has no user")?;
+  let sender = colleague.get(USER).and_then(Value::as_str).context("the colleague message has no user")?;
   Ok(colleague_admitted(features, client, slack, channel, thread_ts, sender, Some(session_id)).await)
 }
 

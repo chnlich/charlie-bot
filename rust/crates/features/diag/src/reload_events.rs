@@ -8,7 +8,9 @@ use charliebot_compat::validation::Bound;
 use serde_json::Value;
 
 use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
-use crate::resource_timing_fields::TRANSFER_SIZE_FIELD;
+use crate::resource_timing_fields::{
+  REQUEST_START_MS_FIELD, RESPONSE_END_MS_FIELD, RESPONSE_START_MS_FIELD, TRANSFER_SIZE_FIELD,
+};
 
 /// The largest URL one page load's resource timing row carries.
 const MAX_RESOURCE_URL_CHARS: usize = 2048;
@@ -31,7 +33,7 @@ const MAX_PAGE_LOAD_RESOURCES: usize = 16;
 const RENDER_BLOCKING_FIELDS: &[Field] = &[
   Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
   Field::required("start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_end_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(RESPONSE_END_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
 ];
@@ -41,9 +43,9 @@ const RENDER_BLOCKING_BODY: BodyModel = BodyModel::required(RENDER_BLOCKING_FIEL
 /// file. The link estimate reads its round trip and throughput.
 const SAME_ORIGIN_FIELDS: &[Field] = &[
   Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
-  Field::required("request_start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("response_end_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(REQUEST_START_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(RESPONSE_START_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(RESPONSE_END_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
 ];
 const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forbid_extra();
@@ -54,7 +56,7 @@ const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forb
 /// timings. The open case and the content source are null on a page without a session.
 const PAGE_LOAD_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&["page_load"])),
-  Field::required("response_end_ms", FieldType::Integer).ge(Bound::Int(0)),
+  Field::required(RESPONSE_END_MS_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::required("dom_content_loaded_ms", FieldType::Integer).ge(Bound::Int(0)),
   Field::optional(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required("cause", FieldType::Literal(PAGE_LOAD_CAUSES)),
@@ -93,7 +95,7 @@ pub(crate) const VERSION_MISMATCH_BODY: BodyModel = BodyModel::required(VERSION_
 pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_for: &str) {
   tracing::info!(
     kind = "page_load",
-    response_end_ms = %integer_field(values, "response_end_ms").expect("a required integer validates to a value"),
+    response_end_ms = %integer_field(values, RESPONSE_END_MS_FIELD).expect("a required integer validates to a value"),
     dom_content_loaded_ms = %integer_field(values, "dom_content_loaded_ms")
       .expect("a required integer validates to a value"),
     transfer_size = %LogValue::of_int(integer_field(values, TRANSFER_SIZE_FIELD)),

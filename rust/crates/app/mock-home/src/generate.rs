@@ -14,6 +14,7 @@ use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
 use crate::artifact_cards::{self, CardNode};
+use crate::bubble_and_pending;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::plan_material::{PlanNode, PlanPass};
@@ -33,8 +34,9 @@ use crate::{DataVersion, Language, Shape};
 /// minimum before it writes anything (`task_tree::check_session_count`).
 ///
 /// The home is built in a staging directory beside `output` and renamed into place when it is complete, so no reader
-/// sees a partial home. Two runs that finish together yield the same bytes; the one that comes second keeps the first's
-/// home when the manifest matches its seed, session count, shape, language and data version.
+/// sees a partial home. Two builds of the same commit give identical trees, with no id replacement needed; the one that
+/// comes second keeps the first's home when the manifest matches its seed, session count, shape, language and
+/// data version.
 pub fn generate(
   output: &Path,
   sessions: usize,
@@ -44,6 +46,7 @@ pub fn generate(
   data_version: DataVersion,
 ) -> Result<()> {
   task_tree::check_session_count(shape, sessions)?;
+  bubble_and_pending::check_home(data_version, shape)?;
   if output.exists() && fs::read_dir(output)?.next().is_some() {
     bail!("output directory is not empty: {}", output.display());
   }
@@ -64,9 +67,16 @@ pub fn generate(
       Shape::Default | Shape::View | Shape::Search => {
         write_home(&staging, &home, sessions, seed, shape, language, data_version)
       }
-      Shape::TaskTree | Shape::ServeTaskTree => {
-        task_tree::write_home(&staging, &home, sessions, seed, language, shape, data_version)
-      }
+      Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
+        &staging,
+        &home,
+        sessions,
+        seed,
+        language,
+        shape,
+        data_version,
+        task_tree::PRODUCTION_LOG_SCALE,
+      ),
     })
     .and_then(|total| {
       if data_version.seeds_usage_ledger() {
@@ -89,8 +99,9 @@ pub fn generate(
     }
     return Err(error).with_context(|| format!("cannot move the home into {}", output.display()));
   }
+  let session_count = Manifest::read(output)?.session_count;
   let gib = total as f64 / (1u64 << 30) as f64;
-  println!("generated {sessions} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
+  println!("generated {session_count} sessions, {total} event-log bytes ({gib:.2} GiB) in {}", output.display());
   Ok(())
 }
 
@@ -112,7 +123,7 @@ fn finished_by_another_run(
 ) -> bool {
   Manifest::read(output).is_ok_and(|manifest| {
     manifest.seed == seed
-      && manifest.session_count == sessions
+      && manifest.planned_count().is_ok_and(|planned| planned == sessions)
       && manifest.shape == shape
       && manifest.language == language
       && manifest.data_version.as_deref() == Some(data_version.as_str())

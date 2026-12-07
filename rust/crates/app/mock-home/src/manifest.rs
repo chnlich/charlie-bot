@@ -44,6 +44,8 @@ pub struct Manifest {
   #[serde(default)]
   pub data_version: Option<String>,
   pub seed: u64,
+  /// The planned sessions and the version 18 fixture session. The task-tree shape's imported chat is a session
+  /// directory that the count leaves out.
   pub session_count: usize,
   pub event_log_bytes: u64,
   pub sessions: Vec<ManifestSession>,
@@ -78,11 +80,30 @@ impl Manifest {
     let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     serde_json::from_slice(&bytes).with_context(|| format!("{} is not a manifest", path.display()))
   }
+
+  /// The sessions that `generate` planned: `session_count` less the fixture session that version 18 or later adds
+  /// beyond the plan. A home of version 9 or older names no version and holds no fixture.
+  pub fn planned_count(&self) -> Result<usize> {
+    let fixture = match self.data_version.as_deref() {
+      Some(version) => {
+        let version_number =
+          version.parse::<u32>().with_context(|| format!("manifest data version {version:?} is not numeric"))?;
+        usize::from(version_number >= 18)
+      }
+      None => 0,
+    };
+    self
+      .session_count
+      .checked_sub(fixture)
+      .with_context(|| format!("the manifest counts {} sessions, fewer than its version's fixture", self.session_count))
+  }
 }
 
 #[cfg(test)]
 mod tests {
   use std::fs;
+
+  use serde_json::json;
 
   use super::*;
 
@@ -91,7 +112,7 @@ mod tests {
   #[test]
   fn read_takes_the_manifest_of_every_data_version_the_homes_carry() {
     let dir = tempfile::tempdir().unwrap();
-    let versions: [Option<&str>; 12] = [
+    let versions: [Option<&str>; 13] = [
       None,
       Some("7"),
       Some("8"),
@@ -104,13 +125,32 @@ mod tests {
       Some("15"),
       Some("16"),
       Some("17"),
+      Some("18"),
     ];
     for version in versions {
       let key = version.map_or(String::new(), |version| format!("\"data_version\": \"{version}\", "));
-      let manifest = format!("{{{key}\"seed\": 1, \"session_count\": 0, \"event_log_bytes\": 0, \"sessions\": []}}");
+      let fixture = usize::from(version == Some("18"));
+      let manifest =
+        format!("{{{key}\"seed\": 1, \"session_count\": {fixture}, \"event_log_bytes\": 0, \"sessions\": []}}");
       fs::write(dir.path().join(MANIFEST_NAME), manifest).unwrap();
       let read = Manifest::read(dir.path()).unwrap();
       assert_eq!(read.data_version.as_deref(), version);
+      assert_eq!(read.planned_count().unwrap(), 0, "version {version:?}");
+    }
+  }
+
+  /// Versions 10 to 13 hold no fixture, so `planned_count` returns a nonzero `session_count` unchanged. The subtraction
+  /// applies only from version 18.
+  #[test]
+  fn planned_count_keeps_a_nonzero_session_count_for_versions_10_to_13() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in ["10", "11", "12", "13"] {
+      let manifest = json!({
+        "data_version": version, "seed": 1, "session_count": 1234, "event_log_bytes": 0, "sessions": []
+      });
+      fs::write(dir.path().join(MANIFEST_NAME), manifest.to_string()).unwrap();
+      let read = Manifest::read(dir.path()).unwrap();
+      assert_eq!(read.planned_count().unwrap(), 1234, "version {version}");
     }
   }
 }

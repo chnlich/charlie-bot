@@ -37,7 +37,6 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
@@ -53,6 +52,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::artifact_cards::{self, CardNode};
+use crate::bubble_and_pending;
 use crate::cron::{self, BOUND_SESSIONS};
 use crate::manifest::{MANIFEST_NAME, Manifest, ManifestSession, SessionMetadata};
 use crate::plan_material::{PlanNode, PlanPass};
@@ -785,11 +785,6 @@ fn utc(moment: NaiveDateTime) -> UtcDateTime {
   UtcDateTime::parse(&session::stamp(moment)).expect("a generated stamp parses")
 }
 
-fn system_time(moment: NaiveDateTime) -> SystemTime {
-  let micros = moment.and_utc().timestamp_micros();
-  SystemTime::UNIX_EPOCH + Duration::from_micros(u64::try_from(micros).expect("every planned time is after 1970"))
-}
-
 /// Gives one plain user message an `id` ahead of its other fields, as the server's input events carry one, and returns
 /// the id.
 fn label_input(rng: &mut Rng, event: &mut Value) -> String {
@@ -1052,19 +1047,6 @@ fn trigger(
   }
 }
 
-/// Sets the file times the walk compares with the marker: the event log's and the metadata's.
-fn set_session_times(session_dir: &Path, modified_at: NaiveDateTime) -> Result<()> {
-  let time = system_time(modified_at);
-  for path in [layout::chat_events_path(session_dir), layout::metadata_path(session_dir)] {
-    File::options()
-      .write(true)
-      .open(&path)
-      .and_then(|file| file.set_modified(time))
-      .with_context(|| format!("cannot set the time of {}", path.display()))?;
-  }
-  Ok(())
-}
-
 /// Writes the marker the walk reads, in the bytes the server writes it (`write_boot_recovery_marker`).
 ///
 /// The marker names the plan's open sessions, as a server's pass writes the sessions it left open. A build without that
@@ -1082,8 +1064,13 @@ fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
     .with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// The log scale of a production home: each event log is written at its planned size.
+pub(crate) const PRODUCTION_LOG_SCALE: f64 = 1.0;
+
 /// Writes a task-tree home of `sessions` sessions for `seed` into `staging`, whose final path is `home`. Returns the
-/// total event-log bytes.
+/// total event-log bytes. `log_scale` multiplies the planned size of each event log that is written; the plan, its
+/// parents, keeps and archives still follow the planned sizes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_home(
   staging: &Path,
   home: &Path,
@@ -1092,6 +1079,7 @@ pub(crate) fn write_home(
   language: Language,
   shape: Shape,
   data_version: DataVersion,
+  log_scale: f64,
 ) -> Result<u64> {
   let (mut rng, text, sizes) = session::planned_home(sessions, seed, language);
   let plan = HomePlan::new(&sizes, seed, language, shape)?;
@@ -1125,7 +1113,8 @@ pub(crate) fn write_home(
       .with_context(|| format!("cannot create {}", session_dir.display()))?;
     let final_text = format!("Checkpoint {id}: {}", text::phrase(&mut rng, language));
     let log_path = layout::chat_events_path(&session_dir);
-    let log = write_task_log(&log_path, &plan, index, *size, &mut rng, &text, &final_text)?;
+    let target = (*size as f64 * log_scale).round_ties_even() as u64;
+    let log = write_task_log(&log_path, &plan, index, target, &mut rng, &text, &final_text)?;
     let (archive_offset, live_bytes) =
       if session.archived { archive_prefix(&session_dir, log.bytes)? } else { (0, log.bytes) };
     let archive = session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));
@@ -1187,10 +1176,15 @@ pub(crate) fn write_home(
     if data_version.seeds_voice_recordings() {
       voice_recordings::write(&session_dir, &voice[index])?;
     }
-    set_session_times(&session_dir, session.modified_at)?;
+    session::set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
     total += log.bytes + replies.added_bytes + card_bytes;
+  }
+  if let Some(fixture) = bubble_and_pending::write_session(data_version, staging)? {
+    let listed = ManifestSession { id: fixture.id, event_log_bytes: fixture.event_log_bytes, last_message: None };
+    manifest_sessions.push(listed);
+    total += fixture.event_log_bytes;
   }
   write_imported_chat(staging, shape)?;
   let cron_tasks = cron::write_fixture(staging, &cron_bound_sessions(&plan)?)?;
@@ -1199,7 +1193,7 @@ pub(crate) fn write_home(
   let manifest = Manifest {
     data_version: Some(data_version.as_str().to_string()),
     seed,
-    session_count: sessions,
+    session_count: manifest_sessions.len(),
     event_log_bytes: total,
     sessions: manifest_sessions,
     shape,
@@ -1213,6 +1207,12 @@ pub(crate) fn write_home(
 /// Writes the imported chat whose missing task boundary exercises the startup lab's failed-node path. The serve shape
 /// omits it so a serve trial starts without a recovery failure.
 const IMPORTED_CHAT_ID: &str = "6f0c3b8e-2d9a-4e71-8b5c-1a7e9d4f0b26";
+
+/// Whether `session_dir` is the imported chat. `generate` writes it beside the manifest's sessions and counts it in no
+/// `session_count`.
+pub(crate) fn is_imported_chat(session_dir: &Path) -> bool {
+  session_dir.ends_with(IMPORTED_CHAT_ID)
+}
 
 fn write_imported_chat(staging: &Path, shape: Shape) -> Result<()> {
   if shape != Shape::TaskTree {
@@ -1287,11 +1287,17 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   if !manifest.shape.is_task_tree() {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state to reset", home.display(), manifest.shape);
   }
-  let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
+  let planned_count = manifest.planned_count()?;
+  let (_, _, sizes) = session::planned_home(planned_count, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
-  let planned_and_listed = plan.sessions.iter().zip(&manifest.sessions);
+  // The entries past the plan are the version 18 fixture, which `planned_count` takes out of the count.
+  let (planned, fixture) = manifest
+    .sessions
+    .split_at_checked(planned_count)
+    .with_context(|| format!("{} lists fewer sessions than its plan", home.display()))?;
+  let planned_and_listed = plan.sessions.iter().zip(planned);
   for (session, listed) in planned_and_listed {
     if session.id != listed.id {
       bail!(
@@ -1302,16 +1308,8 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
       );
     }
     let session_dir = home.join(&listed.id);
-    let log_path = layout::chat_events_path(&session_dir);
-    let bytes = fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
-    if bytes < listed.event_log_bytes || (bytes > listed.event_log_bytes && !allow_growth) {
-      bail!(
-        "{} holds {bytes} bytes, not the generated {}: generate the home again",
-        log_path.display(),
-        listed.event_log_bytes
-      );
-    }
-    set_session_times(&session_dir, session.modified_at)?;
+    check_event_log_size(&session_dir, listed, allow_growth)?;
+    session::set_session_times(&session_dir, session.modified_at)?;
     let present_runs = session.runs.iter().filter(|run| run.worktree == Worktree::Present);
     for run in present_runs {
       let path = worktrees.join(&run.id);
@@ -1321,13 +1319,33 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
       }
     }
   }
+  for listed in fixture {
+    let session_dir = home.join(&listed.id);
+    check_event_log_size(&session_dir, listed, allow_growth)?;
+    session::set_session_times(&session_dir, bubble_and_pending::fixture_moment())?;
+  }
   write_marker_seed(home, &plan)?;
   println!(
     "reset {} sessions in {}: marker {}, {restored_worktrees} worktrees restored",
-    manifest.session_count,
+    planned_count,
     home.display(),
     utc(marker_time()).to_isoformat_text()
   );
+  Ok(())
+}
+
+/// Fails when the event log of `listed` holds other than its generated size. A longer log passes only when
+/// `allow_growth` is set, since `append_growth` leaves one.
+fn check_event_log_size(session_dir: &Path, listed: &ManifestSession, allow_growth: bool) -> Result<()> {
+  let log_path = layout::chat_events_path(session_dir);
+  let bytes = fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
+  if bytes < listed.event_log_bytes || (bytes > listed.event_log_bytes && !allow_growth) {
+    bail!(
+      "{} holds {bytes} bytes, not the generated {}: generate the home again",
+      log_path.display(),
+      listed.event_log_bytes
+    );
+  }
   Ok(())
 }
 
@@ -1343,7 +1361,7 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
   if !manifest.shape.is_task_tree() {
     bail!("{} holds a {:?} home; only a task-tree home has a generated state", home.display(), manifest.shape);
   }
-  let (_, _, sizes) = session::planned_home(manifest.session_count, manifest.seed, manifest.language);
+  let (_, _, sizes) = session::planned_home(manifest.planned_count()?, manifest.seed, manifest.language);
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let kept: Vec<(usize, u64)> = plan
     .sessions

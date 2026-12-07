@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 /// The data version of a home: the bytes it holds, which its manifest names. Version 14 holds no voice recordings;
 /// version 15 seeds them into the serve shape; version 16 adds the usage ledger (`usage_ledger`); version 17 adds the
-/// priced calls of the seeded week to that ledger.
+/// priced calls of the seeded week to that ledger; version 18 adds one synthetic serve session with the
+/// artifact-comment bubble and an open sudo request (`bubble_and_pending`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, clap::ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -16,6 +17,8 @@ pub enum DataVersion {
   V16,
   #[value(name = "17")]
   V17,
+  #[value(name = "18")]
+  V18,
 }
 
 impl DataVersion {
@@ -26,6 +29,7 @@ impl DataVersion {
       DataVersion::V15 => "15",
       DataVersion::V16 => "16",
       DataVersion::V17 => "17",
+      DataVersion::V18 => "18",
     }
   }
 
@@ -42,6 +46,11 @@ impl DataVersion {
   /// Whether the usage ledger holds the priced calls of the seeded week (`usage_ledger::calls`).
   pub(crate) fn seeds_priced_rows(self) -> bool {
     self >= DataVersion::V17
+  }
+
+  /// Whether the serve home holds the artifact-comment bubble and the open sudo request (`bubble_and_pending`).
+  pub(crate) fn seeds_bubble_and_pending(self) -> bool {
+    self >= DataVersion::V18
   }
 }
 

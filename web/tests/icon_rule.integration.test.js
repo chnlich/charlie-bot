@@ -75,6 +75,14 @@ const EXCEPTIONS = [
     ['<path d="m12 5 7 7-7 7" />', PLAN_COPY_REASON],
     ['t</span><span class="ar"><svg class="cb-icon" width="12" height="1', PLAN_COPY_REASON],
   ]),
+  ...byFile('rust/crates/app/mock-home/src/bubble_and_pending.rs', [
+    ['1. \\u{25b8} Rollout section', CHAT_TEXT_REASON],
+    ['   \\u{21b3} Keep the batch size', CHAT_TEXT_REASON],
+    ['2. \\u{25b8} Retry policy', CHAT_TEXT_REASON],
+    ['   \\u{21b3} Cap the doubling', CHAT_TEXT_REASON],
+    ['3. \\u{25b8} Summary', CHAT_TEXT_REASON],
+    ['   \\u{21b3} Add the batch index', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/artifact_check.rs', [
     ['let sentence = QUOTE.replace_all(sentence, "「…」").into_owned();', PROSE_REASON],
     ['r</span><span class="ar">→</span><span class="b">frame</span></div', FIXTURE_REASON],

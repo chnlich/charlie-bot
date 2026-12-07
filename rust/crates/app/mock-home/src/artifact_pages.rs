@@ -57,6 +57,7 @@ mod tests {
 
   use super::*;
   use crate::artifact_cards::LONGEST_TITLE_CHARS;
+  use crate::bubble_and_pending;
   use crate::plan_material;
   use crate::session::first_session_time;
   use crate::usage_ledger;
@@ -166,8 +167,8 @@ mod tests {
     assert_eq!(leaked("<p>session 0f3a9c21-4d2e</p>", &values), Some("session id"));
   }
 
-  /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape and
-  /// the usage ledger's text columns carry no value of the generating host.
+  /// The genre pages, the plan pages, the plan registries of two sessions, the voice recordings of the serve shape, the
+  /// usage ledger's text columns, and the version 18 bubble and open request carry no value of the generating host.
   #[test]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
@@ -235,6 +236,15 @@ mod tests {
       .unwrap();
     if let Some(kind) = leaked(&text, &values) {
       panic!("the usage ledger carries this host's {kind}");
+    }
+    // The version 18 fixture's bubble message and open request, as the generator writes them.
+    let bubble = bubble_and_pending::bubble_text("session-privacy-a");
+    if let Some(kind) = leaked(&bubble, &values) {
+      panic!("the artifact-comment bubble carries this host's {kind}");
+    }
+    let request = bubble_and_pending::request_record("session-privacy-a", "2026-11-19T00:00:05Z").to_string();
+    if let Some(kind) = leaked(&request, &values) {
+      panic!("the open sudo request carries this host's {kind}");
     }
   }
 }

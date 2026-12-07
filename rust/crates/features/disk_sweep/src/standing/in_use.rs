@@ -8,6 +8,7 @@ use anyhow::Result;
 
 use super::types::ClassSelection;
 use crate::process::{self, UnreadableProcesses};
+use crate::realpath_memo::RealpathMemo;
 
 /// Moves each candidate that a live process holds from its class's `candidates` to its `in_use`, and returns the ids of
 /// the processes the guard could not read. The process table is read once for all candidates, and a read the guard
@@ -20,7 +21,7 @@ pub fn split_in_use(selections: &mut [ClassSelection], proc_root: &Path) -> Resu
   if paths.is_empty() {
     return Ok(UnreadableProcesses::new());
   }
-  let (used, unreadable) = process::in_use_paths(&paths, proc_root)?;
+  let (used, unreadable) = process::in_use_paths(&paths, proc_root, &RealpathMemo::default())?;
   for selection in selections.iter_mut() {
     let (in_use, candidates): (Vec<_>, Vec<_>) =
       std::mem::take(&mut selection.candidates).into_iter().partition(|candidate| used.contains(&candidate.path));

@@ -6,6 +6,7 @@ mod entry;
 mod freed;
 mod git;
 mod process;
+mod realpath_memo;
 mod references;
 pub mod standing;
 pub mod sweep;

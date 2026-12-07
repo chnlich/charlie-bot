@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::config::{self, ClassName, DiskSweepConfig};
 use crate::freed::{Ledger, TreeInodes};
+use crate::realpath_memo::RealpathMemo;
 use crate::standing::deadline::Deadline;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
@@ -160,7 +161,8 @@ impl SweepRow {
       if self.action == SweepAction::ArchiveDelete {
         let archive_path = self.archive_path(&roots.sessions_root)?;
         archive::archive_worktree(&self.path, &archive_path, &inspection.untracked)?;
-        let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(&self.path), &roots.proc_root)?;
+        let (used, unreadable_now) =
+          process::in_use_paths(std::slice::from_ref(&self.path), &roots.proc_root, &RealpathMemo::default())?;
         unreadable.extend(unreadable_now);
         if used.contains(&self.path) {
           self.mark_skipped("in-use");
@@ -434,7 +436,7 @@ fn scan_worktrees(roots: &SweepRoots, now: DateTime<Utc>, deadline: &Deadline) -
   }
   let eligible =
     rows.iter().filter(|row| row.action != SweepAction::Skip).map(|row| row.path.clone()).collect::<Vec<_>>();
-  let (used, unreadable) = process::in_use_paths(&eligible, &roots.proc_root)?;
+  let (used, unreadable) = process::in_use_paths(&eligible, &roots.proc_root, &RealpathMemo::default())?;
   for row in &mut rows {
     if used.contains(&row.path) {
       row.mark_skipped("in-use");
@@ -706,7 +708,8 @@ async fn apply_rows(
     let path = rows[index].path.clone();
     let proc_root = roots.proc_root.clone();
     let checked = on_blocking(move || {
-      let (used_paths, unreadable) = process::in_use_paths(std::slice::from_ref(&path), &proc_root)?;
+      let (used_paths, unreadable) =
+        process::in_use_paths(std::slice::from_ref(&path), &proc_root, &RealpathMemo::default())?;
       Ok((used_paths.contains(&path), unreadable))
     })
     .await;

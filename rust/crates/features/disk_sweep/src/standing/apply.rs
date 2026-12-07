@@ -18,6 +18,7 @@ use super::records::{PathOutcome, PathResult};
 use super::{ClassSelection, age, guards};
 use crate::freed::Ledger;
 use crate::process::{self, UnreadableProcesses};
+use crate::realpath_memo::RealpathMemo;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
 /// process table, and the run deadline.
@@ -56,12 +57,14 @@ pub(crate) fn apply_with_ledger(
   }
   let mut outcomes = Vec::new();
   let mut unreadable = UnreadableProcesses::new();
+  // The stage's realpaths: every removal's process check resolves the same raw paths, so the memo lasts the stage.
+  let memo = RealpathMemo::default();
   let planned_by_position = planned.iter().enumerate();
   for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
       return stopped_at(&planned[position..], outcomes, unreadable, ctx.deadline.stop_reason());
     }
-    match remove(item, ctx, &mut unreadable, ledger) {
+    match remove(item, ctx, &mut unreadable, ledger, &memo) {
       Ok((result, freed)) => outcomes.push(outcome(item, result, freed)),
       Err(error) => return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}")),
     }
@@ -76,6 +79,7 @@ fn remove(
   ctx: &ApplyContext<'_>,
   unreadable: &mut UnreadableProcesses,
   ledger: &mut Ledger,
+  memo: &RealpathMemo,
 ) -> Result<(PathResult, u64)> {
   let path = &item.candidate.path;
   guards::check_entry(&item.candidate.root, path, ctx.protected)?;
@@ -84,7 +88,7 @@ fn remove(
     Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   };
-  let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(path), ctx.proc_root)?;
+  let (used, unreadable_now) = process::in_use_paths(std::slice::from_ref(path), ctx.proc_root, memo)?;
   unreadable.extend(unreadable_now);
   if used.contains(path) {
     return Ok((PathResult::Kept("in-use".to_string()), 0));

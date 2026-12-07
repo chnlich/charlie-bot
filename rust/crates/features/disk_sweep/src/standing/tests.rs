@@ -743,6 +743,53 @@ fn test_a_path_a_process_opens_after_the_scan_is_kept() {
 }
 
 #[test]
+fn test_a_process_table_wide_enough_to_split_keeps_only_the_candidate_a_process_holds() {
+  let (base, root) = temp_root();
+  let held = make_tree(&root.join("held"));
+  set_tree_mtime(&held, days_before_now(5));
+  let free = make_tree(&root.join("free"));
+  set_tree_mtime(&free, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  // Enough same-uid processes that one read splits across threads; only one holds a candidate.
+  for index in 0..80 {
+    hold_open(&proc_root, &format!("{}", 1_000 + index), &base.path().join(format!("elsewhere-{index}")));
+  }
+  hold_open(&proc_root, "5000", &held.join("inner"));
+  let deadline = never_expires();
+
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  let mut results = outcome_results(&outcome.outcomes);
+  results.sort_by(|left, right| left.0.cmp(&right.0));
+  let mut expected = vec![(held.clone(), PathResult::Kept("in-use".to_string())), (free.clone(), PathResult::Deleted)];
+  expected.sort_by(|left, right| left.0.cmp(&right.0));
+  assert_eq!(results, expected);
+  assert!(held.is_dir() && !free.exists());
+}
+
+#[test]
+fn test_a_path_held_through_a_symbolic_link_keeps_the_candidate_the_link_names() {
+  let (base, root) = temp_root();
+  let old = make_tree(&root.join("old"));
+  set_tree_mtime(&old, days_before_now(5));
+  let alias = base.path().join("alias");
+  symlink(&root, &alias).unwrap();
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+
+  // The process names the candidate through the link, so its held path is the link's target.
+  hold_open(&proc_root, "4242", &alias.join("old").join("inner"));
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(old.clone(), PathResult::Kept("in-use".to_string()))]);
+  assert!(old.is_dir());
+}
+
+#[test]
 fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
   let (base, root) = temp_root();
   let old = root.join("old-file");

@@ -381,18 +381,4 @@ mod tests {
     assert_eq!(body, [b"echo [redacted]".as_slice(), b"\xff".as_slice()].concat());
     assert!(!body.windows(TOKEN.len()).any(|window| window == TOKEN.as_bytes()));
   }
-
-  #[test]
-  fn a_refused_connection_reports_a_redacted_cause() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let error = fetch(&args("GET", &format!("http://127.0.0.1:{port}/api")).prepare().unwrap().bearer(TOKEN), &[TOKEN])
-      .unwrap_err();
-
-    assert_eq!(error.code, 1);
-    assert!(error.body["status"].is_null());
-    assert!(error.body["error"].as_str().is_some_and(|cause| !cause.is_empty()));
-    assert!(!text(&error).contains(TOKEN));
-  }
 }

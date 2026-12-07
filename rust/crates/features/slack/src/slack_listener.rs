@@ -21,7 +21,7 @@ use crate::config::SlackConfig;
 use crate::listener_intake;
 use crate::metadata::STORED_THREAD_TS;
 pub use crate::slack_client::SlackClient;
-use crate::slack_client::THREAD_TS;
+use crate::slack_client::{CHANNEL, TEXT, THREAD_TS, USER};
 use crate::thread_adapter::SlackThreadAdapter;
 use crate::thread_contract::SLACK;
 
@@ -44,11 +44,11 @@ pub async fn handle_app_mention(
 ) -> Result<Option<String>, ThreadReplyError> {
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let slack_config = config.section::<SlackConfig>("slack");
-  let user = event.get("user").and_then(Value::as_str);
+  let user = event.get(USER).and_then(Value::as_str);
   let Some(user) = user.filter(|_| event.get("type").and_then(Value::as_str) == Some("app_mention")) else {
     tracing::debug!(
       event = "slack_mention_dropped",
-      channel = ?event.get("channel"),
+      channel = ?event.get(CHANNEL),
       thread_ts = ?truthy_text(event.get(THREAD_TS)),
       slack_user = ?user,
     );
@@ -65,7 +65,7 @@ pub async fn handle_app_mention(
         accept_app_mention(event, team_id, features, &client, slack_config, user, is_colleague).await
       }
       None => {
-        tracing::debug!(event = "slack_mention_dropped", channel = ?event.get("channel"), slack_user = ?user);
+        tracing::debug!(event = "slack_mention_dropped", channel = ?event.get(CHANNEL), slack_user = ?user);
         Ok(None)
       }
     }
@@ -86,7 +86,7 @@ async fn accept_app_mention(
   user: &str,
   is_colleague: bool,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let channel_id = required_text(event, "channel")?;
+  let channel_id = required_text(event, CHANNEL)?;
   let thread_ts = truthy_text(event.get(THREAD_TS))
     .or_else(|| truthy_text(event.get("ts")))
     .ok_or_else(|| ThreadReplyError::failure("Slack app_mention has no ts"))?;
@@ -106,7 +106,7 @@ async fn accept_app_mention(
     "mention_ts": mention_ts,
     (SENDER_USER_ID): user,
   });
-  let content = thread_entry::summon_content(&SLACK, event.get("text").and_then(Value::as_str));
+  let content = thread_entry::summon_content(&SLACK, event.get(TEXT).and_then(Value::as_str));
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(client)));
   let result = thread_entry::accept_summon(
@@ -244,9 +244,9 @@ async fn serve_socket_mode(
     let team_id = envelope.get("payload").and_then(|payload| truthy_text(payload.get("team_id")));
     match inner.get("type").and_then(Value::as_str) {
       Some("app_mention") => {
-        let channel = inner.get("channel");
+        let channel = inner.get(CHANNEL);
         let thread_ts = truthy_text(inner.get(THREAD_TS)).or_else(|| truthy_text(inner.get("ts")));
-        let slack_user = inner.get("user");
+        let slack_user = inner.get(USER);
         match handle_app_mention(inner, team_id, features, Arc::clone(&client)).await {
           Ok(session) => tracing::info!(
             event = "slack_listener_app_mention_handled",
@@ -268,9 +268,9 @@ async fn serve_socket_mode(
         if let Err(error) = listener_intake::handle_message(inner, team_id, features, Arc::clone(&client)).await {
           tracing::error!(
             event = "slack_listener_message_handle_failed",
-            channel = ?inner.get("channel"),
+            channel = ?inner.get(CHANNEL),
             thread_ts = ?inner.get(THREAD_TS),
-            slack_user = ?inner.get("user"),
+            slack_user = ?inner.get(USER),
             error = %error,
           );
         }

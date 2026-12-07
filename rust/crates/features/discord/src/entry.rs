@@ -7,6 +7,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField, Thre
 use charliebot_registry::{Registry, RegistryError};
 use charliebot_store::metadata::SUCCESSOR_SESSION_ID;
 
+use crate::origin_keys::{GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::service::DiscordService;
 use crate::turn_contribution::DiscordTurnContribution;
 use crate::{api, config, metadata, thread_contract};
@@ -15,7 +16,7 @@ use crate::{api, config, metadata, thread_contract};
 const THREAD_SLOT: ThreadSlot = ThreadSlot {
   origin_field: metadata::DISCORD_ORIGIN,
   origin_type: "DiscordOrigin",
-  origin_keys: &["guild_id", "parent_channel_id", "thread_id"],
+  origin_keys: &[GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID],
   watermark_field: thread_contract::DISCORD.watermark_field,
 };
 

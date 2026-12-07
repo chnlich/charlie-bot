@@ -32,6 +32,7 @@ use crate::config::DiscordConfig;
 use crate::discord_client::{DiscordClient, is_not_found, nonce_of};
 use crate::listener_intake::{self, eligible_message, thread_message};
 use crate::metadata::DiscordOrigin;
+use crate::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 pub use crate::thread_contract::{DISCORD, FOLLOW_TRIGGER_PREFIX, MAX_POST_CHARS, READ_COMMAND, REPLY_COMMAND};
 
 /// The 👀 reaction: the summon ack, lit at the summon and cleared when the question closes.
@@ -163,7 +164,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
     session_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let thread = str_field(address, "thread_id")?;
+      let thread = str_field(address, THREAD_ID)?;
       own_post::record_post(&self.bot.features, &DISCORD, &nonce_of(post_key), session_id).await?;
       let client = self.client().await?;
       ensure_thread(client, address).await?;
@@ -203,7 +204,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
       let thread = match messages {
         Some(messages) => messages.to_vec(),
         None => client
-          .all_messages(str_field(address, "thread_id")?)
+          .all_messages(str_field(address, THREAD_ID)?)
           .await?
           .into_iter()
           .map(|message| ThreadMessage {
@@ -231,7 +232,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
 
   fn add_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let channel = str_field(block, "channel_id")?;
+      let channel = str_field(block, CHANNEL_ID)?;
       let message = str_field(block, DISCORD.mention_key)?;
       self.client().await?.add_reaction(channel, message, ACK_EMOJI).await
     })
@@ -239,7 +240,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
 
   fn remove_ack<'a>(&'a self, block: &'a Value) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let channel = str_field(block, "channel_id")?;
+      let channel = str_field(block, CHANNEL_ID)?;
       let message = str_field(block, DISCORD.mention_key)?;
       self.client().await?.remove_own_reaction(channel, message, ACK_EMOJI).await
     })
@@ -252,9 +253,9 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
       let channel_target = origin
-        .get("channel_id")
+        .get(CHANNEL_ID)
         .and_then(Value::as_str)
-        .is_some_and(|channel| origin.get("parent_channel_id").and_then(Value::as_str) == Some(channel));
+        .is_some_and(|channel| origin.get(PARENT_CHANNEL_ID).and_then(Value::as_str) == Some(channel));
       let origin = origin_of(origin)?;
       let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
       let client = self.client().await?;
@@ -271,17 +272,17 @@ impl ThreadAdapter for DiscordThreadAdapter {
 
   fn address_of(&self, origin: &Value) -> Value {
     let parsed = origin_of(origin).expect("a stored discord_origin names its guild, parent channel and thread");
-    let channel = origin.get("channel_id").and_then(Value::as_str).unwrap_or(&parsed.thread_id);
+    let channel = origin.get(CHANNEL_ID).and_then(Value::as_str).unwrap_or(&parsed.thread_id);
     json!({
-      "guild_id": parsed.guild_id,
-      "parent_channel_id": parsed.parent_channel_id,
-      "thread_id": parsed.thread_id,
-      "channel_id": channel,
+      (GUILD_ID): parsed.guild_id,
+      (PARENT_CHANNEL_ID): parsed.parent_channel_id,
+      (THREAD_ID): parsed.thread_id,
+      (CHANNEL_ID): channel,
     })
   }
 
   fn log_fields(&self, address: &Value) -> Value {
-    json!({"guild": address["guild_id"], "thread": address["thread_id"]})
+    json!({"guild": address[GUILD_ID], "thread": address[THREAD_ID]})
   }
 }
 
@@ -291,11 +292,11 @@ const REPLY_THREAD_NAME: &str = "CharlieBot";
 /// Start the thread a reply answers, when the address's thread does not exist yet. A thread started from a message has
 /// that message's id, so a channel's message names its thread before anyone replies in it.
 async fn ensure_thread(client: &DiscordClient, address: &Value) -> anyhow::Result<()> {
-  let thread = str_field(address, "thread_id")?;
+  let thread = str_field(address, THREAD_ID)?;
   match client.get_channel(thread).await {
     Ok(_) => Ok(()),
     Err(error) if is_not_found(&error) => {
-      let parent = str_field(address, "parent_channel_id")?;
+      let parent = str_field(address, PARENT_CHANNEL_ID)?;
       client.start_thread_from_message(parent, thread, REPLY_THREAD_NAME).await?;
       Ok(())
     }
@@ -336,11 +337,11 @@ pub async fn handle_message_create(
 ) -> anyhow::Result<Option<String>> {
   let config = features.config.get()?;
   let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
-  let channel_id = required_text(message, "channel_id")?;
+  let channel_id = required_text(message, CHANNEL_ID)?;
   let message_id = required_text(message, "id")?;
   let author_id = message.get("author").and_then(|author| author.get("id")).and_then(Value::as_str);
   let mentioned = mention_ids(message).contains(&bot_user_id);
-  let guild_id = message.get("guild_id").and_then(Value::as_str);
+  let guild_id = message.get(GUILD_ID).and_then(Value::as_str);
 
   let Some(guild_id) = guild_id else {
     if !eligible_gateway_message(message, allowed_users) {
@@ -391,14 +392,14 @@ pub async fn handle_message_create(
   let parent_name = parent.name.as_deref().context("a Discord parent channel has no name")?;
   let session_id = summon_session_id(guild_id, &thread_id);
   let origin = json!({
-    "guild_id": guild_id,
-    "parent_channel_id": parent_channel_id,
-    "thread_id": thread_id,
+    (GUILD_ID): guild_id,
+    (PARENT_CHANNEL_ID): parent_channel_id,
+    (THREAD_ID): thread_id,
   });
   let block = json!({
-    "guild_id": guild_id,
-    "channel_id": channel_id,
-    "thread_id": thread_id,
+    (GUILD_ID): guild_id,
+    (CHANNEL_ID): channel_id,
+    (THREAD_ID): thread_id,
     (MENTION_ID): message_id,
   });
   let content = thread_entry::summon_content(&DISCORD, message.get("content").and_then(Value::as_str));
@@ -706,12 +707,12 @@ async fn run_connection(
             match result {
               Ok(session) => tracing::info!(
                 event = "discord_listener_message_handled",
-                channel = ?message.get("channel_id"),
+                channel = ?message.get(CHANNEL_ID),
                 session = ?session,
               ),
               Err(error) => tracing::error!(
                 event = "discord_listener_message_handle_failed",
-                channel = ?message.get("channel_id"),
+                channel = ?message.get(CHANNEL_ID),
                 error = %error,
               ),
             }

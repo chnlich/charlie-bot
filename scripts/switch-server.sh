@@ -89,7 +89,8 @@
 #
 # The switch preflight reads the home, run records and API answers through the target release's `charliebot
 # switch-helper` (rust/crates/app/switch-helper). A target that lacks its script's reads fails preflight with exit 2.
-# The transient unit exports the target's scripts tree and runs its switch script with the runtime clone as its root.
+# The transient unit exports the target's scripts tree and the files outside it that the scripts read at run time
+# (TARGET_TREE_FILES in scripts/switch/target-tree.sh), and runs its switch script with the runtime clone as its root.
 # The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
 #
 # The probe turn runs after the readback, in a session of its own. That session and every session the delegation check

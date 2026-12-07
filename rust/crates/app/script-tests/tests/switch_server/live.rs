@@ -13,7 +13,7 @@ use std::time::Duration;
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
 
 use crate::drain_line;
-use crate::world::{World, desktop_size, install_release, touch_size};
+use crate::world::{CHROME_RECORDER_STUB, World, desktop_size, install_release, touch_size};
 
 /// The run of `body` in a shell that has sourced `scripts/live-capture.sh` for its functions, with the world's clone as
 /// the repository the stage reads.
@@ -24,6 +24,34 @@ fn capture_functions(world: &World, body: &str) -> Run {
   let mut command = harness::command("bash", &env);
   command.args(["-c", script.as_str(), "bash"]).arg(harness::repo_root().join("scripts/live-capture.sh"));
   harness::run(&mut command)
+}
+
+/// The stand-in target switch script of the export test: the one capture call `scripts/switch-server.sh` makes, run
+/// from the exported tree beside it. The release and the old commit come from the environment the test sets, and the
+/// target from the launcher's arguments.
+const STAND_IN_SWITCH: &str = r#"#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$SCRIPT_DIR/live-capture.sh" --release "$CAPTURE_RELEASE" --name switch_test "$CAPTURE_OLD" "$2"
+"#;
+
+/// The switch's export carries the files the page capture imports outside scripts/, so the capture run from the
+/// exported tree reaches Chrome. A missing import fails the capture with ERR_MODULE_NOT_FOUND before any Chrome launch.
+#[test]
+#[ignore = "integration"]
+fn test_the_exported_target_tree_carries_the_input_profile_so_its_capture_reaches_chrome() {
+  let world = World::new();
+  let old = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  fs::write(world.clone.join("scripts/switch-server.sh"), STAND_IN_SWITCH).expect("the stand-in target switch");
+  world.git(&world.clone, &["add", "scripts/switch-server.sh"]);
+  world.git(&world.clone, &["commit", "-q", "-m", "Open the session\n\nView: /?session=5f1c0d2e"]);
+  let target = world.git(&world.clone, &["rev-parse", "HEAD"]);
+
+  let (run, chrome_arguments) = world.export_and_capture(&old, &target, "/?session=5f1c0d2e");
+
+  assert_eq!(run.code, 7, "{}", world.report(&run));
+  assert!(!run.stdout.contains("ERR_MODULE_NOT_FOUND"), "{}", world.report(&run));
+  assert!(!chrome_arguments.is_empty(), "the capture never reached Chrome: {}", world.report(&run));
 }
 
 #[test]
@@ -388,14 +416,7 @@ fn test_the_capture_launches_chrome_with_the_input_profile_and_its_scrollbars_sh
   let sandbox = Sandbox::new();
   let chrome = sandbox.dir("chrome").join("chrome");
   let recorded = sandbox.dir("chrome").join("arguments.txt");
-  harness::write_executable(
-    &chrome,
-    r#"#!/usr/bin/env bash
-[ "$1" = --version ] && exit 0
-printf '%s\n' "$@" > "$LIVE_SHOT_TEST_ARGUMENTS"
-exit 1
-"#,
-  );
+  harness::write_executable(&chrome, CHROME_RECORDER_STUB);
   let mut env = sandbox.env();
   env.insert("LIVE_SHOT_CHROME".to_string(), chrome.display().to_string());
   env.insert("LIVE_SHOT_TEST_ARGUMENTS".to_string(), recorded.display().to_string());

@@ -175,6 +175,8 @@ impl World {
     copy_repo_file("dev/improve/ux-input-profile.mjs", &improve.join("ux-input-profile.mjs"));
     let prompts = sandbox.dir("clone/prompts");
     copy_repo_file("prompts/live_view_check.md", &prompts.join("live_view_check.md"));
+    // The input profile imports the window-size list from dev/, one directory above the profile.
+    copy_repo_file("dev/window-sizes.json", &clone.join("dev/window-sizes.json"));
     // The switch sources the host release lock and caller gate from beside itself.
     fs::create_dir(scripts.join("release")).expect("the release scripts directory");
     copy_repo_file("scripts/release/lock.sh", &scripts.join("release/lock.sh"));
@@ -706,6 +708,44 @@ switch_forward
     let release = self.prepare_release("");
     fs::write(release.join("predates-access-key"), "").expect("the marker of the release that predates the read");
     self.run_capture_stage(&release, old, target, self.port)
+  }
+
+  /// The switch's export and capture of `target` over `old`, run as the switch runs them. The launcher
+  /// `scripts/switch/target-tree.sh` exports `target`'s scripts tree beside the runtime clone and runs the target's
+  /// switch script there. That script is a stand-in for the one capture call `scripts/switch-server.sh` makes, through
+  /// the exported `live-capture.sh`: the real `node` runs the page capture, and Chrome is a stand-in that records its
+  /// arguments and fails. Returns the launcher's run and the arguments Chrome was launched with, empty when the capture
+  /// never reached Chrome.
+  pub fn export_and_capture(&self, old: &str, target: &str, known_views: &str) -> (Run, Vec<String>) {
+    let release = self.prepare_release(known_views);
+    let tmp = self.root().join("tmp");
+    fs::create_dir_all(&tmp).expect("the temporary directory");
+    let chrome = self.root().join("chrome");
+    harness::write_executable(&chrome, CHROME_RECORDER_STUB);
+    let recorded = self.root().join("chrome-arguments");
+    let mut env = self.env.clone();
+    env.insert("CAPTURE_RELEASE".to_string(), release.display().to_string());
+    env.insert("CAPTURE_OLD".to_string(), old.to_string());
+    env.insert("CHARLIEBOT_LOG_DIR".to_string(), self.root().join("logs").display().to_string());
+    env.insert("PORT".to_string(), self.port.to_string());
+    env.insert("KEY".to_string(), ACCESS_KEY.to_string());
+    env.insert("LIVE_SHOT_CHROME".to_string(), chrome.display().to_string());
+    env.insert("LIVE_SHOT_TEST_ARGUMENTS".to_string(), recorded.display().to_string());
+    env.insert("TMPDIR".to_string(), tmp.display().to_string());
+    let mut command = harness::command("bash", &env);
+    command
+      .arg(harness::repo_root().join("scripts/switch/target-tree.sh"))
+      .arg(&self.clone)
+      .arg(target)
+      .arg(self.root().join("switch.log"))
+      .args(["rust", target]);
+    let run = harness::run(&mut command);
+    let arguments = if recorded.exists() {
+      fs::read_to_string(&recorded).expect("the Chrome arguments").lines().map(str::to_string).collect()
+    } else {
+      Vec::new()
+    };
+    (run, arguments)
   }
 
   /// The release directory that the capture stage calls: the capture CLI stub and the views it resolves.
@@ -1508,6 +1548,14 @@ esac
 /// The `node` stand-in for one capture: it records `<view> <width>x<height>` and writes the PNG at the output path.
 const CAPTURE_NODE_STUB: &str = r#"echo "$3 $4x$5" >> "$CAPTURED"
 mkdir -p "$(dirname "$6")" && printf 'png\n' > "$6"
+"#;
+
+/// The Chrome stand-in of a page capture: `--version` answers, and a launch records its arguments in
+/// `$LIVE_SHOT_TEST_ARGUMENTS` and fails.
+pub const CHROME_RECORDER_STUB: &str = r#"#!/usr/bin/env bash
+[ "$1" = --version ] && exit 0
+printf '%s\n' "$@" > "$LIVE_SHOT_TEST_ARGUMENTS"
+exit 1
 "#;
 
 /// The run_finished fact that a run's stop leaves in the session's chat events.

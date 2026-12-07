@@ -1,6 +1,26 @@
 #!/usr/bin/env bash
-# Run the target commit's complete scripts tree in the switch's transient unit.
+# Run the target commit's complete scripts tree in the switch's transient unit, beside the files outside scripts/ that
+# the tree reads at run time.
 set -euo pipefail
+
+# The files outside scripts/ that the exported scripts read at run time, each at its path in the target commit. The page
+# capture (scripts/live-shot.mjs) imports the input profile from dev/improve, and the profile imports the window-size
+# list. A commit that predates a file has no script that reads it, so the export takes each path only when it holds it.
+TARGET_TREE_FILES=(dev/improve/ux-input-profile.mjs dev/window-sizes.json)
+
+# export_target_tree REPO TARGET TREE: unpacks the scripts tree of TARGET, and each of TARGET_TREE_FILES that TARGET
+# holds, into TREE.
+export_target_tree() {
+  local repo=$1 target=$2 tree=$3 file
+  local paths=(scripts)
+  git -C "$repo" cat-file -e "$target^{commit}"
+  for file in "${TARGET_TREE_FILES[@]}"; do
+    if git -C "$repo" cat-file -e "$target:$file" 2> /dev/null; then
+      paths+=("$file")
+    fi
+  done
+  git -C "$repo" archive --format=tar "$target" "${paths[@]}" | tar -x -C "$tree"
+}
 
 repo=$1
 target=$2
@@ -13,8 +33,7 @@ link="$repo/.charliebot-switch-${tree##*/}.log"
 trap 'rm -rf "$tree"' EXIT
 
 git -C "$repo" fetch --quiet origin
-git -C "$repo" cat-file -e "$target^{commit}"
-git -C "$repo" archive --format=tar "$target" scripts | tar -x -C "$tree"
+export_target_tree "$repo" "$target" "$tree"
 git -C "$repo" check-ignore -q --no-index "$link" || {
   echo "switch: $link is not ignored by the runtime checkout" >&2
   exit 1

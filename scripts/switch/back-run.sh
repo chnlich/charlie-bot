@@ -3,11 +3,12 @@
 #
 #   switch_back_run PREV_SHA
 #
-# The previous commit's scripts tree is exported beside the runtime clone by scripts/switch/target-tree.sh, and that
-# tree's switch-server.sh runs `rust PREV_SHA` with the forward switch's log and pane. Its moves, its preflight and its
-# readback are therefore the previous commit's, for an automatic switch back and a manual one alike. The forward run
-# keeps the host release lock while it waits for the back run. The back run uses the same lock API at a per-run path
-# under WORK, so another release or switch cannot enter during the hand-off.
+# The previous commit's scripts tree, with the files outside scripts/ that it reads, is exported beside the runtime
+# clone by scripts/switch/target-tree.sh, and that tree's switch-server.sh runs `rust PREV_SHA` with the forward
+# switch's log and pane. Its moves, its preflight and its readback are therefore the previous commit's, for an
+# automatic switch back and a manual one alike. The forward run keeps the host release lock while it waits for the
+# back run. The back run uses the same lock API at a per-run path under WORK, so another release or switch cannot
+# enter during the hand-off.
 #
 # The back run carries CHARLIEBOT_SWITCH_BACK_RUN=1. A switch that runs as a back run fails with exit 3 instead of
 # handing off again, so two releases that each fail their checks cannot pass the switch between them. Its disk gate

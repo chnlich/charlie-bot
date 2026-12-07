@@ -1,110 +1,31 @@
-//! Long watches: the wait limit of a registration, and the renewal that lets a watch outlast the pure-delay limit.
+//! Watch renewal: the wait that lets a watch outlast the pure-delay limit.
 //!
-//! A registration with watch targets may ask for a wait of up to `MAX_WATCH_WAIT_SECONDS`. The server waits for such a
-//! watch in legs of at most one check interval, which is `MAX_TRIGGER_DELAY_SECONDS` in production. A leg that runs out
+//! A registration with watch targets may ask for a wait of up to `MAX_WATCH_WAIT_SECONDS` (`wait_limits.rs`). The
+//! server waits for such a watch in legs of at most one check interval, which is `MAX_TRIGGER_DELAY_SECONDS` in production. A leg that runs out
 //! with targets still alive, before the trigger's own deadline, asks each target afresh whether it lives. When every
 //! target answers, the watch is renewed: the trigger file gains a `renewed_at` entry, the log gains `trigger_renewed`,
 //! no input is admitted, and the next leg watches the targets still alive. A target that does not answer ends the wait
 //! as a timeout.
-
-use std::io;
-use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
+//!
+//! The module extends `TriggerManager` with the leg loop and its liveness check. The parent reaches it through the
+//! method `wait_with_renewals` alone, and the definitions both share live in the leaf modules beside it.
 
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus, WatchTarget};
+use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use futures_util::future::join_all;
 
+use super::target_labels::{alive_label, probe_error_note};
 use super::{
-  MAX_TRIGGER_DELAY_SECONDS, ProbeStatus, SshPurpose, TriggerManager, WaitOutcome, WaitReason, pid_probe_command,
-  remote_pid, slurm_job, slurm_label, still_alive_label,
+  LegOutcome, ProbeStatus, SshPurpose, TriggerManager, WaitOutcome, WaitReason, pid_probe_command, remote_pid,
+  slurm_job,
 };
-
-/// The longest wait, in seconds, that a registration with watch targets accepts: seven days.
-///
-/// A watch may outlast [`MAX_TRIGGER_DELAY_SECONDS`] because the server checks it at that interval. A check that
-/// finds every unfinished target answering renews the watch: it stamps `renewed_at` in the trigger file, logs
-/// `trigger_renewed`, and admits no input. A check that a target does not answer wakes the session as a timeout.
-/// Seven days covers a job at the usual longest Slurm time limit, and it bounds how long a forgotten watch holds one
-/// of the session's `MAX_PENDING_TRIGGERS` slots.
-pub const MAX_WATCH_WAIT_SECONDS: i64 = 604_800;
-
-/// The longest wait a registration accepts, by whether it names watch targets. The schedule route and the
-/// `session trigger` command both ask here, so neither spells the rule on its own.
-pub fn max_delay_seconds(watched: bool) -> i64 {
-  if watched { MAX_WATCH_WAIT_SECONDS } else { MAX_TRIGGER_DELAY_SECONDS }
-}
-
-/// The refusal detail of a registration that asks for a longer wait than its kind accepts, or `None` within the limit.
-pub(super) fn delay_refusal(delay_seconds: i64, watched: bool) -> Option<String> {
-  let limit = max_delay_seconds(watched);
-  let kind = if watched { "a trigger with watch targets" } else { "a trigger without watch targets" };
-  (delay_seconds > limit).then(|| format!("delay_seconds {delay_seconds} exceeds the {limit} second limit of {kind}"))
-}
-
-/// The renewal state of one trigger manager.
-#[derive(Clone)]
-pub(super) struct RenewalState {
-  /// The longest a watch waits between liveness checks.
-  pub(super) check_interval: time::Duration,
-  /// Held by every trigger-file write. A renewal reads and rewrites its file under it, so a renewal never puts a
-  /// cancelled trigger back to pending.
-  record_lock: Arc<StdMutex<()>>,
-}
-
-impl RenewalState {
-  pub(super) fn new() -> Self {
-    Self {
-      check_interval: time::Duration::seconds(MAX_TRIGGER_DELAY_SECONDS),
-      record_lock: Arc::new(StdMutex::new(())),
-    }
-  }
-
-  /// One trigger file written under the record lock. It blocks, so the caller runs it on a blocking thread.
-  pub(super) fn write_trigger(&self, session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Result<()> {
-    let _guard = self.record_lock.lock().expect("trigger record lock is not poisoned");
-    trigger_files::write_trigger(session_dir, trigger)
-  }
-}
-
-/// One leg's outcome, with the targets a renewal would keep watching and whether a `--cmd` target that settled in
-/// the leg failed its watch.
-pub(super) struct LegOutcome {
-  pub(super) outcome: WaitOutcome,
-  pub(super) renewable: Vec<WatchTarget>,
-  pub(super) watch_failed: bool,
-}
 
 /// What a liveness check found: the still-alive label of each checked target, and whether every target answered.
 pub(super) struct LivenessCheck {
   pub(super) labels: Vec<String>,
   pub(super) all_answered: bool,
-}
-
-/// The one-line note a wake carries for a probe error: its first line, cut at 120 characters.
-pub(super) fn probe_error_note(error: &str) -> String {
-  error.lines().next().unwrap_or_default().chars().take(120).collect()
-}
-
-/// Whether a trigger-file read failed because the file is gone.
-pub(super) fn is_not_found(error: &anyhow::Error) -> bool {
-  error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == io::ErrorKind::NotFound)
-}
-
-/// The label a wake gives one target that is still alive when its wait runs out.
-pub(super) fn alive_label(target: &WatchTarget) -> String {
-  match target {
-    WatchTarget::LocalPid { pid, log, .. } => still_alive_label(&pid.to_string(), log.as_deref()),
-    WatchTarget::RemotePid { host, pid, log, .. } => still_alive_label(&format!("{host}:{pid}"), log.as_deref()),
-    WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
-  }
-}
-
-/// The Slurm jobs of one host that are still alive when their wait runs out, as the targets a renewed leg watches.
-pub(super) fn slurm_targets(host: Option<&str>, job_ids: &[i64]) -> Vec<WatchTarget> {
-  job_ids.iter().map(|job_id| WatchTarget::SlurmJob { host: host.map(str::to_string), job_id: *job_id }).collect()
 }
 
 impl TriggerManager {
@@ -154,9 +75,8 @@ impl TriggerManager {
     }
   }
 
-  /// One renewal stamped in a trigger's file: the read, the pending check and the write run under the record lock on
-  /// one blocking thread, so a cancel that lands first stays cancelled and a dropped waiter leaves a whole file.
-  /// Returns the stamped time, or `None` for a trigger that is no longer pending.
+  /// One renewal stamped in a trigger's file and logged. The stamp runs on one blocking thread, so a dropped waiter
+  /// leaves a whole file. Returns the stamped time, or `None` for a trigger that is no longer pending.
   async fn record_renewal(
     &self,
     trigger: &PendingTrigger,
@@ -164,24 +84,11 @@ impl TriggerManager {
   ) -> anyhow::Result<Option<UtcDateTime>> {
     let path = self.trigger_path(&trigger.session_id, &trigger.id);
     let session_dir = self.features.store.session_dir(&trigger.session_id);
-    let record_lock = Arc::clone(&self.renewal.record_lock);
+    let renewal = self.renewal.clone();
     let renewed_at = UtcDateTime::now();
-    let renewals = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<usize>> {
-      let _guard = record_lock.lock().expect("trigger record lock is not poisoned");
-      let mut stored = match trigger_files::read_trigger(&path) {
-        Ok(stored) => stored,
-        Err(error) if is_not_found(&error) => return Ok(None),
-        Err(error) => return Err(error),
-      };
-      if stored.status != TriggerStatus::Pending {
-        return Ok(None);
-      }
-      stored.renewed_at.push(renewed_at);
-      trigger_files::write_trigger(&session_dir, &stored)?;
-      Ok(Some(stored.renewed_at.len()))
-    })
-    .await
-    .context("trigger renewal task failed")??;
+    let renewals = tokio::task::spawn_blocking(move || renewal.stamp_renewal(&path, &session_dir, renewed_at))
+      .await
+      .context("trigger renewal task failed")??;
     let Some(renewals) = renewals else { return Ok(None) };
     tracing::info!(
       target: TRIGGERS_LOG_TARGET,

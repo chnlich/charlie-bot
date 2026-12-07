@@ -49,9 +49,13 @@ use crate::held_session::{self, HeldEnd, HeldSessions, HeldTarget, PRODUCTION_TI
 use crate::trigger_index::{self, TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
 use crate::trigger_list;
 
+mod renewal_record;
+mod target_labels;
+mod wait_limits;
 mod watch_renewal;
-use watch_renewal::{LegOutcome, RenewalState, alive_label, is_not_found, probe_error_note};
-pub use watch_renewal::{MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
+use renewal_record::{RenewalState, is_not_found};
+use target_labels::{alive_label, log_suffix, probe_error_note, slurm_label};
+pub use wait_limits::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, max_delay_seconds};
 
 /// The maximum number of pending triggers for one session.
 pub const MAX_PENDING_TRIGGERS: usize = 5;
@@ -195,10 +199,6 @@ pub const DELAY_SECONDS_FIELD: &str = "delay_seconds";
 /// `session trigger` command reads it into its output and its launch record, so neither crate spells the name on its
 /// own.
 pub const TRIGGER_ID_FIELD: &str = "trigger_id";
-
-/// The longest wait, in seconds, that a registration without watch targets accepts. Nothing re-checks a pure delay,
-/// so no trigger waits longer unchecked: a longer watch is checked at this interval ([`MAX_WATCH_WAIT_SECONDS`]).
-pub const MAX_TRIGGER_DELAY_SECONDS: i64 = 14_400;
 
 /// The longest `message` a scheduled-trigger registration accepts, counted in characters. The `session trigger`
 /// command checks `--message` against the same limit, so neither crate spells it on its own.
@@ -1445,7 +1445,10 @@ impl TriggerManager {
         }
       }
     }
-    outcome.renewable = watch_renewal::slurm_targets(host, &remaining);
+    outcome.renewable = remaining
+      .iter()
+      .map(|job_id| WatchTarget::SlurmJob { host: host.map(str::to_string), job_id: *job_id })
+      .collect();
     outcome.still_alive = outcome.renewable.iter().map(alive_label).collect();
     Ok(outcome)
   }
@@ -1582,6 +1585,14 @@ struct WaitGroupOutcome {
   held: Vec<String>,
   remote_ends: Vec<RemoteTargetEnd>,
   /// The still-alive targets a renewed leg can watch, one per label. A group that stopped watching leaves it empty.
+  renewable: Vec<WatchTarget>,
+  watch_failed: bool,
+}
+
+/// One leg's outcome, with the targets a renewal would keep watching and whether a `--cmd` target that settled in
+/// the leg failed its watch.
+struct LegOutcome {
+  outcome: WaitOutcome,
   renewable: Vec<WatchTarget>,
   watch_failed: bool,
 }
@@ -2105,18 +2116,6 @@ fn exit_state_label(pid_label: &str, code: Option<&str>, log: Option<&str>) -> S
   format!("{pid_label}: {state}{}", log_suffix(log))
 }
 
-fn log_suffix(log: Option<&str>) -> String {
-  log.map_or_else(String::new, |log| format!(", log {log}"))
-}
-
-fn still_alive_label(pid_label: &str, log: Option<&str>) -> String {
-  format!("{pid_label}{}", log_suffix(log))
-}
-
-fn slurm_label(host: Option<&str>, job_id: i64) -> String {
-  host.map_or_else(|| format!("slurm:{job_id}"), |host| format!("{host}:slurm:{job_id}"))
-}
-
 /// The still-alive label of one watch target whose group had not answered when a hold ended the wait. The label takes
 /// the same shape the wait itself would report for that target.
 fn target_label(target: &WatchTarget) -> String {
@@ -2424,7 +2423,7 @@ async fn schedule_trigger(State(features): State<Arc<FeatureContext>>, request: 
     Err(error) => return responses::internal_error("OverflowError", error.to_string()),
   };
   let watched = request.watch_targets.as_ref().is_some_and(|targets| !targets.is_empty());
-  if let Some(detail) = watch_renewal::delay_refusal(request.delay_seconds, watched) {
+  if let Some(detail) = wait_limits::delay_refusal(request.delay_seconds, watched) {
     return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({ "detail": detail }));
   }
   if let Some(targets) = &request.watch_targets {
@@ -2629,6 +2628,7 @@ mod tests {
   use time::OffsetDateTime;
   use tower::ServiceExt;
 
+  use super::target_labels::still_alive_label;
   use super::*;
 
   #[test]

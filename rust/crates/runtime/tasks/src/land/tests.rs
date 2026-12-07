@@ -382,6 +382,7 @@ fn landing_states_carry_distinct_exit_codes_with_the_landings_at_zero() {
   let states = [
     (STATE_LANDED, 0),
     (STATE_LANDED_NO_CI, 0),
+    (STATE_APPROVED_NOT_LANDED, 0),
     (STATE_WAITING, 8),
     (STATE_REBASE_CONFLICT, 3),
     (STATE_CI_FAILED, 4),

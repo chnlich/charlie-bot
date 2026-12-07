@@ -49,6 +49,8 @@ fn delegate_epilog() -> String {
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
+  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch and the base
+  does not move; declare it when the spec forbids moving the base.
 
   The worker carries its task_base.md, worker.md, and loaded skill rules; the spec does not restate them.
 
@@ -243,6 +245,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   validate_task_spec_markdown(&task_spec, task_type)?;
   charliebot_tasks::expected_outputs::validate(&task_spec, task_type_kind, cli.repo.as_deref())
     .map_err(|error| CliExit::usage(error.to_string()))?;
+  charliebot_tasks::delivery_mode::validate(&task_spec, task_type_kind, cli.repo.as_deref()).map_err(CliExit::usage)?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }
@@ -604,7 +607,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 6000, "help is {char_count} characters");
+    assert!(char_count <= 6200, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",
@@ -638,6 +641,7 @@ mod tests {
       "## Acceptance Tests",
       "## Reviewer Checklist",
       "## Out of Scope",
+      "## Delivery",
     ] {
       assert!(help.contains(section), "{section} is missing from help");
     }

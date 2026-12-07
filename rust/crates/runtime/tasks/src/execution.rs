@@ -1373,6 +1373,7 @@ impl TaskExecutionAdapter {
       work_run.worktree_path.as_deref().expect("the review provenance was checked above"),
       work_run.base_branch.as_deref().expect("the review provenance was checked above"),
       work_commits,
+      crate::delivery_mode::of_task(meta.task.as_ref()),
       &self.features.store.chat_events_path(session_id),
       &worker_log_path,
       &context_lines.join("\n"),
@@ -2128,8 +2129,13 @@ impl TaskExecutionAdapter {
     }
     result_refs.push(format!("review:{}", run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
-      let (landing, reason) =
-        crate::work_landing::landing_for_work(&work_run, &self.features.store.session_dir(session_id)).await?;
+      let session_dir = self.features.store.session_dir(session_id);
+      let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == crate::delivery_mode::Delivery::Branch;
+      let (landing, reason) = if branch_only {
+        crate::branch_delivery::approved_branch(&work_run, &session_dir).await?
+      } else {
+        crate::work_landing::landing_for_work(&work_run, &session_dir).await?
+      };
       let Some((branch, commit, repo_path)) = landing else {
         // A review that stopped before its push states its verdict in its closing words; the report quotes them.
         let events_log = self.features.store.run_dir(session_id, &run.id).join(run_records::RUN_EVENTS_NAME);
@@ -2153,11 +2159,12 @@ impl TaskExecutionAdapter {
         self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
         return Ok(());
       };
-      result_refs.push(format!("landed:{branch}@{commit}"));
+      let ref_prefix = if branch_only { crate::branch_delivery::APPROVED_REF_PREFIX } else { "landed:" };
+      result_refs.push(format!("{ref_prefix}{branch}@{commit}"));
       // The delivery summary carries the landing record's evidence: the draft PR and the CI page
       // that gated the push, or the no-CI note of a repository whose base declares no pull_request
       // workflow.
-      let landing_record = crate::land::read_landing_record(&self.features.store.session_dir(session_id))?;
+      let landing_record = crate::land::read_landing_record(&session_dir)?;
       let mut summary = format!(
         "work run {} delivered after review {} landed {} on {branch}",
         work_run.id,

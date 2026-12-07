@@ -53,17 +53,17 @@ impl LandOptions {
 /// is where the landing's git runs: the session's own, or a queued command's scratch worktree.
 #[derive(Clone)]
 pub(crate) struct TaskLanding {
-  pub(super) session_id: String,
-  pub(super) repo: String,
+  pub(crate) session_id: String,
+  pub(crate) repo: String,
   /// Whether origin is a GitHub repository. Only a GitHub origin has PRs to close after a landing.
-  pub(super) origin_on_github: bool,
-  pub(super) worktree: PathBuf,
-  pub(super) repo_path: PathBuf,
-  pub(super) base_branch: String,
-  pub(super) branch_name: String,
-  pub(super) session_dir: PathBuf,
+  pub(crate) origin_on_github: bool,
+  pub(crate) worktree: PathBuf,
+  pub(crate) repo_path: PathBuf,
+  pub(crate) base_branch: String,
+  pub(crate) branch_name: String,
+  pub(crate) session_dir: PathBuf,
   /// The program that registers and cancels the queued command's wake.
-  pub(super) queue_program: PathBuf,
+  pub(crate) queue_program: PathBuf,
 }
 
 impl TaskLanding {
@@ -85,7 +85,7 @@ impl TaskLanding {
   /// The newest run record that carries a branch and worktree names the landing, plus the task
   /// spec's repo and base. A run record inherits its predecessor's repo fields, so the newest
   /// record with a branch always names the live landing venue.
-  pub(super) async fn load(home: &Path, task_session_id: &str) -> anyhow::Result<Self> {
+  pub(crate) async fn load(home: &Path, task_session_id: &str) -> anyhow::Result<Self> {
     let session_dir = charliebot_core::config::sessions_dir_in(home).join(task_session_id);
     if !session_dir.is_dir() {
       anyhow::bail!("task session {task_session_id} does not exist in {}", home.display());

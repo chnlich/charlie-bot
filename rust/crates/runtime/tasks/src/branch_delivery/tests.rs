@@ -1,0 +1,217 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::json;
+
+use super::*;
+
+const BRANCH: &str = "feature";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(dir)
+    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
+    .args(args)
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
+}
+
+fn commit(repo: &Path, file: &str, content: &str) -> String {
+  fs::write(repo.join(file), content).expect("the file is written");
+  git(repo, &["add", "."]);
+  git(repo, &["commit", "-q", "-m", file]);
+  git(repo, &["rev-parse", "HEAD"])
+}
+
+/// One venue: a bare origin that holds `main`, a checkout on the task branch with one commit past `main`, a profile
+/// home whose credentials hold `secret`, and the task's session directory.
+struct Venue {
+  _root: tempfile::TempDir,
+  origin: PathBuf,
+  repo: PathBuf,
+  home: PathBuf,
+  session_dir: PathBuf,
+  main_tip: String,
+}
+
+impl Venue {
+  fn new(secret: &str) -> Venue {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let origin = root.path().join("origin.git");
+    fs::create_dir(&origin).expect("the origin directory is created");
+    git(&origin, &["init", "-q", "--bare", "--initial-branch=main"]);
+    let repo = root.path().join("repo");
+    fs::create_dir(&repo).expect("the repository directory is created");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let main_tip = commit(&repo, "tracked.txt", "base\n");
+    git(&repo, &["remote", "add", "origin", origin.to_str().expect("the path is UTF-8")]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["switch", "-q", "-c", BRANCH]);
+    commit(&repo, "feature.txt", "feature\n");
+    let home = root.path().join("home");
+    fs::create_dir(&home).expect("the profile home is created");
+    fs::write(home.join("credentials.yaml"), format!("planted:\n  api_key: {secret}\n"))
+      .expect("the credentials file is written");
+    let session_dir = root.path().join("session");
+    fs::create_dir(&session_dir).expect("the session directory is created");
+    Venue { _root: root, origin, repo, home, session_dir, main_tip }
+  }
+
+  fn ctx(&self) -> TaskLanding {
+    TaskLanding {
+      session_id: "synthetic-task".to_string(),
+      repo: "synthetic/synthetic".to_string(),
+      origin_on_github: false,
+      worktree: self.repo.clone(),
+      repo_path: self.repo.clone(),
+      base_branch: "origin/main".to_string(),
+      branch_name: BRANCH.to_string(),
+      session_dir: self.session_dir.clone(),
+      queue_program: PathBuf::from("charliebot"),
+    }
+  }
+
+  fn work_run(&self) -> RunRecord {
+    serde_json::from_value(json!({
+      "id": "work-run",
+      "session_id": "synthetic-task",
+      "kind": "work",
+      "repo_path": self.repo.display().to_string(),
+      "base_branch": "origin/main",
+      "branch_name": BRANCH,
+    }))
+    .expect("the run record parses")
+  }
+
+  fn origin_ref(&self, branch: &str) -> Option<String> {
+    let listed = git(&self.origin, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
+    (!listed.is_empty()).then_some(listed)
+  }
+
+  async fn refusal(&self) -> String {
+    let (approved, reason) = approved_branch(&self.work_run(), &self.session_dir).await.expect("the check runs");
+    assert_eq!(approved, None, "the delivery is refused");
+    assert!(reason.starts_with("the task spec declares branch delivery, and "), "{reason}");
+    reason
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn publishing_pushes_the_task_branch_records_the_approval_and_leaves_the_base() {
+  let venue = Venue::new("fake-branch-delivery-value-0001");
+  let head = git(&venue.repo, &["rev-parse", "HEAD"]);
+
+  let record = publish(&venue.ctx(), &venue.home).await.expect("the branch is published");
+
+  assert_eq!(record.state, land::STATE_APPROVED_NOT_LANDED);
+  assert_eq!((record.sha.as_str(), record.base.as_str(), record.pushed_at.as_deref()), (head.as_str(), "main", None));
+  assert_eq!(venue.origin_ref(BRANCH), Some(head.clone()), "origin holds the reviewed branch");
+  assert_eq!(venue.origin_ref("main"), Some(venue.main_tip.clone()), "the base branch does not move");
+  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), Some(record.clone()));
+  assert!(!land::is_landed(&record.state), "an approval is not a landing");
+  assert_eq!(land::LandState::try_from(record.state.as_str()).expect("the state parses").exit_code(), 0);
+
+  // The completion side reads git and the record only, so a second read, as a restart's replay makes, agrees.
+  for _ in 0..2 {
+    let (approved, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+    assert_eq!(
+      approved,
+      Some((format!("origin/{BRANCH}"), head.clone(), venue.repo.display().to_string())),
+      "{reason}"
+    );
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_fix_published_by_a_second_call_replaces_the_approved_commit() {
+  let venue = Venue::new("fake-branch-delivery-value-0002");
+  publish(&venue.ctx(), &venue.home).await.expect("the first head is published");
+  let fixed = commit(&venue.repo, "fix.txt", "fix\n");
+
+  let stale = venue.refusal().await;
+  assert!(stale.contains("moved to") && stale.contains(&fixed), "the refusal names the unapproved tip: {stale}");
+
+  let record = publish(&venue.ctx(), &venue.home).await.expect("the fixed head is published");
+  assert_eq!(record.sha, fixed);
+  assert_eq!(venue.origin_ref(BRANCH), Some(fixed.clone()));
+  let (approved, _) = approved_branch(&venue.work_run(), &venue.session_dir).await.expect("the check runs");
+  assert_eq!(approved.map(|(_, commit, _)| commit), Some(fixed));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn uncommitted_tracked_changes_refuse_the_delivery_before_any_push() {
+  let venue = Venue::new("fake-branch-delivery-value-0003");
+  fs::write(venue.repo.join("tracked.txt"), "edited\n").expect("the tracked file is edited");
+
+  let error = publish(&venue.ctx(), &venue.home).await.expect_err("the worktree is dirty");
+
+  assert!(format!("{error:#}").contains("uncommitted changes"), "{error:#}");
+  assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
+  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), None);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_credential_value_in_the_diff_refuses_the_delivery_before_any_push() {
+  const SECRET: &str = "fake-branch-delivery-value-0004";
+  let venue = Venue::new(SECRET);
+  commit(&venue.repo, "notes.txt", &format!("the key is {SECRET}\n"));
+
+  let error = publish(&venue.ctx(), &venue.home).await.expect_err("the diff holds the value");
+
+  assert!(!format!("{error:#}").contains(SECRET), "the refusal never prints the value");
+  assert_eq!(venue.origin_ref(BRANCH), None, "nothing is pushed");
+  assert_eq!(land::read_landing_record(&venue.session_dir).expect("the record reads"), None);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_delivery_without_an_approval_record_does_not_complete() {
+  let venue = Venue::new("fake-branch-delivery-value-0005");
+  git(&venue.repo, &["push", "-q", "origin", BRANCH]);
+
+  let reason = venue.refusal().await;
+
+  assert!(reason.contains("holds no approval record"), "a pushed branch alone is no approval: {reason}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_record_of_another_state_or_an_unpublished_commit_does_not_complete() {
+  let venue = Venue::new("fake-branch-delivery-value-0006");
+  let head = git(&venue.repo, &["rev-parse", "HEAD"]);
+  let mut record = LandingRecord {
+    state: land::STATE_WAITING.to_string(),
+    repo: "synthetic/synthetic".to_string(),
+    base: "main".to_string(),
+    sha: head.clone(),
+    pr_url: None,
+    checks: Vec::new(),
+    head_pushed_at: None,
+    ci_passed_at: None,
+    pushed_at: None,
+    rebase_retries: 0,
+    queue_ref: None,
+  };
+  land::write_landing_record(&venue.session_dir, &record).expect("the record is written");
+  let waiting = venue.refusal().await;
+  assert!(waiting.contains("the landing record holds state waiting"), "{waiting}");
+
+  // The record names the commit as approved, but origin never received the branch.
+  record.state = land::STATE_APPROVED_NOT_LANDED.to_string();
+  land::write_landing_record(&venue.session_dir, &record).expect("the record is written");
+  let unpublished = venue.refusal().await;
+  assert!(
+    unpublished.contains(&format!("the approved commit {head} does not verify on origin/{BRANCH}")),
+    "{unpublished}"
+  );
+}

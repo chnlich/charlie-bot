@@ -6,7 +6,7 @@
 //! work run that wrote the commit is refused. A blocked landing's recovery is a new implement
 //! delegation (skills/charliebot/SKILL.md, "Merge-back failover"). One JSON line goes to
 //! stdout with the record `landing.json` also holds, and each state carries its own exit code
-//! (`landed` and `landed-no-ci` exit 0).
+//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,9 @@ const ABOUT: &str = "Land an implement task, then move the base branch. The revi
      several commits lands as one squash commit with \
      those values and the squashed subjects. A branch containing a merge keeps its history while the base has not \
      moved; once the base has moved, it lands as one commit on the base whose tree is the branch merged into the base, \
-     and a conflict in that merge refuses the landing and names the conflicting files";
+     and a conflict in that merge refuses the landing and names the conflicting files. A task whose spec declares \
+     `## Delivery` `- branch` does not land: the call pushes the reviewed task branch, records approved-not-landed \
+     with its commit, and writes nothing to the base";
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if args.first().is_some_and(|verb| verb == "queue") {
@@ -96,7 +98,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(format!("tokio runtime failed to start: {}", exit::source_chain(&error))))?;
-  match runtime.block_on(charliebot_tasks::land::land(&registry, &home, &session_id, &options)) {
+  match runtime.block_on(charliebot_tasks::branch_delivery::deliver(&registry, &home, &session_id, &options)) {
     Ok(record) => {
       let exit_code = charliebot_tasks::land::LandState::try_from(record.state.as_str())
         .map_err(|error| CliExit::error(format!("landing record holds an unknown state: {error}")))?

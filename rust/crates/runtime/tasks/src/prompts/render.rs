@@ -8,6 +8,7 @@ use charliebot_core::RepoRoot;
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::TaskType;
 
+use crate::delivery_mode::Delivery;
 use crate::review_text;
 use crate::spawner_prompt::{self, Tokens};
 
@@ -77,12 +78,15 @@ pub fn render_worktree_persistence(checkout: &RepoRoot) -> anyhow::Result<String
 }
 
 /// The review run's context: the context section, the log pointer, and the run's git steps (`review_task_context`).
-/// `work_commits` is the commit count the review run recorded, which picks the delivery steps.
+/// `work_commits` is the commit count the review run recorded, which picks the delivery steps with the spec's
+/// `delivery`.
+#[allow(clippy::too_many_arguments)]
 pub fn review_task_context(
   branch_name: &str,
   wt_path: &str,
   base_branch: &str,
   work_commits: u64,
+  delivery: Delivery,
   chat_log_path: &Path,
   worker_log_path: &Path,
   context_section: &str,
@@ -91,7 +95,7 @@ pub fn review_task_context(
     format!("## Context\n{context_section}"),
     review_text::review_log_pointer(chat_log_path, worker_log_path),
     review_text::review_git_venue(branch_name, wt_path),
-    review_text::review_numbered_steps(branch_name, wt_path, base_branch, work_commits),
+    review_text::review_numbered_steps(branch_name, wt_path, base_branch, work_commits, delivery),
   ]
   .join("\n\n")
 }

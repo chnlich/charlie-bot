@@ -963,6 +963,27 @@ fn a_web_page_change_without_an_evidence_directory_is_refused_before_the_push() 
   assert!(venue.gh_calls().is_empty(), "gh calls:\n{}", venue.gh_calls());
 }
 
+/// A task whose spec declares branch delivery: the review run's land call publishes the task branch and leaves main.
+#[test]
+#[ignore = "integration"]
+fn a_branch_delivery_publishes_the_task_branch_and_leaves_the_base_unmoved() {
+  let mut venue = Venue::new(true);
+  let path = venue.home.join("sessions").join(TASK_SESSION).join("metadata.json");
+  let mut metadata = read_session_metadata(&path).expect("the metadata reads").expect("the metadata exists");
+  let task = metadata.task.as_mut().expect("the task records its spec");
+  (task.task_type, task.goal) = (Some(TaskType::Implement), "## Goal\nShip.\n\n## Delivery\n- branch\n".to_string());
+  fs::write(&path, metadata.to_json_string(&[], false)).expect("the metadata is written");
+  venue.review_run(Some(1));
+  let main_tip = venue.origin_tip("main");
+
+  let (code, record) = venue.land();
+
+  assert_eq!((code, record["state"].as_str()), (0, Some("approved-not-landed")), "record: {record}");
+  assert_eq!(venue.origin_tip("main"), main_tip, "the base branch does not move");
+  assert_eq!(Some(venue.origin_tip(TASK_BRANCH).as_str()), record["sha"].as_str());
+  assert!(venue.gh_calls().is_empty(), "a branch delivery opens no PR: {}", venue.gh_calls());
+}
+
 /// A web test file is no served page, so its landing carries no Demo, View or screenshot and lands.
 #[test]
 #[ignore = "integration"]

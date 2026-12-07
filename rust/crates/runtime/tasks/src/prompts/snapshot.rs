@@ -165,10 +165,12 @@ pub fn snapshot_change(previous: &PromptSnapshot, current: &PromptSnapshot) -> S
     |block: &PromptBlock, other: &PromptSnapshot| other.blocks.iter().all(|held| held.text != block.text);
   let current_labels = current.blocks.iter().map(block_label).collect::<Vec<_>>();
   let mut change = SnapshotChange::default();
-  for block in current.blocks.iter().filter(|block| absent_from(block, previous)) {
+  let blocks_not_in_previous = current.blocks.iter().filter(|block| absent_from(block, previous));
+  for block in blocks_not_in_previous {
     push_once(&mut change.changed, block_label(block));
   }
-  for block in previous.blocks.iter().filter(|block| absent_from(block, current)) {
+  let blocks_not_in_current = previous.blocks.iter().filter(|block| absent_from(block, current));
+  for block in blocks_not_in_current {
     let label = block_label(block);
     let list = if current_labels.contains(&label) { &mut change.changed } else { &mut change.removed };
     push_once(list, label);

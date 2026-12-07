@@ -63,9 +63,15 @@ fn a_plan_with_no_eligible_parent_is_refused() {
 /// the home holds. `reset` then replans the 43 planned sessions from that count, without the fixture. Seed 6 holds the
 /// fixture row at 43 sessions. Generating those sessions takes seconds, over the unit-test gate, so the test is
 /// ignored and runs with `--run-ignored only`.
+///
+/// The fixture is the one manifest session past the plan. `reset` restores its file times and refuses its event log
+/// when a server has grown it.
 #[test]
 #[ignore = "integration"]
 fn the_version_18_home_counts_its_fixture_session_and_resets() {
+  use std::io::Write;
+  use std::time::{Duration, SystemTime};
+
   let dir = tempfile::tempdir().expect("a temporary directory");
   let home = dir.path().join("home");
   crate::generate::generate(&home, 43, 6, Shape::ServeTaskTree, Language::Mixed, DataVersion::V18)
@@ -75,4 +81,23 @@ fn the_version_18_home_counts_its_fixture_session_and_resets() {
   assert_eq!(manifest.sessions.len(), 44, "the manifest lists the fixture");
   assert_eq!(crate::check::session_dirs_in(&home).expect("the home count"), manifest.session_count);
   reset(&home, false).expect("the version 18 home resets");
+
+  let fixture = manifest.sessions.last().expect("the manifest lists the fixture last");
+  let fixture_dir = home.join(&fixture.id);
+  let files = [layout::chat_events_path(&fixture_dir), layout::metadata_path(&fixture_dir)];
+  let moved = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+  for path in &files {
+    File::options().write(true).open(path).and_then(|file| file.set_modified(moved)).expect("the fixture's file time");
+  }
+  reset(&home, false).expect("the reset restores the fixture's file times");
+  let moment = crate::session::system_time(crate::bubble_and_pending::fixture_moment());
+  for path in &files {
+    let modified = fs::metadata(path).expect("the fixture file").modified().expect("its modified time");
+    assert_eq!(modified, moment, "{} carries the fixture's moment after reset", path.display());
+  }
+
+  let mut log = File::options().append(true).open(&files[0]).expect("the fixture's log");
+  log.write_all(b"\n").expect("a server's write to the fixture's log");
+  assert!(reset(&home, false).is_err(), "a fixture log longer than its generated size fails the reset");
+  reset(&home, true).expect("growth is accepted when the reset allows it");
 }

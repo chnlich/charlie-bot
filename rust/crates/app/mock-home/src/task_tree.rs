@@ -1292,7 +1292,12 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
   let plan = HomePlan::new(&sizes, manifest.seed, manifest.language, manifest.shape)?;
   let worktrees = fs::canonicalize(home)?.join(WORKTREES_DIR);
   let mut restored_worktrees = 0;
-  let planned_and_listed = plan.sessions.iter().zip(&manifest.sessions);
+  // The entries past the plan are the version 18 fixture, which `planned_count` takes out of the count.
+  let (planned, fixture) = manifest
+    .sessions
+    .split_at_checked(planned_count)
+    .with_context(|| format!("{} lists fewer sessions than its plan", home.display()))?;
+  let planned_and_listed = plan.sessions.iter().zip(planned);
   for (session, listed) in planned_and_listed {
     if session.id != listed.id {
       bail!(
@@ -1303,15 +1308,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
       );
     }
     let session_dir = home.join(&listed.id);
-    let log_path = layout::chat_events_path(&session_dir);
-    let bytes = fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
-    if bytes < listed.event_log_bytes || (bytes > listed.event_log_bytes && !allow_growth) {
-      bail!(
-        "{} holds {bytes} bytes, not the generated {}: generate the home again",
-        log_path.display(),
-        listed.event_log_bytes
-      );
-    }
+    check_event_log_size(&session_dir, listed, allow_growth)?;
     session::set_session_times(&session_dir, session.modified_at)?;
     let present_runs = session.runs.iter().filter(|run| run.worktree == Worktree::Present);
     for run in present_runs {
@@ -1322,6 +1319,11 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
       }
     }
   }
+  for listed in fixture {
+    let session_dir = home.join(&listed.id);
+    check_event_log_size(&session_dir, listed, allow_growth)?;
+    session::set_session_times(&session_dir, bubble_and_pending::fixture_moment())?;
+  }
   write_marker_seed(home, &plan)?;
   println!(
     "reset {} sessions in {}: marker {}, {restored_worktrees} worktrees restored",
@@ -1329,6 +1331,21 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
     home.display(),
     utc(marker_time()).to_isoformat_text()
   );
+  Ok(())
+}
+
+/// Fails when the event log of `listed` holds other than its generated size. A longer log passes only when
+/// `allow_growth` is set, since `append_growth` leaves one.
+fn check_event_log_size(session_dir: &Path, listed: &ManifestSession, allow_growth: bool) -> Result<()> {
+  let log_path = layout::chat_events_path(session_dir);
+  let bytes = fs::metadata(&log_path).with_context(|| format!("cannot stat {}", log_path.display()))?.len();
+  if bytes < listed.event_log_bytes || (bytes > listed.event_log_bytes && !allow_growth) {
+    bail!(
+      "{} holds {bytes} bytes, not the generated {}: generate the home again",
+      log_path.display(),
+      listed.event_log_bytes
+    );
+  }
   Ok(())
 }
 

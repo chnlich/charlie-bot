@@ -13,6 +13,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use charliebot_compat::request_body::CLIENT_TS;
 use charliebot_core::event_types;
+use charliebot_voice::DEVICE_CAPTURE_SETTINGS_FIELD;
 use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
@@ -188,7 +189,7 @@ fn audio_part(path: &str) -> Value {
 fn devices() -> Value {
   json!({
     "input_device": INPUT_DEVICE,
-    "capture_settings": {
+    (DEVICE_CAPTURE_SETTINGS_FIELD): {
       "echoCancellation": true, "noiseSuppression": false, "autoGainControl": true, "sampleRate": SAMPLE_RATE
     },
     "output_device": OUTPUT_DEVICE,

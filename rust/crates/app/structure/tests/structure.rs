@@ -1441,6 +1441,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
            declare the browser's clock stamp.",
   },
   OwnerRow {
+    name: "capture_settings",
+    owner: "features/voice",
+    hint: "Use `charliebot_voice::DEVICE_CAPTURE_SETTINGS_FIELD`; it names the browser's capture settings under \
+           `audio.devices`.",
+  },
+  OwnerRow {
     name: "/static/",
     owner: "runtime/registry",
     hint: "Use `charliebot_registry::pages::STATIC_URL_PREFIX`; the router mounts it, the access-key gate leaves it \

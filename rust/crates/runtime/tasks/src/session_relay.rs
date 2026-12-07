@@ -1,33 +1,31 @@
 //! The session-message relay's request model and sender rules, behind `charliebot session send`.
 //!
 //! The sender is the verified caller: the run token's session, or the operator's caller-session header. The body never
-//! names a sender. Only the target's task parent may mark a message idle; the mark keeps the target waiting for its next
-//! message, and the pending-wake check in `charliebot_web_reply::parent_idle` reads it.
+//! names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn.
 
 use axum::response::Response;
 use charliebot_compat::request_body::{BodyModel, Field, FieldType, RequestBody};
 use charliebot_core::event_types;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::StoreResult;
+use charliebot_store::control_events::ACTOR_AGENT;
 use serde_json::{Value, json};
+
+use crate::dispatch::{Dispatcher, deferred_delivery};
 
 /// The session-message request's field naming the task that receives the message.
 pub const SESSION_MESSAGE_TARGET_SESSION_ID_FIELD: &str = "target_session_id";
 
-/// The session-message request's optional field that marks the message idle. The route refuses it from any sender but
-/// the target's task parent.
-pub const SESSION_MESSAGE_IDLE_FIELD: &str = "idle";
+/// The session-message request's optional field that sends the message without waking the target.
+pub const SESSION_MESSAGE_NO_WAKE_FIELD: &str = event_types::NO_WAKE;
 
 /// The detail of a session message whose request names no caller: neither a run token nor a caller-session header.
 pub const NO_CALLER_SESSION_DETAIL: &str =
   "the session message names no caller: the request has neither a run token nor a caller-session header";
 
-/// The detail of an idle session message from a sender that is not the target's task parent.
-pub const IDLE_FROM_NON_PARENT_DETAIL: &str = "only the target's task parent may send an idle message";
-
 const SESSION_MESSAGE_BODY_FIELDS: &[Field] = &[
   Field::required(SESSION_MESSAGE_TARGET_SESSION_ID_FIELD, FieldType::String),
   Field::required("content", FieldType::String),
-  Field::optional(SESSION_MESSAGE_IDLE_FIELD, FieldType::Boolean),
+  Field::optional(SESSION_MESSAGE_NO_WAKE_FIELD, FieldType::Boolean),
 ];
 const SESSION_MESSAGE_BODY: BodyModel = BodyModel::required(SESSION_MESSAGE_BODY_FIELDS).forbid_extra();
 
@@ -35,7 +33,7 @@ const SESSION_MESSAGE_BODY: BodyModel = BodyModel::required(SESSION_MESSAGE_BODY
 pub struct SessionMessageRequest {
   pub target_session_id: String,
   pub content: String,
-  pub idle: bool,
+  pub no_wake: bool,
 }
 
 /// Validates the body of a session-message request.
@@ -48,17 +46,24 @@ pub fn parse_session_message_request(body: &RequestBody) -> Result<SessionMessag
       .expect("validated target_session_id is a string")
       .to_string(),
     content: values["content"].as_str().expect("validated content is a string").to_string(),
-    idle: values.get(SESSION_MESSAGE_IDLE_FIELD).and_then(Value::as_bool).unwrap_or(false),
+    no_wake: values.get(SESSION_MESSAGE_NO_WAKE_FIELD).and_then(Value::as_bool).unwrap_or(false),
   })
 }
 
-/// Whether `sender_id` may send an idle message to `target`: only the target's task parent may.
-pub fn may_send_idle(target: &SessionMetadata, sender_id: &str) -> bool {
-  target.task_parent_id.as_deref() == Some(sender_id)
-}
-
-/// The nested `fields` object of an admitted session message. An idle message carries the `idle` key, and the admitted
-/// event keeps it.
-pub fn idle_fields(idle: bool) -> Value {
-  if idle { json!({ (event_types::IDLE): true }) } else { json!({}) }
+/// Admit a `--no-wake` session message: stored for the target's next turn, with no turn started.
+pub async fn queue_no_wake(
+  dispatch: &Dispatcher,
+  request: &SessionMessageRequest,
+  mut fields: Value,
+) -> StoreResult<Value> {
+  let (target, content) = (&request.target_session_id, &request.content);
+  deferred_delivery::mark_deferred(&mut fields)?;
+  dispatch.admit_input(target, event_types::AGENT_MESSAGE, content, ACTOR_AGENT, fields).await?;
+  tracing::info!(
+    target: "charliebot_tasks",
+    target_session = %target,
+    content_chars = content.chars().count(),
+    "session_message_queued_no_wake"
+  );
+  Ok(json!({ "status": "queued" }))
 }

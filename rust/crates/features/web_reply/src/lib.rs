@@ -13,7 +13,6 @@ mod login_wait;
 pub mod metadata;
 mod now_claim;
 mod opening_gate;
-pub mod parent_idle;
 pub mod pending_wake;
 mod plan_links;
 pub mod remaining_reminder;

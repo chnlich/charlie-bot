@@ -70,7 +70,7 @@ pub const SESSION_MESSAGE_PATH: &str = "/api/internal/session-message";
 
 /// The session-message request's field names. The route validates them in `session_relay` and the CLI builds the request
 /// from them, so each name is spelled once.
-pub use crate::session_relay::{SESSION_MESSAGE_IDLE_FIELD, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD};
+pub use crate::session_relay::{SESSION_MESSAGE_NO_WAKE_FIELD, SESSION_MESSAGE_TARGET_SESSION_ID_FIELD};
 
 /// The delegate request's field names. The route validates against them and the CLI builds the body from them, so each
 /// name is spelled once. The caller's `session_id` is the internal-request field `charliebot_cli_common::fields` owns.
@@ -1017,16 +1017,10 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": SESSION_NOT_FOUND_DETAIL })),
     Err(error) => return task_http_error(error),
   };
-  let target = match features.store.get_session(&request.target_session_id).await {
-    Ok(Some(target)) => target,
+  match features.store.get_session(&request.target_session_id).await {
+    Ok(Some(_)) => {}
     Ok(None) => return responses::json(StatusCode::NOT_FOUND, &json!({ "detail": "Target session not found" })),
     Err(error) => return task_http_error(error),
-  };
-  if request.idle && !session_relay::may_send_idle(&target, sender_id) {
-    return responses::json(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      &json!({ "detail": session_relay::IDLE_FROM_NON_PARENT_DETAIL }),
-    );
   }
   let dispatch = match dispatch::dispatcher(&features) {
     Ok(dispatch) => dispatch,
@@ -1044,8 +1038,13 @@ async fn session_message(State(features): State<Arc<FeatureContext>>, request: a
     (event_types::REQUEST_ID): request_id,
     (event_types::FROM_SESSION): caller.id,
     (event_types::FROM_SESSION_NAME): caller.name,
-    "fields": session_relay::idle_fields(request.idle),
   });
+  if request.no_wake {
+    return match session_relay::queue_no_wake(&dispatch, &request, fields).await {
+      Ok(answer) => responses::json(StatusCode::OK, &answer),
+      Err(error) => task_http_error(error),
+    };
+  }
   if let Err(error) = dispatch
     .admit_input(
       &request.target_session_id,

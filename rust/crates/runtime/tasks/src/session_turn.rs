@@ -62,6 +62,18 @@ pub fn split_turn(
   Ok(turn)
 }
 
+/// The time of the newest status set or confirm recorded before the current turn: the timestamp of the last
+/// `web_status` or `web_status_confirmed` event before the last `master_done`. A log with no `master_done`, or with no
+/// such event before it, has none.
+pub fn status_checked_before_turn(loaded: &[SharedChatEvent]) -> Option<String> {
+  let type_of = |event: &SharedChatEvent| event.get("type").and_then(CompactValue::as_str).map(str::to_string);
+  let start = loaded.iter().rposition(|event| type_of(event).as_deref() == Some(MASTER_DONE))?;
+  let event = loaded[..start]
+    .iter()
+    .rfind(|event| matches!(type_of(event).as_deref(), Some(WEB_STATUS | WEB_STATUS_CONFIRMED)))?;
+  event.get("timestamp").and_then(CompactValue::as_str).map(str::to_string)
+}
+
 /// The events from `start` on, each converted to a value. A reader that needs only a log's tail converts that tail and
 /// leaves the events before it in their compact form.
 pub fn values_from(loaded: &[SharedChatEvent], start: usize) -> Vec<Value> {
@@ -275,6 +287,28 @@ mod tests {
 
   fn user(content: &str) -> Value {
     json!({"type": "user", "id": "u1", "content": content, "received_at": "2026-01-01T00:00:00Z"})
+  }
+
+  #[test]
+  fn the_status_time_is_the_newest_set_or_confirm_before_the_turn() {
+    let log = |events: Vec<Value>| -> Vec<SharedChatEvent> {
+      turn(events).iter().map(|event| std::sync::Arc::new(CompactValue::from_value(event))).collect()
+    };
+    let set = json!({"type": "web_status", "id": "s1"});
+    let confirm = json!({"type": "web_status_confirmed", "id": "c1"});
+    let done = json!({"type": "master_done", "id": "d1"});
+    let stamp = |index: usize| Some(format!("2026-01-01T00:00:{index:02}Z"));
+
+    // A confirm after the set is the newer command, and a set after the confirm is.
+    let confirmed = log(vec![set.clone(), confirm.clone(), done.clone(), user("q")]);
+    assert_eq!(status_checked_before_turn(&confirmed), stamp(1));
+    let set_again = log(vec![confirm.clone(), done.clone(), set.clone(), done.clone(), user("q")]);
+    assert_eq!(status_checked_before_turn(&set_again), stamp(2));
+    // A command of the current turn does not count, in a later turn or in the session's first.
+    let in_turn = log(vec![set.clone(), done.clone(), user("q"), confirm.clone()]);
+    assert_eq!(status_checked_before_turn(&in_turn), stamp(0));
+    assert_eq!(status_checked_before_turn(&log(vec![user("q"), set])), None);
+    assert_eq!(status_checked_before_turn(&log(vec![user("q"), done, confirm])), None);
   }
 
   #[test]

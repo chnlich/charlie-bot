@@ -328,6 +328,7 @@ mod tests {
       exit_code,
       continuation_failed: false,
       status,
+      status_checked_at: None,
       last_input_provenance: None,
       turn,
     }

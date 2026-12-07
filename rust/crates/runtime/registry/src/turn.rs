@@ -29,6 +29,11 @@ pub struct TurnInput {
   pub continuation_failed: bool,
   /// The session's stored status payload (goal, now, updated_at, waiting), or null when it stores none.
   pub status: Value,
+  /// The time of the newest status set or confirm recorded before this turn began, or null when the session recorded
+  /// none. The status checks read the status's age from it, so a command of this turn does not change that age. A
+  /// serialized input without this key reads as null.
+  #[serde(default)]
+  pub status_checked_at: Option<String>,
   /// The provenance fragment of the last received input's child report (`clone of <id>`), or null when that input is
   /// not a report. The prompt names the report's source with it, so a check quotes the report as the prompt renders it.
   pub last_input_provenance: Option<String>,

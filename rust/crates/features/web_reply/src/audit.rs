@@ -3,7 +3,9 @@
 //! lists after the turn's last input (`status-reread`).
 //!
 //! All three are names in the turn-end check list, and the web contribution answers each one in process from the
-//! shared input (`TurnInput`), so the checks read only the turn's events. A first miss blocks the turn with the reason.
+//! shared input (`TurnInput`), so the checks read only the turn's events. The two status checks judge a turn only when
+//! the session's status is a day old (`status_age`); a fresher status passes both without a status command. A first
+//! miss blocks the turn with the reason.
 //! A second miss passes: `web-reply` then shows the user the no-reply notice, `web-status` passes quietly, and
 //! `status-reread` shows the lists it left. A continuation that failed is a second miss too: `web-status` then shows
 //! its notice, so the failed turn never passes. A turn with a close request, and a turn that exits with an error other
@@ -20,6 +22,7 @@ use charliebot_core::event_types::{
 use charliebot_registry::FeatureContext;
 use charliebot_registry::turn::{CheckResult, TurnInput};
 use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::reply_order;
 use charliebot_store::{ChatEvent, Store};
 use charliebot_tasks::session_turn::RECEIVED_AT_FIELD;
@@ -29,26 +32,30 @@ use serde_json::{Value, json};
 
 use crate::reply;
 use crate::reply_history;
+use crate::status_age::status_command_due;
 use crate::status_record::{REMAINING_FIELD, WAITING_FIELD};
 
 /// The entry that checks each user message of the turn has a web reply.
 pub const WEB_REPLY_ENTRY: &str = "web-reply";
-/// The entry that checks the turn ran a status set or confirm.
+/// The entry that checks the turn ran a status set or confirm when the status is a day old.
 pub const WEB_STATUS_ENTRY: &str = "web-status";
 /// The entry that checks a turn which received an input stored a status set after it that names each list the turn must
-/// store: Waiting on you and Remaining.
+/// store: Waiting on you and Remaining. It judges a turn only when the status is a day old.
 pub const STATUS_REREAD_ENTRY: &str = "status-reread";
 
 /// The status instruction that ends a status reminder.
 const STATUS_SENTENCES: &str = concat!(
-  "Run `charliebot web status set` when Goal, Remaining, Now or Waiting on you differs from the state that turn ",
-  "read back, or when the turn received an input and Waiting on you or Remaining holds items. ",
-  "Otherwise run `charliebot web status confirm`. The panel then shows the state the last turn read back."
+  "Run `charliebot web status set` when Goal, Remaining, Now or Waiting on you differs from the stored status, ",
+  "or when the turn received an input and Waiting on you or Remaining holds items. ",
+  "Otherwise run `charliebot web status confirm`. Either command covers the next 24 hours."
 );
 
-/// The reason the `web-status` check blocks a turn that recorded no status set or confirm.
+/// The reason the `web-status` check blocks a turn that recorded no status set or confirm while one was due.
 fn status_reminder_text() -> String {
-  format!("Session status reminder: your last turn ended without a status set or confirm. {STATUS_SENTENCES}")
+  format!(
+    "Session status reminder: the session status was last set or confirmed 24 hours ago or longer, or never, and \
+     your last turn ended without a status set or confirm. {STATUS_SENTENCES}"
+  )
 }
 
 /// The notice of a `web-status` miss that follows a failed continuation: the turn that answered the reminder ended in
@@ -95,10 +102,11 @@ pub fn check_web_reply(input: &TurnInput) -> anyhow::Result<CheckResult> {
   Ok(CheckResult::Block(reasons.join("\n\n")))
 }
 
-/// The `web-status` entry: the turn ran a status set or confirm. The first miss blocks with the reminder. A miss after
-/// that passes quietly, unless the turn is a failed continuation, which shows the notice that no status was set.
-pub fn check_web_status(input: &TurnInput) -> CheckResult {
-  if !web_turn_checks_apply(input) {
+/// The `web-status` entry: a turn whose status command is due at `now` (`status_command_due`) ran a status set or
+/// confirm. The first miss blocks with the reminder. A miss after that passes quietly, unless the turn is a failed
+/// continuation, which shows the notice that no status was set.
+pub fn check_web_status(input: &TurnInput, now: UtcDateTime) -> CheckResult {
+  if !web_turn_checks_apply(input) || !status_command_due(input, now) {
     return CheckResult::Pass;
   }
   let recorded = input.turn.iter().any(|event| event["type"] == WEB_STATUS || event["type"] == WEB_STATUS_CONFIRMED);
@@ -115,13 +123,14 @@ pub fn check_web_status(input: &TurnInput) -> CheckResult {
   CheckResult::Block(status_reminder_text())
 }
 
-/// The `status-reread` entry: a turn that received an input stores a status set after its last input that names each
-/// non-empty list the turn must store (`required_lists`), whatever the kind of that input. A confirm, a set stored
+/// The `status-reread` entry: a turn whose status command is due at `now` (`status_command_due`) and that received an
+/// input stores a status set after its last input that names each non-empty list the turn must store
+/// (`required_lists`), whatever the kind of that input. A confirm, a set stored
 /// before the last input, and a set that printed its cold read and stored nothing do not count. The first miss blocks
 /// with the reason; a miss after that passes with the notice of the lists left. A parent-approved session's Waiting on
 /// you list is exempt: its status set refuses a non-empty list, so the reason could not be met.
-pub fn check_status_reread(input: &TurnInput) -> CheckResult {
-  if !web_turn_checks_apply(input) {
+pub fn check_status_reread(input: &TurnInput, now: UtcDateTime) -> CheckResult {
+  if !web_turn_checks_apply(input) || !status_command_due(input, now) {
     return CheckResult::Pass;
   }
   let Some(last) = last_received_index(&input.turn) else {
@@ -212,7 +221,8 @@ fn reread_reason(input: &TurnInput, last: usize, unset: &[StatusList]) -> String
     .collect();
   let stands = if unset.len() == 1 { "as it stands" } else { "as they stand" };
   format!(
-    "Session status reminder: your last turn received an input at {received}, which begins \"{opening}\", and {}. \
+    "Session status reminder: the session status was last set or confirmed 24 hours ago or longer. Your last turn \
+     received an input at {received}, which begins \"{opening}\", and {}. \
      Run `charliebot web status show`, then run `charliebot web status set` with {} {stands} after that input.",
     counts.join(" and "),
     list_names(unset),
@@ -336,9 +346,20 @@ mod tests {
       exit_code,
       continuation_failed: false,
       status: Value::Null,
+      status_checked_at: None,
       last_input_provenance: None,
       turn,
     }
+  }
+
+  /// The checks as these tests call them: at a fixed moment, on a turn that recorded no status command before it, so
+  /// the command is due. `tests/status_daily.rs` holds the cases of a fresh status.
+  fn check_web_status(input: &TurnInput) -> CheckResult {
+    super::check_web_status(input, UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap())
+  }
+
+  fn check_status_reread(input: &TurnInput) -> CheckResult {
+    super::check_status_reread(input, UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap())
   }
 
   /// The input of a turn that is the failed continuation of a block.

@@ -159,21 +159,20 @@ impl QuotaLedger {
     Self { path: home::quota_ledger_path(home), cache: Mutex::new(None) }
   }
 
-  /// The bucket's entry when it is still out at `now`, or `None` when the bucket is selectable.
   /// The entry the bucket holds, whether or not its cooldown has passed. Selection reads [`Self::active`] instead.
   pub fn stored(&self, key: &QuotaBucketKey) -> anyhow::Result<Option<LedgerEntry>> {
     Ok(self.read()?.get(key).cloned())
   }
 
-  /// The entry that holds the bucket out at `now`, if any.
+  /// The entry that holds the bucket out at `now`, or `None` when the bucket is selectable.
   pub fn active(&self, key: &QuotaBucketKey, now: UtcDateTime) -> anyhow::Result<Option<LedgerEntry>> {
     Ok(self.stored(key)?.filter(|entry| entry.out_until > now))
   }
 
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
   ///
-  /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. A bucket that
-  /// is already out until a later instant keeps that entry: the later end wins.
+  /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. The bucket
+  /// stays out until the later of its stored end and the new one; `held_entry` says which reason it keeps.
   pub fn record(
     &self,
     key: QuotaBucketKey,
@@ -185,18 +184,17 @@ impl QuotaLedger {
     let out_until = resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
-    if let Some(stored) = buckets.get(&key)
-      && stored.out_until > out_until
-    {
-      return Ok(stored.clone());
+    let incoming = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
+    let entry = held_entry(buckets.get(&key), incoming, now);
+    if buckets.get(&key) == Some(&entry) {
+      return Ok(entry);
     }
-    let entry = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
     buckets.insert(key, entry.clone());
     self.write(buckets)?;
     Ok(entry)
   }
 
-  /// Remove the bucket's entry, so that the bucket is selectable at once. A re-login's recovery calls this.
+  /// Remove the bucket's entry, so that the bucket is selectable at once. No production path calls this.
   pub fn clear(&self, key: &QuotaBucketKey) -> anyhow::Result<()> {
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
@@ -247,6 +245,26 @@ impl QuotaLedger {
     *self.cache.lock().expect("the quota ledger cache is not poisoned") = None;
     Ok(())
   }
+}
+
+/// The entry a record leaves on its bucket at `now`. The bucket stays out until the later of the stored end and the
+/// incoming one.
+///
+/// A login refusal holds the bucket's reason while the bucket is out. The access refusal that the run which ended on
+/// the refused login records does not replace it, and a login refusal replaces an access refusal. Any other pair keeps
+/// the entry with the later end, and a tie goes to the incoming record.
+fn held_entry(stored: Option<&LedgerEntry>, incoming: LedgerEntry, now: UtcDateTime) -> LedgerEntry {
+  let Some(stored) = stored.filter(|stored| stored.out_until > now) else {
+    return incoming;
+  };
+  let out_until = stored.out_until.max(incoming.out_until);
+  let holder = match (stored.reason, incoming.reason) {
+    (CooldownReason::AuthRefused, CooldownReason::AccessRefused) => stored.clone(),
+    (CooldownReason::AccessRefused, CooldownReason::AuthRefused) => incoming,
+    _ if stored.out_until > incoming.out_until => stored.clone(),
+    _ => incoming,
+  };
+  LedgerEntry { out_until, ..holder }
 }
 
 /// Parse the ledger file. Corrupt JSON, an unknown version, or any read error is an error that names the file.
@@ -326,6 +344,59 @@ mod tests {
       ledger.record(bucket(0), CooldownReason::AccessRefused, "later", Some(at("2026-12-04T20:00:00Z")), now).unwrap();
     assert_eq!(later.out_until, at("2026-12-04T20:00:00Z"));
     assert_eq!(later.reason, CooldownReason::AccessRefused);
+  }
+
+  #[test]
+  fn a_login_refusal_keeps_its_reason_against_the_access_refusal_its_run_records() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let refused = ledger.record(bucket(0), CooldownReason::AuthRefused, "401", None, now).unwrap();
+    // The run that ended on the refused login records its access refusal, ending when the refusal ends.
+    let access = ledger
+      .record(
+        bucket(0),
+        CooldownReason::AccessRefused,
+        "refused access",
+        Some(refused.out_until),
+        at("2026-12-04T10:00:01Z"),
+      )
+      .unwrap();
+    assert_eq!(access, refused, "a same-end access refusal leaves the login refusal as it was");
+
+    let later = ledger
+      .record(
+        bucket(0),
+        CooldownReason::AccessRefused,
+        "refused access",
+        Some(at("2026-12-04T11:00:00Z")),
+        at("2026-12-04T10:00:02Z"),
+      )
+      .unwrap();
+    assert_eq!(later.reason, CooldownReason::AuthRefused, "a later access refusal keeps the login refusal's reason");
+    assert_eq!(later.out_until, at("2026-12-04T11:00:00Z"), "and the bucket stays out until the later end");
+  }
+
+  #[test]
+  fn a_login_refusal_takes_over_an_access_refusal_and_an_expired_login_refusal_holds_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    ledger.record(bucket(0), CooldownReason::AccessRefused, "refused access", None, now).unwrap();
+    let refused = ledger.record(bucket(0), CooldownReason::AuthRefused, "401", None, now).unwrap();
+    assert_eq!(refused.reason, CooldownReason::AuthRefused);
+
+    // The login refusal ended at 10:30, so a later access refusal is the bucket's reason.
+    let access = ledger
+      .record(
+        bucket(0),
+        CooldownReason::AccessRefused,
+        "refused access",
+        Some(at("2026-12-04T12:00:00Z")),
+        at("2026-12-04T11:00:00Z"),
+      )
+      .unwrap();
+    assert_eq!(access.reason, CooldownReason::AccessRefused, "an expired login refusal holds nothing");
   }
 
   #[test]

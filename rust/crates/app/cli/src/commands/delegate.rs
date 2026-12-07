@@ -245,7 +245,13 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   validate_task_spec_markdown(&task_spec, task_type)?;
   charliebot_tasks::expected_outputs::validate(&task_spec, task_type_kind, cli.repo.as_deref())
     .map_err(|error| CliExit::usage(error.to_string()))?;
-  charliebot_tasks::delivery_mode::validate(&task_spec, task_type_kind, cli.repo.as_deref()).map_err(CliExit::usage)?;
+  charliebot_tasks::delivery_mode::validate(
+    &task_spec,
+    task_type_kind,
+    cli.repo.as_deref(),
+    cli.base_branch.as_deref(),
+  )
+  .map_err(CliExit::usage)?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }

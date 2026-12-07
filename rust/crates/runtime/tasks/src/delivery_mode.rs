@@ -16,6 +16,7 @@
 //! message cannot change it. `charliebot delegate` checks the section at dispatch (`validate`); the server reads it
 //! through `of_task`, which treats every spec that does not declare `branch` on a repo implement task as a landing.
 
+use charliebot_core::git::strip_remote_ref;
 use charliebot_store::metadata::{TaskSpec, TaskType};
 
 /// The spec heading that declares the delivery.
@@ -61,9 +62,20 @@ pub fn declared(spec: &str) -> Result<Option<Delivery>, String> {
   }
 }
 
-/// The dispatch check of the section: its form, and that `branch` sits only on an implement task with a repository.
-/// Every other task type has no review run that lands, so the value would promise a delivery that never runs.
-pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>) -> Result<(), String> {
+/// The dispatch check of a delivery: the section's form, that `branch` sits only on an implement task with a
+/// repository, and that an implement task's base names a branch. Every other task type has no review run that lands,
+/// so `branch` there would promise a delivery that never runs. The review run diffs against and lands on
+/// `origin/<base>`, which a commit id never names: a task whose base is a commit id cannot land.
+pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>, base_branch: Option<&str>) -> Result<(), String> {
+  if task_type == TaskType::Implement
+    && let Some(base) = base_branch
+    && is_commit_id(strip_remote_ref(base).unwrap_or(base))
+  {
+    return Err(format!(
+      "--base-branch {base} names a commit id; an implement task's review run lands on a branch of origin, so name \
+       the branch that holds the commit"
+    ));
+  }
   if declared(spec)? == Some(Delivery::Branch) && (task_type != TaskType::Implement || repo.is_none()) {
     return Err(format!(
       "## {DELIVERY_HEADING} `- {BRANCH}` applies to an implement task with --repo: its review run publishes the task \
@@ -73,6 +85,11 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>) -> Result<(
     ));
   }
   Ok(())
+}
+
+/// Whether `name` reads as a commit id: 7 to 64 hex digits, the lengths git prints and accepts.
+fn is_commit_id(name: &str) -> bool {
+  (7..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The delivery of a stored task. Only a repo implement task whose spec declares `branch` delivers its branch; a spec
@@ -137,13 +154,28 @@ mod tests {
   #[test]
   fn branch_delivery_is_refused_at_dispatch_outside_a_repo_implement_task() {
     let branch = spec("## Delivery\n- branch\n");
-    assert_eq!(validate(&branch, TaskType::Implement, Some("/repo")), Ok(()));
-    assert_eq!(validate(&spec("## Delivery\n- land\n"), TaskType::QuickEdit, None), Ok(()));
-    let quick = validate(&branch, TaskType::QuickEdit, Some("/repo")).expect_err("quick-edit has no review run");
+    assert_eq!(validate(&branch, TaskType::Implement, Some("/repo"), Some("improve/x")), Ok(()));
+    assert_eq!(validate(&spec("## Delivery\n- land\n"), TaskType::QuickEdit, None, None), Ok(()));
+    let quick =
+      validate(&branch, TaskType::QuickEdit, Some("/repo"), Some("main")).expect_err("quick-edit has no review run");
     assert!(quick.contains("this quick-edit task has no review run"), "{quick}");
-    let repo_less = validate(&branch, TaskType::Implement, None).expect_err("a repo-less task has no branch");
+    let repo_less = validate(&branch, TaskType::Implement, None, None).expect_err("a repo-less task has no branch");
     assert!(repo_less.contains("this implement task without --repo"), "{repo_less}");
-    assert!(validate(&spec("## Delivery\n- push\n"), TaskType::Implement, Some("/repo")).is_err());
+    assert!(validate(&spec("## Delivery\n- push\n"), TaskType::Implement, Some("/repo"), Some("main")).is_err());
+  }
+
+  #[test]
+  fn an_implement_base_that_is_a_commit_id_is_refused_at_dispatch() {
+    let plain = spec("");
+    for base in ["e9ea8e439cd0d504cc5326ed51e32da954965709", "origin/e9ea8e4", "ABCDEF0123"] {
+      let refusal = validate(&plain, TaskType::Implement, Some("/repo"), Some(base)).expect_err(base);
+      assert!(refusal.contains("names a commit id") && refusal.contains(base), "{refusal}");
+    }
+    for base in ["main", "origin/dev", "improve/CHN-860", "charliebot/task-1796349357-57b107d5", "cafe", "feed-12"] {
+      assert_eq!(validate(&plain, TaskType::Implement, Some("/repo"), Some(base)), Ok(()), "{base}");
+    }
+    // A task that never lands keeps any base it can check out.
+    assert_eq!(validate(&plain, TaskType::ScriptRun, Some("/repo"), Some("e9ea8e439cd0")), Ok(()));
   }
 
   #[test]

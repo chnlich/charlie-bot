@@ -118,6 +118,9 @@ pub fn switch_after_reason(reason: &str) -> &'static str {
 pub struct LedgerEntry {
   /// The bucket is out until this instant.
   pub out_until: UtcDateTime,
+  /// The end of the authentication refusal's own cooldown, even when another failure keeps the bucket out longer.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  auth_refused_until: Option<UtcDateTime>,
   /// Why the bucket is out.
   pub reason: CooldownReason,
   /// The error text that the cooldown came from.
@@ -169,6 +172,11 @@ impl QuotaLedger {
     Ok(self.stored(key)?.filter(|entry| entry.out_until > now))
   }
 
+  /// Whether the bucket carries an authentication refusal whose own cooldown is still active at `now`.
+  pub fn has_active_auth_refusal(&self, key: &QuotaBucketKey, now: UtcDateTime) -> anyhow::Result<bool> {
+    Ok(self.stored(key)?.is_some_and(|entry| auth_refusal_until(&entry, now).is_some()))
+  }
+
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
   ///
   /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. The bucket
@@ -184,7 +192,8 @@ impl QuotaLedger {
     let out_until = resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
-    let incoming = LedgerEntry { out_until, reason, detail: detail.to_string(), recorded_at: now };
+    let auth_refused_until = (reason == CooldownReason::AuthRefused).then_some(out_until);
+    let incoming = LedgerEntry { out_until, auth_refused_until, reason, detail: detail.to_string(), recorded_at: now };
     let entry = held_entry(buckets.get(&key), incoming, now);
     if buckets.get(&key) == Some(&entry) {
       return Ok(entry);
@@ -258,13 +267,23 @@ fn held_entry(stored: Option<&LedgerEntry>, incoming: LedgerEntry, now: UtcDateT
     return incoming;
   };
   let out_until = stored.out_until.max(incoming.out_until);
+  let auth_refused_until = auth_refusal_until(stored, now).into_iter().chain(auth_refusal_until(&incoming, now)).max();
   let holder = match (stored.reason, incoming.reason) {
     (CooldownReason::AuthRefused, CooldownReason::AccessRefused) => stored.clone(),
     (CooldownReason::AccessRefused, CooldownReason::AuthRefused) => incoming,
     _ if stored.out_until > incoming.out_until => stored.clone(),
     _ => incoming,
   };
-  LedgerEntry { out_until, ..holder }
+  LedgerEntry { out_until, auth_refused_until, ..holder }
+}
+
+/// The active authentication cooldown, deriving the original 30-minute end for entries written before it had its own end.
+fn auth_refusal_until(entry: &LedgerEntry, now: UtcDateTime) -> Option<UtcDateTime> {
+  let until = entry.auth_refused_until.or_else(|| {
+    (entry.reason == CooldownReason::AuthRefused)
+      .then(|| UtcDateTime::from(entry.recorded_at.into_inner() + DEFAULT_COOLDOWN))
+  })?;
+  (until > now).then_some(until)
 }
 
 /// Parse the ledger file. Corrupt JSON, an unknown version, or any read error is an error that names the file.
@@ -344,6 +363,43 @@ mod tests {
       ledger.record(bucket(0), CooldownReason::AccessRefused, "later", Some(at("2026-12-04T20:00:00Z")), now).unwrap();
     assert_eq!(later.out_until, at("2026-12-04T20:00:00Z"));
     assert_eq!(later.reason, CooldownReason::AccessRefused);
+  }
+
+  #[test]
+  fn an_auth_refusal_keeps_its_own_end_inside_a_longer_bucket_hold() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    let reset = at("2026-12-07T10:00:00Z");
+    ledger.record(bucket(0), CooldownReason::QuotaError, "weekly quota", Some(reset), now).unwrap();
+    let auth = ledger.record(bucket(0), CooldownReason::AuthRefused, "401", None, at("2026-12-04T10:01:00Z")).unwrap();
+    assert_eq!(auth.reason, CooldownReason::QuotaError, "the later quota hold still owns selection");
+    assert_eq!(auth.out_until, reset);
+
+    let access = ledger
+      .record(bucket(0), CooldownReason::AccessRefused, "refused access", Some(reset), at("2026-12-04T10:01:01Z"))
+      .unwrap();
+    assert_eq!(access.reason, CooldownReason::AccessRefused);
+    assert!(ledger.has_active_auth_refusal(&bucket(0), at("2026-12-04T10:29:00Z")).unwrap());
+    assert!(!ledger.has_active_auth_refusal(&bucket(0), at("2026-12-04T10:31:00Z")).unwrap());
+    assert!(ledger.active(&bucket(0), at("2026-12-04T10:31:00Z")).unwrap().is_some());
+
+    let restarted = QuotaLedger::open(home.path());
+    assert!(!restarted.has_active_auth_refusal(&bucket(0), at("2026-12-04T10:31:00Z")).unwrap());
+    assert!(restarted.active(&bucket(0), at("2026-12-04T10:31:00Z")).unwrap().is_some());
+  }
+
+  #[test]
+  fn a_legacy_auth_refusal_uses_its_original_cooldown_end() {
+    let legacy = LedgerEntry {
+      out_until: at("2026-12-04T11:00:00Z"),
+      auth_refused_until: None,
+      reason: CooldownReason::AuthRefused,
+      detail: "401".to_string(),
+      recorded_at: at("2026-12-04T10:00:00Z"),
+    };
+    assert_eq!(auth_refusal_until(&legacy, at("2026-12-04T10:29:00Z")), Some(at("2026-12-04T10:30:00Z")));
+    assert_eq!(auth_refusal_until(&legacy, at("2026-12-04T10:31:00Z")), None);
   }
 
   #[test]

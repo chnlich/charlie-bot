@@ -43,7 +43,7 @@ use super::claude_accounts::{self, ALL_MODELS, ClaudeAccountState};
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use crate::account_provider::account_bucket;
 use crate::usage_outage::UsageOutage;
-use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
+use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_core::accounts::ClaudeAccount;
 
 /// The OAuth usage endpoint.
@@ -437,10 +437,7 @@ impl QuotaAccount for ClaudeQuotaAccount {
       return Ok(());
     };
     let account = ClaudeAccount { label: self.label.clone(), config_dir: login_dir.clone() };
-    let refused = self
-      .ledger
-      .active(&account_bucket(&self.label, ALL_MODELS), now)?
-      .is_some_and(|hold| hold.reason == CooldownReason::AuthRefused);
+    let refused = self.ledger.has_active_auth_refusal(&account_bucket(&self.label, ALL_MODELS), now)?;
     if claude_accounts::credentials_present(&account) && !refused {
       entry.remove("login_required");
     } else {
@@ -1065,88 +1062,5 @@ mod tests {
     assert!(!entry.contains_key("login_required"));
   }
 
-  /// The pool login `invite-1` under `root`, with its credentials written when `credentials` is set, and the entry it
-  /// caches: a weekly window at full utilization that resets on 2026-12-10.
-  fn invite_login(root: &Path, credentials: bool) -> (Arc<ClaudeQuotaAccount>, PathBuf, Map<String, Value>) {
-    let host = host_at(root);
-    let pool_dir = root.join(".claude-invite-1");
-    if credentials {
-      fs::create_dir_all(&pool_dir).unwrap();
-      fs::write(pool_dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#).unwrap();
-    }
-    let cfg = pool_config(root, &[("invite-1", &pool_dir)]);
-    let accounts = accounts();
-    accounts.derive(&host, &cfg).unwrap();
-    let invite = accounts.by_dir.lock().unwrap().get(&pool_dir).cloned().unwrap();
-    let entry = json!({
-      "provider": "claude",
-      "account": "invite-1",
-      "fetched_at": "2026-12-07T12:00:00+00:00",
-      "windows": [{"window_minutes": 10080, "utilization": 100.0, "resets_at": "2026-12-10T07:00:00+00:00"}],
-    });
-    (invite, pool_dir, entry.as_object().unwrap().clone())
-  }
-
-  #[test]
-  fn a_quota_paused_login_with_its_credentials_is_not_marked() {
-    let root = tempfile::tempdir().unwrap();
-    let (invite, _, mut entry) = invite_login(root.path(), true);
-    let now = UtcDateTime::parse("2026-12-07T12:00:00Z").unwrap();
-    let reset = UtcDateTime::parse("2026-12-10T07:00:00Z").unwrap();
-    invite
-      .ledger
-      .record(
-        account_bucket("invite-1", ALL_MODELS),
-        CooldownReason::QuotaError,
-        "rate limit rejected",
-        Some(reset),
-        now,
-      )
-      .unwrap();
-
-    invite.mark_login_required(&mut entry, now).unwrap();
-
-    assert!(!entry.contains_key("login_required"), "a quota pause shows the row's usage and reset, not a login");
-  }
-
-  #[test]
-  fn a_login_refused_for_authentication_is_marked_with_its_credentials_present() {
-    let root = tempfile::tempdir().unwrap();
-    let (invite, pool_dir, mut entry) = invite_login(root.path(), true);
-    let now = UtcDateTime::parse("2026-12-07T12:00:00Z").unwrap();
-    let bucket = account_bucket("invite-1", ALL_MODELS);
-    let refused =
-      invite.ledger.record(bucket.clone(), CooldownReason::AuthRefused, "authentication refused", None, now).unwrap();
-    // The run that ended on the refused login records its access refusal, ending when the refusal ends.
-    invite
-      .ledger
-      .record(bucket, CooldownReason::AccessRefused, "refused access", Some(refused.out_until), now)
-      .unwrap();
-
-    invite.mark_login_required(&mut entry, now).unwrap();
-
-    assert_eq!(entry["login_required"], json!(pool_dir.display().to_string()));
-  }
-
-  #[test]
-  fn a_login_without_credentials_is_marked_even_under_a_quota_pause() {
-    let root = tempfile::tempdir().unwrap();
-    let (invite, pool_dir, mut entry) = invite_login(root.path(), false);
-    let now = UtcDateTime::parse("2026-12-07T12:00:00Z").unwrap();
-    let reset = UtcDateTime::parse("2026-12-10T07:00:00Z").unwrap();
-    invite
-      .ledger
-      .record(
-        account_bucket("invite-1", ALL_MODELS),
-        CooldownReason::QuotaError,
-        "rate limit rejected",
-        Some(reset),
-        now,
-      )
-      .unwrap();
-
-    invite.mark_login_required(&mut entry, now).unwrap();
-
-    assert_eq!(entry["login_required"], json!(pool_dir.display().to_string()));
-  }
+  mod login_required;
 }

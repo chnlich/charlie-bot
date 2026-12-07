@@ -131,6 +131,35 @@ fn a_shell_c_text_on_the_local_side_is_read_for_its_ssh_calls() {
 }
 
 #[test]
+fn case_arm_commands_are_checked_on_both_sides_of_ssh() {
+  refused("case $x in a) ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python run.py' ;; esac");
+  refused("ssh gpu-node-01 'case $x in a) CUDA_VISIBLE_DEVICES=0 python run.py ;; esac'");
+  refused(
+    "ssh gpu-node-01 'case $x in a) echo ok;; b) case $y in c) CUDA_VISIBLE_DEVICES=0 python run.py;; esac;; esac'",
+  );
+  refused("for x in a; do case $x in a) ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python run.py';; esac; done");
+  refused("ssh gpu-node-01 'case $x in a) echo ok ;;& b) torchrun run.py ;& c) echo ok;; esac'");
+  refused("ssh gpu-node-01 'case $x in a) n=$((n+$(CUDA_VISIBLE_DEVICES=0 python run.py)));; esac'");
+}
+
+#[test]
+fn benign_case_constructs_pass() {
+  for script in [
+    "while read p; do case \"$seen\" in *\" $p \"*) ;; *) seen=\"$seen$p \"; n=$((n+1));; esac; done",
+    "for p in a b; do case \"$seen\" in *\" $p \"*) ;; *) seen=\"$seen$p \"; n=$((n+1));; esac; done",
+    "case \"$ST\" in *ready*) ;; *) echo \"NOT_READY\"; break;; esac",
+    "case \"$t\" in *\"2026-12-05 06:4\"*) echo \"$u $t\";; esac",
+    "case $f in *.json|*result*|*status*|*exit*) echo \"== $f\";; esac",
+    "case $x in (a|b) echo ok;; esac",
+    "case $x in (esac) echo ok;; a|esac) echo ok;; esac",
+    "case $x in a) case $y in b) echo ok;; esac;; *) echo ok;; esac",
+    "case $x in a) echo ok; esac",
+  ] {
+    allowed(&format!("ssh gpu-node-01 '{script}'"));
+  }
+}
+
+#[test]
 fn an_unparsable_remote_text_is_an_error_not_a_pass() {
   let hosts = [HOST.to_string()];
   let guard = Guard { hosts: &hosts, launchers: &[] };

@@ -4,7 +4,8 @@
 use charliebot_core::systemd::RUN_BINARY;
 
 /// The reserved words that can stand before a command word. They are skipped, not read as a command name.
-const KEYWORDS: &[&str] = &["!", "{", "}", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"];
+pub(super) const KEYWORDS: &[&str] =
+  &["!", "{", "}", "do", "done", "elif", "else", "fi", "if", "then", "until", "while"];
 
 /// The shells whose `-c` argument, or stdin, is a command text.
 pub const SHELLS: &[&str] = &["bash", "dash", "ksh", "sh", "zsh"];

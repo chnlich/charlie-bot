@@ -3,8 +3,8 @@
 //! Each command keeps every word it has, leading assignments included, with quotes and escapes removed. A `$(...)` or
 //! backtick body yields its own commands, and so does a subshell `(...)`. A heredoc body, or a here-string, is the
 //! stdin of the command that opens it, so the caller decides whether that text is a script to read. An unquoted
-//! heredoc body also yields the commands of its substitutions. A construct this reader does not follow, such as a
-//! `case` arm, is an error rather than a silent skip.
+//! heredoc body also yields the commands of its substitutions. Case patterns are not commands, but their substitutions
+//! and every arm body are read.
 
 /// Stands in for a substitution inside a word, so a word that runs one is never empty.
 const SUBSTITUTION: char = '\u{2}';
@@ -32,6 +32,13 @@ enum Pending {
   Stdin,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaseArm {
+  Pattern,
+  PatternWord,
+  Body,
+}
+
 /// A heredoc whose body starts on the line after its opener.
 struct Heredoc {
   delimiter: String,
@@ -55,8 +62,10 @@ struct Lexer {
   stdin: Option<String>,
   /// The word being built.
   word: Option<String>,
+  word_quoted: bool,
   pending: Pending,
   heredocs: Vec<Heredoc>,
+  cases: Vec<CaseArm>,
 }
 
 impl Lexer {
@@ -70,8 +79,10 @@ impl Lexer {
       words: Vec::new(),
       stdin: None,
       word: None,
+      word_quoted: false,
       pending: Pending::Word,
       heredocs: Vec::new(),
+      cases: Vec::new(),
     }
   }
 
@@ -101,14 +112,44 @@ impl Lexer {
     let Some(word) = self.word.take() else {
       return;
     };
+    let quoted = std::mem::replace(&mut self.word_quoted, false);
     match self.pending {
-      Pending::Word => self.words.push(word),
+      Pending::Word => {
+        let pattern = self.in_pattern();
+        if !self.cases.is_empty()
+          && !quoted
+          && word == "esac"
+          && (self.cases.last() == Some(&CaseArm::Pattern)
+            || !pattern && self.words.iter().all(|word| super::command::KEYWORDS.contains(&word.as_str())))
+        {
+          self.cases.pop();
+          self.words.clear();
+        } else if !pattern && !quoted && word == "in" && self.case_header() {
+          self.words.clear();
+          self.cases.push(CaseArm::Pattern);
+        } else if !pattern {
+          self.words.push(word);
+        } else {
+          *self.cases.last_mut().unwrap() = CaseArm::PatternWord;
+        }
+      }
       Pending::Drop => self.pending = Pending::Word,
       Pending::Stdin => {
         self.pending = Pending::Word;
         self.stdin = Some(word);
       }
     }
+  }
+
+  fn in_pattern(&self) -> bool {
+    matches!(self.cases.last(), Some(CaseArm::Pattern | CaseArm::PatternWord))
+  }
+
+  fn case_header(&self) -> bool {
+    let Some((prefix, header)) = self.words.split_last_chunk::<2>() else {
+      return false;
+    };
+    header[0] == "case" && prefix.iter().all(|word| super::command::KEYWORDS.contains(&word.as_str()))
   }
 
   fn end_simple(&mut self) {
@@ -131,6 +172,9 @@ impl Lexer {
           Some(expected) => Err(format!("the text ends before `{expected}`")),
           None => {
             self.end_simple();
+            if !self.cases.is_empty() {
+              return Err("the text ends before `esac`".to_string());
+            }
             self.read_heredocs()
           }
         };
@@ -141,7 +185,25 @@ impl Lexer {
           self.end_simple();
           self.read_heredocs()?;
         }
-        ';' | '|' => self.end_simple(),
+        ';' => {
+          self.end_simple();
+          if !self.cases.is_empty() && matches!(self.peek(), Some(';' | '&')) {
+            let next = self.bump();
+            if next == Some(';') && self.peek() == Some('&') {
+              self.bump();
+            }
+            *self.cases.last_mut().unwrap() = CaseArm::Pattern;
+          }
+        }
+        '|' if self.in_pattern() => {
+          self.finish_word();
+          if let Some(arm @ (CaseArm::Pattern | CaseArm::PatternWord)) = self.cases.last_mut() {
+            *arm = CaseArm::PatternWord;
+          } else {
+            return Err("a case pattern follows `esac`".to_string());
+          }
+        }
+        '|' => self.end_simple(),
         '&' => {
           if self.peek() == Some('>') {
             self.redirect('&')?;
@@ -149,15 +211,31 @@ impl Lexer {
             self.end_simple();
           }
         }
+        '(' if self.in_pattern() => {
+          self.finish_word();
+          if let Some(arm @ (CaseArm::Pattern | CaseArm::PatternWord)) = self.cases.last_mut() {
+            *arm = CaseArm::PatternWord;
+          } else {
+            return Err("a case pattern follows `esac`".to_string());
+          }
+        }
         '(' => {
           self.end_simple();
           depth += 1;
         }
         ')' => {
+          self.finish_word();
+          if self.in_pattern() {
+            *self.cases.last_mut().unwrap() = CaseArm::Body;
+            continue;
+          }
           self.end_simple();
           if depth > 0 {
             depth -= 1;
           } else if close == Some(')') {
+            if !self.cases.is_empty() {
+              return Err("the text ends before `esac`".to_string());
+            }
             return Ok(());
           } else {
             return Err("the text closes a `)` that it never opened".to_string());
@@ -166,6 +244,9 @@ impl Lexer {
         '`' => {
           if close == Some('`') {
             self.end_simple();
+            if !self.cases.is_empty() {
+              return Err("the text ends before `esac`".to_string());
+            }
             return Ok(());
           }
           self.push(SUBSTITUTION);
@@ -176,7 +257,10 @@ impl Lexer {
         '#' if self.word.is_none() => self.skip_comment(),
         '\\' => match self.bump() {
           Some('\n') | None => {}
-          Some(escaped) => self.push(escaped),
+          Some(escaped) => {
+            self.word_quoted = true;
+            self.push(escaped);
+          }
         },
         '\'' => self.single_quoted()?,
         '"' => self.double_quoted()?,
@@ -247,20 +331,25 @@ impl Lexer {
     let saved_words = std::mem::take(&mut self.words);
     let saved_stdin = self.stdin.take();
     let saved_word = self.word.take();
+    let saved_word_quoted = std::mem::replace(&mut self.word_quoted, false);
     let saved_pending = std::mem::replace(&mut self.pending, Pending::Word);
     let saved_heredocs = std::mem::take(&mut self.heredocs);
+    let saved_cases = std::mem::take(&mut self.cases);
     self.id = self.fresh_id();
     let result = self.list(Some(close));
     self.id = saved_id;
     self.words = saved_words;
     self.stdin = saved_stdin;
     self.word = saved_word;
+    self.word_quoted = saved_word_quoted;
     self.pending = saved_pending;
     self.heredocs = saved_heredocs;
+    self.cases = saved_cases;
     result
   }
 
   fn single_quoted(&mut self) -> Result<(), String> {
+    self.word_quoted = true;
     self.word.get_or_insert_with(String::new);
     loop {
       match self.bump() {
@@ -272,6 +361,7 @@ impl Lexer {
   }
 
   fn double_quoted(&mut self) -> Result<(), String> {
+    self.word_quoted = true;
     self.word.get_or_insert_with(String::new);
     loop {
       match self.bump() {
@@ -467,9 +557,15 @@ mod tests {
   }
 
   #[test]
-  fn a_case_arm_is_refused_rather_than_skipped() {
-    let error = commands("case $x in a) ssh h run ;; esac\n").expect_err("case is not followed");
-    assert!(error.contains("never opened"), "{error}");
+  fn case_arms_keep_every_body_and_substitution() {
+    assert_eq!(
+      words("case $(echo value) in (a|b) echo first ;;& c) case $y in x) echo nested ;; esac ;& *) echo last;; esac"),
+      [vec!["echo", "value"], vec!["echo", "first"], vec!["echo", "nested"], vec!["echo", "last"]]
+    );
+    assert!(commands("case $x in a) ;; esac; echo ok)").is_err());
+    assert!(commands("echo ok)").is_err());
+    assert!(commands("case $x in a) echo ok").is_err());
+    assert_eq!(words("echo $(case $x in a) echo ok;; esac)"), [vec!["echo", "ok"], vec!["echo", "\u{2}"]]);
   }
 
   #[test]

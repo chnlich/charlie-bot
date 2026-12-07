@@ -223,12 +223,11 @@ struct SendArgs {
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)
   #[arg(long)]
   session: Option<String>,
-  /// Keep the target waiting for your next message. A turn whose inputs all come from you, and whose newest input
-  /// carries this flag, passes the pending-wake check, the check that blocks a turn with no wake. A message from you
-  /// that arrives while the turn runs counts as an input of that turn. The other turn-end checks still apply. Only the
-  /// target's task parent may set it; the server refuses any other sender with 422.
+  /// Queue the message without starting a turn in the target. The target reads it at its next turn from any other
+  /// cause, marked with your session and the send time. For a message that only informs; a message the target must
+  /// act on goes without this flag.
   #[arg(long)]
-  idle: bool,
+  no_wake: bool,
 }
 
 #[derive(Args)]
@@ -534,16 +533,14 @@ fn send(args: &SendArgs) -> Result<(), CliExit> {
       return Err(CliExit::usage("one of --message or --file is required"));
     }
   };
-  let result = client::post(
-    task_routes::SESSION_MESSAGE_PATH,
-    json!({
-      (task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD): args.target,
-      "content": content,
-      (task_routes::SESSION_MESSAGE_IDLE_FIELD): args.idle,
-    }),
-    None,
-    &[(422, EXIT_SEND_REFUSED)],
-  )?;
+  let mut body = json!({
+    (task_routes::SESSION_MESSAGE_TARGET_SESSION_ID_FIELD): args.target,
+    "content": content,
+  });
+  if args.no_wake {
+    body[task_routes::SESSION_MESSAGE_NO_WAKE_FIELD] = json!(true);
+  }
+  let result = client::post(task_routes::SESSION_MESSAGE_PATH, body, None, &[(422, EXIT_SEND_REFUSED)])?;
   json_out::print_result(&result);
   Ok(())
 }

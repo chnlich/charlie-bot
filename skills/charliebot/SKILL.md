@@ -148,6 +148,7 @@ A spec for one of the kinds of work listed under Requester Words in `charliebot 
   session detail and listing rows carry `pending_trigger_count` and `next_trigger_at`.
 - A `charliebot session send` message stays pending until the current run ends.
 - A pending message can start one extra work run after review.
+- A `charliebot session send --no-wake` message starts no run: the worker's next run from any other cause reads it.
 - The backend that `delegate` resolves runs every work run of the worker session, including follow-up runs that pending input starts. The worker session task record keeps that backend. See `charliebot delegate --help`, Backend selection.
 
 ### Validate spec-embedded tests and patches outside the repo first

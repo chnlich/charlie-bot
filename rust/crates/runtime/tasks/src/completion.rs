@@ -1566,7 +1566,7 @@ impl TaskCompletion {
       if let Some(replay) = self.replay_input_ack(session_id, request_id)? {
         return Ok(replay);
       }
-      let pending = self.dispatcher()?.pending_inputs(session_id)?;
+      let pending = self.dispatcher()?.all_pending_inputs(session_id)?;
       let acknowledged = self.store().facts_of(session_id)?.confirmed_input_ids;
       let pending_ids =
         pending.iter().filter_map(|event| event.get("id").and_then(CompactValue::as_str)).collect::<HashSet<_>>();

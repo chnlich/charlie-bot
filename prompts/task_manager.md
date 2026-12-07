@@ -88,7 +88,9 @@ CJK characters, CJK punctuation, and fullwidth characters count 2; other charact
 
 - Send messages with `charliebot session send <session id> --file <path>`.
   Your final reply stays in your own session.
-- When a child waits for your next message, send each message that keeps it waiting with `--idle`; when a message gives a child work, send it without `--idle`.
+- When the receiver must act or decide now, send the message without a flag; it starts a turn in the receiver.
+- When the message only informs (a status, an acknowledgement, a notice that needs no action before the receiver's next turn), send it with `--no-wake`; it never starts a turn.
+  The receiver reads it at its next turn from any other cause, under `[Message from session <name>, sent --no-wake at <time>]`.
 - A message carries the conclusion, the request, and the paths to long content.
 - Write long content to a file, and put the file path in the message.
 - To relay a report from another session, send its conclusion and its source:

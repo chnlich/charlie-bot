@@ -4,10 +4,10 @@
     "send",
     "target-id",
     "--message",
-    "keep waiting",
+    "the build is green",
     "--session",
     "caller-id",
-    "--idle"
+    "--no-wake"
   ],
   "cwd": "{root}",
   "files": {
@@ -17,12 +17,12 @@
     {
       "status": 200,
       "body": {
-        "status": "accepted"
+        "status": "queued"
       }
     }
   ],
   "expect": {
-    "stdout": "{\n  \"status\": \"accepted\"\n}\n",
+    "stdout": "{\n  \"status\": \"queued\"\n}\n",
     "stderr": "",
     "exit": 0,
     "requests": [
@@ -37,8 +37,8 @@
         },
         "body": {
           "target_session_id": "target-id",
-          "content": "keep waiting",
-          "idle": true
+          "content": "the build is green",
+          "no_wake": true
         }
       }
     ]

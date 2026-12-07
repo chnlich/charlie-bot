@@ -57,7 +57,7 @@ Finish the landing steps that the task spec names; they deliver your work to the
 If the task spec names no landing steps, stop after your commit and report the commit and its branch.
 The reported branch keeps the commit after the worktree is removed.
 <!-- section: workflow_quick_edit -->
-Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. No reviewer runs; the orchestrator handles landing onto the base branch.
+Stop after your commit and any such task-spec step: do not rebase, merge into or push the base branch, or remove the worktree. No reviewer run and no landing follow this run: report the commit and its branch.
 <!-- section: workflow_script_run_bindings -->
 A dedicated git worktree is provided as your isolated sandbox.
 - Branch: `{{branch_name}}` (from {{base_branch_origin}})

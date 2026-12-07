@@ -1083,8 +1083,13 @@ fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
     .with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// The log scale of a production home: each event log is written at its planned size.
+pub(crate) const PRODUCTION_LOG_SCALE: f64 = 1.0;
+
 /// Writes a task-tree home of `sessions` sessions for `seed` into `staging`, whose final path is `home`. Returns the
-/// total event-log bytes.
+/// total event-log bytes. `log_scale` multiplies the planned size of each event log that is written; the plan, its
+/// parents, keeps and archives still follow the planned sizes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_home(
   staging: &Path,
   home: &Path,
@@ -1093,6 +1098,7 @@ pub(crate) fn write_home(
   language: Language,
   shape: Shape,
   data_version: DataVersion,
+  log_scale: f64,
 ) -> Result<u64> {
   let (mut rng, text, sizes) = session::planned_home(sessions, seed, language);
   let plan = HomePlan::new(&sizes, seed, language, shape)?;
@@ -1126,7 +1132,8 @@ pub(crate) fn write_home(
       .with_context(|| format!("cannot create {}", session_dir.display()))?;
     let final_text = format!("Checkpoint {id}: {}", text::phrase(&mut rng, language));
     let log_path = layout::chat_events_path(&session_dir);
-    let log = write_task_log(&log_path, &plan, index, *size, &mut rng, &text, &final_text)?;
+    let target = (*size as f64 * log_scale).round_ties_even() as u64;
+    let log = write_task_log(&log_path, &plan, index, target, &mut rng, &text, &final_text)?;
     let (archive_offset, live_bytes) =
       if session.archived { archive_prefix(&session_dir, log.bytes)? } else { (0, log.bytes) };
     let archive = session.archived.then(|| layout::archives_dir(&session_dir).join(ARCHIVE_FILE_NAME));

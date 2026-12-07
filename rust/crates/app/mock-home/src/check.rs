@@ -270,6 +270,7 @@ mod tests {
 
   use super::*;
   use crate::manifest::{ManifestCronTask, ManifestSession};
+  use crate::task_tree;
   use crate::{Language, Shape};
 
   /// A manifest of two sessions, `a` and `b`, that binds the fixture task `fixture` to `a`.
@@ -391,7 +392,10 @@ mod tests {
   fn a_task_tree_home_with_its_imported_chat_passes_the_session_count() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    crate::generate::generate(&home, 12, 1, Shape::TaskTree, Language::Mixed, crate::DATA_VERSION)
+    fs::create_dir(&home).expect("the home directory");
+    // The 12-session minimum plans one 144 MB log. At 1/1000 its largest log is 144 KB; the shape and the imported
+    // chat are the same.
+    task_tree::write_home(&home, &home, 12, 1, Language::Mixed, Shape::TaskTree, crate::DATA_VERSION, 1.0 / 1000.0)
       .expect("the task-tree home");
     let manifest = Manifest::read(&home).expect("the manifest");
     let unlisted = fs::read_dir(&home)

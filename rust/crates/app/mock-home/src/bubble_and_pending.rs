@@ -26,6 +26,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::USER;
 use charliebot_core::text_repr::sha256_hex;
+use charliebot_store::metadata::{ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD};
 use charliebot_store::{encode_line, layout};
 use chrono::TimeDelta;
 use serde_json::{Value, json};
@@ -96,12 +97,12 @@ fn metadata(session_id: &str, stamp: &str) -> Value {
     "backend": SESSION_BACKEND,
     "created_at": stamp,
     "updated_at": stamp,
-    "schema_version": 2,
-    "has_unread": false,
+    (SCHEMA_VERSION_FIELD): 2,
+    (HAS_UNREAD): false,
     "starred": false,
-    "task_parent_id": null,
+    (TASK_PARENT_ID_FIELD): null,
     "task": null,
-    "archive_offset": 0
+    (ARCHIVE_OFFSET): 0
   })
 }
 

@@ -66,9 +66,16 @@ pub fn generate(
       Shape::Default | Shape::View | Shape::Search => {
         write_home(&staging, &home, sessions, seed, shape, language, data_version)
       }
-      Shape::TaskTree | Shape::ServeTaskTree => {
-        task_tree::write_home(&staging, &home, sessions, seed, language, shape, data_version)
-      }
+      Shape::TaskTree | Shape::ServeTaskTree => task_tree::write_home(
+        &staging,
+        &home,
+        sessions,
+        seed,
+        language,
+        shape,
+        data_version,
+        task_tree::PRODUCTION_LOG_SCALE,
+      ),
     })
     .and_then(|total| {
       if data_version.seeds_usage_ledger() {

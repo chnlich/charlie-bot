@@ -1,0 +1,19 @@
+{
+  "argv": [
+    "session",
+    "send",
+    "target-id",
+    "--message",
+    "keep waiting",
+    "--session",
+    "caller-id",
+    "--idle"
+  ],
+  "cwd": "{root}",
+  "expect": {
+    "stdout": "",
+    "stderr": "error: unexpected argument '--idle' found\n\n  tip: a similar argument exists: '--file'\n\nUsage: charliebot session send --session <SESSION> <--message <MESSAGE>|--file <FILE>> <TARGET>\n\nFor more information, try '--help'.\n",
+    "exit": 2,
+    "requests": []
+  }
+}

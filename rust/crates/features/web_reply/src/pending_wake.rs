@@ -3,8 +3,7 @@
 //! A wake is a Waiting on you item, a bound scheduled task with a next fire, a pending trigger, or an open child that
 //! runs a run now or holds a wake itself. The reads run cheapest first and stop at the first wake: the turn input, then
 //! the session metadata, then the bound scheduled tasks (one read per check, owned by `features/cron`), then the
-//! triggers and the session tree. A turn whose inputs all come from its task parent, the newest marked idle, passes
-//! without a wake (`parent_idle`). A turn's first miss blocks with the check's text; a miss after a block in the same
+//! triggers and the session tree. A turn's first miss blocks with the check's text; a miss after a block in the same
 //! turn passes with a notice. The check reads only the turn's own events, so it keeps no state.
 
 use std::collections::HashSet;
@@ -23,7 +22,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::audit::web_turn_checks_apply;
-use crate::parent_idle;
 use crate::status_record::WAITING_FIELD;
 
 /// The check's name in the turn-end check list.
@@ -81,9 +79,6 @@ pub async fn check_pending_wake(features: &Arc<FeatureContext>, input: &TurnInpu
     wake_found(features, input).await?
   };
   if wake {
-    return Ok(CheckResult::Pass);
-  }
-  if parent_idle::turn_waits_for_parent(features, &input.session_id)? {
     return Ok(CheckResult::Pass);
   }
   if blocked_before(&input.turn) {
@@ -416,6 +411,20 @@ mod tests {
     let home = new_home();
     let root = home.manager("root", None).await;
     assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(BLOCK_REASON.to_string()));
+  }
+
+  /// A `--no-wake` message starts no turn, so a turn that claimed one was started by another input. The mark changes
+  /// nothing: the turn blocks without a wake and passes with one.
+  #[tokio::test]
+  async fn a_turn_that_claimed_a_no_wake_message_is_judged_as_any_other_turn() {
+    let home = new_home();
+    let root = home.manager("root", None).await;
+    let mut events = vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
+    events.extend(user_turn());
+    let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
+    assert_eq!(answer(&home, &input).await, CheckResult::Block(BLOCK_REASON.to_string()));
+    add_pending_trigger(&home, &root, "trigger-1");
+    assert_eq!(answer(&home, &input).await, CheckResult::Pass);
   }
 
   #[tokio::test]

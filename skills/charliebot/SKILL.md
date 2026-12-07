@@ -143,8 +143,12 @@ A spec for one of the kinds of work listed under Requester Words in `charliebot 
 - Later work runs and review runs read the spec from the worker session task record in `metadata.json`.
 - Editing one run copy changes that run only.
 - Delegate again to amend a worker that resumes after a trigger.
+- A worker that pauses on a trigger of its own sends its parent no notice. `charliebot session pending-triggers
+  --session <id>` prints a session's pending triggers (label, `created_at`, `fire_at`, targets) from the home; the
+  session detail and listing rows carry `pending_trigger_count` and `next_trigger_at`.
 - A `charliebot session send` message stays pending until the current run ends.
 - A pending message can start one extra work run after review.
+- A `charliebot session send --no-wake` message starts no run: the worker's next run from any other cause reads it.
 - The backend that `delegate` resolves runs every work run of the worker session, including follow-up runs that pending input starts. The worker session task record keeps that backend. See `charliebot delegate --help`, Backend selection.
 
 ### Validate spec-embedded tests and patches outside the repo first

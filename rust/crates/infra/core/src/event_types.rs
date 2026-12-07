@@ -89,9 +89,9 @@ pub const INPUT_ID: &str = "input_id";
 pub const FROM_SESSION: &str = "from_session";
 /// The display name of the session an `agent_message` came from.
 pub const FROM_SESSION_NAME: &str = "from_session_name";
-/// The key of an `agent_message` that its parent sent with `--idle`: the message keeps the target waiting for its next
-/// message. The pending-wake check reads it, and the route writes it only for the target's task parent.
-pub const IDLE: &str = "idle";
+/// The key of an input admitted without a wake (`no_wake: true`): it starts no turn, and the session's next turn
+/// claims it. `charliebot_tasks::dispatch::deferred_delivery` writes and reads it.
+pub const NO_WAKE: &str = "no_wake";
 /// The key of an `agent_message` block that marks the message as a nudge and names the event it nudges.
 pub const NUDGE_OF: &str = "nudge_of";
 /// The key of a thread platform block that holds the id of the message that mentioned the bot. The platform package

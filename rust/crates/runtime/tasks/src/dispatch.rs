@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use crate::turn_merge;
 
 mod closed_ancestor;
+pub mod deferred_delivery;
 
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
@@ -260,8 +261,13 @@ impl Dispatcher {
     Ok(())
   }
 
-  /// Return the task's currently pending input facts from the durable boundary and run records.
+  /// Return the pending inputs that ask for a turn: every pending input but the deferred ones (`deferred_delivery`).
   pub fn pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
+    Ok(deferred_delivery::waking(self.all_pending_inputs(session_id)?))
+  }
+
+  /// Return the task's currently pending input facts from the durable boundary and run records, deferred ones included.
+  pub fn all_pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
     let facts = self.store.node_state(session_id)?;
     let task = facts.task()?;
     if task.boundary_index.is_none() && task.imported_pending_ids.is_empty() {
@@ -314,7 +320,7 @@ impl Dispatcher {
     if state.runs.stop_requested(run_id, None) {
       return Err(StoreError::conflict(vec![format!("run {run_id} has a durable stop request; it never launches")]));
     }
-    let claimable = turn_merge::claimed_at_start(&self.pending_inputs(session_id)?);
+    let claimable = turn_merge::claimed_at_start(&self.all_pending_inputs(session_id)?);
     let batch = match input_ids {
       None => claimable,
       Some(input_ids) => {
@@ -482,7 +488,7 @@ impl Dispatcher {
       && run.input_event_ids.is_empty()
     {
       let pending = self
-        .pending_inputs(session_id)?
+        .all_pending_inputs(session_id)?
         .iter()
         .map(|event| event.get("id").and_then(CompactValue::as_str).map_or("None".to_string(), str::to_string))
         .collect::<HashSet<_>>();

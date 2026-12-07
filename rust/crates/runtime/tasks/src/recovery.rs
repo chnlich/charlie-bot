@@ -37,7 +37,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::sync::oneshot;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
-use crate::completion::{RunEnd, TaskCompletion};
+use crate::completion::TaskCompletion;
 use crate::dispatch::{self, Dispatcher};
 use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
 use crate::master_queue::{MasterQueue, SessionCallbacks};
@@ -1182,7 +1182,7 @@ async fn replay_followups_with_records(
         // interrupted run reports through the generic failure entry, never the next-backend retry.
         match outcome {
           RunOutcomeKind::Success => {
-            completion.replay_run_finished(session_id, &run.id).await?;
+            completion.after_run_finished(session_id, &run.id).await?;
             adapter.after_cold_read_run(&meta, run, outcome.as_str()).await?;
           }
           RunOutcomeKind::Failed => {
@@ -1198,11 +1198,11 @@ async fn replay_followups_with_records(
         continue;
       }
       if outcome == RunOutcomeKind::Success {
-        completion.replay_run_finished(session_id, &run.id).await?;
+        completion.after_run_finished(session_id, &run.id).await?;
         if meta.task.is_some()
           && spawner_prompt::reviewer_run_follows(meta.task.as_ref())
           && run.repo_path.is_some()
-          && completion.pause_delivery(session_id, &run.id, RunEnd::Replay).await?.is_none()
+          && completion.pause_delivery(session_id, &run.id)?.is_none()
           && review_facts.owes_review(task_facts.task_state == "open", run)
           && let crate::execution::ReviewSpawnOutcome::NoReviewer(reason) =
             adapter.maybe_spawn_review(session_id, run).await?
@@ -1230,7 +1230,7 @@ async fn replay_followups_with_records(
       }) {
         continue;
       }
-      adapter.after_review_run(&meta, run, outcome.as_str(), RunEnd::Replay, None, Vec::new()).await?;
+      adapter.after_review_run(&meta, run, outcome.as_str(), None, Vec::new()).await?;
     }
   }
   // Every follow-up has registered its review by now. A replay that crashed before a run's end reached the worktree

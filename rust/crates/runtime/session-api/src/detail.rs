@@ -830,6 +830,7 @@ fn pending_input_value(event: &Value) -> StoreResult<Value> {
     (ACTOR_FIELD): event.get(ACTOR_FIELD).cloned().unwrap_or(Value::Null),
     (SOURCE_SESSION_ID_FIELD): event.get(SOURCE_SESSION_ID_FIELD).cloned().unwrap_or(Value::Null),
     (event_types::FROM_SESSION_NAME): event.get(event_types::FROM_SESSION_NAME).cloned().unwrap_or(Value::Null),
+    (event_types::NO_WAKE): event.get(event_types::NO_WAKE).cloned().unwrap_or(Value::Null),
     "text": text,
   }))
 }
@@ -2115,6 +2116,22 @@ backends:
       crate::test_support::answer(pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id)).await).await;
     assert_eq!(second_status, StatusCode::OK);
     assert_eq!(features.store.history_work(), after_first);
+  }
+
+  /// An undelivered `--no-wake` message is listed with its mark, so a reader can tell it from an input that starts a turn.
+  #[tokio::test]
+  async fn pending_inputs_list_a_no_wake_message_with_its_mark() {
+    let (_home, features) = feature_context();
+    let profile = charliebot_store::metadata::TaskProfile::Manager;
+    let meta = crate::test_support::create_node(&features.store, "pending-inputs-held", None, profile).await;
+    let held = json!({"type": "agent_message", "content": "fyi", "from_session": "s", "no_wake": true});
+    features.store.append_chat_event(&meta.id, held).await.unwrap();
+    features.store.append_chat_event(&meta.id, json!({"type": "user", "content": "a question"})).await.unwrap();
+    let answer = pending_task_inputs(State(Arc::clone(&features)), AxumPath(meta.id)).await;
+    let (status, body) = crate::test_support::answer(answer).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"][0]["no_wake"], json!(true), "{body}");
+    assert_eq!(body["items"][1]["no_wake"], Value::Null, "{body}");
   }
 
   /// The /runs page of a session with no fact checkpoint reads from a cold event cache the page and run states a warm

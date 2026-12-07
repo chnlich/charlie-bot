@@ -10,6 +10,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
 use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
+use crate::delivery_mode::{self, Delivery};
 
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
@@ -399,6 +400,14 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
     }
     Err(error) => vec![format!("checking expected outputs failed: {error:#}")],
   };
+  if run.kind == RunKind::Review && delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch {
+    // The delegator reads this report, not the completion evidence, so the report states what the delivery left.
+    notes.push(format!(
+      "approved, not landed: the task spec declares branch delivery, so the reviewed task branch is published on \
+       origin and {} did not move",
+      meta.task.as_ref().and_then(|task| task.base_branch.as_deref()).unwrap_or("the base branch")
+    ));
+  }
   let paragraph = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
     Some(text) => first_paragraph(text).chars().take(600).collect::<String>(),
     None => {

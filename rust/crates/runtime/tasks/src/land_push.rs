@@ -1,9 +1,37 @@
-//! Task-branch push diagnostics, including a dry run with the same lease.
+//! Task-branch push diagnostics, including a dry run with the same lease, and the retry of a call whose connection to
+//! origin died.
 
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::git;
+
+/// How many times one fetch or task-branch push runs when each try ends on a dead connection.
+const TRANSPORT_ATTEMPTS: usize = 3;
+/// The pause between two tries of a call whose connection died.
+pub(crate) const TRANSPORT_RETRY_PAUSE: Duration = Duration::from_secs(5);
+
+/// Run a fetch or a task-branch push, again while it fails on a dead connection (`PushRejection::Transport`), up to
+/// `TRANSPORT_ATTEMPTS` tries. Both calls are safe to repeat: a fetch writes nothing on origin, and the task-branch
+/// push sends the same head under the same lease. Every other failure, a timeout included, returns at once, so a
+/// refusal is never retried and a slow origin costs one timeout. The push of the base branch never runs through here.
+pub(crate) async fn retry_dead_transport<Call, Run>(pause: Duration, mut call: Call) -> (bool, String, String)
+where
+  Call: FnMut() -> Run,
+  Run: Future<Output = (bool, String, String)>,
+{
+  let mut attempt = 1;
+  loop {
+    let (ok, stdout, stderr) = call().await;
+    if ok || attempt == TRANSPORT_ATTEMPTS || push_rejection_kind(&stderr) != PushRejection::Transport {
+      return (ok, stdout, stderr);
+    }
+    eprintln!("the connection to origin died (try {attempt} of {TRANSPORT_ATTEMPTS}): {}", stderr.trim());
+    attempt += 1;
+    tokio::time::sleep(pause).await;
+  }
+}
 
 pub(crate) async fn push_task_branch(
   worktree: &Path,
@@ -13,8 +41,9 @@ pub(crate) async fn push_task_branch(
   lease: &str,
   timeout: Duration,
 ) -> anyhow::Result<()> {
-  let (ok, stdout, stderr) =
-    git::git_output(worktree, &["push", lease, remote, refspec], timeout, "git push task branch").await;
+  let args = ["push", lease, remote, refspec];
+  let push = || git::git_output(worktree, &args, timeout, "git push task branch");
+  let (ok, stdout, stderr) = retry_dead_transport(TRANSPORT_RETRY_PAUSE, push).await;
   if ok {
     return Ok(());
   }
@@ -104,7 +133,53 @@ mod tests {
   use std::process::Command;
   use std::time::Duration;
 
-  use super::push_task_branch;
+  use super::{TRANSPORT_ATTEMPTS, push_task_branch, retry_dead_transport};
+
+  /// A call that fails with *stderr* on each of its first *failures* tries, then succeeds; returns the result and
+  /// the number of tries.
+  async fn tries(failures: usize, stderr: &str) -> ((bool, String, String), usize) {
+    let calls = std::cell::Cell::new(0);
+    let result = retry_dead_transport(Duration::ZERO, || {
+      calls.set(calls.get() + 1);
+      let failed = calls.get() <= failures;
+      async move {
+        if failed { (false, String::new(), stderr.to_string()) } else { (true, "done".to_string(), String::new()) }
+      }
+    })
+    .await;
+    (result, calls.get())
+  }
+
+  #[tokio::test]
+  async fn a_dead_connection_is_tried_again_and_a_later_success_is_the_result() {
+    let reset =
+      "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.";
+    let ((ok, stdout, _), calls) = tries(2, reset).await;
+    assert!(ok && stdout == "done", "the third try succeeds");
+    assert_eq!(calls, 3);
+  }
+
+  #[tokio::test]
+  async fn a_connection_that_stays_dead_ends_after_the_bounded_tries_with_gits_stderr() {
+    let ((ok, _, stderr), calls) = tries(usize::MAX, "fatal: the remote end hung up unexpectedly").await;
+    assert!(!ok);
+    assert_eq!(calls, TRANSPORT_ATTEMPTS);
+    assert_eq!(stderr, "fatal: the remote end hung up unexpectedly");
+  }
+
+  #[tokio::test]
+  async fn a_refusal_an_auth_failure_and_a_timeout_are_never_tried_again() {
+    for stderr in [
+      "remote: pre-receive hook declined\nerror: failed to push some refs",
+      "git@host: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+      "ssh: connect to host example.test port 22: Connection timed out",
+      "! [rejected] task -> task (non-fast-forward)",
+    ] {
+      let ((ok, _, kept), calls) = tries(usize::MAX, stderr).await;
+      assert!(!ok);
+      assert_eq!((calls, kept.as_str()), (1, stderr), "one try for: {stderr}");
+    }
+  }
 
   fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git").current_dir(dir).args(args).output().unwrap();

@@ -11,6 +11,8 @@ use anyhow::bail;
 use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_store::metadata::TaskSpec;
 
+use crate::delivery_mode::Delivery;
+
 const ROLE_TEXT: &str = "## Code Review\n\
 You are reviewing another worker's code changes.\n\
 - The repository guide is the repository's `CLAUDE.md` or `AGENTS.md` file and its `.claude/rules/` files.\n\
@@ -65,6 +67,13 @@ the delivery; `waiting` ends the run, and the wake the command registered carrie
 fix only the failures this diff causes and run the command again; report every other state as blocked and leave the \
 base branch untouched. A run that a trigger wake resumes runs this command before anything else.";
 
+const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
+declares `branch`, so this task delivers its branch and its base branch stays where it is. After a clean verdict, run \
+`charliebot land`: for this task it pushes the task branch to origin, records the reviewed commit, and writes nothing \
+to the base branch. Its JSON state `approved-not-landed` completes the delivery. Never push the base branch, and \
+never merge into it. When your verdict is not clean and you cannot fix the defect, do not run the command; end the run \
+blocked and name the defect.";
+
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 pub fn review_rules_text() -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
@@ -78,14 +87,22 @@ pub fn review_rules_text() -> String {
 
 /// The review prompt's numbered git steps for one run's branch, worktree and base (`review_numbered_steps`). Steps 9 to
 /// 11 depend on `work_commits`, the commit count the review run records: a review of a work run that delivered no
-/// commit only verifies, and a review of one that delivered commits fixes, commits and lands.
-pub fn review_numbered_steps(branch_name: &str, wt_path: &str, base_branch: &str, work_commits: u64) -> String {
+/// commit only verifies, and a review of one that delivered commits fixes, commits and delivers. The delivery step
+/// lands on the base, or for a task whose spec declares `branch` publishes the task branch (`delivery_mode`).
+pub fn review_numbered_steps(
+  branch_name: &str,
+  wt_path: &str,
+  base_branch: &str,
+  work_commits: u64,
+  delivery: Delivery,
+) -> String {
   let published = review_published_branch(base_branch);
   let landing = review_landing_target(base_branch);
+  let last_step = if delivery == Delivery::Branch { BRANCH_STEP } else { LAND_STEP };
   let delivery = if work_commits == 0 {
     vec![VERIFY_ONLY_STEP.to_string()]
   } else {
-    vec![FIX_STEP.to_string(), COMMIT_STEP.to_string(), LAND_STEP.to_string()]
+    vec![FIX_STEP.to_string(), COMMIT_STEP.to_string(), last_step.to_string()]
   };
   [
     format!("1. `cd {wt_path}`"),
@@ -172,7 +189,7 @@ mod tests {
 
   #[test]
   fn numbered_steps_end_with_the_fix_commit_and_landing_steps_when_the_work_committed() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 2);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 2, Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
     assert!(steps.iter().enumerate().all(|(index, step)| step.starts_with(&format!("{}.", index + 1))));
@@ -183,7 +200,7 @@ mod tests {
 
   #[test]
   fn numbered_steps_end_at_the_verify_step_when_the_work_delivered_no_commit() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 0);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 0, Delivery::Land);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 9);
     assert_eq!(steps[8], VERIFY_ONLY_STEP);
@@ -192,14 +209,29 @@ mod tests {
   }
 
   #[test]
+  fn a_branch_delivery_ends_with_the_branch_step_and_never_tells_the_reviewer_to_move_the_base() {
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", 2, Delivery::Branch);
+    let steps = numbered_steps(&rendered);
+    assert_eq!(steps.len(), 11);
+    assert_eq!(steps[8], FIX_STEP);
+    assert_eq!(steps[9], COMMIT_STEP);
+    assert_eq!(steps[10], BRANCH_STEP);
+    assert!(BRANCH_STEP.contains("approved-not-landed"), "the step names the state that completes the delivery");
+    assert!(BRANCH_STEP.contains("writes nothing to the base branch"), "the step says the base does not move");
+    assert!(!rendered.contains("landed-no-ci"), "no landing state of a base push is offered: {rendered}");
+    let verify = review_numbered_steps("task-1", "/wt", "origin/improve/x", 0, Delivery::Branch);
+    assert_eq!(numbered_steps(&verify).last(), Some(&VERIFY_ONLY_STEP));
+  }
+
+  #[test]
   fn rendered_review_prompt_never_stashes() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1) + &review_rules_text();
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1, Delivery::Land) + &review_rules_text();
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 
   #[test]
   fn landing_step_covers_a_non_default_base_and_a_forbidden_landing() {
-    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1);
+    let rendered = review_numbered_steps("task-1", "/wt", "origin/main", 1, Delivery::Land);
     let step = rendered.lines().find(|line| line.starts_with("11. ")).expect("step 11 renders");
     assert!(step.contains("default branch"), "the step names the default branch: {step}");
     assert!(step.contains("opens no PR"), "the step says a non-default base opens no PR: {step}");

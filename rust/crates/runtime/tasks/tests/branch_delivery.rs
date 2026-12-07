@@ -1,0 +1,240 @@
+//! A repo implement task whose spec declares `## Delivery` `- branch`: the review prompt, the completion on an
+//! approved published branch, the replay after a restart, and the blocked report without an approval.
+
+#[allow(dead_code)]
+mod process_guard;
+mod recovery_support;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use charliebot_core::event_types;
+use charliebot_store::control_events;
+use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
+use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
+use charliebot_tasks::branch_delivery;
+use charliebot_tasks::land::{LandOptions, STATE_APPROVED_NOT_LANDED};
+use process_guard::ProcessGroupGuard;
+use recovery_support::{Stack, SyntheticRepo, result_script, script_option, synthetic_run, task_spec_markdown};
+use serde_json::{Value, json};
+
+const ACCESS_KEY: &str = "synthetic-access-key";
+const TEST_DEADLINE: Duration = Duration::from_secs(120);
+
+/// A spec that declares the branch delivery.
+fn branch_spec() -> String {
+  format!("{}\n## Delivery\n- branch\n", task_spec_markdown("add marker"))
+}
+
+fn branch_task(repo: &Path) -> TaskSpec {
+  TaskSpec {
+    goal: branch_spec(),
+    repo_path: Some(repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    task_type: Some(TaskType::Implement),
+    ..TaskSpec::default()
+  }
+}
+
+fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
+  let output = Command::new("git").arg("-C").arg(cwd).args(args).output()?;
+  anyhow::ensure!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+  Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+async fn settle(awaited: &str, mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+  let deadline = Instant::now() + TEST_DEADLINE;
+  while !condition()? {
+    anyhow::ensure!(Instant::now() < deadline, "{awaited} did not hold before the test deadline");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  Ok(())
+}
+
+async fn wait_for_run(stack: &Stack, guard: &ProcessGroupGuard, session: &str, run: &str) -> anyhow::Result<()> {
+  let mut tracked = false;
+  settle(&format!("the end of run {run}"), || {
+    if !tracked && let Some(pid) = stack.store().read_run_sync(session, run)?.and_then(|record| record.pid) {
+      guard.track(pid);
+      tracked = true;
+    }
+    Ok(run_records::terminal_outcome(&stack.run_events(session)?, run)? == Some(RunOutcomeKind::Success))
+  })
+  .await
+}
+
+fn child_reports(stack: &Stack, parent_id: &str) -> anyhow::Result<Vec<Value>> {
+  Ok(
+    stack
+      .run_event_values(parent_id)?
+      .into_iter()
+      .filter(|event| event["type"].as_str() == Some(event_types::CHILD_REPORT))
+      .collect(),
+  )
+}
+
+/// The work run on *worktree*'s branch and its review run, both ended with success and no driver in this process: the
+/// state a server restart finds when it replays the review's end.
+async fn register_ended_work_and_review(
+  stack: &Stack,
+  worker_id: &str,
+  repo: &SyntheticRepo,
+  branch: &str,
+  worktree: &Path,
+) -> anyhow::Result<()> {
+  let work = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.to_string()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    ..synthetic_run(worker_id, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(work, &branch_spec()).await?;
+  stack.record_terminal(worker_id, "run-work", RunOutcomeKind::Success).await?;
+  let review = RunRecord {
+    backend: Some("fake2".to_string()),
+    model: Some("fake2-model".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(worker_id, "review-run", RunKind::Review)
+  };
+  stack.register(review).await?;
+  stack.record_terminal(worker_id, "review-run", RunOutcomeKind::Success).await?;
+  let events = stack.store().run_dir(worker_id, "review-run").join(run_records::RUN_EVENTS_NAME);
+  fs::write(events, format!("{}\n", json!({"type": "result", "result": "review ok"})))?;
+  Ok(())
+}
+
+/// The review run's `charliebot land` call of a branch delivery, made through the entry the CLI calls. The replay
+/// after it completes the task on the approved branch, the base stays where it was, and a second replay adds nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_approved_branch_delivery_completes_without_moving_the_base_and_replays_once() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  // The landing venue reads an owner/repo path from origin's URL, which a bare directory path does not carry.
+  git(&repo.repo, &["remote", "set-url", "origin", &format!("file://{}", repo.origin.display())])?;
+  let stack = Stack::start("exit 0").await?;
+  fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let branch = "task/branch-delivery";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
+  let commit = git(&worktree, &["rev-parse", "HEAD"])?;
+  let main_tip = git(&repo.origin, &["rev-parse", "refs/heads/main"])?;
+  register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+
+  let record =
+    branch_delivery::deliver(&stack.features.registry, stack.home.path(), &worker.id, &LandOptions::default()).await?;
+  assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_APPROVED_NOT_LANDED, commit.as_str()));
+
+  stack.node_pass(&worker.id).await?;
+  settle("the completed task", || Ok(stack.store().task_state(&worker.id)? == "completed")).await?;
+  let close = stack
+    .run_event_values(&worker.id)?
+    .into_iter()
+    .find(|event| event["type"].as_str() == Some(event_types::TASK_CLOSED))
+    .context("the delivery closes the task")?;
+  let refs: Vec<&str> = close["result_refs"].as_array().context("refs")?.iter().filter_map(Value::as_str).collect();
+  assert!(refs.contains(&format!("approved:origin/{branch}@{commit}").as_str()), "{refs:?}");
+  assert!(!refs.iter().any(|value| value.starts_with("landed:")), "a branch delivery claims no landing: {refs:?}");
+  assert_eq!(git(&repo.origin, &["rev-parse", "refs/heads/main"])?, main_tip, "the base branch does not move");
+  assert_eq!(git(&repo.origin, &["rev-parse", &format!("refs/heads/{branch}")])?, commit);
+  settle("the child report", || Ok(child_reports(&stack, &manager.id)?.len() == 1)).await?;
+  let report = &child_reports(&stack, &manager.id)?[0];
+  assert_eq!(report["outcome"], "completed");
+  let summary = report["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with("review ok\n"), "the review's conclusion leads: {summary}");
+  assert!(summary.contains("approved, not landed: the task spec declares branch delivery"), "{summary}");
+  assert!(summary.contains("published on origin and main did not move"), "{summary}");
+
+  // A second restart replays the same ended review run: the task is closed, so nothing is reported again.
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(child_reports(&stack, &manager.id)?.len(), 1);
+  assert_eq!(stack.store().task_state(&worker.id)?, "completed");
+  Ok(())
+}
+
+/// A review that ends without the `charliebot land` call approved nothing. A task branch that someone pushed is not
+/// an approval, so the replay reports blocked and names the missing record.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_delivery_without_the_reviews_approval_reports_blocked() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start("exit 0").await?;
+  stack.dispatch.set_executor(None);
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let branch = "task/branch-unapproved";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(charliebot_tasks::git::git_worktree_dir_name(branch));
+  repo.add_worktree(&worktree, branch)?;
+  git(&worktree, &["commit", "--allow-empty", "-m", "synthetic work commit"])?;
+  git(&worktree, &["push", "-q", "origin", branch])?;
+  register_ended_work_and_review(&stack, &worker.id, &repo, branch, &worktree).await?;
+
+  stack.node_pass(&worker.id).await?;
+
+  settle("the child report", || Ok(child_reports(&stack, &manager.id)?.len() == 1)).await?;
+  let report = &child_reports(&stack, &manager.id)?[0];
+  assert_eq!(report["outcome"], "blocked");
+  let summary = report["summary"].as_str().context("the report has a summary")?;
+  assert!(
+    summary.contains("the task spec declares branch delivery, and the task holds no approval record"),
+    "{summary}"
+  );
+  assert_ne!(stack.store().task_state(&worker.id)?, "completed");
+  Ok(())
+}
+
+/// A live review of a branch delivery gets the branch step as its delivery step, and no step that lands on the base.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyhow::Result<()> {
+  let repo = SyntheticRepo::create()?;
+  let control = tempfile::tempdir()?;
+  let gate = control.path().display();
+  let work = format!(
+    "touch '{gate}/started'; while [ ! -e '{gate}/release' ]; do /bin/sleep 0.01; done; {}",
+    result_script("implemented")
+  );
+  let stack = Stack::start_with(
+    vec![script_option("fake", &work), script_option("fake2", &result_script("review ok"))],
+    vec!["fake".to_string(), "fake2".to_string()],
+  )
+  .await?;
+  fs::write(stack.cfg.credentials_file(), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))?;
+  stack.dispatch.set_executor(None);
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(branch_task(&repo.repo))).await?;
+  let guard = ProcessGroupGuard::new();
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, &branch_spec()).await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+  settle("the gated work run's start", || Ok(control.path().join("started").exists())).await?;
+  let worktree = stack
+    .store()
+    .read_run_sync(&worker.id, "run-work")?
+    .and_then(|run| run.worktree_path)
+    .context("the work run has a worktree")?;
+  git(Path::new(&worktree), &["commit", "--allow-empty", "-m", "synthetic work"])?;
+  fs::write(control.path().join("release"), "release")?;
+  wait_for_run(&stack, &guard, &worker.id, "run-work").await?;
+  let review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
+  settle("the review run", || Ok(stack.store().read_run_sync(&worker.id, &review_id)?.is_some())).await?;
+  wait_for_run(&stack, &guard, &worker.id, &review_id).await?;
+
+  let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_id).join("launch_prompt.md"))?;
+  assert!(prompt.contains("so this task delivers its branch and its base branch stays where it is"), "{prompt}");
+  assert!(prompt.contains("`approved-not-landed` completes the delivery"), "{prompt}");
+  assert!(!prompt.contains("`landed` and `landed-no-ci` complete"), "no base landing is offered: {prompt}");
+  Ok(())
+}

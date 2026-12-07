@@ -34,7 +34,9 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
    An ungated one-commit landing accepts these values and leaves them unused, except that a diff that changes a web page
    checks its body as below. When the base is the default branch and declares a `pull_request` workflow, the command moves the base only when its CI gate passes on the landed commit. When that
    gate does not apply, the landing does not wait for CI and reports `landed-no-ci`. `landed` and `landed-no-ci` exit
-   0 and leave the task branch's PR merged or closed. `waiting` (exit 8) means the queued command owns the rest of the
+   0 and leave the task branch's PR merged or closed. A task whose spec declares `## Delivery` with `- branch` does
+   not land: the same command pushes the reviewed task branch, reports `approved-not-landed` (exit 0) and writes
+   nothing to the base, and the task completes on that published commit. `waiting` (exit 8) means the queued command owns the rest of the
    landing and wakes the session with its result. The command works in a scratch worktree of its own, so edits and
    commits in the session's worktree do not stop it; only a later `land` call with a new head replaces it. Every other
    state leaves the change unlanded and names what holds it. Before any push, a diff that changes a web page (a file

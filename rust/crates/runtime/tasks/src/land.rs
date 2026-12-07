@@ -80,9 +80,10 @@ mod squash;
 pub(crate) use ci_gate::CiSnapshot;
 pub use ci_gate::{CheckRow, CiVerdict, NOT_STARTED_SECS, TIMEOUT_SECS};
 pub use shared::LandOptions;
+pub(crate) use shared::TaskLanding;
 use shared::{
-  GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, TaskLanding, commits_ahead,
-  gh_json, gh_stdout, resolve_pr_text,
+  GIT_PUSH_TIMEOUT, GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json, gh_stdout,
+  resolve_pr_text,
 };
 
 /// The landing record's file beside a task session's `metadata.json` (`LANDING_FILE_NAME`).
@@ -99,6 +100,8 @@ const PR_MERGE_POLL: Duration = Duration::from_secs(2);
 
 pub const STATE_LANDED: &str = "landed";
 pub const STATE_LANDED_NO_CI: &str = "landed-no-ci";
+/// The record state of a branch delivery (`branch_delivery`): the reviewed branch is on origin, the base is unmoved.
+pub const STATE_APPROVED_NOT_LANDED: &str = "approved-not-landed";
 pub const STATE_WAITING: &str = "waiting";
 pub const STATE_REBASE_CONFLICT: &str = "rebase-conflict";
 pub const STATE_CI_FAILED: &str = "ci-failed";
@@ -129,6 +132,7 @@ pub struct LandingRecord {
 pub enum LandState {
   Landed,
   LandedNoCi,
+  ApprovedNotLanded,
   Waiting,
   RebaseConflict,
   CiFailed,
@@ -142,6 +146,7 @@ impl LandState {
     match self {
       Self::Landed => STATE_LANDED,
       Self::LandedNoCi => STATE_LANDED_NO_CI,
+      Self::ApprovedNotLanded => STATE_APPROVED_NOT_LANDED,
       Self::Waiting => STATE_WAITING,
       Self::RebaseConflict => STATE_REBASE_CONFLICT,
       Self::CiFailed => STATE_CI_FAILED,
@@ -156,7 +161,7 @@ impl LandState {
   /// call that printed no state exits 1, and `waiting` must not read as that.
   pub fn exit_code(self) -> i32 {
     match self {
-      Self::Landed | Self::LandedNoCi => 0,
+      Self::Landed | Self::LandedNoCi | Self::ApprovedNotLanded => 0,
       Self::Waiting => 8,
       Self::RebaseConflict => 3,
       Self::CiFailed => 4,
@@ -174,6 +179,7 @@ impl TryFrom<&str> for LandState {
     match state {
       STATE_LANDED => Ok(Self::Landed),
       STATE_LANDED_NO_CI => Ok(Self::LandedNoCi),
+      STATE_APPROVED_NOT_LANDED => Ok(Self::ApprovedNotLanded),
       STATE_WAITING => Ok(Self::Waiting),
       STATE_REBASE_CONFLICT => Ok(Self::RebaseConflict),
       STATE_CI_FAILED => Ok(Self::CiFailed),
@@ -423,7 +429,7 @@ async fn blob_at(worktree: &Path, sha: &str, path: &str) -> anyhow::Result<Vec<u
 /// base ref declares `dev/check-skills-host-leak.sh`, the same stage also verifies the configured hooks path and
 /// runs the scanner's leak rules — the local host patterns over every text and identity, and the generic rules
 /// over the messages, PR text and designated doc blobs. Any refusal stops the call before a byte leaves the host.
-async fn outbound_checks(
+pub(crate) async fn outbound_checks(
   home: &Path,
   worktree: &Path,
   repo_path: &Path,
@@ -1401,16 +1407,17 @@ async fn carry_view_trailers(worktree: &Path, views: &[String]) -> anyhow::Resul
   Ok(())
 }
 
-async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
-  let (ok, _, err) =
-    git::git_stdout(worktree, &["fetch", REMOTE_NAME, published], GIT_WRITE_TIMEOUT, "git fetch").await;
+pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
+  let args = ["fetch", REMOTE_NAME, published];
+  let fetch = || git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git fetch");
+  let (ok, _, err) = crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
   if !ok {
     anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }
   Ok(())
 }
 
-async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
+pub(crate) async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
   git::git_rev_parse(worktree, "HEAD")
     .await
     .ok_or_else(|| anyhow::anyhow!("HEAD does not resolve in {}", worktree.display()))
@@ -1463,7 +1470,7 @@ enum RebaseStep {
 /// `--force-with-lease=refs/heads/<branch>:`. The empty expected value means the ref must not exist on
 /// origin; without it, git falls back to the local `refs/remotes/origin/<branch>`, which still holds the
 /// merged tip and makes the push fail as `stale info`.
-async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
+pub(crate) async fn push_task_branch(ctx: &TaskLanding, branch: &str) -> anyhow::Result<()> {
   let lease = if origin_has_branch(ctx, branch).await? {
     let (fetched, _, fetch_err) =
       git::git_stdout(&ctx.worktree, &["fetch", REMOTE_NAME, branch], GIT_WRITE_TIMEOUT, "git fetch task branch").await;
@@ -1582,7 +1589,7 @@ fn carried_pushed_at(prev: Option<&LandingRecord>, sha: &str, now: &str) -> Opti
   }
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
   OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
 }
 
@@ -1600,7 +1607,7 @@ pub fn read_landing_record(session_dir: &Path) -> anyhow::Result<Option<LandingR
 
 /// Writes the landing record whole: a queued command reads it while `land` may write it, so the text is staged under a
 /// fresh name and renamed over the record in one step.
-fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
+pub(crate) fn write_landing_record(session_dir: &Path, record: &LandingRecord) -> anyhow::Result<()> {
   let path = session_dir.join(LANDING_FILE_NAME);
   let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
   fsutil::atomic_write_text(&path, &text).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))

@@ -36,13 +36,10 @@ use serde_json::{Value, json};
 
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 use crate::recording::{self, RecordingBackendFactory};
 use crate::recordings;
 use crate::wav;
-
-/// The recording's device facts. The browser sends them as the upload form's `devices` field and as the relay's
-/// end frame. `voice_transcribed` logs them under these names.
-pub const DEVICE_CAPTURE_SETTINGS_FIELD: &str = "capture_settings";
 
 pub(crate) const DEVICE_FIELDS: &[&str] =
   &["input_device", DEVICE_CAPTURE_SETTINGS_FIELD, "output_device", "communications_output_device", "device_error"];

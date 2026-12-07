@@ -514,7 +514,8 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
     "audio_path_kind": audio.and_then(|audio| audio.get("path")),
     "backend": audio.and_then(|audio| audio.get("backend")),
     "input_device": devices.and_then(|devices| devices.get("input_device")),
-    (crate::DEVICE_CAPTURE_SETTINGS_FIELD): devices.and_then(|devices| devices.get(crate::DEVICE_CAPTURE_SETTINGS_FIELD)),
+    (crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD):
+      devices.and_then(|devices| devices.get(crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD)),
     "reached": startup.and_then(|startup| startup.get("reached")),
     "end": startup.and_then(|startup| startup.get("end")),
     "mic_permission": startup.and_then(|startup| startup.get("mic_permission")),

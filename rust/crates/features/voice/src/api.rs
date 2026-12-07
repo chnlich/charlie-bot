@@ -36,14 +36,13 @@ use serde_json::{Value, json};
 
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 use crate::recording::{self, RecordingBackendFactory};
 use crate::recordings;
 use crate::wav;
 
-/// The recording's device facts. The browser sends them as the upload form's `devices` field and as the relay's
-/// end frame. `voice_transcribed` logs them under these names.
 pub(crate) const DEVICE_FIELDS: &[&str] =
-  &["input_device", "capture_settings", "output_device", "communications_output_device", "device_error"];
+  &["input_device", DEVICE_CAPTURE_SETTINGS_FIELD, "output_device", "communications_output_device", "device_error"];
 
 const UPLOAD_FIELDS: &[Field] = &[
   Field::file("audio"),
@@ -173,7 +172,7 @@ const MAX_STARTUP_TEXT_CHARS: usize = 300;
 /// The device object the browser collected, the same five fields `voice_transcribed` logs.
 const STARTUP_DEVICE_FIELDS: &[BodyField] = &[
   BodyField::required("input_device", FieldType::NullableString),
-  BodyField::required("capture_settings", FieldType::Dictionary),
+  BodyField::required(DEVICE_CAPTURE_SETTINGS_FIELD, FieldType::Dictionary),
   BodyField::required("output_device", FieldType::NullableString),
   BodyField::required("communications_output_device", FieldType::NullableString),
   BodyField::required("device_error", FieldType::NullableString),
@@ -387,7 +386,7 @@ fn log_voice_startup(session_id: &str, startup: &VoiceStartup<'_>) {
     track_ready_state = %Nullable(startup.track_ready_state.map(cut_startup_text)),
     track_muted = %Nullable(startup.track_muted),
     input_device = %device("input_device"),
-    capture_settings = %device("capture_settings"),
+    capture_settings = %device(DEVICE_CAPTURE_SETTINGS_FIELD),
     output_device = %device("output_device"),
     communications_output_device = %device("communications_output_device"),
     device_error = %device("device_error"),
@@ -654,7 +653,7 @@ pub(crate) fn log_voice_transcribed(line: &Transcribed<'_>) {
     backend = line.produced_by,
     selected_backend,
     input_device = %device("input_device"),
-    capture_settings = %device("capture_settings"),
+    capture_settings = %device(DEVICE_CAPTURE_SETTINGS_FIELD),
     output_device = %device("output_device"),
     communications_output_device = %device("communications_output_device"),
     device_error = %device("device_error"),

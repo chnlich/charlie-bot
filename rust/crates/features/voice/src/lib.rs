@@ -4,6 +4,7 @@ mod api;
 mod audio;
 mod config;
 mod decode;
+mod device_fields;
 mod edit_list;
 mod entry;
 mod file;
@@ -16,5 +17,6 @@ mod transcription;
 mod turn;
 mod wav;
 
+pub use device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 pub use entry::register;
 pub use file::transcribe_file;

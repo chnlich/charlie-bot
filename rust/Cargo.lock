@@ -1237,6 +1237,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-cron",
+ "charliebot-host-auth",
  "charliebot-html",
  "charliebot-registry",
  "charliebot-session-api",

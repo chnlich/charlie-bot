@@ -37,6 +37,7 @@ mod timestamps;
 
 pub use config::check_labels;
 pub use entry::{READBACK_SUPERVISOR_ARG, readback_supervisor_entry, register};
+pub use sudo_store::DIR_NAME;
 
 /// The lock every test takes before it claims or holds the process-wide round slot.
 ///

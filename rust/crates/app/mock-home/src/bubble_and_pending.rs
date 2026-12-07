@@ -8,12 +8,12 @@
 //! numbered entry per comment (`buildClickMessage` in `web/static/js/comment_post.js`). It is the session's only chat
 //! line, a user message, and its path is a long synthetic artifact path that names the session.
 //!
-//! The badge counts the open requests in `<home>/.host_auth_requests/` (`sudo_api::home_pending_count`). The request is
-//! one `pending` record in the server's form (`SudoRecord`). Its expiry is set past the live window: a request expires
-//! `SUDO_REQUEST_TTL_SEC` after its creation, and the poller then wakes its session (`sudo_api::expire_due`). The
-//! directory is dot-prefixed, the seed's name for a profile directory that the trial copies by rule, as it copies
-//! `.cron.d`: a dot-prefixed directory of the seed root is not a session, so the trial's session copy skips it.
-//! `scripts/release/trial.sh` has no rule for this directory yet, so a trial that script builds shows no badge.
+//! The badge counts the open requests in the home's request directory, `charliebot_host_auth::DIR_NAME`
+//! (`sudo_api::home_pending_count`). The request is one `pending` record in the server's form (`SudoRecord`).
+//! Its expiry is set past the live window: a request expires `SUDO_REQUEST_TTL_SEC` after its creation, and the poller
+//! then wakes its session (`sudo_api::expire_due`). The directory has no dot prefix, so `copy_seed_sessions` in
+//! `scripts/release/trial.sh` copies it into the trial's sessions directory. That script has no rule for it, so a trial
+//! that script builds shows no badge.
 //!
 //! The session is written after the planned sessions and listed last in the manifest. The manifest's `session_count`
 //! counts it, as it counts every session directory; `Manifest::planned_count` takes it back out, so `reset` and
@@ -26,6 +26,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types::USER;
 use charliebot_core::text_repr::sha256_hex;
+use charliebot_host_auth::DIR_NAME;
 use charliebot_store::metadata::{ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD};
 use charliebot_store::{encode_line, layout};
 use chrono::TimeDelta;
@@ -34,8 +35,6 @@ use serde_json::{Value, json};
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
 use crate::{DataVersion, Shape};
 
-/// The directory of the request file at the home's root, in the profile directory's name with a leading dot.
-pub(crate) const REQUESTS_DIR: &str = ".host_auth_requests";
 /// The id of the open request: `sr_` and twelve lowercase hex digits, the form `sudo_request::is_valid_id` accepts.
 const REQUEST_ID: &str = "sr_6c1e2a9f0b37";
 /// The expiry of the open request: past the live window, so the request stays open for every trial.
@@ -106,9 +105,9 @@ fn metadata(session_id: &str, stamp: &str) -> Value {
   })
 }
 
-/// Writes the open request beside the staged sessions, in `REQUESTS_DIR`.
+/// Writes the open request beside the staged sessions, in `DIR_NAME`.
 fn write_open_request(staging: &Path, session_id: &str, stamp: &str) -> Result<()> {
-  let dir = staging.join(REQUESTS_DIR);
+  let dir = staging.join(DIR_NAME);
   fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
   let path = dir.join(format!("{REQUEST_ID}.json"));
   let body = serde_json::to_vec_pretty(&request_record(session_id, stamp))?;
@@ -189,7 +188,7 @@ mod tests {
     assert_eq!(metadata["id"], fixture.id.as_str());
     assert_eq!(metadata["profile"], "manager");
     assert_eq!(metadata["task"], Value::Null);
-    let request_path = staging.join(REQUESTS_DIR).join(format!("{REQUEST_ID}.json"));
+    let request_path = staging.join(DIR_NAME).join(format!("{REQUEST_ID}.json"));
     let request: Value = serde_json::from_slice(&fs::read(&request_path).unwrap()).unwrap();
     assert_eq!(request["status"], "pending");
     assert_eq!(request["session_id"], fixture.id.as_str());
@@ -204,7 +203,7 @@ mod tests {
     fs::create_dir_all(&staging).unwrap();
 
     assert!(write_session(DataVersion::V17, &staging).unwrap().is_none());
-    assert!(!staging.join(REQUESTS_DIR).exists());
+    assert!(!staging.join(DIR_NAME).exists());
     assert!(check_home(DataVersion::V17, Shape::Default).is_ok());
     assert!(check_home(DataVersion::V18, Shape::ServeTaskTree).is_ok());
     assert!(check_home(DataVersion::V18, Shape::Default).is_err());

@@ -22,6 +22,7 @@ charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-cron.workspace = true
 charliebot-html.workspace = true
+charliebot-host-auth.workspace = true
 charliebot-registry.workspace = true
 charliebot-session-api.workspace = true
 charliebot-store.workspace = true

@@ -19,6 +19,7 @@ use charliebot_core::paging;
 use charliebot_cron::TASKS_PATH;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
+use charliebot_store::metadata::read_metadata_value;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
@@ -144,9 +145,8 @@ fn search_match_set_ids(home: &Path, manifest: &Manifest) -> Result<HashSet<Stri
       continue;
     }
     let metadata_path = layout::metadata_path(&path);
-    let bytes = fs::read(&metadata_path).with_context(|| format!("cannot read {}", metadata_path.display()))?;
-    let metadata: Value =
-      serde_json::from_slice(&bytes).with_context(|| format!("{} is not JSON", metadata_path.display()))?;
+    let metadata =
+      read_metadata_value(&metadata_path).with_context(|| format!("cannot read {}", metadata_path.display()))?;
     if metadata["status"] == "archived" && metadata["name"].as_str().is_some_and(is_match_set_name) {
       ids.insert(id);
     }

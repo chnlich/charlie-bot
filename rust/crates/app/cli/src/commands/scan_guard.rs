@@ -1,4 +1,5 @@
-//! The `PreToolUse` hook for unbounded scans and new home-directory entries, for Claude Code and Codex.
+//! The `PreToolUse` hook for unbounded scans, new home-directory entries and virtualenvs or caches under tmpfs, for
+//! Claude Code and Codex. The tmpfs rule is `tmp_env`, which reads a Bash command's environment and paths.
 //! A refused scan is one of six shell-level forms. One is one process per session directory.
 //! Another is a search from `/`, `/home` or the home directory that neither limits depth nor
 //! prunes the session store. A third is a recursive search of the session store or a parent of
@@ -11,9 +12,12 @@
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
 
+mod command;
 mod home_output;
+mod lex;
 mod shell;
 mod ssh_gpu;
+mod tmp_env;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -170,6 +174,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       .get("cwd")
       .and_then(Value::as_str)
       .ok_or_else(|| "Bash hook input must include a string cwd".to_string())?;
+    if let Some(reason) = tmp_env::refusal(command, cwd) {
+      return Ok(Some(reason));
+    }
     let forms = scan_forms(command, cwd)?;
     Ok(forms.first().map(|form| form.reason().to_string()))
   })

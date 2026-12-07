@@ -132,7 +132,8 @@ Write each path under the profile home as `$CHARLIEBOT_HOME/<path>`.
 <!-- section: remote_scratch -->
 ## Remote Scratch
 Place local outputs by their required lifetime:
-- Put disposable files in `/tmp`.
+- Put small disposable files (scratch files, logs, and test temporary directories) in `/tmp`.
+- Put virtual environments and package or tool caches in `~/scripts/<YYYYMMDD>_<slug>/`, `~/tools/`, or the tool's default cache location, outside `/tmp` and other tmpfs paths.
 - Put files kept for a few days in `~/scripts/<YYYYMMDD>_<slug>/`.
 - Put files kept long term in the session directory.
 

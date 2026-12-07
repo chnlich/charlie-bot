@@ -7,13 +7,15 @@
 //! and every arm body are read.
 
 /// Stands in for a substitution inside a word, so a word that runs one is never empty.
-const SUBSTITUTION: char = '\u{2}';
+pub(super) const SUBSTITUTION: char = '\u{2}';
 
 /// One simple command: its words from the first word on, and the text on its stdin when it has a heredoc or here-string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
   pub words: Vec<String>,
   pub stdin: Option<String>,
+  /// The nested subshells this command runs in. A fresh id marks each parenthesized or substituted command list.
+  pub scope: Vec<usize>,
 }
 
 /// Every simple command in `text`, substitutions and subshells included, in the order each one ends.
@@ -66,6 +68,8 @@ struct Lexer {
   pending: Pending,
   heredocs: Vec<Heredoc>,
   cases: Vec<CaseArm>,
+  scope: Vec<usize>,
+  next_scope_id: usize,
 }
 
 impl Lexer {
@@ -83,6 +87,8 @@ impl Lexer {
       pending: Pending::Word,
       heredocs: Vec::new(),
       cases: Vec::new(),
+      scope: Vec::new(),
+      next_scope_id: 1,
     }
   }
 
@@ -101,6 +107,12 @@ impl Lexer {
   fn fresh_id(&mut self) -> usize {
     let id = self.next_id;
     self.next_id += 1;
+    id
+  }
+
+  fn fresh_scope_id(&mut self) -> usize {
+    let id = self.next_scope_id;
+    self.next_scope_id += 1;
     id
   }
 
@@ -157,7 +169,7 @@ impl Lexer {
     let words = std::mem::take(&mut self.words);
     let stdin = self.stdin.take();
     if !words.is_empty() {
-      self.done.push((self.id, Command { words, stdin }));
+      self.done.push((self.id, Command { words, stdin, scope: self.scope.clone() }));
     }
     self.id = self.fresh_id();
   }
@@ -222,6 +234,8 @@ impl Lexer {
         '(' => {
           self.end_simple();
           depth += 1;
+          let scope = self.fresh_scope_id();
+          self.scope.push(scope);
         }
         ')' => {
           self.finish_word();
@@ -232,6 +246,7 @@ impl Lexer {
           self.end_simple();
           if depth > 0 {
             depth -= 1;
+            self.scope.pop().expect("a parenthesized command has a scope");
           } else if close == Some(')') {
             if !self.cases.is_empty() {
               return Err("the text ends before `esac`".to_string());
@@ -335,6 +350,9 @@ impl Lexer {
     let saved_pending = std::mem::replace(&mut self.pending, Pending::Word);
     let saved_heredocs = std::mem::take(&mut self.heredocs);
     let saved_cases = std::mem::take(&mut self.cases);
+    let saved_scope = self.scope.clone();
+    let scope = self.fresh_scope_id();
+    self.scope.push(scope);
     self.id = self.fresh_id();
     let result = self.list(Some(close));
     self.id = saved_id;
@@ -345,6 +363,7 @@ impl Lexer {
     self.pending = saved_pending;
     self.heredocs = saved_heredocs;
     self.cases = saved_cases;
+    self.scope = saved_scope;
     result
   }
 
@@ -477,6 +496,8 @@ impl Lexer {
   /// Reads the substitutions of an unquoted heredoc body, whose quotes are text. Their commands join this list.
   fn expansions(&mut self, body: &str) -> Result<(), String> {
     let mut inner = Lexer::new(body, self.next_id);
+    inner.next_scope_id = self.next_scope_id;
+    inner.scope = self.scope.clone();
     while let Some(character) = inner.bump() {
       match character {
         '\\' => {
@@ -491,6 +512,7 @@ impl Lexer {
       }
     }
     self.next_id = inner.next_id;
+    self.next_scope_id = inner.next_scope_id;
     self.done.extend(inner.done);
     Ok(())
   }

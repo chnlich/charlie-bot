@@ -9,7 +9,6 @@
 //! remote shell reads it.
 
 mod command;
-mod lex;
 #[cfg(test)]
 mod tests;
 
@@ -20,12 +19,8 @@ use charliebot_core::home::explicit_charliebot_home;
 use charliebot_core::paths;
 use charliebot_tasks::ssh_gpu_guard::{CONFIG_SECTION, SshGpuGuardConfig};
 
-use command::{Invocation, base_name};
-use lex::Command;
-
-/// The short ssh options that take no argument, and those that take one. ssh reads them as getopt does.
-const SSH_FLAG_OPTIONS: &str = "1246AaCfGgKkMNnqsTtVvXxYy";
-const SSH_ARG_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+use super::command::{self as words, Invocation, base_name, ssh_call, ssh_host};
+use super::lex::{self, Command};
 
 /// The refusal text for a command that the guard refuses, or `None` when the guard lets it run. An unconfigured guard
 /// lets every command run. A config that fails to load, or a command that does not read, refuses the command with the
@@ -115,7 +110,7 @@ impl Guard<'_> {
     host: Option<&str>,
     inherited_env: &[(String, String)],
   ) -> Result<Option<Found>, String> {
-    let invocation = command::unwrap(&command.words)?;
+    let invocation = words::unwrap(&command.words)?;
     if invocation.argv.first().is_some_and(|name| base_name(name) == "ssh") {
       return self.check_ssh(&invocation.argv[1..], command.stdin.as_deref());
     }
@@ -126,12 +121,12 @@ impl Guard<'_> {
     {
       return Ok(Some(found));
     }
-    if let Some(text) = command::nested_text(&invocation.argv)
+    if let Some(text) = words::nested_text(&invocation.argv)
       && let Some(found) = self.check_text_with_env(&text, host, &child_env)?
     {
       return Ok(Some(found));
     }
-    let runs_shell = invocation.argv.first().is_some_and(|name| command::SHELLS.contains(&base_name(name)));
+    let runs_shell = invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
     match command.stdin.as_deref() {
       Some(script) if runs_shell => self.check_text_with_env(script, host, &child_env),
       _ => Ok(None),
@@ -151,8 +146,8 @@ impl Guard<'_> {
     let mut stdin_attached = false;
     if stdin.is_some() {
       for remote_command in remote_commands.iter_mut().rev() {
-        let invocation = command::unwrap(&remote_command.words)?;
-        let runs_shell = invocation.argv.first().is_some_and(|name| command::SHELLS.contains(&base_name(name)));
+        let invocation = words::unwrap(&remote_command.words)?;
+        let runs_shell = invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
         if runs_shell {
           remote_command.stdin = stdin.map(str::to_string);
           stdin_attached = true;
@@ -176,7 +171,7 @@ impl Guard<'_> {
   fn check_gpu(&self, invocation: &Invocation, host: &str, inherited_env: &[(String, String)]) -> Option<Found> {
     let mut assignments = inherited_env.to_vec();
     assignments.extend(invocation.env.iter().cloned());
-    assignments.extend(command::export_assignments(&invocation.argv));
+    assignments.extend(words::export_assignments(&invocation.argv));
     if let Some(trigger) = command::selected_gpus(&assignments) {
       return Some(Found { host: host.to_string(), trigger });
     }
@@ -185,45 +180,4 @@ impl Guard<'_> {
     }
     command::gpu_launch(&invocation.argv, self.launchers).map(|trigger| Found { host: host.to_string(), trigger })
   }
-}
-
-/// The destination and the remote words of one ssh call. ssh reads its options among its words, as getopt does, so the
-/// first word that is not an option is the destination and the words after it are the remote command. An option that
-/// the guard does not know is an error, since its argument could hide the destination.
-fn ssh_call(args: &[String]) -> Result<Option<(String, Vec<String>)>, String> {
-  let mut positional = Vec::new();
-  let mut index = 0;
-  let mut options_done = false;
-  while let Some(arg) = args.get(index) {
-    index += 1;
-    if options_done || !arg.starts_with('-') || arg == "-" {
-      positional.push(arg.clone());
-      continue;
-    }
-    if arg == "--" {
-      options_done = true;
-      continue;
-    }
-    let flags = &arg[1..];
-    for (at, flag) in flags.char_indices() {
-      if SSH_FLAG_OPTIONS.contains(flag) {
-        continue;
-      }
-      if SSH_ARG_OPTIONS.contains(flag) {
-        if at + flag.len_utf8() == flags.len() {
-          index += 1;
-        }
-        break;
-      }
-      return Err(format!("ssh option -{flag} is not in the guard's option table"));
-    }
-  }
-  let mut words = positional.into_iter();
-  Ok(words.next().map(|destination| (destination, words.collect())))
-}
-
-/// The host of an ssh destination: `user@host`, with `[...]` around an IPv6 address removed.
-fn ssh_host(destination: &str) -> &str {
-  let host = destination.rsplit_once('@').map_or(destination, |(_, host)| host);
-  host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host)
 }

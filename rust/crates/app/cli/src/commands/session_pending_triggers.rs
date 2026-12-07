@@ -63,6 +63,7 @@ mod tests {
       fired_at: None,
       watch_targets: Vec::new(),
       fire_reason: None,
+      renewed_at: Vec::new(),
     }
   }
 

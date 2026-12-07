@@ -7,9 +7,11 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use charliebot_core::event_types;
+use charliebot_store::layout;
 use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_records;
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
@@ -46,6 +48,25 @@ pub(crate) fn stamp(moment: NaiveDateTime) -> String {
 /// The timestamp of event `index` of a session that started at `started_at`: one event per second.
 pub(crate) fn event_stamp(started_at: NaiveDateTime, index: u64) -> String {
   (started_at + TimeDelta::seconds(index as i64)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// The system time of `moment`, read as UTC.
+pub(crate) fn system_time(moment: NaiveDateTime) -> SystemTime {
+  let micros = moment.and_utc().timestamp_micros();
+  SystemTime::UNIX_EPOCH + Duration::from_micros(u64::try_from(micros).expect("every planned time is after 1970"))
+}
+
+/// Sets the file times the walk compares with the marker: the event log's and the metadata's.
+pub(crate) fn set_session_times(session_dir: &Path, modified_at: NaiveDateTime) -> Result<()> {
+  let time = system_time(modified_at);
+  for path in [layout::chat_events_path(session_dir), layout::metadata_path(session_dir)] {
+    File::options()
+      .write(true)
+      .open(&path)
+      .and_then(|file| file.set_modified(time))
+      .with_context(|| format!("cannot set the time of {}", path.display()))?;
+  }
+  Ok(())
 }
 
 /// The event-log size in bytes at quantile `u`, for 0 <= u <= 1.

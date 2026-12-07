@@ -29,7 +29,7 @@ use charliebot_core::text_repr::sha256_hex;
 use charliebot_host_auth::DIR_NAME;
 use charliebot_store::metadata::{ARCHIVE_OFFSET, HAS_UNREAD, SCHEMA_VERSION_FIELD, TASK_PARENT_ID_FIELD};
 use charliebot_store::{encode_line, layout};
-use chrono::TimeDelta;
+use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
@@ -74,6 +74,12 @@ fn fixture_session_id(data_version: DataVersion) -> uuid::Uuid {
   uuid::Uuid::new_v5(&FIXTURE_NAMESPACE, name.as_bytes())
 }
 
+/// The fixture session's moment: the time its metadata records and its file times carry. The boot marker's time lies
+/// one day after it.
+pub(crate) fn fixture_moment() -> NaiveDateTime {
+  first_session_time() + TimeDelta::seconds(SESSION_START_SPREAD_SECONDS as i64)
+}
+
 /// Writes the fixture session and its open request into the staged home, and returns the session. Returns `None` when
 /// `data_version` writes no fixture. The id, derived from the data version, is printed so the build output names it.
 pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result<Option<FixtureSession>> {
@@ -82,7 +88,7 @@ pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result
   }
   let id = fixture_session_id(data_version).to_string();
   println!("version {} fixture session {id}", data_version.as_str());
-  let moment = first_session_time() + TimeDelta::seconds(SESSION_START_SPREAD_SECONDS as i64);
+  let moment = fixture_moment();
   let stamp = session::stamp(moment);
   let session_dir = staging.join(&id);
   fs::create_dir_all(layout::data_dir(&session_dir))
@@ -92,6 +98,7 @@ pub(crate) fn write_session(data_version: DataVersion, staging: &Path) -> Result
   let log = layout::chat_events_path(&session_dir);
   fs::write(&log, row.as_bytes()).with_context(|| format!("cannot write {}", log.display()))?;
   session::write_json(&layout::metadata_path(&session_dir), &metadata(&id, &stamp), b"  ")?;
+  session::set_session_times(&session_dir, moment)?;
   write_open_request(staging, &id, &stamp)?;
   Ok(Some(FixtureSession { id, event_log_bytes: row.len() as u64 }))
 }
@@ -213,6 +220,24 @@ mod tests {
     assert_eq!(request["status"], "pending");
     assert_eq!(request["session_id"], fixture.id.as_str());
     assert_eq!(request["expires_at"], REQUEST_EXPIRES_AT);
+  }
+
+  /// The fixture's log and metadata carry the fixture's moment as their modified time, as the other serve sessions'
+  /// files do. The boot walk compares a file's modified time with the marker's time, so a wall-clock time would make
+  /// the fixture read as changed after the marker.
+  #[test]
+  fn the_fixture_files_carry_the_fixture_moment_as_their_modified_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("home");
+    fs::create_dir_all(&staging).unwrap();
+
+    let fixture = write_session(DataVersion::V18, &staging).unwrap().expect("version 18 writes the fixture");
+
+    let session_dir = staging.join(&fixture.id);
+    for path in [layout::chat_events_path(&session_dir), layout::metadata_path(&session_dir)] {
+      let modified = fs::metadata(&path).unwrap().modified().unwrap();
+      assert_eq!(modified, session::system_time(fixture_moment()), "{}", path.display());
+    }
   }
 
   /// Other versions write no session and no request, and a version 18 home must be a serve home.

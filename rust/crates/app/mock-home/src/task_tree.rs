@@ -37,7 +37,6 @@
 
 use std::fs::{self, File};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
@@ -786,11 +785,6 @@ fn utc(moment: NaiveDateTime) -> UtcDateTime {
   UtcDateTime::parse(&session::stamp(moment)).expect("a generated stamp parses")
 }
 
-fn system_time(moment: NaiveDateTime) -> SystemTime {
-  let micros = moment.and_utc().timestamp_micros();
-  SystemTime::UNIX_EPOCH + Duration::from_micros(u64::try_from(micros).expect("every planned time is after 1970"))
-}
-
 /// Gives one plain user message an `id` ahead of its other fields, as the server's input events carry one, and returns
 /// the id.
 fn label_input(rng: &mut Rng, event: &mut Value) -> String {
@@ -1053,19 +1047,6 @@ fn trigger(
   }
 }
 
-/// Sets the file times the walk compares with the marker: the event log's and the metadata's.
-fn set_session_times(session_dir: &Path, modified_at: NaiveDateTime) -> Result<()> {
-  let time = system_time(modified_at);
-  for path in [layout::chat_events_path(session_dir), layout::metadata_path(session_dir)] {
-    File::options()
-      .write(true)
-      .open(&path)
-      .and_then(|file| file.set_modified(time))
-      .with_context(|| format!("cannot set the time of {}", path.display()))?;
-  }
-  Ok(())
-}
-
 /// Writes the marker the walk reads, in the bytes the server writes it (`write_boot_recovery_marker`).
 ///
 /// The marker names the plan's open sessions, as a server's pass writes the sessions it left open. A build without that
@@ -1195,7 +1176,7 @@ pub(crate) fn write_home(
     if data_version.seeds_voice_recordings() {
       voice_recordings::write(&session_dir, &voice[index])?;
     }
-    set_session_times(&session_dir, session.modified_at)?;
+    session::set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
     total += log.bytes + replies.added_bytes + card_bytes;
@@ -1331,7 +1312,7 @@ pub fn reset(home: &Path, allow_growth: bool) -> Result<()> {
         listed.event_log_bytes
       );
     }
-    set_session_times(&session_dir, session.modified_at)?;
+    session::set_session_times(&session_dir, session.modified_at)?;
     let present_runs = session.runs.iter().filter(|run| run.worktree == Worktree::Present);
     for run in present_runs {
       let path = worktrees.join(&run.id);

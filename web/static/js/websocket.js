@@ -195,6 +195,11 @@ function requestSessionSubscription(sessionId, cursor, report) {
     from_session: report ? report.from_session : null,
     generation: report ? report.generation : 0,
   };
+  // The view leaves the subscription it held: the frames still arriving belong to the replay this request
+  // supersedes, which can be megabytes when a stored copy was far behind. They drop until the `subscribed`
+  // frame binds the new subscription, and the superseded replay's `catchup_complete` reports nothing.
+  viewSubscription = null;
+  replayDone = true;
   if (ws && wsOpen) sendPendingSubscribe();
   else if (!ws) connectWS();
   // Otherwise the socket still in its handshake sends it once open. A page the offline shell served
@@ -308,9 +313,10 @@ function connectWS() {
   if (wsOpen) sessionListResyncPending = true;
   reconnectAttempts++;
   const targetSession = SESSION_ID;
+  const handshakeCursor = eventCursor;
   const generation = ++wsGeneration;
   const wsUrl = wsUrlWithToken(
-      `/ws/sessions/${SESSION_ID}?cursor=${encodeURIComponent(eventCursor)}` +
+      `/ws/sessions/${SESSION_ID}?cursor=${encodeURIComponent(handshakeCursor)}` +
       `&protocol=${encodeURIComponent(WEB_PROTOCOL)}`);
   const socket = new WebSocket(wsUrl);
   ws = socket;
@@ -348,15 +354,16 @@ function connectWS() {
     // websocket-handlers.js's runs first, and only that one clears the flag.
     const afterNetworkLoss = networkLossPending;
     wsConnectHandlers.forEach((handler) => handler({afterNetworkLoss}));
-    if (pendingSubscribe && pendingSubscribe.session_id !== targetSession) {
-      // The reconnect handshook for the session the switch left: the switch's subscribe takes
-      // this socket over once its bootstrap completed.
+    if (pendingSubscribe &&
+        (pendingSubscribe.session_id !== targetSession || pendingSubscribe.cursor !== handshakeCursor)) {
+      // The reconnect handshook for the session the switch left, or for this session from a position
+      // the pending subscribe has moved past: the subscribe takes this socket over.
       sendPendingSubscribe();
       return;
     }
     if (pendingSubscribe) {
-      // The handshake replays the pending subscribe's own session from the same cursor the
-      // bootstrap seeded, so the request is already covered.
+      // The handshake replays the pending subscribe's own session from the subscribe's own cursor,
+      // so the request is already covered.
       pendingSubscribe = null;
       switchWaitSession = null;
     }

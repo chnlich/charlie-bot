@@ -1,6 +1,8 @@
 // Correlates Chrome DevTools observations with the browser netlog. Both timestamps are milliseconds on Chrome's
 // monotonic clock. A navigation's clock offset is the median of the raw start deltas of its requests (the NetLog begin
-// minus the DevTools start), so one request's delay does not move it.
+// minus the DevTools start), so one request's delay does not move it. A navigation with fewer than MIN_CLOCK_PAIRS
+// pairs takes the pooled offset instead: the median over every pair of every navigation in its netlog file, because
+// those navigations share one browser process and one clock.
 //
 // A DevTools request pairs with a NetLog request through its candidates: the NetLog requests with its URL and its
 // method whose first event starts no earlier than the DevTools start minus the pairing tolerance, and no later than the
@@ -18,9 +20,10 @@ export const STATUS_PATH = '/api/sessions/status';
 // The clock tolerance: the largest navigation clock offset that the clock check accepts, in ms. Host3 calibration
 // offsets ranged from -0.079 to +0.963 ms, and 2 ms covers that range.
 export const DEVTOOLS_CLOCK_TOLERANCE_MS = 2;
-// The fewest pairs that a navigation's clock offset may rest on. The driver's clock check stops a load below it.
+// The fewest pairs that a navigation's own clock offset may rest on. A navigation below it takes the pooled offset of
+// its netlog file, and the driver's clock check stops a load whose pooled offset fails.
 export const MIN_CLOCK_PAIRS = 3;
-// The side output lists each pair whose raw delta lies more than this many ms from its navigation's median.
+// The side output lists each pair whose raw delta lies more than this many ms from the offset its navigation used.
 export const CLOCK_PAIR_REPORT_MS = 3;
 // The NetLog resolution: NetLog writes each start as a whole millisecond, so a NetLog start can differ from its exact
 // time by up to 1 ms.
@@ -59,18 +62,20 @@ export function documentRequestOf(navigation, documentHref, index) {
   return documents[0];
 }
 
-// The clock of each navigation, in navigation order: { navigation, offsetMs, pairCount, documentExcessMs, pairs,
-// excludedRequestCount, nextNetlogStartMs }. The window of a navigation runs from its NetLog begin to the next
-// navigation's begin, or to the end of the netlog for the last navigation. The document's DevTools request pairs with
-// the navigation's own NetLog request, whatever the counts of its URL: a navigation preload answer and a service
-// worker's answer both name the document's URL in one navigation, so those counts are not equal. Every other request
-// of the navigation's loader and of the window follows the equal-count rule: a URL pairs only when its DevTools and
-// NetLog counts in the window are equal, and then the k-th DevTools request of the URL pairs with the k-th NetLog
-// request of the URL, in request order. A URL whose counts differ gives no pair, and the count of its DevTools
-// requests is `excludedRequestCount`. Each pair's raw delta is its NetLog begin minus its DevTools start, and
-// `offsetMs` is the median of those raw deltas. `documentExcessMs` is the document's raw delta minus that median. The
-// returned clocks determine the tolerance; this function deliberately does not choose it, and it does not gate the
-// pair count: the driver's clock check does.
+// The clock of each navigation, in navigation order: { navigation, offsetMs, offsetSource, ownOffsetMs, pairCount,
+// pooledOffsetMs, pooledPairCount, documentExcessMs, pairs, excludedRequestCount, nextNetlogStartMs }. `offsetMs` is
+// the offset the navigation's matching uses: its own median, or the pooled offset when `offsetSource` is 'pooled' (the
+// navigation has fewer than MIN_CLOCK_PAIRS pairs; see usingPooledOffsets). The window of a navigation runs from its
+// NetLog begin to the next navigation's begin, or to the end of the netlog for the last navigation. The document's
+// DevTools request pairs with the navigation's own NetLog request, whatever the counts of its URL: a navigation preload
+// answer and a service worker's answer both name the document's URL in one navigation, so those counts are not equal.
+// Every other request of the navigation's loader and of the window follows the equal-count rule: a URL pairs only when
+// its DevTools and NetLog counts in the window are equal, and then the k-th DevTools request of the URL pairs with the
+// k-th NetLog request of the URL, in request order. A URL whose counts differ gives no pair, and the count of its
+// DevTools requests is `excludedRequestCount`. Each pair's raw delta is its NetLog begin minus its DevTools start, and
+// `ownOffsetMs` is the median of the navigation's own raw deltas. `documentExcessMs` is the document's raw delta minus
+// that median. The returned clocks determine the tolerance; this function deliberately does not choose it, and it does
+// not gate the pair count: the driver's clock check does.
 export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigations }) {
   const documentHref = new URL(documentPath, origin).href;
   const netlogNavigations = requests.filter((request) => request.href === documentHref
@@ -79,7 +84,7 @@ export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigat
     throw new Error(`the netlog has ${netlogNavigations.length} navigations for ${documentPath}, but DevTools has `
       + `${devtoolsNavigations.length}`);
   }
-  return netlogNavigations.map((navigation, index) => {
+  const ownClocks = netlogNavigations.map((navigation, index) => {
     const nextNetlogStartMs = netlogNavigations[index + 1]?.begin ?? null;
     const devtoolsNavigation = devtoolsNavigations[index];
     const document = documentRequestOf(devtoolsNavigation, documentHref, index);
@@ -89,15 +94,36 @@ export function clockOffsetsOf(requests, { origin, documentPath, devtoolsNavigat
     const { pairs, excludedRequestCount } = pairsOf(requests, devtoolsNavigation, {
       navigation, document, documentPair, nextNetlogStartMs,
     });
-    const offsetMs = median(pairs.map((pair) => pair.rawMs));
+    const ownOffsetMs = median(pairs.map((pair) => pair.rawMs));
     return {
       navigation: index,
-      offsetMs,
+      ownOffsetMs,
       pairCount: pairs.length,
-      documentExcessMs: documentPair.rawMs - offsetMs,
+      documentExcessMs: documentPair.rawMs - ownOffsetMs,
       pairs,
       excludedRequestCount,
       nextNetlogStartMs,
+    };
+  });
+  return usingPooledOffsets(ownClocks);
+}
+
+// The pooled offset of a netlog file: the median raw start delta over every pair of every navigation in the file.
+// Navigations recorded in one netlog share one browser process, so their pairs measure one offset. A navigation with
+// fewer than MIN_CLOCK_PAIRS pairs takes the pooled offset as its `offsetMs`; any other keeps its own median.
+function usingPooledOffsets(clocks) {
+  // A netlog with no navigation for the document has no clock to pool.
+  if (clocks.length === 0) return clocks;
+  const pooledPairs = clocks.flatMap((clock) => clock.pairs);
+  const pooledOffsetMs = median(pooledPairs.map((pair) => pair.rawMs));
+  return clocks.map((clock) => {
+    const pooled = clock.pairCount < MIN_CLOCK_PAIRS;
+    return {
+      ...clock,
+      offsetMs: pooled ? pooledOffsetMs : clock.ownOffsetMs,
+      offsetSource: pooled ? 'pooled' : 'own',
+      pooledOffsetMs,
+      pooledPairCount: pooledPairs.length,
     };
   });
 }
@@ -128,7 +154,8 @@ function pairsOf(requests, devtoolsNavigation, { navigation, document, documentP
   return { pairs, excludedRequestCount };
 }
 
-// The pairs of a clock whose raw delta lies more than CLOCK_PAIR_REPORT_MS from its median: the side output lists them.
+// The pairs of a clock whose raw delta lies more than CLOCK_PAIR_REPORT_MS from the offset it used: the side output
+// lists them.
 export function clockPairsBeyond(clock) {
   return clock.pairs.filter((pair) => Math.abs(pair.rawMs - clock.offsetMs) > CLOCK_PAIR_REPORT_MS);
 }

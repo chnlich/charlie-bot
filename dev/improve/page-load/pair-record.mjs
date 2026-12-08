@@ -24,8 +24,9 @@
 //
 // A DevTools request of another loader is neither a pair nor unpaired: the navigation excludes it. Its one row, an
 // `excluded-loader-request` row, is listed by excludedLoaderRowsOf below.
-//   median_pairs                the equal-count pairs whose raw deltas the clock median is taken over: url, method,
-//                               raw_delta_ms, the document's pair first
+//   median_pairs                the navigation's own equal-count pairs, over which its own median is taken:
+//                               url, method, raw_delta_ms, the document's pair first. A navigation with fewer than
+//                               MIN_CLOCK_PAIRS pairs takes the pooled offset, so its matching uses another median
 
 import path from 'node:path';
 
@@ -131,7 +132,8 @@ export function navigationRecordOf({ netlog, requests, clock, trace }) {
 // The side output's rows for the excluded requests of a navigation, one row per request in trace order. A row names its
 // navigation, URL path, request id, loader id suffix (the loader id's last 8 characters) and its NetLog result: the
 // source id and end state of the NetLog request nearest the request's start, or null for both when none lies within the
-// pairing tolerance. A row is neither a count nor a pair.
+// pairing tolerance. The row also names the offset its navigation used (`offset_source`) and the netlog's pooled pair
+// count, because that offset sets the nearest request. A row is neither a count nor a pair.
 export function excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock, trace }) {
   return excludedRequestsOf(trace).map((request) => {
     const netlogRequest = nearestNetlogRequestOf(request, requests, clock);
@@ -141,6 +143,8 @@ export function excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock
       class: kind,
       netlog: path.basename(file),
       navigation: clock.navigation,
+      offset_source: clock.offsetSource,
+      pooled_pair_count: clock.pooledPairCount,
       url_path: new URL(request.href).pathname,
       request_id: request.requestId,
       loader_id_suffix: request.loaderId.slice(-8),

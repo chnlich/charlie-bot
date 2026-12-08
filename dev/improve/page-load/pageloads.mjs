@@ -21,8 +21,10 @@
 // writes netlog-<label>-<page>-<kind>-<n>.json for each session, chrome-<label>.log, pageloads-<label>.json and
 // matching-deltas-<label>.json, and prints one PAGELOAD line per page and one CLOCK line per netlog. A clock or
 // request-start refusal first writes a gate-dump file there, named by gate-evidence.mjs. The matching-deltas file holds
-// each navigation's clock (its median offset and pair count), its DevTools requests and DevTools-NetLog pairs
-// (pair-record.mjs), each counted request's match, and one row for each DevTools request of another loader. Each row
+// each navigation's clock (its median offset, its pair count, the offset it used and the pooled pair count), its
+// DevTools requests and DevTools-NetLog pairs (pair-record.mjs), each counted request's match, and one row for each
+// DevTools request of another loader. The offset used is the navigation's own median, or the netlog's pooled median
+// when the navigation has fewer than MIN_CLOCK_PAIRS pairs. Each row
 // carries `kit_revision`, the caller's IMPROVE_KIT_REVISION. A run whose value is missing or is not a 40-character
 // lowercase hex commit id refuses before it reads a capture or starts a browser.
 import fs from 'node:fs';
@@ -33,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { chromeBinary } from '../../poor-network/chrome.mjs';
 import { recordSession, startLink } from './browser-load.mjs';
 import {
-  clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS,
+  clockOffsetsOf, DEVTOOLS_CLOCK_TOLERANCE_MS, MIN_CLOCK_PAIRS, PAIRING_TOLERANCE_MS,
 } from './devtools-netlog-correlation.mjs';
 import { clockRowOf, writeGateDump, writeMatchingDeltas } from './gate-evidence.mjs';
 import { excludedLoaderRowsOf } from './pair-record.mjs';
@@ -192,27 +194,47 @@ function readNetlog(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-// The clock gate of one navigation: the message that refuses it, or null when it passes. Its pair minimum comes first,
-// so a navigation with too few pairs is refused by its pair count, and a navigation with enough pairs is refused when
-// its median is beyond the tolerance.
-function clockRefusalOf(clock, where) {
-  if (clock.pairCount < MIN_CLOCK_PAIRS) {
-    return `${where} has ${clock.pairCount} pairs, fewer than ${MIN_CLOCK_PAIRS}`;
+// The clock gate of one navigation: the message that refuses it, or null when it passes. A navigation with
+// MIN_CLOCK_PAIRS pairs of its own passes when its own median is within the tolerance. A navigation with fewer takes
+// the pooled offset of its netlog file, and it passes only when the pooled pair count is at least MIN_CLOCK_PAIRS, the
+// pooled offset is within the tolerance, and each of its own pairs lies within PAIRING_TOLERANCE_MS of the pooled
+// offset. The refusal names each failing condition with its numbers, after the navigation's own pair count.
+function clockRefusalOf(clock, where, base) {
+  if (clock.pairCount >= MIN_CLOCK_PAIRS) {
+    if (Math.abs(clock.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
+      return `${where}: median ${clock.ownOffsetMs.toFixed(3)} ms over ${clock.pairCount} pairs, beyond `
+        + `${DEVTOOLS_CLOCK_TOLERANCE_MS} ms`;
+    }
+    return null;
   }
-  if (Math.abs(clock.offsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
-    return `${where}: median ${clock.offsetMs.toFixed(3)} ms over ${clock.pairCount} pairs, beyond `
-      + `${DEVTOOLS_CLOCK_TOLERANCE_MS} ms`;
+  const failures = [];
+  if (clock.pooledPairCount < MIN_CLOCK_PAIRS) {
+    failures.push(`the pooled offset of ${base} rests on ${clock.pooledPairCount} pairs, fewer than `
+      + `${MIN_CLOCK_PAIRS}`);
   }
-  return null;
+  if (Math.abs(clock.pooledOffsetMs) > DEVTOOLS_CLOCK_TOLERANCE_MS) {
+    failures.push(`the pooled median ${clock.pooledOffsetMs.toFixed(3)} ms over ${clock.pooledPairCount} pairs `
+      + `is beyond ${DEVTOOLS_CLOCK_TOLERANCE_MS} ms`);
+  }
+  for (const pair of clock.pairs) {
+    const deviationMs = pair.rawMs - clock.offsetMs;
+    if (Math.abs(deviationMs) > PAIRING_TOLERANCE_MS) {
+      failures.push(`its pair ${pair.href} ${pair.method} has a raw delta of ${pair.rawMs.toFixed(3)} ms, `
+        + `${Math.abs(deviationMs).toFixed(3)} ms from the pooled offset ${clock.offsetMs.toFixed(3)} ms, beyond `
+        + `${PAIRING_TOLERANCE_MS} ms`);
+    }
+  }
+  if (failures.length === 0) return null;
+  return `${where} has ${clock.pairCount} pairs, fewer than ${MIN_CLOCK_PAIRS}, so it takes the pooled offset: `
+    + failures.join('; ');
 }
 
-// The clock check of every navigation of the runs. A navigation's clock offset is the median of its raw start deltas,
-// and its gate refuses when it has fewer than MIN_CLOCK_PAIRS pairs or when |offset| is beyond the tolerance. A refusal
-// names the navigation and its pair count or offset, and it writes that navigation's gate dump as it is found. Each
-// navigation adds its load row and its excluded-loader rows to `deltaRows` before the check decides, so a refused run
-// keeps the clocks it measured.
-// A run that cannot be read or compared is named in the stop message and writes no dump, because it is not a clock
-// refusal.
+// The clock check of every navigation of the runs. A navigation's own median is the median of its raw start deltas, and
+// its gate is clockRefusalOf: a navigation with fewer than MIN_CLOCK_PAIRS pairs takes its netlog's pooled offset. A
+// refusal names the navigation and the condition it failed, and it writes that navigation's gate dump as it is found.
+// Each navigation adds its load row and its excluded-loader rows to `deltaRows` before the check decides, so a refused
+// run keeps the clocks it measured. A run that cannot be read or compared is named in the stop message and writes no
+// dump, because it is not a clock refusal.
 function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) {
   const documentHref = new URL(counting.documentPath, counting.origin).href;
   const observed = [];
@@ -234,7 +256,7 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
       failures.push(`${kind} ${base}: ${error.message}`);
       continue;
     }
-    const medians = clocks.map((clock) => clock.offsetMs.toFixed(3)).join(',');
+    const medians = clocks.map((clock) => clock.ownOffsetMs.toFixed(3)).join(',');
     const pairCounts = clocks.map((clock) => clock.pairCount).join(',');
     console.log(`CLOCK ${base} median_ms=${medians} pair_counts=${pairCounts} `
       + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
@@ -243,8 +265,8 @@ function verifyClockOffsets(runs, { label, page, outDir, counting, deltaRows }) 
       deltaRows.push(clockRowOf({ page, kind, file, clock, host: trace.host, netlog, requests, trace }));
       deltaRows.push(...excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock, trace }));
       const where = `${kind} navigation ${clock.navigation} in ${base}`;
-      observed.push(`${where}: median ${clock.offsetMs.toFixed(3)} ms over ${clock.pairCount} pairs`);
-      const failure = clockRefusalOf(clock, where);
+      observed.push(`${where}: median ${clock.ownOffsetMs.toFixed(3)} ms over ${clock.pairCount} pairs`);
+      const failure = clockRefusalOf(clock, where, base);
       if (failure !== null) {
         failures.push(failure);
         writeGateDump({

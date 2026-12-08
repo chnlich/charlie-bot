@@ -41,14 +41,17 @@ function netlogEntriesOf(netlog, sourceId) {
   }));
 }
 
-// The clock fields of one navigation's record: its median offset, its pair count, the document's excess over the
-// median, the count of DevTools requests that the equal-count rule excluded, and each pair beyond CLOCK_PAIR_REPORT_MS
-// with its URL path, raw delta and method.
+// The clock fields of one navigation's record: its own median offset, its pair count, the offset it used ('own', or
+// 'pooled' for the netlog's pooled offset) with the pooled pair count, the document's excess over the own median, the
+// count of DevTools requests that the equal-count rule excluded, and each pair beyond CLOCK_PAIR_REPORT_MS of the
+// offset it used, with its URL path, raw delta and method.
 export function clockFieldsOf(clock) {
   return {
     navigation: clock.navigation,
-    median_offset_ms: clock.offsetMs,
+    median_offset_ms: clock.ownOffsetMs,
     pair_count: clock.pairCount,
+    offset_source: clock.offsetSource,
+    pooled_pair_count: clock.pooledPairCount,
     document_excess_ms: clock.documentExcessMs,
     excluded_request_count: clock.excludedRequestCount,
     pairs_over_3ms: clockPairsBeyond(clock).map((pair) => ({

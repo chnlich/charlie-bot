@@ -283,7 +283,8 @@ function matchOf(request, navigation, correlation) {
   if (request.fromDevToolsCache === true) {
     return {
       match: 'devtools-cache', netlog_begin_ms: null, devtools_start_ms: request.devtoolsStartMs, delta_ms: null,
-      corrected_delta_ms: null, navigation_offset_ms: null, candidate_count: null,
+      corrected_delta_ms: null, navigation_offset_ms: null, offset_source: null, pooled_pair_count: null,
+      candidate_count: null,
     };
   }
   const observed = devtoolsRequestsFor(request, correlation)
@@ -293,10 +294,12 @@ function matchOf(request, navigation, correlation) {
   if (observed.length === 0) {
     return {
       match: 'netlog-only', netlog_begin_ms: request.begin, devtools_start_ms: null, delta_ms: null,
-      corrected_delta_ms: null, navigation_offset_ms: null, candidate_count: null,
+      corrected_delta_ms: null, navigation_offset_ms: null, offset_source: null, pooled_pair_count: null,
+      candidate_count: null,
     };
   }
   const [first] = observed;
+  const { offsetSource, pooledPairCount } = correlation.clocks[first.navigationIndex];
   return {
     match: 'matched',
     netlog_begin_ms: request.begin,
@@ -304,6 +307,8 @@ function matchOf(request, navigation, correlation) {
     delta_ms: first.rawMs,
     corrected_delta_ms: first.correctedMs,
     navigation_offset_ms: first.offsetMs,
+    offset_source: offsetSource,
+    pooled_pair_count: pooledPairCount,
     candidate_count: first.candidateCount,
   };
 }

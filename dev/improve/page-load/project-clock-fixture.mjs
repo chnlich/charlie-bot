@@ -200,7 +200,7 @@ function main(argv) {
     origin: fixture.origin, documentPath: fixture.documentPath, devtoolsNavigations: fixture.navigations,
   });
   for (const clock of clocks) {
-    console.log(`CLOCK_FIXTURE navigation=${clock.navigation} median_ms=${clock.offsetMs.toFixed(3)} `
+    console.log(`CLOCK_FIXTURE navigation=${clock.navigation} median_ms=${clock.ownOffsetMs.toFixed(3)} `
       + `pair_count=${clock.pairCount} document_excess_ms=${clock.documentExcessMs.toFixed(3)} `
       + `excluded_request_count=${clock.excludedRequestCount} pairs_beyond_3ms=${clockPairsBeyond(clock).length}`);
   }

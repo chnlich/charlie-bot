@@ -644,6 +644,8 @@ test('a 10 ms request-start mismatch writes its dump first, then refuses the loa
       navigation: 0,
       median_offset_ms: 0,
       pair_count: 3,
+      offset_source: 'own',
+      pooled_pair_count: 3,
       document_excess_ms: 0,
       excluded_request_count: 0,
       pairs_over_3ms: [{ url_path: '/api/sessions/status', raw_delta_ms: -10, method: 'GET' }],
@@ -1393,6 +1395,102 @@ test('a 2.5 ms shift of every NetLog begin refuses the clock gate, and its dump 
     assert.ok(Math.abs(dump.clock_loads[0].median_offset_ms - 3.819) <= 0.001);
     assert.equal(dump.clock_loads[0].pair_count, 20);
     assert.equal(dump.clock_loads[0].excluded_request_count, 8);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The pooled clock. A navigation with fewer than MIN_CLOCK_PAIRS pairs takes the median raw delta of every pair in its
+// netlog file. `rawDeltaRows[n]` holds navigation n's raw start deltas (NetLog begin minus DevTools start, in ms), its
+// Document first. Navigation n's Document begins at 1000 + 1000 n ms, and its sub-requests begin every 10 ms from 100
+// ms after it, each on its own URL. The DevTools trace of each request starts and ends its raw delta before NetLog's
+// times.
+function pooledFixtureOf(rawDeltaRows) {
+  const requests = rawDeltaRows.flatMap((rawDeltas, navigation) => {
+    const begin = 1000 + navigation * 1000;
+    return rawDeltas.map((_, index) => (index === 0
+      ? { path: '/', begin, end: begin + 50 }
+      : { path: `/sub/${navigation}-${index}`, begin: begin + 100 + index * 10, end: begin + 105 + index * 10 }));
+  });
+  const netlog = netlogOf(requests);
+  const navigations = devtoolsNavigationsOf(netlog).map((trace, navigation) => ({
+    ...trace,
+    requests: trace.requests.map((request, index) => {
+      const raw = rawDeltaRows[navigation][index];
+      return { ...request, startMs: request.startMs - raw, endMs: request.endMs - raw };
+    }),
+  }));
+  return { origin: ORIGIN, documentPath: '/', netlog, navigations };
+}
+
+test('a navigation with fewer than three pairs takes the pooled offset of its netlog, and the gate passes it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pooled-clock-test-'));
+  try {
+    // Navigation 0 has four pairs and navigations 1 and 2 have two each. The eight pairs pool to a median of 0.25 ms,
+    // and navigation 1's own median is 0 ms, so its matching offset shows which one it used.
+    const fixture = pooledFixtureOf([[0.2, 0.1, 0.3, 0.4], [0.5, -0.5], [0.6, -0.2]]);
+    const rows = clockRowsOf(fixture, dir);
+    assert.deepEqual(rows.map((row) => row.pair_count), [4, 2, 2]);
+    assert.deepEqual(rows.map((row) => row.offset_source), ['own', 'pooled', 'pooled']);
+    assert.deepEqual(rows.map((row) => row.pooled_pair_count), [8, 8, 8]);
+    const clocks = clockOffsetsOf(requestsOf(fixture.netlog), {
+      origin: ORIGIN, documentPath: '/', devtoolsNavigations: fixture.navigations,
+    });
+    assert.equal(roundedMs(clocks[1].offsetMs), 0.25);
+    assert.equal(roundedMs(clocks[1].ownOffsetMs), 0);
+    // The document of navigation 1 matches its DevTools request with the pooled offset, and its row says so.
+    const { matches } = readLoadFromNetlog(fixture.netlog, {
+      origin: ORIGIN, documentPath: '/', counted: ['/'], background: [], load: 1,
+      devtoolsNavigations: fixture.navigations, clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+    });
+    assert.equal(matches[0].match, 'matched');
+    assert.equal(roundedMs(matches[0].navigation_offset_ms), 0.25);
+    assert.equal(matches[0].offset_source, 'pooled');
+    assert.equal(matches[0].pooled_pair_count, 8);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a pooled navigation with an own pair more than 3 ms from the pooled offset is refused by name', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pooled-clock-test-'));
+  try {
+    // The same shape, with navigation 1's second pair at 4.5 ms. The eight pairs pool to 0.35 ms, so that pair lies
+    // 4.150 ms from the pooled offset.
+    assert.throws(() => clockRowsOf(pooledFixtureOf([[0.2, 0.1, 0.3, 0.4], [0.5, 4.5], [0.6, -0.2]]), dir), (error) => {
+      assert.match(error.message, /cold navigation 1 in netlog-synthetic-chat-cold-0\.json has 2 pairs, fewer than 3/);
+      assert.match(error.message, /localhost:8443\/sub\/1-1 GET has a raw delta of 4\.500 ms, 4\.150 ms/);
+      assert.match(error.message, /pooled offset 0\.350 ms, beyond 3 ms/);
+      // The message lists every navigation's clock after its failures; only navigation 1 fails.
+      const [failures] = error.message.split('. Observed clocks:');
+      assert.doesNotMatch(failures, /cold navigation [02] in/);
+      return true;
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a netlog whose navigations pool to fewer than three pairs is refused on the pooled count', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pooled-clock-test-'));
+  try {
+    assert.throws(
+      () => clockRowsOf(pooledFixtureOf([[0.1], [0.2]]), dir),
+      /the pooled offset of netlog-synthetic-chat-cold-0\.json rests on 2 pairs, fewer than 3/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a pooled offset beyond the clock tolerance refuses the navigations that take it, by its median', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pooled-clock-test-'));
+  try {
+    // Four pairs of 2.4 to 2.7 ms pool to 2.550 ms: every own pair lies within 3 ms of it, and the offset does not.
+    assert.throws(
+      () => clockRowsOf(pooledFixtureOf([[2.5, 2.4], [2.6, 2.7]]), dir),
+      /the pooled median 2\.550 ms over 4 pairs is beyond 2 ms/,
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

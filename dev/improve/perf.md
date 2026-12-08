@@ -153,16 +153,23 @@ conditions, with its DevTools times corrected by the navigation's clock offset:
 A main-frame loader DevTools request with no end event refuses the load at the match gate (the check of request
 matching) when the matching computes its candidates.
 
-The navigation's clock offset is the median of the raw start deltas over its median pairs, where a raw start delta is
-the NetLog begin minus the DevTools start, in ms. The median pairs are the Document's pair and the pairs of each URL
+The navigation's own clock offset is the median of the raw start deltas over its median pairs, where a raw start delta
+is the NetLog begin minus the DevTools start, in ms. The median pairs are the Document's pair and the pairs of each URL
 whose count of main-frame loader DevTools requests equals its count of NetLog requests in the navigation's window. The
 Document's pair is its navigation's own NetLog request, whatever the counts of its URL. For each such URL, its k-th
 DevTools request pairs with its k-th NetLog request, in request order. Each median pair takes its method from NetLog.
 Requests of a URL whose counts differ still go through the matching below.
 
-The clock gate, the check of each navigation's clock offset, passes a navigation only with at least three median pairs
-and an offset within 2 ms in absolute value. A navigation with fewer than three median pairs stops the load by name,
-with its pair count. A navigation whose offset is beyond 2 ms in absolute value stops the load too.
+The pooled clock offset of a netlog file is the median raw start delta over every median pair of every navigation in
+that file, because the navigations of one netlog share one browser process. A navigation with at least three median
+pairs keeps its own offset as its clock offset. A navigation with fewer than three median pairs takes the pooled offset
+as its clock offset, and the side output marks which offset each navigation used, with the pooled pair count.
+
+The clock gate, the check of each navigation's clock offset, passes a navigation with at least three median pairs only
+when its own offset is within 2 ms in absolute value. A navigation with fewer than three median pairs passes only when
+all of these hold: the pooled pair count is at least three; the pooled offset is within 2 ms in absolute value; and each
+of its own median pairs has a raw start delta within 3 ms (the pairing tolerance) of the pooled offset. Any failed
+condition stops the load by name, with the numbers that failed.
 
 A candidate's corrected difference is its NetLog begin minus its DevTools start, minus the navigation's clock offset, in
 ms. A candidate is close when the absolute value of its corrected difference is below the pairing tolerance. A DevTools

@@ -24,11 +24,16 @@ use serde_json::{Map, Value, json};
 
 #[path = "delegate_origin_check.rs"]
 mod delegate_origin_check;
+#[path = "delegate_requester_quotes.rs"]
+mod delegate_requester_quotes;
+#[path = "delegate_requirement_scope.rs"]
+mod delegate_requirement_scope;
 #[path = "delegate_sources.rs"]
 mod delegate_sources;
 #[path = "task_spec_headings.rs"]
 mod task_spec_headings;
 
+use delegate_requester_quotes::{RequesterKind, parse_requester_line};
 use task_spec_headings::{is_heading, is_next_heading};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
@@ -92,6 +97,12 @@ Requester Words:
   every user reply from those sessions, and only those.
   - 「<verbatim>」 (session <36-char session id>, <user|agent|scheduled|thread>)
 
+Requirement scope:
+
+  An implement spec with --repo that quotes the user in ## Requester Words carries one line:
+  `{scope_prefix} instance` (this CharlieBot only) or `{scope_prefix} product` (every CharlieBot).
+  charliebot delegate refuses the spec without exactly one such line.
+
 Backend selection (--backend):
 
   Pass --backend only when the user or the line's goal names a backend. Omitted, the router that
@@ -107,7 +118,8 @@ Backend selection (--backend):
   A work Run that uses the last login of its single-model backend fails.
   Its failure report names the model and its recovery time.
 "#,
-    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS
+    accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
+    scope_prefix = delegate_requirement_scope::SCOPE_PREFIX
   )
 }
 
@@ -252,6 +264,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     cli.base_branch.as_deref(),
   )
   .map_err(CliExit::usage)?;
+  delegate_requirement_scope::validate(&task_spec, task_type, cli.repo.as_deref())?;
   if let Some(repo) = &cli.repo {
     delegate_sources::check_source_files(&task_spec, Path::new(repo))?;
   }
@@ -445,61 +458,11 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
   Ok(())
 }
 
-/// The event kinds a requester quote names. Each kind matches the chat-log events it stands for: a user message is a
-/// `user` event with string content; an agent message is an `agent_message` event; a scheduled-task prompt is a
-/// `scheduled_trigger` event; a Slack or Discord thread message is the `agent_message` event that carries the
-/// platform's summon block (`event_types::is_platform_summon`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RequesterKind {
-  User,
-  Agent,
-  Scheduled,
-  Thread,
-}
-
-impl RequesterKind {
-  fn parse(name: &str) -> Option<Self> {
-    match name {
-      "user" => Some(Self::User),
-      "agent" => Some(Self::Agent),
-      "scheduled" => Some(Self::Scheduled),
-      "thread" => Some(Self::Thread),
-      _ => None,
-    }
-  }
-
-  fn name(self) -> &'static str {
-    match self {
-      Self::User => "user",
-      Self::Agent => "agent",
-      Self::Scheduled => "scheduled",
-      Self::Thread => "thread",
-    }
-  }
-
-  fn matches(self, event: &Value) -> bool {
-    match self {
-      Self::User => event_types::is_real_user_message(event),
-      Self::Agent => event.get("type").and_then(Value::as_str) == Some(event_types::AGENT_MESSAGE),
-      Self::Scheduled => event.get("type").and_then(Value::as_str) == Some(event_types::SCHEDULED_TRIGGER),
-      Self::Thread => event_types::is_platform_summon(event),
-    }
-  }
-}
-
 /// One `- 「quote」 (session <id>, <kind>)` line of the Requester Words section.
 struct RequesterQuote<'a> {
   quote: &'a str,
   session_id: &'a str,
   kind: RequesterKind,
-}
-
-/// Split a quote line at its last ` (session ` tag, so a quote may itself hold a 」.
-fn parse_requester_line(line: &str) -> Option<(&str, &str, &str)> {
-  let body = line.strip_prefix("- 「")?;
-  let (quote, tail) = body.rsplit_once("」 (session ")?;
-  let (session_id, kind) = tail.strip_suffix(')')?.split_once(", ")?;
-  Some((quote, session_id, kind))
 }
 
 /// Check every quote of a `## Requester Words` section against the events of its named kind in its named session.
@@ -613,7 +576,7 @@ mod tests {
     let help = help_text();
     assert!(help.contains("Delegate a task to a CharlieBot worker agent"));
     let char_count = help.chars().count();
-    assert!(char_count <= 6200, "help is {char_count} characters");
+    assert!(char_count <= 6500, "help is {char_count} characters");
     for name in [
       "--session",
       "--repo",

@@ -396,7 +396,19 @@ Before you publish host content to a repository with other users, scan it for th
 - When something goes wrong, append a new entry to `$CHARLIEBOT_HOME/LESSONS.md` in the file's existing format.
   LESSONS.md stays the incident log.
 - When the user states a requirement a second time, start an implement task that day.
+  Before you start that task, decide which scope the requirement has:
+  - instance scope: a requirement about the user's own work, accounts, colleagues, hosts or taste. Its home is the
+    profile home (`$CHARLIEBOT_HOME`):
+    - the host config;
+    - host memory entries;
+    - host skills;
+    - subtree rules.
+  - product scope: a requirement about how CharlieBot behaves for any user. Its home is the CharlieBot repo.
+  When the user's words leave the scope open, put the scope to the user as a divergence on the understanding page.
+  Start the task only after the user answers.
   The task writes the requirement into the rule that the stage it governs reads, with a harness check.
+  The spec quotes the user's words in `## Requester Words`.
+  The spec declares the scope on the line that `charliebot delegate --help` names.
   Name that rule in the same-day reply and where it landed in the delivery.
 
 ## Memory

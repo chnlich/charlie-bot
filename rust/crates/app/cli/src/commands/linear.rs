@@ -109,11 +109,8 @@ fn execute_graphql_with_window(
 ) -> Result<Vec<u8>, CliExit> {
   let request_value = validate_request_body(body)?;
   let registry = charliebot_packages::registry().map_err(|error| CliExit::error(error.to_string()))?;
-  let host_language = registry
-    .load_config(home)
-    .map_err(|error| CliExit::error(error.to_string()))?
-    .linear
-    .write_language;
+  let host_language =
+    registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))?.linear.write_language;
   match subtree_language::resolve_linear_language(home, session_id, host_language)? {
     Some((LinearLanguage::En, source)) => english_text::refuse_cjk_in_write(&request_value, source)?,
     Some((LinearLanguage::Zh, _)) | None => {}

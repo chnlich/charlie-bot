@@ -1,8 +1,9 @@
 //! The Rust sources and HTML assets that build a page or a page fragment a browser receives.
 //!
 //! `PAGE_SOURCES` is the classifier's list: `web_screenshots::is_web_page_path` counts each path in it as a web page
-//! change, so a change to one of these files needs the screenshots that a change to a template needs. The harness
-//! check, in the test module at the end of this file, keeps the list complete. It scans the Rust tree, and each
+//! change. A landing counts a listed Rust file only when its served code changes (`alters_served_code`), so an edit
+//! confined to its test code needs no screenshots. The harness check, in the test module at the end of this file, keeps
+//! the list complete. It scans the Rust tree, and each
 //! `.html` file under `rust/`, outside test code, for the page markers it names, and it fails on each marked file
 //! that neither list names. A new Rust page therefore fails the check until it is listed.
 //!
@@ -11,6 +12,8 @@
 //! served-form strip of a page's markup, script or style (`without_comments(`). A helper that builds no markup of its
 //! own is not a page source: the HTML escape table, the HTML parser and the quoted-string scan that the inline strips
 //! share (`registry/src/inlined_literal.rs`) are such helpers.
+
+use charliebot_backend_check::test_lines::test_gated_lines;
 
 /// The Rust sources and HTML assets that build a page or a page fragment a browser receives, by path from the
 /// repository root.
@@ -45,6 +48,41 @@ pub const PAGE_SOURCES: &[&str] = &[
 /// Whether `path`, a repository-relative path with `/` separators, is a page source the classifier counts.
 pub fn is_page_source(path: &str) -> bool {
   PAGE_SOURCES.contains(&path)
+}
+
+/// Whether `path`, a repository-relative path with `/` separators, is a Rust page source: a listed `.rs` file.
+pub fn is_rust_page_source(path: &str) -> bool {
+  is_page_source(path) && path.ends_with(".rs")
+}
+
+/// Whether a change from `old` to `new`, the text of a Rust page source before and after it, alters what the page
+/// serves. The served code is the text outside the file's test code, so a change confined to test code leaves it
+/// unchanged. A text that does not parse has no readable test code, so the change counts as page code (`served_code`).
+pub fn alters_served_code(old: &str, new: &str) -> bool {
+  match (served_code(old), served_code(new)) {
+    (Some(before), Some(after)) => before != after,
+    _ => true,
+  }
+}
+
+/// The lines of `text` outside its test-gated lines (`test_gated_lines`), in order. None when `text` does not parse:
+/// its test code cannot be read, and the parse error is logged.
+fn served_code(text: &str) -> Option<Vec<&str>> {
+  let gated = match test_gated_lines(text) {
+    Ok(gated) => gated,
+    Err(error) => {
+      tracing::warn!(error = %error, "a Rust page source that does not parse counts as page code");
+      return None;
+    }
+  };
+  Some(
+    text
+      .lines()
+      .enumerate()
+      .filter(|(index, _)| !gated.iter().any(|range| range.contains(&(index + 1))))
+      .map(|(_, line)| line)
+      .collect(),
+  )
 }
 
 #[cfg(test)]
@@ -273,5 +311,55 @@ mod harness {
   #[test]
   fn the_repository_lists_every_page_source() {
     check_page_sources(repository_root(), PAGE_SOURCES, NOT_PAGE_SOURCES).expect("the tree's page sources are listed");
+  }
+}
+
+#[cfg(test)]
+mod served_code_tests {
+  use super::alters_served_code;
+
+  /// A Rust page source: a served function, then a test module that checks it. Line 9 is the test's assertion.
+  const PAGE: &str = "pub fn served() -> u8 {\n  1\n}\n\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn checks() {\n    \
+                      assert_eq!(super::served(), 1);\n  }\n}\n";
+
+  #[test]
+  fn an_edit_inside_the_test_module_alters_no_served_code() {
+    let edited = PAGE.replace("assert_eq!(super::served(), 1);", "assert_eq!(super::served(), 2);");
+
+    assert!(!alters_served_code(PAGE, &edited));
+  }
+
+  #[test]
+  fn an_edit_to_the_served_function_alters_served_code() {
+    let edited = PAGE.replace("  1\n}", "  2\n}");
+
+    assert!(alters_served_code(PAGE, &edited));
+  }
+
+  #[test]
+  fn a_test_gate_on_served_code_alters_served_code() {
+    let gated = format!("#[cfg(test)]\n{PAGE}");
+
+    assert!(alters_served_code(PAGE, &gated));
+  }
+
+  #[test]
+  fn a_served_item_moved_into_a_test_module_alters_served_code() {
+    let before = "#[cfg(test)]\nmod tests {\n  fn check() {}\n}\npub fn served() -> u8 {\n  1\n}\n";
+    let moved = "#[cfg(test)]\nmod tests {\n  fn check() {}\n  pub fn served() -> u8 {\n    1\n  }\n}\n";
+
+    assert!(alters_served_code(before, moved));
+  }
+
+  #[test]
+  fn a_new_test_module_alters_no_served_code() {
+    let added = format!("{PAGE}#[cfg(test)]\nmod more {{\n  fn check() {{}}\n}}\n");
+
+    assert!(!alters_served_code(PAGE, &added));
+  }
+
+  #[test]
+  fn a_text_that_does_not_parse_alters_served_code() {
+    assert!(alters_served_code(PAGE, "fn broken( {\n"));
   }
 }

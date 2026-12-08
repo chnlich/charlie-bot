@@ -239,6 +239,22 @@ pub(crate) async fn git_rev_parse_optional(repo_path: &Path, reference: &str) ->
   (ok && !out.is_empty()).then_some(out)
 }
 
+/// The paths that `git diff <range>` changes, as `--name-only` lists them. Renames are off, so a renamed file's old
+/// path counts as well as its new one.
+pub(crate) async fn changed_paths(worktree: &Path, range: &str) -> anyhow::Result<Vec<String>> {
+  let (ok, out, err) = git_stdout(
+    worktree,
+    &["diff", "--name-only", "--no-renames", range],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+    "git diff",
+  )
+  .await;
+  if !ok {
+    anyhow::bail!("git diff --name-only {range} failed in {}: {err}", worktree.display());
+  }
+  Ok(out.lines().map(str::to_string).collect())
+}
+
 /// Run a git command that talks to a remote, retrying failed attempts at once
 /// Each attempt runs under the per-attempt limit; a hung
 /// connection never recovers, so a wait before the retry buys nothing. Returns

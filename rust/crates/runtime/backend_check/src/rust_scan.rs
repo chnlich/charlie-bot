@@ -342,7 +342,7 @@ pub fn is_test_gated(attrs: &[Attribute]) -> bool {
   })
 }
 
-fn item_attrs(item: &Item) -> &[Attribute] {
+pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
   match item {
     Item::Const(item) => &item.attrs,
     Item::Enum(item) => &item.attrs,
@@ -364,7 +364,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
   }
 }
 
-fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+pub(crate) fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
   match item {
     ImplItem::Const(item) => &item.attrs,
     ImplItem::Fn(item) => &item.attrs,
@@ -374,7 +374,7 @@ fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
   }
 }
 
-fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+pub(crate) fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
   match item {
     TraitItem::Const(item) => &item.attrs,
     TraitItem::Fn(item) => &item.attrs,

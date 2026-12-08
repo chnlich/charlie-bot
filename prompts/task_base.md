@@ -96,7 +96,7 @@ content.
 - Look for overlap with page content, clipping and missing controls in every state the screenshots show.
 - Report the landing as blocked instead of landing it when a screenshot is missing or shows one of these defects.
 
-`charliebot land` refuses a landing whose diff changes a file that a CharlieBot page serves, or a page template under
+`charliebot land` refuses a landing whose diff changes what a CharlieBot page serves, or a page template under
 `prompts/`, unless its PR body names the approved demo on a `Demo:` line, a `View:` line, and a screenshot at each
 window size `charliebot land --help` lists, each by file name in the `--evidence-dir` directory. A `View:` line names
 the full URL, path and query, that opens the changed state with real content on the live server, such as

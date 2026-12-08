@@ -644,7 +644,7 @@ async fn backend_literal_check(
   worktree: &Path,
   base_ref: &str,
 ) -> anyhow::Result<()> {
-  let changed = changed_paths(worktree, base_ref).await?;
+  let changed = git::changed_paths(worktree, &format!("{base_ref}...HEAD")).await?;
   let default_ref = default_branch_ref(worktree).await?;
   let added = landing_added_lines(worktree, base_ref, &default_ref).await?;
   refuse_backend_literals(registry, home, worktree, &literal_check_paths(worktree, &changed)?, &added)
@@ -803,7 +803,6 @@ async fn land_in(
       return Ok(record.clone());
     }
   }
-  let changed = changed_paths(&ctx.worktree, &base_ref).await?;
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
@@ -811,7 +810,7 @@ async fn land_in(
     commits.iter().flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body)).collect();
   web_screenshots::check_landing_views(&commit_views)?;
   let mut views: Vec<String> = Vec::new();
-  if web_screenshots::changes_web_page(&changed) {
+  if web_screenshots::range_changes_web_page(&ctx.worktree, &base_ref).await? {
     let body = report_body(&ctx.worktree, published, options).await?;
     views = web_screenshots::check_pr_body(body.as_deref(), options.evidence_dir.as_deref())?.views;
   }
@@ -1354,16 +1353,6 @@ fn pr_number_of(url: &str) -> anyhow::Result<u64> {
 fn rfc3339_millis(at: &str) -> anyhow::Result<u64> {
   let parsed = OffsetDateTime::parse(at, &Rfc3339).with_context(|| format!("{at} is not RFC 3339"))?;
   u64::try_from(parsed.unix_timestamp_nanos() / 1_000_000).with_context(|| format!("{at} is before 1970"))
-}
-
-/// The paths the task branch changes against the base, from the three-dot range that a review reads.
-async fn changed_paths(worktree: &Path, base_ref: &str) -> anyhow::Result<Vec<String>> {
-  let range = format!("{base_ref}...HEAD");
-  let (ok, out, err) = git::git_stdout(worktree, &["diff", "--name-only", &range], GIT_READ_TIMEOUT, "git diff").await;
-  if !ok {
-    anyhow::bail!("git diff --name-only {range} failed in {}: {err}", worktree.display());
-  }
-  Ok(out.lines().map(str::to_string).collect())
 }
 
 /// The PR body a landing is judged on: the explicit body, else the body of the branch's single commit. A branch of

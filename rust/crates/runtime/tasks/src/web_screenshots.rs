@@ -15,7 +15,8 @@
 //! - the Rust sources and HTML assets that build a page or a page fragment a browser receives, such as
 //!   `rust/crates/features/files/src/error_page.rs` (the file server's 403 page) and
 //!   `rust/crates/app/server/src/login_page.html`. `rust_pages::PAGE_SOURCES` lists them, and the harness check in
-//!   `rust_pages.rs` fails a new one until it is listed.
+//!   `rust_pages.rs` fails a new one until it is listed. A landing counts a listed Rust source only when its served
+//!   code changes (`range_gate`); the path-only check below counts it by its path.
 //!
 //! The exempt set passes the gate: every other path under `web/`, such as `web/tests/**`, `web/package.json`,
 //! `web/package-lock.json`, `web/tailwind*.config.js` and a package's own file outside its `templates/` and
@@ -59,7 +60,10 @@ use charliebot_core::event_types::{
 use charliebot_registry::pages::is_served_path;
 use serde_json::Value;
 
+mod range_gate;
 mod rust_pages;
+
+pub use range_gate::range_changes_web_page;
 
 /// One window size of `dev/window-sizes.json`: a CSS window at device pixel ratio 1, and whether the device it stands
 /// for takes touch input (`touch`), which an input profile sets for each capture at that size.
@@ -111,16 +115,18 @@ const VIEW_PREFIX: &str = "View:";
 /// The punctuation that wraps a path in prose or a Markdown list, which a named path sheds (`PATH_WRAPPERS`).
 const PATH_WRAPPERS: &[char] = &['`', '\'', '"', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];
 
-/// Whether a changed path alters a CharlieBot web page: a file the server serves or renders (`is_served_path`), a
-/// page template directly under `prompts/` (`changes_web_page`), or a Rust source that builds a served page or
-/// fragment (`rust_pages::is_page_source`).
+/// Whether a changed path alters a CharlieBot web page by its path alone: a file the server serves or renders
+/// (`is_served_path`), a page template directly under `prompts/` (`changes_web_page`), or a Rust source that builds a
+/// served page or fragment (`rust_pages::is_page_source`). A landing decides a Rust source by its served code instead
+/// (`range_changes_web_page`).
 pub fn is_web_page_path(path: &str) -> bool {
   is_served_path(path)
     || rust_pages::is_page_source(path)
     || path.strip_prefix("prompts/").is_some_and(|name| !name.contains('/') && name.ends_with("_template.html"))
 }
 
-/// Whether a landing's changed paths alter a CharlieBot web page, so the landing needs screenshots.
+/// Whether changed paths alter a CharlieBot web page by their paths alone, as `screenshots check` reads them from
+/// stdin: each listed Rust source counts. A landing asks `range_changes_web_page`, which reads the served code.
 pub fn changes_web_page(changed_paths: &[String]) -> bool {
   changed_paths.iter().any(|path| is_web_page_path(path))
 }

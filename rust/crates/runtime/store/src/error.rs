@@ -29,6 +29,10 @@ pub enum StoreError {
   /// so the refusal is an expected end of the launch, not a failure. A launch is not an HTTP request, so it has no
   /// status.
   LaunchStopped(String),
+  /// A history read that cannot give one answer: the log or the archive changed under it, or the archive does not hold
+  /// the `archive_offset` events that the metadata names. The read fails fast and does not retry. It has no HTTP status;
+  /// a route answers it as an internal error that names its [`StoreError::kind`].
+  HistoryRead(String),
 }
 
 impl StoreError {
@@ -65,11 +69,20 @@ impl StoreError {
   /// Return the HTTP status associated with this error, when one exists.
   pub fn status_code(&self) -> Option<u16> {
     match self {
-      Self::Failure(_) | Self::LaunchStopped(_) => None,
+      Self::Failure(_) | Self::LaunchStopped(_) | Self::HistoryRead(_) => None,
       Self::NotFound(_) => Some(404),
       Self::Invalid(_) => Some(400),
       Self::Forbidden(_) => Some(403),
       Self::Archived(_) | Self::Conflict(_) => Some(409),
+    }
+  }
+
+  /// The `error` name that an internal-error response logs for this failure. A history read names itself; every other
+  /// failure without a status is a `RuntimeError`.
+  pub fn kind(&self) -> &'static str {
+    match self {
+      Self::HistoryRead(_) => "HistoryRead",
+      _ => "RuntimeError",
     }
   }
 
@@ -94,7 +107,8 @@ impl fmt::Display for StoreError {
       | Self::NotFound(message)
       | Self::Invalid(message)
       | Self::Forbidden(message)
-      | Self::LaunchStopped(message) => f.write_str(message),
+      | Self::LaunchStopped(message)
+      | Self::HistoryRead(message) => f.write_str(message),
       Self::Archived(session_id) => write!(
         f,
         "task {session_id} has ended and is archived; to continue its work, dispatch a new task that carries the \

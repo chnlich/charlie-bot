@@ -1,5 +1,5 @@
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use charliebot_core::{fsutil, str_methods, text_repr};
 use memchr::{memchr_iter, memchr2, memchr2_iter};
 use serde_json::Value;
 
+use crate::archive_write;
 #[cfg(test)]
 use crate::chat_events::append_event;
 use crate::chat_events::{decode_line, is_chat_events_archive};
@@ -1049,18 +1050,7 @@ impl Store {
     let archive_dir = live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
     fs::create_dir_all(&archive_dir).map_err(|error| crate::path_error(&archive_dir, error))?;
     let archive_path = archive_dir.join(format!("chat_events.{iso_year}-W{iso_week:02}.jsonl"));
-    let mut archive = OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(&archive_path)
-      .map_err(|error| crate::path_error(&archive_path, error))?;
-    for line in &archived_raw {
-      archive
-        .write_all(line.as_bytes())
-        .and_then(|()| archive.write_all(b"\n"))
-        .map_err(|error| crate::path_error(&archive_path, error))?;
-    }
-    drop(archive);
+    archive_write::append_archive_lines(&archive_path, &archived_raw)?;
     let mut replacement = String::new();
     for line in kept_raw {
       replacement.push_str(line);

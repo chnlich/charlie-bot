@@ -179,8 +179,9 @@ struct FoldedNodeFacts {
 
 impl Store {
   /// Scan and fold a session's history outside its session lock: its archived events, then its live log. `None` when
-  /// the archive does not hold `archive_offset` events, the session has no live log, or the log was replaced or
-  /// shortened, or the archive offset changed, during the scan. The node's reads then load the log themselves.
+  /// the session has no live log, or the log was replaced or shortened, or the archive offset changed, during the scan.
+  /// An archive that does not hold `archive_offset` events is a [`StoreError::HistoryRead`]. The node's reads then load
+  /// the log themselves.
   pub fn scan_live_facts(&self, session_id: &str) -> StoreResult<Option<ScannedLiveFacts>> {
     let Some(identity) = FileIdentity::read(&self.chat_events_path(session_id))? else { return Ok(None) };
     self.scan_live_facts_through(session_id, identity)
@@ -208,9 +209,7 @@ impl Store {
         return Ok(Some(scanned));
       }
     }
-    let Some(archive) = self.scan_archive_events(session_id, archived)? else {
-      return Ok(None);
-    };
+    let archive = self.scan_archive_events(session_id, archived)?;
     let started = Instant::now();
     let mapped = read_log(&path)?;
     let Some(file) = identity.prefix_of(mapped.as_deref().unwrap_or(&[])) else {
@@ -328,9 +327,7 @@ impl Store {
       return Ok(ColdSnapshot::Warm((cached.generation, Arc::clone(&cached.identity), Arc::clone(&cached.events))));
     }
     let Some(scanned) = self.scan_live_facts(session_id)? else {
-      return Err(StoreError::new(format!(
-        "{session_id}: a cold read found no live log, or fewer archived events than its archive_offset"
-      )));
+      return Err(StoreError::new(format!("{session_id}: a cold read found no live log, or the history changed")));
     };
     self.insert_scanned_facts(session_id, &scanned);
     Ok(ColdSnapshot::Scanned(scanned))
@@ -408,8 +405,9 @@ impl Store {
   }
 
   /// The first `archived` events of the session's archive files, scanned as [`Store::scan_live_facts`] scans a live
-  /// log. `None` when the files hold fewer events than `archived`, which the node's read then meets itself.
-  fn scan_archive_events(&self, session_id: &str, archived: usize) -> StoreResult<Option<Vec<SharedChatEvent>>> {
+  /// log. Files that hold fewer events than `archived` are a [`StoreError::HistoryRead`]: the archive does not cover
+  /// `archive_offset`.
+  fn scan_archive_events(&self, session_id: &str, archived: usize) -> StoreResult<Vec<SharedChatEvent>> {
     let mut events: Vec<SharedChatEvent> = Vec::with_capacity(archived);
     for path in self.archive_paths(session_id)?.iter() {
       if events.len() >= archived {
@@ -423,10 +421,13 @@ impl Store {
       events.extend(scanned.into_iter().map(Arc::new));
     }
     if events.len() < archived {
-      return Ok(None);
+      return Err(StoreError::HistoryRead(format!(
+        "{session_id}: its archive does not cover archive_offset {archived}; the archive holds {} events",
+        events.len()
+      )));
     }
     events.truncate(archived);
-    Ok(Some(events))
+    Ok(events)
   }
 
   /// Memoize a [`Store::scan_live_facts`] result under its log identity, as a recovery eviction seals a fold. The seal

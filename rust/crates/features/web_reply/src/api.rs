@@ -216,7 +216,10 @@ fn answer(result: Result<Value, WebReplyError>) -> Response {
   match result {
     Ok(body) => responses::json(StatusCode::OK, &body),
     Err(WebReplyError::Refused { status: code, detail }) => responses::json(code, &json!({"detail": detail})),
-    Err(WebReplyError::Failed(error)) => responses::internal_error("RuntimeError", format!("{error:#}")),
+    Err(WebReplyError::Failed(error)) => {
+      let kind = error.downcast_ref::<charliebot_store::StoreError>().map_or("RuntimeError", |store| store.kind());
+      responses::internal_error(kind, format!("{error:#}"))
+    }
   }
 }
 
@@ -436,6 +439,7 @@ mod tests {
   use axum::body::{Body, to_bytes};
   use axum::http::Method;
   use axum::http::Request;
+  use charliebot_compat::responses::Failure;
   use charliebot_core::run_token::{self, RunTokenClaims};
   use charliebot_registry::caller::CallerIdentity;
   use charliebot_registry::colleague_gate::ColleagueGate;
@@ -729,5 +733,37 @@ mod tests {
       .await
       .unwrap();
     assert_ne!(operator.status(), StatusCode::FORBIDDEN);
+  }
+
+  /// A status read whose archive holds fewer events than its `archive_offset` answers the internal error under the
+  /// history-read kind, not under `RuntimeError`.
+  #[tokio::test]
+  async fn a_status_read_over_an_archive_short_of_its_offset_names_the_history_read_kind() {
+    let home = Home::new();
+    let session_id = home.manager("archive coverage", None).await;
+    let store = Arc::clone(&home.features.store);
+    std::fs::write(
+      store.chat_events_path(&session_id),
+      concat!(
+        "{\"id\": \"old\", \"type\": \"assistant\", \"timestamp\": \"2025-02-01T00:00:00+00:00\"}\n",
+        "{\"id\": \"new\", \"type\": \"assistant\", \"timestamp\": \"2100-02-05T00:00:00+00:00\"}\n",
+      ),
+    )
+    .unwrap();
+    let archive = store
+      .archive_events_before(&session_id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap())
+      .await
+      .unwrap()
+      .unwrap();
+    std::fs::write(&archive, "").unwrap();
+
+    let router = crate::entry::routes(&home.features);
+    let response = router
+      .oneshot(request(Method::GET, &format!("/api/internal/web/status?session_id={session_id}"), None, None))
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let failure = response.extensions().get::<Failure>().expect("the internal error names its kind");
+    assert_eq!(failure.kind, "HistoryRead", "{}", failure.detail);
   }
 }

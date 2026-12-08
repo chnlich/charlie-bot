@@ -9,7 +9,9 @@ use charliebot_store::StoreError;
 pub fn task_http_error(error: StoreError) -> Response {
   let message = error.to_string();
   match error {
-    StoreError::Failure(_) | StoreError::LaunchStopped(_) => responses::internal_error("RuntimeError", message),
+    StoreError::Failure(_) | StoreError::LaunchStopped(_) | StoreError::HistoryRead(_) => {
+      responses::internal_error(error.kind(), message)
+    }
     StoreError::Archived(_) => responses::json(StatusCode::CONFLICT, &serde_json::json!({ "detail": message })),
     StoreError::Invalid(_) => responses::json(StatusCode::BAD_REQUEST, &serde_json::json!({ "detail": message })),
     StoreError::NotFound(_) => responses::json(StatusCode::NOT_FOUND, &serde_json::json!({ "detail": message })),
@@ -22,11 +24,11 @@ pub fn task_http_error(error: StoreError) -> Response {
 }
 
 /// The store error as its route's JSON response: the status the error carries, with its message as the detail, else
-/// the internal error response, which reports `RuntimeError`.
+/// the internal error response, which names the error's kind.
 pub fn store_error(error: StoreError) -> Response {
   match error.status_code().and_then(|code| StatusCode::from_u16(code).ok()) {
     Some(status) => responses::http_exception_with_detail(status, &error.to_string()),
-    None => responses::internal_error("RuntimeError", error.to_string()),
+    None => responses::internal_error(error.kind(), error.to_string()),
   }
 }
 
@@ -153,6 +155,16 @@ mod tests {
     let failure = response.extensions().get::<Failure>().unwrap();
     assert_eq!(failure.kind, "RuntimeError");
     assert_eq!(failure.detail, "synthetic store failure");
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body.as_ref(), b"Internal Server Error");
+  }
+
+  #[tokio::test]
+  async fn a_history_read_failure_answers_under_its_own_kind_and_the_same_body() {
+    let response = store_error(StoreError::HistoryRead("synthetic archive does not cover archive_offset".into()));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let failure = response.extensions().get::<Failure>().unwrap();
+    assert_eq!(failure.kind, "HistoryRead");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body.as_ref(), b"Internal Server Error");
   }

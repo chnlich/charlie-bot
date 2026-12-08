@@ -96,6 +96,18 @@ test('a Show all click is recorded with its session and time, and a painted row 
   const [click] = page.tab.showAllClicks;
   assert.equal(click.sessionId, 'row-7');
   assert.ok(click.at >= before && click.at <= after, 'the click is timed while showRow runs');
+  assert.deepEqual(Object.keys(click), ['at', 'sessionId'], 'the fields the background and held reps record');
+});
+
+test('two Show all clicks give two entries in click order', async () => {
+  // The step reports each toggle click as 'expanded', and the paint wait then finds the row on screen.
+  const tab = new Tab('visible', {
+    evaluate: async (expression) => (expression.includes('toggle.click()') ? 'expanded' : true),
+  });
+  assert.equal(await tab.showRow({ id: 'row-7', group: 'g' }), true);
+  assert.equal(await tab.showRow({ id: 'row-9', group: 'h' }), true);
+  assert.deepEqual(tab.showAllClicks.map((click) => click.sessionId), ['row-7', 'row-9']);
+  assert.ok(tab.showAllClicks[0].at <= tab.showAllClicks[1].at, 'the entries are in the order the clicks ran');
 });
 
 test('the tab records a request the host\'s network change dropped, and leaves other failures out', () => {

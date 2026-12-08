@@ -265,6 +265,7 @@ test('the open cell navigates to the target only after the warm and on-demand-fi
   assert.equal(rep.documentBytes, 0);
   assert.equal(rep.pages, 0);
   assert.equal(rep.path, 'stored-shell');
+  assert.deepEqual(rep.showAllClicks, [], 'a cell with no Show all click carries an empty list');
 });
 
 test('the open cell records warm not reported and skips the target navigation when the deadline passes', async () => {
@@ -273,7 +274,7 @@ test('the open cell records warm not reported and skips the target navigation wh
 
   const navigations = tabs.events.filter(([kind]) => kind === 'navigate').map(([, path]) => path);
   assert.deepEqual(navigations, ['/?session=open-id']);
-  assert.deepEqual(rep, { failed: true, reason: 'warm not reported' });
+  assert.deepEqual(rep, { failed: true, reason: 'warm not reported', showAllClicks: [] });
 });
 
 test('the open cell records a reported warm error without waiting for on-demand files or navigating', async () => {

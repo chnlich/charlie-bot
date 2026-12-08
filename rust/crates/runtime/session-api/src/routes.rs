@@ -284,31 +284,31 @@ fn status_response(request: &Request<Body>, body: &StatusBody) -> Response {
 /// matches a path against them.
 pub(crate) const ROUTE_PATTERNS: &[&str] = &[
   api::SESSIONS_PATH,
-  "/api/sessions/{session_id}/backend",
-  "/api/sessions/archived",
-  "/api/sessions/starred",
-  "/api/sessions/groups",
-  "/api/sessions/status",
+  api::SESSION_BACKEND_PATH,
+  api::SESSIONS_ARCHIVED_PATH,
+  api::SESSIONS_STARRED_PATH,
+  api::SESSIONS_GROUPS_PATH,
+  api::SESSIONS_STATUS_PATH,
   api::SESSION_TREE_PATH,
-  "/api/sessions/search",
-  "/api/sessions/groups/rename",
-  "/api/sessions/groups/delete",
-  "/api/sessions/{session_id}/read",
-  "/api/sessions/{session_id}/star",
-  "/api/sessions/{session_id}/unstar",
+  api::SESSIONS_SEARCH_PATH,
+  api::SESSIONS_GROUPS_RENAME_PATH,
+  api::SESSIONS_GROUPS_DELETE_PATH,
+  api::SESSION_READ_PATH,
+  api::SESSION_STAR_PATH,
+  api::SESSION_UNSTAR_PATH,
   api::SESSION_GROUP_PATH,
-  "/api/sessions/{session_id}/rounds/{round_id}/rate",
-  "/api/sessions/{session_id}/permanent",
-  "/api/sessions/{session_id}/fork",
-  "/api/sessions/{session_id}/elone",
+  api::SESSION_ROUND_RATE_PATH,
+  api::SESSION_PERMANENT_PATH,
+  api::SESSION_FORK_PATH,
+  api::SESSION_ELONE_PATH,
   api::SESSION_PENDING_TRIGGERS_PATH,
   api::SESSION_BOOTSTRAP_PATH,
-  "/api/sessions/{session_id}/usage",
+  api::SESSION_USAGE_PATH,
   api::SESSION_EVENTS_PATH,
-  "/api/sessions/{session_id}/transcript",
+  api::SESSION_TRANSCRIPT_PATH,
   api::SESSION_EVENTS_JSONL_PATH,
   api::SESSION_RUNS_PATH,
-  "/api/sessions/{session_id}/task-inputs/pending",
+  api::SESSION_TASK_INPUTS_PENDING_PATH,
   api::SESSION_PATH,
 ];
 
@@ -316,13 +316,13 @@ pub(crate) const ROUTE_PATTERNS: &[&str] = &[
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
     .route(api::SESSIONS_PATH, refuse_other_methods(get(list_active).post(write_routes::create_session), "GET"))
-    .route("/api/sessions/{session_id}/backend", post_only(write_routes::switch_backend))
-    .route("/api/sessions/archived", get_only(list_archived))
-    .route("/api/sessions/starred", get_only(list_starred))
-    .route("/api/sessions/groups", get_only(list_groups))
-    .route("/api/sessions/status", get_only(session_status))
+    .route(api::SESSION_BACKEND_PATH, post_only(write_routes::switch_backend))
+    .route(api::SESSIONS_ARCHIVED_PATH, get_only(list_archived))
+    .route(api::SESSIONS_STARRED_PATH, get_only(list_starred))
+    .route(api::SESSIONS_GROUPS_PATH, get_only(list_groups))
+    .route(api::SESSIONS_STATUS_PATH, get_only(session_status))
     .route(api::SESSION_TREE_PATH, get_only(session_tree))
-    .route("/api/sessions/search", get_only(session_search))
+    .route(api::SESSIONS_SEARCH_PATH, get_only(session_search))
     .merge(crate::writes::routes())
     .merge(crate::fork_routes::routes())
     .merge(crate::detail::routes())

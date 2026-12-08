@@ -192,7 +192,8 @@ async fn a_branch_delivery_without_the_reviews_approval_reports_blocked() -> any
   Ok(())
 }
 
-/// A live review of a branch delivery gets the branch step as its delivery step, and no step that lands on the base.
+/// A live review of a branch delivery gets the branch step as its delivery step: it runs the spec's landing steps and
+/// publishes the branch.
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyhow::Result<()> {
@@ -233,8 +234,29 @@ async fn the_review_of_a_branch_delivery_is_told_to_publish_the_branch() -> anyh
   wait_for_run(&stack, &guard, &worker.id, &review_id).await?;
 
   let prompt = fs::read_to_string(stack.store().run_dir(&worker.id, &review_id).join("launch_prompt.md"))?;
-  assert!(prompt.contains("so this task delivers its branch and its base branch stays where it is"), "{prompt}");
-  assert!(prompt.contains("`approved-not-landed` completes the delivery"), "{prompt}");
+  assert!(prompt.contains("`charliebot land` publishes the reviewed task branch"), "{prompt}");
+  assert!(prompt.contains("writes nothing to the base branch"), "{prompt}");
+  assert!(prompt.contains("`approved-not-landed`"), "{prompt}");
+  assert!(
+    prompt.contains(
+      "first run each repository landing step that the spec names for this review, such as a repository-owned merge script, and then run `charliebot land`"
+    ),
+    "the named landing steps run before `charliebot land`: {prompt}"
+  );
+  assert!(
+    prompt.contains("When the spec names no such step, leave the base branch untouched and never merge into it."),
+    "an unnamed landing step leaves the base alone: {prompt}"
+  );
+  assert!(
+    prompt.contains("Never push the base branch with `git` by hand."),
+    "a hand push of the base stays forbidden: {prompt}"
+  );
+  assert!(
+    prompt.contains(
+      "When a named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
+    ),
+    "a failed landing step ends the run blocked without the command: {prompt}"
+  );
   assert!(!prompt.contains("`landed` and `landed-no-ci` complete"), "no base landing is offered: {prompt}");
   Ok(())
 }

@@ -68,11 +68,12 @@ fix only the failures this diff causes and run the command again; report every o
 base branch untouched. A run that a trigger wake resumes runs this command before anything else.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \
-declares `branch`, so this task delivers its branch and its base branch stays where it is. After a clean verdict, run \
-`charliebot land`: for this task it pushes the task branch to origin, records the reviewed commit, and writes nothing \
-to the base branch. Its JSON state `approved-not-landed` completes the delivery. Never push the base branch, and \
-never merge into it. When your verdict is not clean and you cannot fix the defect, do not run the command; end the run \
-blocked and name the defect.";
+declares `branch`: `charliebot land` publishes the reviewed task branch, records `approved-not-landed`, and writes \
+nothing to the base branch. After a clean verdict, first run each repository landing step that the spec names for \
+this review, such as a repository-owned merge script, and then run `charliebot land`. When the spec names no such \
+step, leave the base branch untouched and never merge into it. Never push the base branch with `git` by hand. When a \
+named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; \
+end the run blocked and name the failure or defect.";
 
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 pub fn review_rules_text() -> String {
@@ -88,7 +89,8 @@ pub fn review_rules_text() -> String {
 /// The review prompt's numbered git steps for one run's branch, worktree and base (`review_numbered_steps`). Steps 9 to
 /// 11 depend on `work_commits`, the commit count the review run records: a review of a work run that delivered no
 /// commit only verifies, and a review of one that delivered commits fixes, commits and delivers. The delivery step
-/// lands on the base, or for a task whose spec declares `branch` publishes the task branch (`delivery_mode`).
+/// lands on the base, or for a task whose spec declares `branch` runs the repository landing steps the spec names and
+/// publishes the task branch (`delivery_mode`).
 pub fn review_numbered_steps(
   branch_name: &str,
   wt_path: &str,
@@ -209,7 +211,7 @@ mod tests {
   }
 
   #[test]
-  fn a_branch_delivery_ends_with_the_branch_step_and_never_tells_the_reviewer_to_move_the_base() {
+  fn a_branch_delivery_ends_with_the_branch_step_that_runs_the_specs_landing_steps() {
     let rendered = review_numbered_steps("task-1", "/wt", "origin/improve/x", 2, Delivery::Branch);
     let steps = numbered_steps(&rendered);
     assert_eq!(steps.len(), 11);
@@ -218,6 +220,27 @@ mod tests {
     assert_eq!(steps[10], BRANCH_STEP);
     assert!(BRANCH_STEP.contains("approved-not-landed"), "the step names the state that completes the delivery");
     assert!(BRANCH_STEP.contains("writes nothing to the base branch"), "the step says the base does not move");
+    assert!(
+      BRANCH_STEP.contains(
+        "first run each repository landing step that the spec names for this review, such as a repository-owned merge script, and then run `charliebot land`"
+      ),
+      "the step runs each named landing step before `charliebot land`: {BRANCH_STEP}"
+    );
+    assert!(
+      BRANCH_STEP
+        .contains("When the spec names no such step, leave the base branch untouched and never merge into it."),
+      "without a named step the base stays untouched and is not merged: {BRANCH_STEP}"
+    );
+    assert!(
+      BRANCH_STEP.contains("Never push the base branch with `git` by hand."),
+      "a hand push of the base stays forbidden: {BRANCH_STEP}"
+    );
+    assert!(
+      BRANCH_STEP.contains(
+        "When a named landing step fails, or your verdict is not clean and you cannot fix the defect, do not run `charliebot land`; end the run blocked and name the failure or defect."
+      ),
+      "a failed landing step ends the run blocked without the command: {BRANCH_STEP}"
+    );
     assert!(!rendered.contains("landed-no-ci"), "no landing state of a base push is offered: {rendered}");
     let verify = review_numbered_steps("task-1", "/wt", "origin/improve/x", 0, Delivery::Branch);
     assert_eq!(numbered_steps(&verify).last(), Some(&VERIFY_ONLY_STEP));

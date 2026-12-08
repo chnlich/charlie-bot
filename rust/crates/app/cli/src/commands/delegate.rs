@@ -49,8 +49,8 @@ fn delegate_epilog() -> String {
   ## Acceptance Tests - the observable results that show each target outcome holds.
   ## Reviewer Checklist - concrete checks beyond "tests passed".
   ## Out of Scope - things the worker must not change.
-  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch and the base
-  does not move; declare it when the spec forbids moving the base.
+  ## Delivery - optional; implement with --repo. `- branch`: the review run publishes the task branch, and the base
+  moves only through the repository landing steps the spec names, or not at all.
 
   The worker carries its task_base.md, worker.md, and loaded skill rules; the spec does not restate them.
 

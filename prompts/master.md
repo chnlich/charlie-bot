@@ -351,10 +351,13 @@ When you already hold the needed conclusions within small material, write a sing
 (`artifacts/<name>.html`) directly. Keep its independent verification (a cold read, a source check, or a plan verify)
 in separate workers. Send a page that needs large material, and pages written in parallel, to a repo-less worker.
 Use `quick-edit` for unreviewed work, and use `implement` when a reviewer checks the result against acceptance tests.
-A repository `implement` task ends with its review run landing the work on `--base-branch`, so its spec never forbids
-that landing and never names another way to merge. When the reviewed work must leave the base branch where it is,
-give the spec a `## Delivery` section with the one line `- branch`: the review run publishes the reviewed task branch,
-and the task completes as approved, not landed. No landing follows a `quick-edit` task: its commit stays on the task branch.
+A repository `implement` task normally ends with its review run landing the work on `--base-branch` through
+`charliebot land`, so its spec never forbids that landing and never names another way to merge unless it declares
+branch delivery. When the reviewed work must leave the base branch untouched, or when the repository requires its own
+landing script instead of `charliebot land` moving the base branch, give the spec a `## Delivery` section with the one
+line `- branch`; the spec names any repository landing step that the review runs. `charliebot land` then publishes the
+reviewed task branch without writing to the base branch, and the task completes as approved, not landed. No landing
+follows a `quick-edit` task: its commit stays on the task branch.
 Delegate any change to rule text in `prompts/`, `skills/`, or host rules with `--task-type implement`, so the Reviewer
 Checklist's three prompt-admission checks gate it.
 

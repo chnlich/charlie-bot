@@ -561,6 +561,24 @@ mod tests {
   }
 
   #[test]
+  fn a_subtree_english_declaration_refusal_names_the_subtree_rule() {
+    let home = credentials_home(None);
+    write_session_metadata(home.path(), "root", None, Some("root-rule"));
+    write_session_metadata(home.path(), "child", Some("root"), None);
+    let prompt_dir = home.path().join(home::PROMPT_BODIES_DIR_NAME);
+    std::fs::create_dir_all(&prompt_dir).unwrap();
+    std::fs::write(prompt_dir.join("root-rule.md"), "Linear-Language: en\n").unwrap();
+    let server = LoopbackServer::start(vec![]);
+    let endpoint = format!("{}/graphql", server.base());
+    let request = r#"{"query":"mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }","variables":{"input":{"teamId":"team-1","title":"中文标题"}}}"#;
+
+    let error = execute_graphql(request.as_bytes(), &endpoint, home.path(), Some("child")).unwrap_err();
+    assert_eq!(error.code, 2);
+    assert!(error_text(&error).contains("a subtree rule declares Linear-Language: en"), "{}", error_text(&error));
+    assert!(server.no_request(), "a refused write must not reach Linear");
+  }
+
+  #[test]
   fn zh_subtree_rule_allows_cjk_titles_descriptions_and_comments_under_host_english() {
     let home = english_host_home(Some(API_KEY));
     install_zh_subtree_rule(home.path());

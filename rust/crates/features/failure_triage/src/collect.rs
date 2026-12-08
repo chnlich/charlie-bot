@@ -38,7 +38,7 @@ use jiff::civil;
 use regex::Regex;
 
 use crate::signature::{
-  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, redact, run_signature,
+  ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, record_error_cause, redact, run_signature,
 };
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
@@ -196,6 +196,8 @@ struct RunFields {
   event_log: Option<PathBuf>,
   /// When the run ended, or `None` while the record names no end.
   ended_at: Option<Timestamp>,
+  /// The record's own `error` text, or `None` when the record names none.
+  error: Option<String>,
 }
 
 fn run_fields(path: &Path) -> Result<RunFields> {
@@ -218,6 +220,7 @@ fn run_fields(path: &Path) -> Result<RunFields> {
     backend: value.get("backend").and_then(serde_json::Value::as_str).unwrap_or("unknown").to_string(),
     event_log: named_event_log(&value),
     ended_at,
+    error: value.get("error").and_then(serde_json::Value::as_str).map(str::to_string),
   })
 }
 
@@ -296,8 +299,10 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       let events = read_named_events(record.event_log.as_deref())?;
       let stderr = read_tail(&run_dir.join(STDERR_LOG_NAME), STDERR_TAIL_BYTES)?;
       let error_refs: Vec<&str> = events.errors.iter().map(String::as_str).collect();
-      let cause =
-        extract_run_cause(&error_refs, events.result_error.as_deref(), &stderr, events.terminal_reason.as_deref());
+      let cause = run_cause(
+        extract_run_cause(&error_refs, events.result_error.as_deref(), &stderr, events.terminal_reason.as_deref()),
+        record.error.as_deref(),
+      );
       let signature = run_signature(&record.kind, record.exit_code, &record.backend, &cause);
       let (cause_line, no_cause, anchor) = match &cause {
         ExtractedCause::Cause { line, anchor } => (normalize(line), None, anchor.clone()),
@@ -314,6 +319,15 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
     }
   }
   Ok(())
+}
+
+/// The cause of one run. Its events and stderr name the cause first. A run they leave with no cause takes the cause its
+/// run record's `error` field names, so a record that holds only that text is no longer no-cause.
+fn run_cause(cause: ExtractedCause, record_error: Option<&str>) -> ExtractedCause {
+  match cause {
+    ExtractedCause::NoCause { .. } => record_error.and_then(record_error_cause).unwrap_or(cause),
+    cause => cause,
+  }
 }
 
 fn load_session_facts(path: &Path) -> Result<SessionFacts> {
@@ -826,5 +840,82 @@ mod tests {
     assert_eq!(collected.len(), 1);
     assert_eq!(collected[0].source, Source::Log);
     assert_eq!(collected[0].signature, "log:task_recovery_node_failed:session=<session>");
+  }
+
+  #[test]
+  fn a_run_whose_error_sits_only_in_its_record_takes_that_text_as_its_cause() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let log_dir = root.path().join("logs");
+    fs::create_dir_all(&log_dir).unwrap();
+    let metadata = serde_json::json!({
+      "id": "run-a",
+      "kind": "manager_turn",
+      "exit_code": 1,
+      "backend": "claude-haiku",
+      "error": "pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted, resets at 2026-12-07",
+    });
+    write_run(&home, "session", "run-a", &metadata.to_string(), "", "", "");
+    let collected = collect(&options(&home, &log_dir)).unwrap();
+    assert_eq!(collected.len(), 1, "{collected:?}");
+    assert_eq!(collected[0].no_cause, None, "{collected:?}");
+    assert!(collected[0].cause_line.contains("quota exhausted"), "{collected:?}");
+    assert!(
+      collected[0].signature.starts_with("run:manager_turn:1:pool 'claude-haiku' has no selectable member:"),
+      "{collected:?}"
+    );
+  }
+
+  #[test]
+  fn a_run_with_no_error_text_anywhere_or_a_blank_record_error_stays_no_cause() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let log_dir = root.path().join("logs");
+    fs::create_dir_all(&log_dir).unwrap();
+    write_run(
+      &home,
+      "session",
+      "run-a",
+      r#"{"id":"run-a","kind":"work","exit_code":1,"backend":"synthetic"}"#,
+      "",
+      "",
+      "",
+    );
+    write_run(
+      &home,
+      "session",
+      "run-b",
+      r#"{"id":"run-b","kind":"work","exit_code":1,"backend":"synthetic","error":"  \n "}"#,
+      "",
+      "",
+      "",
+    );
+    let collected = collect(&options(&home, &log_dir)).unwrap();
+    assert_eq!(collected.len(), 1, "{collected:?}");
+    assert_eq!(collected[0].signature, "run:work:1:no-cause:synthetic");
+    assert_eq!(collected[0].count, 2);
+    assert_eq!(collected[0].no_cause, Some(NoCauseShape::ExitCodeOnly));
+  }
+
+  #[test]
+  fn the_events_cause_is_kept_over_the_record_error() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let log_dir = root.path().join("logs");
+    fs::create_dir_all(&log_dir).unwrap();
+    let event = r#"{"type":"error","content":"the previous round still runs: unit improve-ux.scope exists"}"#;
+    write_run(
+      &home,
+      "session",
+      "run-a",
+      r#"{"id":"run-a","kind":"work","exit_code":5,"backend":"synthetic","error":"pool has no selectable member"}"#,
+      event,
+      "",
+      "",
+    );
+    let collected = collect(&options(&home, &log_dir)).unwrap();
+    assert_eq!(collected.len(), 1, "{collected:?}");
+    assert!(collected[0].cause_line.contains("improve-ux.scope"), "{collected:?}");
+    assert!(!collected[0].cause_line.contains("selectable member"), "{collected:?}");
   }
 }

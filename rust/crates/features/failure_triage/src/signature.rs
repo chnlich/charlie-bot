@@ -633,6 +633,19 @@ pub fn extract_run_cause(
   ExtractedCause::NoCause { shape: NoCauseShape::ExitCodeOnly, anchor: String::new() }
 }
 
+/// The cause a run record's own `error` field names. The field is the run's report of its failure, so its text names
+/// the cause whatever its lines are, as a result event's error text does. A blank field, a field of backend notices
+/// and a field of the LiteLLM banner name no cause, so they yield `None`.
+pub fn record_error_cause(error: &str) -> Option<ExtractedCause> {
+  let cleaned = clean(error);
+  if banner_only(&cleaned) {
+    return None;
+  }
+  let material = cause_material(&cleaned)?;
+  let line = match_cause(&material).unwrap_or_else(|| material.clone());
+  Some(ExtractedCause::Cause { line, anchor: anchor(&material) })
+}
+
 /// The exit-code text of a signature: the number, or `null` when the record finished without one.
 pub fn exit_text(exit_code: Option<i32>) -> String {
   match exit_code {
@@ -771,6 +784,15 @@ mod tests {
       assert!(matches!(cause, ExtractedCause::NoCause { shape: found, .. } if found == shape));
       assert_eq!(run_signature("work", Some(1), "synthetic-backend", &cause), "run:work:1:no-cause:synthetic-backend");
     }
+  }
+
+  #[test]
+  fn a_record_error_that_is_only_a_banner_a_notice_or_blank_names_no_cause() {
+    assert_eq!(record_error_cause("Provider List: https://docs.litellm.ai/docs/providers"), None);
+    assert_eq!(record_error_cause(SYNTHETIC_NOTICE), None);
+    assert_eq!(record_error_cause(" \n "), None);
+    let cause = record_error_cause("pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted");
+    assert!(matches!(cause, Some(ExtractedCause::Cause { .. })), "{cause:?}");
   }
 
   #[test]

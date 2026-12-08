@@ -16,6 +16,7 @@ mod resource_timing_fields;
 mod send_fields;
 mod socket_fields;
 mod switch_fields;
+mod traffic_fields;
 
 pub use entry::register;
 pub use guard_start::GUARD_START_FAILURE_PATH;

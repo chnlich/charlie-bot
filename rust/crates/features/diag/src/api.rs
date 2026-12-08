@@ -42,6 +42,7 @@ use crate::socket_fields::{
 use crate::switch_fields::{
   ELAPSED_MS_FIELD, ERROR_FIELD, GENERATION_FIELD, PHASE_FIELD, TO_SESSION_FIELD, WINNER_GENERATION_FIELD,
 };
+use crate::traffic_fields::{COUNT_FIELD, ENDPOINT_FIELD, ENDPOINTS_FIELD, VISIBILITY_STATE_FIELD, WINDOW_S_FIELD};
 
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
@@ -176,9 +177,9 @@ const SOCKET_BODY: BodyModel = BodyModel::required(SOCKET_FIELDS).forbid_extra()
 
 /// One traffic row: one endpoint's received bytes and request count over the event's window.
 const TRAFFIC_ENDPOINT_FIELDS: &[Field] = &[
-  Field::required("endpoint", FieldType::String).max_length(MAX_ENDPOINT_CHARS),
+  Field::required(ENDPOINT_FIELD, FieldType::String).max_length(MAX_ENDPOINT_CHARS),
   Field::required(TRANSFER_SIZE_FIELD, FieldType::Integer).ge(Bound::Int(0)),
-  Field::required("count", FieldType::Integer).ge(Bound::Int(1)),
+  Field::required(COUNT_FIELD, FieldType::Integer).ge(Bound::Int(1)),
 ];
 const TRAFFIC_ENDPOINT_BODY: BodyModel = BodyModel::required(TRAFFIC_ENDPOINT_FIELDS).forbid_extra();
 
@@ -187,10 +188,10 @@ const TRAFFIC_ENDPOINT_BODY: BodyModel = BodyModel::required(TRAFFIC_ENDPOINT_FI
 /// the minutes it stayed hidden and `window_s` carries the seconds it observed.
 const TRAFFIC_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&[EventKind::Traffic.as_str()])),
-  Field::required("window_s", FieldType::Integer).ge(Bound::Int(1)),
-  Field::required("endpoints", FieldType::ModelList { model: &TRAFFIC_ENDPOINT_BODY })
+  Field::required(WINDOW_S_FIELD, FieldType::Integer).ge(Bound::Int(1)),
+  Field::required(ENDPOINTS_FIELD, FieldType::ModelList { model: &TRAFFIC_ENDPOINT_BODY })
     .max_length(MAX_TRAFFIC_ENDPOINTS),
-  Field::required("visibility_state", FieldType::Literal(VISIBILITY_STATES)),
+  Field::required(VISIBILITY_STATE_FIELD, FieldType::Literal(VISIBILITY_STATES)),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 const TRAFFIC_BODY: BodyModel = BodyModel::required(TRAFFIC_FIELDS).forbid_extra();
@@ -314,9 +315,9 @@ impl ClientEvent<'_> {
     let values = self.values;
     tracing::info!(
       kind = EventKind::Traffic.as_str(),
-      window_s = %integer_field(values, "window_s").expect("a required integer validates to a value"),
-      endpoints = %values.get("endpoints").expect("a required field validates to a value"),
-      visibility_state = %text_field(values, "visibility_state"),
+      window_s = %integer_field(values, WINDOW_S_FIELD).expect("a required integer validates to a value"),
+      endpoints = %values.get(ENDPOINTS_FIELD).expect("a required field validates to a value"),
+      visibility_state = %text_field(values, VISIBILITY_STATE_FIELD),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       forwarded_for = %self.forwarded_for,
       message = CLIENT_EVENT_LOG_MESSAGE

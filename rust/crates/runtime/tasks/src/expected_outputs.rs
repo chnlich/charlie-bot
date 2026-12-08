@@ -205,8 +205,8 @@ fn classify(path: &Path) -> Match {
 /// repo-less relative path resolves under the run directory, which does not exist at dispatch, so only its trailing
 /// `/` is checked.
 fn refuse_directory(entry: &str) -> anyhow::Result<()> {
-  let names_directory = entry.ends_with('/')
-    || (Path::new(entry).is_absolute() && classify(Path::new(entry)) == Match::Directory);
+  let names_directory =
+    entry.ends_with('/') || (Path::new(entry).is_absolute() && classify(Path::new(entry)) == Match::Directory);
   if names_directory {
     let dir = entry.trim_end_matches('/');
     bail!(

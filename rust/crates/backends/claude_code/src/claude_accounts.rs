@@ -329,7 +329,10 @@ fn panel_scope_matches(window: &Value, family: &str) -> bool {
   if !scope.is_some_and(is_truthy) {
     return true;
   }
-  let scope = scope.and_then(Value::as_str).map_or_else(|| scope.unwrap().to_string(), str::to_string).to_lowercase();
+  let scope = scope
+    .and_then(Value::as_str)
+    .map_or_else(|| scope.expect("the early return above leaves the label present").to_string(), str::to_string)
+    .to_lowercase();
   !family.is_empty() && scope.contains(family)
 }
 

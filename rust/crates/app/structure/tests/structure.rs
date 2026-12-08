@@ -1558,6 +1558,26 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::proc_identity::read_environ`.",
   },
+  OwnerRow {
+    name: "tenant_key",
+    owner: "features/feishu",
+    hint: "Use `TENANT_KEY` in `features/feishu/src/fields.rs`.",
+  },
+  OwnerRow {
+    name: "chat_id",
+    owner: "features/feishu",
+    hint: "Use `CHAT_ID` in `features/feishu/src/fields.rs`.",
+  },
+  OwnerRow {
+    name: "root_id",
+    owner: "features/feishu",
+    hint: "Use `ROOT_ID` in `features/feishu/src/fields.rs`.",
+  },
+  OwnerRow {
+    name: "message_type",
+    owner: "features/feishu",
+    hint: "Use `MESSAGE_TYPE` in `features/feishu/src/fields.rs`.",
+  },
 ];
 
 /// Plain names that only an exact literal match catches. The path matcher reads a plain word as a path segment, so a

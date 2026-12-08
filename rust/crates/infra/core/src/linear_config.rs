@@ -3,7 +3,7 @@
 //! The section is absent on a default install, and an absent section applies no language check. The CLI resolves the
 //! language of each `charliebot linear request` from this value and a subtree's `Linear-Language` directive.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The `config.yaml` key of the `linear:` section.
 pub const LINEAR_KEY: &str = "linear";
@@ -14,8 +14,8 @@ pub const LINEAR_KEY: &str = "linear";
 pub struct LinearConfig {
   /// The language that Linear text of this instance follows. `en` makes `charliebot linear request` refuse a title,
   /// description or comment body with CJK characters, unless a subtree's `Linear-Language` directive overrides it.
-  /// Absent, the CLI applies no language check.
-  #[serde(default)]
+  /// Absent, the CLI applies no language check; a present key must name a language.
+  #[serde(default, deserialize_with = "present_language")]
   pub write_language: Option<LinearWriteLanguage>,
 }
 
@@ -25,6 +25,15 @@ pub struct LinearConfig {
 #[serde(rename_all = "lowercase")]
 pub enum LinearWriteLanguage {
   En,
+}
+
+/// Reads a present `write_language` as a language. A null value names no language, so it fails the load; serde's
+/// `Option` impl would read it as `None`, the same as an absent key.
+fn present_language<'de, D>(deserializer: D) -> Result<Option<LinearWriteLanguage>, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  LinearWriteLanguage::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]
@@ -56,6 +65,14 @@ mod tests {
   fn an_unknown_write_language_fails_the_load_naming_the_key() {
     for value in ["fr", "zh", "English"] {
       let error = load(&format!("linear:\n  write_language: {value}\n")).unwrap_err();
+      assert!(error.contains("linear.write_language"), "{error}");
+    }
+  }
+
+  #[test]
+  fn a_present_but_null_write_language_fails_the_load_naming_the_key() {
+    for yaml in ["linear:\n  write_language:\n", "linear:\n  write_language: ~\n"] {
+      let error = load(yaml).unwrap_err();
       assert!(error.contains("linear.write_language"), "{error}");
     }
   }

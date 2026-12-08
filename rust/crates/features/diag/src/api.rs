@@ -39,6 +39,9 @@ use crate::socket_fields::{
   CATCHUP_AT_FIELD, CATCHUP_BYTES_FIELD, CLOSE_CODE_FIELD, DISCONNECT_AT_FIELD, RECONNECT_AT_FIELD,
   RECONNECT_COUNT_FIELD, RETURN_AT_FIELD, SUBSCRIPTION_FIELD,
 };
+use crate::switch_fields::{
+  ELAPSED_MS_FIELD, ERROR_FIELD, GENERATION_FIELD, PHASE_FIELD, TO_SESSION_FIELD, WINNER_GENERATION_FIELD,
+};
 
 /// The point logs at most this many code points of a switch's `error`, truncated to the first
 /// `MAX_ERROR_CHARS`.
@@ -122,13 +125,13 @@ const ENVELOPE_BODY: BodyModel = BodyModel::required(ENVELOPE_FIELDS);
 /// Timing. A cache-hit switch or the `started` phase has no Resource Timing entry and sends nulls.
 const SWITCH_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&[EventKind::Switch.as_str()])),
-  Field::required("phase", FieldType::Literal(PHASES)),
+  Field::required(PHASE_FIELD, FieldType::Literal(PHASES)),
   Field::required(event_types::FROM_SESSION, FieldType::NullableString),
-  Field::required("to_session", FieldType::String),
-  Field::required("generation", FieldType::Integer),
-  Field::required("winner_generation", FieldType::NullableInteger),
-  Field::optional("elapsed_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("error", FieldType::NullableString),
+  Field::required(TO_SESSION_FIELD, FieldType::String),
+  Field::required(GENERATION_FIELD, FieldType::Integer),
+  Field::required(WINNER_GENERATION_FIELD, FieldType::NullableInteger),
+  Field::optional(ELAPSED_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(ERROR_FIELD, FieldType::NullableString),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
   Field::optional(REQUEST_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::optional(RESPONSE_START_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
@@ -250,15 +253,15 @@ impl ClientEvent<'_> {
 
   fn switch(&self) {
     let values = self.values;
-    let error = cut_error(optional_text_field_ref(values, "error"));
+    let error = cut_error(optional_text_field_ref(values, ERROR_FIELD));
     tracing::info!(
       kind = EventKind::Switch.as_str(),
-      phase = %text_field(values, "phase"),
+      phase = %text_field(values, PHASE_FIELD),
       from_session = %LogValue::of(optional_text_field_ref(values, event_types::FROM_SESSION)),
-      to_session = %text_field(values, "to_session"),
-      generation = %integer_field(values, "generation").expect("a required integer validates to a value"),
-      winner_generation = %LogValue::of_int(integer_field(values, "winner_generation")),
-      elapsed_ms = %LogValue::of_int(integer_field(values, "elapsed_ms")),
+      to_session = %text_field(values, TO_SESSION_FIELD),
+      generation = %integer_field(values, GENERATION_FIELD).expect("a required integer validates to a value"),
+      winner_generation = %LogValue::of_int(integer_field(values, WINNER_GENERATION_FIELD)),
+      elapsed_ms = %LogValue::of_int(integer_field(values, ELAPSED_MS_FIELD)),
       error = %LogValue::of(error.as_deref()),
       client_ts = %text_field(values, request_body::CLIENT_TS),
       request_start = %LogValue::of_int(integer_field(values, REQUEST_START_FIELD)),

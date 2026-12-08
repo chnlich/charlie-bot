@@ -395,6 +395,7 @@ mod tests {
 
   /// Make a write past the file's size limit fail with `EFBIG`, not kill the process with `SIGXFSZ`.
   fn ignore_sigxfsz() {
+    // SAFETY: `signal` takes two constants and no pointer, so the call reads and writes no caller memory.
     let previous = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR, "SIGXFSZ can be ignored");
   }
@@ -402,9 +403,11 @@ mod tests {
   /// Set the file-size limit to `bytes`, or lift it to the hard limit when `bytes` is `None`.
   fn set_file_size_limit(bytes: Option<u64>) {
     let mut current = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `getrlimit` writes one `rlimit` into the initialized local `current`; RLIMIT_FSIZE is a valid resource.
     assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut current) }, 0);
     let soft = bytes.unwrap_or(current.rlim_max);
     let limit = libc::rlimit { rlim_cur: soft, rlim_max: current.rlim_max };
+    // SAFETY: `setrlimit` only reads the live local `limit`; a value it rejects returns -1, which the assert reports.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0, "the file-size limit is set");
   }
 

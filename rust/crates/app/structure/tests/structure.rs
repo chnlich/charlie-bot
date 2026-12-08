@@ -1640,6 +1640,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::projection::PENDING_DRAFT_FIELD`; the session bootstrap, the chat page's context and \
            the switch helper read the key there.",
   },
+  OwnerRow {
+    name: "event_count",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::projection::EVENT_COUNT_FIELD`; the session bootstrap, the chat page's context, the \
+           session reader and the release fake use the key there.",
+  },
   OwnerRow { name: "credential", owner: "infra/core", hint: "Use `charliebot_core::config::CREDENTIAL_KEY`." },
   OwnerRow { name: "api_key", owner: "infra/core", hint: "Use `charliebot_core::credentials::API_KEY_FIELD`." },
   OwnerRow {

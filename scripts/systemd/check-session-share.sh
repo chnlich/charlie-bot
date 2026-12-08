@@ -51,6 +51,8 @@ esac
 RUN_MODE=${CHECK_SHARE_RUN:-real}
 USER_UID=$(id -u)
 CGROUP_ROOT=/sys/fs/cgroup/user.slice/user-${USER_UID}.slice/user@${USER_UID}.service
+# The units' command lines are shell text. Each systemd-run passes --expand-environment=no, so systemd does not expand
+# their ${...} forms before bash runs them.
 BUSY_LOOP='while :; do :; done'
 
 # The window the sampling legs measure over, plus the slack the transient units stay alive for.
@@ -107,8 +109,8 @@ sample_slice_cpu() {
 start_rivals() {
   local rival lifetime=$1
   for rival in 1 2 3; do
-    systemd-run --user --unit=check-rival$rival --slice=check-rival$rival.slice -p CPUWeight=100 \
-      bash -c "$BUSY_LOOP & $BUSY_LOOP & sleep $lifetime" >/dev/null
+    systemd-run --user --expand-environment=no --unit=check-rival$rival --slice=check-rival$rival.slice \
+      -p CPUWeight=100 bash -c "$BUSY_LOOP & $BUSY_LOOP & sleep $lifetime" >/dev/null
   done
 }
 
@@ -125,13 +127,13 @@ stop_rivals() {
 start_share_units() {
   local loops_a=$1 loops_b=$2 window=$3 weight=${4:-} property=""
   [ -n "$weight" ] && property="-p CPUWeight=$weight"
-  systemd-run --user --unit=check-share-a --slice=check-share.slice $property \
+  systemd-run --user --expand-environment=no --unit=check-share-a --slice=check-share.slice $property \
     bash -c "for i in \$(seq $loops_a); do $BUSY_LOOP & done; sleep $((window + SLACK))" >/dev/null
   if [ "$loops_b" -eq 1 ]; then
-    systemd-run --user --unit=check-share-b --slice=check-share.slice $property \
+    systemd-run --user --expand-environment=no --unit=check-share-b --slice=check-share.slice $property \
       bash -c "$BUSY_LOOP & sleep $((window + SLACK))" >/dev/null
   else
-    systemd-run --user --unit=check-share-b --slice=check-share.slice $property \
+    systemd-run --user --expand-environment=no --unit=check-share-b --slice=check-share.slice $property \
       bash -c "for i in \$(seq $loops_b); do $BUSY_LOOP & done; sleep $((window + SLACK))" >/dev/null
   fi
 }
@@ -265,10 +267,10 @@ leg_io_contest() {
     exit 1
   fi
   echo "== io-contest: several direct readers against one, $WINDOW s window =="
-  systemd-run --user --unit=check-io-a --slice=check-io.slice -p IOWeight=100 \
+  systemd-run --user --expand-environment=no --unit=check-io-a --slice=check-io.slice -p IOWeight=100 \
     bash -c "for i in 1 2 3; do timeout $WINDOW dd if=$file of=/dev/null iflag=direct bs=1M status=none & done; \
       sleep $SLACK; wait" >/dev/null
-  systemd-run --user --unit=check-io-b --slice=check-io.slice -p IOWeight=100 \
+  systemd-run --user --expand-environment=no --unit=check-io-b --slice=check-io.slice -p IOWeight=100 \
     bash -c "timeout $WINDOW dd if=$file of=/dev/null iflag=direct bs=1M status=none; sleep $SLACK" >/dev/null
   sleep "$WINDOW"
   local path_a path_b bytes_a bytes_b

@@ -18,7 +18,27 @@ pub(crate) const SYSTEMCTL: &str = r#"case "$*" in
 esac
 "#;
 
-pub(crate) const SYSTEMD_RUN: &str = r#"arguments=("$@")
+// The systemd-run stub's stand-in for systemd's expansion of a service's command line, for its ${...} forms, as systemd
+// 255 applies them: a ${...} whose text holds a colon stays as it is, a ${NAME} gives the value of NAME (nothing when
+// NAME is unset), and any other ${...} gives nothing. The stub leaves out the braceless forms systemd also expands, a
+// whole-word $NAME and $$; the switch's launcher holds neither.
+pub(crate) const SYSTEMD_RUN: &str = r#"expand_braced() {
+  local text=$1 body
+  expanded=""
+  while [[ $text == *'${'*'}'* ]]; do
+    expanded+=${text%%'${'*}
+    text=${text#*'${'}
+    body=${text%%\}*}
+    text=${text#*\}}
+    if [[ $body == *:* ]]; then
+      expanded+='${'$body'}'
+    elif [[ $body =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      expanded+=${!body}
+    fi
+  done
+  expanded+=$text
+}
+arguments=("$@")
 separator=-1
 for index in "${!arguments[@]}"; do
   if [ "${arguments[index]}" = "--" ]; then
@@ -52,6 +72,23 @@ for argument in "$@"; do
   printf '\t%s' "$argument" >> "$records"
 done
 printf '\n' >> "$records"
+# A service expands its command line as systemd does, and a scope does not; --expand-environment=no turns it off.
+scope=0
+expand=1
+for argument in "$@"; do
+  case "$argument" in
+    --scope) scope=1 ;;
+    --expand-environment=no) expand=0 ;;
+  esac
+done
+if [ "$scope" = 0 ] && [ "$expand" = 1 ]; then
+  for index in "${!arguments[@]}"; do
+    if [ "$index" -gt "$separator" ]; then
+      expand_braced "${arguments[index]}"
+      arguments[index]=$expanded
+    fi
+  done
+fi
 case "$unit_name" in
   # A switch unit runs outside the caller's process group, as a unit of the user manager does. The setsid exec keeps
   # this pid, so the file names the switch process for a test that waits for it to end.

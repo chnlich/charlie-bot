@@ -530,6 +530,45 @@ fn test_a_switch_reaches_its_end_after_a_kill_of_its_caller_process_group() {
   wait_until(|| !Path::new(&format!("/proc/{unit}")).exists(), Duration::from_secs(30));
 }
 
+// ---- the foreground launch: the target-tree launcher reaches the detached run unchanged ----------------------------
+
+/// The switch script of the commit that `commit_export_probe` makes. The detached run executes it from the exported
+/// tree: it reports whether that tree holds scripts/ and each file of the target-tree list, and exits 0 only when
+/// it does.
+const EXPORT_PROBE: &str = r#"#!/usr/bin/env bash
+tree=$(cd -P "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+for path in scripts/switch-server.sh dev/improve/ux-input-profile.mjs dev/window-sizes.json; do
+  [ -f "$tree/$path" ] || { echo "probe: $path is missing from the export" >&2; exit 3; }
+done
+echo "probe: the export holds scripts/ and the target-tree files"
+"#;
+
+/// Commits `EXPORT_PROBE` as the switch script of a commit on top of the clone's old commit and returns its sha. The
+/// clone goes back to its old commit, as `commit_agent_gh_wrapper` leaves it.
+fn commit_export_probe(world: &World) -> String {
+  let script = world.clone.join("scripts/switch-server.sh");
+  fs::write(&script, EXPORT_PROBE).expect("the probe switch script");
+  fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("the probe's mode");
+  world.git(&world.clone, &["commit", "-q", "-a", "-m", "probe the exported tree"]);
+  let sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  world.git(&world.clone, &["checkout", "-q", world.old_sha.as_str()]);
+  sha
+}
+
+// The foreground switch hands its launcher to a transient unit as shell text. systemd expands the launcher's ${...}
+// forms before bash reads them, unless the call passes --expand-environment=no; the export then fails before the probe.
+#[test]
+#[ignore = "integration"]
+fn test_a_foreground_switch_runs_its_target_launcher_unchanged() {
+  let world = World::new();
+  let target = commit_export_probe(&world);
+
+  let run = world.switch(&["rust", &target]);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("probe: the export holds scripts/ and the target-tree files"), "{}", world.report(&run));
+}
+
 // ---- preflight: check A, the prior switch accounted for every run ------------------------------------------------
 
 #[test]

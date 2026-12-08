@@ -101,7 +101,9 @@ impl Sandbox {
   }
 
   /// The `systemctl` and `systemd-run` stubs the launcher calls. The agents' slice reports the settings of the
-  /// unit file that owns them, and the systemd-run stub records each scope it starts (see `scope_records`).
+  /// unit file that owns them, and the systemd-run stub records each scope it starts (see `scope_records`). A service
+  /// the stub starts expands its command line's `${...}` forms as systemd does, unless the call passes
+  /// `--expand-environment=no`.
   pub fn install_systemd_stubs(&self) {
     let path = repo_root().join("scripts/systemd/charliebot-agents.slice");
     let unit = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));

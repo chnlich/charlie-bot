@@ -102,9 +102,10 @@ assert_eq!(run.code, 0, "{}", run.describe());
 
 `harness::spawn` starts a background process, such as a stand-in server. Stubs are shell scripts or Rust programs; a
 stub never starts an interpreter. `sandbox.install_systemd_stubs()` adds the `systemctl` and `systemd-run` stubs for the
-launcher, and `sandbox.scope_records()` lists the scopes `systemd-run` started. The switch tests in
-`crates/app/script-tests/tests/switch_server/` show the full pattern, including the stand-in servers that the release
-roots copy.
+launcher, and `sandbox.scope_records()` lists the scopes `systemd-run` started. A service that the stub starts (one
+without `--scope`) expands its command's `${...}` forms as systemd does, unless the call passes
+`--expand-environment=no`. The switch tests in `crates/app/script-tests/tests/switch_server/` show the full pattern,
+including the stand-in servers that the release roots copy.
 
 Every test removes its temporary roots when it ends, whether it passed, failed or panicked. A root is a `TempRoot`
 (a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. A sandbox root is

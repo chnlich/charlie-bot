@@ -1899,7 +1899,9 @@ while IFS= read -r -d '' entry; do
   ENVIRONMENT_ARGS+=("--setenv=$entry")
 done < <(env -0)
 TARGET_TREE_LAUNCHER="$(cat "$SCRIPT_DIR/switch/target-tree.sh")" || exit 1
-"$SCRIPT_DIR/systemd-user.sh" systemd-run --wait --collect --quiet \
+# The launcher is shell text. systemd expands the ${...} forms of a service's command line before bash reads it, and
+# that blanks the launcher's array and suffix forms, so the call passes --expand-environment=no.
+"$SCRIPT_DIR/systemd-user.sh" systemd-run --wait --collect --quiet --expand-environment=no \
   --unit="charliebot-switch-$(date +%Y%m%d%H%M%S)-$$" --working-directory="$PWD" "${ENVIRONMENT_ARGS[@]}" -- \
   bash -c 'log=$1; shift; exec "$@" >> "$log" 2>&1 < /dev/null' bash "$LOG" \
   bash -c "$TARGET_TREE_LAUNCHER" bash "$REPO_ROOT" "$TARGET_SHA" "$LOG" "${ARGS[@]}" \

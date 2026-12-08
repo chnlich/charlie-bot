@@ -10,7 +10,7 @@ import fs from 'node:fs';
 
 import { launchBrowser, chromeBinary } from './chrome.mjs';
 import { startTaskTreeDriver, startTriggerChurn, startTurnChurn } from './api.mjs';
-import { bytesByUrl, frameTextRecords } from './byte-records.mjs';
+import { assertNoCredentialTexts, bytesByUrl, frameTextRecords } from './byte-records.mjs';
 import { ShapingProxy } from './proxy.mjs';
 import { LINK, OTHER_VIEWS, TASK_TREE_LOAD } from './profile.mjs';
 import { percentile } from './report.mjs';
@@ -314,6 +314,7 @@ export function statusPollCounts(tab, from, to, minutes, roles = new Map()) {
   }
   counts.bytes200 = counts.bytes200.length > 0 ? percentile(counts.bytes200, 0.5) : null;
   counts.bytes304 = counts.bytes304.length > 0 ? percentile(counts.bytes304, 0.5) : null;
+  assertNoCredentialTexts('statusPoll.unchangedBodyTexts', counts.unchangedBodyTexts);
   return counts;
 }
 

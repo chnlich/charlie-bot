@@ -228,7 +228,10 @@ pub fn summary(rows: &[Value]) -> Value {
   let ids = |wanted: &str| {
     rows.iter().filter(|row| row["state"] == json!(wanted)).map(|row| row["id"].clone()).collect::<Vec<Value>>()
   };
-  json!({ "needs_user": ids(RowState::NeedsUser.id()), "broken": ids(RowState::Broken.id()) })
+  json!({
+    (RowState::NeedsUser.id()): ids(RowState::NeedsUser.id()),
+    (RowState::Broken.id()): ids(RowState::Broken.id()),
+  })
 }
 
 /// `check_row`: run the row's check, persist what it found, and answer the finding with the state it leaves the row in.

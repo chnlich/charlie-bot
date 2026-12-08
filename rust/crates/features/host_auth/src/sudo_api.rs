@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::json;
 use time::OffsetDateTime;
 
+use crate::attention::RowState;
 use crate::config::browser_logins;
 use crate::host_auth;
 use crate::rows;
@@ -553,8 +554,10 @@ pub fn home_pending_count(features: &FeatureContext) -> anyhow::Result<usize> {
   }
   let cfg = features.config.get()?;
   let state = host_auth::load_state(&host_auth::default_state_path()?);
-  let needs_user =
-    rows::rows(&state, &browser_logins(&cfg), now)?.iter().filter(|row| row["state"] == "needs_user").count();
+  let needs_user = rows::rows(&state, &browser_logins(&cfg), now)?
+    .iter()
+    .filter(|row| row["state"] == RowState::NeedsUser.id())
+    .count();
   Ok(open + needs_user)
 }
 

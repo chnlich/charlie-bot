@@ -28,7 +28,8 @@ fn pytest_selects_gpu(args: &[String]) -> bool {
 
 fn marker_selects_gpu(expression: &str) -> bool {
   let mut previous = "";
-  for token in expression.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|t| !t.is_empty()) {
+  let tokens = expression.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|t| !t.is_empty());
+  for token in tokens {
     if token == "gpu" && previous != "not" {
       return true;
     }

@@ -145,7 +145,8 @@ impl Guard<'_> {
     let mut remote_commands = lex::commands(&remote.join(" "))?;
     let mut stdin_attached = false;
     if stdin.is_some() {
-      for remote_command in remote_commands.iter_mut().rev() {
+      let reversed = remote_commands.iter_mut().rev();
+      for remote_command in reversed {
         let invocation = words::unwrap(&remote_command.words)?;
         let runs_shell = invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
         if runs_shell {

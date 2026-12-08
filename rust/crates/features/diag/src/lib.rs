@@ -12,6 +12,7 @@ mod context_fields;
 mod entry;
 mod guard_start;
 mod reload_events;
+mod reload_fields;
 mod resource_timing_fields;
 mod send_fields;
 mod socket_fields;

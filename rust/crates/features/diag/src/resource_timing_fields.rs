@@ -20,3 +20,9 @@ pub(crate) const RESPONSE_START_MS_FIELD: &str = "response_start_ms";
 /// A timing entry's `responseEnd` in ms from the navigation start: the document in the page-load body, a
 /// render-blocking file in its row, or a same-origin file in its same-origin row.
 pub(crate) const RESPONSE_END_MS_FIELD: &str = "response_end_ms";
+/// The URL of a timing entry: a render-blocking file's row and a same-origin row of the page load.
+pub(crate) const URL_FIELD: &str = "url";
+/// A render-blocking file's `startTime` in ms from the navigation start, in its row of the page load.
+pub(crate) const START_MS_FIELD: &str = "start_ms";
+/// A timing entry's `encodedBodySize` in bytes: a render-blocking file's row and a same-origin row of the page load.
+pub(crate) const ENCODED_BODY_SIZE_FIELD: &str = "encoded_body_size";

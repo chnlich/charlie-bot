@@ -922,7 +922,7 @@ impl TaskExecutionAdapter {
         let cfg = self.features.config.get()?;
         backend_pool::backend_pool(&self.features)?
           .selector(&cfg)
-          .member_reason_code(&from, &SelectionContext::new(UtcDateTime::now()))?
+          .member_reason_code(&from, &model_pool::session_selection(meta, UtcDateTime::now()))?
           .unwrap_or_default()
       };
       let handoff = crate::handoff::handoff(

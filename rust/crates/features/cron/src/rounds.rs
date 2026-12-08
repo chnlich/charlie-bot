@@ -311,7 +311,7 @@ fn round_reader<'a>(
     if let Some(reason) = session_backend_refusal(&cfg, &configured, task.improve_host.is_some())? {
       return Ok(ScheduledRoundStart::Refused(reason));
     }
-    let option = match steps::select_step_member(features, &cfg, &configured, &[])? {
+    let option = match steps::select_step_member(features, &cfg, &configured, &[], task.improve_host.is_some())? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => return Ok(ScheduledRoundStart::Refused(message)),
     };

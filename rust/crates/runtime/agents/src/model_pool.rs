@@ -30,6 +30,15 @@ pub const OWNER: &str = "model_pool";
 /// The session metadata field holding the member a pool session's current turn runs on.
 pub const POOL_MEMBER_FIELD: &str = "pool_member";
 
+/// The reason a first member assignment logs. It changes no member, so it names no switch reason.
+pub const FIRST_ASSIGNMENT_REASON: &str = "first_assignment";
+
+/// The selection a session's member choice reads. A keyed improve round takes only the logins whose access-token life
+/// clears the round's floor, so its turn start and its retries choose a member the launcher accepts.
+pub fn session_selection(meta: &SessionMetadata, now: UtcDateTime) -> SelectionContext {
+  SelectionContext::new(now).with_keyed(meta.improve_host().is_some())
+}
+
 /// One member change a turn start made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemberChange {
@@ -48,10 +57,11 @@ pub struct MemberChange {
   pub summary: Option<String>,
 }
 
-/// Slot details needed to log a turn-start switch. Kept separate from the chat event record.
+/// Slot details needed to log a turn-start choice, kept apart from the chat event record. `from` is `None` for a first
+/// assignment.
 #[derive(Debug)]
 struct SlotSwitch {
-  from: Slot,
+  from: Option<Slot>,
   to: Slot,
   skipped: Vec<Skip>,
 }
@@ -129,9 +139,10 @@ pub async fn start_turn(
       if cfg.backends.pool(&meta.backend).is_some() {
         record_member(features, meta, &member).await?;
       }
-      if let (Some(change), Some(switch)) = (&change, switch) {
-        log_switch(Some(&switch.from), &switch.to, SwitchMode::Handoff, &change.reason, &switch.skipped);
-      }
+      // Every choice logs its skipped members, a first assignment included, so a login the floor or a quota left out
+      // is visible in the same record as any other skip.
+      let reason = change.as_ref().map_or(FIRST_ASSIGNMENT_REASON, |change| change.reason.as_str());
+      log_switch(switch.from.as_ref(), &switch.to, SwitchMode::Handoff, reason, &switch.skipped);
       Ok(change.map_or(TurnStart::Kept, TurnStart::Changed))
     }
     TurnDecision::Exhausted(message) => Ok(TurnStart::Exhausted(message)),
@@ -159,8 +170,8 @@ enum TurnDecision {
   /// The session keeps the member it records.
   Keep(String),
   /// The session moves to `member`, which the turn start records. `change` is the event to log. A first assignment
-  /// logs none.
-  Move { member: String, change: Option<MemberChange>, switch: Option<Box<SlotSwitch>> },
+  /// logs none, but its `switch` still lists the members the selection left out.
+  Move { member: String, change: Option<MemberChange>, switch: Box<SlotSwitch> },
   /// No member is selectable: the turn ends with this error.
   Exhausted(String),
 }
@@ -175,7 +186,7 @@ fn decide_turn(
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
   let pool = selection_pool_for_id(cfg, &meta.backend)?;
-  let ctx = SelectionContext::new(now);
+  let ctx = session_selection(meta, now);
   let current = cfg.backends.pool(&meta.backend).and_then(|_| {
     meta
       .extra(POOL_MEMBER_FIELD)
@@ -233,13 +244,13 @@ fn decide_fresh(
 ) -> anyhow::Result<TurnDecision> {
   let selection = if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
   let Some(choice) = selection.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(ctx.now))?));
+    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
   let skipped = selection.skipped;
   // The first assignment is not a change between members, so it leaves no failover event. A current member that cannot
   // run is never selected, so the selection always differs from it.
-  let (change, switch) = match current {
-    None => (None, None),
+  let change = match current {
+    None => None,
     Some(from) => {
       let skip = selector
         .peek(from, ctx)?
@@ -251,13 +262,10 @@ fn decide_fresh(
         Some(skip) => (skip.code.to_string(), skip.recovers_at.map(slot_selector::format_minutes)),
         None => (event_types::QUOTA_REASON_QUOTA_ERROR.to_string(), None),
       };
-      let from_slot = current_slot.cloned().expect("a current member has its recorded slot");
-      let change =
-        MemberChange::at_turn_start(pool_id, from.to_string(), choice.option.id.clone(), reason, recovers_at);
-      let switch = Box::new(SlotSwitch { from: from_slot, to: choice.slot.clone(), skipped });
-      (Some(change), Some(switch))
+      Some(MemberChange::at_turn_start(pool_id, from.to_string(), choice.option.id.clone(), reason, recovers_at))
     }
   };
+  let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: choice.slot.clone(), skipped });
   Ok(TurnDecision::Move { member: choice.option.id, change, switch })
 }
 
@@ -274,7 +282,7 @@ fn decide_keep_or_switch(
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
   let Some(chosen) = selector.peek(pool_id, ctx)?.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(ctx.now))?));
+    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
   if chosen.option.id == current {
     return Ok(TurnDecision::Keep(current.to_string()));
@@ -295,14 +303,13 @@ fn decide_keep_or_switch(
   // Another turn can move the rotation between `peek` and `select`, so a move records the choice `select` takes.
   let selection = if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
   let Some(moved) = selection.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(ctx.now))?));
+    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
   let skipped = selection.skipped;
   let member = moved.option.id;
-  let from_slot = current_slot.cloned().expect("a current member has its recorded slot");
   let change = MemberChange::at_turn_start(pool_id, current.to_string(), member.clone(), reason, recovers_at);
-  let switch = Box::new(SlotSwitch { from: from_slot, to: moved.slot, skipped });
-  Ok(TurnDecision::Move { member, change: Some(change), switch: Some(switch) })
+  let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: moved.slot, skipped });
+  Ok(TurnDecision::Move { member, change: Some(change), switch })
 }
 
 /// Persist `member` as the session's current member and mirror it into the in-memory metadata the resolver reads.

@@ -748,7 +748,7 @@ async fn reconcile_bound_firing(
     let position = last_position + 1;
     let backend = step_backend_id(steps[position].backend.as_deref(), &parent.backend);
     let exclude = distinct_exclusion(steps, position, &by_position);
-    let option = match select_step_member(features, tree.config(), &backend, &exclude)? {
+    let option = match select_step_member(features, tree.config(), &backend, &exclude, false)? {
       StepMember::Selected(option) => option,
       StepMember::Exhausted(message) => {
         let summary =
@@ -1464,7 +1464,7 @@ mod tests {
     );
     // A later step of the chain selects from its pool, which the switch left on the next member.
     let cfg = features.config.get().unwrap();
-    let later_step = match crate::steps::select_step_member(&features, &cfg, AUTO_POOL_ID, &[]).unwrap() {
+    let later_step = match crate::steps::select_step_member(&features, &cfg, AUTO_POOL_ID, &[], false).unwrap() {
       crate::steps::StepMember::Selected(option) => option.id,
       crate::steps::StepMember::Exhausted(message) => panic!("{message}"),
     };

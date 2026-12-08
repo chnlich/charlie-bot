@@ -21,6 +21,7 @@ use charliebot_core::slot::{QuotaBucketKey, Slot};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_registry::Registry;
 use charliebot_registry::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount, option_bucket};
+use charliebot_registry::backend::IMPROVE_TOKEN_MIN_SECONDS;
 use charliebot_registry::context::FeatureContext;
 use serde_json::{Value, json};
 
@@ -28,8 +29,9 @@ use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN
 use crate::slot_reservation::ReservationTable;
 use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weight};
 
-/// The shortest OAuth token life, in seconds, that a login must have to take a keyed improve round's run.
-pub const KEYED_MIN_TOKEN_TTL_SECONDS: i64 = 14_400;
+/// The shortest OAuth token life, in seconds, that a login must have to take a keyed improve round's run. The registry
+/// owns the value; the launcher checks the same floor.
+pub const KEYED_MIN_TOKEN_TTL_SECONDS: i64 = IMPROVE_TOKEN_MIN_SECONDS as i64;
 
 /// The reason code of a login that no usage reading has measured, when the selection requires a measured login.
 pub const REASON_UNMEASURED: &str = "unmeasured";

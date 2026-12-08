@@ -70,13 +70,15 @@ pub async fn switch_member(
     }
     _ => None,
   };
-  let mut ctx = SelectionContext::new(now);
+  let mut ctx = model_pool::session_selection(session, now);
   let excluded = crate::spawner_backends::switch_exclusions(&cfg, &features.store, session).await?;
   ctx.excluded_options.extend(excluded.iter().cloned());
   ctx.excluded_options.extend(left.iter().cloned());
   let selection = selector.select(pool_id, &ctx)?;
   let Some(choice) = selection.choice else {
-    return Ok(MemberSwitch::Exhausted(selector.exhausted_message(pool_id, &SelectionContext::new(now))?));
+    return Ok(MemberSwitch::Exhausted(
+      selector.exhausted_message(pool_id, &model_pool::session_selection(session, now))?,
+    ));
   };
   let reason_code = failure.reason.as_deref().unwrap_or(REASON_TOKEN_SHORT);
   let (recovers_at, recovery) = match held {

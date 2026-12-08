@@ -6,7 +6,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
+use charliebot_agents::model_pool::FIRST_ASSIGNMENT_REASON;
+use charliebot_agents::slot_selector::{SelectionContext, SlotSelector, SwitchMode, log_switch};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_registry::context::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
@@ -31,18 +32,30 @@ pub(crate) fn step_backend_id(step_backend: Option<&str>, session_backend: &str)
 }
 
 /// The member a step's run is registered on. A model id selects itself through the same filters as a one-member pool.
-/// A selected pool moves its rotation past the member, and `exclude` names the members the selection leaves out.
+/// A selected pool moves its rotation past the member, and `exclude` names the members the selection leaves out. `keyed`
+/// is set only for a bound improve round, whose launch takes only the logins that clear the round's token-life floor; a
+/// steps leaf names no improve host, so its launch is unkeyed and so is its selection. A pool's choice logs its skipped
+/// members, as every pool member's first assignment does.
 pub(crate) fn select_step_member(
   features: &FeatureContext,
   cfg: &CharlieBotConfig,
   backend: &str,
   exclude: &[String],
+  keyed: bool,
 ) -> anyhow::Result<StepMember> {
   let selector = SlotSelector::from_features(features, cfg)?;
   let now = UtcDateTime::now();
-  match selector.select(backend, &SelectionContext::new(now).excluding(exclude))?.choice {
-    Some(choice) => Ok(StepMember::Selected(choice.option)),
-    None => Ok(StepMember::Exhausted(selector.exhausted_message(backend, &SelectionContext::new(now))?)),
+  let selection = selector.select(backend, &SelectionContext::new(now).excluding(exclude).with_keyed(keyed))?;
+  match selection.choice {
+    Some(choice) => {
+      if cfg.backends.pool(backend).is_some() {
+        log_switch(None, &choice.slot, SwitchMode::Handoff, FIRST_ASSIGNMENT_REASON, &selection.skipped);
+      }
+      Ok(StepMember::Selected(choice.option))
+    }
+    None => {
+      Ok(StepMember::Exhausted(selector.exhausted_message(backend, &SelectionContext::new(now).with_keyed(keyed))?))
+    }
   }
 }
 
@@ -155,8 +168,8 @@ mod tests {
   fn a_model_and_its_singleton_pool_share_step_selection_and_cooling() {
     let (_home, features) = feature_context();
     let cfg = features.config.get().unwrap();
-    let model = select_step_member(&features, &cfg, "synthetic", &[]).unwrap();
-    let pool = select_step_member(&features, &cfg, "pool", &[]).unwrap();
+    let model = select_step_member(&features, &cfg, "synthetic", &[], false).unwrap();
+    let pool = select_step_member(&features, &cfg, "pool", &[], false).unwrap();
     let selected_id = |member| match member {
       StepMember::Selected(option) => option.id,
       StepMember::Exhausted(message) => panic!("expected a selectable member, got {message}"),
@@ -173,8 +186,8 @@ mod tests {
         None,
       )
       .unwrap();
-    let model = select_step_member(&features, &cfg, "synthetic", &[]).unwrap();
-    let pool = select_step_member(&features, &cfg, "pool", &[]).unwrap();
+    let model = select_step_member(&features, &cfg, "synthetic", &[], false).unwrap();
+    let pool = select_step_member(&features, &cfg, "pool", &[], false).unwrap();
     let exhaustion = |member| match member {
       StepMember::Exhausted(message) => message,
       StepMember::Selected(option) => panic!("expected an exhausted selection, got {}", option.id),

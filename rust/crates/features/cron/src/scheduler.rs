@@ -526,7 +526,7 @@ impl CronScheduler {
     // A pool fire selects its member now, and the fire's child keeps the pool id as its backend while its run runs on
     // that member. A pool with no selectable member ends the fire here, with the error posted to the bound session.
     let session_backend = cfg.backends.pool(&configured_backend).is_some().then_some(configured_backend.as_str());
-    let option = match steps::select_step_member(&self.features, &cfg, &configured_backend, &[])? {
+    let option = match steps::select_step_member(&self.features, &cfg, &configured_backend, &[], false)? {
       steps::StepMember::Selected(option) => option,
       steps::StepMember::Exhausted(message) => {
         self.post_fire_error(&session, &message, true).await?;

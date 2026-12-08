@@ -1,18 +1,41 @@
 use std::sync::Arc;
 
-use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
 use charliebot_core::event_types::{self, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET};
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_registry::Registry;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_registry::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
+};
+use charliebot_registry::backend::Env;
+use charliebot_registry::{Registry, RegistryError};
+use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime};
 use serde_json::json;
 
 use super::*;
-use crate::quota_ledger::{CooldownReason, QuotaLedger};
+use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_selector::RotationPositions;
 
 const NOW: &str = "2026-12-04T03:00:00Z";
+
+/// Three `life` options with one login each, and two pools. `round` lists `short-a` first, whose login lives less than a
+/// keyed round's floor, then `long-b`, whose login lives longer. `short-only` holds two logins that both fall short.
+const LIFE_CONFIG: &str = "\
+backends:
+  options:
+    - {id: short-a, label: A, type: life, model: m-a, billing: subscription}
+    - {id: long-b, label: B, type: life, model: m-b, billing: subscription}
+    - {id: short-c, label: C, type: life, model: m-c, billing: subscription}
+  pools:
+    - {id: round, label: Round, rule: priority, members: [short-a, long-b]}
+    - {id: short-only, label: Short, rule: priority, members: [short-a, short-c]}
+";
+
+/// The option type whose one login carries the access-token life `TOKEN_LIFE` names for its option.
+const LIFE_TYPE: &str = "life";
+
+/// The access-token life, in seconds, of each `life` option's login.
+const TOKEN_LIFE: &[(&str, i64)] = &[("short-a", 3_600), ("long-b", 86_400), ("short-c", 7_200)];
 
 /// Two subscriptions and one pay-as-you-go option, in a priority pool, a rotate pool, and a priority pool that lists
 /// the pay-as-you-go option first.
@@ -28,9 +51,76 @@ backends:
     - {id: cheap, label: Cheap, rule: priority, members: [payg, sub-a]}
 ";
 
+/// Each `life` option holds one login, named after the option, whose access token lives `TOKEN_LIFE` seconds.
+struct TokenLife;
+
+impl AccountProvider for TokenLife {
+  fn provider_id(&self) -> &'static str {
+    LIFE_TYPE
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(vec![ProviderAccount { label: format!("{}-login", option.id), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(match label {
+      Some(label) => vec![QuotaBucketKey::Account {
+        provider: LIFE_TYPE.to_string(),
+        account: label.to_string(),
+        scope: "*".to_string(),
+      }],
+      None => option_bucket(option),
+    })
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    _label: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    let (_, ttl) = TOKEN_LIFE
+      .iter()
+      .find(|(id, _)| *id == option.id)
+      .ok_or_else(|| anyhow::anyhow!("option {} has no token life in the test table", option.id))?;
+    Ok(Some(AccountUsageReading {
+      sampled_at: Some(now),
+      windows: vec![QuotaWindowReading {
+        utilization: 0.10,
+        resets_at: None,
+        window_minutes: Some(300),
+        scope: "*".to_string(),
+      }],
+      last_event_at: None,
+      credentials_present: true,
+      token_ttl_seconds: Some(*ttl),
+    }))
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
+    Ok(Env::from([("LIFE_ACCOUNT".to_string(), label.to_string())]))
+  }
+}
+
+fn register_token_life(registry: &mut Registry) -> Result<(), RegistryError> {
+  registry.account_provider(LIFE_TYPE, Arc::new(TokenLife))
+}
+
 struct Fixture {
   _home: tempfile::TempDir,
   cfg: CharlieBotConfig,
+  registry: Arc<Registry>,
   ledger: Arc<QuotaLedger>,
   positions: Arc<RotationPositions>,
   reservations: Arc<ReservationTable>,
@@ -38,14 +128,27 @@ struct Fixture {
 
 impl Fixture {
   fn new() -> Self {
+    Self::build(CONFIG, Registry::new())
+  }
+
+  /// The fixture whose `life` options hold logins with the token life `TOKEN_LIFE` names.
+  fn with_token_life() -> Self {
+    let mut registry = Registry::new();
+    registry.register_package("test.model_pool", register_token_life).unwrap();
+    Self::build(LIFE_CONFIG, registry)
+  }
+
+  fn build(config: &str, registry: Registry) -> Self {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.yaml"), CONFIG).unwrap();
-    let schema = ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["synthetic"] };
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    let schema =
+      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["synthetic", LIFE_TYPE] };
     let cfg = load_config(home.path(), &schema).unwrap();
     Self {
       ledger: Arc::new(QuotaLedger::open(home.path())),
       _home: home,
       cfg,
+      registry: Arc::new(registry),
       positions: Arc::new(RotationPositions::default()),
       reservations: Arc::new(ReservationTable::new(true)),
     }
@@ -54,7 +157,7 @@ impl Fixture {
   fn selector(&self) -> SlotSelector<'_> {
     SlotSelector::new(
       &self.cfg,
-      Arc::new(Registry::new()),
+      Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
       Arc::clone(&self.positions),
@@ -87,6 +190,23 @@ fn session(backend: &str, member: Option<&str>) -> SessionMetadata {
   if let Some(member) = member {
     meta.set_extra(POOL_MEMBER_FIELD, json!(member));
   }
+  meta
+}
+
+/// A scheduled improve round on `backend`: its task names an improve host, so its member choice keeps the round's token
+/// life floor.
+fn round_session(backend: &str, member: Option<&str>) -> SessionMetadata {
+  let mut meta = session(backend, member);
+  meta.task = Some(TaskSpec {
+    goal: String::new(),
+    repo_path: None,
+    base_branch: None,
+    task_type: None,
+    keep_worktree: false,
+    cold_read: None,
+    approver: TaskApprover::User,
+    improve_host: Some("improve-host".to_string()),
+  });
   meta
 }
 
@@ -250,4 +370,50 @@ fn the_quota_failover_event_names_the_pool_the_member_and_the_reason() {
   assert_eq!(event["from"], json!("sub-b"));
   assert_eq!(event["to"], json!("sub-a"));
   assert_eq!(event[event_types::QUOTA_FAILOVER_SET], json!("auto"));
+}
+
+#[test]
+fn a_round_starts_on_the_member_whose_login_clears_the_token_life_floor() {
+  let fixture = Fixture::with_token_life();
+  let selector = fixture.selector();
+  // A session that is no round takes the first member, whose login is short: the floor applies to rounds only.
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("round", None), true).unwrap());
+  assert_eq!(member, "short-a");
+
+  let decision = turn(&selector, &fixture.cfg, &round_session("round", None), true).unwrap();
+  let TurnDecision::Move { member, change, switch } = decision else { panic!("expected a move, got {decision:?}") };
+  assert_eq!(member, "long-b", "the round starts on the member whose login clears the floor");
+  assert_eq!(change, None, "a first assignment logs no change");
+  assert_eq!(switch.from, None);
+  assert_eq!(switch.to.option_id, "long-b");
+  let [skip] = switch.skipped.as_slice() else { panic!("one skip expected, got {:?}", switch.skipped) };
+  assert_eq!(skip.slot.option_id, "short-a");
+  assert_eq!(skip.code, REASON_TOKEN_SHORT);
+  assert_eq!(skip.reason, "token life 3600s is under 14400s");
+}
+
+#[test]
+fn a_round_with_no_member_whose_login_clears_the_floor_is_refused_at_selection() {
+  let fixture = Fixture::with_token_life();
+  let selector = fixture.selector();
+  let decision = turn(&selector, &fixture.cfg, &round_session("short-only", None), true).unwrap();
+  let TurnDecision::Exhausted(message) = decision else { panic!("expected exhaustion, got {decision:?}") };
+  assert_eq!(
+    message,
+    "pool 'short-only' has no selectable member:\n\
+     - short-a (subscription): token life 3600s is under 14400s\n\
+     - short-c (subscription): token life 7200s is under 14400s"
+  );
+}
+
+#[test]
+fn a_round_whose_member_login_falls_short_moves_to_a_member_that_clears_the_floor() {
+  let fixture = Fixture::with_token_life();
+  let selector = fixture.selector();
+  let (member, change) = moved(turn(&selector, &fixture.cfg, &round_session("round", Some("short-a")), true).unwrap());
+  assert_eq!(member, "long-b");
+  let change = change.expect("a round whose member is short changes member");
+  assert_eq!(change.from, "short-a");
+  assert_eq!(change.to, "long-b");
+  assert_eq!(change.reason, REASON_TOKEN_SHORT);
 }

@@ -6,7 +6,9 @@
 use anyhow::{Context, bail};
 use serde_json::Value;
 
-use crate::fields::{CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, SENDER, SENDER_TYPE, TENANT_KEY, THREAD_ID};
+use crate::fields::{
+  CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, TENANT_KEY, THREAD_ID,
+};
 
 /// The event type this module parses.
 pub const RECEIVE_EVENT: &str = "im.message.receive_v1";
@@ -82,7 +84,7 @@ pub fn classify(event: &Value, bot_open_id: &str) -> anyhow::Result<Inbound> {
   }
   let mentions = mentions_of(raw)?;
   let mentioned = mentions.iter().any(|mention| mention.open_id == bot_open_id);
-  let message_type = text_at(raw, &["message_type"])?;
+  let message_type = text_at(raw, &[MESSAGE_TYPE])?;
   let text =
     (message_type == "text").then(|| render_text(message_type, text_at(raw, &["content"])?, &mentions)).transpose()?;
   let message = Message {

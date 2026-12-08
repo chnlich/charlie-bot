@@ -24,7 +24,7 @@ use crate::api_base::api_base_of;
 use crate::client::{FeishuClient, PAGE_SIZE, Page};
 use crate::event::Inbound;
 use crate::event::Message;
-use crate::fields::{CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, THREAD_ID};
+use crate::fields::{CHAT_ID, CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
 use crate::owners;
 use crate::thread_contract::FEISHU;
 
@@ -48,10 +48,10 @@ fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
 fn origin_of_message(message: &Message) -> anyhow::Result<Value> {
   let root = message.thread_root()?;
   let origin = json!({
-    "tenant_key": message.tenant_key,
-    "chat_id": message.chat_id,
-    "root_id": root,
-    "thread_id": message.thread_id,
+    (TENANT_KEY): message.tenant_key,
+    (CHAT_ID): message.chat_id,
+    (ROOT_ID): root,
+    (THREAD_ID): message.thread_id,
   });
   Ok(origin)
 }
@@ -196,7 +196,7 @@ async fn catch_up_chat(
       topics.insert(root.to_string());
       continue;
     }
-    let origin = json!({"tenant_key": tenant_key, "chat_id": chat_id, "root_id": root, "thread_id": thread_id});
+    let origin = json!({(TENANT_KEY): tenant_key, (CHAT_ID): chat_id, (ROOT_ID): root, (THREAD_ID): thread_id});
     let thread = adapter::thread_message(item).map_err(ThreadReplyError::failure)?;
     if backfill::accept_arrival(adapter, features, &origin, &thread).await?.is_some() {
       landed += 1;
@@ -204,7 +204,7 @@ async fn catch_up_chat(
   }
   topics.extend(arrival::threads_with_taken_replies(file));
   for topic in topics {
-    let origin = json!({"tenant_key": tenant_key, "chat_id": chat_id, "root_id": topic, "thread_id": Value::Null});
+    let origin = json!({(TENANT_KEY): tenant_key, (CHAT_ID): chat_id, (ROOT_ID): topic, (THREAD_ID): Value::Null});
     // A topic with its own listener is that listener's to catch up; only the group's own topics catch up here.
     let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
       continue;

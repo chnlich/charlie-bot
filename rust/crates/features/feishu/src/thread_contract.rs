@@ -6,7 +6,7 @@ use charliebot_chat_threads::listener::place::{ListenerPlace, split_key, str_fie
 use charliebot_chat_threads::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::event_types::MENTION_ID;
 
-use crate::fields::{CHAT_ID, ROOT_ID};
+use crate::fields::{CHAT_ID, ROOT_ID, TENANT_KEY};
 use crate::package::NAME;
 use serde_json::{Value, json};
 
@@ -48,34 +48,29 @@ pub const FEISHU: ThreadPlatform = ThreadPlatform {
 
 /// The listener file key of a Feishu thread: `<tenant>-<chat>-<root>`, the root message the thread hangs from.
 fn listener_key(origin: &Value) -> Option<String> {
-  Some(format!(
-    "{}-{}-{}",
-    str_field(origin, "tenant_key")?,
-    str_field(origin, "chat_id")?,
-    str_field(origin, "root_id")?
-  ))
+  Some(format!("{}-{}-{}", str_field(origin, TENANT_KEY)?, str_field(origin, CHAT_ID)?, str_field(origin, ROOT_ID)?))
 }
 
 /// The listener file key of the chat a Feishu thread sits in: `<tenant>-<chat>`.
 fn listener_channel_key(origin: &Value) -> Option<String> {
-  Some(format!("{}-{}", str_field(origin, "tenant_key")?, str_field(origin, "chat_id")?))
+  Some(format!("{}-{}", str_field(origin, TENANT_KEY)?, str_field(origin, CHAT_ID)?))
 }
 
 /// The origin of one thread of the Feishu chat a chat listener's file key names.
 fn listener_thread_origin(channel_key: &str, root_id: &str) -> Option<Value> {
   let parts = split_key(channel_key, 2)?;
-  Some(json!({"tenant_key": parts[0], "chat_id": parts[1], "root_id": root_id}))
+  Some(json!({(TENANT_KEY): parts[0], (CHAT_ID): parts[1], (ROOT_ID): root_id}))
 }
 
 /// The thread id that keys a Feishu thread's read point: its `root_id`.
 fn listener_thread(origin: &Value) -> Option<String> {
-  str_field(origin, "root_id")
+  str_field(origin, ROOT_ID)
 }
 
 /// The Feishu thread origin a listener file key names. Its `thread_id` stays absent until the bot replies.
 fn listener_origin(key: &str) -> Option<Value> {
   let parts = split_key(key, 3)?;
-  Some(json!({"tenant_key": parts[0], "chat_id": parts[1], "root_id": parts[2]}))
+  Some(json!({(TENANT_KEY): parts[0], (CHAT_ID): parts[1], (ROOT_ID): parts[2]}))
 }
 
 /// The Feishu part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.

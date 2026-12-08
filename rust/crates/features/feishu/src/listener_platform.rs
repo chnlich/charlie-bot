@@ -14,7 +14,7 @@ use crate::adapter::{client_from, composite_id};
 use crate::api_base::api_base_of;
 use crate::client::{FeishuClient, PAGE_SIZE, Page};
 use crate::config::FeishuConfig;
-use crate::fields::{CREATE_TIME, MESSAGE_ID, ROOT_ID, THREAD_ID};
+use crate::fields::{CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
 use crate::package::NAME;
 use crate::thread_contract::{FEISHU, FOLLOW_TRIGGER_PREFIX};
 
@@ -113,7 +113,7 @@ fn is_id(token: &str, prefix: &str) -> bool {
 async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<ResolvedPlace> {
   let client = client_from(features, &api_base_of(features))?;
   let chat = client.chat(&link.chat_id).await.with_context(|| format!("read Feishu chat {}", link.chat_id))?;
-  let tenant = chat["tenant_key"].as_str().context("the Feishu chat names no tenant_key")?;
+  let tenant = chat[TENANT_KEY].as_str().context("the Feishu chat names no tenant_key")?;
   let name = chat["name"].as_str().context("the Feishu chat names no name")?;
   match link.message_id {
     None => Ok(ResolvedPlace {

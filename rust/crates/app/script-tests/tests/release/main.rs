@@ -9,11 +9,12 @@ mod release_lock;
 mod world;
 
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -892,7 +893,14 @@ const TRIAL_PORT_SPAN: u16 = 20;
 /// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
 /// directory.
 fn copy_trial_scripts(repo: &Path) {
-  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh", "trial-seed-ledger.sh", "trial-serve-memory.sh"] {
+  for name in [
+    "trial.sh",
+    "trial-holders.sh",
+    "trial-side-cli.sh",
+    "trial-seed-ledger.sh",
+    "trial-serve-memory.sh",
+    "trial-oomd.sh",
+  ] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
       &repo.join("scripts/release").join(name),
@@ -2498,14 +2506,47 @@ fn write_scope_counters(world: &ServeWorld, peak: u64) {
 }
 
 /// The environment of a serve trial whose server starts in a scope: the world's, with a runtime directory for the
-/// scope preflight, the sandbox cgroup root the scope's counters sit under, and the sandbox's journal root, which holds
-/// the system journal file of a killer the trial user can read.
+/// scope preflight, the sandbox cgroup root the scope's counters sit under (which carries user.oomd_avoid=1), and the
+/// sandbox's journal root, which holds the system journal file of a killer the trial user can read.
 fn serve_scope_env(world: &ServeWorld) -> Env {
+  scope_env(world, true)
+}
+
+/// The environment of a serve trial whose scope cgroup carries no user.oomd_avoid attribute.
+fn serve_scope_env_without_oomd_avoid(world: &ServeWorld) -> Env {
+  scope_env(world, false)
+}
+
+/// The environment of a serve trial's scope: the world's, with a runtime directory for the scope preflight and the
+/// cgroup root of `scope_cgroup_root`, which carries user.oomd_avoid=1 when `oomd_avoid` is set.
+fn scope_env(world: &ServeWorld, oomd_avoid: bool) -> Env {
   let mut env = world.env.clone();
   env.insert("XDG_RUNTIME_DIR".to_string(), world.sandbox.dir("run").display().to_string());
-  env.insert("CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(), world.sandbox.root().join("cgroup").display().to_string());
+  env.insert("CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(), scope_cgroup_root(world, oomd_avoid).display().to_string());
   env.insert("CHARLIEBOT_TRIAL_JOURNAL_ROOT".to_string(), world.sandbox.dir("journal").display().to_string());
   env
+}
+
+/// The sandbox cgroup root that a serve trial's scope reads. It holds the test process's own cgroup directory, which
+/// the trial's server inherits: the memory peak and cap that the trial reads, and user.oomd_avoid=1 when `oomd_avoid`
+/// is set.
+fn scope_cgroup_root(world: &ServeWorld, oomd_avoid: bool) -> PathBuf {
+  let cgroup = world.sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
+  fs::write(cgroup.join("memory.peak"), "1048576\n").expect("the peak counter");
+  fs::write(cgroup.join("memory.max"), "17179869184\n").expect("the cap counter");
+  if oomd_avoid {
+    set_user_xattr(&cgroup, "user.oomd_avoid", b"1");
+  }
+  world.sandbox.root().join("cgroup")
+}
+
+/// Sets the extended attribute `name` on `path` to `value`. The sandbox directory is on a filesystem with user xattrs.
+fn set_user_xattr(path: &Path, name: &str, value: &[u8]) {
+  let path = CString::new(path.as_os_str().as_bytes()).expect("a path without NUL");
+  let name = CString::new(name).expect("an attribute name without NUL");
+  // SAFETY: both strings are NUL-terminated and outlive the call, and `value` is valid for its length.
+  let set = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+  assert_eq!(set, 0, "set {name:?}: {}", std::io::Error::last_os_error());
 }
 
 /// The arguments of a serve trial that starts its server in a scope: the world's serve arguments without
@@ -2877,9 +2918,6 @@ fn test_trial_serve_fails_the_side_when_a_scope_memory_sample_cannot_be_read() {
   let log = stub_serve_scope_with(&world, "success", 0, SCOPE_CONTROL_GROUP, ("", "", ""));
   write_scope_counters(&world, 1_048_576);
   fs::remove_file(scope_counters_dir(&world).join("memory.pressure")).expect("the pressure counter");
-  let cgroup = world.sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
-  fs::write(cgroup.join("memory.peak"), "1048576\n").expect("the peak counter");
-  fs::write(cgroup.join("memory.max"), "17179869184\n").expect("the cap counter");
   let env = serve_scope_env(&world);
   let mut trial = harness::command("bash", &env);
   trial.args(serve_scope_arguments(&world, &seed, &["true"]));
@@ -2953,9 +2991,6 @@ fn test_trial_serve_reads_its_scope_memory_peak() {
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "1");
   let log = stub_serve_scope(&world, "success", 0);
-  let cgroup = world.sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
-  fs::write(cgroup.join("memory.peak"), "1048576\n").expect("the peak counter");
-  fs::write(cgroup.join("memory.max"), "17179869184\n").expect("the cap counter");
   let env = serve_scope_env(&world);
   let mut trial = harness::command("bash", &env);
   trial.args(serve_scope_arguments(&world, &seed, &["true"]));
@@ -2969,6 +3004,118 @@ fn test_trial_serve_reads_its_scope_memory_peak() {
   assert!(peak.is_some_and(|line| line.ends_with(" peak=1048576 max=17179869184")), "{}", run.describe());
   assert!(run.stdout.contains("SERVE PASS RunWait"), "{}", run.describe());
   assert!(fs::read_to_string(&log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
+}
+
+/// A serve trial starts its probe scope and its serve scope with ManagedOOMPreference=avoid beside MemoryMax=16G. The
+/// probe reads user.oomd_avoid on its own cgroup, so the serve scope's preference is the one the preflight checks.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_starts_its_scope_with_managed_oom_preference_avoid_and_memory_max_16g() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_serve_scope(&world, "success", 0);
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["true"]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let calls = fs::read_to_string(&log).expect("the scope log");
+  let scopes: Vec<&str> =
+    calls.lines().filter(|line| line.contains("--unit=charliebot-release-trial-serve-")).collect();
+  assert_eq!(scopes.len(), 2, "the probe scope and the serve scope start: {calls}");
+  for scope in scopes {
+    assert!(scope.contains("-p MemoryMax=16G") && scope.contains("-p ManagedOOMPreference=avoid"), "{scope}");
+  }
+}
+
+/// A serve trial whose probe scope reads no user.oomd_avoid on its cgroup. systemd-oomd would not avoid the serve
+/// scope, so the preflight refuses with exit 2 and names the attribute, and it starts no serve scope.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_refuses_a_scope_cgroup_without_the_oomd_avoid_attribute() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_serve_scope(&world, "success", 0);
+  let env = serve_scope_env_without_oomd_avoid(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["true"]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stderr.contains("preflight failed: user.oomd_avoid on the serve scope's cgroup"), "{}", run.describe());
+  assert!(run.stderr.contains("reads 'missing', not 1"), "{}", run.describe());
+  assert!(!run.stdout.contains("SERVE PASS"), "{}", run.describe());
+  let calls = fs::read_to_string(&log).expect("the scope log");
+  assert_eq!(
+    calls.matches("--unit=charliebot-release-trial-serve-").count(),
+    1,
+    "only the probe scope starts: {calls}"
+  );
+  assert!(calls.contains("--unit=charliebot-release-trial-serve-probe-"), "{calls}");
+}
+
+/// Sources trial-oomd.sh alone and runs its preflight with a 16G cap and the cgroup root in its second argument. The
+/// driver defines preflight_fail as trial.sh does: it prints the refusal line and exits 2.
+const OOMD_PREFLIGHT_DRIVER: &str = r#"set -uo pipefail
+source "$1"
+SERVE_MEMORY_MAX=16G
+CGROUP_ROOT=$2
+preflight_fail() {
+  printf 'preflight failed: %s\n' "$1" >&2
+  exit 2
+}
+oomd_preflight
+printf 'oomd preflight passed\n'
+"#;
+
+/// Runs trial-oomd.sh's preflight in a sandbox whose probe scope reads `value` as user.oomd_avoid on the probe's own
+/// cgroup. It returns the run and the scope log of the systemd-run stub, which starts the probe scope.
+fn run_oomd_preflight(value: &[u8]) -> (Run, String) {
+  let sandbox = Sandbox::new();
+  let cgroup = sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
+  set_user_xattr(&cgroup, "user.oomd_avoid", value);
+  let log = sandbox.dir("scope").join("systemd-run.log");
+  sandbox.stub(
+    "systemd-run",
+    &format!(
+      "printf '%s\\n' \"$*\" >> '{}'\nwhile (( $# > 0 )); do\n  if [[ $1 == --unit=* ]]; then shift; break; fi\n  shift\ndone\n\
+       exec \"$@\"\n",
+      log.display()
+    ),
+  );
+  let env = sandbox.env();
+  let mut command = harness::command("bash", &env);
+  command
+    .arg("-c")
+    .arg(OOMD_PREFLIGHT_DRIVER)
+    .arg("driver")
+    .arg(harness::repo_root().join("scripts/release/trial-oomd.sh"))
+    .arg(sandbox.root().join("cgroup"));
+  let run = harness::run(&mut command);
+  let calls = fs::read_to_string(&log).expect("the scope log");
+  (run, calls)
+}
+
+/// trial-oomd.sh on its own: its preflight passes when the probe's cgroup reads user.oomd_avoid=1, and it refuses any
+/// other value by naming it, so a serve scope whose cgroup does not carry the preference never starts.
+#[test]
+#[ignore = "integration"]
+fn test_trial_oomd_preflight_passes_on_one_and_refuses_any_other_value() {
+  let (passed, calls) = run_oomd_preflight(b"1");
+  assert_eq!(passed.code, 0, "{}", passed.describe());
+  assert!(passed.stdout.contains("oomd preflight passed"), "{}", passed.describe());
+  assert!(calls.contains("-p ManagedOOMPreference=avoid"), "the probe carries the module's preference: {calls}");
+
+  let (refused, _) = run_oomd_preflight(b"0");
+  assert_eq!(refused.code, 2, "{}", refused.describe());
+  assert!(refused.stderr.contains("user.oomd_avoid on the serve scope's cgroup"), "{}", refused.describe());
+  assert!(refused.stderr.contains("reads '0', not 1"), "{}", refused.describe());
+  assert!(!refused.stdout.contains("oomd preflight passed"), "{}", refused.describe());
 }
 
 /// A serve trial whose server ignores SIGTERM. The trial waits its bounded time, sends SIGKILL and fails the side,

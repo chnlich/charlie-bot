@@ -142,7 +142,7 @@ impl Lexer {
         } else if !pattern {
           self.words.push(word);
         } else {
-          *self.cases.last_mut().unwrap() = CaseArm::PatternWord;
+          *self.cases.last_mut().expect("pattern is true, so a case arm is open") = CaseArm::PatternWord;
         }
       }
       Pending::Drop => self.pending = Pending::Word,
@@ -204,7 +204,7 @@ impl Lexer {
             if next == Some(';') && self.peek() == Some('&') {
               self.bump();
             }
-            *self.cases.last_mut().unwrap() = CaseArm::Pattern;
+            *self.cases.last_mut().expect("the check above found cases non-empty") = CaseArm::Pattern;
           }
         }
         '|' if self.in_pattern() => {
@@ -240,7 +240,7 @@ impl Lexer {
         ')' => {
           self.finish_word();
           if self.in_pattern() {
-            *self.cases.last_mut().unwrap() = CaseArm::Body;
+            *self.cases.last_mut().expect("in_pattern() is true, so a case arm is open") = CaseArm::Body;
             continue;
           }
           self.end_simple();

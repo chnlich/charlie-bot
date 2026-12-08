@@ -8,6 +8,7 @@ pub mod audit;
 pub mod cli;
 mod cold_read_record;
 mod entry;
+mod history_relevance;
 mod json_input;
 mod login_wait;
 pub mod metadata;

@@ -25,6 +25,7 @@ use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
+use crate::history_relevance;
 use crate::reply_history;
 use crate::reply_shared::REPLY_SHA256;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
@@ -348,8 +349,9 @@ pub async fn post_web_reply_with_identity(
   }
   let event = {
     let _guard = features.store.control_lock().await;
-    let current_version = features.store.chat_history_version_sync(session_id)?;
-    if current_version != snapshot.version {
+    let Some(checked_version) =
+      reply_history::unchanged_since(&features.store, session_id, &snapshot.version, request_id)?
+    else {
       if let Some(request_id) = request_id
         && let Some(existing) =
           reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &snapshot.version)?
@@ -360,7 +362,7 @@ pub async fn post_web_reply_with_identity(
         StatusCode::CONFLICT,
         "Session history changed while checking the reply; retry the reply",
       ));
-    }
+    };
     let current_run = reply_order::running_manager_run(&features.store, session_id)?;
     if current_run != snapshot.running_run {
       return Err(WebReplyError::refused(
@@ -387,14 +389,21 @@ pub async fn post_web_reply_with_identity(
     if let Some(run_id) = run_id {
       event[RUN_ID] = json!(run_id);
     }
-    if let Some(event) =
-      features.store.append_chat_event_if_history_version(session_id, event, &snapshot.version).await?
+    if let Some(event) = features
+      .store
+      .append_chat_event_if_history_unchanged(
+        session_id,
+        event,
+        &checked_version,
+        history_relevance::relevance(session_id, request_id),
+      )
+      .await?
     {
       event
     } else {
       if let Some(request_id) = request_id
         && let Some(existing) =
-          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &snapshot.version)?
+          reply_history::replay_after_snapshot(&features.store, session_id, text, request_id, &checked_version)?
       {
         return Ok(web_reply_receipt(&existing));
       }

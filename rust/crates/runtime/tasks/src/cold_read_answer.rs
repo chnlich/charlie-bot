@@ -87,7 +87,7 @@ pub fn parse_term_list(answer: &str) -> anyhow::Result<Vec<String>> {
 }
 
 fn is_none_verdict(text: &str) -> bool {
-  let end = text.find(['.', '!', '?', '。', '！', '？']).unwrap_or(text.len());
+  let end = text.find(['.', '!', '?', '。', '！', '？', ';', '；', ':', '：']).unwrap_or(text.len());
   let verdict = text[..end].trim();
   let lower = verdict.to_ascii_lowercase();
   lower == "none" || lower == "no" || verdict == "无" || verdict == "没有"
@@ -123,6 +123,29 @@ mod tests {
       findings(answer, REPLY_QUESTION_COUNT).unwrap(),
       vec!["The cost of option B is not stated; the deadline is missing"]
     );
+  }
+
+  #[test]
+  fn none_verdict_stops_at_semicolon_and_colon_delimiters() {
+    let clean = [
+      "无；文中的会话编号旁附有可读名称。",
+      "没有；全部术语均已解释。",
+      "无：未发现裸标识符。",
+      "None; all identifiers have readable names.",
+      "None: no missing decision facts.",
+    ];
+    for verdict in clean {
+      assert!(is_none_verdict(verdict), "{verdict}");
+    }
+
+    let findings_text = [
+      "文中未出现规则定义的代理工作术语，但结尾的「第二个测试槽」属于未作解释的陌生术语。",
+      "No, the cost of option B is not stated.",
+      "无，但结尾缺少决策代价。",
+    ];
+    for finding in findings_text {
+      assert!(!is_none_verdict(finding), "{finding}");
+    }
   }
 
   #[test]

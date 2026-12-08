@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::chat_events::{append_event, event_timestamp};
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
+use crate::history_change::HistoryChangeCheck;
 use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
@@ -17,7 +18,9 @@ use crate::{Store, StoreError, StoreResult};
 impl Store {
   /// Append one event, injecting its id and an ISO 8601 timestamp when absent.
   pub async fn append_chat_event(&self, session_id: &str, mut event: Value) -> StoreResult<ChatEvent> {
-    Ok(self.append_chat_event_checked(session_id, &mut event, None)?.expect("an unguarded append always writes"))
+    Ok(
+      self.append_chat_event_checked(session_id, &mut event, |_| Ok(true))?.expect("an unguarded append always writes"),
+    )
   }
 
   /// Append an event only while its checked history snapshot still holds. The check and append share the session's
@@ -28,14 +31,35 @@ impl Store {
     mut event: Value,
     expected: &ChatHistoryVersion,
   ) -> StoreResult<Option<ChatEvent>> {
-    self.append_chat_event_checked(session_id, &mut event, Some(expected))
+    self.append_chat_event_checked(session_id, &mut event, |store| {
+      Ok(store.chat_history_version_sync(session_id)? == *expected)
+    })
   }
 
+  /// Append an event unless a relevant event landed since `expected`. Events that `is_relevant` rejects may land in
+  /// between; the check runs under the same event-cache lock as the append.
+  pub async fn append_chat_event_if_history_unchanged<F>(
+    &self,
+    session_id: &str,
+    mut event: Value,
+    expected: &ChatHistoryVersion,
+    is_relevant: F,
+  ) -> StoreResult<Option<ChatEvent>>
+  where
+    F: FnMut(&ChatEvent) -> bool,
+  {
+    self.append_chat_event_checked(session_id, &mut event, |store| {
+      let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
+      Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
+    })
+  }
+
+  /// Append under the session's event-cache lock, after `admit` approves the history under that same lock.
   fn append_chat_event_checked(
     &self,
     session_id: &str,
     event: &mut Value,
-    expected: Option<&ChatHistoryVersion>,
+    admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<ChatEvent>> {
     let object = event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
     if !object.contains_key("id") {
@@ -46,9 +70,7 @@ impl Store {
     }
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
-    if let Some(expected) = expected
-      && self.chat_history_version_sync(session_id)? != *expected
-    {
+    if !admit(self)? {
       return Ok(None);
     }
     let path = self.chat_events_path(session_id);

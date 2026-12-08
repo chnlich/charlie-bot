@@ -6,13 +6,14 @@ use std::sync::Arc;
 use charliebot_core::event_types::{COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK};
 use charliebot_registry::FeatureContext;
 use charliebot_store::control_events;
-use charliebot_store::history_lookup::ChatHistoryVersion;
+use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck};
 use charliebot_store::reply_order::{self, RunningReceiptHistory};
 use charliebot_store::{CompactValue, RunRecord, Store, StoreError};
 use http::StatusCode;
 use serde_json::Value;
 
 use crate::cold_read_record;
+use crate::history_relevance;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError, answered_user_id};
 
 /// The history facts read before the reply takes the control lock.
@@ -51,8 +52,7 @@ fn post_snapshot_sync(
   }
   let receipts = reply_order::running_receipt_history(store, session_id)?;
   let received_user_texts = received_user_texts(store, session_id, &receipts)?;
-  let after = store.chat_history_version_sync(session_id)?;
-  if after != version {
+  let Some(after) = unchanged_since(store, session_id, &version, request_id)? else {
     // The change may be this same request's duplicate append landing concurrently; the locked check resolves such a
     // change as a replay, and so does this one, instead of answering a duplicate with a retry conflict.
     if let Some(replay) = replay_sync(store, session_id, text, request_id)? {
@@ -62,8 +62,23 @@ fn post_snapshot_sync(
       StatusCode::CONFLICT,
       "Session history changed while checking the reply; retry the reply",
     ));
+  };
+  Ok(PostSnapshot { version: after, running_run: receipts.run, received_user_texts, replay: None })
+}
+
+/// The history version that still holds when no event that can alter this reply's judgment landed since `version`,
+/// or `None` when one did. Reads only the appended live-log suffix.
+pub(super) fn unchanged_since(
+  store: &Store,
+  session_id: &str,
+  version: &ChatHistoryVersion,
+  request_id: Option<&str>,
+) -> Result<Option<ChatHistoryVersion>, StoreError> {
+  let relevance = history_relevance::relevance(session_id, request_id);
+  match store.check_history_change_since_sync(session_id, version, relevance)? {
+    HistoryChangeCheck::Unchanged(current) => Ok(Some(current)),
+    HistoryChangeCheck::Changed => Ok(None),
   }
-  Ok(PostSnapshot { version, running_run: receipts.run, received_user_texts, replay: None })
 }
 
 /// Whether this request already has an event, with the same conflict and receipt rules as the locked check. Its event
@@ -234,4 +249,135 @@ pub(super) async fn run_reply_index(
   .await
   .map_err(|error| WebReplyError::Failed(anyhow::anyhow!("the reply-index history read stopped: {error}")))?
   .map_err(WebReplyError::from)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::fs::{self, OpenOptions};
+  use std::io::Write;
+
+  use serde_json::json;
+
+  use super::*;
+  use crate::test_support::Home;
+
+  /// Turn-internal output that a backend appends while a web reply checks its history.
+  fn turn_internal_events() -> Vec<Value> {
+    vec![
+      json!({"type": "assistant", "content": "working"}),
+      json!({"type": "tool_progress"}),
+      json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+      json!({"type": "rate_limit_event"}),
+      json!({"type": "command_lifecycle"}),
+      json!({"type": "system", "subtype": "hook_progress"}),
+      json!({"type": "thinking"}),
+      json!({"type": "tool_use"}),
+      json!({"type": "tool_result"}),
+    ]
+  }
+
+  /// Events that can change a reply's judgment, each of which must refuse the reply.
+  fn relevant_events() -> Vec<Value> {
+    vec![
+      json!({"type": "user", "content": "wait"}),
+      json!({"type": "user", "uploaded_files": [{"filename": "a.txt", "path": "/p"}]}),
+      json!({"type": "agent_message", "no_wake": true}),
+      json!({"type": "child_report"}),
+      json!({"type": "scheduled_trigger"}),
+      json!({"type": "input_delivered"}),
+      json!({"type": "web_reply", "id": "other-request"}),
+      json!({"type": "cold_read_check"}),
+      json!({"type": "master_done"}),
+      json!({"type": "run_finished"}),
+      json!({"type": "system", "subtype": "listener"}),
+      json!({"type": "future_custom_input"}),
+    ]
+  }
+
+  #[tokio::test]
+  async fn a_snapshot_check_passes_turn_internal_events_and_refuses_real_input() {
+    let home = Home::reply_only();
+    let sid = home.manager("session", None).await;
+    let store = &home.features.store;
+    let request_id = "request-one";
+    let mut version = store.chat_history_version_sync(&sid).unwrap();
+
+    for event in turn_internal_events() {
+      home.append(&sid, event).await;
+    }
+    assert!(unchanged_since(store, &sid, &version, Some(request_id)).unwrap().is_some());
+
+    for event in relevant_events() {
+      version = store.chat_history_version_sync(&sid).unwrap();
+      home.append(&sid, event.clone()).await;
+      assert!(unchanged_since(store, &sid, &version, Some(request_id)).unwrap().is_none(), "{event} refuses");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_snapshot_check_resolves_the_same_requests_own_event_as_a_replay() {
+    let home = Home::reply_only();
+    let sid = home.manager("session", None).await;
+    let store = &home.features.store;
+    let request_id = "request-one";
+    let version = store.chat_history_version_sync(&sid).unwrap();
+    let event_id = control_events::stable_request_event_id(&sid, request_id);
+
+    let reply = json!({
+      "id": event_id,
+      "type": WEB_REPLY,
+      "content": "answer",
+      WEB_REPLY: {"chars": 6},
+      charliebot_core::event_types::REQUEST_ID: request_id,
+    });
+    home.append(&sid, reply).await;
+
+    assert!(unchanged_since(store, &sid, &version, Some(request_id)).unwrap().is_none());
+    assert!(replay_after_snapshot(store, &sid, "answer", request_id, &version).unwrap().is_some());
+  }
+
+  #[tokio::test]
+  async fn replay_check_handles_archive_changes_and_live_log_replacement() {
+    let home = Home::reply_only();
+    let sid = home.manager("session", None).await;
+    let store = &home.features.store;
+    let version = store.chat_history_version_sync(&sid).unwrap();
+    home.append(&sid, json!({"type": "user", "content": "wait"})).await;
+    let cutoff = charliebot_store::metadata::UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
+    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the appended event is archived");
+    assert!(replay_after_snapshot(store, &sid, "answer", "request-one", &version).unwrap().is_none());
+
+    let version = store.chat_history_version_sync(&sid).unwrap();
+    let request_id = "request-one";
+    let reply = json!({
+      "id": control_events::stable_request_event_id(&sid, request_id),
+      "type": WEB_REPLY,
+      "content": "answer",
+      WEB_REPLY: {"chars": 6},
+      charliebot_core::event_types::REQUEST_ID: request_id,
+    });
+    home.append(&sid, reply).await;
+    store.archive_events_before(&sid, cutoff).await.unwrap().expect("the duplicate reply is archived");
+    assert!(replay_after_snapshot(store, &sid, "answer", request_id, &version).unwrap().is_some());
+
+    let version = store.chat_history_version_sync(&sid).unwrap();
+    let path = store.chat_events_path(&sid);
+    let replacement = path.with_file_name("replacement.tmp");
+    fs::write(&replacement, b"").unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    assert!(replay_after_snapshot(store, &sid, "answer", "request-two", &version).unwrap().is_none());
+  }
+
+  #[tokio::test]
+  async fn a_snapshot_check_fails_on_a_corrupt_appended_line() {
+    let home = Home::reply_only();
+    let sid = home.manager("session", None).await;
+    let store = &home.features.store;
+    let version = store.chat_history_version_sync(&sid).unwrap();
+    let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&sid)).unwrap();
+    writeln!(log, "not json").unwrap();
+    drop(log);
+
+    assert!(unchanged_since(store, &sid, &version, Some("request-one")).is_err());
+  }
 }

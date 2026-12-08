@@ -27,6 +27,7 @@ mod fact_checkpoint;
 mod fact_scan;
 pub mod for_you;
 mod held_run_lists;
+mod history_change;
 pub mod history_lookup;
 mod history_version;
 pub mod holder_counts;

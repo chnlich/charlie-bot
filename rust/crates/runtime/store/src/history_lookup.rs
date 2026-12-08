@@ -13,6 +13,8 @@ use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 use crate::event_types::{ChatEvent, FileIdentity};
 use crate::events::{open_fact_file, type_head_verdict};
+pub use crate::history_change::HistoryChangeCheck;
+use crate::history_change::{LiveChange, live_change};
 use crate::history_version::ArchiveIdentity;
 pub use crate::history_version::ChatHistoryVersion;
 use crate::ndjson;
@@ -175,7 +177,9 @@ impl Store {
     Ok(found)
   }
 
-  /// Find a request event appended after `version`, reading only the new live-log suffix.
+  /// Find a request event appended after `version`, reading only the new live-log suffix while that suffix is valid.
+  /// If archives changed or the live file was replaced, search current history so replay callers can distinguish a
+  /// matching request from an ordinary history conflict.
   pub fn chat_event_by_id_since_sync(
     &self,
     session_id: &str,
@@ -184,22 +188,12 @@ impl Store {
   ) -> StoreResult<Option<ChatEvent>> {
     let current = self.chat_history_version_sync(session_id)?;
     if current.archive_offset != version.archive_offset || current.archives != version.archives {
-      return Err(StoreError::new("the session archives changed during the web reply checks"));
+      return self.find_event_by_id(session_id, target_id);
     }
-    let (floor, end) = match (version.live, current.live) {
-      (None, None) => return Ok(None),
-      (None, Some(current)) => (0, current.size()),
-      (Some(previous), Some(current)) if previous.inode == current.inode && current.size() >= previous.size() => {
-        if current.size() == previous.size() {
-          return if current == previous {
-            Ok(None)
-          } else {
-            Err(StoreError::new("the session live log changed without an append during the web reply checks"))
-          };
-        }
-        (previous.size(), current.size())
-      }
-      _ => return Err(StoreError::new("the session live log was replaced during the web reply checks")),
+    let (floor, end) = match live_change(version.live, current.live) {
+      LiveChange::Unchanged => return Ok(None),
+      LiveChange::Appended { floor, end } => (floor, end),
+      LiveChange::Replaced => return self.find_event_by_id(session_id, target_id),
     };
     let scan = scan_file(&self.chat_events_path(session_id), floor, end, None, Some(&[target_id]), |event| {
       event_id(event) == Some(target_id)

@@ -582,7 +582,8 @@ fn log_permission_refusals(scan: &ProcessScan) {
 
 fn end_orphaned_renderers_from(scan: &ProcessScan) -> anyhow::Result<usize> {
   let mut profiles = BTreeSet::new();
-  for profile in scan.records.iter().filter_map(renderer_browser_profile) {
+  let renderer_profiles = scan.records.iter().filter_map(renderer_browser_profile);
+  for profile in renderer_profiles {
     if profile_owner_is_gone(Path::new(profile))? {
       profiles.insert(PathBuf::from(profile));
     }

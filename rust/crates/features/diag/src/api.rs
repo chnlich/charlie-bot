@@ -28,7 +28,7 @@ use charliebot_registry::FeatureContext;
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 
-use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
+use crate::client_event_common::{EventKind, KIND_FIELD, LogValue, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::CLIENT_EVENT_LOG_MESSAGE;
 use crate::reload_events;
 use crate::resource_timing_fields::{
@@ -55,38 +55,7 @@ const MAX_ENDPOINT_CHARS: usize = 200;
 /// many, the heaviest first.
 const MAX_TRAFFIC_ENDPOINTS: usize = 40;
 
-/// One client event kind: the six kinds the route accepts, with their wire names and body models.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EventKind {
-  Switch,
-  Send,
-  Socket,
-  PageLoad,
-  Traffic,
-  VersionMismatch,
-}
-
 impl EventKind {
-  /// Every kind, in the envelope's declaration and log-line order.
-  const ALL: [Self; 6] = [Self::Switch, Self::Send, Self::Socket, Self::PageLoad, Self::Traffic, Self::VersionMismatch];
-
-  /// The wire name the client sends and the log line carries.
-  const fn as_str(self) -> &'static str {
-    match self {
-      Self::Switch => "switch",
-      Self::Send => "send",
-      Self::Socket => "socket",
-      Self::PageLoad => "page_load",
-      Self::Traffic => "traffic",
-      Self::VersionMismatch => "version_mismatch",
-    }
-  }
-
-  /// The kind a wire name names, or None for a name outside the five.
-  fn parse(name: &str) -> Option<Self> {
-    Self::ALL.into_iter().find(|kind| kind.as_str() == name)
-  }
-
   /// The body model that validates this kind's fields.
   fn body(self) -> &'static BodyModel {
     match self {
@@ -117,7 +86,7 @@ const PHASES: &[&str] = &["started", "completed", "superseded", "failed", "rende
 /// `client_ts` is the one field the log line carries whatever the kind. Extra keys stay, because
 /// the per-kind model revalidates the whole body with `forbid_extra`.
 const ENVELOPE_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(KINDS)),
+  Field::required(KIND_FIELD, FieldType::Literal(KINDS)),
   Field::required(request_body::CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 const ENVELOPE_BODY: BodyModel = BodyModel::required(ENVELOPE_FIELDS);
@@ -125,7 +94,7 @@ const ENVELOPE_BODY: BodyModel = BodyModel::required(ENVELOPE_FIELDS);
 /// The switch body: the fields the switch telemetry reports today, plus the bootstrap's Resource
 /// Timing. A cache-hit switch or the `started` phase has no Resource Timing entry and sends nulls.
 const SWITCH_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[EventKind::Switch.as_str()])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Switch.as_str()])),
   Field::required(PHASE_FIELD, FieldType::Literal(PHASES)),
   Field::required(event_types::FROM_SESSION, FieldType::NullableString),
   Field::required(TO_SESSION_FIELD, FieldType::String),
@@ -144,7 +113,7 @@ const SWITCH_BODY: BodyModel = BodyModel::required(SWITCH_FIELDS).forbid_extra()
 /// The send body: one message send, from the click through the POST's response to the socket echo.
 /// A refused POST gets no echo and sends a null `click_to_echo_ms`.
 const SEND_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[EventKind::Send.as_str()])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Send.as_str()])),
   Field::required(event_types::REQUEST_ID, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
   Field::optional(CLICK_TO_RESPONSE_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::optional(CLICK_TO_ECHO_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
@@ -161,7 +130,7 @@ const SEND_BODY: BodyModel = BodyModel::required(SEND_FIELDS).forbid_extra();
 /// and rides a subscribe frame instead of closing it. `return_at` is the device time the page came
 /// back, and null when the replay finished while the page was still hidden.
 const SOCKET_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[EventKind::Socket.as_str()])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Socket.as_str()])),
   Field::optional(DISCONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
   Field::optional(CLOSE_CODE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::optional(RECONNECT_AT_FIELD, FieldType::NullableString).max_length(MAX_TIMESTAMP_CHARS),
@@ -187,7 +156,7 @@ const TRAFFIC_ENDPOINT_BODY: BodyModel = BodyModel::required(TRAFFIC_ENDPOINT_FI
 /// flushes a window every minute through the page timer registry, so a hidden tab's window covers
 /// the minutes it stayed hidden and `window_s` carries the seconds it observed.
 const TRAFFIC_FIELDS: &[Field] = &[
-  Field::required("kind", FieldType::Literal(&[EventKind::Traffic.as_str()])),
+  Field::required(KIND_FIELD, FieldType::Literal(&[EventKind::Traffic.as_str()])),
   Field::required(WINDOW_S_FIELD, FieldType::Integer).ge(Bound::Int(1)),
   Field::required(ENDPOINTS_FIELD, FieldType::ModelList { model: &TRAFFIC_ENDPOINT_BODY })
     .max_length(MAX_TRAFFIC_ENDPOINTS),
@@ -219,7 +188,7 @@ async fn post_client_event(State(_features): State<Arc<FeatureContext>>, request
     Ok(_) => unreachable!("a required model validates a body to its fields"),
     Err(response) => return *response,
   };
-  let kind = EventKind::parse(text_field_ref(&envelope, "kind")).expect("the envelope validated the kind");
+  let kind = EventKind::parse(text_field_ref(&envelope, KIND_FIELD)).expect("the envelope validated the kind");
   // The envelope drops the keys it does not declare, so the kind model revalidates the body
   // itself: only this pass's validated values reach the log line.
   let values = match body.validate(kind.body()) {

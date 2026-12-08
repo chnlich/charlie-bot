@@ -22,7 +22,7 @@ pub fn run_bash_guard<R: Read, W: Write>(
       return Ok(None);
     }
     let command = event
-      .pointer("/tool_input/command")
+      .pointer(&format!("/{}/command", event_types::TOOL_INPUT))
       .and_then(Value::as_str)
       .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
     Ok(refuse(event, command)?.map(str::to_string))

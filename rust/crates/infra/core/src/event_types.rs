@@ -15,6 +15,9 @@ pub const TOOL_RESULT: &str = "tool_result";
 pub const TOOL_USE_ID: &str = "tool_use_id";
 /// The field a top-level `tool_result` event names its tool in; a `tool_use` block names it in `name`.
 pub const TOOL_NAME: &str = "tool_name";
+/// The hook event field that holds a tool call's arguments as an object. The Claude, Codex and Devin hook events carry
+/// the shell command in it, and the read-budget hook reads the file path from it.
+pub const TOOL_INPUT: &str = "tool_input";
 /// The tool_use id whose subagent transcript line an event belongs to; an event without it belongs to the turn.
 pub const PARENT_TOOL_USE_ID: &str = "parent_tool_use_id";
 /// The field a `tool_result` block or a `result` event sets when what it reports failed. A reader treats an absent

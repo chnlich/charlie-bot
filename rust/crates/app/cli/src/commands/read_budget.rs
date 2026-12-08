@@ -281,7 +281,7 @@ fn tool_result(event: &Value, run_dir: &Path, agent_tool: bool, can_delegate: bo
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include a string tool_name")))?;
   let tool_input = event
-    .get("tool_input")
+    .get(event_types::TOOL_INPUT)
     .and_then(Value::as_object)
     .ok_or_else(|| CliExit::usage(format!("{hook_event} hook input must include an object tool_input")))?;
   let tool_use_id = event

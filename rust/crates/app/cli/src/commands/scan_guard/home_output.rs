@@ -19,7 +19,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
     _ => return Ok(None),
   };
   let input = event
-    .pointer(&format!("/tool_input/{field}"))
+    .pointer(&format!("/{}/{field}", event_types::TOOL_INPUT))
     .and_then(Value::as_str)
     .ok_or_else(|| format!("{tool} hook input must include a string tool_input.{field}"))?;
   let home =

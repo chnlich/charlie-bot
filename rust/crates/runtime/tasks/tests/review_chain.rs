@@ -386,7 +386,8 @@ async fn claim_context_prompt(claims: &[Option<&str>]) -> anyhow::Result<String>
   repo.add_worktree(&worktree, branch)?;
   let guard = ProcessGroupGuard::new();
   let mut claimed = Vec::new();
-  for (index, content) in claims.iter().enumerate() {
+  let indexed_claims = claims.iter().enumerate();
+  for (index, content) in indexed_claims {
     let input_event_ids = match content {
       Some(content) => vec![claimed_agent_message(&stack, &manager.id, &worker.id, content).await?],
       None => Vec::new(),

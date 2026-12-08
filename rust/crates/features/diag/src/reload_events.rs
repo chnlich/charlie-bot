@@ -9,8 +9,14 @@ use serde_json::Value;
 
 use crate::client_event_common::{LogValue, MAX_TIMESTAMP_CHARS};
 use crate::context_fields::{CLIENT_EVENT_LOG_MESSAGE, PAGE_VERSION_FIELD, TAB_ID_FIELD};
+use crate::reload_fields::{
+  CAUSE_FIELD, CONTENT_SOURCE_FIELD, CURRENT_MS_FIELD, DOM_CONTENT_LOADED_MS_FIELD, NAVIGATION_TYPE_FIELD,
+  NEWEST_MESSAGE_MS_FIELD, OFFLINE_SHELL_FIELD, OPEN_CASE_FIELD, PEER_VERSION_FIELD, RENDER_BLOCKING_FIELD,
+  RETURN_MS_FIELD, SAME_ORIGIN_FIELD, SCRIPT_PATH_FIELD, WAS_DISCARDED_FIELD,
+};
 use crate::resource_timing_fields::{
-  REQUEST_START_MS_FIELD, RESPONSE_END_MS_FIELD, RESPONSE_START_MS_FIELD, TRANSFER_SIZE_FIELD,
+  ENCODED_BODY_SIZE_FIELD, REQUEST_START_MS_FIELD, RESPONSE_END_MS_FIELD, RESPONSE_START_MS_FIELD, START_MS_FIELD,
+  TRANSFER_SIZE_FIELD, URL_FIELD,
 };
 
 /// The largest URL one page load's resource timing row carries.
@@ -32,22 +38,22 @@ const MAX_PAGE_LOAD_RESOURCES: usize = 16;
 /// One render-blocking file the page loaded from another origin: its Resource Timing in ms from
 /// navigation start, and its body bytes. A null field is an entry the browser did not report.
 const RENDER_BLOCKING_FIELDS: &[Field] = &[
-  Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
-  Field::required("start_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(URL_FIELD, FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
+  Field::required(START_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required(RESPONSE_END_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(ENCODED_BODY_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
 ];
 const RENDER_BLOCKING_BODY: BodyModel = BodyModel::required(RENDER_BLOCKING_FIELDS).forbid_extra();
 
 /// One same-origin resource timing of the page load: the document or a same-origin render-blocking
 /// file. The link estimate reads its round trip and throughput.
 const SAME_ORIGIN_FIELDS: &[Field] = &[
-  Field::required("url", FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
+  Field::required(URL_FIELD, FieldType::String).max_length(MAX_RESOURCE_URL_CHARS),
   Field::required(REQUEST_START_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required(RESPONSE_START_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
   Field::required(RESPONSE_END_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("encoded_body_size", FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(ENCODED_BODY_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
 ];
 const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forbid_extra();
 
@@ -58,24 +64,25 @@ const SAME_ORIGIN_BODY: BodyModel = BodyModel::required(SAME_ORIGIN_FIELDS).forb
 const PAGE_LOAD_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&["page_load"])),
   Field::required(RESPONSE_END_MS_FIELD, FieldType::Integer).ge(Bound::Int(0)),
-  Field::required("dom_content_loaded_ms", FieldType::Integer).ge(Bound::Int(0)),
+  Field::required(DOM_CONTENT_LOADED_MS_FIELD, FieldType::Integer).ge(Bound::Int(0)),
   Field::optional(TRANSFER_SIZE_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("cause", FieldType::Literal(PAGE_LOAD_CAUSES)),
-  Field::required("navigation_type", FieldType::NullableLiteral(NAVIGATION_TYPES)),
-  Field::required("was_discarded", FieldType::NullableBoolean),
+  Field::required(CAUSE_FIELD, FieldType::Literal(PAGE_LOAD_CAUSES)),
+  Field::required(NAVIGATION_TYPE_FIELD, FieldType::NullableLiteral(NAVIGATION_TYPES)),
+  Field::required(WAS_DISCARDED_FIELD, FieldType::NullableBoolean),
   Field::required(TAB_ID_FIELD, FieldType::String).max_length(MAX_TAB_ID_CHARS),
   Field::required(PAGE_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
-  Field::required("peer_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
-  Field::required("script_path", FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
-  Field::required("newest_message_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("current_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("return_ms", FieldType::NullableInteger).ge(Bound::Int(0)),
-  Field::required("open_case", FieldType::NullableLiteral(OPEN_CASES)),
-  Field::required("content_source", FieldType::NullableLiteral(CONTENT_SOURCES)),
-  Field::required("offline_shell", FieldType::Boolean),
-  Field::required("render_blocking", FieldType::ModelList { model: &RENDER_BLOCKING_BODY })
+  Field::required(PEER_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
+  Field::required(SCRIPT_PATH_FIELD, FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
+  Field::required(NEWEST_MESSAGE_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(CURRENT_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(RETURN_MS_FIELD, FieldType::NullableInteger).ge(Bound::Int(0)),
+  Field::required(OPEN_CASE_FIELD, FieldType::NullableLiteral(OPEN_CASES)),
+  Field::required(CONTENT_SOURCE_FIELD, FieldType::NullableLiteral(CONTENT_SOURCES)),
+  Field::required(OFFLINE_SHELL_FIELD, FieldType::Boolean),
+  Field::required(RENDER_BLOCKING_FIELD, FieldType::ModelList { model: &RENDER_BLOCKING_BODY })
     .max_length(MAX_PAGE_LOAD_RESOURCES),
-  Field::required("same_origin", FieldType::ModelList { model: &SAME_ORIGIN_BODY }).max_length(MAX_PAGE_LOAD_RESOURCES),
+  Field::required(SAME_ORIGIN_FIELD, FieldType::ModelList { model: &SAME_ORIGIN_BODY })
+    .max_length(MAX_PAGE_LOAD_RESOURCES),
   Field::required(CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 pub(crate) const PAGE_LOAD_BODY: BodyModel = BodyModel::required(PAGE_LOAD_FIELDS).forbid_extra();
@@ -84,10 +91,10 @@ pub(crate) const PAGE_LOAD_BODY: BodyModel = BodyModel::required(PAGE_LOAD_FIELD
 const VERSION_MISMATCH_FIELDS: &[Field] = &[
   Field::required("kind", FieldType::Literal(&["version_mismatch"])),
   Field::required(TAB_ID_FIELD, FieldType::String).max_length(MAX_TAB_ID_CHARS),
-  Field::required("cause", FieldType::Literal(VERSION_MISMATCH_CAUSES)),
+  Field::required(CAUSE_FIELD, FieldType::Literal(VERSION_MISMATCH_CAUSES)),
   Field::required(PAGE_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
-  Field::required("peer_version", FieldType::NullableString).max_length(MAX_VERSION_CHARS),
-  Field::required("script_path", FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
+  Field::required(PEER_VERSION_FIELD, FieldType::NullableString).max_length(MAX_VERSION_CHARS),
+  Field::required(SCRIPT_PATH_FIELD, FieldType::NullableString).max_length(MAX_SCRIPT_PATH_CHARS),
   Field::required(CLIENT_TS, FieldType::String).max_length(MAX_TIMESTAMP_CHARS),
 ];
 pub(crate) const VERSION_MISMATCH_BODY: BodyModel = BodyModel::required(VERSION_MISMATCH_FIELDS).forbid_extra();
@@ -97,24 +104,24 @@ pub(crate) fn log_page_load(values: &serde_json::Map<String, Value>, forwarded_f
   tracing::info!(
     kind = "page_load",
     response_end_ms = %integer_field(values, RESPONSE_END_MS_FIELD).expect("a required integer validates to a value"),
-    dom_content_loaded_ms = %integer_field(values, "dom_content_loaded_ms")
+    dom_content_loaded_ms = %integer_field(values, DOM_CONTENT_LOADED_MS_FIELD)
       .expect("a required integer validates to a value"),
     transfer_size = %LogValue::of_int(integer_field(values, TRANSFER_SIZE_FIELD)),
-    cause = %text_field(values, "cause"),
-    navigation_type = %LogValue::of(optional_text_field_ref(values, "navigation_type")),
-    was_discarded = %values.get("was_discarded").expect("a required boolean validates to a value"),
+    cause = %text_field(values, CAUSE_FIELD),
+    navigation_type = %LogValue::of(optional_text_field_ref(values, NAVIGATION_TYPE_FIELD)),
+    was_discarded = %values.get(WAS_DISCARDED_FIELD).expect("a required boolean validates to a value"),
     tab_id = %text_field(values, TAB_ID_FIELD),
     page_version = %LogValue::of(optional_text_field_ref(values, PAGE_VERSION_FIELD)),
-    peer_version = %LogValue::of(optional_text_field_ref(values, "peer_version")),
-    script_path = %LogValue::of(optional_text_field_ref(values, "script_path")),
-    newest_message_ms = %LogValue::of_int(integer_field(values, "newest_message_ms")),
-    current_ms = %LogValue::of_int(integer_field(values, "current_ms")),
-    return_ms = %LogValue::of_int(integer_field(values, "return_ms")),
-    open_case = %LogValue::of(optional_text_field_ref(values, "open_case")),
-    content_source = %LogValue::of(optional_text_field_ref(values, "content_source")),
-    offline_shell = %values.get("offline_shell").expect("a required boolean validates to a value"),
-    render_blocking = %values.get("render_blocking").expect("a required list validates to a value"),
-    same_origin = %values.get("same_origin").expect("a required list validates to a value"),
+    peer_version = %LogValue::of(optional_text_field_ref(values, PEER_VERSION_FIELD)),
+    script_path = %LogValue::of(optional_text_field_ref(values, SCRIPT_PATH_FIELD)),
+    newest_message_ms = %LogValue::of_int(integer_field(values, NEWEST_MESSAGE_MS_FIELD)),
+    current_ms = %LogValue::of_int(integer_field(values, CURRENT_MS_FIELD)),
+    return_ms = %LogValue::of_int(integer_field(values, RETURN_MS_FIELD)),
+    open_case = %LogValue::of(optional_text_field_ref(values, OPEN_CASE_FIELD)),
+    content_source = %LogValue::of(optional_text_field_ref(values, CONTENT_SOURCE_FIELD)),
+    offline_shell = %values.get(OFFLINE_SHELL_FIELD).expect("a required boolean validates to a value"),
+    render_blocking = %values.get(RENDER_BLOCKING_FIELD).expect("a required list validates to a value"),
+    same_origin = %values.get(SAME_ORIGIN_FIELD).expect("a required list validates to a value"),
     client_ts = %text_field(values, CLIENT_TS),
     forwarded_for = %forwarded_for,
     message = CLIENT_EVENT_LOG_MESSAGE
@@ -126,10 +133,10 @@ pub(crate) fn log_version_mismatch(values: &serde_json::Map<String, Value>, forw
   tracing::info!(
     kind = "version_mismatch",
     tab_id = %text_field(values, TAB_ID_FIELD),
-    cause = %text_field(values, "cause"),
+    cause = %text_field(values, CAUSE_FIELD),
     page_version = %LogValue::of(optional_text_field_ref(values, PAGE_VERSION_FIELD)),
-    peer_version = %LogValue::of(optional_text_field_ref(values, "peer_version")),
-    script_path = %LogValue::of(optional_text_field_ref(values, "script_path")),
+    peer_version = %LogValue::of(optional_text_field_ref(values, PEER_VERSION_FIELD)),
+    script_path = %LogValue::of(optional_text_field_ref(values, SCRIPT_PATH_FIELD)),
     client_ts = %text_field(values, CLIENT_TS),
     forwarded_for = %forwarded_for,
     message = CLIENT_EVENT_LOG_MESSAGE

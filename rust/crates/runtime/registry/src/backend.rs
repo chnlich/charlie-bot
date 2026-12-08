@@ -8,8 +8,8 @@ use serde_json::Value;
 pub use crate::member_failure::MemberFailure;
 pub use crate::registry::{
   AGENTS_INSTRUCTIONS_FILE_NAME, AgentBackend, BackendFactory, BackendLifecycle, BackendReadingLimitsFn, BackendTraits,
-  BackendTypeRegistration, CLAUDE_INSTRUCTIONS_FILE_NAME, ChildEnvFn, CompactionOutcome, CompactionRun,
-  CompactionRunFn, ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
+  BackendTypeRegistration, CLAUDE_ACCOUNT_KWARG, CLAUDE_INSTRUCTIONS_FILE_NAME, ChildEnvFn, CompactionOutcome,
+  CompactionRun, CompactionRunFn, ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
   FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT, IdleArmContext, IdleStartGate, Launch,
   LaunchArgs, LaunchContext, LaunchKind, LaunchRefused, LaunchWatch, OptionModel, ReadingLimitsFn, ReattachHold,
   RecordAccountFn, Registry, RemoteLaunch, ResumeStyle, RetryAfter, RunningTurnsFn, ServeProcessSpec, ServeTransport,
@@ -37,10 +37,8 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// Claude factory reads, and the thread-metadata field the backend keeps it in.
 pub const CLAUDE_SESSION_ID_FIELD: &str = "claude_session_id";
 
-/// The Claude account of a session. It names the `backend_kwargs` entry that the Claude lifecycle's pooled launch and
-/// the idle-compaction build write with the account's label and config directory, and that the Claude factory reads for
-/// the config directory. It also names the session-metadata field that keeps the account label, which the Claude
-/// lifecycle and the pool selection read.
+/// The session-metadata field that keeps a session's Claude account label, which the Claude lifecycle and the pool
+/// selection read. The launch object of the same spelling is `CLAUDE_ACCOUNT_KWARG`.
 pub const CLAUDE_ACCOUNT_FIELD: &str = "claude_account";
 
 /// The lifecycle of a backend type that registered none.

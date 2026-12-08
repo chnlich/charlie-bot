@@ -768,6 +768,11 @@ pub type UsageResolverConstructor = Arc<dyn Fn(&UsageResolverHost) -> Arc<dyn Us
 /// layer and the Claude factory read it, so they match this name instead of spelling it.
 pub const EXTRA_FLAGS_BACKEND_KWARG: &str = "extra_flags";
 
+/// The `backend_kwargs` key that carries a Claude account's launch object, with its label and config directory. The
+/// Claude lifecycle and the idle-compaction build write it, and the Claude factory reads the directory from it. The
+/// session-metadata field that keeps the account label is `CLAUDE_ACCOUNT_FIELD`, a separate key with the same spelling.
+pub const CLAUDE_ACCOUNT_KWARG: &str = "claude_account";
+
 /// The least access-token life, in seconds, that a keyed round's login must have to start. The server selects the
 /// Claude login with it, and the launcher reads it from `IMPROVE_TOKEN_MIN_SECONDS` for its own check. A round that
 /// outlives its token, or whose token the login loses mid-round, ends as a token shortage: the pool's next member runs

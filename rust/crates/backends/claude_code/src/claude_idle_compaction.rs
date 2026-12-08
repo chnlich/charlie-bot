@@ -13,7 +13,7 @@ use charliebot_core::event_types;
 use charliebot_core::model_id;
 use charliebot_registry::Registry;
 use charliebot_registry::backend::{
-  CLAUDE_ACCOUNT_FIELD, CompactionOutcome, CompactionRun, CompactionRunFn, Env, IdleArmContext, LaunchArgs,
+  CLAUDE_ACCOUNT_KWARG, CompactionOutcome, CompactionRun, CompactionRunFn, Env, IdleArmContext, LaunchArgs,
 };
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
@@ -320,7 +320,7 @@ pub fn build_idle_process(
 ) -> anyhow::Result<(Vec<String>, Env)> {
   let mut backend_kwargs = Map::new();
   backend_kwargs
-    .insert(CLAUDE_ACCOUNT_FIELD.to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
+    .insert(CLAUDE_ACCOUNT_KWARG.to_string(), json!({"label": account.label, "config_dir": account.config_dir}));
   backend_kwargs.insert("run_kind".to_string(), json!(identity.run_kind));
   backend_kwargs.insert("use_pre_tool_use_guards".to_string(), json!(false));
   let launch = LaunchArgs {

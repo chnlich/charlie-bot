@@ -20,7 +20,7 @@
 # starts the round's scope through systemd-run; the scope runs the `--in-scope` form, which empties the session
 # TMPDIR of what earlier rounds left in it, makes the round's TMPDIR there, checks the browser in that directory, runs
 # the member's agent under the Landlock boundary that limits its writes and signals, and records the scope's memory
-# facts (round-memory.sh). When the scope's memory cap kills a process, the wrapper's record names the killed command.
+# facts (round-memory.sh). An OOM kill in the scope makes the wrapper's record name the candidate command of the kill.
 # Preflight scratch stays in this launch's directory. The review's login is written into
 # the launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
 # there. No round environment holds either login. The probe answer that the launcher shipped is the file
@@ -1066,7 +1066,7 @@ round_evidence_dir() {
 }
 
 run_in_scope() {
-  # The scope's memory facts are recorded whatever ends this form. The memory cap's OOM kill makes systemd stop the
+  # The scope's memory facts are recorded whatever ends this form. An OOM kill in the scope makes systemd stop the
   # scope, which sends this form SIGTERM: the form exits 143 through its trap, and the exit trap reads the scope while
   # it still exists.
   trap 'round_memory_record "$launch_id" "$LAUNCH_DIR/scope-memory" "$ROUND_ROOT/memory-peaks.tsv"' EXIT

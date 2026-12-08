@@ -5,12 +5,12 @@
 # JOURNAL_ROOT, IN_CALLER_SCOPE and SCOPE_RESULT, and call pid_gone and serve_scope_result from trial.sh. This file
 # defines functions only.
 
-# server_memory_cap_killed succeeds when the serve scope ended by its OOM killer: systemd records the scope's Result as
+# server_scope_oom_killed succeeds when the serve scope ended by an OOM kill: systemd records the scope's Result as
 # oom-kill. The scope stays loaded in the failed state until stop_serve_scope resets it, so a caller reads the result
 # before the stop. The Result does not say which killer chose the victim, a limit of the scope, a host-wide kill or
 # systemd-oomd; memory_cap_failed reads the journal for the killer. In --in-caller-scope mode the caller's scope holds
 # the cap, so this reads nothing.
-server_memory_cap_killed() {
+server_scope_oom_killed() {
   (( IN_CALLER_SCOPE == 0 )) || return 1
   serve_scope_result || return 1
   [[ $SCOPE_RESULT == oom-kill ]]
@@ -20,7 +20,7 @@ server_memory_cap_killed() {
 # the sampler recorded and what the journal records; it does not assume that the scope reached its cap. The kernel
 # keeps no peak once a scope ends, so the peak named is the last sampled one.
 memory_cap_failed() {
-  printf 'FAIL serve MemoryCap: the memory cap of scope %s ended the trial server pid %s by an OOM kill\n' \
+  printf 'FAIL serve MemoryCap: the scope %s ended the trial server pid %s by an OOM kill\n' \
     "$SERVE_UNIT.scope" "$SERVER_PID"
   printf 'CAUSE serve: %s; %s\n' "$(oom_sample_text)" "$(oom_killer_text)"
 }

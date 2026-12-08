@@ -2530,12 +2530,12 @@ fn assert_memory_cap_failure(run: &Run, log: &Path) -> String {
   let failure = run
     .stdout
     .lines()
-    .find(|line| line.starts_with("FAIL serve MemoryCap: the memory cap of scope charliebot-release-trial-serve-"))
+    .find(|line| line.starts_with("FAIL serve MemoryCap: the scope charliebot-release-trial-serve-"))
     .unwrap_or_else(|| panic!("no MemoryCap failure: {}", run.describe()));
   assert!(!run.stdout.contains("FAIL serve RunWait"), "{}", run.describe());
   assert!(fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
-  // The line is `FAIL serve MemoryCap: the memory cap of scope <unit>.scope ended ...`.
-  failure.split_whitespace().nth(8).expect("the scope name").trim_end_matches(".scope").to_string()
+  // The line is `FAIL serve MemoryCap: the scope <unit>.scope ended the trial server ...`.
+  failure.split_whitespace().nth(5).expect("the scope name").trim_end_matches(".scope").to_string()
 }
 
 /// Asserts the CAUSE line of a serve scope that its OOM killer ended, for the scope `unit`: the last sample the sampler
@@ -2695,10 +2695,11 @@ done"#;
 
 /// A serve trial whose scope OOM killer ends the server: the command SIGKILLs the server, and the scope reports itself
 /// active on its first two state reads before systemd records the terminal oom-kill. The trial waits for that terminal
-/// state, then fails naming the memory cap, the peak and the scope, and it does not report a generic RunWait failure.
+/// state, then fails with the MemoryCap failure, whose CAUSE line names the peak and the scope. It does not report a
+/// generic RunWait failure.
 #[test]
 #[ignore = "integration"]
-fn test_trial_serve_names_the_memory_cap_when_the_scope_oom_kill_ends_the_server() {
+fn test_trial_serve_reports_memory_cap_failure_when_the_scope_oom_kill_ends_the_server() {
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "1");
@@ -2714,10 +2715,10 @@ fn test_trial_serve_names_the_memory_cap_when_the_scope_oom_kill_ends_the_server
 }
 
 /// A serve trial whose server dies while the trial reads its runs. The curl stub holds the read until the test controller
-/// sees its request marker, kills the server and releases curl. The trial then classifies the exit as the memory cap.
+/// sees its request marker, kills the server and releases curl. The trial then reports the MemoryCap failure.
 #[test]
 #[ignore = "integration"]
-fn test_trial_serve_names_the_memory_cap_when_the_server_dies_during_its_runs_read() {
+fn test_trial_serve_reports_memory_cap_failure_when_the_server_dies_during_its_runs_read() {
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_task_tree_home("seed", "30");
@@ -2750,10 +2751,11 @@ fn test_trial_serve_names_the_memory_cap_when_the_server_dies_during_its_runs_re
 }
 
 /// A serve trial whose runs read fails while its server still runs. The process-state stub kills the server on the check
-/// that follows the failed read, so the trial reports the memory cap without ordering the events by a timed delay.
+/// that follows the failed read, so the trial reports the MemoryCap failure without ordering the events by a timed
+/// delay.
 #[test]
 #[ignore = "integration"]
-fn test_trial_serve_names_the_memory_cap_when_the_runs_read_fails_before_the_server_dies() {
+fn test_trial_serve_reports_memory_cap_failure_when_the_runs_read_fails_before_the_server_dies() {
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_task_tree_home("seed", "30");
@@ -2901,7 +2903,7 @@ fn test_trial_serve_fails_the_side_when_a_scope_memory_sample_cannot_be_read() {
 
 /// A serve trial whose scope stays active after its server is gone. The command SIGKILLs the server, and the scope
 /// never reaches a terminal state. The trial polls the scope's state up to its bound, then reports the RunWait failure
-/// and names no memory cap, since the scope never ended by one as far as the trial can read.
+/// and names no MemoryCap failure, since the scope never ended by an OOM kill as far as the trial can read.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_names_no_memory_cap_while_the_scope_stays_active() {
@@ -2924,7 +2926,7 @@ fn test_trial_serve_names_no_memory_cap_while_the_scope_stays_active() {
 }
 
 /// A serve trial whose server a signal ends, not the OOM killer: the trial reports the generic RunWait failure, since
-/// the scope's result is not oom-kill, and it names no memory cap.
+/// the scope's result is not oom-kill, and it names no MemoryCap failure.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_names_a_server_killed_by_a_signal_as_a_run_wait_failure_not_a_memory_cap() {

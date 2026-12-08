@@ -20,9 +20,9 @@
 # that merely names a trial path in its command line is not a process of the trial. After a scoped server exits,
 # the trial waits up to SERVE_EXIT_WAIT_SECONDS for its scope to reach a terminal state before classifying the
 # exit. For a scoped serve, a runs-read error first waits up to the same bound for the server to exit. If either
-# wait cannot establish the state, the trial does not report a memory cap. In --in-caller-scope mode, memory-cap
-# classification stays disabled and a runs-read error is reported as before. A server that does not exit on SIGTERM
-# within SERVER_STOP_WAIT_MS fails the side; its CAUSE line names its pid, binary and scope.
+# wait cannot establish the state, the trial does not report a MemoryCap failure. In --in-caller-scope mode,
+# MemoryCap classification stays disabled and a runs-read error is reported as before. A server that does not exit
+# on SIGTERM within SERVER_STOP_WAIT_MS fails the side; its CAUSE line names its pid, binary and scope.
 #
 # A side is ready only when the port's listener is this trial's server (or a process it started) and that server
 # answers its auth status with 200 after it logged server_ready. The release helper binds the selected port and hands
@@ -1177,11 +1177,11 @@ wait_server_gone() {
 }
 
 # report_server_exit prints the FAIL and CAUSE lines of a serve whose server exited before every run of its home had
-# ended. A scope that its OOM killer ended is the memory-cap failure. Any other end is the RunWait failure, and its
-# CAUSE names the scope's state, so a scope still active at the bound is never reported as a memory cap.
+# ended. A scope that its OOM killer ended is the MemoryCap failure. Any other end is the RunWait failure, and its
+# CAUSE names the scope's state, so a scope still active at the bound is never reported as a MemoryCap failure.
 report_server_exit() {
   SERVER_EXIT_NAMED=1
-  if server_memory_cap_killed; then
+  if server_scope_oom_killed; then
     memory_cap_failed
     return
   fi
@@ -1287,7 +1287,7 @@ start_server() {
     fi
     state=$(process_state "$SERVER_PID")
     if [[ -z $state || $state == *Z* ]]; then
-      if server_memory_cap_killed; then
+      if server_scope_oom_killed; then
         memory_cap_failed
         return 1
       fi
@@ -1616,7 +1616,7 @@ run_serve_mode() {
     fi
     if ! serve_home_has_active_run; then
       # A read that fails because the server exited is classified by the first check of the next pass, which names the
-      # memory-cap failure when the scope's OOM killer ended the server.
+      # MemoryCap failure when the scope's OOM killer ended the server.
       if server_is_gone; then
         continue
       else

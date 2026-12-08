@@ -73,7 +73,8 @@ fn process_paths(proc_root: &Path, memo: &RealpathMemo) -> Result<(ProcessPaths,
   let mut processes = Vec::new();
   let mut unreadable = UnreadableProcesses::new();
   let mut failed = HashSet::new();
-  for ((pid, _), read) in process_dirs.iter().zip(reads) {
+  let reads_by_process = process_dirs.iter().zip(reads);
+  for ((pid, _), read) in reads_by_process {
     match read {
       Probe::Ended => {}
       Probe::Failed => {
@@ -152,7 +153,8 @@ fn read_process(process_dir: &Path, own_uid: u32, memo: &RealpathMemo) -> Probe 
     cwd.as_deref().and_then(|cwd| absolute_raw(cwd.as_os_str().as_bytes())).map(|raw| memo.resolve(raw));
   let mut reported: Vec<&[u8]> = Vec::new();
   let links = [cwd.as_deref(), root.as_deref(), exe.as_deref()];
-  for target in links.into_iter().flatten().chain(fds.iter().map(PathBuf::as_path)) {
+  let link_and_fd_targets = links.into_iter().flatten().chain(fds.iter().map(PathBuf::as_path));
+  for target in link_and_fd_targets {
     reported.extend(absolute_raw(target.as_os_str().as_bytes()));
   }
   if let Some(text) = &maps {

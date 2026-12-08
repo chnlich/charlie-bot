@@ -109,7 +109,8 @@ fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, 
   let argv = invocation.argv.as_slice();
   let here = dir.clone();
   let command_dir = invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
-  for (name, value) in invocation.env.iter().cloned().chain(words::export_assignments(argv)) {
+  let assignments = invocation.env.iter().cloned().chain(words::export_assignments(argv));
+  for (name, value) in assignments {
     if CACHE_ENV_NAMES.contains(&name.as_str())
       && let Some(path) = tmpfs_path(&value, &command_dir)
     {
@@ -199,7 +200,8 @@ fn cd_target(target: Option<&str>, dir: &str) -> String {
 /// The shell texts that `--cmd` and `--command` options carry, in their separate and `=` forms.
 fn option_texts(argv: &[String]) -> Vec<&str> {
   let mut texts = Vec::new();
-  for (index, arg) in argv.iter().enumerate() {
+  let indexed = argv.iter().enumerate();
+  for (index, arg) in indexed {
     if arg == "--cmd" || arg == "--command" {
       texts.extend(argv.get(index + 1).map(String::as_str));
     } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command=")) {

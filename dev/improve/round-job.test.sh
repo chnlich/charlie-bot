@@ -5,7 +5,8 @@
 #
 # A round's shell call runs in a call cgroup under the round cgroup, and its guard ends the call's processes at the call
 # deadline. The test proves each half: a job started through the entry survives the deadline, a job started the old way
-# is ended by it, and the round's end ends a job the entry moved. The guard tests run the real call entry and guard with
+# is ended by it, and the round's end ends a job the entry moved. The round's end signals only its own cgroup, and each
+# signal line names the round and the cause. The guard tests run the real call entry and guard with
 # the deadline shortened to 5 s and the stop grace to 2 s, so they need CHARLIEBOT_BIN. When IMPROVE_SANDBOX_BIN names
 # the boundary binary, the test also checks that the boundary allows the move.
 #
@@ -195,5 +196,34 @@ if alive "$moved_pid"; then
   die "the moved job $moved_pid outlived the round"
 fi
 [[ ! -d $removed ]] || die "the round cgroup $removed remains"
+
+# A round's removal signals the leftovers of its own cgroup only. The running round's process sits in its own cgroup, so
+# the finished round's removal leaves it alone, and each leftover line names its round and the cause it was left.
+case_name='round end signals a finished round leftover and no process of a running round'
+round_cgroup_create "running-$$"
+running=$ROUND_CGROUP
+sleep 120 &
+running_pid=$!
+printf '%s\n' "$running_pid" >"$running/cgroup.procs"
+round_cgroup_create "finished-$$"
+finished=$ROUND_CGROUP
+sleep 120 &
+finished_pid=$!
+printf '%s\n' "$finished_pid" >"$finished/cgroup.procs"
+status=0
+round_cgroup_remove 2>"$TMP/finished.err" || status=$?
+ROUND_CGROUP=$running
+(( status == 0 )) || die "the finished round's removal exited $status: $(cat -- "$TMP/finished.err")"
+leftover="sent SIGTERM to the process $finished_pid that the round left in its cgroup"
+leftover+=" .*charliebot-round-finished-$$, because .+: sleep 120"
+grep -Eq "$leftover" "$TMP/finished.err" \
+  || die "no round and cause for the finished round's leftover: $(cat -- "$TMP/finished.err")"
+if grep -q "process $running_pid " "$TMP/finished.err"; then
+  die "the finished round's removal named the running round's process $running_pid"
+fi
+alive "$running_pid" || die "the finished round's removal ended the running round's process $running_pid"
+[[ ! -d $finished ]] || die "the finished round cgroup $finished remains"
+round_cgroup_remove || die 'the running round cgroup could not be removed'
+ROUND_CGROUP=
 
 printf 'ok: %s\n' "$(basename "$ENTRY")"

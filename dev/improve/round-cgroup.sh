@@ -43,7 +43,8 @@ round_cgroup_procs() {
 # unit of each call the round left is stopped first. Every process of the round then gets SIGTERM, so a trial runs its
 # cleanup, and the removal waits ROUND_CGROUP_TERM_POLLS polls for the round's cgroup to empty. What still runs gets
 # cgroup.kill, and each serve unit of a trial that the round held is stopped after that, by the trial's pid. Each
-# process is printed with its command line, read before its signal. Each failure is printed and the removal goes on, so
+# signal to a process is printed with the round's cgroup it was in, the cause the process was signalled for, and its
+# command line, read before the signal. Each failure is printed and the removal goes on, so
 # the wrapper still writes its exit record. Returns 1 when a process or a serve unit of the round stays.
 round_cgroup_remove() {
   local call pid command_line procs polls status=0
@@ -52,8 +53,12 @@ round_cgroup_remove() {
   for call in "$ROUND_CGROUP"/call-*; do
     [[ -d $call ]] || continue
     if systemctl --user is-active --quiet "charliebot-fg-${call##*/call-}"; then
-      systemctl --user stop "charliebot-fg-${call##*/call-}" \
-        || printf '%s cannot stop the guard unit of the call cgroup %s\n' "$STDERR_PREFIX" "$call" >&2
+      if systemctl --user stop "charliebot-fg-${call##*/call-}"; then
+        printf '%s stopped the guard unit charliebot-fg-%s of the call cgroup %s, %s\n' \
+          "$STDERR_PREFIX" "${call##*/call-}" "$call" "because the round ended before its call ended" >&2
+      else
+        printf '%s cannot stop the guard unit of the call cgroup %s\n' "$STDERR_PREFIX" "$call" >&2
+      fi
     fi
   done
   # A trial can start during the wait, so each poll records the pids that the round's cgroup holds.
@@ -63,8 +68,9 @@ round_cgroup_remove() {
     command_line=$(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/cmdline") || command_line='(command line unreadable)'
     # A process that ended since the listing needs no signal, so the signal's failure is not an error.
     if kill -TERM -- "$pid" 2>/dev/null; then
-      printf '%s sent SIGTERM to the process %s that the round left in its cgroup %s: %s\n' \
-        "$STDERR_PREFIX" "$pid" "$ROUND_CGROUP" "$command_line" >&2
+      printf '%s sent SIGTERM to the process %s that the round left in its cgroup %s, %s: %s\n' \
+        "$STDERR_PREFIX" "$pid" "$ROUND_CGROUP" "because its owner did not stop it before the round ended" \
+        "$command_line" >&2
     fi
   done
   for (( polls = 0; polls < ROUND_CGROUP_TERM_POLLS; polls++ )); do
@@ -79,8 +85,8 @@ round_cgroup_remove() {
   for pid in $procs; do
     seen+=("$pid")
     command_line=$(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/cmdline") || command_line='(command line unreadable)'
-    printf '%s ended the process %s that stayed after SIGTERM in the round cgroup %s: %s\n' \
-      "$STDERR_PREFIX" "$pid" "$ROUND_CGROUP" "$command_line" >&2
+    printf '%s ended the process %s in the round cgroup %s, %s: %s\n' \
+      "$STDERR_PREFIX" "$pid" "$ROUND_CGROUP" "because it stayed after SIGTERM" "$command_line" >&2
   done
   printf '1' >"$ROUND_CGROUP/cgroup.kill" \
     || printf '%s cannot end the processes of the round cgroup %s\n' "$STDERR_PREFIX" "$ROUND_CGROUP" >&2

@@ -16,7 +16,7 @@
   "responses": [],
   "expect": {
     "stdout": "",
-    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...); for a remote artifact, write its local result-report path; each line must be one of: an absolute path/glob or repo-less Run-relative path/glob (annotations allowed); ref:refs/<full ref> (annotation allowed); or only - (none)\"}\n",
+    "stderr": "{\"error\": \"expected output 'examplehost:~/scripts/out.txt' is a remote path (examplehost:...); for a remote artifact, write its local result-report path; each line must be one of: an absolute path/glob or repo-less Run-relative path/glob that matches files, not directories (annotations allowed); ref:refs/<full ref> (annotation allowed); or only - (none)\"}\n",
     "exit": 2,
     "requests": []
   }

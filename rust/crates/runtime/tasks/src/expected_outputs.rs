@@ -15,8 +15,8 @@ use crate::delivery_mode::{self, Delivery};
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "an absolute path/glob or repo-less Run-relative path/glob (annotations allowed); ",
-  "ref:refs/<full ref> (annotation allowed); or only - (none)"
+  "an absolute path/glob or repo-less Run-relative path/glob that matches files, not directories ",
+  "(annotations allowed); ref:refs/<full ref> (annotation allowed); or only - (none)"
 );
 
 fn section_format() -> String {
@@ -157,6 +157,9 @@ fn parenthetical_start(item: &str) -> Option<usize> {
 /// only tasks whose working directory is that run directory can declare them.
 pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>) -> anyhow::Result<()> {
   let entries = parse(spec)?.with_context(section_format)?;
+  for entry in &entries {
+    refuse_directory(entry)?;
+  }
   if repo.is_none() && entries.iter().any(|entry| entry.starts_with("ref:")) {
     bail!("expected git references require --repo");
   }
@@ -179,6 +182,41 @@ pub fn validate(spec: &str, task_type: TaskType, repo: Option<&str>) -> anyhow::
   Ok(())
 }
 
+/// What a path that a bullet names or matches counts as. Only a regular file is an output. A directory is named but is
+/// not one. Dispatch and the close both classify paths through `classify`, so this rule has one owner.
+#[derive(PartialEq, Eq)]
+enum Match {
+  Output,
+  Directory,
+  Other,
+}
+
+fn classify(path: &Path) -> Match {
+  if path.is_file() {
+    Match::Output
+  } else if path.is_dir() {
+    Match::Directory
+  } else {
+    Match::Other
+  }
+}
+
+/// Refuse a bullet that names a directory: one that ends in `/`, or an absolute path that is a directory now. A
+/// repo-less relative path resolves under the run directory, which does not exist at dispatch, so only its trailing
+/// `/` is checked.
+fn refuse_directory(entry: &str) -> anyhow::Result<()> {
+  let names_directory = entry.ends_with('/')
+    || (Path::new(entry).is_absolute() && classify(Path::new(entry)) == Match::Directory);
+  if names_directory {
+    let dir = entry.trim_end_matches('/');
+    bail!(
+      "expected output '{entry}' names a directory; Expected Outputs takes files: list a file or a glob such as \
+       '{dir}/*'"
+    );
+  }
+  Ok(())
+}
+
 /// The host prefix of an scp-style `host:path`: a colon before the first slash, with a host-name-shaped prefix.
 fn remote_host_prefix(entry: &str) -> Option<&str> {
   let colon = entry.find(':')?;
@@ -194,8 +232,29 @@ fn remote_host_prefix(entry: &str) -> Option<&str> {
   bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')).then_some(host)
 }
 
+/// An Expected Outputs bullet that the close does not find.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unmet {
+  /// No match of the bullet exists.
+  Absent(String),
+  /// Every match of the bullet is a directory, which is not an output.
+  DirectoriesOnly(String),
+}
+
+impl Unmet {
+  /// The line that reports this bullet, without a run prefix.
+  fn line(&self) -> String {
+    match self {
+      Unmet::Absent(entry) => format!("missing expected output: {entry}"),
+      Unmet::DirectoriesOnly(entry) => {
+        format!("expected output {entry}: matches only directories; Expected Outputs takes files")
+      }
+    }
+  }
+}
+
 /// Check each output against the run directory and, for references, the fetched task repository.
-pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) -> anyhow::Result<Vec<String>> {
+pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) -> anyhow::Result<Vec<Unmet>> {
   if entries.iter().any(|entry| entry.starts_with("ref:")) {
     let repo = repo.context("expected git references require a task repository")?;
     let fetch = charliebot_core::git::output_async(repo, &["fetch", charliebot_core::git::REMOTE_NAME]).await?;
@@ -203,7 +262,7 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
       bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
     }
   }
-  let mut missing = Vec::new();
+  let mut unmet = Vec::new();
   for entry in entries {
     if let Some(reference) = entry.strip_prefix("ref:") {
       let repo = repo.expect("reference repository was checked");
@@ -218,8 +277,8 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
             .lines()
             .filter_map(|line| line.split_once('\t').map(|(_, name)| name))
             .any(|name| name == reference) => {}
-        Some(2) => missing.push(entry.clone()),
-        Some(0) => missing.push(entry.clone()),
+        Some(2) => unmet.push(Unmet::Absent(entry.clone())),
+        Some(0) => unmet.push(Unmet::Absent(entry.clone())),
         _ => bail!("git ls-remote failed for {reference}: {}", String::from_utf8_lossy(&output.stderr)),
       }
     } else {
@@ -229,18 +288,26 @@ pub async fn missing(entries: &[String], run_dir: &Path, repo: Option<&Path>) ->
         format!("{}/{}", glob::Pattern::escape(run_dir.to_str().context("run path is not UTF-8")?), entry)
       };
       let mut found = false;
+      let mut directory_matched = false;
+      let mut other_matched = false;
       for result in glob::glob(&pattern)? {
-        if result?.is_file() {
-          found = true;
-          break;
+        match classify(&result?) {
+          Match::Output => {
+            found = true;
+            break;
+          }
+          Match::Directory => directory_matched = true,
+          Match::Other => other_matched = true,
         }
       }
-      if !found {
-        missing.push(entry.clone());
+      if !found && directory_matched && !other_matched {
+        unmet.push(Unmet::DirectoriesOnly(entry.clone()));
+      } else if !found {
+        unmet.push(Unmet::Absent(entry.clone()));
       }
     }
   }
-  Ok(missing)
+  Ok(unmet)
 }
 
 /// The automatic delivery summary and any reason the delivery cannot be completed.
@@ -250,7 +317,7 @@ pub struct Assessment {
 }
 
 struct OutputCheck {
-  missing: Vec<String>,
+  unmet: Vec<Unmet>,
   declaration_missing: bool,
 }
 
@@ -334,8 +401,8 @@ pub async fn assess_additional_outputs(
             false,
           );
         }
-        for entry in check.missing {
-          add_line(format!("run {run_id}: missing expected output: {entry}"), true);
+        for unmet in check.unmet {
+          add_line(format!("run {run_id}: {}", unmet.line()), true);
         }
       }
       Err(error) => add_line(format!("checking expected outputs failed for run {run_id}: {error:#}"), true),
@@ -396,7 +463,7 @@ pub async fn assess(store: &Store, meta: &SessionMetadata, run: &RunRecord) -> a
       if check.declaration_missing {
         notes.push("task spec has no ## Expected Outputs section; treated as no declared outputs".to_string());
       }
-      check.missing.into_iter().map(|entry| format!("missing expected output: {entry}")).collect::<Vec<_>>()
+      check.unmet.iter().map(Unmet::line).collect::<Vec<_>>()
     }
     Err(error) => vec![format!("checking expected outputs failed: {error:#}")],
   };
@@ -465,7 +532,7 @@ async fn check_expected_outputs(store: &Store, meta: &SessionMetadata, run: &Run
   let entries = parsed.unwrap_or_default();
   let repo = declaring.repo_path.as_deref().map(Path::new);
   let run_dir = store.run_dir(&meta.id, &declaring.id);
-  Ok(OutputCheck { missing: missing(&entries, &run_dir, repo).await?, declaration_missing })
+  Ok(OutputCheck { unmet: missing(&entries, &run_dir, repo).await?, declaration_missing })
 }
 
 #[cfg(test)]
@@ -595,9 +662,10 @@ mod tests {
   // relative target also differs from the output location (remote scratch is task_base.md:132-143). Repo-less task
   // bodies omit repo bindings (execution.rs:1430-1439); cold-read reads the supplied page
   // (execution.rs:1426-1427,1482-1493). Verify and cold-read are repo-less by routes.rs:282-287. Close matches a
-  // relative entry under the run directory (expected_outputs.rs:224-239). A process receives its cwd, not a write-root
-  // sandbox (worker.rs:736-740); backend CLI flags disable sandbox or permission prompts (agents/cli_base.rs:18-20,
-  // claude_code.rs:95; codex backend.rs:164-174; gemini_cli.rs:38-46; devin_cli.rs:84-90; antigravity_cli.rs:61-65).
+  // relative entry under the run directory (expected_outputs.rs `missing`). A process receives its cwd, not a
+  // write-root sandbox (worker.rs:736-740); backend CLI flags disable sandbox or permission prompts
+  // (agents/cli_base.rs:18-20, claude_code.rs:95; codex backend.rs:164-174; gemini_cli.rs:38-46; devin_cli.rs:84-90;
+  // antigravity_cli.rs:61-65).
   // The local write boundary and verify's read-only rule are prompt text (worker.md:50-95, prompts/verify.md:2,4); they
   // do not prohibit dispatching an output.
   //
@@ -706,12 +774,36 @@ mod tests {
   #[tokio::test]
   async fn files_must_match_regular_files() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("artifacts")).unwrap();
+    std::fs::create_dir_all(dir.path().join("artifacts/nested")).unwrap();
     std::fs::write(dir.path().join("artifacts/gate.txt"), "evidence").unwrap();
     let root = glob::Pattern::escape(dir.path().to_str().unwrap());
-    let entries =
-      vec![format!("{root}/artifacts/*.txt"), format!("{root}/artifacts/missing*"), format!("{root}/artifacts")];
-    assert_eq!(missing(&entries, dir.path(), None).await.unwrap(), entries[1..]);
+    let absent = format!("{root}/artifacts/missing*");
+    let directory_glob = format!("{root}/artifacts/nested*");
+    let directory = format!("{root}/artifacts/nested");
+    let entries = vec![format!("{root}/artifacts/*.txt"), absent.clone(), directory_glob.clone(), directory.clone()];
+    assert_eq!(
+      missing(&entries, dir.path(), None).await.unwrap(),
+      [Unmet::Absent(absent), Unmet::DirectoriesOnly(directory_glob), Unmet::DirectoriesOnly(directory)]
+    );
+  }
+
+  #[test]
+  fn directory_bullets_are_refused_at_dispatch_and_their_glob_passes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("rule415_count");
+    std::fs::create_dir(&dir).unwrap();
+    let dir = dir.to_str().unwrap();
+    for bullet in [dir.to_string(), format!("{dir}/")] {
+      let error = validate_implement(&format!("## Expected Outputs\n- {bullet}"), None).unwrap_err().to_string();
+      assert!(error.contains(&format!("expected output '{bullet}' names a directory")), "{error}");
+      assert!(
+        error.contains(&format!("Expected Outputs takes files: list a file or a glob such as '{dir}/*'")),
+        "{error}"
+      );
+    }
+    validate_implement(&format!("## Expected Outputs\n- {dir}/*"), None).unwrap();
+    let relative = validate("## Expected Outputs\n- artifacts/", TaskType::ScriptRun, None).unwrap_err().to_string();
+    assert!(relative.contains("expected output 'artifacts/' names a directory"), "{relative}");
   }
 
   #[tokio::test]
@@ -722,7 +814,7 @@ mod tests {
     std::fs::write(run_dir.join("result.txt"), "evidence").unwrap();
     let present = format!("{}/result.txt", glob::Pattern::escape(run_dir.to_str().unwrap()));
     let absent = format!("{}/absent.txt", glob::Pattern::escape(run_dir.to_str().unwrap()));
-    assert_eq!(missing(&[present, absent.clone()], &run_dir, None).await.unwrap(), [absent]);
+    assert_eq!(missing(&[present, absent.clone()], &run_dir, None).await.unwrap(), [Unmet::Absent(absent)]);
   }
 
   #[tokio::test]
@@ -760,7 +852,7 @@ mod tests {
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&repo, &["push", "origin", "HEAD:refs/heads/main"]);
     let output = vec!["ref:refs/heads/main".to_string(), "ref:refs/tags/release".to_string()];
-    assert_eq!(missing(&output, dir.path(), Some(&repo)).await.unwrap(), output[1..]);
+    assert_eq!(missing(&output, dir.path(), Some(&repo)).await.unwrap(), [Unmet::Absent(output[1].clone())]);
     git(&repo, &["tag", "release"]);
     git(&repo, &["push", "origin", "refs/tags/release"]);
     git(&repo, &["tag", "-d", "release"]);

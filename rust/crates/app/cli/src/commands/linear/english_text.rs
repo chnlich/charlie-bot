@@ -1,16 +1,19 @@
-//! English-only check for `charliebot linear request`. Linear text an agent writes (issue titles, issue
-//! descriptions and comment bodies) is English, so a mutation whose GraphQL string literals or variables hold a CJK
-//! character is refused before it reaches Linear. Reads pass unchanged, and so does a mutation without a CJK string.
+//! English check for `charliebot linear request` under a resolved English language. Linear text an agent writes (issue
+//! titles, issue descriptions and comment bodies) is English, so a mutation whose GraphQL string literals or variables
+//! hold a CJK character is refused before it reaches Linear. Reads pass unchanged, and so does a mutation without a CJK
+//! string.
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::ui_text::is_ui_text;
 use serde_json::Value;
 
 use super::graphql_lex::{GraphqlCursor, Token};
+use super::subtree_language::LanguageSource;
 
-/// Refuses a mutation whose text holds a CJK character. The character set is the Han, kana and Hangul ranges that
-/// core's product text already rejects (`ui_text::is_ui_text`), so Linear text and product text share one definition.
-pub(super) fn refuse_cjk_in_write(request_value: &Value) -> Result<(), CliExit> {
+/// Refuses a mutation whose text holds a CJK character, and names the source of the English language. The character
+/// set is the Han, kana and Hangul ranges that core's product text already rejects (`ui_text::is_ui_text`), so Linear
+/// text and product text share one definition.
+pub(super) fn refuse_cjk_in_write(request_value: &Value, source: LanguageSource) -> Result<(), CliExit> {
   let Some(query) = request_value.get("query").and_then(Value::as_str) else {
     return Ok(());
   };
@@ -34,10 +37,14 @@ pub(super) fn refuse_cjk_in_write(request_value: &Value) -> Result<(), CliExit> 
     ));
   }
   if is_write && (literal_has_cjk || request_value.get("variables").is_some_and(has_cjk)) {
-    return Err(CliExit::usage(
-      "Linear text is English only (rule in skills/linear/SKILL.md): this write holds CJK characters in a title, \
-       description or comment body. Rewrite that text in English and send the write again.",
-    ));
+    let source_text = match source {
+      LanguageSource::Host => "the host config sets linear.write_language to en",
+      LanguageSource::Subtree => "a subtree rule declares Linear-Language: en",
+    };
+    return Err(CliExit::usage(format!(
+      "Linear text is English only, because {source_text}. This write holds CJK characters in a title, description \
+       or comment body. Rewrite that text in English and send the write again."
+    )));
   }
   Ok(())
 }

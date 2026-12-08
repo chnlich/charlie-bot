@@ -194,6 +194,7 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
     telegram: TelegramConfig { chat_id: None },
     remote_run: crate::config::RemoteRunConfig::default(),
     github: Default::default(),
+    linear: crate::linear_config::LinearConfig::default(),
     accounts: crate::accounts::AccountsConfig::default(),
     sections: Sections::default(),
   }

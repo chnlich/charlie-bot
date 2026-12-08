@@ -185,7 +185,7 @@ Intent First in `prompts/master.md`; improve rounds follow their direction file.
 - For a deletion, list each path and its size. Send each rule or code change that other nodes follow to their managers.
 - Recheck every cited number and attach its result so the user can approve a step that already works.
 - Give the user a diagram or worked example and list the alternatives with their consequences in one read.
-- When work under a Linear ticket lands, draft one English comment for that ticket.
+- When work under a Linear ticket lands, draft one comment for that ticket, following the Write language rule in `skills/linear/SKILL.md`.
   The comment states the landed design, the resolved choices and the commit.
   A root session asks for its take off in the completion report. A sub session follows the master prompt's External
   System Writes rule. Delegation then waits for no ticket write.

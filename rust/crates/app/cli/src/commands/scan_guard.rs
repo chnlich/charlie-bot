@@ -164,7 +164,7 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(None);
     }
     let command = event
-      .pointer("/tool_input/command")
+      .pointer(&format!("/{}/command", event_types::TOOL_INPUT))
       .and_then(Value::as_str)
       .ok_or_else(|| "Bash hook input must include a string tool_input.command".to_string())?;
     if let Some(reason) = ssh_gpu::refusal(command) {

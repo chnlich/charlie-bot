@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use charliebot_core::event_types;
 use charliebot_core::hooks::{
   HOOK_EVENT_NAME_FIELD, HOOK_SPECIFIC_OUTPUT_FIELD, PERMISSION_DECISION_FIELD, PRE_TOOL_USE_HOOK_EVENT,
 };
@@ -53,7 +54,7 @@ fn agy_answer(tool_call: &Value, session_cgroup_set: bool) -> Result<Value, Stri
 /// changed hook payload cannot silently run outside the call entry.
 fn rewrite_tool_input(event: &Value) -> Result<Value, String> {
   let tool_input = event
-    .get("tool_input")
+    .get(event_types::TOOL_INPUT)
     .and_then(Value::as_object)
     .ok_or_else(|| "the matched shell hook event carries no object tool_input".to_string())?;
   let keys: Vec<&str> = ["command", "cmd"].into_iter().filter(|key| tool_input.contains_key(*key)).collect();

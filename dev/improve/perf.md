@@ -111,15 +111,33 @@ cached HTML to it (zero network body bytes); a navigation-preload 204 and other 
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
 
-A counted request with no NetLog entry counts with zero network body bytes when DevTools reports it as a memory-cache
-hit with all of these:
+A counted request has no full NetLog answer when the first NetLog request for its URL in the navigation that pairs with
+a DevTools request from the navigation's main-frame loader has no status, or when no such NetLog request exists. Such a
+request counts with zero network body bytes when the first DevTools request for its URL from that loader, by DevTools
+start, reports one of these kinds of answer:
 
-- `servedFromCache` is set, and neither `fromDiskCache` nor `fromServiceWorker` is set;
-- `finished` is set, `failed` is not set, and the request has an end time; and
+- a service worker answer: `fromServiceWorker` is set;
+- a Cache Storage answer: `serviceWorkerResponseSource` is `cache-storage`;
+- a memory-cache hit: it is neither of the two answers above, `servedFromCache` is set, and `fromDiskCache` is not set.
+
+Each kind of answer needs all of these:
+
+- `finished` is set;
+- `failed` is not set;
+- the request has an end time; and
 - its status is 200 or 304.
 
-Its begin and end are DevTools' times on the NetLog clock, under the navigation's clock offset. A disk-cache hit does
-not count, because its read leaves a NetLog entry.
+The service worker and Cache Storage answers do not check `servedFromCache` or `fromDiskCache`. A disk-cache hit does
+not count as a memory-cache hit, because its read leaves a NetLog entry.
+
+Its begin and end are DevTools' times on the NetLog clock, under the navigation's clock offset. A counted request whose
+DevTools request fails a check refuses the load at the match gate. That refusal names each failing flag. A counted
+request that passes the checks with a status other than 200 or 304 refuses the load. That refusal names the status. A
+counted request with no full NetLog answer and no DevTools request from the navigation's main-frame loader is answered
+by the first NetLog request for its URL in the navigation that no DevTools request of any loader observes, which must
+end and answer 200 or 304. When no such NetLog request exists, the load is refused, and that refusal names the path and
+no flag. The navigation's document and the counted status request never take a cached answer. The status request
+refuses the load when it has no NetLog pair. The idle voice prefetch's paths follow the same rule.
 
 Each DevTools request from the navigation's main-frame loader, including the counted status request (the first
 `/api/sessions/status` request from that loader), pairs with NetLog through its candidates. The pairing tolerance is

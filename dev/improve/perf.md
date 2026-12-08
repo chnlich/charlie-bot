@@ -110,22 +110,50 @@ service worker and handed to the navigation, the service worker's headerless ans
 cached HTML to it (zero network body bytes); a navigation-preload 204 and other service-worker fetches are never
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
-Each DevTools request, including the counted status request (the first `/api/sessions/status` request from the
-navigation's main-frame loader), pairs with NetLog through its candidates: the NetLog requests with its URL and method
-that start no earlier than its DevTools start minus the pairing tolerance, no later than its DevTools end (its
-loadingFinished or loadingFailed time) plus the pairing tolerance, and before the next navigation starts when there is
-one, with DevTools times corrected by the navigation's clock offset, which is the median of the navigation's raw start
-deltas (NetLog begin minus DevTools start, in ms) over its paired requests, the Document included, with each method taken
-from NetLog. A URL pairs for the median only when its DevTools and NetLog counts in the navigation's window are equal,
-and its requests pair in request order; the Document pairs with its navigation's own NetLog request whatever the counts
-of its URL. Requests of a URL whose counts differ still go through the matching below. A navigation passes the clock
-gate only with at least three pairs and a median within 2 ms in absolute value; a navigation with fewer pairs stops
-the load by name, with its pair count, and one beyond 2 ms stops it too; a DevTools request with no end event refuses
-the
-load; one candidate pairs whatever its difference, two or more candidates pair only when exactly one has a corrected
-difference whose absolute value is below the pairing tolerance (the clock tolerance plus NetLog's 1 ms resolution), and
-any other count refuses the load; the status request's end and bytes count as any counted request's do. The side output location holds a dump for each clock or request-start refusal and a
-matching-delta file for each run.
+Each DevTools request from the navigation's main-frame loader, including the counted status request (the first
+`/api/sessions/status` request from that loader), pairs with NetLog through its candidates. The pairing tolerance is
+3 ms: the clock tolerance of 2 ms plus NetLog's 1 ms resolution.
+
+The candidates of a DevTools request are the NetLog requests with its URL and method that meet all three of these
+conditions, with its DevTools times corrected by the navigation's clock offset:
+
+- they start no earlier than its DevTools start minus the pairing tolerance;
+- they start no later than its DevTools end (its loadingFinished or loadingFailed time) plus the pairing tolerance;
+- they start before the next navigation starts, when there is one.
+
+A main-frame loader DevTools request with no end event refuses the load at the match gate (the check of request
+matching) when the matching computes its candidates.
+
+The navigation's clock offset is the median of the raw start deltas over its median pairs, where a raw start delta is
+the NetLog begin minus the DevTools start, in ms. The median pairs are the Document's pair and the pairs of each URL
+whose count of main-frame loader DevTools requests equals its count of NetLog requests in the navigation's window. The
+Document's pair is its navigation's own NetLog request, whatever the counts of its URL. For each such URL, its k-th
+DevTools request pairs with its k-th NetLog request, in request order. Each median pair takes its method from NetLog.
+Requests of a URL whose counts differ still go through the matching below.
+
+The clock gate, the check of each navigation's clock offset, passes a navigation only with at least three median pairs
+and an offset within 2 ms in absolute value. A navigation with fewer than three median pairs stops the load by name,
+with its pair count. A navigation whose offset is beyond 2 ms in absolute value stops the load too.
+
+A candidate's corrected difference is its NetLog begin minus its DevTools start, minus the navigation's clock offset, in
+ms. A candidate is close when the absolute value of its corrected difference is below the pairing tolerance. A DevTools
+request pairs by its number of candidates:
+
+- no candidate: it has no pair;
+- one candidate: it pairs with that candidate, whatever its corrected difference;
+- two or more candidates, and exactly one of them is close: it pairs with the close candidate (the close rule);
+- two or more candidates, and none or several of them are close: the start-order rule decides its pair.
+
+The start-order rule uses the group: the navigation's main-frame loader requests with the same URL and method as the
+DevTools request, including that request. The group's DevTools requests are in start order (by DevTools start), and the
+group's candidates are the union of each member's candidates, in start order (by NetLog begin). When the DevTools count
+and the candidate count are equal, the k-th DevTools request pairs with the k-th candidate, and each such pair must be
+close. Unequal counts, or a pair that is not close, refuse the load at the match gate; the refusal names the URL, both
+counts and each corrected difference.
+
+The status request's end and bytes count as any counted request's do. The side output location holds a dump for each
+clock gate or match gate refusal and a matching-delta file for each run. Each dump records the tolerance its gate
+applies as `tolerance_ms`: 3 ms for the match gate and 2 ms for the clock gate.
 
 Startup latency is the interval from the server's first log timestamp to its first successful HTTP request. Repeat five
 runs and summarize them with their median.

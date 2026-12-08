@@ -13,18 +13,28 @@ const IDLE_QUIET_MS = 3000;
 // fails with its name rather than holding the trial open.
 const REQUEST_TIMEOUT_MS = 60000;
 
+// The parse of CHARLIEBOT_SERVE_AUTH_HEADER, `Name: value`, split at its first colon. `accessKey` is the value without
+// a leading `Bearer `. ServerApi and the credential check in secret-scan.mjs both read the header through this parse.
+export function parseAuthHeader(authHeader) {
+  const separator = authHeader.indexOf(':');
+  if (separator < 0) {
+    throw new Error('CHARLIEBOT_SERVE_AUTH_HEADER must read `Name: value`');
+  }
+  const value = authHeader.slice(separator + 1).trim();
+  return { name: authHeader.slice(0, separator).trim(), value, accessKey: value.replace(/^Bearer\s+/, '') };
+}
+
 export class ServerApi {
   #base;
   #headers;
+  #accessKey;
 
   // `url` is the trial's CHARLIEBOT_SERVE_URL; `authHeader` is its CHARLIEBOT_SERVE_AUTH_HEADER, `Name: value`.
   constructor({ url, authHeader }) {
     this.#base = url.replace(/\/$/, '');
-    const separator = authHeader.indexOf(':');
-    if (separator < 0) {
-      throw new Error('CHARLIEBOT_SERVE_AUTH_HEADER must read `Name: value`');
-    }
-    this.#headers = { [authHeader.slice(0, separator).trim()]: authHeader.slice(separator + 1).trim() };
+    const { name, value, accessKey } = parseAuthHeader(authHeader);
+    this.#headers = { [name]: value };
+    this.#accessKey = accessKey;
   }
 
   get base() {
@@ -33,7 +43,7 @@ export class ServerApi {
 
   // The access key the browser needs, from the same header.
   get accessKey() {
-    return Object.values(this.#headers)[0].replace(/^Bearer\s+/, '');
+    return this.#accessKey;
   }
 
   async request(method, path, body) {

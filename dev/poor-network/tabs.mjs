@@ -4,6 +4,7 @@
 // shares with the server and the proxy.
 
 import { INTERCEPT_PATTERNS } from './assets.mjs';
+import { showAllClick } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
 
 const POLL_MS = 25;
@@ -156,6 +157,9 @@ export class Tab {
   failures = [];
   // Every report the page sent through PAGE_REPORT_BINDING, oldest first, as the page wrote it.
   reports = [];
+  // Every Show all click showRow made on this tab, oldest first, as {at, sessionId}. The time is read on the Node side
+  // after the page's click returned, so it lags the click by one round trip.
+  showAllClicks = [];
   // The URLs whose 200 bodies the tab keeps, as `request.body` text: a request's body reads after it finishes. A
   // request that finished before keepBodies has no `body`.
   #bodyPattern = null;
@@ -245,6 +249,7 @@ export class Tab {
     if (step === 'painted') {
       return false;
     }
+    this.showAllClicks.push(showAllClick(session.id));
     await waitFor(
       () => this.evaluate(`(() => { const row = ${sessionRowExpression(session.id)}; return !!row && row.checkVisibility(); })()`),
       ROW_PAINT_TIMEOUT_MS,

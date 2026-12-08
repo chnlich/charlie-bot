@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { NavigationWatch } from './browser-load.mjs';
-import { pageLoadFromNetlog as readPageLoad, requestsOf } from './netlog-page-load-interval.mjs';
+import { pageLoadFromNetlog as readPageLoad, readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 import {
   clockOffsetsOf, clockPairsBeyond, DEVTOOLS_CLOCK_TOLERANCE_MS, devtoolsRequestsFor, isStatusHref, MIN_CLOCK_PAIRS,
   missReportOf, PAIRING_TOLERANCE_MS, pairingOf, startDifferenceOf,
@@ -325,6 +325,99 @@ test('missing or headerless NetLog paths use finished Cache Storage responses as
   assert.equal(value.last_path, '/static/cached.js');
   assert.equal(value.voice_bytes, 0);
   assert.equal(value.voice_ms, 390 - 160);
+});
+
+// A counted script that Chrome answered from its in-memory cache: DevTools reports it served from cache, and NetLog has
+// no entry for it in the navigation. The field values are those of the baseline refusal. That refusal's message names
+// no end, so the end here is a value the test sets.
+const BADGE_PATH = '/static/js/concurrency-badge.js?v=-7ef31254842d';
+const BADGE_START_MS = 5613333944.288;
+const BADGE_END_MS = 5613333958.5;
+const MEMORY_CACHE_COUNTED = ['/', '/static/app.js', BADGE_PATH];
+const FAILING_FLAGS = 'failing flags: ';
+
+function memoryCacheRequestOf(loaderId, overrides = {}) {
+  return {
+    requestId: '171749.24', loaderId, href: `${ORIGIN}${BADGE_PATH}`, method: 'GET', type: 'Script',
+    startMs: BADGE_START_MS, endMs: BADGE_END_MS, status: 200, fromServiceWorker: false,
+    serviceWorkerResponseSource: null, fromDiskCache: false, fromPrefetchCache: false, servedFromCache: true,
+    finished: true, failed: false, ...overrides,
+  };
+}
+
+function memoryCacheNetlog() {
+  return netlogOf([
+    { path: '/', begin: 5613333900, end: 5613333920, filtered: 359 },
+    { path: '/static/app.js', begin: 5613333901, end: 5613333930, filtered: 300 },
+  ]);
+}
+
+test('a counted memory-cache hit with no NetLog entry counts with zero network bytes, DevTools begin and end', () => {
+  const netlog = memoryCacheNetlog();
+  const [trace] = devtoolsNavigationsOf(netlog);
+  trace.requests.push(memoryCacheRequestOf(trace.loaderId));
+  const { sample, matches } = readLoadFromNetlog(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: MEMORY_CACHE_COUNTED, background: [], load: 0,
+    devtoolsNavigations: [trace], clockToleranceMs: 0,
+  });
+  const badge = matches.find((match) => match.url === `${ORIGIN}${BADGE_PATH}`);
+  assert.equal(badge.match, 'devtools-cache');
+  assert.equal(badge.devtools_start_ms, BADGE_START_MS);
+  assert.equal(sample.interval_ms, BADGE_END_MS - 5613333900);
+  assert.equal(sample.bytes, 359 + 300);
+  assert.equal(sample.last_path, BADGE_PATH);
+});
+
+// DevTools reads its clock 0.25 ms ahead of NetLog, so every DevTools time of the navigation carries that shift. The
+// memory-cache hit's end must come back on the NetLog clock, or the interval would run 0.25 ms long.
+test('a memory-cache hit takes its end on the NetLog clock, under the navigation\'s clock offset', () => {
+  const netlog = memoryCacheNetlog();
+  const [trace] = devtoolsNavigationsOf(netlog);
+  for (const request of trace.requests) {
+    request.startMs += 0.25;
+    if (request.endMs !== null) request.endMs += 0.25;
+  }
+  trace.requests.push(memoryCacheRequestOf(trace.loaderId, {
+    startMs: BADGE_START_MS + 0.25, endMs: BADGE_END_MS + 0.25,
+  }));
+  const value = readPageLoad(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: MEMORY_CACHE_COUNTED, background: [], load: 0,
+    devtoolsNavigations: [trace], clockToleranceMs: DEVTOOLS_CLOCK_TOLERANCE_MS,
+  });
+  assert.equal(value.interval_ms, BADGE_END_MS - 5613333900);
+});
+
+// Each flag that fails keeps a netlog-absent request out, and the refusal names exactly the flags that failed.
+test('a counted request with no NetLog entry refuses as a match gate that names each failing cache flag', () => {
+  const cases = [
+    ['a disk-cache hit', { fromDiskCache: true }, ['fromDiskCache=true']],
+    ['an answer not served from cache', { servedFromCache: false }, ['servedFromCache=false']],
+    ['a failed response', { finished: false, failed: true }, ['finished=false', 'failed=true']],
+    ['a response with no end', { finished: false, endMs: null }, ['finished=false', 'endMs=null']],
+  ];
+  for (const [name, overrides, failing] of cases) {
+    const netlog = memoryCacheNetlog();
+    const [trace] = devtoolsNavigationsOf(netlog);
+    trace.requests.push(memoryCacheRequestOf(trace.loaderId, overrides));
+    assert.throws(() => readPageLoad(netlog, {
+      origin: ORIGIN, documentPath: '/', counted: MEMORY_CACHE_COUNTED, background: [], load: 0,
+      devtoolsNavigations: [trace], clockToleranceMs: 0,
+    }), (error) => {
+      const named = error.message.slice(error.message.indexOf(FAILING_FLAGS) + FAILING_FLAGS.length).split(', ');
+      return error.gate?.kind === 'match' && error.gate.href === `${ORIGIN}${BADGE_PATH}`
+        && error.message.includes('is absent from the netlog') && named.join(', ') === failing.join(', ');
+    }, name);
+  }
+});
+
+test('a memory-cache hit that answers other than 200 or 304 refuses by its status', () => {
+  const netlog = memoryCacheNetlog();
+  const [trace] = devtoolsNavigationsOf(netlog);
+  trace.requests.push(memoryCacheRequestOf(trace.loaderId, { status: 404 }));
+  assert.throws(() => readPageLoad(netlog, {
+    origin: ORIGIN, documentPath: '/', counted: MEMORY_CACHE_COUNTED, background: [], load: 0,
+    devtoolsNavigations: [trace], clockToleranceMs: 0,
+  }), /answers 404, not 200 or 304/);
 });
 
 // A counted request with a headerless NetLog answer and no Service Worker or Cache Storage response in DevTools refuses

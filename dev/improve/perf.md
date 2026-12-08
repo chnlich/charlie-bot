@@ -110,6 +110,17 @@ service worker and handed to the navigation, the service worker's headerless ans
 cached HTML to it (zero network body bytes); a navigation-preload 204 and other service-worker fetches are never
 documents. The interval starts when the browser sends the first request for the navigation, which is the navigation
 request itself or a navigation preload sent with it; later requests fetched by a service worker do not set the start.
+
+A counted request with no NetLog entry counts with zero network body bytes when DevTools reports it as a memory-cache
+hit with all of these:
+
+- `servedFromCache` is set, and neither `fromDiskCache` nor `fromServiceWorker` is set;
+- `finished` is set, `failed` is not set, and the request has an end time; and
+- its status is 200 or 304.
+
+Its begin and end are DevTools' times on the NetLog clock, under the navigation's clock offset. A disk-cache hit does
+not count, because its read leaves a NetLog entry.
+
 Each DevTools request from the navigation's main-frame loader, including the counted status request (the first
 `/api/sessions/status` request from that loader), pairs with NetLog through its candidates. The pairing tolerance is
 3 ms: the clock tolerance of 2 ms plus NetLog's 1 ms resolution.

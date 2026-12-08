@@ -160,8 +160,9 @@ function navigationsOf(routed, documentPath, correlation, clockToleranceMs) {
 // Every navigation of the netlog must have exactly one document, and a navigation with zero or several is refused by
 // name. A status request must pair with a NetLog request under the candidate rule (devtools-netlog-correlation.mjs).
 // A captured path absent from NetLog is accepted only when DevTools reports a finished Service Worker or Cache Storage
-// response; its network bytes are zero, and its end is used only after the clocks are aligned. Other missing paths,
-// unfinished requests, and answers other than 200 or 304 are refused.
+// response, or a finished memory-cache hit (cachedRequestOf). Its network bytes are zero, and its begin and end are
+// DevTools' times under the navigation's clock offset. Other missing paths, unfinished requests, and answers other
+// than 200 or 304 are refused.
 export function pageLoadFromNetlog(netlog, options) {
   return readLoadFromNetlog(netlog, options).sample;
 }
@@ -235,7 +236,7 @@ export function readLoadFromNetlog(netlog, {
       return completedNetlogRequest(found, path, load, documentPath);
     }
     if (traceRequest !== undefined) {
-      const cached = cachedRequestOf(traceRequest, path, load, documentPath);
+      const cached = cachedRequestOf(traceRequest, path, load, documentPath, clock.offsetMs);
       cacheOnly.set(href, cached);
       return cached;
     }
@@ -281,7 +282,7 @@ export function readLoadFromNetlog(netlog, {
 function matchOf(request, navigation, correlation) {
   if (request.fromDevToolsCache === true) {
     return {
-      match: 'devtools-cache', netlog_begin_ms: null, devtools_start_ms: request.begin, delta_ms: null,
+      match: 'devtools-cache', netlog_begin_ms: null, devtools_start_ms: request.devtoolsStartMs, delta_ms: null,
       corrected_delta_ms: null, navigation_offset_ms: null, candidate_count: null,
     };
   }
@@ -318,17 +319,33 @@ function completedNetlogRequest(request, path, load, documentPath) {
   return request;
 }
 
-function cachedRequestOf(request, path, load, documentPath) {
+// A request with no NetLog answer counts as cached when DevTools reports a finished Service Worker or Cache Storage
+// response, or a finished memory-cache hit. Chrome serves a memory-cache hit from memory, so it reads nothing from the
+// network or the disk and NetLog writes no entry for it. A disk-cache read leaves a NetLog entry, so a disk-cache hit
+// does not count. The refusal names each flag that fails. The begin and end are DevTools' times, corrected by the
+// navigation's clock offset onto the NetLog clock.
+function cachedRequestOf(request, path, load, documentPath, clockOffsetMs) {
   const cacheStorage = request.serviceWorkerResponseSource === 'cache-storage';
-  if ((!request.fromServiceWorker && !cacheStorage) || !request.finished || request.failed || request.endMs === null) {
+  const endFailures = [
+    ...(request.finished ? [] : ['finished=false']),
+    ...(request.failed ? ['failed=true'] : []),
+    ...(request.endMs === null ? ['endMs=null'] : []),
+  ];
+  const serviceWorker = request.fromServiceWorker || cacheStorage;
+  const failures = serviceWorker ? endFailures : [
+    ...(request.servedFromCache ? [] : ['servedFromCache=false']),
+    ...(request.fromDiskCache ? ['fromDiskCache=true'] : []),
+    ...endFailures,
+  ];
+  if (failures.length > 0) {
     throw matchGateError(`navigation ${load} of ${documentPath}: the request for ${path} is absent from the netlog `
-      + `and DevTools did not report a finished Service Worker or Cache Storage response `
+      + `and DevTools did not report a finished Service Worker, Cache Storage or memory-cache response `
       + `(requestId=${request.requestId}, loaderId=${request.loaderId}, type=${request.type}, `
       + `status=${request.status}, `
       + `startMs=${request.startMs}, fromServiceWorker=${request.fromServiceWorker}, `
       + `source=${request.serviceWorkerResponseSource}, fromDiskCache=${request.fromDiskCache}, `
       + `fromPrefetchCache=${request.fromPrefetchCache}, servedFromCache=${request.servedFromCache}, `
-      + `finished=${request.finished}, failed=${request.failed})`, request.href);
+      + `finished=${request.finished}, failed=${request.failed}); failing flags: ${failures.join(', ')}`, request.href);
   }
   if (!OK_STATUSES.has(request.status)) {
     throw new Error(`navigation ${load} of ${documentPath}: the cached request for ${path} answers `
@@ -336,8 +353,9 @@ function cachedRequestOf(request, path, load, documentPath) {
   }
   return {
     href: request.href,
-    begin: request.startMs,
-    end: request.endMs,
+    begin: request.startMs + clockOffsetMs,
+    end: request.endMs + clockOffsetMs,
+    devtoolsStartMs: request.startMs,
     status: request.status,
     hasCoded: false,
     codedBytes: 0,

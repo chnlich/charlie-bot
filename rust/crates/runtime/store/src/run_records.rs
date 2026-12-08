@@ -32,7 +32,7 @@ use crate::control_events::{self, ACTOR_SYSTEM};
 use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::held_run_lists::RunListHold;
 pub use crate::metadata::MetadataReadError;
-use crate::metadata::{BASE_BRANCH_FIELD, REPO_PATH_FIELD, UtcDateTime};
+use crate::metadata::UtcDateTime;
 use crate::path_error;
 pub use crate::run_display_state::RunDisplayState;
 pub use crate::run_facts::RunFacts;
@@ -78,17 +78,14 @@ pub const RETRY_OF_RUN_ID_FIELD: &str = "retry_of_run_id";
 pub const REVIEW_OF_RUN_ID_FIELD: &str = "review_of_run_id";
 
 // The `record_observation` field names. The task side sends them, and this crate validates and applies them, so the
-// writer and the validator match these names instead of spelling them.
+// writer and the validator match these names instead of spelling them. The names other than the native session id are
+// defined in `metadata`, and this module re-exports them.
 pub const OBSERVATION_NATIVE_SESSION_ID: &str = NATIVE_SESSION_ID_FIELD;
-pub const OBSERVATION_MODEL: &str = "model";
-pub const OBSERVATION_RAW_LOG_REF: &str = "raw_log_ref";
-pub const OBSERVATION_EVENTS_REF: &str = "events_ref";
-pub const OBSERVATION_RESULT_REF: &str = "result_ref";
-pub const OBSERVATION_PROMPT_SNAPSHOT_REF: &str = "prompt_snapshot_ref";
-pub const OBSERVATION_REPO_PATH: &str = REPO_PATH_FIELD;
-pub const OBSERVATION_BASE_BRANCH: &str = BASE_BRANCH_FIELD;
-pub const OBSERVATION_BRANCH_NAME: &str = "branch_name";
-pub const OBSERVATION_WORKTREE_PATH: &str = "worktree_path";
+pub use crate::metadata::{
+  OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL,
+  OBSERVATION_PROMPT_SNAPSHOT_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
+  OBSERVATION_WORKTREE_PATH,
+};
 
 pub const STOP_EXIT_POLL: Duration = Duration::from_millis(50);
 pub const STOP_EXIT_WAIT: Duration = Duration::from_secs(10);

@@ -127,6 +127,19 @@ pub const REPO_PATH_FIELD: &str = "repo_path";
 /// The branch a task, its plan and its run record branch from. The delegate request, the improve request, the plan
 /// request and the run record carry the same name, so it is spelled once, here.
 pub const BASE_BRANCH_FIELD: &str = "base_branch";
+// The `record_observation` field names that the task side sends and the run record applies. The run record re-exports
+// them. They live here, not in `run_records`, because `run_records` reaches the store root, which reaches the message
+// aggregator, and the aggregator reads these names too.
+pub const OBSERVATION_MODEL: &str = "model";
+pub const OBSERVATION_RAW_LOG_REF: &str = "raw_log_ref";
+pub const OBSERVATION_EVENTS_REF: &str = "events_ref";
+pub const OBSERVATION_RESULT_REF: &str = "result_ref";
+pub const OBSERVATION_PROMPT_SNAPSHOT_REF: &str = "prompt_snapshot_ref";
+pub const OBSERVATION_REPO_PATH: &str = REPO_PATH_FIELD;
+pub const OBSERVATION_BASE_BRANCH: &str = BASE_BRANCH_FIELD;
+pub const OBSERVATION_BRANCH_NAME: &str = "branch_name";
+pub const OBSERVATION_WORKTREE_PATH: &str = "worktree_path";
+
 /// The field named `exit_code`: a run's process exit code in thread metadata, run records and the events that end
 /// a run. Production readers and writers name it through this const.
 pub const EXIT_CODE_FIELD: &str = "exit_code";

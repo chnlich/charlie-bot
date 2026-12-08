@@ -1563,16 +1563,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "features/feishu",
     hint: "Use `TENANT_KEY` in `features/feishu/src/fields.rs`.",
   },
-  OwnerRow {
-    name: "chat_id",
-    owner: "features/feishu",
-    hint: "Use `CHAT_ID` in `features/feishu/src/fields.rs`.",
-  },
-  OwnerRow {
-    name: "root_id",
-    owner: "features/feishu",
-    hint: "Use `ROOT_ID` in `features/feishu/src/fields.rs`.",
-  },
+  OwnerRow { name: "chat_id", owner: "features/feishu", hint: "Use `CHAT_ID` in `features/feishu/src/fields.rs`." },
+  OwnerRow { name: "root_id", owner: "features/feishu", hint: "Use `ROOT_ID` in `features/feishu/src/fields.rs`." },
   OwnerRow {
     name: "message_type",
     owner: "features/feishu",

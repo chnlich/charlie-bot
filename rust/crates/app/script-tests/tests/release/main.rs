@@ -892,7 +892,7 @@ const TRIAL_PORT_SPAN: u16 = 20;
 /// Copies the release scripts a trial runs into a sandbox repository: trial.sh and the modules it sources from its own
 /// directory.
 fn copy_trial_scripts(repo: &Path) {
-  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh", "trial-seed-ledger.sh"] {
+  for name in ["trial.sh", "trial-holders.sh", "trial-side-cli.sh", "trial-seed-ledger.sh", "trial-serve-memory.sh"] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
       &repo.join("scripts/release").join(name),
@@ -2307,21 +2307,125 @@ fn scope_state_reads(world: &ServeWorld) -> PathBuf {
   world.sandbox.dir("scope").join("state-reads")
 }
 
-/// Stubs for a serve trial whose server starts in a scope. `systemd-run` logs its arguments to the returned file and
-/// starts the command with no scope of its own. `systemctl` answers the scope's ActiveState and Result: its first
-/// `active_reads` reads report the scope active, and later reads report it terminal with `result`, the way systemd
-/// reports a unit whose processes the OOM killer ended (`oom-kill`) or another signal ended (`signal`). A count of
-/// `u32::MAX` keeps the scope active past the trial's bound.
-fn stub_serve_scope(world: &ServeWorld, result: &str, active_reads: u32) -> PathBuf {
-  let log = world.sandbox.dir("scope").join("systemd-run.log");
+/// The ControlGroup of the test scope, under the sandbox's cgroup root.
+const SCOPE_CONTROL_GROUP: &str = "/charliebot-test-scope";
+/// The memory counters of the test scope, in bytes, apart from its peak.
+const SCOPE_CURRENT_BYTES: u64 = 9_663_676_416;
+const SCOPE_FILE_BYTES: u64 = 6_442_450_944;
+const SCOPE_ANON_BYTES: u64 = 3_221_225_472;
+/// The MemoryMax of every serve scope, in bytes.
+const SCOPE_MEMORY_MAX_BYTES: u64 = 17_179_869_184;
+/// A peak below 95 % of the cap: 15 GiB is 93.75 %.
+const SCOPE_BELOW_CAP_PEAK_BYTES: u64 = 16_106_127_360;
+/// The journal lines of the killers. `@UNIT@` stands for the trial's unit name, which the journal stub fills in.
+const OOMD_KILL_LINE: &str = "Killed /user.slice/user-1000.slice/user@1000.service/app.slice/@UNIT@.scope due to memory \
+  pressure for /user.slice/user-1000.slice/user@1000.service being 65.21% > 50.00% for > 20s with reclaim activity";
+const OOMD_OTHER_UNIT_LINE: &str = "Killed /user.slice/user-1000.slice/user@1000.service/app.slice/charliebot-release-\
+  trial-serve-20261208T060000Z-1.scope due to memory pressure for /user.slice/user-1000.slice/user@1000.service being \
+  62.10% > 50.00% for > 20s with reclaim activity";
+const KERNEL_KILL_LINE: &str = "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0,\
+  oom_memcg=/user.slice/user-1000.slice/user@1000.service/app.slice/@UNIT@.scope,task_memcg=/user.slice/\
+  user-1000.slice/user@1000.service/app.slice/@UNIT@.scope,task=charliebot,pid=4242,uid=1000";
+
+/// The killer that a serve scope test's journals name.
+#[derive(Clone, Copy)]
+enum Killer {
+  /// systemd-oomd killed the scope, and the user manager's journal holds its line beside a line for another scope.
+  Oomd,
+  /// systemd-oomd killed the scope, and the system journal holds its line beside a line for another scope; the user
+  /// manager's journal is empty.
+  OomdSystem,
+  /// The kernel's memory cgroup OOM killer ended a process of the scope.
+  Kernel,
+  /// The journals are readable and name no killer for the scope.
+  Unrecorded,
+  /// The system journal is not readable by the trial user, so the search cannot see its kernel or systemd-oomd lines. The
+  /// journal stub still exits 0 with no line for it, which the search must not read as a record.
+  Unread,
+}
+
+impl Killer {
+  /// The journal texts the journal stub prints: the user manager's systemd-oomd lines, the system journal's systemd-oomd
+  /// lines and its kernel lines.
+  fn journals(self) -> (String, String, String) {
+    match self {
+      Killer::Oomd => (format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new(), String::new()),
+      Killer::OomdSystem => (String::new(), format!("{OOMD_OTHER_UNIT_LINE}\n{OOMD_KILL_LINE}\n"), String::new()),
+      Killer::Kernel => (String::new(), String::new(), format!("{KERNEL_KILL_LINE}\n")),
+      Killer::Unrecorded | Killer::Unread => (String::new(), String::new(), String::new()),
+    }
+  }
+
+  /// Whether the trial user can read the system journal in this case: the fixture writes a journal file it can read.
+  fn system_journal_readable(self) -> bool {
+    !matches!(self, Killer::Unread)
+  }
+
+  /// The CAUSE text that names this killer for the scope `unit` (the unit name without its suffix).
+  fn cause_text(self, unit: &str) -> String {
+    match self {
+      Killer::Oomd | Killer::OomdSystem => format!("killer: {}", OOMD_KILL_LINE.replace("@UNIT@", unit)),
+      Killer::Kernel => format!("killer: {}", KERNEL_KILL_LINE.replace("@UNIT@", unit)),
+      Killer::Unrecorded => "killer not recorded".to_string(),
+      Killer::Unread => format!("killer unread: system journal not readable by {}", current_user()),
+    }
+  }
+}
+
+/// The name of the user this test runs as, as `id -un` prints it: the trial names this user in its unread CAUSE.
+fn current_user() -> String {
+  let output = Command::new("id").arg("-un").output().expect("the user name");
+  String::from_utf8(output.stdout).expect("a UTF-8 user name").trim().to_string()
+}
+
+/// Stubs for a serve trial whose server starts in a scope. `systemd-run` logs its arguments to the returned file, records
+/// the unit name it is given and starts the command with no scope of its own. `systemctl` answers the scope's
+/// ActiveState and Result: its first `active_reads` reads report the scope active, and later reads report it terminal
+/// with `result`, the way systemd reports a unit whose processes the OOM killer ended (`oom-kill`) or another signal
+/// ended (`signal`). A count of `u32::MAX` keeps the scope active past the trial's bound. Its ControlGroup is
+/// `control_group`, and `journalctl` prints the three journal texts of `journals` for the scope's killer: the user
+/// manager's systemd-oomd lines, the system journal's systemd-oomd lines and its kernel lines.
+fn stub_serve_scope_with(
+  world: &ServeWorld,
+  result: &str,
+  active_reads: u32,
+  control_group: &str,
+  journals: (&str, &str, &str),
+) -> PathBuf {
+  let scope_dir = world.sandbox.dir("scope");
+  let log = scope_dir.join("systemd-run.log");
+  let unit_path = scope_dir.join("unit");
+  let user_oomd_path = scope_dir.join("user-oomd-journal");
+  let system_oomd_path = scope_dir.join("system-oomd-journal");
+  let kernel_path = scope_dir.join("kernel-journal");
+  fs::write(&user_oomd_path, journals.0).expect("the user journal fixture");
+  fs::write(&system_oomd_path, journals.1).expect("the system journal's systemd-oomd fixture");
+  fs::write(&kernel_path, journals.2).expect("the kernel journal fixture");
   let reads_path = scope_state_reads(world).display().to_string();
   let terminal = if result == "success" { "inactive" } else { "failed" };
   world.sandbox.stub(
     "systemd-run",
     &format!(
-      "printf '%s\\n' \"$*\" >> '{}'\nwhile (( $# > 0 )); do\n  if [[ $1 == --unit=* ]]; then shift; break; fi\n  shift\ndone\n\
+      "printf '%s\\n' \"$*\" >> '{}'\nwhile (( $# > 0 )); do\n  if [[ $1 == --unit=* ]]; then\n    printf '%s' \"${{1#--unit=}}\" > '{}'\n    shift; break\n  fi\n  shift\ndone\n\
        exec \"$@\"\n",
-      log.display()
+      log.display(),
+      unit_path.display()
+    ),
+  );
+  world.sandbox.stub(
+    "journalctl",
+    &format!(
+      r#"unit=$(cat '{unit}')
+case "$*" in
+  *--user*) sed "s/@UNIT@/$unit/g" '{user_oomd}' ;;
+  *systemd-oomd*) sed "s/@UNIT@/$unit/g" '{system_oomd}' ;;
+  *) sed "s/@UNIT@/$unit/g" '{kernel}' ;;
+esac
+"#,
+      unit = unit_path.display(),
+      user_oomd = user_oomd_path.display(),
+      system_oomd = system_oomd_path.display(),
+      kernel = kernel_path.display(),
     ),
   );
   world.sandbox.stub(
@@ -2336,7 +2440,7 @@ fn stub_serve_scope(world: &ServeWorld, result: &str, active_reads: u32) -> Path
     else
       printf 'ActiveState={terminal}\nResult={result}\n'
     fi ;;
-  *"show -p ControlGroup"*) echo ;;
+  *"show -p ControlGroup"*) echo '{control_group}' ;;
   *"is-active"*) echo inactive ;;
   *) exit 0 ;;
 esac
@@ -2346,11 +2450,61 @@ esac
   log
 }
 
+/// Stubs for a serve trial whose scope the test ends by the OOM killer: its ControlGroup holds the memory counters the
+/// sampler reads, with `peak` as memory.peak, and its journals name `killer`. The system journal file exists and is
+/// readable only when the killer's case says the trial user can read it: the probe reads the file, not journalctl.
+fn stub_oom_serve_scope(world: &ServeWorld, peak: u64, killer: Killer) -> PathBuf {
+  write_scope_counters(world, peak);
+  let (user_oomd, system_oomd, kernel) = killer.journals();
+  if killer.system_journal_readable() {
+    let machine = world.sandbox.dir("journal").join("machine");
+    fs::create_dir_all(&machine).expect("the journal machine directory");
+    fs::write(machine.join("system.journal"), "journal fixture\n").expect("the system journal file");
+  }
+  stub_serve_scope_with(
+    world,
+    "oom-kill",
+    2,
+    SCOPE_CONTROL_GROUP,
+    (user_oomd.as_str(), system_oomd.as_str(), kernel.as_str()),
+  )
+}
+
+/// Stubs for a serve trial whose scope ends with `result`, its first `active_reads` state reads active. Its ControlGroup
+/// names no cgroup, so the sampler records nothing.
+fn stub_serve_scope(world: &ServeWorld, result: &str, active_reads: u32) -> PathBuf {
+  stub_serve_scope_with(world, result, active_reads, "", ("", "", ""))
+}
+
+/// The cgroup directory of the test scope, under the sandbox's cgroup root.
+fn scope_counters_dir(world: &ServeWorld) -> PathBuf {
+  let dir = world.sandbox.root().join("cgroup").join(SCOPE_CONTROL_GROUP.trim_start_matches('/'));
+  fs::create_dir_all(&dir).expect("the scope's cgroup directory");
+  dir
+}
+
+/// Writes the memory counters of the test scope: the given peak, and fixed current, file, anon and pressure readings.
+fn write_scope_counters(world: &ServeWorld, peak: u64) {
+  let dir = scope_counters_dir(world);
+  fs::write(dir.join("memory.current"), format!("{SCOPE_CURRENT_BYTES}\n")).expect("the current counter");
+  fs::write(dir.join("memory.peak"), format!("{peak}\n")).expect("the peak counter");
+  fs::write(dir.join("memory.stat"), format!("anon {SCOPE_ANON_BYTES}\nfile {SCOPE_FILE_BYTES}\nfile_mapped 1\n"))
+    .expect("the stat counter");
+  fs::write(
+    dir.join("memory.pressure"),
+    "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+  )
+  .expect("the pressure counter");
+}
+
 /// The environment of a serve trial whose server starts in a scope: the world's, with a runtime directory for the
-/// scope preflight.
+/// scope preflight, the sandbox cgroup root the scope's counters sit under, and the sandbox's journal root, which holds
+/// the system journal file of a killer the trial user can read.
 fn serve_scope_env(world: &ServeWorld) -> Env {
   let mut env = world.env.clone();
   env.insert("XDG_RUNTIME_DIR".to_string(), world.sandbox.dir("run").display().to_string());
+  env.insert("CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(), world.sandbox.root().join("cgroup").display().to_string());
+  env.insert("CHARLIEBOT_TRIAL_JOURNAL_ROOT".to_string(), world.sandbox.dir("journal").display().to_string());
   env
 }
 
@@ -2369,19 +2523,52 @@ fn own_cgroup_path() -> String {
   text.lines().find_map(|line| line.strip_prefix("0::")).expect("a unified cgroup line").to_string()
 }
 
-/// Asserts that a serve trial ended by its scope's memory cap: exit 1, a MemoryCap failure that names the cap, the peak
-/// and the scope, no RunWait failure, and a scope started with the 16G cap.
-fn assert_memory_cap_failure(run: &Run, log: &Path) {
+/// Asserts that a serve trial ended by its scope's OOM killer: exit 1, a MemoryCap failure that names the scope, no
+/// RunWait failure, and a scope started with the 16G cap. It returns the scope's unit name without its suffix.
+fn assert_memory_cap_failure(run: &Run, log: &Path) -> String {
   assert_eq!(run.code, 1, "{}", run.describe());
-  assert!(
-    run.stdout.contains("FAIL serve MemoryCap: the memory cap of scope charliebot-release-trial-serve-"),
-    "{}",
-    run.describe()
-  );
-  let cause = "CAUSE serve: MemoryMax=17179869184 bytes, peak 17179869184 bytes (at the cap), scope charliebot-release-trial-serve-";
-  assert!(run.stdout.lines().any(|line| line.starts_with(cause) && line.ends_with(".scope")), "{}", run.describe());
+  let failure = run
+    .stdout
+    .lines()
+    .find(|line| line.starts_with("FAIL serve MemoryCap: the memory cap of scope charliebot-release-trial-serve-"))
+    .unwrap_or_else(|| panic!("no MemoryCap failure: {}", run.describe()));
   assert!(!run.stdout.contains("FAIL serve RunWait"), "{}", run.describe());
   assert!(fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
+  // The line is `FAIL serve MemoryCap: the memory cap of scope <unit>.scope ended ...`.
+  failure.split_whitespace().nth(8).expect("the scope name").trim_end_matches(".scope").to_string()
+}
+
+/// Asserts the CAUSE line of a serve scope that its OOM killer ended, for the scope `unit`: the last sample the sampler
+/// recorded for the scope's counters (`peak` as memory.peak), the `(at the cap)` words only when that peak reaches 95 %
+/// of MemoryMax, then the killer the journal records.
+fn assert_oom_cause(run: &Run, world: &ServeWorld, unit: &str, peak: u64, killer: Killer) {
+  let prefix = format!("CAUSE serve: scope {unit}.scope last sample ");
+  let at_cap = if peak * 100 >= SCOPE_MEMORY_MAX_BYTES * 95 { " (at the cap)" } else { "" };
+  let counters = format!(
+    ": memory.current={SCOPE_CURRENT_BYTES} bytes, memory.peak={peak} bytes{at_cap}, file={SCOPE_FILE_BYTES} bytes, \
+     anon={SCOPE_ANON_BYTES} bytes, MemoryMax={SCOPE_MEMORY_MAX_BYTES} bytes; "
+  );
+  let cause = run
+    .stdout
+    .lines()
+    .find(|line| line.starts_with(&prefix))
+    .unwrap_or_else(|| panic!("no CAUSE line for the scope's sample: {}", run.describe()));
+  assert!(cause[prefix.len()..].contains(&counters), "{}", run.describe());
+  assert!(cause.ends_with(&killer.cause_text(unit)), "{}", run.describe());
+  let samples = recorded_scope_samples(world);
+  let sample = format!("\t{SCOPE_CURRENT_BYTES}\t{peak}\t{SCOPE_FILE_BYTES}\t{SCOPE_ANON_BYTES}\t");
+  assert!(samples.lines().any(|line| line.contains(&sample)), "the sample file lacks the scope's counters: {samples}");
+}
+
+/// The text of the serve trial's sample file: `serve-memory-samples.tsv` of the one trial in the sandbox's evidence.
+fn recorded_scope_samples(world: &ServeWorld) -> String {
+  let samples: Vec<PathBuf> = fs::read_dir(world.sandbox.dir("evidence"))
+    .expect("the evidence directory")
+    .map(|entry| entry.expect("an evidence entry").path().join("serve-memory-samples.tsv"))
+    .filter(|path| path.exists())
+    .collect();
+  assert_eq!(samples.len(), 1, "the trial's sample files: {samples:?}");
+  fs::read_to_string(&samples[0]).expect("the scope sample file")
 }
 
 /// Stubs a runs request that fails only after the test releases it, so the tests can order the read failure and server
@@ -2515,14 +2702,15 @@ fn test_trial_serve_names_the_memory_cap_when_the_scope_oom_kill_ends_the_server
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_home("seed", "1");
-  let log = stub_serve_scope(&world, "oom-kill", 2);
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
   let env = serve_scope_env(&world);
   let mut trial = harness::command("bash", &env);
   trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", KILL_SERVER_AND_WAIT]));
 
   let run = run_within(&mut trial, Duration::from_secs(120));
 
-  assert_memory_cap_failure(&run, &log);
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
 }
 
 /// A serve trial whose server dies while the trial reads its runs. The curl stub holds the read until the test controller
@@ -2533,7 +2721,7 @@ fn test_trial_serve_names_the_memory_cap_when_the_server_dies_during_its_runs_re
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_task_tree_home("seed", "30");
-  let log = stub_serve_scope(&world, "oom-kill", 2);
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
   let env = stub_serve_runs_read_failure(&world, "connection");
   let mut trial = harness::command("bash", &env);
   let command = r#"printf '%s\n' "$CHARLIEBOT_SERVE_PID" > "$CHARLIEBOT_TRIAL_SERVER_PID_FILE""#;
@@ -2544,7 +2732,8 @@ fn test_trial_serve_names_the_memory_cap_when_the_server_dies_during_its_runs_re
   drop(cancel_controller);
   let controller_saw_request = controller.join().expect("the server-exit controller");
 
-  assert_memory_cap_failure(&run, &log);
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
   assert!(run.stdout.contains("SERVE command exit=0"), "{}", run.describe());
   let server_pid = started_server_pid(&run);
   assert_eq!(
@@ -2568,7 +2757,7 @@ fn test_trial_serve_names_the_memory_cap_when_the_runs_read_fails_before_the_ser
   let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let world = ServeWorld::new();
   let seed = world.seed_task_tree_home("seed", "30");
-  let log = stub_serve_scope(&world, "oom-kill", 2);
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
   let mut env = stub_serve_runs_read_failure(&world, "http");
   stub_serve_ps_killing_server_after_runs_read_failure(&world, &mut env);
   let mut trial = harness::command("bash", &env);
@@ -2578,7 +2767,8 @@ fn test_trial_serve_names_the_memory_cap_when_the_runs_read_fails_before_the_ser
 
   let run = run_within(&mut trial, Duration::from_secs(120));
 
-  assert_memory_cap_failure(&run, &log);
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::Oomd);
   assert!(run.stdout.contains("SERVE command exit=0"), "{}", run.describe());
   let server_pid = started_server_pid(&run);
   assert_eq!(
@@ -2595,6 +2785,118 @@ fn test_trial_serve_names_the_memory_cap_when_the_runs_read_fails_before_the_ser
   ] {
     assert!(Path::new(env.get(marker).expect("a run-read marker path")).exists(), "the marker {marker} is missing");
   }
+}
+
+/// A serve trial whose scope the kernel's memory cgroup OOM killer ends, with a last peak below 95 % of the cap: the CAUSE
+/// line names the kernel line as the killer and carries no `(at the cap)` words.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_names_the_kernel_killer_and_no_cap_when_the_last_peak_is_below_95_percent() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_oom_serve_scope(&world, SCOPE_BELOW_CAP_PEAK_BYTES, Killer::Kernel);
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", KILL_SERVER_AND_WAIT]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_BELOW_CAP_PEAK_BYTES, Killer::Kernel);
+}
+
+/// A serve trial whose scope its OOM killer ends while the journal names no killer for it: the CAUSE line says that no
+/// killer is recorded, and it still states the scope's last sample.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_names_no_killer_when_the_journal_records_none() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::Unrecorded);
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", KILL_SERVER_AND_WAIT]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::Unrecorded);
+}
+
+/// A serve trial whose scope its OOM killer ends, with systemd-oomd's line in the system journal and none in the user
+/// manager's journal: the CAUSE line names that line, because systemd-oomd logs to the system journal.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_names_the_oomd_line_that_the_system_journal_holds() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::OomdSystem);
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", KILL_SERVER_AND_WAIT]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::OomdSystem);
+}
+
+/// A serve trial whose scope its OOM killer ends while the trial user cannot read the system journal. The journal stub
+/// exits 0 with no line for the system journal, so a search that took journalctl's exit status as its record would say
+/// that no killer is recorded. The CAUSE line names the unread system journal and no killer.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_names_the_unread_system_journal_when_the_trial_user_cannot_read_it() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_oom_serve_scope(&world, SCOPE_MEMORY_MAX_BYTES, Killer::Unread);
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["sh", "-c", KILL_SERVER_AND_WAIT]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  let unit = assert_memory_cap_failure(&run, &log);
+  assert_oom_cause(&run, &world, &unit, SCOPE_MEMORY_MAX_BYTES, Killer::Unread);
+  assert!(!run.stdout.contains("killer not recorded"), "{}", run.describe());
+}
+
+/// A serve trial whose scope memory sample cannot be read while its server runs: the counters lack memory.pressure, so
+/// the sampler fails the side at its first sample. The trial names the failed sample by its scope and exits 1, and its
+/// own cgroup's peak still reads.
+#[test]
+#[ignore = "integration"]
+fn test_trial_serve_fails_the_side_when_a_scope_memory_sample_cannot_be_read() {
+  let _serial = TRIAL_RUNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let world = ServeWorld::new();
+  let seed = world.seed_home("seed", "1");
+  let log = stub_serve_scope_with(&world, "success", 0, SCOPE_CONTROL_GROUP, ("", "", ""));
+  write_scope_counters(&world, 1_048_576);
+  fs::remove_file(scope_counters_dir(&world).join("memory.pressure")).expect("the pressure counter");
+  let cgroup = world.sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
+  fs::write(cgroup.join("memory.peak"), "1048576\n").expect("the peak counter");
+  fs::write(cgroup.join("memory.max"), "17179869184\n").expect("the cap counter");
+  let env = serve_scope_env(&world);
+  let mut trial = harness::command("bash", &env);
+  trial.args(serve_scope_arguments(&world, &seed, &["true"]));
+
+  let run = run_within(&mut trial, Duration::from_secs(120));
+
+  assert_eq!(run.code, 1, "{}", run.describe());
+  assert!(
+    run.stdout.lines().any(|line| {
+      line.starts_with("FAIL serve MemorySample: the memory sample of scope charliebot-release-trial-serve-")
+    }),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("SERVE PASS MemoryPeak"), "{}", run.describe());
+  assert!(!run.stdout.contains("MemoryCap"), "{}", run.describe());
+  assert!(fs::read_to_string(log).expect("the scope log").contains("-p MemoryMax=16G"), "{}", run.describe());
 }
 
 /// A serve trial whose scope stays active after its server is gone. The command SIGKILLs the server, and the scope
@@ -2654,8 +2956,7 @@ fn test_trial_serve_reads_its_scope_memory_peak() {
   let cgroup = world.sandbox.dir(&format!("cgroup{}", own_cgroup_path()));
   fs::write(cgroup.join("memory.peak"), "1048576\n").expect("the peak counter");
   fs::write(cgroup.join("memory.max"), "17179869184\n").expect("the cap counter");
-  let mut env = serve_scope_env(&world);
-  env.insert("CHARLIEBOT_TRIAL_CGROUP_ROOT".to_string(), world.sandbox.root().join("cgroup").display().to_string());
+  let env = serve_scope_env(&world);
   let mut trial = harness::command("bash", &env);
   trial.args(serve_scope_arguments(&world, &seed, &["true"]));
 

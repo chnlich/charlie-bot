@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests dev/improve/round-memory.sh. The first case runs a real transient scope with a 64 MB cap: an over-cap command
 # that holds 200 MB of CPU memory in a child shell is OOM-killed, systemd stops the scope, and the record names the
-# command. The scope case needs a user systemd manager with a reachable bus, as the improve host has. The other cases
-# read fake facts and event logs.
+# candidate command. The scope case needs a user systemd manager with a reachable bus, as the improve host has. The
+# other cases read fake facts and event logs.
 #
 #   dev/improve/round-memory.test.sh
 #
@@ -78,7 +78,7 @@ run_scope() {
     bash "$TMP/in-scope.sh" "$3" "$4" "$5"
 }
 
-case_name='an OOM kill in the scope stops the round, and the record names the command the cap killed'
+case_name='an OOM kill in the scope ends the round, and the record names the candidate command'
 launch=$TMP/oom
 mkdir -- "$launch"
 unit=improve-memory-test-$$-oom
@@ -95,11 +95,11 @@ round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" "$unit.
   2>"$TMP/oom.err"
 systemctl --user reset-failed "$unit.scope"
 record=$(<"$TMP/oom.err")
-stop_line="the memory cap stopped the round: $unit.scope ended with result oom-kill under MemoryMax=64M,"
-stop_line+=" and the round exited $status"
-grep -Fq "$stop_line" <<<"$record" || die "the record does not say the cap stopped the round: $record"
-grep -Fq "(the round's last Bash call that exited 137 or had no result): $command" <<<"$record" \
-  || die "the record does not name the killed command: $record"
+stop_line="the round's scope $unit.scope ended with result oom-kill under MemoryMax=64M;"
+stop_line+=" the round exited $status"
+grep -Fq "$stop_line" <<<"$record" || die "the record does not say the scope ended by OOM kill: $record"
+grep -Fq "had no result, the candidate for the OOM kill: $command" <<<"$record" \
+  || die "the record does not name the candidate command: $record"
 grep -Eq "the memory peak of $unit.scope is ([0-9]+ bytes|not readable)" <<<"$record" \
   || die "the record states no peak: $record"
 
@@ -144,16 +144,16 @@ block_result+='"content":[{"type":"text","text":"Exit code 137\n"}]}]}}'
 } >"$launch/round-events.ndjson"
 round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" improve-memory-test.scope 64M 143 success \
   2>"$TMP/block.err"
-grep -Fq 'the memory cap killed a process of the round: improve-memory-test.scope had oom_kill 2 under MemoryMax=64M;' \
-  "$TMP/block.err" || die "the record does not say the cap killed a process: $(<"$TMP/block.err")"
+grep -Fq "the round's scope improve-memory-test.scope recorded OOM kills: oom_kill 2 under MemoryMax=64M;" \
+  "$TMP/block.err" || die "the record does not state the OOM kill count: $(<"$TMP/block.err")"
 grep -Fq 'the memory peak of improve-memory-test.scope is not readable' "$TMP/block.err" \
   || die "the record does not say the peak is unreadable: $(<"$TMP/block.err")"
-grep -Fq 'or had no result): cat big' "$TMP/block.err" \
+grep -Fq 'had no result, the candidate for the OOM kill: cat big' "$TMP/block.err" \
   || die "the record does not name the block-list command: $(<"$TMP/block.err")"
 use_line toolu_4 'sleep 99' >>"$launch/round-events.ndjson"
 round_memory_report "$launch/scope-memory" "$launch/round-events.ndjson" improve-memory-test.scope 64M 143 success \
   2>"$TMP/inflight.err"
-grep -Fq 'or had no result): sleep 99' "$TMP/inflight.err" \
+grep -Fq 'had no result, the candidate for the OOM kill: sleep 99' "$TMP/inflight.err" \
   || die "the record does not name the call left without a result: $(<"$TMP/inflight.err")"
 
 case_name='a missing event log says the command cannot be named'
@@ -165,8 +165,8 @@ grep -Fq "the round event log $TMP/no-such-log.ndjson is missing" "$TMP/no-log.e
 case_name='missing facts with no systemd stop say the kill is unknown, and a malformed count stops the caller'
 round_memory_report "$TMP/none/scope-memory" "$TMP/none/round-events.ndjson" improve-memory-test.scope 64M 0 success \
   2>"$TMP/none.err"
-grep -Fq 'killed a process of improve-memory-test.scope is unknown: its OOM kill count is missing' "$TMP/none.err" \
-  || die "the record does not say the kill is unknown: $(<"$TMP/none.err")"
+grep -Fq 'whether an OOM kill happened in improve-memory-test.scope is unknown: its OOM kill count is missing' \
+  "$TMP/none.err" || die "the record does not say the kill is unknown: $(<"$TMP/none.err")"
 printf 'oom_kill=many\nmemory_peak=1\n' >"$TMP/bad-facts"
 bad_status=0
 ( round_memory_report "$TMP/bad-facts" "$TMP/block/round-events.ndjson" improve-memory-test.scope 64M 143 success ) \

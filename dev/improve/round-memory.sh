@@ -1,4 +1,4 @@
-# The round's memory cap facts and the failure record that names the command the cap killed. remote-runner.sh sources
+# The round's memory facts and the OOM record, which names the candidate command of the kill. remote-runner.sh sources
 # this file from the launch directory and calls
 #
 #   round_memory_record <launch id> <facts file> <peaks file>
@@ -6,20 +6,22 @@
 #   round_memory_scope_result <unit>
 #       after the scope ends, from the wrapper: prints the unit's systemd result, such as oom-kill or success
 #   round_memory_report <facts file> <event log> <unit> <cap> <scope status> <scope result>
-#       after the scope ends, from the wrapper: prints the round's failure record when the cap killed a process
+#       after the scope ends, from the wrapper: prints the round's OOM record when the scope shows an OOM kill
 #
-# Two sources say that the cap killed a process. systemd records the result of a scope that its OOM policy stopped,
-# `oom-kill`, and the scope's cgroup counts the kills while one of its processes lives. The cap's OOM kill makes
-# systemd stop the scope (OOMPolicy=stop), which sends SIGTERM to the in-scope form; the form's exit trap reads the
-# cgroup before the form exits. The form can also die before its trap runs, so the record takes the systemd result as
-# the source of the stop. The facts file holds `oom_kill=<count>` and `memory_peak=<bytes>`, each `unreadable` when the
-# kernel does not expose it. The memory peak is read only from the facts, since systemd does not account it for a scope.
+# Two sources record an OOM kill in the scope. systemd records the scope's result as `oom-kill` when an OOM kill stopped
+# the scope, and the scope's cgroup counts the kills in memory.events while one of its processes lives. Neither says
+# which limit chose the victim: the scope's MemoryMax, a limit of the host, or systemd-oomd. The record therefore states
+# the measured result, kill count, peak and MemoryMax, and it names no killer. OOMPolicy=stop makes systemd stop the
+# scope on an OOM kill, which sends SIGTERM to the in-scope form; the form's exit trap reads the cgroup before the form
+# exits. The form can also die before its trap runs, so the record takes the systemd result as the source of the stop.
+# The facts file holds `oom_kill=<count>` and `memory_peak=<bytes>`, each `unreadable` when the kernel does not expose
+# it. The memory peak is read only from the facts, since systemd does not account it for a scope.
 #
-# The killed command is named from the round's event log, the agent's stream-json. The killed process has no command
+# The candidate command is named from the round's event log, the agent's stream-json. The killed process has no command
 # line after its death. The record names the round's last Bash call that exited 137 or was left without a result when
-# the scope stopped: the stop can land before the agent logs the result, and a call in flight then is the one the cap
-# killed. A log with no such call makes the record say that the command cannot be named. The file defines functions
-# only. It relies on the runner's STDERR_PREFIX and fail.
+# the scope stopped, as the candidate for the OOM kill: the stop can land before the agent logs the result, so a call in
+# flight may be the one the kill ended. A log with no such call makes the record say that the command cannot be named.
+# The file defines functions only. It relies on the runner's STDERR_PREFIX and fail.
 
 # round_memory_record <launch id> <facts file> <peaks file>: write the scope's OOM kill count and memory peak to the
 # facts file, and append the peak to the peaks file with the launch id. Runs in the scope, so the scope's cgroup still
@@ -44,9 +46,9 @@ round_memory_record() {
   fi
 }
 
-# round_memory_scope_result <unit>: print the unit's systemd result: oom-kill when the cap's OOM kill stopped the
-# scope, success or another result otherwise. A unit that systemd cannot answer for prints `unreadable`; the message
-# of systemctl stays on stderr.
+# round_memory_scope_result <unit>: print the unit's systemd result: oom-kill when an OOM kill stopped the scope,
+# success or another result otherwise. A unit that systemd cannot answer for prints `unreadable`; the message of
+# systemctl stays on stderr.
 round_memory_scope_result() {
   local result
   if result=$(systemctl --user show -p Result --value -- "$1"); then
@@ -75,10 +77,10 @@ round_memory_killed_command() {
 }
 
 # round_memory_report <facts file> <event log> <unit> <cap> <scope status> <scope result>: after the scope ends, print
-# the round's failure record when the cap killed a process of the scope: the stop or the kill, the killed command and
-# the memory peak. A scope that neither systemd nor its facts show killed a process prints nothing. When the facts are
-# missing and the result shows no stop, the record says that the kill is unknown. It returns 0 in each case, so the
-# round's exit status stays the scope's.
+# the round's OOM record when the scope's result or kill count shows an OOM kill: those measured values, the candidate
+# command and the memory peak. A scope that neither systemd nor its facts show an OOM kill for prints nothing. When the
+# facts are missing and the result shows no stop, the record says that the kill is unknown. It returns 0 in each case,
+# so the round's exit status stays the scope's.
 round_memory_report() {
   local facts=$1 events=$2 unit=$3 cap=$4 scope_status=$5 scope_result=$6 oom=missing peak=unreadable killed
   if [[ -r $facts ]]; then
@@ -91,31 +93,31 @@ round_memory_report() {
       return 0
     fi
     if [[ ! $oom =~ ^[1-9][0-9]*$ ]]; then
-      printf '%s whether the memory cap killed a process of %s is unknown: its OOM kill count is %s, ' \
+      printf '%s whether an OOM kill happened in %s is unknown: its OOM kill count is %s, ' \
         "$STDERR_PREFIX" "$unit" "$oom" >&2
       printf 'and its result is %s\n' "$scope_result" >&2
       return 0
     fi
-    printf '%s the memory cap killed a process of the round: %s had oom_kill %s under MemoryMax=%s;' \
+    printf "%s the round's scope %s recorded OOM kills: oom_kill %s under MemoryMax=%s;" \
       "$STDERR_PREFIX" "$unit" "$oom" "$cap" >&2
     printf ' the round exited %s\n' "$scope_status" >&2
   else
-    printf '%s the memory cap stopped the round: %s ended with result oom-kill under MemoryMax=%s,' \
+    printf "%s the round's scope %s ended with result oom-kill under MemoryMax=%s;" \
       "$STDERR_PREFIX" "$unit" "$cap" >&2
-    printf ' and the round exited %s\n' "$scope_status" >&2
+    printf ' the round exited %s\n' "$scope_status" >&2
   fi
   if [[ ! -r $events ]]; then
-    printf '%s the command the memory cap killed cannot be named: the round event log %s is missing\n' \
+    printf '%s the command of the OOM kill cannot be named: the round event log %s is missing\n' \
       "$STDERR_PREFIX" "$events" >&2
   elif ! killed=$(round_memory_killed_command "$events"); then
-    printf '%s the command the memory cap killed cannot be named: the round event log %s cannot be read\n' \
+    printf '%s the command of the OOM kill cannot be named: the round event log %s cannot be read\n' \
       "$STDERR_PREFIX" "$events" >&2
   elif [[ -z $killed ]]; then
-    printf '%s the command the memory cap killed cannot be named: no Bash call of the round exited 137 ' \
+    printf '%s the command of the OOM kill cannot be named: no Bash call of the round exited 137 ' \
       "$STDERR_PREFIX" >&2
     printf 'or was left without a result in %s\n' "$events" >&2
   else
-    printf "%s the command the memory cap killed (the round's last Bash call that exited 137 or had no result): %s\n" \
+    printf "%s the round's last Bash call that exited 137 or had no result, the candidate for the OOM kill: %s\n" \
       "$STDERR_PREFIX" "$killed" >&2
   fi
   if [[ $peak =~ ^[0-9]+$ ]]; then

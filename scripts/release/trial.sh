@@ -9,18 +9,20 @@
 # CHARLIEBOT_SERVE_PID_FILE in its environment. A command that restarts the server updates the pid file, which the
 # trial follows until every run ends and it stops the current server.
 # The server runs inside a systemd user scope with MemoryMax=16G, so a measurement cannot push the live server into
-# swap. A server that the scope's OOM killer
-# ends fails the trial with a MemoryCap line that names the cap, the peak and the scope. A trial whose server still runs
-# at the end of its wait prints the scope's memory peak as SERVE PASS MemoryPeak. After the command ends the trial waits
-# until every run of the trial home has ended, stops the server, asserts that no process of the trial tree remains,
-# cleans up and runs sweep-check on the server log. The leftover check waits only for the processes that carry the
-# trial's environment, and each remaining one is named by pid, command line and parent chain: a launcher that merely
-# names a trial path in its command line is not a process of the trial. After a scoped server exits, the trial waits
-# up to SERVE_EXIT_WAIT_SECONDS for its scope to reach a terminal state before classifying the exit. For a scoped
-# serve, a runs-read error first waits up to the same bound for the server to exit. If either wait cannot establish the
-# state, the trial does not report a memory cap. In --in-caller-scope mode, memory-cap classification stays disabled and
-# a runs-read error is reported as before. A server that does not exit on SIGTERM within SERVER_STOP_WAIT_MS fails the
-# side; its CAUSE line names its pid, binary and scope.
+# swap. A server that the scope's OOM killer ends fails the trial with a MemoryCap line that names the scope, and a
+# CAUSE line that states the scope's last memory sample and the killer its journals record, or the journal the trial
+# user cannot read. While the scope runs, a sampler appends the scope's memory counters to serve-memory-samples.tsv
+# in the evidence directory; a sample that cannot be read fails the side. A trial whose server still runs at
+# the end of its wait prints the scope's memory peak as SERVE PASS MemoryPeak. After the command ends the trial
+# waits until every run of the trial home has ended, stops the server, asserts that no process of the trial tree
+# remains, cleans up and runs sweep-check on the server log. The leftover check waits only for the processes that
+# carry the trial's environment, and each remaining one is named by pid, command line and parent chain: a launcher
+# that merely names a trial path in its command line is not a process of the trial. After a scoped server exits,
+# the trial waits up to SERVE_EXIT_WAIT_SECONDS for its scope to reach a terminal state before classifying the
+# exit. For a scoped serve, a runs-read error first waits up to the same bound for the server to exit. If either
+# wait cannot establish the state, the trial does not report a memory cap. In --in-caller-scope mode, memory-cap
+# classification stays disabled and a runs-read error is reported as before. A server that does not exit on SIGTERM
+# within SERVER_STOP_WAIT_MS fails the side; its CAUSE line names its pid, binary and scope.
 #
 # A side is ready only when the port's listener is this trial's server (or a process it started) and that server
 # answers its auth status with 200 after it logged server_ready. The release helper binds the selected port and hands
@@ -31,7 +33,7 @@
 # that is one of this trial's processes, carries this trial's own pid, or runs in this trial's serve scope, is this
 # trial's server and is never named as another process. While the server has not logged server_ready, a listener
 # with no owner named is read again on the next poll. Any other holder is reported as another process. The holder
-# naming lives in trial-holders.sh.
+# naming lives in trial-holders.sh. The serve scope's memory and its CAUSE lines live in trial-serve-memory.sh.
 #
 # This host gives an unprivileged process no read-only view of /sys/fs/cgroup, so the preflight refuses (exit 2,
 # nothing started) a commit whose diff against its merge base with origin/main touches the cgroup code
@@ -75,8 +77,8 @@
 #
 # Exit: the command's exit code; 1 a foreign cgroup removal, a remaining child process, a cleanup failure, a server
 # that did not become ready on its own port, a server that stopped before the wait for its runs ended, a server that
-# did not exit on SIGTERM, a server that its scope's memory cap ended, or a scheduled task that the started server does
-# not read as disabled; 2 the preflight failed, nothing started.
+# did not exit on SIGTERM, a server that its scope's OOM killer ended, a scope memory sample that cannot be read, or a
+# scheduled task that the started server does not read as disabled; 2 the preflight failed, nothing started.
 # Evidence goes to $CHARLIEBOT_RELEASE_RUN_DIR/trial-<UTC>/ (or a directory under $CHARLIEBOT_RELEASE_LOG_DIR) and is
 # kept after a failure.
 set -uo pipefail
@@ -88,6 +90,7 @@ readonly SOURCE_REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/trial-holders.sh"
 source "$SCRIPT_DIR/trial-side-cli.sh"
 source "$SCRIPT_DIR/trial-seed-ledger.sh"
+source "$SCRIPT_DIR/trial-serve-memory.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$HOME/charliebot-release-logs}"
@@ -111,6 +114,12 @@ readonly SERVE_READY_POLLS=2400
 readonly SERVER_STOP_WAIT_MS=20000
 # Each wait for the server or its scope to settle uses this bound.
 readonly SERVE_EXIT_WAIT_SECONDS=10
+# The serve scope's memory counters are sampled this often while the server runs.
+readonly SERVE_SAMPLE_SECONDS=2
+# The system journal's directory, which the killer search's readability probe reads. A host whose journal lives only
+# under /run/log/journal has no file here, so the probe reports the system journal unread. CHARLIEBOT_TRIAL_JOURNAL_ROOT
+# replaces the directory, so the tests point it at a sandbox.
+readonly JOURNAL_ROOT="${CHARLIEBOT_TRIAL_JOURNAL_ROOT:-/var/log/journal}"
 # The leftover check waits this long for the trial's own processes to exit before it fails the side, and it ends the
 # moment the last one is gone.
 readonly SERVE_CHILD_WAIT_SECONDS=10
@@ -560,6 +569,12 @@ EVIDENCE_CAPTURED=0
 
 CLEANUP_DONE=0
 SERVE_UNIT_STARTED=0
+# SERVE_SCOPE_STARTED is the epoch second the serve scope was started; the journal reads of the killer start there.
+SERVE_SCOPE_STARTED=0
+# SERVE_SAMPLES holds one line per sample of the serve scope: the sample time, memory.current, memory.peak, the file and
+# anon bytes of memory.stat, and memory.pressure with its lines joined by `|`, tab separated.
+SERVE_SAMPLES="$EVIDENCE_ROOT/serve-memory-samples.tsv"
+SERVE_SAMPLER_PID=
 SERVER_PID=
 SERVER_PID_FILE=
 SERVER_CGROUP_DIR=
@@ -961,6 +976,9 @@ cleanup_on_exit() {
     if ! stop_current_server 6; then
       exit_status=1
     fi
+    if ! stop_serve_sampler; then
+      exit_status=1
+    fi
     if ! cleanup_owned_cgroups; then
       exit_status=1
     fi
@@ -1118,20 +1136,15 @@ serve_scope_result() {
   done
 }
 
-# server_memory_cap_killed succeeds when the serve scope ended by its memory cap: systemd records the scope's Result as
-# oom-kill, the result of a scope whose OOM killer ended one of its processes. The scope stays loaded in the failed
-# state until stop_serve_scope resets it, so a caller reads the result before the stop. A host-wide OOM kill of a scope
-# process leaves the same result, and the trial does not tell the two apart. In --in-caller-scope mode the caller's
-# scope holds the cap, so this reads nothing.
-server_memory_cap_killed() {
-  (( IN_CALLER_SCOPE == 0 )) || return 1
-  serve_scope_result || return 1
-  [[ $SCOPE_RESULT == oom-kill ]]
+# pid_gone PID succeeds when PID has exited or is a zombie.
+pid_gone() {
+  local state
+  state=$(process_state "$1")
+  [[ -z $state || $state == *Z* ]]
 }
 
 # server_is_gone follows the current PID file and succeeds when that server has exited or is a zombie.
 server_is_gone() {
-  local state
   if ! IFS= read -r SERVER_PID <"$SERVER_PID_FILE"; then
     printf 'trial server pid file cannot be read: %s\n' "$SERVER_PID_FILE" >&2
     return 2
@@ -1140,8 +1153,7 @@ server_is_gone() {
     printf 'trial server pid file does not contain a positive pid: %s\n' "$SERVER_PID_FILE" >&2
     return 2
   fi
-  state=$(process_state "$SERVER_PID")
-  [[ -z $state || $state == *Z* ]]
+  pid_gone "$SERVER_PID"
 }
 
 # wait_server_gone succeeds once the trial server is gone, and it polls for at most SERVE_EXIT_WAIT_SECONDS. A server
@@ -1165,7 +1177,7 @@ wait_server_gone() {
 }
 
 # report_server_exit prints the FAIL and CAUSE lines of a serve whose server exited before every run of its home had
-# ended. A scope that ended by its memory cap is the memory-cap failure. Any other end is the RunWait failure, and its
+# ended. A scope that its OOM killer ended is the memory-cap failure. Any other end is the RunWait failure, and its
 # CAUSE names the scope's state, so a scope still active at the bound is never reported as a memory cap.
 report_server_exit() {
   SERVER_EXIT_NAMED=1
@@ -1201,26 +1213,6 @@ verify_server_running() {
   return 0
 }
 
-# memory_cap_failed: the FAIL and CAUSE lines of a serve whose memory cap ended the server. The kernel keeps no peak
-# once a scope ends, and an OOM kill happens when the scope reaches its cap, so the peak named is the cap.
-memory_cap_failed() {
-  printf 'FAIL serve MemoryCap: the memory cap of scope %s ended the trial server pid %s by an OOM kill\n' \
-    "$SERVE_UNIT.scope" "$SERVER_PID"
-  printf 'CAUSE serve: MemoryMax=%s bytes, peak %s bytes (at the cap), scope %s\n' \
-    "$SERVE_MEMORY_MAX_BYTES" "$SERVE_MEMORY_MAX_BYTES" "$SERVE_UNIT.scope"
-}
-
-# report_server_peak: prints the serve scope's memory peak and cap while the server still runs. A read that fails fails
-# the side.
-report_server_peak() {
-  local peak max
-  peak=$(cat -- "$SERVER_CGROUP_DIR/memory.peak") \
-    || { printf 'FAIL serve MemoryPeak: the memory peak of scope %s cannot be read\n' "$SERVE_UNIT.scope"; return 1; }
-  max=$(cat -- "$SERVER_CGROUP_DIR/memory.max") \
-    || { printf 'FAIL serve MemoryPeak: the memory cap of scope %s cannot be read\n' "$SERVE_UNIT.scope"; return 1; }
-  printf 'SERVE PASS MemoryPeak: scope=%s peak=%s max=%s\n' "$SERVE_UNIT.scope" "$peak" "$max"
-}
-
 start_server() {
   local server_number=$(( ${#SERVER_PIDS[@]} + 1 ))
   SERVER_LOG="$TREE/server-$server_number.log"
@@ -1235,6 +1227,7 @@ start_server() {
     # The server runs inside a scope whose MemoryMax keeps a measurement beside the live server from pressing the host
     # into swap.
     SERVE_UNIT_STARTED=1
+    SERVE_SCOPE_STARTED=$(date +%s)
     CHARLIEBOT_RELEASE_TRIAL_PID=$$ systemd-run --user --scope -p "MemoryMax=$SERVE_MEMORY_MAX" --unit="$SERVE_UNIT" \
       "$TRIAL_CLI" release-helper serve-on-free-port "$PORT_MIN" "$PORT_MAX" "$TRIAL_CB_HOME/config.yaml" \
       "$BINARY" >>"$SERVER_LOG" 2>&1 &
@@ -1242,6 +1235,9 @@ start_server() {
   SERVER_PID=$!
   SERVER_PIDS+=("$SERVER_PID")
   printf '%s\n' "$SERVER_PID" >"$SERVER_PID_FILE"
+  if (( IN_CALLER_SCOPE == 0 )); then
+    start_serve_sampler
+  fi
   local port_reported=0
   # The helper writes the port it bound before replacing itself with the server. Once that line appears, each poll reads
   # the port's listeners and asks whether a process this trial started holds each one. A foreign listener fails the side.
@@ -1619,8 +1615,8 @@ run_serve_mode() {
       break
     fi
     if ! serve_home_has_active_run; then
-      # A read that fails because the server exited is classified by the first check of the next pass, which names a
-      # memory cap when the scope's OOM killer ended the server.
+      # A read that fails because the server exited is classified by the first check of the next pass, which names the
+      # memory-cap failure when the scope's OOM killer ended the server.
       if server_is_gone; then
         continue
       else
@@ -1670,6 +1666,9 @@ run_serve_mode() {
   fi
 
   if ! stop_current_server 6; then
+    cleanup_failed=1
+  fi
+  if ! stop_serve_sampler; then
     cleanup_failed=1
   fi
   if ! cleanup_owned_cgroups; then

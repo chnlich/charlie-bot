@@ -1869,6 +1869,12 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::paging::NEXT_CURSOR`, the key of a paged list response's next-page cursor.",
   },
+  OwnerRow {
+    name: "needs_user",
+    owner: "runtime/registry",
+    hint: "Use `charliebot_registry::host_row::RowState::NeedsUser.id()`, the state word of a host row that asks the \
+           user.",
+  },
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, and the log event

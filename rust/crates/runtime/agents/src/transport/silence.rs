@@ -508,7 +508,7 @@ impl SilenceWatch {
     if previous.starts_with("silence check failed:") {
       return Some(previous);
     }
-    match self.limit_message(SystemTime::now()) {
+    match self.limit_message(SystemTime::now) {
       Ok(Some(message)) => {
         self.end.set(message.clone());
         Some(message)
@@ -551,8 +551,8 @@ impl SilenceWatch {
     if !is_alive || self.end.message().is_some() {
       return false;
     }
-    match self.limit_message(SystemTime::now()) {
-      Ok(Some(_)) => match self.limit_message(SystemTime::now()) {
+    match self.limit_message(SystemTime::now) {
+      Ok(Some(_)) => match self.limit_message(SystemTime::now) {
         Ok(Some(message)) => {
           tracing::warn!(target: AGENTS_LOG_TARGET, message = %message, "turn_silence_limit_reached");
           self.end.set(message);
@@ -575,7 +575,7 @@ impl SilenceWatch {
   /// ends the turn with the read's error, because the rule then cannot tell whether the turn is making progress.
   #[cfg(test)]
   fn judge(&self, now: SystemTime) -> Option<String> {
-    match self.limit_message(now) {
+    match self.limit_message(|| now) {
       Ok(message) => message,
       Err(error) => {
         tracing::error!(target: AGENTS_LOG_TARGET, error = format!("{error:#}"), "turn_silence_check_failed");
@@ -584,8 +584,13 @@ impl SilenceWatch {
     }
   }
 
-  fn limit_message(&self, now: SystemTime) -> Result<Option<String>> {
+  /// The ending message for a turn that is silent when `clock` is read, or `None` while it is within the limit. The
+  /// progress is read before the clock, so a progress write that lands during the judgment is never later than the
+  /// clock reading it is judged against. A failed read ends the turn with the read's error, because the rule then
+  /// cannot tell whether the turn is making progress.
+  fn limit_message(&self, clock: impl FnOnce() -> SystemTime) -> Result<Option<String>> {
     let last = self.source.last_progress()?.map_or(self.started_at, |time| time.max(self.started_at));
+    let now = clock();
     let silent = now.duration_since(last).context("system clock precedes the last progress time")?;
     if silent < self.limit {
       return Ok(None);

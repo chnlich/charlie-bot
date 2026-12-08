@@ -103,6 +103,21 @@ fn a_clock_behind_the_progress_surfaces_an_error() {
   assert!(message.starts_with("silence check failed:"), "{message}");
 }
 
+#[test]
+fn a_progress_write_during_the_judgment_is_not_later_than_its_clock_reading() {
+  // A child writes its output while the judgment runs. The write lands after the progress read, so the judgment reads
+  // the earlier progress and the write waits for the next judgment; it does not end the turn with a clock error.
+  let root = tempfile::tempdir().unwrap();
+  let base = SystemTime::now();
+  let raw = raw_log_at(root.path(), base - Duration::from_secs(10));
+  let watch = SilenceWatch::new(ProgressSource::RawLog(raw.clone()), base - 2 * HOUR, TURN_SILENCE_LIMIT);
+  let judged = watch.limit_message(|| {
+    fs::File::options().write(true).open(&raw).unwrap().set_modified(base + Duration::from_millis(1)).unwrap();
+    base
+  });
+  assert!(judged.unwrap().is_none(), "ten seconds of silence keeps the turn");
+}
+
 fn session_store(directory: &Path) -> PathBuf {
   let database = directory.join("sessions.db");
   let connection = Connection::open(&database).unwrap();

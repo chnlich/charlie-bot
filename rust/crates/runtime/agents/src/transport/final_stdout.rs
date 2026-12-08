@@ -51,20 +51,23 @@ pub fn supervise(args: &[OsString]) -> anyhow::Result<()> {
   let [program, arguments @ ..] = context.command.as_slice() else { bail!("supervised command is empty") };
   let stdout = fs::OpenOptions::new().append(true).open(directory.join(STDOUT_LOG_NAME))?;
   let stderr = fs::OpenOptions::new().append(true).open(directory.join(STDERR_LOG_NAME))?;
-  // The agent receives group SIGTERM. The supervisor must remain to record its wait status.
-  // A caught handler resets on exec, so the agent retains the default SIGTERM behavior.
-  // SAFETY: `wait_for_agent` is an empty `extern "C"` function, so running it in a signal context touches no state.
-  unsafe {
-    nix::sys::signal::signal(nix::sys::signal::Signal::SIGTERM, nix::sys::signal::SigHandler::Handler(wait_for_agent))
-  }?;
-  let status = Command::new(program)
-    .args(arguments)
-    .stdin(Stdio::inherit())
-    .stdout(stdout)
-    .stderr(stderr)
-    .status()
-    .map(|status| proc_status::code_of(status).expect("an exit status has a code or signal"))
-    .map_err(|error| format!("starting supervised agent: {error}"));
+  // The agent starts before the supervisor catches SIGTERM. Until the handler is installed, a group SIGTERM ends the
+  // supervisor and any agent with the default action, so no stop is absorbed. After it, the supervisor survives the
+  // group SIGTERM to record the agent's wait status, and the agent, which has the default SIGTERM disposition after its
+  // exec, ends on that signal.
+  let spawned = Command::new(program).args(arguments).stdin(Stdio::inherit()).stdout(stdout).stderr(stderr).spawn();
+  let status = match spawned {
+    Ok(mut agent) => {
+      let handler = nix::sys::signal::SigHandler::Handler(wait_for_agent);
+      // SAFETY: `wait_for_agent` is an empty `extern "C"` function, so running it in a signal context touches no state.
+      unsafe { nix::sys::signal::signal(nix::sys::signal::Signal::SIGTERM, handler) }?;
+      agent
+        .wait()
+        .map(|status| proc_status::code_of(status).expect("an exit status has a code or signal"))
+        .map_err(|error| format!("waiting for supervised agent: {error}"))
+    }
+    Err(error) => Err(format!("starting supervised agent: {error}")),
+  };
   write_json(&directory.join(EXIT_NAME), &status)?;
   status.map(|_| ()).map_err(anyhow::Error::msg)
 }
